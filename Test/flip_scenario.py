@@ -34,6 +34,8 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   offline-refused  SE-2880: an unload whose offer meets a pending grant is refused: node-1 thaws and simulates on
   kill-parked      SE-2880: node-1 is killed parked, its offer held back: the unit is reassigned and resumes from the
                    parked save, not offline
+  placement-pin    SE-2913: a unit pinned (by position) to node-2 moves there and stays while idle; unpinned it unloads;
+                   pinned again to node-1 it loads there
   placement-idle   SE-2881: with unit.placement on and no player anywhere, the Gateway unloads the unit after
                    unit.idleSeconds (5 s here); run it last, it unloads every unit of the run
 
@@ -72,6 +74,7 @@ CASES = [
     "offline",
     "offline-refused",
     "kill-parked",
+    "placement-pin",
     "placement-idle",
 ]
 CONFIG = {
@@ -141,6 +144,7 @@ class Case:
     def __init__(self, bench, name: str, index: int, rotor: bool = False):
         self.bench = bench
         self.name = name
+        self.index = index
         self.started_ms = int(time.time() * 1000)
         spawned = node(
             bench,
@@ -673,6 +677,43 @@ def case_placement_idle(bench, case: Case) -> None:
             json.dumps(states),
         )
     finally:
+        bench.cluster.handover_config(
+            {"unit.placement": None, "unit.idleSeconds": None}
+        )
+
+
+def case_placement_pin(bench, case: Case) -> None:
+    """SE-2913: a pinned unit moves to its pin node and stays there, idle or not; unpinned it unloads when idle; a
+    pinned offline unit loads on its pin node. The pin by position picks the nearest unit.
+    """
+    bench.cluster.handover_config({"unit.placement": "true", "unit.idleSeconds": "5"})
+    try:
+        x = float(case.index * 20000.0)
+        pinned = bench.cluster.post(f"/registry/units/pin?x={x}&y=0&z=0&node={N2}")
+        case.check(
+            "the pin by position picks the station's unit",
+            int(pinned["unit"]) == case.grid,
+            json.dumps(pinned),
+        )
+        case.owner_is(N2, timeout=90)
+        time.sleep(20)
+        r = row(bench, case.grid)
+        case.check(
+            "the pinned unit stays on its pin node, not unloaded while idle",
+            not r["Offline"] and r["Owner"]["Node"] == N2 and r["Grant"] is None,
+            json.dumps(r),
+        )
+        bench.cluster.post(f"/registry/units/pin?unit={case.grid}&node=")
+        wait_until(
+            lambda: row(bench, case.grid)["Offline"],
+            120,
+            "placement-pin: the unpinned idle unit unloads",
+        )
+        bench.cluster.post(f"/registry/units/pin?unit={case.grid}&node={N1}")
+        case.owner_is(N1, timeout=120)
+        case.check("a pinned offline unit loads on its pin node", True)
+    finally:
+        bench.cluster.post(f"/registry/units/pin?unit={case.grid}&node=")
         bench.cluster.handover_config(
             {"unit.placement": None, "unit.idleSeconds": None}
         )

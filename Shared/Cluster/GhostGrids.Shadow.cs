@@ -1449,6 +1449,13 @@ internal static partial class GhostGrids
             unitSavesUnchanged = Interlocked.Read(ref m_unitSavesUnchanged),
             unitSavesDeferred = Interlocked.Read(ref m_unitSavesDeferred),
             unitNeighborsWoken = Interlocked.Read(ref m_neighborsWoken),
+            physicsWorldsStepped = Interlocked.Read(
+                ref Shared.Patches.MyPhysicsIdleWorldsPatch.SteppedWorlds
+            ),
+            physicsWorldsSkipped = Interlocked.Read(
+                ref Shared.Patches.MyPhysicsIdleWorldsPatch.SkippedWorlds
+            ),
+            physicsStepUs = Ticks(MyPhysicsSeams.StepWallTicks),
             unitSavesInFlight = Volatile.Read(ref m_periodicSaves),
             ownedUnits = m_ownedUnits,
             oldestUnitSaveAgeS = m_oldestSaveAgeS,

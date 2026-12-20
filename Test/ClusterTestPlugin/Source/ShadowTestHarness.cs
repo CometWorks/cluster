@@ -225,7 +225,31 @@ public void Main(string argument, UpdateType updateSource) {
                 );
             }
         );
-        // GET /shadow-test-awake?grids= -> {live, awake} (SE-2898): how many of the grids have an awake body.
+        // POST /shadow-test-push?grids=&mps= (SE-2913): gives the grids a velocity along +x, which wakes them.
+        TestRoutes.Add(
+            "POST",
+            "/shadow-test-push",
+            context =>
+            {
+                long[] grids = GridList(context);
+                float mps = (float)TestRoutes.Double(context, "mps");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        int pushed = 0;
+                        foreach (MyCubeGrid grid in Bodies(grids))
+                        {
+                            grid.Physics.LinearVelocity = new Vector3(mps, 0, 0);
+                            pushed++;
+                        }
+                        return new { pushed };
+                    })
+                );
+            }
+        );
+        // GET /shadow-test-awake?grids= -> {live, awake, positions} (SE-2898): how many of the grids have an awake body.
         TestRoutes.Add(
             "GET",
             "/shadow-test-awake",
@@ -242,6 +266,15 @@ public void Main(string argument, UpdateType updateSource) {
                         {
                             live = live.Length,
                             awake = live.Count(grid => grid.Physics.RigidBody.IsActive),
+                            positions = live.Select(grid =>
+                                    new[]
+                                    {
+                                        grid.PositionComp.GetPosition().X,
+                                        grid.PositionComp.GetPosition().Y,
+                                        grid.PositionComp.GetPosition().Z,
+                                    }
+                                )
+                                .ToArray(),
                         };
                     })
                 );

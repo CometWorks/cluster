@@ -14285,6 +14285,29 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             case ("withdraw", "POST"):
                 WriteJson(context, 200, new { withdrawn = registry.WithdrawUnit(Unit()) });
                 return;
+            case ("pins", "GET"):
+                WriteJson(context, 200, UnitPins);
+                return;
+            case ("pin", "POST"):
+            {
+                // SE-2913: unit= or the unit nearest to x=,y=,z= (a GPS of the target); node= empty unpins.
+                long unit = context.Request.QueryString["unit"] is { Length: > 0 }
+                    ? Unit()
+                    : NearestUnit(
+                        registry,
+                        double.Parse(Required(context, "x"), CultureInfo.InvariantCulture),
+                        double.Parse(Required(context, "y"), CultureInfo.InvariantCulture),
+                        double.Parse(Required(context, "z"), CultureInfo.InvariantCulture)
+                    );
+                string? node = context.Request.QueryString["node"];
+                PinUnit(unit, node);
+                WriteJson(
+                    context,
+                    200,
+                    new { unit, node = string.IsNullOrEmpty(node) ? null : node }
+                );
+                return;
+            }
             case ("unload", "POST"):
                 WriteJson(context, 200, new { unload = registry.UnloadUnit(Unit()) });
                 return;

@@ -250,6 +250,11 @@ frames after it. A body that moves by then was woken by something real and stays
 `unit_keep_asleep` ten frames later, with the knob off too. `GET /cluster/ghosts` counts the neighbors still awake then
 as `unitNeighborsWoken`. Rig: `Test/keep_asleep_scenario.py`.
 
+A test can pin a unit to a node (SE-2913): `POST /registry/units/pin?unit=&node=`, or `?x=&y=&z=&node=` for the unit
+nearest to a point (a GPS of the target). Placement then loads or grants the unit to that node and never moves or
+unloads it, so a player can shoot at a ghost of a grid another node simulates. An empty `node=` unpins it. Pins live in
+the Gateway's memory only and are gone after its restart. Rig: `Test/flip_scenario.py --cases placement-pin`.
+
 Each decision is a placement action of the GhostFlip model (RegLoad, RegGrant, RegWithdraw, RegUnload), which the
 model lets placement take at any time; the Registry's guards keep the unit safe whatever placement decides. The rule
 itself is `DirectGateway.DecideUnit`, checked by the Registry self-test section `unit-placement`.
@@ -311,7 +316,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `flip.queryMs` | 5000 | a frozen unit's nodes ask the Registry after this long |
 | `flip.auto` | false | flip every granted unit once its shadow holds a state (benches) |
 | `unit.placement` | false | the Gateway places units (see "Placement"); the owners flip what it grants |
-| `unit.wakeMeters` | 5000 | placement loads an offline unit, and moves a simulated one, for a player this near |
+| `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
@@ -337,6 +342,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
 | `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=`, `/load?unit=&node=` | Registry | the unit rows, for placement and tests |
+| `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
 | `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere |
 
 ## Cost bench

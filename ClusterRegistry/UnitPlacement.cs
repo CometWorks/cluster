@@ -22,6 +22,13 @@ internal sealed partial class DirectGateway
     private readonly Dictionary<long, DateTime> _unitAsked = [];
     private readonly Dictionary<long, DateTime> _unitIdleSince = [];
 
+    /// <summary>
+    /// SE-2913 test pins: unit to node. Placement keeps a pinned unit on its node (loads or grants it there) and never
+    /// unloads it, so a test can put a target on another node than the player's. Admin only, kept in memory.
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<long, string> _unitPins =
+        new();
+
     /// <summary>A grant not flipped after this is withdrawn: its owner may hold it for a seated player for good.</summary>
     private static readonly TimeSpan UnitGrantPatience = TimeSpan.FromSeconds(60);
 
@@ -43,7 +50,7 @@ internal sealed partial class DirectGateway
         GatewayRegistry? registry = _registry;
         if (registry == null || reports.Length == 0 || !UnitPlacementOn)
             return;
-        double wake = OfflineConfig("unit.wakeMeters", 5000);
+        double wake = OfflineConfig("unit.wakeMeters", 3000);
         TimeSpan idle = TimeSpan.FromSeconds(OfflineConfig("unit.idleSeconds", 120));
         DateTime now = DateTime.UtcNow;
         var players = new List<PlayerPlace>();
@@ -127,16 +134,18 @@ internal sealed partial class DirectGateway
         TimeSpan? idleFor = _unitIdleSince.TryGetValue(row.Unit, out DateTime since)
             ? now - since
             : null;
-        UnitDecision decision = DecideUnit(
-            row,
-            registry.UnitPlaceOf(row.Unit),
-            registry.UnitGrantAge(row.Unit),
-            players,
-            served,
-            wake,
-            idleFor,
-            idle
-        );
+        UnitDecision decision = _unitPins.TryGetValue(row.Unit, out string? pin)
+            ? DecidePinned(row, pin, registry.UnitGrantAge(row.Unit), served)
+            : DecideUnit(
+                row,
+                registry.UnitPlaceOf(row.Unit),
+                registry.UnitGrantAge(row.Unit),
+                players,
+                served,
+                wake,
+                idleFor,
+                idle
+            );
         if (decision.Move == UnitMove.Idle)
         {
             if (idleFor == null)
@@ -240,6 +249,58 @@ internal sealed partial class DirectGateway
                 + (ownGap == double.MaxValue ? "none" : ownGap.ToString("F0") + " m")
         );
     }
+
+    /// <summary>SE-2913: a pinned unit loads on or moves to its pin node and stays there, whoever is near.</summary>
+    internal static UnitDecision DecidePinned(
+        UnitRow row,
+        string pin,
+        TimeSpan? grantAge,
+        ISet<string> served
+    )
+    {
+        if (!served.Contains(pin))
+            return default;
+        if (row.Offline)
+            return new UnitDecision(UnitMove.Load, pin, "pinned");
+        if (!served.Contains(row.Owner.Node) || row.Owner.Node == pin || row.Unload != 0)
+            return default;
+        if (row.Grant is { } grant)
+            return grant.Target.Node != pin && grantAge > UnitGrantPatience
+                ? new UnitDecision(UnitMove.Withdraw, grant.Target.Node, "pinned elsewhere")
+                : default;
+        return new UnitDecision(UnitMove.Grant, pin, "pinned");
+    }
+
+    /// <summary>SE-2913: pin <paramref name="unit"/> to <paramref name="node"/>; null or empty unpins it.</summary>
+    internal void PinUnit(long unit, string? node)
+    {
+        if (string.IsNullOrEmpty(node))
+            _unitPins.TryRemove(unit, out _);
+        else
+            _unitPins[unit] = node;
+    }
+
+    /// <summary>SE-2913: the unit whose grids are nearest to a point (its place if loaded, its parked sphere if not).</summary>
+    private static long NearestUnit(GatewayRegistry registry, double x, double y, double z)
+    {
+        long best = 0;
+        double bestGap = double.MaxValue;
+        foreach (UnitRow row in registry.Units())
+        {
+            double[]? at = registry.UnitPlaceOf(row.Unit) is { } place
+                ? [place.X, place.Y, place.Z, place.Radius]
+                : row.Sphere;
+            if (at is not [var ux, var uy, var uz, var r])
+                continue;
+            double gap =
+                Math.Sqrt((ux - x) * (ux - x) + (uy - y) * (uy - y) + (uz - z) * (uz - z)) - r;
+            if (gap < bestGap)
+                (best, bestGap) = (row.Unit, gap);
+        }
+        return best != 0 ? best : throw new ArgumentException("no unit with a known place");
+    }
+
+    internal IReadOnlyDictionary<long, string> UnitPins => _unitPins;
 
     /// <summary>SE-2899: the player's partition is fast, or the player rides a fast unit (a member of its partition
     /// is inside the sphere of a fast unit with a player aboard).</summary>

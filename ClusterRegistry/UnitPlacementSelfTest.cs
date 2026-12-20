@@ -129,6 +129,30 @@ internal static partial class SelfTest
             "a player of a fast partition is fast"
         );
 
+        // SE-2913: a pinned unit goes to its pin node and stays, whoever is near.
+        UnitAssert(
+            DirectGateway.DecidePinned(PlacedRow(), "two", null, served)
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "a pinned unit is granted to its pin node"
+        );
+        UnitAssert(
+            DirectGateway.DecidePinned(PlacedRow("two"), "two", null, served).Move
+                == DirectGateway.UnitMove.None,
+            "a unit on its pin node stays (never unloaded)"
+        );
+        var pinnedOffline = PlacedRow();
+        pinnedOffline.Offline = true;
+        UnitAssert(
+            DirectGateway.DecidePinned(pinnedOffline, "two", null, served)
+                is { Move: DirectGateway.UnitMove.Load, Node: "two" },
+            "a pinned offline unit loads on its pin node"
+        );
+        UnitAssert(
+            DirectGateway.DecidePinned(PlacedRow(), "gone", null, served).Move
+                == DirectGateway.UnitMove.None,
+            "a pin to a node that does not serve moves nothing"
+        );
+
         var unloading = PlacedRow();
         unloading.Unload = 1;
         UnitAssert(

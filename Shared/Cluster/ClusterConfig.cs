@@ -150,7 +150,7 @@ public static class ClusterConfig
         // SE-2881: the Gateway places units (load near players, follow the nearest player's node, unload when nobody
         // is near; unit.wakeMeters, unit.idleSeconds); the owners flip what it grants.
         ["unit.placement"] = "false",
-        ["unit.wakeMeters"] = "5000",
+        ["unit.wakeMeters"] = "3000",
         ["unit.idleSeconds"] = "120",
         // SE-2898: a unit loads without waking resting physics, its own or its neighbors' (GhostGrids.KeepAsleep).
         ["unit.keepAsleep"] = "true",
@@ -341,6 +341,10 @@ public static class ClusterConfig
         // With physics.partitionWorlds, also split ordinary partitions that share a Havok world. Off: same-partition
         // grids could end up in overlapping worlds that never merge, and member churn re-adds whole worlds.
         ["physics.partitionOrdinaryWorlds"] = "false",
+        // SE-2913: step a Havok world with no awake island and no character only every physics.idleWorldStepFrames
+        // frames. The game steps and waits for every world each frame; idle worlds cost a node ~2 ms a frame.
+        ["physics.skipIdleWorlds"] = "true",
+        ["physics.idleWorldStepFrames"] = "10",
         // T-0339 (design C2): widen that transfer to a band. A piece may also go to a partition whose nearest member is
         // D <= gap < min(split distance, D + piece speed x transferBandSeconds, its gap to the rest of its source - D/3)
         // (speed = the largest member speed of the piece, physics, no direction). Needs partition.transfer (and a registry
