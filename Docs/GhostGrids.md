@@ -326,7 +326,9 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   logs off or on; a death drops it. A node loss costs a body alone at most that interval of what it did, inventory
   included, the same as a unit's grids. The save is the character's builder XML in base64, a few KB for an empty
   inventory and tens of KB for a full one, written to `registry.db` (`CharacterSaves`) once per interval for each
-  body alone. When the body's node is lost, a join loads that save on a serving node (`/cluster/character-arrive`) and
+  body alone. The Registry answers a heartbeat with a save, or with a death that drops one, only after the unit saves'
+  group commit has written it (SE-2942, `CLUSTER_UNIT_SAVE_COMMIT_MS`); the node sends the save with every heartbeat
+  until an answer comes, so a Registry crash loses no save it acknowledged. When the body's node is lost, a join loads that save on a serving node (`/cluster/character-arrive`) and
   goes there. The load waits until no unit is in a flip, none is left on the lost node, and every serving node has
   sent a heartbeat since the unit owners last changed: the body may have been aboard one of those units after all.
   Without a save the join goes to the default backend and the player gets a fresh body.

@@ -245,4 +245,69 @@ internal static partial class SelfTest
             "a body on the unit's own node never hops"
         );
     }
+
+    /// <summary>A body save is on disk before the heartbeat's answer (SE-2942's group commit): a Registry that crashes
+    /// right after the answer still has it, and so does one that crashes after a death dropped it. A crash before the
+    /// answer leaves the node without an acknowledgment, so it sends the save again and the new Registry takes it.</summary>
+    private static void TestCharacterSaveRegistryCrash()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        long before = bed.Registry.UnitGroupCommits;
+        Report(bed, "two", Body(bed.NowMs) with { Body = "body-1" });
+        UnitAssert(
+            bed.Registry.UnitGroupCommits > before,
+            "the heartbeat with a body save waited for a group commit"
+        );
+        string CrashCopyNow() =>
+            CrashCopy(
+                BedFolder(bed),
+                Path.Combine(Path.GetTempPath(), "character-save-crash-" + Guid.NewGuid())
+            );
+        string crash = CrashCopyNow();
+        try
+        {
+            using var crashed = new GatewayRegistry(crash, Admission);
+            UnitAssert(
+                crashed.CharacterSaveOf(CharacterClient)?.Body == "body-1",
+                "the answered body save survived the crash"
+            );
+            // The node never heard an answer from a Registry that crashed first: it sends the save again.
+            NodeRegistration two = bed.Nodes["two"];
+            crashed.ReportCharacters(
+                two.Node,
+                two.Epoch,
+                [Body(bed.NowMs + 1) with { Body = "body-2" }]
+            );
+        }
+        finally
+        {
+            Directory.Delete(crash, true);
+        }
+        long beforeDeath = bed.Registry.UnitGroupCommits;
+        Report(bed, "two", Body(bed.NowMs + 2, dead: true));
+        UnitAssert(
+            bed.Registry.UnitGroupCommits > beforeDeath,
+            "a death's drop of the save waited for a group commit"
+        );
+        crash = CrashCopyNow();
+        try
+        {
+            using var crashed = new GatewayRegistry(crash, Admission);
+            UnitAssert(
+                crashed.CharacterSaveOf(CharacterClient) == null,
+                "the answered drop survived the crash: no save of a dead body comes back"
+            );
+        }
+        finally
+        {
+            Directory.Delete(crash, true);
+        }
+        long beforeRow = bed.Registry.UnitGroupCommits;
+        Report(bed, "two", Body(bed.NowMs + 3, x: 5));
+        UnitAssert(
+            bed.Registry.UnitGroupCommits == beforeRow,
+            "a report without a save doesn't wait for a commit"
+        );
+    }
 }

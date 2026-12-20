@@ -48,7 +48,7 @@ fork: `NoFork`)? And does the session, and the Registry's row, end up where the 
 | `Board`, `LeaveCarrier` | `CharacterUnits.CarrierOf`: the seat's grid, or the unit grid whose box (3 m grown) holds the body |
 | `Die`, `Respawn` | vanilla; a dead player is reported `Dead` by the node that serves it |
 | `PreviewSwitch`, `Summon` | `RespawnRegistryService.SwitchForPreview`; `RemotePullService` summons a unit's room instead (SE-2936) |
-| `Report`, `RegOnReport`, `LoseReport` | `CharacterUnits.Update` → heartbeat `Characters` → `ClusterRegistry/CharacterUnits.cs` `ReportCharacters`; a report of a body alone carries its save now and then (`Body`, every `unit.saveSeconds` and at once when it steps off a unit or its player logs off or on) |
+| `Report`, `RegOnReport`, `LoseReport` | `CharacterUnits.Update` → heartbeat `Characters` → `ClusterRegistry/CharacterUnits.cs` `ReportCharacters`; a report of a body alone carries its save now and then (`Body`, every `unit.saveSeconds` and at once when it steps off a unit or its player logs off or on); the answer waits for the group commit of a save (`CommitUnitSave`), and the node resends a save until an answer acknowledges it (`CharacterUnits.Acknowledge`): the model's `saved` is the committed save, and a Registry crash is `UnitSaves`' to model |
 | `Hear` | a node's heartbeat lists every body it holds; `NodeRegistration.Heard` is its time |
 | `JoinFromSave` | `ResolveCharacterRoute` → `LoadSavedBody` once `character.lostNodeSeconds` passed; the Gateway posts the save to `/cluster/character-arrive` (`DirectGateway.CharacterUnits.cs` `LoadSavedBody`) |
 | `Route`, `Join` | `GatewayRegistry.ResolveClientRoute` → `ResolveCharacterRoute` |

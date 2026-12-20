@@ -27,7 +27,9 @@ internal sealed partial class GatewayRegistry
     /// <summary>How long a living body's row holds against a dead report from another node.</summary>
     internal static TimeSpan CharacterDeadOverride = TimeSpan.FromSeconds(5);
 
-    /// <summary>Applies the character reports of a node's heartbeat. Answers the number of rows that changed.</summary>
+    /// <summary>Applies the character reports of a node's heartbeat. Answers the number of rows that changed. A body save
+    /// or the drop of one is on disk when this returns (SE-2942's group commit, <see cref="CommitUnitSave"/>): the
+    /// heartbeat's answer acknowledges it, and the node sends the save again until it gets one.</summary>
     internal int ReportCharacters(
         string node,
         long epoch,
@@ -36,6 +38,8 @@ internal sealed partial class GatewayRegistry
     {
         if (reports == null || reports.Count == 0)
             return 0;
+        long commit = 0;
+        int answer;
         lock (_lock)
         {
             if (
@@ -134,9 +138,13 @@ internal sealed partial class GatewayRegistry
                         At = report.At,
                     };
                     changed++;
+                    commit = -1;
                 }
                 else if (report.Dead && _state.CharacterSaves.Remove(report.Client))
+                {
                     changed++;
+                    commit = -1;
+                }
                 if (durable)
                 {
                     changed++;
@@ -161,8 +169,13 @@ internal sealed partial class GatewayRegistry
             }
             if (changed > 0)
                 Persist();
-            return changed;
+            if (commit != 0)
+                commit = _state.StateSequence;
+            answer = changed;
         }
+        if (commit != 0)
+            CommitUnitSave(commit);
+        return answer;
     }
 
     /// <summary>The Gateway ended the client's session (HoldStaleJoin): its next join waits for a newer body report.</summary>
