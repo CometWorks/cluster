@@ -135,7 +135,7 @@ public static class PcuLedgerService
                 .OfType<Sandbox.Game.Entities.MyCubeGrid>()
         )
         {
-            if (grid.MarkedForClose || !IsCopy(grid))
+            if (grid.MarkedForClose || !UnitHolders.IsCopy(grid))
                 continue;
             seen.Add(grid.EntityId);
             if (
@@ -164,14 +164,6 @@ public static class PcuLedgerService
         foreach (long gone in m_copyUsage.Keys.Where(id => !seen.Contains(id)).ToArray())
             m_copyUsage.Remove(gone);
         return usage;
-    }
-
-    private static bool IsCopy(Sandbox.Game.Entities.MyCubeGrid grid)
-    {
-        if (GhostGrids.IsGhost(grid))
-            return true;
-        long unit = UnitService.UnitOf(grid.EntityId);
-        return unit != 0 && UnitService.StateOf(unit).Role != UnitNodeState.Sim;
     }
 
     private static readonly Dictionary<

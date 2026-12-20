@@ -183,17 +183,7 @@ internal static class ContractOffers
     private static readonly HashSet<MyContractBlock> UnitBlocks = new HashSet<MyContractBlock>();
     private static double m_nextUnitPass;
 
-    /// <summary>Game thread: the block is a copy of a grid another node simulates (a ghost, a shadow, a unit stopped or
-    /// parked here).</summary>
-    private static bool UnitCopy(MyContractBlock block)
-    {
-        if (block.CubeGrid == null)
-            return false;
-        if (GhostGrids.IsGhost(block.CubeGrid))
-            return true;
-        long unit = UnitService.UnitOf(block.CubeGrid.EntityId);
-        return unit != 0 && UnitService.StateOf(unit).Role != UnitNodeState.Sim;
-    }
+    private static bool UnitCopy(MyContractBlock block) => UnitHolders.IsCopy(block.CubeGrid);
 
     /// <summary>
     /// SE-2941, game thread, once a second: a unit's contract block follows its unit. A copy that is now simulated here

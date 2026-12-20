@@ -16,6 +16,18 @@ internal static class UnitHolders
 {
     private const ulong UnitBit = 1UL << 63;
 
+    /// <summary>Game thread: the grid is a copy of a grid another node simulates (a ghost, a shadow, a unit stopped or
+    /// parked here).</summary>
+    internal static bool IsCopy(Sandbox.Game.Entities.MyCubeGrid grid)
+    {
+        if (grid == null)
+            return false;
+        if (GhostGrids.IsGhost(grid))
+            return true;
+        long unit = UnitService.UnitOf(grid.EntityId);
+        return unit != 0 && UnitService.StateOf(unit).Role != UnitNodeState.Sim;
+    }
+
     internal static bool IsUnit(ulong holder) => (holder & UnitBit) != 0;
 
     internal static long UnitOf(ulong holder) => IsUnit(holder) ? (long)(holder & ~UnitBit) : 0;
