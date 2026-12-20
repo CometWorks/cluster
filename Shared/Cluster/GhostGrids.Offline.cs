@@ -36,6 +36,10 @@ internal static partial class GhostGrids
     /// starts the profiling.</summary>
     internal static bool ReadyToPark(long unit, long unload)
     {
+        // SE-2939: a unit docked to another unit's grids, or with a regroup on its way, parks once the unit pass has
+        // merged them: a park closes only the grids the unit counts.
+        if (LifecycleOn && Regrouping.ContainsKey(unit))
+            return false;
         if (!ClusterConfig.GetBool("offline.compensate"))
             return true;
         PrepareState state = Preparing.AddOrUpdate(
@@ -83,6 +87,9 @@ internal static partial class GhostGrids
         public long Unit;
         public long Unload;
         public MyObjectBuilder_CubeGrid[] Builders;
+
+        /// <summary>SE-2939: the loose entities the unit adopted, closed with its grids.</summary>
+        public VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose;
         public byte[] Profiles;
         public BoundingSphereD Sphere;
         public long Stamp;
@@ -130,12 +137,14 @@ internal static partial class GhostGrids
             Unit = unit,
             Unload = number,
             Builders = builders,
+            Loose = CaptureLoose(unit),
             Profiles = profiles,
             Sphere = sphere,
             Stamp = NextStamp(),
             WallTicks = DateTime.UtcNow.Ticks,
         };
         CloseNow(grids);
+        CloseLoose(unit);
         UnitService.SetUnitGrids(unit, Array.Empty<long>());
         ParkedUnits[unit] = parked;
         Interlocked.Increment(ref m_unitParks);
@@ -173,7 +182,8 @@ internal static partial class GhostGrids
                 Log("parked state of unit " + parked.Unit + " saved: offered to the Registry");
             },
             parked.Profiles,
-            parked.Sphere
+            parked.Sphere,
+            loose: parked.Loose
         );
     }
 
@@ -196,6 +206,7 @@ internal static partial class GhostGrids
             parked.Stamp,
             "its parked state (the offer was refused)"
         );
+        BuildLoose(unit, parked.Loose);
         Interlocked.Increment(ref m_unitThaws);
     }
 
@@ -212,8 +223,17 @@ internal static partial class GhostGrids
     private static long ParkedStamp(long unit) =>
         ParkedUnits.TryGetValue(unit, out ParkedUnit parked) ? parked.Stamp : 0;
 
-    private static MyObjectBuilder_CubeGrid[] TakeParked(long unit) =>
-        ParkedUnits.TryRemove(unit, out ParkedUnit parked) ? parked.Builders : null;
+    private static MyObjectBuilder_CubeGrid[] TakeParked(
+        long unit,
+        out VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] loose
+    )
+    {
+        loose = null;
+        if (!ParkedUnits.TryRemove(unit, out ParkedUnit parked))
+            return null;
+        loose = parked.Loose;
+        return parked.Builders;
+    }
 
     internal static object OfflineStatus() =>
         new

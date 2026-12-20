@@ -228,6 +228,9 @@ internal static partial class GhostGrids
     /// <summary>Every game frame on a regular node (ClusterRuntime.Tick).</summary>
     internal static void Tick()
     {
+        // SE-2939: hooked before the early out, which holds while the node has no unit and no new grid: the first new
+        // grid is what ends it.
+        HookLifecycle();
         if (
             Ghosts.Count == 0
             && Subscribers.IsEmpty
