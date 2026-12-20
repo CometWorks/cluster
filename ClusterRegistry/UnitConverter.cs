@@ -230,7 +230,9 @@ internal sealed partial class GatewayRegistry
         OfflineSafeZone[]? zones = OfflineSafeZone.All(known);
         JsonNode[] entries =
         [
-            .. unit.Grids.SelectMany(id => antennas.GetValueOrDefault(id) ?? []).Select(x => x.DeepClone()),
+            .. unit
+                .Grids.SelectMany(id => antennas.GetValueOrDefault(id) ?? [])
+                .Select(x => x.DeepClone()),
         ];
         return new ConvertedLedger(
             unit.Unit,
@@ -238,7 +240,8 @@ internal sealed partial class GatewayRegistry
             zones == null ? null : JsonSerializer.Serialize(zones),
             entries.Length == 0 ? null : new JsonArray(entries).ToJsonString(),
             [
-                .. unit.Grids.Select(id => grids.GetValueOrDefault(id).Sphere)
+                .. unit
+                    .Grids.Select(id => grids.GetValueOrDefault(id).Sphere)
                     .Where(sphere => sphere is { Length: 4 })
                     .Select(sphere => sphere!),
             ]
@@ -274,18 +277,29 @@ internal sealed partial class GatewayRegistry
         var antennas = new Dictionary<long, List<JsonNode>>();
         foreach (OfflinePartition row in state.OfflinePartitions.Values)
         {
-            if (row.RespawnPoints is { Length: > 2 } && JsonNode.Parse(row.RespawnPoints) is JsonArray points)
+            if (
+                row.RespawnPoints is { Length: > 2 }
+                && JsonNode.Parse(row.RespawnPoints) is JsonArray points
+            )
                 foreach (JsonNode? point in points)
                     if (point != null)
                         captured[RespawnEntityOf(point)] = point;
             for (int i = 0; i < row.Members.Length; i++)
-                grids[row.Members[i]] = (null, i < row.MemberSpheres.Length ? row.MemberSpheres[i] : null);
+                grids[row.Members[i]] = (
+                    null,
+                    i < row.MemberSpheres.Length ? row.MemberSpheres[i] : null
+                );
             foreach (OfflineGrid grid in row.Grids ?? [])
                 grids[grid.Id] = (grid, grids.GetValueOrDefault(grid.Id).Sphere);
-            if (row.Antennas is { Length: > 2 } && JsonNode.Parse(row.Antennas) is JsonArray entries)
+            if (
+                row.Antennas is { Length: > 2 }
+                && JsonNode.Parse(row.Antennas) is JsonArray entries
+            )
                 foreach (JsonNode? entry in entries)
                     if (entry?["GridEntityId"]?.GetValue<long>() is long id and not 0)
-                        (antennas.TryGetValue(id, out var list) ? list : antennas[id] = []).Add(entry);
+                        (antennas.TryGetValue(id, out var list) ? list : antennas[id] = []).Add(
+                            entry
+                        );
         }
 
         long added = 0,
@@ -396,7 +410,10 @@ internal sealed partial class GatewayRegistry
     /// (its files stay, and Rehydrate still finds it); the offline rows, the client routes and the shutdown manifests'
     /// entries are cleared, so the next start is warm with no partition to load. Returns the rows and saves.
     /// </summary>
-    private static (int Partitions, int Saves) RetireAllPartitions(RegistryStore store, RegistryState state)
+    private static (int Partitions, int Saves) RetireAllPartitions(
+        RegistryStore store,
+        RegistryState state
+    )
     {
         int partitions = state.Partitions.Count;
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

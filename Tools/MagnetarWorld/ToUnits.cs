@@ -72,14 +72,13 @@ internal static class ToUnits
     };
 
     /// <summary>A loose entity rides the nearest unit whose sphere is at most this far away (MAGNETAR_WORLD_LOOSE_METERS).</summary>
-    internal static double LooseMeters =
-        double.TryParse(
-            Environment.GetEnvironmentVariable("MAGNETAR_WORLD_LOOSE_METERS"),
-            System.Globalization.CultureInfo.InvariantCulture,
-            out double meters
-        )
-            ? meters
-            : 100;
+    internal static double LooseMeters = double.TryParse(
+        Environment.GetEnvironmentVariable("MAGNETAR_WORLD_LOOSE_METERS"),
+        System.Globalization.CultureInfo.InvariantCulture,
+        out double meters
+    )
+        ? meters
+        : 100;
 
     internal static int Run(string planPath, string output, bool dryRun)
     {
@@ -102,7 +101,9 @@ internal static class ToUnits
 
         // Format 1: the units converted before. They take loose entities like the new ones.
         string unitsFile =
-            plan.UnitsFile == null ? null : Path.Combine(Path.GetDirectoryName(planPath)!, plan.UnitsFile);
+            plan.UnitsFile == null
+                ? null
+                : Path.Combine(Path.GetDirectoryName(planPath)!, plan.UnitsFile);
         var existing = new Dictionary<long, PlanUnit>();
         if (unitsFile != null)
             foreach (string line in File.ReadLines(unitsFile))
@@ -123,13 +124,12 @@ internal static class ToUnits
                         Existing = true,
                         Builders = [.. body],
                         Grids = held,
-                        Sphere =
-                            unit.Sphere is { Length: 4 }
-                                ? new BoundingSphereD(
-                                    new Vector3D(unit.Sphere[0], unit.Sphere[1], unit.Sphere[2]),
-                                    unit.Sphere[3]
-                                )
-                                : held.Select(Sphere).Aggregate(BoundingSphereD.CreateMerged),
+                        Sphere = unit.Sphere is { Length: 4 }
+                            ? new BoundingSphereD(
+                                new Vector3D(unit.Sphere[0], unit.Sphere[1], unit.Sphere[2]),
+                                unit.Sphere[3]
+                            )
+                            : held.Select(Sphere).Aggregate(BoundingSphereD.CreateMerged),
                     }
                 );
             }
@@ -198,7 +198,9 @@ internal static class ToUnits
                 };
                 // SE-2940: a seated body stays in its cockpit's builder; the character row names the unit.
                 foreach (MyObjectBuilder_CubeGrid grid in grids)
-                foreach (MyObjectBuilder_Cockpit seat in grid.CubeBlocks.OfType<MyObjectBuilder_Cockpit>())
+                foreach (
+                    MyObjectBuilder_Cockpit seat in grid.CubeBlocks.OfType<MyObjectBuilder_Cockpit>()
+                )
                     if (seat.Pilot != null)
                         characters.Add(
                             new CharacterOut(
@@ -207,7 +209,10 @@ internal static class ToUnits
                                 unit.Id,
                                 "seated",
                                 seat.EntityId,
-                                At(seat.Pilot.PositionAndOrientation?.Position ?? unit.Sphere.Center)
+                                At(
+                                    seat.Pilot.PositionAndOrientation?.Position
+                                        ?? unit.Sphere.Center
+                                )
                             )
                         );
                 made.Add(unit);
@@ -216,7 +221,14 @@ internal static class ToUnits
             profilesSplit += split;
             profilesUnmatched += unmatched;
             units.AddRange(made);
-            saves.Add(new { id = save.Id, partition = save.Partition, entities = entities.Length });
+            saves.Add(
+                new
+                {
+                    id = save.Id,
+                    partition = save.Partition,
+                    entities = entities.Length,
+                }
+            );
         }
 
         // Block safe zones ride with their block's unit.
@@ -238,7 +250,10 @@ internal static class ToUnits
                     Count(dropped, type);
                     continue;
                 case MyObjectBuilder_SafeZone zone:
-                    if (zone.SafeZoneBlockId == 0 || !blockUnit.TryGetValue(zone.SafeZoneBlockId, out carrier))
+                    if (
+                        zone.SafeZoneBlockId == 0
+                        || !blockUnit.TryGetValue(zone.SafeZoneBlockId, out carrier)
+                    )
                     {
                         problems.Add(
                             $"safe zone {zone.EntityId} (block {zone.SafeZoneBlockId}) of partition {partition}: no unit holds its block"
@@ -246,7 +261,8 @@ internal static class ToUnits
                         continue;
                     }
                     break;
-                case MyObjectBuilder_Character body when body.MovementState != MyCharacterMovementEnum.Died:
+                case MyObjectBuilder_Character body
+                    when body.MovementState != MyCharacterMovementEnum.Died:
                     carrier = Nearest(units, at);
                     if (carrier == null)
                     {
@@ -282,7 +298,9 @@ internal static class ToUnits
                     }
                     break;
                 default:
-                    problems.Add($"{type} {entity.EntityId} of partition {partition}: no rule for this type");
+                    problems.Add(
+                        $"{type} {entity.EntityId} of partition {partition}: no rule for this type"
+                    );
                     continue;
             }
             carrier.Builders.Add(entity);
@@ -325,7 +343,10 @@ internal static class ToUnits
                         unit = unit.Id,
                         partition = unit.Partition,
                         replace = unit.Existing,
-                        grids = builders.OfType<MyObjectBuilder_CubeGrid>().Select(grid => grid.EntityId).ToArray(),
+                        grids = builders
+                            .OfType<MyObjectBuilder_CubeGrid>()
+                            .Select(grid => grid.EntityId)
+                            .ToArray(),
                         members = builders.Select(entity => entity.EntityId).ToArray(),
                         entities = builders.Count,
                         sphere = new[]
@@ -367,7 +388,11 @@ internal static class ToUnits
                 format1UnitsExtended = extended,
                 format1Units = existing.Count,
                 grids = gridCount,
-                seatedGroups = characters.Where(x => x.Kind == "seated").Select(x => x.Unit).Distinct().Count(),
+                seatedGroups = characters
+                    .Where(x => x.Kind == "seated")
+                    .Select(x => x.Unit)
+                    .Distinct()
+                    .Count(),
                 charactersSeated = characters.Count(x => x.Kind == "seated"),
                 charactersAboard = characters.Count(x => x.Kind == "aboard"),
                 charactersLone = lone.Count,
@@ -401,7 +426,9 @@ internal static class ToUnits
     {
         double gap = units
             .Where(unit => unit.Grids.Length != 0)
-            .Select(unit => Math.Max(0, Vector3D.Distance(unit.Sphere.Center, at) - unit.Sphere.Radius))
+            .Select(unit =>
+                Math.Max(0, Vector3D.Distance(unit.Sphere.Center, at) - unit.Sphere.Radius)
+            )
             .DefaultIfEmpty(double.MaxValue)
             .Min();
         return gap switch
@@ -422,7 +449,10 @@ internal static class ToUnits
         double distance = LooseMeters;
         foreach (UnitOut unit in units)
         {
-            double gap = Math.Max(0, Vector3D.Distance(unit.Sphere.Center, at) - unit.Sphere.Radius);
+            double gap = Math.Max(
+                0,
+                Vector3D.Distance(unit.Sphere.Center, at) - unit.Sphere.Radius
+            );
             if (gap <= distance)
                 (best, distance) = (unit, gap);
         }
