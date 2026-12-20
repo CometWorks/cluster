@@ -1031,6 +1031,210 @@ internal static partial class SelfTest
     }
 
     /// <summary>
+    /// SE-2931: two regions, eu (host-1, home) and us (region host host-us). Rotation never drains a node into a spare
+    /// of the other region; without a ready spare of its own region it waits.
+    /// <list type="bullet">
+    /// <item>Hosts file style: each region has a spare and eu's is not ready; the due eu node waits, then takes eu's
+    /// spare once it is ready. Red before SE-2931: the us spare was taken.</item>
+    /// <item>Quasar: every node registers the same machine name (two Quasar hosts on one machine, no
+    /// CLUSTER_NODE_HOST), no region link hosts, and the regions come only from the Gateway's hostRegions lookup. us has
+    /// no spare and its node is due first: it waits instead of draining into eu's spare. Red before the second SE-2931
+    /// fix: the node host was the machine name, so all nodes were one host and the us node drained into eu's spare
+    /// (two-region rehearsal 2026-12-20, 0.3.101).</item>
+    /// </list>
+    /// </summary>
+    private static void TestManagedRotationRegion()
+    {
+        RotationRegionCase(quasar: false);
+        RotationRegionCase(quasar: true);
+    }
+
+    private static void RotationRegionCase(bool quasar)
+    {
+        void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException(
+                    $"managed-rotation-region ({(quasar ? "quasar" : "hosts")}): {what}"
+                );
+        }
+        string root = Path.Combine(
+            Path.GetTempPath(),
+            "cluster-managed-rotation-region-" + Guid.NewGuid()
+        );
+        DateTimeOffset now = DateTimeOffset.UnixEpoch;
+        // Registration order is serving age: the Quasar case registers us first, so its node is due first.
+        (string Node, string Host, bool Spare)[] slots = quasar
+            ?
+            [
+                ("u1", "host-us", false),
+                ("u2", "host-us", false),
+                ("r1", "host-1", false),
+                ("r2", "host-1", false),
+                ("s1", "host-1", true),
+            ]
+            :
+            [
+                ("r1", "host-1", false),
+                ("r2", "host-1", false),
+                ("s1", "host-1", true),
+                ("u1", "host-us", false),
+                ("su", "host-us", true),
+            ];
+        string Endpoint(string node) =>
+            "127.0.0.1:" + (28440 + Array.FindIndex(slots, x => x.Node == node));
+        var deployment = new ManagedDeployment(
+            "deployment-1",
+            Guid.NewGuid(),
+            [
+                .. slots.Select(x => new ManagedSlot(
+                    x.Node,
+                    x.Host,
+                    x.Node,
+                    Endpoint(x.Node),
+                    NodeRole.Regular,
+                    Spare: x.Spare
+                )),
+                new("wa", "host-1", "wa", "127.0.0.1:28449", NodeRole.WA),
+            ]
+        );
+        GatewayRegistry? registry = null;
+        try
+        {
+            registry = new GatewayRegistry(
+                root,
+                Admission,
+                () => now,
+                TimeSpan.FromSeconds(10),
+                managedDeployment: deployment
+            );
+            if (quasar)
+            {
+                GatewayRegistry regions = registry;
+                // As DirectGateway.RegionOfNode: the region relays' hostRegions, else the main relay's region.
+                regions.NodeRegion = node => regions.HostOf(node) == "host-us" ? "us" : "eu";
+            }
+            else
+                registry.RegionLinkHosts = new Dictionary<string, double>(
+                    StringComparer.OrdinalIgnoreCase
+                )
+                {
+                    ["host-us"] = 240,
+                };
+            var requests = new[] { "host-1", "host-us" }
+                .Select(host => new Admin.ExecutorPollRequest(
+                    host,
+                    "executor-" + host,
+                    Guid.NewGuid(),
+                    null,
+                    1,
+                    []
+                )
+                {
+                    DeploymentRevision = deployment.Revision,
+                })
+                .ToArray();
+            for (int i = 0; i < requests.Length; i++)
+                requests[i] = requests[i] with { Lease = registry.PollExecutor(requests[i]).Lease };
+            foreach ((string node, _, _) in slots)
+            {
+                registry.RegisterNode(
+                    Join(node, Endpoint(node), Guid.NewGuid()) with
+                    {
+                        Host = quasar ? "ai" : null,
+                    }
+                );
+                now = now.AddSeconds(1);
+            }
+            registry.RegisterNode(
+                Join("wa", "127.0.0.1:28449", Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                    Host = quasar ? "ai" : null,
+                }
+            );
+            bool s1Ready = true;
+            string? Tick(int seconds)
+            {
+                for (int second = 0; second < seconds; second++)
+                {
+                    now = now.AddSeconds(1);
+                    foreach (
+                        NodeRegistration node in registry!
+                            .Nodes()
+                            .Where(x => x.State is NodeState.Active or NodeState.Closed)
+                    )
+                        registry.Heartbeat(
+                            node.Node,
+                            node.Epoch,
+                            [],
+                            serving: node.Node != "s1" || s1Ready,
+                            deploymentRevision: deployment.Revision,
+                            configurationVerified: true
+                        );
+                    if (second % 5 == 0)
+                        for (int i = 0; i < requests.Length; i++)
+                        {
+                            requests[i] = requests[i] with
+                            {
+                                Sequence = requests[i].Sequence + 1,
+                                Reports = [],
+                            };
+                            registry.PollExecutor(requests[i]);
+                        }
+                    bool idle = registry.RetiringNodes().Length == 0;
+                    registry.NodeControlPass();
+                    if (idle && registry.RetiringNodes() is [string started])
+                        return started;
+                }
+                return null;
+            }
+            Tick(1);
+            Check(
+                registry.Lifecycle().Phase == ClusterPhase.Serving,
+                "the cluster serves: " + registry.Lifecycle().Phase
+            );
+            if (quasar)
+                Check(
+                    registry.HostOf("u1") == "host-us" && registry.HostOf("r1") == "host-1",
+                    $"a node's host is its slot's host, not its machine name: u1 {registry.HostOf("u1")}, r1 {registry.HostOf("r1")}"
+                );
+            else
+            {
+                // eu's spare stops reporting itself serving (as a spare still loading its world does).
+                s1Ready = false;
+                Tick(1);
+            }
+            registry.SetHandoverConfig(
+                new Dictionary<string, string?> { [GatewayRegistry.RotationLifetimeKey] = "300" }
+            );
+            string? recycled = Tick(400);
+            Check(
+                recycled == null && registry.Nodes().Single(x => x.Node == "s1").Spare,
+                $"no recycle onto the other region's spare: {recycled} recycled, spare s1 "
+                    + (registry.Nodes().Single(x => x.Node == "s1").Spare ? "kept" : "taken")
+            );
+            if (!quasar)
+            {
+                s1Ready = true;
+                recycled = Tick(10);
+                Check(
+                    recycled is "r1" or "r2"
+                        && registry.PreferredDrainReceiver(recycled) == "s1"
+                        && registry.Nodes().Single(x => x.Node == "su").Spare,
+                    $"once eu's spare is ready, it takes the eu node's place: {recycled} recycled"
+                );
+            }
+            registry.Flush();
+        }
+        finally
+        {
+            registry?.Dispose();
+            Directory.Delete(root, true);
+        }
+    }
+
+    /// <summary>
     /// SE-214: a managed node the Registry declares Dead while its host still reports the process running (hung, not
     /// crashed) gets a fenced Kill of exactly that incarnation; Gone clears it and the slot respawns after the backoff.
     /// A crash, a node the host knows no epoch of, and a held lease plan no kill, and a second hang backs off longer.

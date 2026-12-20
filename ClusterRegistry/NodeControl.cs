@@ -529,11 +529,18 @@ internal sealed partial class GatewayRegistry
             MarkFailed(record, lost, now);
     }
 
-    /// <summary>The host a node runs on: its record, its own registration, else its slot.</summary>
+    /// <summary>The host a node runs on: its record, its own registration, else its slot. In a managed (Quasar)
+    /// deployment the slot's host comes first (SE-2931): a node registers its machine name unless CLUSTER_NODE_HOST is
+    /// set, which Quasar does not set, while the slots, the region relays and their hostRegions name Quasar's host ids.
+    /// Two Quasar hosts on one machine registered the same name, so every node looked like one host.</summary>
     private string? HostOfNode(string node) =>
-        Control.Live.GetValueOrDefault(node)?.Host
+        (_state.ManagedDeployment != null ? SlotHostOf(node) : null)
+        ?? Control.Live.GetValueOrDefault(node)?.Host
         ?? _state.Nodes.GetValueOrDefault(node)?.Host
-        ?? (
+        ?? SlotHostOf(node);
+
+    private string? SlotHostOf(string node) =>
+        (
             _state.NodePlan.GetValueOrDefault(node)
             ?? _state.NodePlan.Values.FirstOrDefault(x => x.ObservedNode == node)
         )?.Host;

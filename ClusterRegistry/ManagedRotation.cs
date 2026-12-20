@@ -95,12 +95,33 @@ internal sealed partial class GatewayRegistry
             return false;
         string? wait = RecycleWait();
         string? host = HostOfNode(oldest.Node);
+        // SE-2931: only a spare of the rotated node's region takes its place. A spare of another region would move the
+        // node's partitions there, under its players' feet (two-region rehearsal 2026-12-20: an EU node drained into the
+        // US spare, then the US node into the EU spare). Without a ready spare of the region, the rotation waits.
+        foreach (
+            NodeRegistration own in regulars.Where(x =>
+                _state.SpareNodes.Contains(x.Node)
+                && string.Equals(HostOfNode(x.Node), host, StringComparison.OrdinalIgnoreCase)
+            )
+        )
+        {
+            string? why =
+                !own.Serving ? "not serving"
+                : !NodeLeaseLive(own, now) ? "lease not live"
+                : !ManagedNodeReady(own) ? "not proven on the deployment's revision"
+                : null;
+            if (why != null && _rotationSkipLogged.Add($"spare:{own.Node}:{own.Epoch}:{why}"))
+                Console.WriteLine(
+                    $"Rotation: the hot spare {own.Node} of {host} is not ready for {oldest.Node}: {why}"
+                );
+        }
         NodeRegistration? spare = regulars
             .Where(x =>
                 _state.SpareNodes.Contains(x.Node)
                 && x.Serving
                 && NodeLeaseLive(x, now)
                 && ManagedNodeReady(x)
+                && SameRotationRegion(x.Node, oldest.Node)
             )
             .OrderBy(x =>
                 string.Equals(HostOfNode(x.Node), host, StringComparison.OrdinalIgnoreCase) ? 0 : 1
@@ -126,6 +147,22 @@ internal sealed partial class GatewayRegistry
                 + $"({OwnedPartitions(oldest.Node)} partition(s)); hot spare {spare!.Node} takes its place, its slot restarts as the spare"
         );
         return true;
+    }
+
+    /// <summary>SE-2931: the Gateway's region of a node, the one its region tier uses (hosts file, else the region
+    /// relays' hostRegions, else the main relay's region). Null without a Gateway (tests, tools).</summary>
+    internal Func<string, string?>? NodeRegion { get; set; }
+
+    /// <summary>SE-2931: whether two nodes are in one region: by <see cref="NodeRegion"/> when the Gateway gave it,
+    /// else by host (every host that is not a region host is in the home region, a region host is a region of its own).</summary>
+    private bool SameRotationRegion(string a, string b)
+    {
+        if (NodeRegion != null)
+            return string.Equals(NodeRegion(a), NodeRegion(b), StringComparison.OrdinalIgnoreCase);
+        string? ha = HostOfNode(a),
+            hb = HostOfNode(b);
+        return string.Equals(ha, hb, StringComparison.OrdinalIgnoreCase)
+            || !IsRegionHost(ha) && !IsRegionHost(hb);
     }
 
     /// <summary>SE-2248: a partition <paramref name="node"/> owns that a client is on and that is HandoverBlocked, or null.</summary>
