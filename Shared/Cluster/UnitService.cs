@@ -363,11 +363,16 @@ internal static class UnitService
         else if (GhostGrids.Streaming(state.Unit))
             GhostGrids.StopShadow(state.Unit);
         long unit = state.Unit;
-        string role = state.Role;
-        long epoch = state.Epoch;
         // SE-2852: the node's grids follow its role: a node named owner resumes the unit from the newest copy it can
-        // reach, a node that lost it closes what it simulates and drops its stopped copy.
-        GhostGrids.Post(() => GhostGrids.ReconcileUnit(unit, role, epoch));
+        // reach, a node that lost it closes what it simulates and drops its stopped copy. SE-2943: the role is read
+        // when the game thread runs the reconcile, not when it is queued. A flip target queued one as the shadow, its
+        // end marker started the unit before the game thread got to it, and the stale "shadow" closed the grids it
+        // had just started: the unit pass reported the ship ended at its new epoch and the Registry ended it.
+        GhostGrids.Post(() =>
+        {
+            (string role, long epoch) = StateOf(unit);
+            GhostGrids.ReconcileUnit(unit, role, epoch);
+        });
     }
 
     internal static object Status()
