@@ -41,7 +41,8 @@ internal sealed partial class GatewayRegistry
         bool DryRun,
         int Format,
         ConvertedSave[] Saves,
-        string[] Problems
+        string[] Problems,
+        bool Converted = false
     );
 
     private sealed record ConvertedUnit(
@@ -110,23 +111,80 @@ internal sealed partial class GatewayRegistry
             );
             return 2;
         }
-        using var store = new RegistryStore(args[1], typeof(RegistryState));
-        if (!store.HasState())
-            throw new InvalidOperationException("No registry in " + args[1]);
-        RegistryState state = store.Load<RegistryState>();
-        // Before any change: the tracked tables record what is written.
-        store.Attach(state);
-        if (state.CleanShutdown == null)
-            throw new InvalidOperationException(
-                "The registry has no clean shutdown: stop the cluster before converting it"
+        try
+        {
+            using var store = new RegistryStore(args[1], typeof(RegistryState));
+            if (!store.HasState())
+                throw new InvalidOperationException("No registry in " + args[1]);
+            RegistryState state = store.Load<RegistryState>();
+            // Before any change: the tracked tables record what is written.
+            store.Attach(state);
+            if (state.CleanShutdown == null)
+                throw new InvalidOperationException(
+                    "The registry has no clean shutdown: stop the cluster before converting it"
+                );
+            if (state.UnitFormat >= 2)
+                return AlreadyConverted(state, args[0], args[2]);
+            return args[0] == "plan"
+                ? ConvertPlan(state, args[2])
+                : ConvertApply(store, state, args[2]);
+        }
+        catch (Exception e)
+            when (args[0] == "plan" && e is InvalidOperationException or InvalidDataException)
+        {
+            // A refused plan still leaves a plan file that says why, for a caller that reads only the plan.
+            Console.WriteLine("plan: refused: " + e.Message);
+            File.WriteAllText(
+                args[2],
+                JsonSerializer.Serialize(
+                    new
+                    {
+                        saves = Array.Empty<object>(),
+                        problems = new[] { "refused: " + e.Message },
+                    }
+                )
             );
-        if (state.UnitFormat >= 2)
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// An update of a cluster converted before, the normal case once the world is on units: the plan says there is
+    /// nothing to do (format 2, no save), to-units passes it on, and apply of that output changes nothing. Apply of any
+    /// other output is refused: the world is converted already.
+    /// </summary>
+    private static int AlreadyConverted(RegistryState state, string step, string path)
+    {
+        string what =
+            $"already converted (unit format {state.UnitFormat}, {state.Units.Count} units, {state.Partitions.Count} partitions): nothing to do";
+        if (step == "plan")
+        {
+            File.WriteAllText(
+                path,
+                JsonSerializer.Serialize(
+                    new
+                    {
+                        format = state.UnitFormat,
+                        converted = true,
+                        saves = Array.Empty<object>(),
+                        problems = Array.Empty<string>(),
+                    },
+                    new JsonSerializerOptions { WriteIndented = true }
+                )
+            );
+            Console.WriteLine("plan: " + what);
+            return 0;
+        }
+        string resultPath = Path.Combine(path, "result.json");
+        ConvertResult? result = File.Exists(resultPath)
+            ? JsonSerializer.Deserialize<ConvertResult>(File.ReadAllText(resultPath), ConvertJson)
+            : null;
+        if (result is not { Converted: true })
             throw new InvalidOperationException(
                 $"The registry is already in unit format {state.UnitFormat}"
             );
-        return args[0] == "plan"
-            ? ConvertPlan(state, args[2])
-            : ConvertApply(store, state, args[2]);
+        Console.WriteLine("apply: " + what);
+        return 0;
     }
 
     private static int ConvertPlan(RegistryState state, string planPath)

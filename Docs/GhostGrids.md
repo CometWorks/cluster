@@ -544,7 +544,10 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
   were captured in. It turns `unit.placement` on and `partitions.enabled` off (see "Units only"), and stamps the registry unit
   format 2. The world folder's `catalog-seed.json` stays: the converter only sees the Registry and the saves, and a
   node with partitions off skips the seed. A registry in a newer format than the
-  build knows is refused at start, and a format 2 one isn't converted again.
+  build knows is refused at start, and a format 2 one isn't converted again: on it, the
+  plan answers "already converted: nothing to do" with a plan of no saves, to-units passes that on and apply of its
+  output changes nothing, so a deploy hook can run the three steps on every update. Apply of any other output to it is
+  refused. A plan that fails prints its reason and writes it into the plan file's `problems`.
 
 The live Octahedron backup of 2026-12-20 03:12Z (2728 partition saves) converted with 0 problems into 4220 units
 holding all 5491 grids: 4781 physical groups, of which 561 rest links joined grids into 194 units. 73 bodies were

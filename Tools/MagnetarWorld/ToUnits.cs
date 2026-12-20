@@ -60,7 +60,8 @@ internal static class ToUnits
         PlanBody[] Bodies = null,
         double LooseMeters = 1000,
         double RestJoinMeters = 1,
-        double RestSpeedCms = 50
+        double RestSpeedCms = 50,
+        int Format = 0
     );
 
     private sealed class UnitOut
@@ -106,6 +107,27 @@ internal static class ToUnits
             JsonSerializer.Deserialize<Plan>(File.ReadAllText(planPath), Json)
             ?? throw new InvalidDataException("Empty plan " + planPath);
         Directory.CreateDirectory(output);
+        if (plan.Format >= 2)
+        {
+            // An update of a cluster converted before: the plan says so, and there is nothing to split.
+            File.WriteAllText(
+                Path.Combine(output, "result.json"),
+                JsonSerializer.Serialize(
+                    new
+                    {
+                        dryRun,
+                        format = 2,
+                        converted = true,
+                        saves = Array.Empty<object>(),
+                        problems = Array.Empty<string>(),
+                        counts = new { saves = 0, units = 0 },
+                    },
+                    new JsonSerializerOptions { WriteIndented = true }
+                )
+            );
+            Console.WriteLine($"already converted (unit format {plan.Format}): nothing to do");
+            return 0;
+        }
         var problems = new List<string>();
         var saves = new List<object>();
         var units = new List<UnitOut>();

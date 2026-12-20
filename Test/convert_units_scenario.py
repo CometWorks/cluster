@@ -28,7 +28,8 @@ to-units`` (a dry run first, then the real one) and ``--convert-units apply``. C
   home without a body get none;
 - the registry is in unit format 2 with no partition row, catalogued save, offline row or manifest entry left, and
   every partition save is archived;
-- a second apply is refused;
+- a second plan, to-units and apply pass with nothing to do and change nothing, apply of a real output is refused, and
+  a failing plan prints its reason and writes it into the plan file;
 - apply parks the unit simulated at the stop;
 - the cluster starts on it warm (the stop marker names every unit), every station and the lounge are offline unit
   rows, no node holds them, and a load names node-2, which builds both grids of the rotor station and runs its
@@ -476,13 +477,92 @@ def scenario(bench) -> None:
             }
         ),
     )
+    # An update of the converted cluster runs the three steps again (the deploy hook does on every update): nothing to
+    # do, every step passes, and the registry stays as it is.
+    converted = registry_counts(registry)
+    second = work / "second"
+    second.mkdir(exist_ok=True)
     again = tool(
-        bench, ["--convert-units", "plan", str(registry), str(plan)], "registry"
+        bench,
+        ["--convert-units", "plan", str(registry), str(second / "plan.json")],
+        "registry",
+    )
+    replan = (
+        json.loads((second / "plan.json").read_text())
+        if (second / "plan.json").is_file()
+        else {}
+    )
+    redo = tool(
+        bench, ["to-units", str(second / "plan.json"), str(second / "out")], "world"
+    )
+    redone = (
+        json.loads((second / "out/result.json").read_text())
+        if (second / "out/result.json").is_file()
+        else {}
+    )
+    reapply = tool(
+        bench,
+        ["--convert-units", "apply", str(registry), str(second / "out")],
+        "registry",
     )
     bench.check(
-        "a converted registry is refused",
-        again.returncode != 0 and "unit format 2" in again.stderr + again.stdout,
-        again.stderr.strip()[-300:],
+        "a second conversion of the converted registry: plan, to-units and apply pass with nothing to do, and the"
+        " registry is unchanged",
+        again.returncode == 0
+        and "already converted" in again.stdout
+        and replan.get("converted") is True
+        and replan.get("saves") == []
+        and replan.get("problems") == []
+        and redo.returncode == 0
+        and redone.get("converted") is True
+        and redone.get("problems") == []
+        and reapply.returncode == 0
+        and "nothing to do" in reapply.stdout
+        and registry_counts(registry) == converted,
+        json.dumps(
+            {
+                "plan": (again.returncode, again.stdout.strip()[-200:]),
+                "toUnits": (redo.returncode, redo.stdout.strip()[-200:]),
+                "apply": (
+                    reapply.returncode,
+                    (reapply.stdout + reapply.stderr).strip()[-200:],
+                ),
+            }
+        ),
+    )
+    stale = tool(
+        bench,
+        ["--convert-units", "apply", str(registry), str(work / "out")],
+        "registry",
+    )
+    bench.check(
+        "apply of a real conversion's output to the converted registry is refused",
+        stale.returncode != 0 and "unit format 2" in stale.stderr,
+        stale.stderr.strip()[-300:],
+    )
+    # A plan that fails says why on its output and in the plan file, which is all a caller like the deploy hook reads.
+    (work / "no-registry").mkdir(exist_ok=True)
+    failed = tool(
+        bench,
+        [
+            "--convert-units",
+            "plan",
+            str(work / "no-registry"),
+            str(second / "failed.json"),
+        ],
+        "registry",
+    )
+    reason = (
+        json.loads((second / "failed.json").read_text())
+        if (second / "failed.json").is_file()
+        else {}
+    )
+    bench.check(
+        "a failing plan prints its reason and writes it into the plan's problems",
+        failed.returncode != 0
+        and "plan: refused: No registry in" in failed.stdout
+        and any("No registry in" in p for p in reason.get("problems") or []),
+        json.dumps({"stdout": failed.stdout.strip()[-300:], "plan": reason}),
     )
 
     bench.cluster.start()
