@@ -40,7 +40,10 @@ internal sealed partial class ClusterControlServer
         // lobbyPartition=v1: report ready only once the station is the only member of its partition.
         bool Dedicated = false,
         long Character = 0,
-        long Identity = 0
+        long Identity = 0,
+        // lobbyUnit=v1, move: the unit the Gateway located the grid in and its unit epoch then.
+        long Unit = 0,
+        long UnitEpoch = 0
     );
 
     private sealed record LobbyResult(
@@ -56,8 +59,16 @@ internal sealed partial class ClusterControlServer
         // locate: the grid is a station already, so a move does not convert it.
         bool Static = false,
         // lobbySpawn=v1, ready: which respawn block guests would land at, so setting the lobby reports it.
-        LobbySpawnState Spawn = null
+        LobbySpawnState Spawn = null,
+        // lobbyUnit=v1: the grid's unit and its epoch here (0 for a partition member), and the stamp taken when this
+        // node placed the station, which the unit's save must be newer than before the Gateway accepts it.
+        long Unit = 0,
+        long UnitEpoch = 0,
+        long MoveStamp = 0
     );
+
+    /// <summary>Game thread: the stamp taken when this node last created or moved each lobby station.</summary>
+    private static readonly Dictionary<long, long> m_lobbyPlaced = new();
 
     private static readonly JsonSerializerOptions LobbyJson = new(JsonSerializerDefaults.Web);
     private const int MaximumBlueprintBytes = 1024 * 1024;
@@ -208,6 +219,7 @@ internal sealed partial class ClusterControlServer
                 try
                 {
                     grid = CreateLobbyStation(request);
+                    m_lobbyPlaced[grid.EntityId] = GhostGrids.NextStamp();
                 }
                 catch (Exception invalid) when (invalid is InvalidDataException or XmlException)
                 {
@@ -254,6 +266,9 @@ internal sealed partial class ClusterControlServer
         // A move converts a ship to a station itself; every other mode needs a station already.
         if (!grid.IsStatic && request.Mode != "move")
             return new("invalid", "The anchor must be a live, static station grid.");
+        // lobbyUnit=v1: a grid of a unit takes the unit path.
+        if (UnitService.UnitOf(grid.EntityId) is var unit and not 0)
+            return ApplyUnitLobby(grid, unit, request);
         var position = grid.PositionComp.GetPosition();
         ulong partition = m_partitions.Holder(grid.EntityId);
         if (request.Partition != 0 && partition != request.Partition)
@@ -309,6 +324,70 @@ internal sealed partial class ClusterControlServer
             Spawn: status == "ready" ? AdminSafeZones.EvaluateLobbySpawn(grid) : null
         );
     }
+
+    /// <summary>
+    /// lobbyUnit=v1: the station is a grid of <paramref name="unit"/>. This node owns it while it simulates the unit and
+    /// has taken no flip grant. A move needs the unit at the epoch the Gateway located it at. The station is ready once
+    /// it is the only grid of its unit; the Gateway then waits for a save of the unit newer than
+    /// <see cref="LobbyResult.MoveStamp"/>.
+    /// </summary>
+    private static LobbyResult ApplyUnitLobby(MyCubeGrid grid, long unit, LobbyRequest request)
+    {
+        long epoch = UnitService.StateOf(unit).Epoch;
+        bool settled = SimulatesSettled(unit);
+        if (request.Mode == "move")
+        {
+            if (!settled || request.Unit != unit || request.UnitEpoch != epoch)
+                return new(
+                    "conflict",
+                    "The station needs its unit simulated on this node, at the located epoch, before moving."
+                );
+            return MoveLobbyStation(grid, request);
+        }
+        string status = "pending",
+            reason = "Waiting for the station's unit to settle on this node.";
+        if (settled && request.Dedicated && !AloneInUnit(grid, unit))
+            reason = "Waiting for the station to be the only grid of its unit.";
+        else if (settled)
+        {
+            status = "ready";
+            reason = null;
+        }
+        var position = grid.PositionComp.GetPosition();
+        return new(
+            status,
+            reason,
+            grid.EntityId,
+            0,
+            0,
+            grid.DisplayName,
+            position.X,
+            position.Y,
+            position.Z,
+            Spawn: status == "ready" ? AdminSafeZones.EvaluateLobbySpawn(grid) : null,
+            Unit: unit,
+            UnitEpoch: epoch,
+            MoveStamp: m_lobbyPlaced.GetValueOrDefault(grid.EntityId)
+        );
+    }
+
+    /// <summary>lobbyUnit=v1: this node simulates <paramref name="unit"/> and is not handing it over.</summary>
+    internal static bool SimulatesSettled(long unit) =>
+        UnitService.StateOf(unit) is (UnitNodeState.Sim, > 0)
+        && UnitService.FlipOf(unit).Grant == 0;
+
+    /// <summary>The station is the only grid of its unit, and nothing is docked or attached to it.</summary>
+    private static bool AloneInUnit(MyCubeGrid grid, long unit) =>
+        UnitService.GridCountOf(unit) == 1
+        && MyCubeGridGroups.Static.Physical.GetGroupNodes(grid).All(linked => linked == grid);
+
+    /// <summary>Game thread: this node owns the lobby station and it is not moving: it simulates the station's unit
+    /// (lobbyUnit=v1), or owns the station's partition and the station is not frozen for a handover.</summary>
+    internal static bool OwnsLobbyStation(MyCubeGrid grid) =>
+        UnitService.UnitOf(grid.EntityId) is var unit and not 0
+            ? SimulatesSettled(unit)
+            : !ClusterRuntime.IsFrozen(grid.EntityId)
+                && OwnedGeneration(StandingPartitionOfEntity(grid.EntityId)) != 0;
 
     // Leave room for characters standing on the station or flying alongside it.
     private const double MoveClearanceMetres = 250;
@@ -393,6 +472,8 @@ internal sealed partial class ClusterControlServer
         grid.Teleport(matrix);
         if (Vector3D.DistanceSquared(grid.PositionComp.GetPosition(), target) > 1)
             return new("conflict", "The station did not reach the requested position.");
+        // A unit save captured after this stamp holds the station at its new site.
+        m_lobbyPlaced[grid.EntityId] = GhostGrids.NextStamp();
         return new("pending", "Waiting for a registered save at the new location.");
     }
 
@@ -452,6 +533,26 @@ internal sealed partial class ClusterControlServer
             || grid.MarkedForClose
         )
             return new("missing", "The grid is not on this node.");
+        if (UnitService.UnitOf(grid.EntityId) is var unit and not 0)
+        {
+            // lobbyUnit=v1: the node that simulates the grid's unit owns it.
+            var at = grid.PositionComp.GetPosition();
+            bool settled = SimulatesSettled(unit);
+            return new(
+                settled ? "owned" : "busy",
+                settled ? null : "The grid's unit is changing owner.",
+                grid.EntityId,
+                0,
+                0,
+                grid.DisplayName,
+                at.X,
+                at.Y,
+                at.Z,
+                grid.IsStatic,
+                Unit: unit,
+                UnitEpoch: UnitService.StateOf(unit).Epoch
+            );
+        }
         ulong partition = m_partitions.Holder(grid.EntityId);
         uint generation = partition == 0 ? 0 : m_persistence.OwnedGeneration(partition);
         if (generation == 0)

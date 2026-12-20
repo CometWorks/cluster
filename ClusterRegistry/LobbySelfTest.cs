@@ -286,6 +286,292 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>
+    /// lobbyUnit=v1 (SE-2945): the lobby station as a grid of a unit. A node reply that names the unit is accepted only
+    /// from the node simulating it at the reply's epoch and once the unit's save is newer than the placement; the anchor
+    /// then records the unit and lobby mode follows it. The status reads its owner and state from the unit row, guests
+    /// route to that node, an offline lobby unit is loaded again, and placement's lobby pin keeps it on its node or
+    /// moves it off a retiring one.
+    /// </summary>
+    private static void TestLobbyUnit()
+    {
+        string dir = Directory.CreateTempSubdirectory("lobby-unit-").FullName;
+        TextWriter console = Console.Out;
+        Console.SetOut(TextWriter.Null);
+        try
+        {
+            const long station = 9001;
+            using var r = new GatewayRegistry(dir, Admission);
+            var authority = r.RegisterNode(
+                Join("wa", "127.0.0.1:" + FreeUdpPort(), Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                }
+            );
+            NodeRegistration Node(string name)
+            {
+                var node = r.RegisterNode(
+                    Join(name, "127.0.0.1:" + FreeUdpPort(), Guid.NewGuid()) with
+                    {
+                        ControlEndpoint = "http://localhost:1",
+                    }
+                );
+                r.Heartbeat(node.Node, node.Epoch, []);
+                return node;
+            }
+            var a = Node("a");
+            var b = Node("b");
+            r.CreateUnit(station, a.Node);
+            Assert(r.LobbyUnit() == 0);
+
+            // A move of the station: the node reports it ready in its unit at epoch 1, placed at stamp 100.
+            var op = r.BeginAdminOperation("lobby-set", "unit", "admin", "unit", null, out _);
+            r.ReserveLobby(op, new(0, station, Position: new(1e7, 0, 0)));
+            var moving = r.PendingLobby!;
+            var ready = new LobbyNodeReply(
+                "ready",
+                station,
+                0,
+                0,
+                "Hall",
+                1e7,
+                0,
+                0,
+                null,
+                Static: true,
+                Unit: station,
+                UnitEpoch: 1,
+                MoveStamp: 100
+            );
+            Assert(!r.AcceptLobby(moving, a, ready));
+            moving = r.MarkLobbyDispatched(moving);
+            // No save yet, then only a save from before the move: the station would come back at its old site.
+            Assert(!r.AcceptLobby(moving, a, ready));
+            r.SaveUnit(station, a.Node, a.Epoch, 50, DateTime.UtcNow.Ticks, 1, [1]);
+            Assert(!r.AcceptLobby(moving, a, ready));
+            r.SaveUnit(station, a.Node, a.Epoch, 150, DateTime.UtcNow.Ticks, 1, [1]);
+            // The wrong unit epoch, another node, or another unit is refused.
+            Assert(!r.AcceptLobby(moving, a, ready with { UnitEpoch = 2 }));
+            Assert(!r.AcceptLobby(moving, b, ready));
+            Assert(!r.AcceptLobby(moving, a, ready with { Unit = station + 1 }));
+            Assert(r.OwnsLobbyGrid(a, ready) && !r.OwnsLobbyGrid(b, ready));
+            Assert(r.AcceptLobby(moving, a, ready));
+            var result = r.AdminOperationView(op.OperationId)!.Result!;
+            Assert(
+                result["unit"] == "9001" && result["partition"] == "0" && result["x"] == "10000000"
+            );
+            Assert(
+                r.LobbyStatus()
+                    is {
+                        Owner: "a",
+                        State: "assigned",
+                        Anchor: { Unit: station, Partition: 0, Dedicated: true, MoveRevision: 1 },
+                    }
+            );
+            Assert(r.LobbyUnit() == station && r.LobbyPartition() == 0);
+
+            // Guests route to the node simulating the unit, without a partition.
+            var report = new AccessLobbyReport(
+                station,
+                authority.AuthorityGeneration,
+                new(1e7, 2, 0),
+                MoveRevision: 1
+            );
+            r.Heartbeat(a.Node, a.Epoch, [], liveness: true, accessLobby: report);
+            Assert(
+                r.ResolveAccessLobby(5) is { Route: { Partition: 0, Node: "a" } route }
+                    && route.Endpoint == a.Endpoint
+            );
+            Assert(r.AccessLobbyLanding() is { X: 1e7, Y: 2 });
+
+            // A handover in progress makes a unit reply unowned and the lobby unready until it settles.
+            const long other = 9002;
+            r.CreateUnit(other, a.Node);
+            Assert(r.LiveUnitsServed());
+            r.GrantUnit(other, b.Node);
+            Assert(!r.OwnsLobbyGrid(a, ready with { Unit = other }) && !r.LiveUnitsServed());
+
+            // Lobby mode follows the station into another unit (a merge or split), and back.
+            Assert(!r.FollowLobbyUnit(station + 7, other) && !r.FollowLobbyUnit(station, 404));
+            Assert(r.FollowLobbyUnit(station, other) && r.LobbyUnit() == other);
+            Assert(r.FollowLobbyUnit(station, station) && r.LobbyUnit() == station);
+            Assert(r.LobbyStatus().Revision == 1);
+
+            // Placement's lobby pin: the owner while it serves, the first serving node once it retires.
+            using var gateway = LobbyGateway(r);
+            Assert(gateway.LobbyPinOf(station) == "a" && gateway.LobbyPinOf(other) == null);
+            var row = r.UnitOwner(station)!;
+            Assert(DirectGateway.LobbyPin(row, ["a", "b"]) == "a");
+            Assert(
+                DirectGateway.LobbyPin(row, ["b"]) == "b" && DirectGateway.LobbyPin(row, []) == "a"
+            );
+            var served = new HashSet<string> { "a", "b" };
+            Assert(
+                DirectGateway.DecidePinned(row, "a", null, served).Move
+                    == DirectGateway.UnitMove.None
+            );
+            Assert(
+                DirectGateway.DecidePinned(row, DirectGateway.LobbyPin(row, ["b"]), null, served)
+                    is { Move: DirectGateway.UnitMove.Grant, Node: "b" }
+            );
+            r.BeginRetiring(["a"], "self-test");
+            Assert(gateway.LobbyPinOf(station) == "b");
+
+            // Offline: the status says so, a lookup names the unit, and the lobby worker loads it on its pin.
+            long unload = r.UnloadUnit(station);
+            r.SaveUnit(
+                station,
+                a.Node,
+                a.Epoch,
+                200,
+                DateTime.UtcNow.Ticks,
+                1,
+                [1],
+                sphere: [1e7, 0, 0, 50]
+            );
+            r.UnitHeartbeat(
+                a.Node,
+                a.Epoch,
+                [new UnitReport(station, UnitReport.Parked, 1, Offer: new UnitOffer(unload, 200))]
+            );
+            Assert(r.UnitOwner(station)!.Offline);
+            Assert(r.LobbyStatus() is { Owner: null, State: "offline", Spawn: null });
+            Assert(r.OfflineUnitHolding(station) == station && r.OfflineUnitHolding(other) == null);
+            Assert(DirectGateway.LobbyPin(r.UnitOwner(station)!, ["b"]) == "b");
+            Assert(
+                DirectGateway.DecidePinned(r.UnitOwner(station)!, "b", null, served)
+                    is { Move: DirectGateway.UnitMove.Load, Node: "b" }
+            );
+            Assert(r.UnitObstacles() is null); // the other unit is online without a measured place
+            r.UnitHeartbeat(
+                a.Node,
+                a.Epoch,
+                [new UnitReport(other, UnitReport.Sim, 1, Place: new UnitPlace(5, 0, 0, 20, false))]
+            );
+            Assert(
+                r.UnitObstacles() is { Length: 2 } spheres
+                    && spheres.Any(x => x.X == 1e7 && x.Radius == 50)
+                    && spheres.Any(x => x.X == 5 && x.Radius == 20)
+            );
+            gateway.KeepLobbyAwake();
+            Assert(
+                r.UnitOwner(station) is { Offline: false, Owner.Node: "b" }
+                    && r.LobbyStatus() is { Owner: "b", State: "assigned" }
+            );
+
+            // A grid in an offline unit that is not named after it is found by its respawn points.
+            const long hall = 9003,
+                annex = 9100;
+            r.CreateUnit(hall, b.Node);
+            r.ReportUnitRespawns(
+                b.Node,
+                hall,
+                $"[{{\"GridEntityId\":{annex},\"RespawnEntityId\":9101}}]"
+            );
+            long parked = r.UnloadUnit(hall);
+            r.SaveUnit(
+                hall,
+                b.Node,
+                b.Epoch,
+                300,
+                DateTime.UtcNow.Ticks,
+                2,
+                [1],
+                sphere: [0, 0, 0, 9]
+            );
+            r.UnitHeartbeat(
+                b.Node,
+                b.Epoch,
+                [new UnitReport(hall, UnitReport.Parked, 1, Offer: new UnitOffer(parked, 300))]
+            );
+            Assert(r.OfflineUnitHolding(annex) == hall && r.HasOfflineUnits());
+
+            // A station placed into a partition becomes a unit of its own, in a world of units only.
+            var create = r.BeginAdminOperation(
+                "lobby-set",
+                "create",
+                "admin",
+                "create",
+                null,
+                out _
+            );
+            r.ReserveLobby(
+                create,
+                new(1, BlueprintXml: "<Definitions/>", Position: new(3e7, 0, 0))
+            );
+            var building = r.MarkLobbyDispatched(r.PendingLobby!);
+            var partition = r.ClaimPartition(31, b.Node, b.Epoch, 0);
+            var placed = new LobbyNodeReply(
+                "pending",
+                building.Grid,
+                31,
+                partition.Generation,
+                "New",
+                3e7,
+                0,
+                0,
+                "Waiting for the station to split into its own partition."
+            );
+            Assert(!r.MakeLobbyUnit(building, b, placed));
+            SetUnitFormat(r, 1);
+            Assert(!r.MakeLobbyUnit(building, b, placed with { X = 0 }));
+            Assert(!r.MakeLobbyUnit(building, a, placed));
+            Assert(r.MakeLobbyUnit(building, b, placed));
+            Assert(r.UnitOwner(building.Grid) is { Owner.Node: "b", Epoch: 1 });
+            Assert(!r.MakeLobbyUnit(building, b, placed));
+            r.RejectLobby(building, "placement_unconfirmed", "self-test");
+
+            // The anchor and its unit survive a restart.
+            r.Dispose();
+            using var reopened = new GatewayRegistry(dir, Admission);
+            Assert(
+                reopened.LobbyStatus().Anchor is { Unit: station, Partition: 0, Name: "Hall" }
+                    && reopened.LobbyUnit() == station
+            );
+        }
+        finally
+        {
+            Console.SetOut(console);
+            Directory.Delete(dir, true);
+        }
+    }
+
+    /// <summary>A DirectGateway on <paramref name="registry"/>, for the lobby worker's unit passes.</summary>
+    private static DirectGateway LobbyGateway(GatewayRegistry registry)
+    {
+        var options = new GatewayOptions(
+            new(System.Net.IPAddress.Loopback, FreeUdpPort()),
+            new(System.Net.IPAddress.Loopback, FreeUdpPort()),
+            new(System.Net.IPAddress.Loopback, FreeTcpPort()),
+            false,
+            null,
+            null,
+            null,
+            null,
+            TimeSpan.FromMinutes(10),
+            Admission,
+            null,
+            []
+        );
+        var gateway = new DirectGateway(options);
+        typeof(DirectGateway)
+            .GetField(
+                "_registry",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance
+            )!
+            .SetValue(gateway, registry);
+        return gateway;
+    }
+
+    /// <summary>Marks the registry as converted into units, as <c>--convert-units apply</c> does.</summary>
+    private static void SetUnitFormat(GatewayRegistry registry, int format)
+    {
+        const System.Reflection.BindingFlags flags =
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        object state = typeof(GatewayRegistry).GetField("_state", flags)!.GetValue(registry)!;
+        state.GetType().GetProperty("UnitFormat")!.SetValue(state, format);
+    }
+
     private static void TestLobbySiteCandidates()
     {
         // Nothing to clear: the origin comes first, then the +X axis at 150 km.
