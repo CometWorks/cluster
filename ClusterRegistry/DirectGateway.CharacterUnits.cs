@@ -109,6 +109,9 @@ internal sealed partial class DirectGateway
         // A hop the target never got a body of: the source keeps the body if the hop fails.
         bool hopKept = follow.Grant < 0;
         var arrived = new StrongBox<bool>();
+        // CharacterUnits HoldSendJoin: a join waits from here until the target reports the body.
+        if (hopKept)
+            registry.CharacterMoveStarted(follow.Client);
         try
         {
             // A hop: the source keeps the session of the body as sent from now on, as at a flip's T.
@@ -179,6 +182,8 @@ internal sealed partial class DirectGateway
         }
         finally
         {
+            if (hopKept)
+                registry.CharacterMoveEnded(follow.Client, arrived.Value ? follow.Target : null);
             _characterFollows.TryRemove(follow.Client, out _);
             _characterFollowLog.Enqueue(
                 new

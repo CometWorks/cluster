@@ -66,7 +66,7 @@ The constants switch off a rule the code has, to show it is needed:
 | `MarkSent` | the source keeps the session of a body it sent away at T, until the Gateway moves it | `CharacterUnits.Sent`, reported as `Transit` |
 | `HoldStaleJoin` | a join waits until the Registry has heard of the body since the client's last session ended | `CharacterUnitRow.LeftAt`, `CharacterLeftHold` |
 | `WaitResumed` | a load from the save waits until no unit is in a flip, none is left on the lost node, and every serving node has sent a heartbeat since the unit owners last changed | `LoadSavedBody`: `Grant`, `Owner.Node`, `_characterLoadMarks`, `Heard` |
-| `HoldSendJoin` | proposed (SE-2943): a join waits while the Gateway sends the body alone, and after the send until the target reported the body. FALSE is the code: the join waits only once the source's heartbeat reported the body in transit | none yet |
+| `HoldSendJoin` | SE-2943: a join waits while the Gateway sends the body alone, and after the send until the target reported the body. FALSE: the join waits only once the source's heartbeat reported the body in transit (the code before the fix) | `CharacterMoveStarted` at the start of `MoveBodyAlone` and of a hop in `FollowBody`, `CharacterMoveEnded` at their end (the target once the body arrived, else none), `ResolveCharacterRoute`: busy while the move runs, then until a report from the target newer than the move, at most `CharacterLeftHold` |
 
 `MaxSends` bounds the sends of a body alone (0 in the configurations from before SE-2943).
 
@@ -96,7 +96,7 @@ the counts in the table above are from an older version of the model.
 | --- | --- | --- | --- | --- |
 | `SendValidated` | 3 nodes, 1 send, 1 flip, no unload or death, `HoldSendJoin` | pass | 6,741,202, 1,052,954 | 16 s |
 | `SendValidatedLarge` (manual) | 3 nodes, 1 send, 1 of each fault, `HoldSendJoin` | pass | 916,849,809, 118,279,074 | 796 s |
-| `SendJoinBeforeReport` | as `SendValidatedLarge`, `HoldSendJoin` off (the code) | `NoFork` violated | 9,412, 3,799 | 1 s |
+| `SendJoinBeforeReport` | as `SendValidatedLarge`, `HoldSendJoin` off (the code before the fix) | `NoFork` violated | 9,412, 3,799 | 1 s |
 | `SendValidatedLive` (manual) | 2 nodes, 1 send, 2 flips, no unload or death, liveness | pass | 5,019,125, 813,069 | 136 s |
 
 ## Findings
@@ -138,8 +138,7 @@ the counts in the table above are from an older version of the model.
   names n1 and the join goes there; n1 has no body for the player and shows the respawn screen while the body
   arrives on n2. The same happens after the send when it finished within one heartbeat: the row names n1 until n2
   reports the body. `ResolveCharacterRoute` holds a join only on the row's `Transit`, which comes from the source's
-  heartbeat, and the Gateway's routing does not look at `_characterFollows`. The proposed fix, `HoldSendJoin`, passes:
-  the Registry holds the client's join while its body is being sent and, after the send, until a report newer than
-  it, as `CharacterSessionEnded` does after a log-off (calling it at the start and at the end of `MoveBodyAlone` would
-  do). An online player's session stays on the source until `CarryBody` moves it, so only a join (a reconnect or a
-  logged-off player) hits this.
+  heartbeat, and the Gateway's routing did not look at `_characterFollows`. The fix, `HoldSendJoin`, passes: the
+  Registry holds the client's join while its body is being sent and, after the send, until the target reports it
+  (`CharacterMoveStarted`, `CharacterMoveEnded`; self-test `character-send-join-hold`). An online player's session
+  stays on the source until `CarryBody` moves it, so only a join (a reconnect or a logged-off player) hits this.

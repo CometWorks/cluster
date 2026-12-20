@@ -190,6 +190,30 @@ internal sealed partial class GatewayRegistry
         }
     }
 
+    /// <summary>
+    /// SE-2943 (CharacterUnits HoldSendJoin): the Gateway moves the client's body alone (a send or a hop). The row names
+    /// the source until the source's heartbeat reports the body in transit, and after the move until the target reports
+    /// it, so a join in between went to a node without the body: the respawn screen there, the body on the target. A
+    /// join waits while the move runs and, once the body arrived, for a report from the target newer than the move.
+    /// </summary>
+    internal void CharacterMoveStarted(ulong client) =>
+        _characterMoves[client] = (null, _clock().ToUnixTimeMilliseconds());
+
+    /// <summary>The move of <see cref="CharacterMoveStarted"/> ended: the body is on <paramref name="target"/>, or (null)
+    /// it stayed on the source, whose row stands.</summary>
+    internal void CharacterMoveEnded(ulong client, string? target)
+    {
+        if (target == null)
+            _characterMoves.TryRemove(client, out _);
+        else
+            _characterMoves[client] = (target, _clock().ToUnixTimeMilliseconds());
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<
+        ulong,
+        (string? Target, long SinceMs)
+    > _characterMoves = new();
+
     internal CharacterUnitRow? CharacterUnitOf(ulong client)
     {
         lock (_lock)
@@ -270,6 +294,21 @@ internal sealed partial class GatewayRegistry
             throw new RegistryBusyException(
                 $"Client {client} character: waiting for its body's report since its last session ended"
             );
+        if (_characterMoves.TryGetValue(client, out (string? Target, long SinceMs) move))
+        {
+            if (move.Target == null)
+                throw new RegistryBusyException(
+                    $"Client {client} character: its body is being moved alone"
+                );
+            if (
+                (row.Node != move.Target || row.At < move.SinceMs)
+                && nowMs - move.SinceMs < CharacterLeftHold.TotalMilliseconds
+            )
+                throw new RegistryBusyException(
+                    $"Client {client} character: waiting for {move.Target}'s report of the body it was sent"
+                );
+            _characterMoves.TryRemove(client, out _);
+        }
         if (row.Dead)
         {
             // A dead player has no body to fork: its last node if it serves, else anywhere.

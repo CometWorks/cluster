@@ -220,6 +220,8 @@ internal sealed partial class DirectGateway
         long switchedMs = -1;
         bool sent = false;
         NodeRegistration? source = null;
+        // CharacterUnits HoldSendJoin: a join waits from here until the target reports the body.
+        registry.CharacterMoveStarted(follow.Client);
         try
         {
             source = ControlNode(registry, follow.Source);
@@ -260,6 +262,7 @@ internal sealed partial class DirectGateway
         }
         finally
         {
+            registry.CharacterMoveEnded(follow.Client, arrived.Value ? follow.Target : null);
             _characterFollows.TryRemove(follow.Client, out _);
             _characterFollowLog.Enqueue(
                 new

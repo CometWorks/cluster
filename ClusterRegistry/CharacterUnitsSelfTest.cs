@@ -132,6 +132,46 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>SE-2943 (CharacterUnits SendJoinBeforeReport): a join waits while the Gateway moves the body alone and,
+    /// once the body arrived, until the target reports it. The row named the source until then, and a join went to a
+    /// node without the body: the respawn screen there while the body sat on the target.</summary>
+    private static void TestCharacterSendJoinHold()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, "two", Body(bed.NowMs, online: false));
+        UnitAssert(RouteNode(bed) == "two", "the logged-off body is on two");
+
+        bed.Registry.CharacterMoveStarted(CharacterClient);
+        UnitAssert(Holds(bed), "a join waits while the body is being sent");
+        bed.Pass(TimeSpan.FromSeconds(1));
+        bed.Registry.CharacterMoveEnded(CharacterClient, "three");
+        UnitAssert(Holds(bed), "and after the send until the target reports the body");
+        Report(bed, "two", Body(bed.NowMs, online: false));
+        UnitAssert(Holds(bed), "a report from the source doesn't release it");
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, "three", Body(bed.NowMs, online: false));
+        UnitAssert(
+            RouteNode(bed) == "three",
+            "the target's report does: the join goes to the body"
+        );
+
+        bed.Registry.CharacterMoveStarted(CharacterClient);
+        bed.Registry.CharacterMoveEnded(CharacterClient, null);
+        UnitAssert(
+            RouteNode(bed) == "three",
+            "a send the source refused leaves the body and the route where they were"
+        );
+
+        bed.Registry.CharacterMoveStarted(CharacterClient);
+        bed.Registry.CharacterMoveEnded(CharacterClient, "one");
+        bed.Pass(GatewayRegistry.CharacterLeftHold);
+        UnitAssert(
+            RouteNode(bed) == "three",
+            "a target that never reports the body lets the join go by the row after the hold"
+        );
+    }
+
     /// <summary>SE-2943: a place aboard a unit that flipped away is no player until the new owner reports the body;
     /// the old node's place pulled the unit back and undid every region move of a ship with its pilot.</summary>
     private static void TestCharacterPlaces()

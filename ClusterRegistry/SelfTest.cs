@@ -506,6 +506,7 @@ internal static partial class SelfTest
         ("character-saves", TestCharacterSaves),
         ("character-places", TestCharacterPlaces),
         ("character-hops", TestCharacterHops),
+        ("character-send-join-hold", TestCharacterSendJoinHold),
         ("character-save-registry-crash", TestCharacterSaveRegistryCrash),
         ("unit-offline-refused", TestUnitOfflineRefused),
         ("unit-offline-stale-offer", TestUnitOfflineStaleOffer),
