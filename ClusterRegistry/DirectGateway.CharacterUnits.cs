@@ -67,6 +67,7 @@ internal sealed partial class DirectGateway
                                 x => x.Value
                             ),
                         places = registry.CharacterPlaces(),
+                        saves = registry.CharacterSaveSizes(),
                         follows = _characterFollows.Values.ToArray(),
                         done = Interlocked.Read(ref _characterFollowsDone),
                         resumed = Interlocked.Read(ref _characterFollowsResumed),
@@ -104,10 +105,19 @@ internal sealed partial class DirectGateway
         string outcome = "failed";
         long startedMs = -1,
             switchedMs = -1;
+        // A hop the target never got a body of: the source keeps the body if the hop fails.
+        bool hopKept = follow.Grant < 0;
         try
         {
+            // A hop: the source keeps the session of the body as sent from now on, as at a flip's T.
+            if (follow.Grant < 0)
+                await PostNode(
+                    ControlNode(registry, follow.Source),
+                    $"character-hop?client={follow.Client}&target={follow.Target}",
+                    null
+                );
             // Start: the target reports the unit in role sim at the grant's epoch, which commits the grant.
-            while (true)
+            while (follow.Grant >= 0)
             {
                 UnitRow? row = registry.UnitOwner(follow.Unit);
                 if (row != null && row.Owner.Node == follow.Target && row.Epoch >= follow.Grant)
@@ -136,11 +146,21 @@ internal sealed partial class DirectGateway
             _clients.TryGetValue(follow.Client, out ClientSession? session);
             if (session?.Client == null)
                 session = null;
-            JsonElement released = await PostNode(
-                source,
-                $"character-release?client={follow.Client}&online={(session != null ? "true" : "false")}",
-                null
-            );
+            JsonElement released;
+            try
+            {
+                released = await PostNode(
+                    source,
+                    $"character-release?client={follow.Client}&online={(session != null ? "true" : "false")}{(follow.Grant < 0 ? "&hop=true" : "")}",
+                    null
+                );
+            }
+            catch when (follow.Grant < 0)
+            {
+                // The body sat down or died on the source meanwhile: the source keeps it and the session.
+                outcome = "kept";
+                return;
+            }
             string? state =
                 released.TryGetProperty("state", out JsonElement s)
                 && s.ValueKind == JsonValueKind.String
@@ -150,11 +170,14 @@ internal sealed partial class DirectGateway
                 released.TryGetProperty("body", out JsonElement body)
                 && body.ValueKind == JsonValueKind.String
             )
+            {
+                hopKept = false;
                 await PostNode(
                     target,
                     $"character-arrive?client={follow.Client}",
                     body.GetString()
                 );
+            }
             if (session != null && state != null)
             {
                 state = (await PostNode(target, $"character-bind?client={follow.Client}", state))
@@ -170,6 +193,21 @@ internal sealed partial class DirectGateway
         catch (Exception failure)
         {
             Interlocked.Increment(ref _characterFollowsFailed);
+            if (hopKept)
+                try
+                {
+                    await PostNode(
+                        ControlNode(registry, follow.Source),
+                        $"character-hop?client={follow.Client}&cancel=true",
+                        null
+                    );
+                }
+                catch (Exception cancel)
+                {
+                    Console.Error.WriteLine(
+                        $"Character hop of client {follow.Client}: the cancel on {follow.Source} failed: {cancel.Message}"
+                    );
+                }
             Console.Error.WriteLine(
                 $"Character follow of client {follow.Client} with unit {follow.Unit} {follow.Source} -> {follow.Target} failed: {failure.Message}"
             );
@@ -301,6 +339,15 @@ internal sealed partial class DirectGateway
             return;
         foreach (CharacterLoad load in _registry.CharacterLoadsDue())
             _ = LoadSavedBody(load);
+        foreach (
+            (ulong client, string source, string target, long unit) in _registry.CharacterHopsDue()
+        )
+        {
+            // A hop is a follow without a flip: grant -1.
+            var hop = new CharacterFollow(client, source, target, unit, -1, DateTime.UtcNow);
+            if (_characterFollows.TryAdd(client, hop))
+                _ = Task.Run(() => FollowBody(hop));
+        }
         DateTimeOffset now = DateTimeOffset.UtcNow;
         foreach (ClientSession session in _clients.Values)
         {

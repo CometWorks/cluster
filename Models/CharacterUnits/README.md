@@ -24,12 +24,13 @@ fork: `NoFork`)? And does the session, and the Registry's row, end up where the 
 | `alive` | node processes that are up |
 | `carrier` | the carrier unit: owner (a node or `Offline`), grant target, stopped past T |
 | `body` | where the body is: a node, `Transit` (in the carrier's final state, between T and the start), `Saved` (in an offline carrier's save), `Kept` (only in the Registry's save of the body alone, its node lost) or `Gone` (dead) |
-| `mode` | seated or standing on the carrier (rides its flips), or alone |
+| `mode` | seated or standing on the carrier (rides its flips), or alone (stays on its node; `Hop` moves it to the carrier's node when placement leaves the carrier elsewhere) |
 | `moves` | counts the body's moves, death and respawn |
 | `online`, `session`, `left` | the client is connected, the node its session is on, `moves` when its last session ended |
 | `sent` | a node stopped the carrier with this body aboard and still holds the session |
 | `row` | the Registry's row: node, the `moves` of the report it took, dead, alone |
 | `saved` | the Registry holds a save of the body alone; a death report drops it |
+| `hopping`, `hopFrom`, `hopped` | a hop under way: its target and source node, and the `moves` it left the body at |
 | `heard` | the nodes whose whole heartbeat (every body they hold) the Registry took since the last node loss or unit owner change |
 | `reports` | each node's latest body report on the wire |
 | `forked` | a node gave the client a fresh body while its body was elsewhere |
@@ -41,6 +42,9 @@ fork: `NoFork`)? And does the session, and the Registry's row, end up where the 
 | `Grant`, `Withdraw`, `Unload`, `Load`, `Crash` | `ClusterRegistry/UnitOwnership.cs` (GhostFlip covers them) |
 | `Stop` (T, the body goes with the final state) | `Shared/Cluster/GhostGrids.Flip.cs` `StopUnitNow` → `Shared/Cluster/CharacterUnits.cs` `AtStop` |
 | `Start`, `Resume` | the flip's start and resume (GhostFlip); `ClusterRegistry/DirectGateway.CharacterUnits.cs` `FollowBody` waits for one of them |
+| `HopStart` | `CharacterUnits.Update` reports a unit ghost within `character.hopMeters` as `Near`; `GatewayRegistry.CharacterHopsDue` after `character.hopSeconds`; `FollowBody` with grant -1 posts `/cluster/character-hop`, a `SentBody` with unit 0 reported in transit |
+| `HopDone` | `FollowBody`: `character-release?hop=true`, `character-arrive`, `character-bind`, `MoveSessionToBody`, `character-drop` |
+| `HopFail` | `character-release` refuses a hop whose body sat down, died or rides a flip (`AtStop` replaces a hop's entry); `FollowBody` posts `character-hop?cancel=true` when the target never got the body |
 | `Board`, `LeaveCarrier` | `CharacterUnits.CarrierOf`: the seat's grid, or the unit grid whose box (3 m grown) holds the body |
 | `Die`, `Respawn` | vanilla; a dead player is reported `Dead` by the node that serves it |
 | `PreviewSwitch`, `Summon` | `RespawnRegistryService.SwitchForPreview`; `RemotePullService` summons a unit's room instead (SE-2936) |
@@ -76,6 +80,12 @@ The constants switch off a rule the code has, to show it is needed:
 | `LoadBeforeResume` | `WaitResumed` off | `NoFork` violated | | |
 
 ## Findings
+
+- A hop of a body alone (HopStart) first let a late heartbeat of the lost source overwrite the target's row, so the
+  join loaded the save beside the hopped body. The Registry drops a heartbeat of an old epoch (`ReportCharacters`),
+  which the model now has at `Crash`, and the source reports a hopping body in transit, which holds the joins.
+- A player who sits down while its hop runs rides the unit's flip: `AtStop` replaces the hop's sent entry, and the
+  hop's release refuses. Before that, `AtStop` skipped a body that had any sent entry and left it behind.
 
 - A join routed while the body is in a flip's final state lands on the source, which has no body any more: a fork.
   The Registry holds such a join (`JoinWhileMoving`).

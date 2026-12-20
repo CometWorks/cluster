@@ -108,6 +108,19 @@ internal sealed partial class GatewayRegistry
                     && loading.Character == report.Character
                 )
                     _characterLoads.TryRemove(report.Client, out _);
+                if (
+                    report.Near != 0
+                    && report.Online
+                    && !report.Dead
+                    && !report.Transit
+                    && report.Carrier == 0
+                )
+                {
+                    if (_characterNear.GetValueOrDefault(report.Client).Unit != report.Near)
+                        _characterNear[report.Client] = (report.Near, node, report.At);
+                }
+                else
+                    _characterNear.TryRemove(report.Client, out _);
                 bool durable = row == null || !row.SameBody(updated);
                 _state.CharacterUnits[report.Client] = updated;
                 // A body alone comes with its save now and then; a death drops the save of the body that died.
@@ -175,6 +188,24 @@ internal sealed partial class GatewayRegistry
             return _state.CharacterUnits.TryGetValue(client, out CharacterUnitRow? row)
                 ? row.Copy()
                 : null;
+    }
+
+    /// <summary>The saves of bodies alone, without their builders: body, time, size.</summary>
+    internal object[] CharacterSaveSizes()
+    {
+        lock (_lock)
+            return _state
+                .CharacterSaves.Select(x =>
+                    (object)
+                        new
+                        {
+                            Client = x.Key,
+                            x.Value.Character,
+                            x.Value.At,
+                            Bytes = x.Value.Body.Length,
+                        }
+                )
+                .ToArray();
     }
 
     internal CharacterSave? CharacterSaveOf(ulong client)
@@ -327,6 +358,56 @@ internal sealed partial class GatewayRegistry
     }
 
     private readonly Dictionary<ulong, (long Owners, long Since)> _characterLoadMarks = [];
+    private readonly ConcurrentDictionary<
+        ulong,
+        (long Unit, string Node, long Since)
+    > _characterNear = new();
+
+    /// <summary>
+    /// The online bodies alone to move to another node: near a unit (<c>character.hopMeters</c>) that node simulates
+    /// for <c>character.hopSeconds</c>, with no flip of it under way. Placement brings a unit to its nearest player's
+    /// node, so the body moves only when the unit stays where it is (pinned, or other players nearer). The model's
+    /// <c>Hop</c>.
+    /// </summary>
+    internal (ulong Client, string Source, string Target, long Unit)[] CharacterHopsDue()
+    {
+        lock (_lock)
+        {
+            double hopMs =
+                (
+                    HandoverConfig().Values.TryGetValue("character.hopSeconds", out string? text)
+                    && double.TryParse(
+                        text,
+                        System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out double seconds
+                    )
+                        ? seconds
+                        : 3
+                ) * 1000;
+            List<(ulong, string, string, long)> due = [];
+            foreach ((ulong client, (long unit, string node, long since)) in _characterNear)
+            {
+                if (
+                    !_state.CharacterUnits.TryGetValue(client, out CharacterUnitRow? row)
+                    || row.Dead
+                    || row.Transit
+                    || row.Carrier != 0
+                    || row.Node != node
+                    || row.At - since < hopMs
+                    || !_state.Units.TryGetValue(unit, out UnitRow? owner)
+                    || owner.Offline
+                    || owner.Grant != null
+                    || owner.Owner.Node == node
+                    || RoutableNode(client, owner.Owner.Node) == null
+                )
+                    continue;
+                due.Add((client, node, owner.Owner.Node, unit));
+            }
+            return [.. due];
+        }
+    }
+
     private readonly ConcurrentDictionary<ulong, CharacterLoad> _characterLoads = new();
 
     /// <summary>The saved bodies the Gateway is to post to their nodes (/cluster/character-arrive), each once.</summary>
@@ -419,7 +500,9 @@ internal sealed record CharacterUnitReport(
     double Speed,
     bool Fast,
     // A body alone: base64 of its MyObjectBuilder_Character XML, now and then (CharacterSave); else null.
-    string? Body = null
+    string? Body = null,
+    // An online body alone within character.hopMeters of a grid another node simulates: that grid, else 0.
+    long Near = 0
 );
 
 /// <summary>SE-2940: a client's character unit, durable (a Gateway restart still routes joins by it).</summary>

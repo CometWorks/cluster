@@ -194,4 +194,43 @@ internal static partial class SelfTest
         Report(bed, due[0].Node, Body(bed.NowMs, online: false));
         UnitAssert(RouteNode(bed) == due[0].Node, "the join goes where the body arrived");
     }
+
+    /// <summary>The model's HopStart: an online body alone near a unit another node simulates moves there after
+    /// character.hopSeconds, unless it boards, leaves or the unit flips meanwhile.</summary>
+    private static void TestCharacterHops()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        string owner = bed.Row.Owner.Node;
+        string other = bed.Nodes.Keys.First(x => x != owner);
+        long t0 = bed.NowMs;
+        Report(bed, other, Body(t0) with { Near = TestUnit });
+        UnitAssert(bed.Registry.CharacterHopsDue().Length == 0, "a body that just came near stays");
+        Report(bed, other, Body(t0 + 2000) with { Near = TestUnit });
+        UnitAssert(bed.Registry.CharacterHopsDue().Length == 0, "still within hopSeconds");
+        Report(bed, other, Body(t0 + 3500) with { Near = TestUnit });
+        var due = bed.Registry.CharacterHopsDue();
+        UnitAssert(
+            due.Length == 1
+                && due[0].Client == CharacterClient
+                && due[0].Source == other
+                && due[0].Target == owner
+                && due[0].Unit == TestUnit,
+            "after hopSeconds the body hops to the unit's node"
+        );
+        Report(bed, other, Body(t0 + 3600, online: false) with { Near = TestUnit });
+        UnitAssert(bed.Registry.CharacterHopsDue().Length == 0, "an offline body stays");
+        Report(bed, other, Body(t0 + 3700) with { Near = TestUnit });
+        UnitAssert(
+            bed.Registry.CharacterHopsDue().Length == 0,
+            "coming back online restarts the wait"
+        );
+        Report(bed, other, Body(t0 + 9100, carrier: TestUnit + 1));
+        Report(bed, other, Body(t0 + 20000) with { Near = TestUnit });
+        Report(bed, owner, Body(t0 + 20100) with { Near = TestUnit });
+        UnitAssert(
+            bed.Registry.CharacterHopsDue().Length == 0,
+            "a body on the unit's own node never hops"
+        );
+    }
 }

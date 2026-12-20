@@ -477,6 +477,7 @@ internal static partial class SelfTest
         ("unit-placement", TestUnitPlacement),
         ("character-units", TestCharacterUnits),
         ("character-saves", TestCharacterSaves),
+        ("character-hops", TestCharacterHops),
         ("unit-offline-refused", TestUnitOfflineRefused),
         ("unit-offline-stale-offer", TestUnitOfflineStaleOffer),
         ("unit-offline-lost-owner", TestUnitOfflineLostOwner),

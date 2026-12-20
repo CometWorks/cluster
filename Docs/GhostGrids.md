@@ -316,11 +316,22 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   an offline unit loads the unit for the join, on the node it was on if that node serves.
 - No partition holds a character (`PartitionManager.IsMember`). A body aboard a unit lives in the unit's save. A body
   alone has a save of its own in the Registry (`CharacterSaves`): its node sends the character's builder with its
-  report every `unit.saveSeconds`, and at once when the body steps off a unit or its player logs off or on; a death
-  drops it. When the body's node is lost, a join loads that save on a serving node (`/cluster/character-arrive`) and
+  report every `unit.saveSeconds` (120 s), online or not, and at once when the body steps off a unit or its player
+  logs off or on; a death drops it. A node loss costs a body alone at most that interval of what it did, inventory
+  included, the same as a unit's grids. The save is the character's builder XML in base64, a few KB for an empty
+  inventory and tens of KB for a full one, written to `registry.db` (`CharacterSaves`) once per interval for each
+  body alone. When the body's node is lost, a join loads that save on a serving node (`/cluster/character-arrive`) and
   goes there. The load waits until no unit is in a flip, none is left on the lost node, and every serving node has
   sent a heartbeat since the unit owners last changed: the body may have been aboard one of those units after all.
   Without a save the join goes to the default backend and the player gets a fresh body.
+- A body alone stays on the node it is on: nothing moves it between nodes by itself. Placement brings the units a
+  player nears to that player's node instead (see Placement). When the unit stays where it is (pinned, or another
+  player is nearer), an online body alone within `character.hopMeters` (50 m) of it for `character.hopSeconds` (3 s)
+  hops to the unit's node: the node reports the unit's ghost as `Near`, the Gateway asks the source to keep the
+  session as sent (`/cluster/character-hop`), then moves the body and the session exactly as for a flip (release,
+  arrive, bind, switch, drop). A unit simulated on the body's own node within the same distance keeps the body there,
+  so it doesn't hop back and forth between two near units. Once aboard, the body rides the unit's flips. A hop gives
+  way when its body sits down (the flip takes it), dies, or the target is lost: the source keeps the body.
 - A connected session that stays on another node than its body for `SessionAwayGrace` is reconnected, which routes
   it to the body. A client without a row still goes by its partition.
 - The spawn, encounter and drop directors resolve a player's node through `GET /registry/client-routes`, so they

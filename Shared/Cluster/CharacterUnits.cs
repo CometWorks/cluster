@@ -73,6 +73,7 @@ internal static class CharacterUnits
         m_dropped,
         m_kept,
         m_saves,
+        m_hops,
         m_followFailures;
 
     /// <summary>A body stands on a unit when it is inside a grid's box grown by this much.</summary>
@@ -97,6 +98,8 @@ internal static class CharacterUnits
         long at = WallMs;
         double fastMps = ClusterConfig.GetInt("unit.fastMps");
         long saveMs = ClusterConfig.GetInt("unit.saveSeconds") * 1000L;
+        double hopMeters = ClusterConfig.GetInt("character.hopMeters");
+        List<(long Grid, BoundingBoxD Box)> ghosts = GhostBoxes(hopMeters);
         List<(long Unit, BoundingBoxD Box)> boxes = SimulatedUnitBoxes();
         Dictionary<long, object> reports = new Dictionary<long, object>();
         HashSet<ulong> reported = new HashSet<ulong>();
@@ -163,6 +166,33 @@ internal static class CharacterUnits
             }
             else
                 Saves.Remove(client);
+            // A body alone near a unit another node simulates: the Gateway moves it there unless placement brings the
+            // unit here first.
+            long near = 0;
+            // A unit simulated here within the same distance keeps the body (no ping-pong between two near units).
+            Vector3D at3 = body.PositionComp.GetPosition();
+            if (
+                carrier == 0
+                && online
+                && ghosts.Count > 0
+                && !boxes.Any(x =>
+                    x.Box.GetInflated(hopMeters).Contains(at3) != ContainmentType.Disjoint
+                )
+            )
+            {
+                double best = double.MaxValue;
+                foreach ((long grid, BoundingBoxD box) in ghosts)
+                {
+                    if (box.Contains(at3) == ContainmentType.Disjoint)
+                        continue;
+                    double distance = Vector3D.DistanceSquared(box.Center, at3);
+                    if (distance < best)
+                    {
+                        best = distance;
+                        near = grid;
+                    }
+                }
+            }
             reports[identity] = Report(
                 client,
                 identity,
@@ -175,7 +205,8 @@ internal static class CharacterUnits
                 body.PositionComp.GetPosition(),
                 speed,
                 speed >= fastMps,
-                save
+                save,
+                near
             );
         }
 
@@ -225,7 +256,8 @@ internal static class CharacterUnits
         Vector3D position,
         double speed,
         bool fast,
-        string body = null
+        string body = null,
+        long near = 0
     ) =>
         new
         {
@@ -243,6 +275,7 @@ internal static class CharacterUnits
             Speed = speed,
             Fast = fast,
             Body = body,
+            Near = near,
         };
 
     /// <summary>The Steam id of a real player's identity (its first serial), else null.</summary>
@@ -265,6 +298,19 @@ internal static class CharacterUnits
                     if (seat.Pilot is MyCharacter pilot)
                         yield return pilot;
         }
+    }
+
+    /// <summary>The boxes of the ghost grids here (a unit grid's ghost has the grid's entity id), grown by
+    /// <paramref name="meters"/>.</summary>
+    private static List<(long Grid, BoundingBoxD Box)> GhostBoxes(double meters)
+    {
+        List<(long, BoundingBoxD)> boxes = new List<(long, BoundingBoxD)>();
+        if (!GhostGrids.Any || meters <= 0)
+            return boxes;
+        foreach (MyEntity entity in MyEntities.GetEntities())
+            if (entity is MyCubeGrid grid && GhostGrids.IsGhost(grid))
+                boxes.Add((grid.EntityId, grid.PositionComp.WorldAABB.GetInflated(meters)));
+        return boxes;
     }
 
     /// <summary>The boxes of the unit grids this node simulates.</summary>
@@ -311,7 +357,8 @@ internal static class CharacterUnits
                 body.IsDead
                 || identity == 0
                 || RealClient(players, identity) is not ulong client
-                || Sent.ContainsKey(client)
+                // A hop's entry gives way: the body sat down and rides the flip (the hop's release then fails).
+                || Sent.TryGetValue(client, out SentBody prior) && prior.Unit != 0
             )
                 return;
             bool online =
@@ -485,7 +532,8 @@ internal static class CharacterUnits
             context.Request.HttpMethod != "POST"
             || route
                 is not (
-                    "character-release"
+                    "character-hop"
+                    or "character-release"
                     or "character-arrive"
                     or "character-bind"
                     or "character-drop"
@@ -501,6 +549,55 @@ internal static class CharacterUnits
         int status = 200;
         switch (route)
         {
+            case "character-hop":
+            {
+                // The Gateway moves an online body alone to another node (its client's session goes with it): from
+                // now on this node keeps the session as sent, like a body that left with a unit at T.
+                string target = context.Request.QueryString["target"] ?? "";
+                if (context.Request.QueryString["cancel"] == "true")
+                {
+                    // The hop failed before the target got the body: it stays here (the model's HopFail).
+                    bool kept = ClusterControlServer.Invoke(() =>
+                        Sent.TryGetValue(client, out SentBody hop)
+                        && hop.Unit == 0
+                        && Sent.TryRemove(client, out _)
+                    );
+                    if (kept)
+                        Interlocked.Increment(ref m_kept);
+                    answer = "{\"kept\":" + (kept ? "true" : "false") + "}";
+                    break;
+                }
+                bool marked = ClusterControlServer.Invoke(() =>
+                {
+                    if (
+                        Sent.ContainsKey(client)
+                        || !ReplicationServerPatch.HasClient(client)
+                        || MySession.Static.Players.GetPlayerById(new MyPlayer.PlayerId(client, 0))
+                            is not MyPlayer player
+                        || player.Character is not MyCharacter body
+                        || body.IsDead
+                        || body.Parent != null
+                    )
+                        return false;
+                    Sent[client] = new SentBody
+                    {
+                        Client = client,
+                        Identity = player.Identity.IdentityId,
+                        Character = body.EntityId,
+                        Target = target,
+                        Online = true,
+                        Controlled = body.EntityId,
+                        SentMs = WallMs,
+                    };
+                    Interlocked.Increment(ref m_hops);
+                    Log("character of client " + client + " hops to " + target);
+                    return true;
+                });
+                if (!marked)
+                    status = 409;
+                answer = "{\"hop\":" + (marked ? "true" : "false") + "}";
+                break;
+            }
             case "character-release":
             {
                 bool online = context.Request.QueryString["online"] == "true";
@@ -508,6 +605,23 @@ internal static class CharacterUnits
                 {
                     if (!Sent.TryGetValue(client, out SentBody sent))
                         return null;
+                    // A hop whose body rides a flip now: the flip's follow moves it.
+                    if (context.Request.QueryString["hop"] == "true" && sent.Unit != 0)
+                        return null;
+                    // A hop of a body that sat down or died meanwhile: it stays here (the model's HopFail).
+                    if (
+                        sent.Unit == 0
+                        && (
+                            MyEntities.GetEntityById(sent.Character) is not MyCharacter hopping
+                            || hopping.IsDead
+                            || hopping.Parent != null
+                        )
+                    )
+                    {
+                        Sent.TryRemove(client, out _);
+                        Interlocked.Increment(ref m_kept);
+                        return null;
+                    }
                     string state =
                         online && ReplicationServerPatch.HasClient(client)
                             ? WithBody(ClusterControlServer.DetachClientView(client), sent)
@@ -624,6 +738,7 @@ internal static class CharacterUnits
                 dropped = Interlocked.Read(ref m_dropped),
                 kept = Interlocked.Read(ref m_kept),
                 saves = Interlocked.Read(ref m_saves),
+                hops = Interlocked.Read(ref m_hops),
                 followFailures = Interlocked.Read(ref m_followFailures),
             },
         };
