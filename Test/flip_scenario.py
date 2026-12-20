@@ -36,6 +36,9 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    parked save, not offline
   placement-pin    SE-2913: a unit pinned (by position) to node-2 moves there and stays while idle; unpinned it unloads;
                    pinned again to node-1 it loads there
+  keep-entity      SE-2916: four flips node-1 -> node-2 -> node-1 -> node-2 -> node-1 of a static and of a dynamic
+                   station: neither node removes or adds the station's grid (the target adds it once, its first
+                   shadow); the same flips with ghost.keepEntity off, the behavior before, for comparison
   placement-idle   SE-2881: with unit.placement on and no player anywhere, the Gateway unloads the unit after
                    unit.idleSeconds (5 s here); run it last, it unloads every unit of the run
 
@@ -75,6 +78,7 @@ CASES = [
     "offline-refused",
     "kill-parked",
     "placement-pin",
+    "keep-entity",
     "placement-idle",
 ]
 CONFIG = {
@@ -141,15 +145,25 @@ def clear_faults(bench) -> None:
 class Case:
     """One station made a unit of node-1 and granted to node-2."""
 
-    def __init__(self, bench, name: str, index: int, rotor: bool = False):
+    def __init__(
+        self,
+        bench,
+        name: str,
+        index: int,
+        rotor: bool = False,
+        static: bool = True,
+        offset: float = 0.0,
+    ):
         self.bench = bench
         self.name = name
         self.index = index
+        self.x = index * 20000.0 + offset
         self.started_ms = int(time.time() * 1000)
         spawned = node(
             bench,
             N1,
-            f"/shadow-test-spawn?x={index * 20000.0}&y=0&z=0&owner=0&rotor={int(rotor)}",
+            f"/shadow-test-spawn?x={self.x}&y=0&z=0&owner=0&rotor={int(rotor)}"
+            f"&static={int(static)}",
             "POST",
         )
         self.grid = spawned["grid"]
@@ -660,6 +674,91 @@ def case_kill_parked(bench, case: Case) -> None:
         json.dumps(parked),
     )
     case.finish(owner, floor, "the state before the unload")
+
+
+def churn(bench, name: str, case: Case, reset: bool = False) -> dict:
+    """The grids ``name`` added and removed within 1 km of the station since the last reset."""
+    return node(
+        bench,
+        name,
+        f"/entity-churn?x={case.x}&y=0&z=0&radius=1000&reset={int(reset)}",
+    )
+
+
+def round_trips(bench, case: Case) -> dict:
+    """Four flips node-1 -> node-2 -> node-1 -> node-2 -> node-1, with a viewer at the station on both nodes (as a
+    player there keeps its ghosts full); each node's grid adds and removes near the station.
+    """
+    bench.cluster.handover_config({"ghost.testViewerAt": f"{case.x},0,0"})
+    time.sleep(2)
+    for name in (N1, N2):
+        churn(bench, name, case, reset=True)
+    owner, floor = N1, 0
+    for target in (N2, N1, N2, N1):
+        grant = case.grant(target)
+        floor = last_runs(bench, owner, case.grid)
+        case.flip(owner)
+        case.owner_is(target, epoch_above=grant - 1)
+        wait_until(
+            lambda: (r := row(bench, case.grid))["Owner"]["Node"] == target
+            and r["Grant"] is None,
+            60,
+            f"{case.name}: the flip to {target} commits",
+        )
+        source = owner
+        wait_until(
+            lambda: units(bench, source, case.grid)["role"] == "ghost",
+            30,
+            f"{case.name}: {source} drops its final state",
+        )
+        owner = target
+    time.sleep(5)  # the last stopped node's ghost and its detail pass
+    counts = {name: churn(bench, name, case) for name in (N1, N2)}
+    bench.cluster.handover_config({"ghost.testViewerAt": None})
+    case.finish(owner, floor, "the state before the last announcement")
+    return counts
+
+
+def case_keep_entity(bench, case: Case) -> None:
+    """SE-2916: a flip keeps the unit's grid entity on both nodes; ghost.keepEntity off shows the behavior before."""
+    results = {}
+    bench.cluster.handover_config({"ghost.keepEntity": "false"})
+    try:
+        time.sleep(2)
+        results["off"] = round_trips(bench, case)
+    finally:
+        bench.cluster.handover_config({"ghost.keepEntity": None})
+    time.sleep(2)
+    results["on"] = round_trips(
+        bench, Case(bench, case.name + "-on", case.index, offset=5000.0)
+    )
+    results["dynamic"] = round_trips(
+        bench,
+        Case(bench, case.name + "-dynamic", case.index, static=False, offset=10000.0),
+    )
+    bench.record("keep-entity-churn", results)
+    for name in (N1, N2):
+        kept = node(bench, name, "/ghosts")["kept"]
+        bench.record(f"keep-entity-kept-{name}", kept)
+    print(json.dumps(results), flush=True)
+    off = results["off"]
+    case.check(
+        "off: the flips replaced the grid (the behavior before)",
+        sum(c["removes"] for c in off.values()) > 0,
+        json.dumps(off),
+    )
+    for label in ("on", "dynamic"):
+        for name, counts in results[label].items():
+            case.check(
+                f"{label}: {name} removed no grid",
+                counts["removes"] == 0,
+                json.dumps(counts),
+            )
+            case.check(
+                f"{label}: {name} added the grid at most once (its first shadow)",
+                counts["adds"] <= (1 if name == N2 else 0),
+                json.dumps(counts),
+            )
 
 
 def case_placement_idle(bench, case: Case) -> None:

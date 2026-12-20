@@ -1152,13 +1152,45 @@ internal static partial class GhostGrids
             (
                 long grid,
                 byte[] header,
-                List<(long Key, byte[] Bytes)> changed,
-                List<long> removed
+                List<(long Key, byte[] Bytes)> sentChanged,
+                List<long> sentRemoved
             ) in message.Grids
         )
         {
+            List<(long Key, byte[] Bytes)> changed = sentChanged;
+            List<long> removed = sentRemoved;
             if (!shadow.Grids.TryGetValue(grid, out GridState old))
                 previous?.TryGetValue(grid, out old);
+            // SE-2916: a full ghost of the unit that knows what it shows takes the first state in place.
+            bool fromGhost = false;
+            if (
+                old == null
+                && message.Snapshot
+                && Ghosts.TryGetValue(grid, out Ghost plain)
+                && plain.Unit == 0
+                && plain.State != null
+                && plain.Built == Detail.Full
+                && plain.Entity is { MarkedForClose: false }
+            )
+            {
+                old = plain.State;
+                plain.Unit = message.Unit;
+                fromGhost = true;
+            }
+            bool headerChanged = header != null;
+            if (message.Snapshot && old != null)
+            {
+                // A snapshot on a state this node holds: only what differs is a change, and what it lacks is removed.
+                headerChanged = header != null && !Same(old.Header, header);
+                HashSet<long> keys = changed.Select(block => block.Key).ToHashSet();
+                removed = old.Blocks.Keys.Where(key => !keys.Contains(key)).ToList();
+                changed = changed
+                    .Where(block =>
+                        !old.Blocks.TryGetValue(block.Key, out byte[] was)
+                        || !Same(was, block.Bytes)
+                    )
+                    .ToList();
+            }
             GridState next = new GridState
             {
                 Header = header ?? old?.Header,
@@ -1174,16 +1206,22 @@ internal static partial class GhostGrids
                         grid,
                     }
                 );
-            foreach ((long key, byte[] bytes) in changed)
+            // The state takes what was sent; the diff of a snapshot only decides how the entity follows.
+            foreach ((long key, byte[] bytes) in sentChanged)
                 next.Blocks[key] = bytes;
-            foreach (long key in removed)
+            foreach (long key in sentRemoved)
                 next.Blocks.Remove(key);
             shadow.Grids[grid] = next;
             string cause =
-                old == null ? null : PatchCause(grid, old, next, header != null, changed, removed);
+                old == null ? null : PatchCause(grid, old, next, headerChanged, changed, removed);
             if (old != null && cause == null)
             {
                 patched++;
+                if (fromGhost)
+                {
+                    Watched[grid] = source;
+                    Interlocked.Increment(ref m_keptUpgrades);
+                }
                 continue;
             }
             if (cause != null)
@@ -1303,7 +1341,19 @@ internal static partial class GhostGrids
         if (!Shadows.Remove(unit, out ShadowUnit shadow))
             return;
         foreach (long grid in shadow.Grids.Keys)
+        {
             Downgrade(grid);
+            // SE-2916: the ghost shows the shadow's last state, the base of its next upgrade in place.
+            if (
+                KeepEntity
+                && Ghosts.TryGetValue(grid, out Ghost ghost)
+                && ghost.Built == Detail.Full
+            )
+            {
+                ghost.State = shadow.Grids[grid];
+                ghost.Revision++;
+            }
+        }
         Log("shadow of unit " + unit + " is a ghost again (stamp " + shadow.Stamp + ")");
     }
 

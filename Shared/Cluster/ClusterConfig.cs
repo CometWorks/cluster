@@ -118,9 +118,14 @@ public static class ClusterConfig
         ["ghost.shellPoseFrames"] = "30",
         ["ghost.childrenEvery"] = "6",
         ["ghost.weaponRangeMeters"] = "2000",
+        // SE-2916: a unit's grid keeps its entity through ghost, shadow, sim and stop on a node (GhostGrids.Keep.cs), and a
+        // full ghost a player is within sync range of is not switched to the shell. False builds it again at each switch.
+        ["ghost.keepEntity"] = "true",
         ["ghost.testDelayMs"] = "0",
         ["ghost.testJitterMs"] = "0",
         ["ghost.sampleGrid"] = "0",
+        // SE-2916, tests: "x,y,z" puts a viewer there on every node, as a player would be for the detail switches.
+        ["ghost.testViewerAt"] = "",
         // SE-2853: a hit on a ghost counts as the shooter saw it while the displayed pose was within this distance of the
         // truth at the hit point; the simulating node keeps this much pose history for the rewind.
         ["ghost.hitToleranceCm"] = "300",
@@ -1073,6 +1078,27 @@ public static class ClusterConfig
                 : throw new ArgumentException(
                     "Config key " + key + " expects true/false, got " + value
                 );
+        // SE-2916, tests: a point "x,y,z", or empty for none.
+        if (key == "ghost.testViewerAt")
+        {
+            string point = (value ?? string.Empty).Trim();
+            string[] parts = point.Split(',');
+            return
+                point.Length == 0
+                || parts.Length == 3
+                    && parts.All(part =>
+                        double.TryParse(
+                            part,
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out _
+                        )
+                    )
+                ? point
+                : throw new ArgumentException(
+                    "Config key " + key + " expects a point x,y,z, got " + value
+                );
+        }
         // SE-2849: an entity id does not fit an int.
         if (key == "ghost.sampleGrid")
             return
