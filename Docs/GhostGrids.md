@@ -498,7 +498,8 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
   A unit's body is gzip of the entity stream, its grids first, then what rides with it, and its `Grids` count is every
   entity of the body. A format 1 unit that gains loose entities is written again whole. An offline Final's profiles
   are split per unit by each profile's members, so the unit's first load credits the offline interval. `units.jsonl`
-  holds the units (id, sphere, body, profiles, respawn points), `characters.jsonl` every living body (entity,
+  holds the units (id, sphere, body, profiles, respawn points, far riders, and for SE-2943 the world box of its grids,
+  whether all were saved at rest and whether one is static), `characters.jsonl` every living body (entity,
   identity, and its unit when seated or aboard, or a lone body's builder and save time), and
   `result.json` the counts. A dry run writes only `result.json`. The source saves are only read.
 - `apply` adds the units as offline rows with their auto-saves and profiles, with the respawn points the offline
@@ -506,7 +507,9 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
   what the offline rows knew of its grids. The character unit rows are written anew, for every client with a
   character home or a row a running build reported (that one names the newer body): a client whose body was found
   gets a row whose carrier is the unit the body sits in or stands on, and a body alone gets carrier 0 and its builder
-  in `CharacterSaves`. A client whose body is in no save gets no row, so its client joins as before (the node restores a
+  in `CharacterSaves`. Since SE-2940 no partition holds a body, so the plan also hands to-units the bodies alone the
+  Registry already saved; they take the same rule, and one standing on a unit goes into it. A body only a format 1
+  unit's save holds keeps its row. A client whose body is in no save gets no row, so its client joins as before (the node restores a
   parked body, or the player respawns). Then it removes every partition: the rows go, every catalogued partition save
   moves to the archive with a stamp (as retention archives a retired partition's; the files stay), and the offline
   rows, the client routes and the shutdown manifests' entries are cleared, so the next start is warm with no partition
