@@ -470,6 +470,7 @@ internal static partial class SelfTest
         ("lease-lapse-final", TestLeaseLapseIsFinal),
         ("unit-owner-row", TestUnitOwnerRow),
         ("unit-offline", TestUnitOffline),
+        ("unit-placement", TestUnitPlacement),
         ("unit-offline-refused", TestUnitOfflineRefused),
         ("unit-offline-stale-offer", TestUnitOfflineStaleOffer),
         ("unit-offline-lost-owner", TestUnitOfflineLostOwner),

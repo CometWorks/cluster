@@ -125,11 +125,17 @@ internal static partial class GhostGrids
 
     private static long WallMs => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
+    /// <summary>Flip every granted unit once its shadow holds a state: the benches' <c>flip.auto</c>, and placement's
+    /// grants (SE-2881, <c>unit.placement</c>), which ask for nothing else.</summary>
+    private static bool AutoFlip =>
+        ClusterConfig.GetBool("flip.auto") || ClusterConfig.GetBool("unit.placement");
+
     /// <summary>Game thread, every frame from <see cref="TickShadows"/>.</summary>
     private static void TickFlips(long nowMs)
     {
         TickParked();
         TickPreparing(nowMs);
+        TickPlaces(nowMs);
         // A unit this node owns but holds no grids of resumes once the node serves: the startup clean-up drops
         // anything materialized before that.
         if (nowMs >= m_nextResumeCheckMs && UnitService.HasUnits && ClusterRuntime.IsServing)
@@ -144,18 +150,13 @@ internal static partial class GhostGrids
                 )
                     Resume(unit, epoch);
         }
-        if (
-            Flips.Count == 0
-            && StoppedUnits.IsEmpty
-            && Shadows.Count == 0
-            && !ClusterConfig.GetBool("flip.auto")
-        )
+        if (Flips.Count == 0 && StoppedUnits.IsEmpty && Shadows.Count == 0 && !AutoFlip)
             return;
         int lead = Math.Max(20, ClusterConfig.GetInt("flip.leadMs"));
         int attempts = Math.Max(1, ClusterConfig.GetInt("flip.attempts"));
         int queryMs = Math.Max(100, ClusterConfig.GetInt("flip.queryMs"));
         int interval = Math.Max(50, ClusterConfig.GetInt("shadow.intervalMs"));
-        if (ClusterConfig.GetBool("flip.auto"))
+        if (AutoFlip)
             foreach (ShadowStream stream in Streams.Values)
                 if (!Flips.ContainsKey(stream.Unit) && StreamAcked(stream.Unit, stream.Grant))
                     RequestFlip(stream.Unit);

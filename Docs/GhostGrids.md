@@ -29,7 +29,7 @@ heartbeat loses nothing.
   or that names it from before a grant it has taken.
 
 Placement creates unit rows, grants them and asks for the flip (`/registry/units/create`, `/registry/units/grant`,
-`/cluster/unit-flip`); nothing in the cluster calls those yet, only the tests and operators do. The Registry stays the only decider: unlike the region delegation of SE-2300, a flip needs no
+`/cluster/unit-flip`); the tests and operators call those by hand, and "Placement" below moves existing units. The Registry stays the only decider: unlike the region delegation of SE-2300, a flip needs no
 round trip to it at the moment of the handover, because the grant is prepared during pre-sync and the target's start
 commits it afterwards.
 
@@ -206,6 +206,23 @@ Placement unloads it (`POST /registry/units/unload?unit=`) and loads it again on
 
 A later save of the unit carries no profiles, so the credit applies only to the interval since the park.
 
+## Placement
+
+With `unit.placement` on, the Gateway places units on every automatic balance pass (SE-2881,
+`ClusterRegistry/UnitPlacement.cs`). Players are the partitions with a client; each unit's owner reports where the unit
+is and whether a player sits in it, once a second in its heartbeat.
+
+- An offline unit loads on the node of the nearest player within `unit.wakeMeters`.
+- A simulated unit is granted to the node of the nearest player within `unit.wakeMeters` when the owner's own nearest
+  player is farther by 10% of that range (at least 200 m). The owner flips it as soon as the shadow holds a state, the
+  way `flip.auto` does. A grant not flipped within 60 s is withdrawn.
+- A simulated unit with no player within 1.5 x `unit.wakeMeters` for `unit.idleSeconds` is unloaded.
+- A unit with a seated player is neither granted nor unloaded: the flip doesn't move a client yet (SE-2861).
+
+Each decision is a placement action of the GhostFlip model (RegLoad, RegGrant, RegWithdraw, RegUnload), which the
+model lets placement take at any time; the Registry's guards keep the unit safe whatever placement decides. The rule
+itself is `DirectGateway.DecideUnit`, checked by the Registry self-test section `unit-placement`.
+
 ## Configuration
 
 Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`:
@@ -231,6 +248,9 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `flip.attempts` | 3 | announcements before the owner gives the grant back |
 | `flip.queryMs` | 5000 | a frozen unit's nodes ask the Registry after this long |
 | `flip.auto` | false | flip every granted unit once its shadow holds a state (benches) |
+| `unit.placement` | false | the Gateway places units (see "Placement"); the owners flip what it grants |
+| `unit.wakeMeters` | 5000 | placement loads an offline unit, and moves a simulated one, for a player this near |
+| `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
 
