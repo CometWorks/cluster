@@ -4,17 +4,7 @@ namespace ClusterRegistry;
 internal static partial class SelfTest
 {
     private static DirectGateway.PlayerPlace Player(string node, double x, double speed = 0) =>
-        new(
-            node,
-            new PartitionInfo(
-                (ulong)(1000 + x),
-                1,
-                false,
-                new PartitionSphere(x, 0, 0, 1),
-                speed,
-                [76561198000000001UL]
-            )
-        );
+        new(node, x, 0, 0, speed);
 
     private static UnitRow PlacedRow(string owner = "one") =>
         new()
@@ -72,9 +62,9 @@ internal static partial class SelfTest
             "a player of the owner's node much farther does not"
         );
         UnitAssert(
-            Decide(PlacedRow(), here with { Aboard = true }, [Player("two", 1000)]).Move
-                == DirectGateway.UnitMove.None,
-            "a unit with a seated player stays (SE-2861)"
+            Decide(PlacedRow(), here with { Aboard = true }, [Player("two", 1000)])
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "SE-2940: a unit with a player seated in it moves like any other, the player with it"
         );
         UnitAssert(
             Decide(PlacedRow(), here, [Player("two", 6000)]).Move == DirectGateway.UnitMove.None,
@@ -105,26 +95,26 @@ internal static partial class SelfTest
         );
         UnitAssert(
             Decide(PlacedRow(), here with { Aboard = true }, [], idleFor: idle).Move
-                == DirectGateway.UnitMove.None,
-            "a unit with a seated player is never unloaded"
+                == DirectGateway.UnitMove.Unload,
+            "SE-2940: a unit with only a logged-off player's body aboard unloads, the body with it"
         );
-        // SE-2899: a fast player wakes nothing.
-        var ride = new UnitPlace(3000, 0, 0, 40, true, true, 600);
+        // SE-2899: a fast player wakes nothing; SE-2940: the players are the characters on serving nodes.
+        CharacterPlace Place(string node, double speed = 0, bool fast = false) =>
+            new(1, node, 0, 3000, 0, 0, speed, fast);
         UnitAssert(
-            DirectGateway.FastPlayer(Player("two", 3000), [ride], 500),
-            "a player inside a fast unit with a player aboard is fast"
-        );
-        UnitAssert(
-            !DirectGateway.FastPlayer(Player("two", 3100), [ride], 500),
-            "a player outside it is not"
-        );
-        UnitAssert(
-            DirectGateway.FastPlayer(Player("two", 3000, 600), [], 500),
-            "a player at 600 m/s is fast"
-        );
-        UnitAssert(
-            !DirectGateway.FastPlayer(Player("two", 3000, 360), [], 500),
-            "a player at 360 m/s is not fast: it still pulls the units it may hit"
+            DirectGateway.PlayersOf(
+                [
+                    Place("two"),
+                    Place("two", 360),
+                    Place("two", 600),
+                    Place("two", 0, true),
+                    Place("three"),
+                ],
+                served,
+                500
+            )
+                is [{ Speed: 0 }, { Speed: 360 }],
+            "fast characters (by speed or riding a fast unit) and those of nodes not serving are no players"
         );
 
         // SE-2913: a pinned unit goes to its pin node and stays, whoever is near.

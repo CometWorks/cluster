@@ -1201,6 +1201,8 @@ public static class ClusterRuntime
                                 : (double?)null,
                             // SE-2851: the node's unit states (the Registry's UnitReport); its answer's Units below.
                             Units = IsWorldAuthority ? null : UnitService.Reports(),
+                            // SE-2940: the bodies here (CharacterUnits).
+                            Characters = IsWorldAuthority ? null : CharacterUnits.Reports(),
                         }
                     ),
                     System.Text.Encoding.UTF8,
