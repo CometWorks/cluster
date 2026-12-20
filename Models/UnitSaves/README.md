@@ -12,7 +12,12 @@ Partition saves are covered by `SaveCatalog`. Units do not use that catalogue: t
 rows of the Registry (see `Docs/Gateway/StateDurability.md`, "Unit saves"), so this is a separate,
 smaller model. The copies every host keeps are left out: a node loads from one only when it is the
 Registry's current save, so they change no outcome the model checks, and the loss of the Registry
-host's disk is covered by no model here.
+host's disk is covered by no model here. A unit here is one fixed thing: merges and splits
+(SE-2939, `Models/GhostFlip/UnitLifecycle.tla`) and the loose entities a unit adopts are left out
+too. The final pass waits for a regroup on its way and saves the adopted entities with the unit;
+the rig `Test/unit_final_scenario.py` (P2-UNIT-FINAL) checks both, and the self-test section
+`unit-save-import-regroup` checks that the import of host copies keeps the backup's save of a unit
+regrouped after the backup.
 
 ## Properties
 
