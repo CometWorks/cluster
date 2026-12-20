@@ -166,8 +166,8 @@ internal sealed partial class GatewayRegistry
                     problems.Add($"unit {row.Unit}: no auto-save");
                     continue;
                 }
-                if (!row.Offline)
-                    problems.Add($"unit {row.Unit}: not offline at the clean stop");
+                if (!StopsClean(state, row, save))
+                    problems.Add($"unit {row.Unit}: no save for the clean stop");
                 lines.WriteLine(
                     JsonSerializer.Serialize(
                         new
@@ -395,6 +395,7 @@ internal sealed partial class GatewayRegistry
                 ),
         ];
         (int rows, int clients, int unclaimed) = KeepCharacters(state, characters);
+        int parked = ParkOwnedUnits(state);
         (int partitions, int archived) = RetireAllPartitions(store, state);
 
         // A converted world's grids are all offline units: placement loads them near players.
@@ -405,7 +406,7 @@ internal sealed partial class GatewayRegistry
         store.Checkpoint();
         Console.WriteLine(
             $"applied (unit format {from} -> 2): {added} offline units added ({withProfiles} with offline profiles, "
-                + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, "
+                + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, {parked} owned units parked, "
                 + $"{characters.Length} bodies, {rows} character rows of {clients} clients ({state.CharacterSaves.Count} bodies alone; {unclaimed} bodies no client names), {partitions} partition rows removed, "
                 + $"{archived} partition saves archived, unit.placement on"
         );
@@ -452,11 +453,60 @@ internal sealed partial class GatewayRegistry
         state.HandoverBlocks.Clear();
         state.OfflinePartitions.Clear();
         state.ClientPartitions.Clear();
+        // SE-2942's warm-start check: the markers name every unit's save, as a clean stop of the converted world would.
+        UnitRef[] units =
+        [
+            .. state
+                .Units.Values.OrderBy(row => row.Unit)
+                .Select(row => new UnitRef(row.Unit, row.Epoch, state.UnitSaves[row.Unit].Stamp)),
+        ];
         if (state.CleanShutdown != null)
-            state.CleanShutdown = state.CleanShutdown with { Manifest = [] };
+            state.CleanShutdown = state.CleanShutdown with { Manifest = [], Units = units };
         if (state.LastShutdown != null)
-            state.LastShutdown = state.LastShutdown with { Manifest = [] };
+            state.LastShutdown = state.LastShutdown with { Manifest = [], Units = units };
         return (partitions, archived);
+    }
+
+    /// <summary>
+    /// SE-2942's <c>UnitStopsClean</c> on a stopped registry: an offline unit's parked save, a final save its owner wrote
+    /// at the row's epoch after the stop began, or the save the stop before named, unchanged since.
+    /// </summary>
+    private static bool StopsClean(RegistryState state, UnitRow row, UnitSave save) =>
+        row.Offline
+        || (
+            state.ShutdownStarted is { } started
+            && save.Received > started
+            && save.Epoch == row.Epoch
+        )
+        || (
+            state.LastShutdown?.Units?.FirstOrDefault(x => x.Unit == row.Unit) is { } named
+            && named.Stamp == save.Stamp
+            && named.Epoch == row.Epoch
+        );
+
+    /// <summary>
+    /// SE-2944: a unit its owner held at the clean stop (SE-2942 saved it) is parked, as an unload parks it: no node
+    /// holds anything after the conversion, and placement loads it near a player.
+    /// </summary>
+    private static int ParkOwnedUnits(RegistryState state)
+    {
+        int parked = 0;
+        foreach (UnitRow row in state.Units.Values.Where(row => !row.Offline))
+        {
+            UnitSave save = state.UnitSaves[row.Unit];
+            row.Offline = true;
+            row.Owner = OfflineOwner;
+            row.Epoch = row.Next;
+            row.Next++;
+            row.Grant = null;
+            row.Unload = 0;
+            row.Probing = false;
+            row.Tell.Clear();
+            row.Sphere = save.Sphere ?? row.Sphere;
+            state.Units.Touch(row.Unit);
+            parked++;
+        }
+        return parked;
     }
 
     /// <summary>SE-2944: the converted units' ledgers, as their owner would report them (SE-2941's UnitLedgers): the World

@@ -13,7 +13,8 @@ WA + node-1 + node-2, no client. On the nodes, in partitions:
 - loose ore 40 m from the rotor station, a bag beside the plain station and loose ore 60 km away: each rides the
   unit whose center is nearest, as the runtime's unit pass adopts them (SE-2939);
 - a third station that is already an offline unit, with loose ore 30 m from it, and the registry stamped unit
-  format 1: the shape of a world the first converter left.
+  format 1: the shape of a world the first converter left;
+- a fourth station that node-1 still simulates as a unit at the stop (SE-2942 writes its final save).
 
 The cluster stops cleanly and the converter runs: ``ClusterRegistry --convert-units plan``, ``MagnetarWorld
 to-units`` (a dry run first, then the real one) and ``--convert-units apply``. Checks:
@@ -27,9 +28,10 @@ to-units`` (a dry run first, then the real one) and ``--convert-units apply``. C
 - the registry is in unit format 2 with no partition row, catalogued save, offline row or manifest entry left, and
   every partition save is archived;
 - a second apply is refused;
-- the cluster starts on it, every station and the lounge are offline unit rows, no node holds them, and a load names
-  node-2, which builds both grids of the rotor station and runs its programmable block on from the count it stopped
-  with.
+- apply parks the unit simulated at the stop;
+- the cluster starts on it warm (the stop marker names every unit), every station and the lounge are offline unit
+  rows, no node holds them, and a load names node-2, which builds both grids of the rotor station and runs its
+  programmable block on from the count it stopped with.
 
 Prints a line per check and PASS or FAIL.
 """
@@ -247,6 +249,10 @@ def scenario(bench) -> None:
         lambda: row(bench, old)["Offline"], 120, "the format 1 unit goes offline"
     )
     ore(bench, N2, 45000.0, 30.0)
+    # SE-2942: a unit node-1 still simulates at the clean stop, which writes its final save.
+    held = spawn(bench, N1, -20000.0, rotor=False)
+    bench.cluster.post(f"/registry/units/create?unit={held}&node={N1}")
+    wait_until(lambda: (r := row(bench, held)) and r, 30, "the held unit has a row")
     bench.record(
         "spawned",
         {
@@ -259,6 +265,7 @@ def scenario(bench) -> None:
             "stray": stray,
             "bag": bag,
             "old": old,
+            "held": held,
         },
     )
     time.sleep(3)
@@ -353,8 +360,8 @@ def scenario(bench) -> None:
     )
     bench.check(
         "format 1: the existing unit takes the ore beside it, whole, and nothing else of it changes",
-        counts["format1Units"] == 1
-        and counts["format1UnitsExtended"] == 1
+        counts["format1Units"] == 2  # the old one and the held one
+        and counts["format1UnitsExtended"] >= 1
         and units.get(old, {}).get("replace") is True
         and len(units[old]["members"]) == 2,
         json.dumps(units.get(old, {}).get("members")),
@@ -366,6 +373,11 @@ def scenario(bench) -> None:
     )
     bench.check(
         "apply", done.returncode == 0, done.stdout.strip() + done.stderr.strip()
+    )
+    bench.check(
+        "the unit simulated at the stop is parked",
+        "1 owned units parked" in done.stdout,
+        done.stdout.strip()[-300:],
     )
     after = registry_counts(registry)
     bench.check(
@@ -420,9 +432,18 @@ def scenario(bench) -> None:
 
     bench.cluster.start()
     bench.cluster.wait_ready(serving=True)
-    rows = {grid: row(bench, grid) for grid in (rotor, plain, lounge, old)}
+    lifecycle = bench.cluster.get("/registry/status").get("lifecycle") or {}
+    named = {
+        u["Unit"] for u in (lifecycle.get("LastShutdown") or {}).get("Units") or []
+    }
     bench.check(
-        "every station and the lounge are offline unit rows",
+        "the converted world starts warm, its stop marker naming every unit (SE-2942)",
+        lifecycle.get("Startup") == 0 and {rotor, plain, lounge, old, held} <= named,
+        f"Startup {lifecycle.get('Startup')}, {len(named)} units named",
+    )
+    rows = {grid: row(bench, grid) for grid in (rotor, plain, lounge, old, held)}
+    bench.check(
+        "every station, the lounge and the held unit are offline unit rows",
         all(r and r["Offline"] and r["Sphere"] for r in rows.values()),
         json.dumps(rows),
     )
