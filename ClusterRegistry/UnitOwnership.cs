@@ -233,6 +233,7 @@ internal sealed partial class GatewayRegistry
                 throw new RegistryConflictException($"node {target} already owns unit {unit}");
             if (UnitNodeLost(row.Owner))
                 throw new RegistryConflictException($"the owner of unit {unit} is lost");
+            RefuseLinkHeld(unit, row.Owner.Node, to.Node);
             row.Grant = new UnitGrant(to, row.Next);
             _unitGrantedAt[unit] = DateTime.UtcNow;
             row.Next++;
@@ -561,6 +562,7 @@ internal sealed partial class GatewayRegistry
             UnitNode owner =
                 LiveUnitNode(node)
                 ?? throw new RegistryConflictException($"node {node} is not live");
+            RefuseLinkHeld(unit, node);
             row.Offline = false;
             SetUnitOwner(row, owner, row.Next, []);
             TouchUnit(row);
@@ -660,16 +662,74 @@ internal sealed partial class GatewayRegistry
         return changed;
     }
 
+    /// <summary>
+    /// SE-2943: the node a lost owner's unit goes to. The unit stays in its region while the region has a live node, so
+    /// its players stay near it: the owner before the last flip first (decision 2), then the region's other nodes. Among
+    /// those, a node on a host that holds a copy of the unit's current save (it loads from a local file), then one on the
+    /// lost owner's host, then the fewest units. A region with no live node left (its host was lost) hands its units to
+    /// the rest of the cluster by the same order. Hot spares and retiring nodes are passed over while another node will
+    /// do. Caller holds _lock.
+    /// </summary>
     private UnitNode? ReassignTarget(UnitRow row)
     {
-        if (!UnitNodeLost(row.Previous))
+        string? region = UnitNodeRegion(row.Owner.Node);
+        if (!UnitNodeLost(row.Previous) && UnitNodeRegion(row.Previous.Node) == region)
             return row.Previous;
+        UnitSave? save = _state.UnitSaves.GetValueOrDefault(row.Unit);
+        string? ownerHost = HostOfNode(row.Owner.Node);
+        var counts = _state
+            .Units.Values.GroupBy(u => u.Owner.Node)
+            .ToDictionary(g => g.Key, g => g.Count());
         return _state
             .Nodes.Values.Where(x => x.Role == NodeRole.Regular && x.State == NodeState.Active)
-            .OrderBy(x => _state.Units.Values.Count(u => u.Owner.Node == x.Node))
+            .OrderBy(x => UnitNodeRegion(x.Node) == region ? 0 : 1)
+            .ThenBy(x =>
+                _state.SpareNodes.Contains(x.Node) || _state.Scale.Retiring.Contains(x.Node) ? 1 : 0
+            )
+            .ThenBy(x =>
+                save != null
+                && HostOfNode(x.Node) is { } host
+                && save.Copies.Any(c =>
+                    c.Stamp == save.Stamp
+                    && string.Equals(c.Host, host, StringComparison.OrdinalIgnoreCase)
+                )
+                    ? 0
+                    : 1
+            )
+            .ThenBy(x =>
+                string.Equals(HostOfNode(x.Node), ownerHost, StringComparison.OrdinalIgnoreCase)
+                    ? 0
+                    : 1
+            )
+            .ThenBy(x => counts.GetValueOrDefault(x.Node))
             .ThenBy(x => x.Node, StringComparer.Ordinal)
             .Select(x => new UnitNode(x.Node, x.Epoch))
             .FirstOrDefault();
+    }
+
+    /// <summary>SE-2943: a node's region for the unit rules: the Gateway's (<see cref="NodeRegion"/>), else its host when
+    /// that is a region host, else the home region (null). Caller holds _lock.</summary>
+    private string? UnitNodeRegion(string node)
+    {
+        if (NodeRegion?.Invoke(node) is { } region)
+            return region;
+        string? host = HostOfNode(node);
+        return IsRegionHost(host) ? host : null;
+    }
+
+    /// <summary>
+    /// SE-2943: no grant or load into or out of a node whose lapsed lease a link-loss window (or a network window) holds:
+    /// its host is cut off, so a flip could not finish and a load could not start. The unit waits for the window's end:
+    /// the link is back, or the node is declared Dead and its units are reassigned. Caller holds _lock.
+    /// </summary>
+    private void RefuseLinkHeld(long unit, params string[] nodes)
+    {
+        DateTimeOffset now = _clock();
+        foreach (string node in nodes)
+            if (_state.Nodes.TryGetValue(node, out NodeRegistration? row) && LapsedHeld(row, now))
+                throw new RegistryConflictException(
+                    $"unit {unit}: node {node} is cut off inside a link-loss or network window"
+                );
     }
 
     /// <summary>The grant's target becomes the owner at the grant's epoch (the model's Commit).</summary>

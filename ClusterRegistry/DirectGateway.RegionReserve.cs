@@ -100,6 +100,29 @@ internal sealed partial class DirectGateway
         DateTime now
     )
     {
+        if (!Policy.Notice.Enabled)
+        {
+            _regionNotices.Clear();
+            return;
+        }
+        RegionNoticeOnce(
+            reports.SelectMany(x =>
+                x.Report.Partitions.SelectMany(p => p.Clients).Select(client => (client, x.Node))
+            ),
+            model,
+            now
+        );
+        HeldNoticePass(reports, now);
+    }
+
+    /// <summary>The cross-region notice for each (client, the node that simulates it); SE-2943 feeds it the character
+    /// rows instead of the partitions.</summary>
+    private void RegionNoticeOnce(
+        IEnumerable<(ulong Client, ServedNode Node)> players,
+        CostModel model,
+        DateTime now
+    )
+    {
         RegionPolicy policy = Policy;
         RegionNoticeOptions notice = policy.Notice;
         if (!notice.Enabled)
@@ -108,11 +131,9 @@ internal sealed partial class DirectGateway
             return;
         }
         HashSet<ulong> seen = [];
-        foreach ((ServedNode node, PartitionReport report) in reports)
+        foreach ((ulong client, ServedNode node) in players)
         {
             string nodeRegion = RegionOfNode(node.Node);
-            foreach (PartitionInfo partition in report.Partitions)
-            foreach (ulong client in partition.Clients)
             {
                 if (
                     IgnoredForRegion(client, model)
@@ -161,7 +182,6 @@ internal sealed partial class DirectGateway
         foreach (ulong gone in _regionNotices.Keys.Where(id => !seen.Contains(id)).ToArray())
             if (!_clients.ContainsKey(gone))
                 _regionNotices.Remove(gone);
-        HeldNoticePass(reports, now);
     }
 
     /// <summary>SE-2235: a held partition's notice state, and who heard which line.</summary>

@@ -1,0 +1,281 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+
+namespace ClusterRegistry;
+
+/// <summary>
+/// SE-2943: the Gateway's control plane on units, for a world that runs on units alone (<c>partitions.enabled</c> false,
+/// Docs/GhostGrids.md "Units only"). The partition balancer's pass (AutomaticHandoverLoop) then does nothing but its
+/// durability flush and handover bookkeeping, and this loop runs once a second on its own:
+///
+/// - the nodes' reports (their unit loads), the sessions that are away from their body (ReconnectSessionsAwayFromCharacter);
+/// - scale-in and rotation (<see cref="ScaleInPass"/>): a retiring node's units go to its receiver (the hot spare of a
+///   rotation, else the least busy node of its region) by placement's grants, its bodies alone by a send
+///   (<see cref="DrainBodiesAlone"/>), and it closes once it simulates neither;
+/// - placement (<see cref="PlaceUnits"/>), which no longer waits for the end of a balancer pass;
+/// - the region tier on units (DirectGateway.UnitRegions.cs) and the cross-region notice, unless a link-loss window, a
+///   partial pass, a rotation or a drain pauses it.
+/// </summary>
+internal sealed partial class DirectGateway
+{
+    private Thread? _unitControlThread;
+    private string? _unitPauseText;
+
+    /// <summary>The switch as the Registry has it; on without a Registry.</summary>
+    private bool PartitionsOnNow => _registry?.PartitionsEnabled() != false;
+
+    private void StartUnitControl()
+    {
+        if (_registry == null)
+            return;
+        _unitControlThread = new Thread(UnitControlLoop)
+        {
+            Name = "Gateway-Unit-Control",
+            IsBackground = true,
+        };
+        _unitControlThread.Start();
+    }
+
+    private void UnitControlLoop()
+    {
+        while (_running)
+        {
+            try
+            {
+                if (!PartitionsOnNow)
+                    UnitControlPass(DateTime.UtcNow);
+            }
+            catch (Exception e)
+            {
+                if (PassLogDue(_passFailureLogged, "units|" + e.Message, DateTime.UtcNow))
+                    Console.Error.WriteLine(
+                        "Unit control pass failed: " + e.Message + " " + DescribeFailure(e)
+                    );
+            }
+            Thread.Sleep(1000);
+        }
+    }
+
+    /// <summary>One pass of the unit loop.</summary>
+    private void UnitControlPass(DateTime now)
+    {
+        GatewayRegistry registry = _registry!;
+        ServedNode[] served = ServedNodes();
+        List<(ServedNode Node, string Error)> silent = [];
+        (ServedNode Node, PartitionReport Report)[] reports = CollectReports(
+            served,
+            node => GetPartitions(node.Control),
+            silent
+        );
+        string? missing = MissingReportPause([.. silent.Select(x => x.Node.Node)]);
+        ReconnectSessionsAwayFromCharacter(served);
+        if (registry.MaintenanceId != null)
+            return;
+        // Not on a partial pass: SettleRetiring reads a node without a report as owning nothing and closes it.
+        HashSet<string> retiring =
+            missing == null && !_automaticSuspended
+                ? ScaleInPass(reports, new Dictionary<string, double>(), [], GapModel(_costModel))
+                : [.. registry.RetiringNodes()];
+        PlaceUnits(reports);
+        CostModel model = _costModel;
+        string? rotation = RotationCause();
+        string? pause =
+            registry.LinkLossPause()
+            ?? missing
+            ?? (rotation != null ? $"{RotationPause} ({rotation})" : null)
+            ?? (retiring.Count != 0 ? "scale-in drain in flight" : null)
+            ?? (registry.LeaseHoldActive() ? "network window: remote node leases held" : null)
+            ?? (_automaticSuspended ? "automatic moves suspended" : null);
+        if (pause != _unitPauseText)
+        {
+            Console.WriteLine(
+                pause != null ? "Unit region tier paused: " + pause : "Unit region tier resumed"
+            );
+            _unitPauseText = pause;
+        }
+        UnitRegionNoticePass(model, now);
+        if (pause == null)
+            UnitRegionPass(reports, model, now);
+    }
+
+    /// <summary>
+    /// Where a retiring node's units and bodies go: the node control's receiver (the hot spare a rotation activated in its
+    /// place) when it serves, else the serving, non-retiring node of the same region with the fewest units; null when the
+    /// region has none (the node then closes after the drain's patience and its units are reassigned).
+    /// </summary>
+    private string? DrainReceiver(
+        GatewayRegistry registry,
+        string node,
+        ISet<string> served,
+        ISet<string> retiring
+    )
+    {
+        if (
+            registry.PreferredDrainReceiver(node) is { } preferred
+            && served.Contains(preferred)
+            && !retiring.Contains(preferred)
+        )
+            return preferred;
+        string region = RegionOfNode(node);
+        var units = registry
+            .Units()
+            .Where(row => !row.Offline)
+            .GroupBy(row => row.Owner.Node)
+            .ToDictionary(group => group.Key, group => group.Count());
+        return served
+            .Where(x => x != node && !retiring.Contains(x) && RegionOfNode(x) == region)
+            .OrderBy(x => units.GetValueOrDefault(x))
+            .ThenBy(x => x, StringComparer.Ordinal)
+            .FirstOrDefault();
+    }
+
+    /// <summary>The clients whose body is alone (no carrier) on <paramref name="node"/>, alive and not on its way.</summary>
+    private static ulong[] BodiesAloneOn(GatewayRegistry registry, string node) =>
+        [
+            .. registry
+                .CharacterUnits()
+                .Where(x =>
+                    x.Value.Node == node
+                    && !x.Value.Dead
+                    && !x.Value.Transit
+                    && x.Value.Carrier == 0
+                    && x.Value.Character != 0
+                )
+                .Select(x => x.Key)
+                .Order(),
+        ];
+
+    /// <summary>At most this many bodies alone are on their way at once, cluster-wide.</summary>
+    internal const int MaxBodySends = 4;
+
+    private readonly Dictionary<ulong, DateTime> _bodySendAsked = [];
+
+    /// <summary>
+    /// SE-2943: the bodies alone on a retiring node go to its receiver (<see cref="DrainReceiver"/>), at most
+    /// <see cref="MaxBodySends"/> on their way at a time and one try per body every 10 s. A body aboard a unit goes with its
+    /// unit, which placement grants to the receiver.
+    /// </summary>
+    private void DrainBodiesAlone(
+        GatewayRegistry registry,
+        (ServedNode Node, PartitionReport Report)[] reports,
+        IReadOnlySet<string> retiring
+    )
+    {
+        if (retiring.Count == 0)
+            return;
+        var served = reports.Select(x => x.Node.Node).ToHashSet();
+        var retired = retiring.ToHashSet();
+        foreach (string node in retiring)
+        {
+            if (DrainReceiver(registry, node, served, retired) is not { } receiver)
+                continue;
+            foreach (ulong client in BodiesAloneOn(registry, node))
+                SendBodyAlone(client, node, receiver, $"its node {node} retires");
+        }
+    }
+
+    /// <summary>
+    /// SE-2943: moves the body alone of <paramref name="client"/> from <paramref name="source"/> to
+    /// <paramref name="target"/> (node <c>/cluster/character-send</c>, then the follow's steps, <see cref="CarryBody"/>);
+    /// the session follows. False when it is not started now: a follow under way, the pace, or the last try too recent.
+    /// </summary>
+    private bool SendBodyAlone(ulong client, string source, string target, string why)
+    {
+        DateTime now = DateTime.UtcNow;
+        lock (_bodySendAsked)
+        {
+            if (
+                _bodySendAsked.TryGetValue(client, out DateTime asked)
+                && now - asked < TimeSpan.FromSeconds(10)
+            )
+                return false;
+            if (_characterFollows.Values.Count(x => x.Unit == 0) >= MaxBodySends)
+                return false;
+            var follow = new CharacterFollow(client, source, target, 0, 0, now);
+            if (!_characterFollows.TryAdd(client, follow))
+                return false;
+            _bodySendAsked[client] = now;
+            foreach (
+                ulong old in _bodySendAsked
+                    .Where(x => now - x.Value > TimeSpan.FromMinutes(5))
+                    .Select(x => x.Key)
+                    .ToArray()
+            )
+                _bodySendAsked.Remove(old);
+            Console.WriteLine(
+                $"Character of client {client}: sending its body alone {source} -> {target}: {why}"
+            );
+            _ = Task.Run(() => MoveBodyAlone(follow));
+            return true;
+        }
+    }
+
+    private async Task MoveBodyAlone(CharacterFollow follow)
+    {
+        GatewayRegistry registry = _registry!;
+        var watch = Stopwatch.StartNew();
+        var arrived = new StrongBox<bool>();
+        string outcome = "failed";
+        long switchedMs = -1;
+        bool sent = false;
+        NodeRegistration? source = null;
+        try
+        {
+            source = ControlNode(registry, follow.Source);
+            await PostNode(
+                source,
+                $"character-send?client={follow.Client}&target={Uri.EscapeDataString(follow.Target)}",
+                null
+            );
+            sent = true;
+            (outcome, switchedMs) = await CarryBody(follow, watch, arrived);
+            Interlocked.Increment(ref _characterFollowsDone);
+        }
+        catch (Exception failure)
+        {
+            Interlocked.Increment(ref _characterFollowsFailed);
+            Console.Error.WriteLine(
+                $"Character send of client {follow.Client} {follow.Source} -> {follow.Target} failed: {failure.Message}"
+            );
+            // The target has the body once it arrived: the source drops its own. Before that the source keeps it.
+            if (sent && source != null)
+                try
+                {
+                    await PostNode(
+                        source,
+                        $"character-{(arrived.Value ? "drop" : "keep")}?client={follow.Client}",
+                        null
+                    );
+                }
+                catch (Exception undo)
+                {
+                    Console.Error.WriteLine(
+                        $"Character send of client {follow.Client}: {(arrived.Value ? "drop" : "keep")} on {follow.Source} failed: {undo.Message}"
+                    );
+                }
+        }
+        finally
+        {
+            _characterFollows.TryRemove(follow.Client, out _);
+            _characterFollowLog.Enqueue(
+                new
+                {
+                    follow.Client,
+                    follow.Unit,
+                    follow.Source,
+                    follow.Target,
+                    outcome,
+                    startedMs = 0L,
+                    switchedMs,
+                    totalMs = watch.ElapsedMilliseconds,
+                }
+            );
+            while (_characterFollowLog.Count > 50)
+                _characterFollowLog.TryDequeue(out _);
+            Console.WriteLine(
+                $"character_send client={follow.Client} {follow.Source}->{follow.Target} outcome={outcome} switchedMs={switchedMs} totalMs={watch.ElapsedMilliseconds}"
+            );
+        }
+    }
+}

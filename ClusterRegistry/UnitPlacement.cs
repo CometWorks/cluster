@@ -178,6 +178,13 @@ internal sealed partial class DirectGateway
             .ToDictionary(group => group.Key, group => group.Count());
         var pacer = new UnitMovePacer(cap, retiring, pending);
         UnitSpread? spread = UnitSpreadOn ? Spread(registry, reports, served, retiring) : null;
+        // SE-2943: no move into or out of a node cut off inside a link-loss window (the Registry refuses it too).
+        IReadOnlySet<string> held = registry.LapsedHeldNodes();
+        Dictionary<string, string?> receivers = [];
+        string? DrainTo(string node) =>
+            receivers.TryGetValue(node, out string? known)
+                ? known
+                : receivers[node] = DrainReceiver(registry, node, served, retiring);
         foreach (UnitRow row in rows.OrderBy(row => PlayerGap(registry, row, players)))
         {
             if (
@@ -199,6 +206,14 @@ internal sealed partial class DirectGateway
                         retiring,
                         decision =>
                         {
+                            if (
+                                decision.Move != UnitMove.Idle
+                                && (
+                                    held.Contains(row.Owner.Node)
+                                    || decision.Node != null && held.Contains(decision.Node)
+                                )
+                            )
+                                return false;
                             if (!pacer.Admit(decision))
                                 return false;
                             if (
@@ -213,7 +228,8 @@ internal sealed partial class DirectGateway
                             }
                             return true;
                         },
-                        spread
+                        spread,
+                        DrainTo
                     ) is
                     { } decision
                 )
@@ -280,7 +296,8 @@ internal sealed partial class DirectGateway
         DateTime now,
         HashSet<string> retiring,
         Func<UnitDecision, bool> admit,
-        UnitSpread? spread
+        UnitSpread? spread,
+        Func<string, string?> drainTo
     )
     {
         TimeSpan? idleFor = _unitIdleSince.TryGetValue(row.Unit, out DateTime since)
@@ -298,7 +315,8 @@ internal sealed partial class DirectGateway
                 idleFor,
                 idle,
                 retiring.Contains(row.Owner.Node),
-                spread
+                spread,
+                retiring.Contains(row.Owner.Node) ? drainTo(row.Owner.Node) : null
             );
         // SE-2913: a unit is spread away only once it has stayed beyond its player's near range for unit.spreadSeconds.
         // The near range follows the player's speed, so a unit a flying player passes at a steady distance went back and
@@ -355,7 +373,8 @@ internal sealed partial class DirectGateway
         TimeSpan? idleFor,
         TimeSpan idle,
         bool ownerRetiring = false,
-        UnitSpread? spread = null
+        UnitSpread? spread = null,
+        string? drainTo = null
     )
     {
         if (row.Offline)
@@ -410,8 +429,17 @@ internal sealed partial class DirectGateway
                     null,
                     $"its node {row.Owner.Node} retires"
                 );
+            // SE-2943: a player of the retiring node itself moves to the drain's receiver (the hot spare of a rotation):
+            // a body aboard goes with the unit, a body alone is sent there (DrainBodiesAlone). Waiting for that player
+            // to leave first held the unit, and a pilot aboard it, until the drain's patience ran out.
             if (near.Node == row.Owner.Node)
-                return default;
+                return drainTo != null && drainTo != row.Owner.Node
+                    ? new UnitDecision(
+                        UnitMove.Grant,
+                        drainTo,
+                        $"its node {row.Owner.Node} retires, its player there is {nearestGap:F0} m away; to the drain's receiver"
+                    )
+                    : default;
             string heir =
                 spread is { } across && nearestGap >= across.NearOf(near)
                     ? across.Target(near.Node, at.LoadUs) ?? near.Node

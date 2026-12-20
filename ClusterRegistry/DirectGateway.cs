@@ -948,6 +948,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             IsBackground = true,
         };
         _automaticThread.Start();
+        StartUnitControl();
     }
 
     /// <summary>SE-2237: how long the target holds an adopt-ready request for a client that is not ready yet.</summary>
@@ -1081,7 +1082,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     ReconcileHandovers().GetAwaiter().GetResult();
                 CollectSaveCatalog();
                 _registry?.SweepHandoverBlocks();
-                if (!_automaticSuspended && _registry?.MaintenanceId == null)
+                // SE-2943: with partitions off the unit loop does this pass's work (DirectGateway.UnitControl.cs).
+                if (!_automaticSuspended && _registry?.MaintenanceId == null && PartitionsOnNow)
                 {
                     ServedNode[] served = ServedNodes();
                     // T-0296 r4: a node that does not answer no longer ends the pass for every other node (CollectReports).
@@ -1862,7 +1864,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     else
                         DrainClosedNodes(reports);
                 }
-                else if (_registry?.HasOffline == true)
+                else if (_registry?.HasOffline == true && PartitionsOnNow)
                 {
                     // Automatic handovers are suspended, but offline partitions still have to come back
                     // when somebody approaches them: gather the reports for the wake pass alone.
