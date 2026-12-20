@@ -14265,7 +14265,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// body (profiles= their length, X-Unit-Profiles on the GET) and its sphere (x, y, z, r). Create, grant, withdraw,
     /// unload and load are placement's and the tests'. SE-2911 respawns: POST /registry/units/summon?unit=&amp;node=
     /// (a respawn at the unit's medical room), POST /registry/units/respawns?node= (the owner's points of its units) and
-    /// GET /registry/units/respawns (every unit's points, for the World Authority).
+    /// GET /registry/units/respawns (every unit's points, for the World Authority). SE-2939: POST
+    /// /registry/units/regroup?node=&amp;epoch= (a node's new, merged, split and ended units, with their saves); a save of
+    /// an ended unit is answered 410.
     /// </summary>
     private void HandleUnits(HttpListenerContext context, string path)
     {
@@ -14374,7 +14376,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         .Append(double.Parse(r, CultureInfo.InvariantCulture))
                         .ToArray()
                     : null;
-                bool kept = registry.SaveUnit(
+                bool kept;
+                try
+                {
+                    kept = registry.SaveUnit(
                     Unit(),
                     Required(context, "node"),
                     long.Parse(Required(context, "epoch"), CultureInfo.InvariantCulture),
@@ -14387,9 +14392,28 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     // SE-2893: a periodic save says durable=0 and is committed with the next flush.
                     context.Request.QueryString["durable"] != "0"
                 );
+                }
+                catch (UnitEndedException ended)
+                {
+                    // SE-2939: the unit was merged into another or lost its last grid: nothing to keep.
+                    WriteText(context, 410, ended.Message);
+                    return;
+                }
                 WriteJson(context, 200, new { kept });
                 return;
             }
+            case ("regroup", "POST"):
+                // SE-2939: a node's new, changed and ended units in one request (UnitLifecycle's Regroup).
+                WriteJson(
+                    context,
+                    200,
+                    registry.RegroupUnits(
+                        Required(context, "node"),
+                        long.Parse(Required(context, "epoch"), CultureInfo.InvariantCulture),
+                        ReadJson<UnitRegroup>(context)
+                    )
+                );
+                return;
             case ("save", "GET"):
             {
                 UnitSave? save = registry.UnitSaveOf(Unit());

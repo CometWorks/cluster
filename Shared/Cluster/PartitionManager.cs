@@ -1002,7 +1002,7 @@ internal sealed class PartitionManager
         // is valid for ordering. See findings/threadload-is-aggregate-worker-time-not-a-percentage.md.
         return string.Format(
             CultureInfo.InvariantCulture,
-            "{{\"entityIdRange\":{0},\"syncDistance\":{1:R},\"margin\":{2:R},\"splitDistance\":{7:R},\"refusedMerges\":{8},\"heldMerges\":{9},\"heldMergePairs\":{10},\"deferredSplits\":{11},\"hysteresisHeld\":{12},\"hysteresisHeldTotal\":{13},\"hysteresisTransferred\":{14},\"hysteresisExpired\":{15},\"hysteresisReleased\":{16},\"simulationRatio\":{5:R},\"threadLoad\":{6:R},\"simLoadSupported\":true,\"encounters\":{{{17}}},\"partitions\":[{3}],\"evaluatedAt\":{4:R}}}",
+            "{{\"entityIdRange\":{0},\"syncDistance\":{1:R},\"margin\":{2:R},\"splitDistance\":{7:R},\"refusedMerges\":{8},\"heldMerges\":{9},\"heldMergePairs\":{10},\"deferredSplits\":{11},\"hysteresisHeld\":{12},\"hysteresisHeldTotal\":{13},\"hysteresisTransferred\":{14},\"hysteresisExpired\":{15},\"hysteresisReleased\":{16},\"simulationRatio\":{5:R},\"threadLoad\":{6:R},\"simLoadSupported\":true,\"unitsLoadUs\":{18:R},\"encounters\":{{{17}}},\"partitions\":[{3}],\"evaluatedAt\":{4:R}}}",
             m_rangeIndex(),
             MyLayers.GetSyncDistance(),
             Margin,
@@ -1032,7 +1032,8 @@ internal sealed class PartitionManager
                             pair.Value
                         )
                     )
-            )
+            ),
+            UnitsLoadUs
         );
     }
 
@@ -1056,6 +1057,13 @@ internal sealed class PartitionManager
     private readonly Dictionary<ulong, double> m_simLoadUs = new Dictionary<ulong, double>();
     private long m_lastSampleStamp;
     private long m_lastPhysTicks;
+
+    // SE-2939: each unit's measured load here, us/s, smoothed like a partition's; replaced whole per sample.
+    private Dictionary<long, double> m_unitLoadUs = new Dictionary<long, double>();
+
+    /// <summary>SE-2939: the summed load of the units this node simulates, us/s, as of the last sample (the partition
+    /// report's <c>unitsLoadUs</c>; placement adds it to the partitions' load). Any thread.</summary>
+    public double UnitsLoadUs => Volatile.Read(ref m_unitLoadUs).Values.Sum();
 
     // SE-2483: each member's measured cost, us/s, smoothed like the partition's; replaced whole per sample.
     private Dictionary<long, double> m_memberCostUs = new Dictionary<long, double>();
@@ -1160,6 +1168,36 @@ internal sealed class PartitionManager
             raw[partition.Id] = (updateTicks, activeBodies);
             totalActiveBodies += activeBodies;
         }
+        // SE-2939: the units this node simulates, measured like partitions. Their grids are in no partition, so the
+        // per-grid cost placement reads (GhostGrids.UnitLoadUs) and a units-only node's load read 0 before.
+        Dictionary<long, (double UpdateTicks, int ActiveBodies, int Grids)> rawUnits = new Dictionary<
+            long,
+            (double, int, int)
+        >();
+        foreach ((long unit, long _) in UnitService.Owned())
+        {
+            double updateTicks = 0;
+            int activeBodies = 0;
+            int grids = 0;
+            foreach (MyCubeGrid grid in GhostGrids.UnitGrids(unit))
+            {
+                long ticks = grid.SimCostTicks;
+                seenTicks[grid.EntityId] = ticks;
+                long delta =
+                    ticks
+                    - (m_lastSimTicks.TryGetValue(grid.EntityId, out long last) ? last : 0);
+                updateTicks += delta;
+                bool active = grid.Physics != null && grid.Physics.IsActive;
+                if (active)
+                    activeBodies++;
+                grids++;
+                memberRows.Add((grid.EntityId, delta, active));
+            }
+            if (grids == 0)
+                continue;
+            rawUnits[unit] = (updateTicks, activeBodies, grids);
+            totalActiveBodies += activeBodies;
+        }
         m_lastSimTicks = seenTicks; // swap = prune of departed entities
         double ticksToUsPerSecond = 1_000_000.0 / Stopwatch.Frequency / elapsedSeconds;
         double alpha = 1.0 - Math.Exp(-elapsedSeconds / SimLoadEmaTauSeconds);
@@ -1206,11 +1244,24 @@ internal sealed class PartitionManager
                     : 0;
             attributedUs += Math.Max(0, (row.Value.UpdateTicks + physShare) * ticksToUsPerSecond);
         }
+        foreach ((double updateTicks, int activeBodies, int _) in rawUnits.Values)
+            attributedUs += Math.Max(
+                0,
+                (
+                    updateTicks
+                    + (
+                        totalActiveBodies > 0
+                            ? physDeltaTicks * activeBodies / totalActiveBodies
+                            : 0
+                    )
+                ) * ticksToUsPerSecond
+            );
         Dictionary<ulong, int> memberCounts = evaluated.ToDictionary(
             x => x.Id,
             x => x.Members.Count
         );
-        double totalMembers = memberCounts.Values.Sum();
+        double totalMembers =
+            memberCounts.Values.Sum() + rawUnits.Values.Sum(unit => unit.Grids);
         double unattributedUs = Math.Max(0, MainThreadUsPerSimSecond() - attributedUs);
 
         foreach (KeyValuePair<ulong, (double UpdateTicks, int ActiveBodies)> row in raw)
@@ -1233,6 +1284,23 @@ internal sealed class PartitionManager
         }
         foreach (ulong stale in m_simLoadUs.Keys.Where(id => !raw.ContainsKey(id)).ToArray())
             m_simLoadUs.Remove(stale);
+        // SE-2939: each unit's load the same way, the unattributed rest spread by grid count.
+        Dictionary<long, double> unitLoads = new Dictionary<long, double>(rawUnits.Count);
+        foreach ((long unit, (double updateTicks, int activeBodies, int grids)) in rawUnits)
+        {
+            double physShare =
+                totalActiveBodies > 0 ? physDeltaTicks * activeBodies / totalActiveBodies : 0;
+            double sample = Math.Max(0, (updateTicks + physShare) * ticksToUsPerSecond);
+            if (unattributedUs > 0)
+                sample +=
+                    totalMembers > 0
+                        ? unattributedUs * grids / totalMembers
+                        : unattributedUs / (raw.Count + rawUnits.Count);
+            unitLoads[unit] = m_unitLoadUs.TryGetValue(unit, out double ema)
+                ? ema + alpha * (sample - ema)
+                : sample;
+        }
+        Volatile.Write(ref m_unitLoadUs, unitLoads);
 
         // SE-2483: per member, the measured terms only (its own updates with its blocks', subparts' and PB scripts',
         // which the SimCost patches charge to it, and its physics share), without the remainder spread by count:
@@ -1976,11 +2044,14 @@ internal sealed class PartitionManager
     internal static bool IsLoose(MyEntity entity) =>
         entity is MyFloatingObject or MyMeteor or MyMissile;
 
-    // SE-2852: a unit's grids are simulated by the unit's owner, not by a partition (UnitService.IsUnitGrid).
+    // SE-2852: a unit's grids are simulated by the unit's owner, not by a partition (UnitService.IsUnitGrid). SE-2939:
+    // with the unit lifecycle a new grid waits for its unit outside the partitions too, and the loose entities ride
+    // with the nearest unit (GhostGrids.Lifecycle.cs): only characters are left to the partitions.
     private static bool IsMember(MyEntity entity) =>
         entity.Save
         && !entity.MarkedForClose
         && !UnitService.IsUnitGrid(entity.EntityId)
+        && !(GhostGrids.IsLooseEntity(entity) && GhostGrids.LifecycleOn)
         && entity
             is MyCubeGrid
                 or MyCharacter

@@ -27,26 +27,89 @@ internal static class UnitService
         long
     > UnitGridIds = new();
 
-    /// <summary>Any thread: this node has heard of a unit (a plain field read, for the ghost tick's early out).</summary>
-    internal static bool HasUnits => States.Count > 0;
+    /// <summary>SE-2939: the same by unit (the node's labels of the UnitLifecycle model), replaced whole.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<
+        long,
+        long[]
+    > GridsByUnit = new();
 
-    /// <summary>Any thread: <paramref name="entity"/> is a grid of a unit, not a partition member.</summary>
+    /// <summary>SE-2939: grids that appeared on this node (built, pasted, spawned, split off) and have no unit yet,
+    /// with the wall time they were first seen. The unit pass gives them one; partitions never count them.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<
+        long,
+        long
+    > NewGridIds = new();
+
+    /// <summary>Any thread: this node has heard of a unit or holds a new grid (a plain field read, for the ghost tick's
+    /// early out).</summary>
+    internal static bool HasUnits => States.Count > 0 || !NewGridIds.IsEmpty;
+
+    /// <summary>Any thread: <paramref name="entity"/> is a grid of a unit, or a new grid waiting for one (SE-2939), not
+    /// a partition member.</summary>
     internal static bool IsUnitGrid(long entity) =>
-        !UnitGridIds.IsEmpty && UnitGridIds.ContainsKey(entity);
+        !UnitGridIds.IsEmpty && UnitGridIds.ContainsKey(entity)
+        || !NewGridIds.IsEmpty && NewGridIds.ContainsKey(entity);
 
     /// <summary>Any thread (SE-2891): the unit <paramref name="entity"/> is a grid of, 0 for a partition member.</summary>
     internal static long UnitOf(long entity) =>
         !UnitGridIds.IsEmpty && UnitGridIds.TryGetValue(entity, out long unit) ? unit : 0;
 
+    /// <summary>Any thread (SE-2939): the grid ids this node counts in <paramref name="unit"/>.</summary>
+    internal static long[] GridIdsOf(long unit) =>
+        GridsByUnit.TryGetValue(unit, out long[] grids) ? grids : Array.Empty<long>();
+
     /// <summary>Game thread: the grids of <paramref name="unit"/> now, replacing what it had.</summary>
     internal static void SetUnitGrids(long unit, IEnumerable<long> grids)
     {
         HashSet<long> now = grids.ToHashSet();
-        foreach (KeyValuePair<long, long> pair in UnitGridIds)
-            if (pair.Value == unit && !now.Contains(pair.Key))
-                UnitGridIds.TryRemove(pair.Key, out _);
+        if (GridsByUnit.TryGetValue(unit, out long[] before))
+            foreach (long grid in before)
+                if (!now.Contains(grid))
+                    ((ICollection<KeyValuePair<long, long>>)UnitGridIds).Remove(
+                        new KeyValuePair<long, long>(grid, unit)
+                    );
         foreach (long grid in now)
+        {
+            // A grid moves between units only by a regroup: the unit it leaves loses it here.
+            if (UnitGridIds.TryGetValue(grid, out long other) && other != unit)
+                if (GridsByUnit.TryGetValue(other, out long[] others))
+                    GridsByUnit[other] = others.Where(id => id != grid).ToArray();
             UnitGridIds[grid] = unit;
+            NewGridIds.TryRemove(grid, out _);
+        }
+        if (now.Count == 0)
+            GridsByUnit.TryRemove(unit, out _);
+        else
+            GridsByUnit[unit] = now.ToArray();
+    }
+
+    /// <summary>Any thread (SE-2939): a grid appeared without a unit; partitions stop counting it at once.</summary>
+    internal static void MarkNew(long grid) =>
+        NewGridIds.TryAdd(grid, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+    /// <summary>SE-2939: the new grids waiting for a unit.</summary>
+    internal static long[] NewGrids() => NewGridIds.Keys.ToArray();
+
+    internal static void ForgetNew(long grid) => NewGridIds.TryRemove(grid, out _);
+
+    /// <summary>SE-2939: the Registry made <paramref name="unit"/> for this node at <paramref name="epoch"/> (a regroup):
+    /// the node owns it as if it had heard the decision.</summary>
+    internal static void Created(long unit, long epoch) =>
+        Change(unit, state => state.OnDecision(epoch, Self, Self, mayDrop: true));
+
+    /// <summary>SE-2939: the unit's row ended (merged into another, or its last grid gone): the node forgets it.</summary>
+    internal static void Forget(long unit)
+    {
+        lock (Lock)
+        {
+            if (States.Remove(unit, out UnitNodeState state))
+                GhostGrids.Log("unit " + unit + " " + state.Role + " -> ended at epoch " + state.Epoch);
+            if (GridsByUnit.TryRemove(unit, out long[] grids))
+                foreach (long grid in grids)
+                    ((ICollection<KeyValuePair<long, long>>)UnitGridIds).Remove(
+                        new KeyValuePair<long, long>(grid, unit)
+                    );
+        }
     }
 
     /// <summary>Runs <paramref name="change"/> on the unit's state under the lock, and records a role change.</summary>

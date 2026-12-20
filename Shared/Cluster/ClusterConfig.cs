@@ -178,6 +178,12 @@ public static class ClusterConfig
         ["unit.moveCostOtherHost"] = "4",
         // SE-2898: a unit loads without waking resting physics, its own or its neighbors' (GhostGrids.KeepAsleep).
         ["unit.keepAsleep"] = "true",
+        // SE-2939: every grid is a unit. Once a unit.lifecycleMs the node gives each new grid a unit, merges the units
+        // whose grids docked, splits off a unit for grids that came apart, ends a unit whose last grid is gone, and its
+        // units adopt the loose entities nearest to them (GhostGrids.Lifecycle.cs). false: units only as the converter
+        // and /registry/units/create make them, each the physical group of its first grid.
+        ["unit.lifecycle"] = "true",
+        ["unit.lifecycleMs"] = "1000",
         ["release.closePerFrame"] = "0",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a

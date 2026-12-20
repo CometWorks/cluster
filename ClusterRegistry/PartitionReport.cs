@@ -30,7 +30,10 @@ internal sealed record PartitionReport(
     // mixed fleet keeps comparing in PCU.
     [property: JsonPropertyName("simLoadSupported")] bool SimLoadSupported = false,
     // SE-1921: each active global encounter id -> the unix second its removal timer runs out, 0 = no timer.
-    [property: JsonPropertyName("encounters")] Dictionary<long, long>? Encounters = null
+    [property: JsonPropertyName("encounters")] Dictionary<long, long>? Encounters = null,
+    // SE-2939: the measured load of the units the node simulates, us/s, like a partition's SimLoadUs; 0 from an older
+    // node. Placement's node load is the partitions' sum plus this.
+    [property: JsonPropertyName("unitsLoadUs")] double UnitsLoadUs = 0
 );
 
 internal sealed record PartitionInfo(

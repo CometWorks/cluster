@@ -1,0 +1,571 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Character;
+using Sandbox.Game.Weapons;
+using VRage.Game;
+using VRage.Game.Entity;
+using VRage.ObjectBuilders;
+using VRageMath;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// SE-2939: every grid is a unit (Docs/GhostGrids.md, "Every grid a unit"), as the UnitLifecycle model checked it
+/// (Models/GhostFlip/UnitLifecycle.tla). A grid that appears on a node by any path (built, pasted, a projection welded,
+/// split off, an NPC or encounter spawn, a drop container, a respawn pod, a ship taken from storage, the lobby station)
+/// is marked new when it is added, so no partition counts it. Once a <c>unit.lifecycleMs</c> the node's unit pass
+/// (<see cref="UnitRegroupPlanner"/>) gives each new grid group a unit, merges units whose grids docked, splits off a
+/// unit for grids that came apart and ends a unit whose last grid is gone, in one Registry request with the saves of
+/// every unit it creates or changes (<c>POST /registry/units/regroup</c>). The loose entities on the node (floating
+/// objects, inventory bags, meteors, missiles) count in no partition either: the nearest unit simulated here adopts
+/// the floating objects and bags and saves them with its grids.
+/// </summary>
+internal static partial class GhostGrids
+{
+    internal static bool LifecycleOn => ClusterConfig.GetBool("unit.lifecycle");
+
+    private static int m_lifecycleHooked;
+
+    /// <summary>Set on the game thread while the node builds a unit's grids from a copy (resume, start, thaw): they
+    /// are no new grids.</summary>
+    [ThreadStatic]
+    private static bool t_building;
+
+    private static long m_nextLifecycleMs;
+    private static long m_lifecycleNotBeforeMs;
+    private static int m_regrouping;
+
+    /// <summary>Units a regroup request is on its way for: no periodic save, park or flip of them meanwhile.</summary>
+    private static readonly ConcurrentDictionary<long, bool> Regrouping = new();
+
+    /// <summary>The loose entities each unit simulated here adopted: entity id to unit.</summary>
+    private static readonly ConcurrentDictionary<long, long> Adopted = new();
+
+    private static long m_regroups;
+    private static long m_regroupErrors;
+    private static long m_unitsCreated;
+    private static long m_unitsChanged;
+    private static long m_unitsEnded;
+    private static long m_grantsGivenBack;
+    private static string m_lastRegroupError;
+
+    /// <summary>Game thread, once: grids added from now on are checked for a unit.</summary>
+    private static void HookLifecycle()
+    {
+        if (Interlocked.Exchange(ref m_lifecycleHooked, 1) == 0)
+            MyEntities.OnEntityAdd += OnEntityAdd;
+    }
+
+    /// <summary>Game thread: a grid added that is no ghost, no unit's grid and no partition's member (a load names
+    /// its members before it adds them) is new: partitions skip it from now on, the unit pass gives it a unit.</summary>
+    private static void OnEntityAdd(MyEntity entity)
+    {
+        if (
+            t_building
+            || entity is not MyCubeGrid grid
+            || !grid.Save
+            || grid.MarkedForClose
+            || !ClusterRuntime.IsServing
+            || IsGhost(grid)
+            || UnitService.IsUnitGrid(grid.EntityId)
+            || !LifecycleOn
+            || ClusterRuntime.PluginEntityPartition(grid.EntityId).Partition != 0
+        )
+            return;
+        UnitService.MarkNew(grid.EntityId);
+    }
+
+    /// <summary>Runs <paramref name="build"/> with the new-grid check off: the grids it adds are a unit's.</summary>
+    private static T Building<T>(Func<T> build)
+    {
+        bool before = t_building;
+        t_building = true;
+        try
+        {
+            return build();
+        }
+        finally
+        {
+            t_building = before;
+        }
+    }
+
+    /// <summary>The unit is docked to grids it doesn't count (another unit's, a new grid, a partition's), or its
+    /// root grid is gone: the unit pass has to regroup it before it can flip.</summary>
+    private static bool NeedsRegroup(long unit)
+    {
+        if (!LifecycleOn)
+            return false;
+        if (Regrouping.ContainsKey(unit))
+            return true;
+        List<MyCubeGrid> grids = UnitGrids(unit);
+        if (grids.Count == 0)
+            return true;
+        foreach (MyCubeGrid grid in grids)
+        foreach (MyCubeGrid linked in MyCubeGridGroups.Static.Physical.GetGroupNodes(grid))
+            if (!linked.MarkedForClose && UnitService.UnitOf(linked.EntityId) != unit)
+                return true;
+        return false;
+    }
+
+    /// <summary>Game thread, from <see cref="TickFlips"/>: the unit pass.</summary>
+    private static void TickLifecycle(long nowMs)
+    {
+        if (!LifecycleOn)
+            return;
+        HookLifecycle();
+        if (nowMs < m_nextLifecycleMs || !ClusterRuntime.IsServing)
+            return;
+        m_nextLifecycleMs = nowMs + Math.Max(100, ClusterConfig.GetInt("unit.lifecycleMs"));
+        AdoptLoose();
+        if (nowMs < m_lifecycleNotBeforeMs || Volatile.Read(ref m_regrouping) != 0)
+            return;
+        Regroup(nowMs);
+    }
+
+    /// <summary>Ask for the unit pass on the next tick (an admin's grid delete).</summary>
+    internal static void RequestUnitPass()
+    {
+        m_nextLifecycleMs = 0;
+        m_lifecycleNotBeforeMs = 0;
+    }
+
+    private static void Regroup(long nowMs)
+    {
+        // The units this node holds: owns at an epoch it held their grids at, simulated, no flip or park on the way.
+        HashSet<long> holding = new HashSet<long>();
+        foreach ((long unit, long epoch) in UnitService.Owned())
+            if (
+                Held.TryGetValue(unit, out long held)
+                && held == epoch
+                && !Resuming.Contains(unit)
+                && !StoppedUnits.ContainsKey(unit)
+                && !ParkedUnits.ContainsKey(unit)
+            )
+                holding.Add(unit);
+        // The grids in play: the held units' live grids and the new ones, with everything docked to them.
+        List<MyCubeGrid> seeds = new List<MyCubeGrid>();
+        foreach (long unit in holding)
+        foreach (long id in UnitService.GridIdsOf(unit))
+            if (LiveGrid(id) is { } grid)
+                seeds.Add(grid);
+        foreach (long id in UnitService.NewGrids())
+            if (LiveGrid(id) is { } grid)
+                seeds.Add(grid);
+            else if (MyEntities.GetEntityById(id) == null)
+                UnitService.ForgetNew(id);
+        if (seeds.Count == 0 && holding.Count == 0)
+            return;
+        HashSet<long> seen = new HashSet<long>();
+        List<IReadOnlyCollection<long>> components = new List<IReadOnlyCollection<long>>();
+        Dictionary<long, long> label = new Dictionary<long, long>();
+        Dictionary<long, MyCubeGrid> byId = new Dictionary<long, MyCubeGrid>();
+        foreach (MyCubeGrid seed in seeds)
+        {
+            if (seen.Contains(seed.EntityId))
+                continue;
+            List<long> component = new List<long>();
+            foreach (MyCubeGrid grid in MyCubeGridGroups.Static.Physical.GetGroupNodes(seed))
+            {
+                if (grid.MarkedForClose || !grid.Save || IsGhost(grid) || !seen.Add(grid.EntityId))
+                    continue;
+                component.Add(grid.EntityId);
+                byId[grid.EntityId] = grid;
+                long unit = UnitService.UnitOf(grid.EntityId);
+                if (unit != 0)
+                    label[grid.EntityId] = unit;
+            }
+            if (seen.Add(seed.EntityId))
+            {
+                component.Add(seed.EntityId);
+                byId[seed.EntityId] = seed;
+                long unit = UnitService.UnitOf(seed.EntityId);
+                if (unit != 0)
+                    label[seed.EntityId] = unit;
+            }
+            if (component.Count > 0)
+                components.Add(component);
+        }
+        UnitRegroupPlanner.Plan plan = UnitRegroupPlanner.Make(components, label, holding);
+        if (plan == null)
+            return;
+        // A grant on a unit the pass changes: the owner gives it back first (the model's GiveBack); the Registry
+        // refuses a regroup of a unit with a grant pending.
+        bool waiting = false;
+        foreach (long unit in plan.Touched)
+        {
+            (long grant, _) = UnitService.FlipOf(unit);
+            if (grant == 0)
+                continue;
+            waiting = true;
+            Flips.Remove(unit);
+            UnitService.Abandon(unit);
+            Interlocked.Increment(ref m_grantsGivenBack);
+            Log("unit " + unit + ": grant " + grant + " given back, the unit pass regroups it");
+        }
+        if (waiting)
+        {
+            m_lifecycleNotBeforeMs = nowMs + 2000;
+            return;
+        }
+        Dictionary<long, long> epochs = new Dictionary<long, long>();
+        foreach (long unit in plan.Touched)
+            epochs[unit] = UnitService.StateOf(unit).Epoch;
+        // The saves of the units created or changed, taken now on the game thread (the scripts' Save() runs, as for
+        // any unit save), with the loose entities each adopted.
+        long stamp = NextStamp();
+        long wall = DateTime.UtcNow.Ticks;
+        var parts =
+            new List<(long Unit, long Epoch, long[] Grids, MyObjectBuilder_EntityBase[] Entities)>();
+        foreach ((long unit, long[] grids) in plan.Units)
+        {
+            ShadowCapture.Active = false;
+            List<MyObjectBuilder_EntityBase> entities = grids
+                .Where(byId.ContainsKey)
+                .Select(id => (MyObjectBuilder_EntityBase)byId[id].GetObjectBuilder())
+                .ToList();
+            entities.AddRange(CaptureLoose(unit));
+            parts.Add((unit, epochs.TryGetValue(unit, out long epoch) ? epoch : 0, grids, entities.ToArray()));
+        }
+        foreach (long unit in plan.Touched.Concat(plan.Created))
+            Regrouping[unit] = true;
+        Volatile.Write(ref m_regrouping, 1);
+        string why =
+            (plan.Created.Length > 0 ? "new " + string.Join(",", plan.Created) + " " : "")
+            + (plan.Changed.Length > 0 ? "changed " + string.Join(",", plan.Changed) + " " : "")
+            + (plan.Ended.Length > 0 ? "ended " + string.Join(",", plan.Ended) : "");
+        Task.Run(() => SendRegroup(plan, parts, epochs, stamp, wall, why.Trim()));
+    }
+
+    private static MyCubeGrid LiveGrid(long id) =>
+        MyEntities.GetEntityById(id) is MyCubeGrid grid
+        && !grid.MarkedForClose
+        && grid.Save
+        && !IsGhost(grid)
+            ? grid
+            : null;
+
+    private static void SendRegroup(
+        UnitRegroupPlanner.Plan plan,
+        List<(long Unit, long Epoch, long[] Grids, MyObjectBuilder_EntityBase[] Entities)> parts,
+        Dictionary<long, long> epochs,
+        long stamp,
+        long wall,
+        string why
+    )
+    {
+        try
+        {
+            var body = new
+            {
+                Units = parts
+                    .Select(part => new
+                    {
+                        part.Unit,
+                        part.Epoch,
+                        Stamp = stamp,
+                        WallTicks = wall,
+                        Grids = part.Entities.Length,
+                        Body = Convert.ToBase64String(
+                            Zip(PartitionSaveFile.SerializeEntities(part.Entities.ToList()))
+                        ),
+                    })
+                    .ToArray(),
+                Ends = plan.Ended.Select(unit => new { Unit = unit, Epoch = epochs[unit] }).ToArray(),
+                Why = why,
+            };
+            string gateway = Environment
+                .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
+                ?.TrimEnd('/');
+            using HttpResponseMessage response = ClusterRuntime
+                .RegistryClient.PostAsync(
+                    gateway
+                        + "/registry/units/regroup?node="
+                        + Uri.EscapeDataString(NodeId)
+                        + "&epoch="
+                        + Interlocked
+                            .Read(ref ClusterRuntime.RegistryNodeEpoch)
+                            .ToString(CultureInfo.InvariantCulture),
+                    new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json")
+                )
+                .GetAwaiter()
+                .GetResult();
+            string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException((int)response.StatusCode + " " + answer.Trim());
+            Dictionary<long, long> created = new Dictionary<long, long>();
+            using (JsonDocument document = JsonDocument.Parse(answer))
+                foreach (JsonElement row in document.RootElement.GetProperty("created").EnumerateArray())
+                    created[row.GetProperty("unit").GetInt64()] = row.GetProperty("epoch").GetInt64();
+            Post(() => ApplyRegroup(plan, parts, created, why));
+        }
+        catch (Exception exception)
+        {
+            Interlocked.Increment(ref m_regroupErrors);
+            m_lastRegroupError = exception.Message;
+            Log("unit pass (" + why + ") refused or failed: " + exception.Message);
+            Post(() =>
+            {
+                m_lifecycleNotBeforeMs = Environment.TickCount64 + 5000;
+                EndRegroup(plan);
+            });
+        }
+    }
+
+    /// <summary>Game thread: the Registry took the regroup; the node's labels and unit states follow it.</summary>
+    private static void ApplyRegroup(
+        UnitRegroupPlanner.Plan plan,
+        List<(long Unit, long Epoch, long[] Grids, MyObjectBuilder_EntityBase[] Entities)> parts,
+        Dictionary<long, long> created,
+        string why
+    )
+    {
+        foreach ((long unit, long epoch) in created)
+        {
+            UnitService.Created(unit, epoch);
+            Held[unit] = epoch;
+        }
+        foreach (var part in parts)
+        {
+            UnitService.SetUnitGrids(part.Unit, part.Grids);
+            LastSavedMs[part.Unit] = Environment.TickCount64;
+            if (UnitSaveStates.TryGetValue(part.Unit, out UnitSaveState state))
+                state.Saved = null;
+        }
+        foreach (long unit in plan.Ended)
+        {
+            UnitService.Forget(unit);
+            Held.Remove(unit);
+            UnitSaveStates.Remove(unit);
+            LastSavedMs.TryRemove(unit, out _);
+            Places.TryRemove(unit, out _);
+            foreach (KeyValuePair<long, long> adopted in Adopted)
+                if (adopted.Value == unit)
+                    Adopted.TryRemove(adopted.Key, out _);
+        }
+        Interlocked.Increment(ref m_regroups);
+        Interlocked.Add(ref m_unitsCreated, plan.Created.Length);
+        Interlocked.Add(ref m_unitsChanged, plan.Changed.Length);
+        Interlocked.Add(ref m_unitsEnded, plan.Ended.Length);
+        Log(
+            "unit pass: "
+                + why
+                + " ("
+                + string.Join(
+                    "; ",
+                    parts.Select(part => part.Unit + ": " + string.Join(",", part.Grids))
+                )
+                + ")"
+        );
+        EndRegroup(plan);
+        // A grid docked or new since the plan waits for the next pass, right away.
+        m_nextLifecycleMs = 0;
+    }
+
+    private static void EndRegroup(UnitRegroupPlanner.Plan plan)
+    {
+        foreach (long unit in plan.Touched.Concat(plan.Created))
+            Regrouping.TryRemove(unit, out _);
+        Volatile.Write(ref m_regrouping, 0);
+    }
+
+    // ------------------------------------------------------------------ loose entities
+
+    /// <summary>A loose entity: no grid, no character; partitions don't count it once units adopt it.</summary>
+    internal static bool IsLooseEntity(MyEntity entity) =>
+        entity is MyFloatingObject or MyInventoryBagEntity or MyMeteor or MyMissile;
+
+    /// <summary>Loose entities worth saving: a meteor or missile is gone in seconds.</summary>
+    private static bool KeepsLoose(MyEntity entity) =>
+        entity is MyFloatingObject or MyInventoryBagEntity;
+
+    /// <summary>Game thread, once a pass: each floating object and bag on the node is adopted by the nearest unit
+    /// simulated here (SE-2837's decision), which saves it with its grids.</summary>
+    private static void AdoptLoose()
+    {
+        List<(long Unit, Vector3D Center)> units = Places
+            .Select(pair => (pair.Key, new Vector3D(pair.Value.X, pair.Value.Y, pair.Value.Z)))
+            .ToList();
+        HashSet<long> alive = new HashSet<long>();
+        foreach (MyEntity entity in MyEntities.GetEntities())
+        {
+            if (!KeepsLoose(entity) || entity.MarkedForClose || !entity.Save || units.Count == 0)
+                continue;
+            Vector3D at = entity.PositionComp.GetPosition();
+            long nearest = units.MinBy(unit => Vector3D.DistanceSquared(unit.Center, at)).Unit;
+            Adopted[entity.EntityId] = nearest;
+            alive.Add(entity.EntityId);
+        }
+        foreach (long id in Adopted.Keys)
+            if (!alive.Contains(id))
+                Adopted.TryRemove(id, out _);
+    }
+
+    /// <summary>Game thread: the loose entities <paramref name="unit"/> adopted, live.</summary>
+    private static List<MyEntity> LooseOf(long unit) =>
+        Adopted
+            .Where(pair => pair.Value == unit)
+            .Select(pair => MyEntities.GetEntityById(pair.Key))
+            .Where(entity => entity != null && !entity.MarkedForClose && KeepsLoose(entity))
+            .ToList();
+
+    /// <summary>Game thread: the builders of the loose entities <paramref name="unit"/> adopted, for its save.</summary>
+    internal static MyObjectBuilder_EntityBase[] CaptureLoose(long unit)
+    {
+        if (!LifecycleOn)
+            return Array.Empty<MyObjectBuilder_EntityBase>();
+        List<MyObjectBuilder_EntityBase> builders = new List<MyObjectBuilder_EntityBase>();
+        foreach (MyEntity entity in LooseOf(unit))
+            try
+            {
+                if (entity.GetObjectBuilder() is { } builder)
+                    builders.Add(builder);
+            }
+            catch (Exception exception)
+            {
+                Log("loose entity " + entity.EntityId + " of unit " + unit + " not saved: " + exception.Message);
+            }
+        return builders.ToArray();
+    }
+
+    /// <summary>Game thread: a parked unit takes its loose entities with it.</summary>
+    private static void CloseLoose(long unit)
+    {
+        List<MyEntity> loose = LooseOf(unit);
+        foreach (MyEntity entity in loose)
+            Adopted.TryRemove(entity.EntityId, out _);
+        CloseNow(loose);
+    }
+
+    /// <summary>Game thread: the loose entities of a unit's save that are not on the node yet.</summary>
+    private static int BuildLoose(long unit, IEnumerable<MyObjectBuilder_EntityBase> loose)
+    {
+        int built = 0;
+        foreach (MyObjectBuilder_EntityBase builder in loose ?? Array.Empty<MyObjectBuilder_EntityBase>())
+        {
+            if (MyEntities.EntityExists(builder.EntityId))
+                continue;
+            try
+            {
+                if (MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false) is { } entity)
+                {
+                    Adopted[entity.EntityId] = unit;
+                    built++;
+                }
+            }
+            catch (Exception exception)
+            {
+                Log("loose entity " + builder.EntityId + " of unit " + unit + " not built: " + exception.Message);
+            }
+        }
+        return built;
+    }
+
+    // ------------------------------------------------------------------ resume clean-ups
+
+    /// <summary>
+    /// Game thread: the clean-ups a partition recovery runs, for a unit built from a copy (its auto-save, its stopped
+    /// or parked state): a pilot whose body is already on the node leaves its seat (a duplicate body otherwise), a
+    /// seat's stray character goes, and a grid now counted in another unit here is left out (a stale member).
+    /// Returns the builders to build.
+    /// </summary>
+    private static MyObjectBuilder_CubeGrid[] CleanResume(long unit, MyObjectBuilder_CubeGrid[] builders)
+    {
+        if (builders == null)
+            return null;
+        ulong scope = unchecked((ulong)unit);
+        List<MyObjectBuilder_CubeGrid> kept = new List<MyObjectBuilder_CubeGrid>();
+        foreach (MyObjectBuilder_CubeGrid builder in builders)
+        {
+            long other = UnitService.UnitOf(builder.EntityId);
+            if (other != 0 && other != unit && LiveGrid(builder.EntityId) != null)
+            {
+                Log(
+                    "unit "
+                        + unit
+                        + ": grid "
+                        + builder.EntityId
+                        + " of its copy is live here in unit "
+                        + other
+                        + ": left out (stale member)"
+                );
+                continue;
+            }
+            kept.Add(builder);
+        }
+        PartitionPersistence.StripPilots(
+            scope,
+            kept,
+            pilot => MyEntities.GetEntityById(pilot) is MyCharacter { MarkedForClose: false },
+            "is already live on this node (unit resume, SE-2939)"
+        );
+        PartitionPersistence.StripOrphanSeatCharacters(scope, kept);
+        return kept.ToArray();
+    }
+
+    /// <summary>Off the game thread: waits for the voxel edits around a unit's saved grids before they are built, as
+    /// a partition recovery does (<c>voxel.fenceSeconds</c> at most).</summary>
+    private static void AwaitVoxelFence(long unit, MyObjectBuilder_CubeGrid[] builders)
+    {
+        if (!LifecycleOn || VoxelJournalService.Instance is not { } voxels)
+            return;
+        BoundingSphereD[] spheres = builders.Select(SphereOf).ToArray();
+        VoxelJournalService.RecoveryFence fence = null;
+        var begun = new ManualResetEventSlim();
+        Post(() =>
+        {
+            try
+            {
+                fence = voxels.BeginRecoveryFence(unchecked((ulong)unit), spheres);
+            }
+            finally
+            {
+                begun.Set();
+            }
+        });
+        if (!begun.Wait(TimeSpan.FromSeconds(30)))
+            return;
+        if (fence == null)
+            return;
+        long started = Environment.TickCount64;
+        while (!fence.Ready())
+            Thread.Sleep(50);
+        Log("unit " + unit + " waited " + (Environment.TickCount64 - started) + " ms for the voxel fence");
+    }
+
+    /// <summary>A grid builder's bounds: its position and the farthest block from it.</summary>
+    private static BoundingSphereD SphereOf(MyObjectBuilder_CubeGrid builder)
+    {
+        Vector3D center = builder.PositionAndOrientation?.Position ?? Vector3D.Zero;
+        double size = builder.GridSizeEnum == MyCubeSize.Large ? 2.5 : 0.5;
+        double radius = size;
+        foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks ?? new List<MyObjectBuilder_CubeBlock>())
+            radius = Math.Max(radius, ((Vector3D)(Vector3I)block.Min).Length() * size + 2 * size);
+        return new BoundingSphereD(center, radius);
+    }
+
+    internal static object LifecycleStatus() =>
+        new
+        {
+            on = LifecycleOn,
+            regroups = Interlocked.Read(ref m_regroups),
+            errors = Interlocked.Read(ref m_regroupErrors),
+            lastError = m_lastRegroupError,
+            created = Interlocked.Read(ref m_unitsCreated),
+            changed = Interlocked.Read(ref m_unitsChanged),
+            ended = Interlocked.Read(ref m_unitsEnded),
+            grantsGivenBack = Interlocked.Read(ref m_grantsGivenBack),
+            newGrids = UnitService.NewGrids().Length,
+            regrouping = Regrouping.Keys.ToArray(),
+            adoptedLoose = Adopted.Count,
+        };
+}
