@@ -324,6 +324,10 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   goes there. The load waits until no unit is in a flip, none is left on the lost node, and every serving node has
   sent a heartbeat since the unit owners last changed: the body may have been aboard one of those units after all.
   Without a save the join goes to the default backend and the player gets a fresh body.
+- One rule says what is aboard a unit (`CharacterUnits.CarrierOf`): seated in one of its seats, or inside one of its
+  grids' boxes grown by 3 m. The flip takes those bodies along, the row names the unit as their carrier, and a unit
+  that parks or unloads keeps only those in its save. A logged-off body 20 m from a base is a body alone: it stays in
+  its node's world with its own save when the base unloads.
 - A body alone stays on the node it is on: nothing moves it between nodes by itself. Placement brings the units a
   player nears to that player's node instead (see Placement). When the unit stays where it is (pinned, or another
   player is nearer), an online body alone within `character.hopMeters` (50 m) of it for `character.hopSeconds` (3 s)

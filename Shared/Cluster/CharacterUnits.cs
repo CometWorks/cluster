@@ -279,6 +279,14 @@ internal static class CharacterUnits
     }
 
     /// <summary>The unit simulated here that the body sits in or stands on, 0 for none.</summary>
+    /// <summary>
+    /// The unit a body is aboard, or 0: seated in one of its seats, or inside one of its grids' boxes grown by
+    /// <see cref="StandMeters"/>, among the units this node simulates. The one rule for "aboard": the flip takes these
+    /// bodies along at T, the row names the unit as the carrier, and a unit that parks or unloads may keep only these in
+    /// its save. Any other body is a body alone, with a Registry save of its own (game thread).
+    /// </summary>
+    internal static long CarrierOf(MyCharacter body) => CarrierOf(body, SimulatedUnitBoxes());
+
     private static long CarrierOf(MyCharacter body, List<(long Unit, BoundingBoxD Box)> boxes)
     {
         if (body.GetTopMostParent() is MyCubeGrid seatGrid && seatGrid != (MyEntity)body)

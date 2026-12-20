@@ -44,7 +44,16 @@ from scenarios_wa import _session as _session_of
 from scenarios_wa_ops import _medical_click, _poll, _points, _try
 
 N1, N2, WA = "node-1", "node-2", "wa-1"
-CASES = ["seated", "standing", "alone", "logoff", "respawn", "hop", "nodeloss"]
+CASES = [
+    "seated",
+    "standing",
+    "alone",
+    "logoff",
+    "respawn",
+    "parked",
+    "hop",
+    "nodeloss",
+]
 CONFIG = {
     "shadow.intervalMs": "500",
     "unit.saveSeconds": "2",
@@ -381,6 +390,84 @@ def case_respawn(run: Run) -> None:
 def body_save(bench) -> dict:
     saves = character_units(bench).get("saves") or []
     return next((x for x in saves if x.get("Client") == CLIENT_ID), {})
+
+
+def unit_row(bench, grid: int) -> dict:
+    return next(
+        (
+            r
+            for r in _try(bench.cluster.get, "/registry/units") or []
+            if isinstance(r, dict) and r.get("Unit") == grid
+        ),
+        {},
+    )
+
+
+def case_parked(run: Run) -> None:
+    """Log off 20 m from a base, the base unloads, rejoin: the body is a body alone (only a seat or a grid's box + 3 m
+    make a carrier), so it stays in its node's world and the join gets it back (cross-ticket review finding 3).
+    """
+    here = node_of(run.bench)
+    if (_character(run.api) or {}).get("state") == "sitting":
+        run.api.character_use()
+        time.sleep(2)
+    at = (_character(run.api) or {}).get("position")
+    spawned = run.bench.cluster.node(
+        here,
+        f"/shadow-test-spawn?x={at[0] + 200}&y={at[1]}&z={at[2]}&owner=0",
+        "POST",
+    )
+    base = spawned["grid"]
+    run.bench.cluster.post(f"/registry/units/create?unit={base}&node={here}")
+    wait_until(
+        lambda: unit_owner(run.bench, base) == here, 30, f"the base is a unit of {here}"
+    )
+    character = (
+        _try(run.bench.cluster.node, here, f"/respawn-test-player?userId={CLIENT_ID}")
+        or {}
+    ).get("character") or 0
+    # The base's centre is 200 m out; 170 m along puts the body some 20 m off its blocks.
+    run.bench.cluster.node(
+        here,
+        f"/test-position?entity={character}&relativeTo={character}&x=170",
+        "POST",
+    )
+    _poll(lambda: body_row(run.bench).get("Carrier") == 0, 15)
+    run.bench.kill_client(CLIENT_ID)
+    wait_until(
+        lambda: _session_of(run.bench, CLIENT_ID) is None,
+        60,
+        "the Gateway ends the session",
+    )
+    run.bench.cluster.post(f"/registry/units/unload?unit={base}")
+    unloaded = _poll(lambda: unit_row(run.bench, base).get("Offline") is True, 60)
+    run.snapshot("parked-away")
+    run.check(
+        "parked: the base unloaded with its player logged off 20 m away",
+        bool(unloaded),
+        json.dumps(unit_row(run.bench, base))[:300],
+    )
+    run.check(
+        "parked: the row keeps the body alone on its node",
+        body_row(run.bench).get("Node") == here
+        and body_row(run.bench).get("Carrier") == 0
+        and body_row(run.bench).get("Character") == character,
+        json.dumps(body_row(run.bench)),
+    )
+    run.api = run.bench.start_client(CLIENT_ID)
+    run.bench.wait_spawned(CLIENT_ID)
+    run.snapshot("parked-back")
+    player = _try(
+        run.bench.cluster.node, here, f"/respawn-test-player?userId={CLIENT_ID}"
+    )
+    run.check(
+        "parked: the rejoin got the same body back, alive, on its node",
+        node_of(run.bench) == here
+        and isinstance(player, dict)
+        and player.get("character") == character
+        and player.get("dead") is False,
+        f"session on {node_of(run.bench)}, {json.dumps(player)[:300]}",
+    )
 
 
 def case_hop(run: Run) -> None:
