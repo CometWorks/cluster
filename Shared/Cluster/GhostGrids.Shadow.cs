@@ -382,6 +382,20 @@ internal static partial class GhostGrids
         )
             return new List<MyCubeGrid>();
         List<MyCubeGrid> grids = new List<MyCubeGrid> { root };
+        // SE-2939: with the unit lifecycle a unit is the grids the node counts in it. A grid docked from another unit
+        // stays that unit's until the regroup merges them, so neither unit saves or ships the other's grids.
+        if (LifecycleOn)
+        {
+            foreach (long id in UnitService.GridIdsOf(unit))
+                if (
+                    id != unit
+                    && MyEntities.GetEntityById(id) is MyCubeGrid grid
+                    && !grid.MarkedForClose
+                    && !IsGhost(grid)
+                )
+                    grids.Add(grid);
+            return grids;
+        }
         foreach (MyCubeGrid grid in MyCubeGridGroups.Static.Physical.GetGroupNodes(root))
             if (grid != root && !grid.MarkedForClose)
                 grids.Add(grid);
@@ -819,7 +833,8 @@ internal static partial class GhostGrids
     /// is still out.</summary>
     private static long SaveUnitNow(long unit, UnitSnapshot snapshot, UnitSaveState state)
     {
-        if (!Saving.TryAdd(unit, true))
+        // SE-2939: a regroup of the unit is on its way with a newer save of it.
+        if (Regrouping.ContainsKey(unit) || !Saving.TryAdd(unit, true))
             return 0;
         MyObjectBuilder_CubeGrid[] builders = CaptureUnit(unit, save: true);
         if (builders.Length == 0)
@@ -849,7 +864,8 @@ internal static partial class GhostGrids
                         now.Saved = kept ? snapshot : null;
                 });
             },
-            periodicEpoch: epoch
+            periodicEpoch: epoch,
+            loose: CaptureLoose(unit)
         );
         return stamp;
     }
@@ -869,10 +885,13 @@ internal static partial class GhostGrids
         Action<bool> done,
         byte[] profiles = null,
         VRageMath.BoundingSphereD? sphere = null,
-        long periodicEpoch = 0
+        long periodicEpoch = 0,
+        MyObjectBuilder_EntityBase[] loose = null
     )
     {
         bool periodic = periodicEpoch != 0;
+        // SE-2939: the loose entities the unit adopted follow its grids in the body; grids= counts every entity.
+        int entities = builders.Length + (loose?.Length ?? 0);
         Task.Run(() =>
         {
             bool kept = false;
@@ -880,7 +899,10 @@ internal static partial class GhostGrids
             {
                 byte[] body = Zip(
                     PartitionSaveFile.SerializeEntities(
-                        builders.Cast<MyObjectBuilder_EntityBase>().ToList()
+                        builders
+                            .Cast<MyObjectBuilder_EntityBase>()
+                            .Concat(loose ?? Array.Empty<MyObjectBuilder_EntityBase>())
+                            .ToList()
                     )
                 );
                 if (periodic)
@@ -924,7 +946,7 @@ internal static partial class GhostGrids
                             + "&wall="
                             + wall.ToString(CultureInfo.InvariantCulture)
                             + "&grids="
-                            + builders.Length.ToString(CultureInfo.InvariantCulture)
+                            + entities.ToString(CultureInfo.InvariantCulture)
                             + (periodic ? "&durable=0" : "")
                             + offline,
                         new ByteArrayContent(body)
@@ -932,6 +954,14 @@ internal static partial class GhostGrids
                     .GetAwaiter()
                     .GetResult();
                 string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                // SE-2939: the unit's row ended (merged into another unit, or its last grid gone): nothing to keep,
+                // and a final state waiting for this save may go.
+                if ((int)response.StatusCode == 410)
+                {
+                    kept = true;
+                    Log("auto-save of unit " + unit + " not needed: the unit has ended");
+                    return;
+                }
                 if (!response.IsSuccessStatusCode)
                     throw new InvalidOperationException((int)response.StatusCode + " " + answer);
                 kept = true;
