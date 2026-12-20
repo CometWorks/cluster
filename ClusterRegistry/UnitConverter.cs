@@ -342,8 +342,10 @@ internal sealed partial class GatewayRegistry
                     Body = unit.Body,
                     Sha256 = sha256,
                     Profiles = old.Profiles,
-                    Sphere = old.Sphere,
+                    // A unit owned at the stop may have no sphere yet: to-units measured its grids.
+                    Sphere = old.Sphere ?? unit.Sphere,
                 };
+                row.Sphere ??= unit.Sphere;
                 replaced++;
                 continue;
             }

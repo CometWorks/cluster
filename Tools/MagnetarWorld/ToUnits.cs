@@ -58,7 +58,8 @@ internal static class ToUnits
         public BoundingSphereD Sphere;
         public JsonArray Profiles;
 
-        /// <summary>A format 1 unit: written only when it gains loose entities.</summary>
+        /// <summary>A format 1 unit, or one owned at the stop: written only when it gains loose entities or had no
+        /// sphere (an owned unit's save may have none; placement needs it).</summary>
         public bool Existing;
         public bool Gained;
     }
@@ -130,6 +131,7 @@ internal static class ToUnits
                     {
                         Id = unit.Unit,
                         Existing = true,
+                        Gained = unit.Sphere is not { Length: 4 },
                         Builders = [.. body],
                         Grids = held,
                         Sphere = unit.Sphere is { Length: 4 }
