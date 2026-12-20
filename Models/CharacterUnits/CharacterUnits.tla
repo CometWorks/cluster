@@ -47,7 +47,7 @@ VARIABLES
     carrier,    \* the carrier unit: owner (a node or Offline), grant target (None without), stopped (in a flip past T)
     body,       \* where the body is: a node, Transit, Saved or Gone
     mode,       \* "seated" or "standing" on the carrier (rides its flips), "alone" (does not)
-    moves,      \* counts the body's moves (and its death and respawn); the body reports carry it as their fence
+    moves,      \* counts the body's moves (and its death and respawn); the stale-join hold compares reports by it
     online,     \* the client is connected
     session,    \* the node the client's session is attached to, None while offline
     left,       \* the move count when the client's last session ended (HoldStaleJoin)

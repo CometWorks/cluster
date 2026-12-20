@@ -74,7 +74,8 @@ internal sealed partial class GatewayRegistry
                     && carrier.Owner.Node != node
                 )
                     continue;
-                if (report.Online && !report.Dead)
+                // A body in a flip's final state has no place until the target reports it.
+                if (report.Online && !report.Dead && !report.Transit)
                     _characterPlaces[report.Client] = (
                         new CharacterPlace(
                             report.Client,

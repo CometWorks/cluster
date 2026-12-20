@@ -18,8 +18,9 @@ namespace ClusterRegistry;
 /// At T the unit's owner sends every body aboard with the final state (a pilot rides in its seat's builder, a standing
 /// body is taken over separately) and posts a follow per body here. Once the Registry's row names the flip's target
 /// as the unit's owner (the target started), the Gateway takes the client's view from the source
-/// (<c>/cluster/character-release</c>), brings a standing body over (<c>/cluster/character-arrive</c>), switches the
-/// session and has the target adopt the client, and lets the source drop what it kept of the body
+/// (<c>/cluster/character-release</c>), brings a standing body over (<c>/cluster/character-arrive</c>), takes the
+/// target's network ids of the body (<c>/cluster/character-bind</c>), switches the session and has the target adopt
+/// the client, and lets the source drop what it kept of the body
 /// (<c>/cluster/character-drop</c>). A body whose player is offline moves the same way, without the switch. If the
 /// source resumes the unit instead (the target never started), the follow ends and the source keeps the body. The
 /// CharacterUnits model checks the rules (Models/CharacterUnits: Stop, Start, Resume, Switch, MarkSent).
@@ -156,6 +157,9 @@ internal sealed partial class DirectGateway
                 );
             if (session != null && state != null)
             {
+                state = (await PostNode(target, $"character-bind?client={follow.Client}", state))
+                    .GetProperty("state")
+                    .GetString()!;
                 await MoveSessionToBody(session, target, state);
                 switchedMs = watch.ElapsedMilliseconds;
             }

@@ -10,7 +10,8 @@ internal static partial class SelfTest
         long carrier = 0,
         bool dead = false,
         bool transit = false,
-        bool online = true
+        bool online = true,
+        double x = 0
     ) =>
         new(
             CharacterClient,
@@ -21,7 +22,7 @@ internal static partial class SelfTest
             dead,
             transit,
             at,
-            0,
+            x,
             0,
             0,
             0,
@@ -71,11 +72,15 @@ internal static partial class SelfTest
             RouteNode(bed) == "two",
             "a stale copy aboard a unit owned elsewhere doesn't move the row"
         );
-        Report(bed, "one", Body(bed.NowMs, carrier: TestUnit));
+        Report(bed, "one", Body(bed.NowMs, carrier: TestUnit, x: 500));
         UnitAssert(RouteNode(bed) == "one", "a body aboard a unit routes to the unit's owner");
 
         Report(bed, "one", Body(bed.NowMs, carrier: TestUnit, transit: true));
         UnitAssert(Holds(bed), "a join waits while the body moves with its unit (HoldMovingJoin)");
+        UnitAssert(
+            bed.Registry.CharacterPlaces() is [{ X: 500 }],
+            "a body in transit keeps the place it had: placement saw a player at the origin and moved its unit back"
+        );
         Report(bed, "one", Body(bed.NowMs + 1, carrier: TestUnit));
 
         Report(bed, "three", Body(bed.NowMs + 2, dead: true));

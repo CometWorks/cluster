@@ -101,8 +101,8 @@ A flip hands a unit from its owner to the grant's target in one tick (SE-2852, `
 the way the GhostFlip model validated it (`Models/GhostFlip`, README "Findings").
 
 1. Placement asks the owner to flip a granted unit (`POST /cluster/unit-flip?unit=`; `flip.auto` flips every granted unit
-   once its shadow holds a state). The owner waits until the target has acknowledged a state and no player sits in the
-   unit: the relay doesn't move a player's input to another node yet.
+   once its shadow holds a state). The owner waits until the target has acknowledged a state. Players aboard go with
+   the unit (see "Players aboard" below).
 2. The owner announces "I release at wall time T", `flip.leadMs` ahead, and simulates on. The target's shadow acks
    that T (`POST /cluster/ghost-announce`).
 3. At T the owner stops only with the ack for that T. It takes the final state (the scripts' `Save()` runs), turns its
@@ -126,6 +126,16 @@ can't reach the Registry keeps the unit frozen.
 auto-save, by their stamps (decision 3), once it serves: a restarted node's startup clean-up would drop grids built
 before that. A unit whose grids were deleted after this node held them is not brought back. A node that loses a unit
 closes the grids it simulates.
+
+**Players aboard.** At T the owner takes the players aboard along (SE-2861, SE-2940, `Shared/Cluster/CharacterUnits.cs`
+`AtStop`): a seated pilot rides in its seat's builder, and a body standing on one of the unit's grids (inside its box
+grown by 3 m) is serialized and closed with the grids. For each body it posts a follow to the Gateway
+(`POST /registry/character-units/follow`) and keeps the client's session, reporting the body as in transit. Once the
+Registry names the target as the unit's owner, the Gateway takes the client's view from the source
+(`/cluster/character-release`), creates a standing body on the target (`/cluster/character-arrive`), switches the
+session and has the target adopt the client, and lets the source drop what it kept (`/cluster/character-drop`). A
+logged-off player's body moves the same way, without the switch. If the source resumes the unit instead, the follow
+ends and the source keeps the body. The CharacterUnits model checks these rules (`Models/CharacterUnits`).
 
 **Partitions.** A unit's grids leave the partitions: the census skips them (`UnitService.IsUnitGrid`), so partition
 saves, handover captures and offline unloads don't hold them. A partition whose last member became a unit grid is
@@ -289,14 +299,36 @@ loaded a partition that no longer held the room.
   is unavailable", "is not working", "has no oxygen", "access denied") for `respawns.refusalGraceSeconds`. A manual
   pin wins over a summons.
 
+## Characters
+
+A player's character is a unit of its own (SE-2940): the client goes where its body is, not where a partition is.
+
+- Every regular node reports the bodies it holds once a second in its heartbeat (`Characters`): online players,
+  logged-off bodies, pilots of its grids, and bodies it sent away at T. A report names the unit the body sits in or
+  stands on (its carrier), its place and speed. An online player without a body is reported dead.
+- The Registry keeps a row per client (`CharacterUnits` in its state, durable). It takes a report only from an Active
+  node at its epoch, newer than the row, and a report of a body aboard a unit only from the unit's owner (any other
+  node holds a stale copy). A dead report of a node without the body doesn't override a living body another node
+  reported in the last 5 s: that is a session that hasn't followed its body yet.
+- A join goes to the carrier's owner for a body aboard a unit, else to the row's node, else (dead) to the node the
+  player died on. It waits while the body moves with its carrier, until a report newer than the client's last log-off
+  has come in (10 s at most), and while the body's node is lost (120 s; then the default backend). A body aboard an
+  offline unit loads the unit for the join, on the node it was on if that node serves.
+- A connected session that stays on another node than its body for `SessionAwayGrace` is reconnected, which routes
+  it to the body. A client without a row still goes by its partition.
+- The spawn, encounter and drop directors resolve a player's node through `GET /registry/client-routes`, so they
+  follow the row too.
+- A respawn screen's preview of a medical room in a unit summons the unit to the player's node instead of switching
+  the client by partition (SE-2936: the switch named the unit id as a partition, which the Gateway refused).
+
 ## Placement
 
 With `unit.placement` on, the Gateway places units on every automatic balance pass (SE-2881,
-`ClusterRegistry/UnitPlacement.cs`). Players are the partitions with a client; each unit's owner reports where the unit
-is and whether a player sits in it, once a second in its heartbeat.
+`ClusterRegistry/UnitPlacement.cs`). Players are the online characters the nodes report (SE-2940, see "Characters");
+each unit's owner reports where the unit is, once a second in its heartbeat.
 
 - Of the players within `unit.wakeMeters`, a unit belongs to the one with the shortest time to contact: the gap over
-  the player's speed (the partition's fastest member, at least 10 m/s). Reports carry no headings, so it is the time if
+  the player's speed (at least 10 m/s). Reports carry no headings, so it is the time if
   the player heads straight for the unit. A ship racing in at 300 m/s from 2 km (7 s) beats a player parked 500 m
   away (50 s).
 - An offline unit loads on that player's node.
@@ -304,10 +336,10 @@ is and whether a player sits in it, once a second in its heartbeat.
   10%) of that. The owner flips it as soon as the shadow holds a state, the way `flip.auto` does. A grant not flipped
   within 60 s is withdrawn.
 - A simulated unit with no player within 1.5 x `unit.wakeMeters` for `unit.idleSeconds` is unloaded.
-- A unit with a seated player is neither granted nor unloaded: the flip doesn't move a client yet (SE-2861).
-- A fast player counts for none of these until it slows down (SE-2899): one whose partition moves at `unit.fastMps`
-  (500 m/s) or more, or one inside a unit that fast with a player aboard. The unit's owner measures that speed the way
-  it does for partition members (`FastMotionTracker`) and reports it with the unit's place. Until SE-2913 this used the
+- A unit with a player seated in it is granted like any other, and the player goes with it. One with only a
+  logged-off player's body aboard unloads, the body with it.
+- A fast player counts for none of these until it slows down (SE-2899): one moving at `unit.fastMps` (500 m/s) or
+  more, on foot or riding (a seated or standing player moves with its ship). Until SE-2913 this used the
   partitions' `fast.enterMps`, so a ship at 360 m/s past a station pulled none of the units it could hit. A ship in a trade lane so wakes no
   unit along its way and pulls none to its node.
 
@@ -457,6 +489,9 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
 | `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=`, `/load?unit=&node=` | Registry | the unit rows, for placement and tests |
 | `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
+| `GET /registry/character-units` | Registry | the character rows, placement's players, the follows in progress and their counters (`done`, `resumed`, `failed`) and the last ones (`character_follow` in the log) |
+| `POST /registry/character-units/follow?client=&source=&target=&unit=&grant=` | Registry, peer | a body went with a unit at T: the Gateway moves its session once the target started |
+| `GET /cluster/character-units`, `POST /cluster/character-release?client=&online=`, `/character-arrive`, `/character-drop?client=` | node, peer | the bodies sent away at T and the follow's steps on the source and the target |
 | `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room: placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}` |
 | `POST /registry/units/respawns?node=`, `GET /registry/units/respawns` | Registry | the owner's respawn points of its units (`[{unit, points}]`, points the ClusterRespawnPoint[] JSON), and every unit's points for the World Authority |
 | `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere |
@@ -518,8 +553,8 @@ The last three have no option yet: they belong to the placement that asks for fl
   Large units will need the apply spread over frames.
 - A unit grid leaves its partition when the unit is made; until the partition's next save (or its release, when the
   grid was its last member), a crash of the owner could let a recovery load the grid from the old partition save.
-- A player seated in a unit holds its flip back; moving the client with the flip is
-  [SE-2861](https://tasks.cometworks.se/tasks/SE-2861).
+- The partitions' census still counts characters, so a body is also a member of its node's partition until the
+  census leaves them out.
 - Characters, floating objects and voxels are never ghosted.
 - A resumed or loaded unit is materialized from its builders as they are: the clean-ups of a partition recovery
   (pilots stripped, stale members, fence-tainted copies) don't run on it yet.

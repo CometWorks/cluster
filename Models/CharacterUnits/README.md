@@ -1,0 +1,86 @@
+# CharacterUnits model
+
+`CharacterUnits.tla` models a player's character as a unit of its own
+([SE-2940](https://tasks.cometworks.se/tasks/SE-2940)): no partition holds it. The body lives on one node, the node of
+the unit it sits in or stands on (its carrier) or, alone, the node it is on. Nodes report the bodies they hold, the
+Registry keeps a row per client, and the Gateway routes the client's session by that row. A carrier's flip takes the
+body to the flip's target, and the Gateway moves the session after it
+([SE-2861](https://tasks.cometworks.se/tasks/SE-2861)).
+
+One client and one carrier. The carrier's own protocol (grant, T, end marker, probe, recovery) is GhostFlip's
+([GhostFlip](../GhostFlip/README.md)); here it is reduced to its outcomes: stopped at T, started on the target or
+resumed on the source, withdrawn, unloaded and loaded, and reassigned after a node loss.
+
+The question the model answers: can a client ever get a fresh body from a node while its body is somewhere else (a
+fork: `NoFork`)? And does the session, and the Registry's row, end up where the body is (`SessionFollowsBody`,
+`RowFollowsBody`)?
+
+## Actors and state
+
+| Variable | Meaning |
+| --- | --- |
+| `alive` | node processes that are up |
+| `carrier` | the carrier unit: owner (a node or `Offline`), grant target, stopped past T |
+| `body` | where the body is: a node, `Transit` (in the carrier's final state, between T and the start), `Saved` (in an offline carrier's save) or `Gone` (dead) |
+| `mode` | seated or standing on the carrier (rides its flips), or alone |
+| `moves` | counts the body's moves, death and respawn |
+| `online`, `session`, `left` | the client is connected, the node its session is on, `moves` when its last session ended |
+| `sent` | a node stopped the carrier with this body aboard and still holds the session |
+| `row` | the Registry's row: node, the `moves` of the report it took, dead |
+| `reports` | each node's latest body report on the wire |
+| `forked` | a node gave the client a fresh body while its body was elsewhere |
+
+## Actions and code
+
+| Action | Code |
+| --- | --- |
+| `Grant`, `Withdraw`, `Unload`, `Load`, `Crash` | `ClusterRegistry/UnitOwnership.cs` (GhostFlip covers them) |
+| `Stop` (T, the body goes with the final state) | `Shared/Cluster/GhostGrids.Flip.cs` `StopUnitNow` → `Shared/Cluster/CharacterUnits.cs` `AtStop` |
+| `Start`, `Resume` | the flip's start and resume (GhostFlip); `ClusterRegistry/DirectGateway.CharacterUnits.cs` `FollowBody` waits for one of them |
+| `Board`, `LeaveCarrier` | `CharacterUnits.CarrierOf`: the seat's grid, or the unit grid whose box (3 m grown) holds the body |
+| `Die`, `Respawn` | vanilla; a dead player is reported `Dead` by the node that serves it |
+| `PreviewSwitch`, `Summon` | `RespawnRegistryService.SwitchForPreview`; `RemotePullService` summons a unit's room instead (SE-2936) |
+| `Report`, `RegOnReport`, `LoseReport` | `CharacterUnits.Update` → heartbeat `Characters` → `ClusterRegistry/CharacterUnits.cs` `ReportCharacters` |
+| `Route`, `Join` | `GatewayRegistry.ResolveClientRoute` → `ResolveCharacterRoute` |
+| `Logoff` | `DirectGateway.RemoveSession` → `CharacterSessionEnded` |
+| `Switch` | `FollowBody` → `MoveSessionToBody`; `ReconnectSessionsAwayFromCharacter` for a session left behind |
+| `Bodyless` | vanilla's respawn screen on a node without the player's body |
+
+The constants switch off a rule the code has, to show it is needed:
+
+| Constant | Rule | Code |
+| --- | --- | --- |
+| `HoldMovingJoin` | a join waits while the body is in a flip's final state, or its carrier is stopped | `ResolveCharacterRoute`: `Transit` → busy |
+| `MarkSent` | the source keeps the session of a body it sent away at T, until the Gateway moves it | `CharacterUnits.Sent`, reported as `Transit` |
+| `HoldStaleJoin` | a join waits until the Registry has heard of the body since the client's last session ended | `CharacterUnitRow.LeftAt`, `CharacterLeftHold` |
+
+## Runs
+
+`runs.txt` lists them. On 2026-12-20, Linux, `check.sh -j 3 CharacterUnits --all`:
+
+| Configuration | Bounds | Result | Distinct states | Time |
+| --- | --- | --- | --- | --- |
+| `Validated` | 3 nodes, 2 flips, 1 of each fault, symmetry | pass | 3,893,264 | 40 s |
+| `ValidatedLive` | 2 nodes, the same, with the liveness properties | pass | 518,906 | 86 s |
+| `ValidatedSafety` (manual) | 3 nodes, 3 flips | pass | 18,980,170 | 130 s |
+| `JoinWhileMoving` | `HoldMovingJoin` off | `NoFork` violated | 1,881 | 2 s |
+| `RespawnScreenAtFlip` | `MarkSent` off | `NoFork` violated | 183 | 2 s |
+| `JoinOnStaleRow` | `HoldStaleJoin` off | `NoFork` violated | 18,185 | 1 s |
+
+## Findings
+
+- A join routed while the body is in a flip's final state lands on the source, which has no body any more: a fork.
+  The Registry holds such a join (`JoinWhileMoving`).
+- A source that drops the session at T shows vanilla's respawn screen, and the player can respawn there while the
+  body arrives on the target: the source keeps the session until the Gateway moves it (`RespawnScreenAtFlip`).
+- A rejoin right after a log-off may read a row older than the body's last move (the leaving node's report is still
+  on its way): the join waits for a report newer than the log-off (`JoinOnStaleRow`).
+- A join to a body in an offline carrier must load the carrier with the body in it, not route to the node in the row.
+  The first version routed there and forked; `JoinLoads` is the fix the code has (`LoadUnit` on join).
+- A logged-off body must not leave its carrier: only a connected player moves its body (`Board`, `LeaveCarrier`
+  need the session on the body's node). The first version let it, and a stale route forked.
+- The Registry needs no move counter on the reports: with each node sending its latest report, a report out of order
+  never forks, and the rows follow the body. The code still applies reports in the order the nodes made them.
+- A dead report of a node without the body, while another node reports the living body, is a session that hasn't
+  followed yet, not a death; the code ignores it for `CharacterDeadOverride` (5 s). The model has no such report: its
+  dead report comes only from a dead body.

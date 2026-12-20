@@ -53,6 +53,10 @@ internal static class CharacterUnits
         public bool Seated;
         public bool Online;
 
+        // What the client controls: the seat's grid for a pilot (the replication layer's controlled entity), else the
+        // body.
+        public long Controlled;
+
         // A standing body of a player who is offline: taken at T and closed then (nobody keeps it on its feet here).
         public string Builder;
         public long SentMs;
@@ -152,7 +156,13 @@ internal static class CharacterUnits
 
         foreach (MyPlayer player in players.GetOnlinePlayers())
         {
-            if (!player.IsRealPlayer || player.Identity == null)
+            // A player whose client is attached to another node is only mirrored here: its body, if this node holds
+            // it, is reported below like a logged-off one, and nothing is said of its death.
+            if (
+                !player.IsRealPlayer
+                || player.Identity == null
+                || !ReplicationServerPatch.HasClient(player.Id.SteamId)
+            )
                 continue;
             MyCharacter body = player.Character;
             Add(
@@ -288,6 +298,7 @@ internal static class CharacterUnits
                 Target = target,
                 Seated = seated,
                 Online = online,
+                Controlled = seated ? body.GetTopMostParent().EntityId : body.EntityId,
                 SentMs = WallMs,
             };
             if (!seated && !online)
@@ -443,7 +454,13 @@ internal static class CharacterUnits
         }
         if (
             context.Request.HttpMethod != "POST"
-            || route is not ("character-release" or "character-arrive" or "character-drop")
+            || route
+                is not (
+                    "character-release"
+                    or "character-arrive"
+                    or "character-bind"
+                    or "character-drop"
+                )
         )
             return false;
         ulong client = ulong.Parse(
@@ -464,7 +481,7 @@ internal static class CharacterUnits
                         return null;
                     string state =
                         online && ReplicationServerPatch.HasClient(client)
-                            ? ClusterControlServer.DetachClientView(client)
+                            ? WithBody(ClusterControlServer.DetachClientView(client), sent)
                             : null;
                     string body = sent.Builder;
                     if (
@@ -492,6 +509,26 @@ internal static class CharacterUnits
                 answer = "{\"entity\":" + entity + "}";
                 break;
             }
+            case "character-bind":
+            {
+                // The target's own network ids of the body and what the client controls: the adopt checks the
+                // client's bindings against them.
+                string state = new StreamReader(context.Request.InputStream).ReadToEnd();
+                answer = ClusterControlServer.Invoke(() =>
+                {
+                    ClientHandoverState snapshot = ClientHandoverCodec.Read(state);
+                    snapshot.ControlledReplicableId = ReplicationServerPatch.NetworkIdOf(
+                        snapshot.ControlledEntityId
+                    );
+                    snapshot.CharacterReplicableId = ReplicationServerPatch.NetworkIdOf(
+                        snapshot.CharacterEntityId
+                    );
+                    return JsonSerializer.Serialize(
+                        new { state = ClientHandoverCodec.Write(snapshot) }
+                    );
+                });
+                break;
+            }
             default:
             {
                 bool dropped = ClusterControlServer.Invoke(() =>
@@ -512,6 +549,16 @@ internal static class CharacterUnits
         }
         Write(context, status, answer);
         return true;
+    }
+
+    /// <summary>The client's view as the target adopts it. The body was closed here at T, so the view taken now names
+    /// no character and no controlled entity: the target would leave the player without its body.</summary>
+    private static string WithBody(string state, SentBody sent)
+    {
+        ClientHandoverState snapshot = ClientHandoverCodec.Read(state);
+        snapshot.CharacterEntityId = sent.Character;
+        snapshot.ControlledEntityId = sent.Controlled;
+        return ClientHandoverCodec.Write(snapshot);
     }
 
     private static void Write(HttpListenerContext context, int status, string json)
