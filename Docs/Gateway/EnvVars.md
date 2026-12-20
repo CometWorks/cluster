@@ -77,7 +77,7 @@ Environment-only:
 | `CLUSTER_ADMIN_TOKENS` | path to the scoped admin token file (named query/manage tokens, SHA-256 at rest, re-read on change) — see `Docs/AdminAPI.md` |
 | `CLUSTER_JOIN_TOKEN_CURRENT` / `CLUSTER_JOIN_TOKEN_PREVIOUS` | join token rotation pair |
 | `MAGNETAR_WORLD_HEAP_LIMIT_MB` | SE-2277: GC heap limit of the `MagnetarWorld to-vanilla` run behind `/admin/v1/world-exports`, in MiB (default 4096); an explicit `DOTNET_GCHeapHardLimit` or `DOTNET_GCHeapHardLimitPercent` in the Gateway's environment wins |
-| `CLUSTER_STEAM_LOGIN_TOKEN` | SE-2104: a Steam game server login token (app 244850). The Steam GameServer logs on with it instead of anonymously and keeps its SteamID across processes, so favorites and Steam's server history keep pointing at it after a Gateway swap ([GatewaySwap.md](GatewaySwap.md)). Unset = anonymous, a new SteamID per process |
+| `CLUSTER_STEAM_LOGIN_TOKEN` | SE-2104: a Steam game server login token (app 244850). The Steam GameServer logs on with it instead of anonymously and keeps its SteamID across processes, so favorites and Steam's server history keep pointing at it after a Gateway swap ([GatewaySwap.md](GatewaySwap.md)). Unset = anonymous, a new SteamID per process. See [Steam login token](#steam-login-token) for which process needs it |
 | `CLUSTER_START_ID` | T-0321: opaque id of the current `cluster start`, kept for a gateway-only restart. With it the gateway persists the start's join/admin tokens and a restart keeps accepting/presenting them, so running nodes are not rejected (and do not exit). Unset = nothing persisted |
 | `CLUSTER_START_CREDENTIALS` | where those tokens are kept (mode 0600); default `<registry>/../secrets/start-credentials.json`, outside the backed-up registry directory |
 | `CLUSTER_GATEWAY_HOST` | T-0321: the gateway host's hosts-file name. Nodes whose registered host differs are remote: they may not advertise loopback endpoints (refused at registration), and the network-window lease hold applies to them |
@@ -118,6 +118,35 @@ Environment-only:
 | `CLUSTER_COST_REPLAY` | cost-model replay input |
 | `CLUSTER_DRAIN_TIMEOUT_SECONDS` | node control (T-0320, NodeControl.md): graceful drain budget of a remove/recycle/decrease before the stop is forced (default 300); a request's `timeoutSeconds` / `--drain-timeout` overrides it per stop |
 | `CLUSTER_SCALE_IN_MAX_THREAD_SHARE` | the share of one game thread of measured partition work per remaining serving node above which a decrease answers with a projected-load warning (default 0.7). Since T-0320 it only warns; a decrease is never refused |
+
+### Steam login token
+
+`CLUSTER_STEAM_LOGIN_TOKEN` goes to the process that runs the cluster's main Steam GameServer:
+
+- **In-process relay** (no `--relay external`): ClusterRegistry, whose `SteamFrontend` logs on.
+- **External relay** (`--relay external`, the default of a managed deployment since SE-2684): **gateway-rs**, the
+  main relay on the relay socket. ClusterRegistry has no GameServer then and does not need the token. A managed
+  deployment routes it there by itself from the specification's `steamLoginTokenEnvironmentVariable`
+  ([ManagedDeployment.md](ManagedDeployment.md)); `cluster start` gives both processes its own environment.
+- **Region relays** (SE-2194) never use it. A token allows one logon at a time, so a region relay logging on with the
+  main relay's token would log the main GameServer off Steam. gateway-rs on a TCP IPC (`--ipc tcp://`,
+  `--gateway-id`) ignores the variable, says so on stderr and logs on anonymously; `cluster-hostd` and the managed
+  bundle do not pass it to a region relay.
+- **Nodes and the World Authority** never log on to Steam. They run with `SE_DIRECT_TRANSPORT=1`: Direct Transport
+  replaces the dedicated server's Steam game server (`IMyGameServer`) by `UdpGameServer`, whose `LogOnAnonymous` does
+  nothing, and Steamworks' GameServer is never initialized in a node process. The token is neither needed nor at
+  risk of a clash there. Neither a managed bundle nor `cluster start` gives it to a node.
+  Magnetar's own `MAGNETAR_STEAM_LOGIN_TOKEN` / `-loginToken` ([magnetar#144](https://github.com/CometWorks/magnetar/pull/144))
+  replaces `MySteamGameServer.LogOnAnonymous`, which a node never calls for the same reason: leave it unset on cluster
+  nodes, and never give a standalone server the cluster's token.
+
+The token is never logged or returned. Both processes read it once at start and take it out of their environment
+(the managed copy and the native block, whose bytes are overwritten), so no child process (the world tool of an
+export, ...) inherits it and `/proc/<pid>/environ` does not show it. Logs, `/transport/status`, the admin API and the
+status's `steamLogon` ([AdminAPI.md](AdminAPI.md#steam-logon)) carry only the mode, `token` or `anonymous`.
+ClusterRegistry also adds the value to its secret redactor (console, admin responses, diagnostic reports). A core
+dump is the exception: the Steam SDK keeps the token in process memory, so treat the Gateway's and gateway-rs's core
+dumps as secret.
 
 ## Managed lifecycle
 
