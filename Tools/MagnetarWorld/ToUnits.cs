@@ -20,7 +20,7 @@ using VRageMath;
 ///   entity stream: the grids, then the loose entities that ride with it), its offline profiles and its respawn points.
 ///   A format 1 unit that gains loose entities is written again whole, with <c>replace</c> set.
 /// - <c>characters.jsonl</c>: every character body found: its entity, identity, the unit that carries it and how
-///   (seated, aboard, dead or stray: riding a unit like a bag), or, for a lone body, its builder (SE-2940's row).
+///   (seated, aboard, or stray: riding a unit like a bag), or, for a lone body, its builder (SE-2940's row).
 /// - <c>result.json</c>: the saves read and the counts; a dry run writes only this.
 ///
 /// Loose entities follow the rule of the runtime's unit pass (SE-2939, GhostGrids.AdoptLoose): each rides the unit whose
@@ -326,6 +326,7 @@ internal static class ToUnits
                         new CharacterOut(body.EntityId, identity, carrier.Id, "stray", 0, At(at))
                     );
                     break;
+                // The game doesn't save a dead body (MyCharacter.OnDeath clears Save); a modded save's would ride.
                 case MyObjectBuilder_Character:
                 case MyObjectBuilder_FloatingObject:
                 case MyObjectBuilder_InventoryBagEntity:
@@ -336,18 +337,6 @@ internal static class ToUnits
                         continue;
                     }
                     Count(ridingGap, Band(Gap(carrier, at)));
-                    // A dead body is no character unit, but its home must know the player died there.
-                    if (entity is MyObjectBuilder_Character dead)
-                        characters.Add(
-                            new CharacterOut(
-                                dead.EntityId,
-                                dead.OwningPlayerIdentityId ?? 0,
-                                carrier.Id,
-                                "dead",
-                                0,
-                                At(at)
-                            )
-                        );
                     break;
                 default:
                     problems.Add(
@@ -445,7 +434,6 @@ internal static class ToUnits
                     .Count(),
                 charactersSeated = characters.Count(x => x.Kind == "seated"),
                 charactersAboard = characters.Count(x => x.Kind == "aboard"),
-                deadBodies = characters.Count(x => x.Kind == "dead"),
                 charactersLone = characters.Count(x => x.Kind == "lone"),
                 charactersStray = characters.Count(x => x.Kind == "stray"),
                 looseRiding = riding,

@@ -64,7 +64,6 @@ internal static class TestRoutes
         TrashRoutes.Register();
         GhostBenchRoutes.Register();
         LooseRoutes.Register();
-        ConvertTestRoutes.Register(); // SE-2944 a dead body for the unit converter
         ShipAntennaTestRoutes.Register();
         MovedRoutes.Register();
         CommandFloodRoutes.Register();

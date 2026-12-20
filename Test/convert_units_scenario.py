@@ -8,8 +8,8 @@ WA + node-1 + node-2, no client. On the nodes, in partitions:
   grids, and a plain station;
 - a lounge with a seated pilot (seated);
 - a character standing 30 m from the rotor station (aboard), one far from everything (lone), one 5 km from the plain
-  station (stray), and a dead body 20 m from the plain station (dead); the lone and the dead body's clients have
-  character homes, and so has a client whose body no save holds;
+  station (stray); the lone body's client has a character home, and so has a client whose body no save holds (the
+  game saves no dead body);
 - loose ore 40 m from the rotor station, a bag beside the plain station and loose ore 60 km away: each rides the
   unit whose center is nearest, as the runtime's unit pass adopts them (SE-2939);
 - a third station that is already an offline unit, with loose ore 30 m from it, and the registry stamped unit
@@ -20,9 +20,8 @@ to-units`` (a dry run first, then the real one) and ``--convert-units apply``. C
 
 - the dry run writes only its report, and its counts equal the real run's;
 - the counts: one seated group and pilot, one character aboard, one lone body kept for its row, the stray body, the
-  dead body, the bag and both ores ride, nothing is dropped, the format 1 unit is extended with its ore;
-- the character unit rows: the lone body's has its builder in CharacterSaves, the dead body's is dead, and the home
-  without a body gets none;
+  bag and both ores ride, nothing is dropped, the format 1 unit is extended with its ore;
+- the character unit rows: the lone body's has its builder in CharacterSaves, and the home without a body gets none;
 - the registry is in unit format 2 with no partition row, catalogued save, offline row or manifest entry left, and
   every partition save is archived;
 - a second apply is refused;
@@ -222,16 +221,8 @@ def scenario(bench) -> None:
     )["pilot"]
     aboard, _ = person(bench, N1, 20000.0, 30.0, 76561190000029442)
     lone, lone_identity = person(bench, N2, 60000.0, 0.0, 76561190000029443)
-    body, body_identity = person(bench, N2, 40000.0, 20.0, 76561190000029444)
     # Far from everything too, but no home names it.
     stray, _ = person(bench, N2, 40000.0, 5000.0, 76561190000029445)
-    wait_until(
-        lambda: node(bench, N2, f"/convert-test-kill?entity={body}", "POST").get(
-            "dead"
-        ),
-        15,
-        "the body dies",
-    )
     ore(bench, N1, 20000.0, 40.0)
     ore(bench, N1, -40000.0)
     bag = node(bench, N2, "/bag-test-spawn?x=40000&y=-15&z=0&count=1", "POST")
@@ -254,7 +245,6 @@ def scenario(bench) -> None:
             "pilot": pilot,
             "aboard": aboard,
             "lone": lone,
-            "body": body,
             "stray": stray,
             "bag": bag,
             "old": old,
@@ -267,12 +257,11 @@ def scenario(bench) -> None:
     )
     registry = bench.cluster.config.root / "gateway-registry"
     stamp_format_1(registry)
-    # The lone body's and the dead body's clients have homes, and one client's home names a body no save holds.
+    # The lone body's client has a home, and so has a client whose body no save holds.
     add_homes(
         registry,
         {
             76561190000029443: (lone_identity, lone),
-            76561190000029444: (body_identity, body),
             76561190000029446: (144115188075855999, 1),
         },
     )
@@ -340,17 +329,11 @@ def scenario(bench) -> None:
     )
     plain_members = units.get(plain, {}).get("members", [])
     bench.check(
-        "dead: the body rides the plain station's unit as a dead body",
-        body in plain_members and characters.get(body, {}).get("Kind") == "dead",
-        json.dumps({"members": plain_members, "body": characters.get(body)}),
-    )
-    bench.check(
         "loose: the bag, the near ore and the far ore ride, nothing is dropped",
-        len(plain_members) >= 3  # the station, the body and the bag
+        len(plain_members) >= 3  # the station, the stray and the bag
         and len(units.get(rotor, {}).get("members", []))
         >= 4  # two grids, the person, the ore
-        and counts["looseRiding"]
-        >= 7  # the person, the body, the stray, the bag, three ores
+        and counts["looseRiding"] >= 6  # the person, the stray, the bag, three ores
         and counts["dropped"] == {},
         json.dumps(
             {k: counts[k] for k in ("looseRiding", "looseRidingGap", "dropped")}
@@ -391,11 +374,10 @@ def scenario(bench) -> None:
     )
     people, bodies = character_rows(registry)
     lone_row = people.get("76561190000029443", {})
-    dead_row = people.get("76561190000029444", {})
     lone_save = bodies.get("76561190000029443", {})
     bench.check(
-        "character rows: aboard and seated have none (no home), the lone body's row has its save, the dead body's is dead, a home without a body gets none",
-        set(people) == {"76561190000029443", "76561190000029444"}
+        "character rows: aboard and seated have none (no home), the lone body's row has its save, a home without a body gets none",
+        set(people) == {"76561190000029443"}
         and lone_row.get("Character") == lone
         and lone_row.get("Carrier") == 0
         and not lone_row.get("Dead")
@@ -403,9 +385,7 @@ def scenario(bench) -> None:
         and lone_save.get("Character") == lone
         and "MyObjectBuilder_Character"
         in base64.b64decode(lone_save.get("Body") or "").decode(errors="replace")
-        and lone_save.get("At", 0) > 0
-        and dead_row.get("Dead")
-        and dead_row.get("Character") == 0,
+        and lone_save.get("At", 0) > 0,
         json.dumps(
             {
                 "rows": people,
@@ -442,7 +422,10 @@ def scenario(bench) -> None:
     )
     bench.cluster.post(f"/registry/units/load?unit={rotor}&node={N2}")
     loaded = wait_until(
-        lambda: (s := station(bench, N2, rotor))["present"] and not s["ghost"] and s,
+        lambda: (s := station(bench, N2, rotor))["present"]
+        and not s["ghost"]
+        and s.get("groupGrids") == 2
+        and s,
         120,
         "node-2 builds the loaded station",
     )
