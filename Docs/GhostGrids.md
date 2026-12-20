@@ -389,7 +389,8 @@ The partitions' offline profiles are dropped with the grids: the first load of a
 
 With `unit.lifecycle` on (SE-2939) a node gives every grid that appears on it a unit, whatever made the grid: built,
 pasted, a projection welded, split off, an NPC or encounter spawn, a drop container, a respawn pod, a ship taken from
-storage or the lobby station. `Models/GhostFlip/UnitLifecycle.tla` checks the rules below (README, "UnitLifecycle").
+storage. The lobby station is the exception: it stays its partition's grid, because the lobby's anchor save
+and readiness are the partition's. `Models/GhostFlip/UnitLifecycle.tla` checks the rules below (README, "UnitLifecycle").
 
 1. A grid added to the scene that is no ghost, no unit's grid and no partition's member is marked new. No partition
    counts it from then on. Grids a node builds from a unit's copy (resume, flip start, thaw) are not new.
@@ -568,6 +569,8 @@ The last three have no option yet: they belong to the placement that asks for fl
 - A unit grid leaves its partition when the unit is made; until the partition's next save (or its release, when the
   grid was its last member), a crash of the owner could let a recovery load the grid from the old partition save.
 - Loose entities stay on the node in a flip; the target's unit pass adopts what is near it there.
+- A ship docked to the lobby station pulls the station into its unit, and the lobby's anchor checks then wait for a
+  partition that no longer holds it. Lobby anchors on units are future work.
 - A player seated in a unit holds its flip back; moving the client with the flip is
   [SE-2861](https://tasks.cometworks.se/tasks/SE-2861).
 - Characters, floating objects and voxels are never ghosted.
