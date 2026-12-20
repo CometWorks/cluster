@@ -388,6 +388,8 @@ public static class AntennaGraphService
             if (
                 !IsLocal(broadcaster)
                 || broadcaster.Entity.MarkedForClose
+                // A ghost's antenna is its source node's to report (SE-2849).
+                || GhostGrids.IsGhost(broadcaster.Entity as VRage.Game.Entity.MyEntity)
                 || broadcaster is MyRadioBroadcaster radio && !radio.Enabled
                 // A disabled laser antenna must drop out of the graph like a disabled radio antenna does:
                 // its proxy would otherwise keep answering relay reachability on every other node long after
