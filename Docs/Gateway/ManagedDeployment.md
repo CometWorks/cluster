@@ -17,8 +17,13 @@ specification, a verified installation and pinned world seed. It emits a per-hos
 execution bundle, config files, canonical plugin envelopes and initial data directories.
 Preparation accepts Workshop mods only when the caller supplies one locally staged
 `<id>.sbm` directory per listed mod and a SHA-256 inventory in `modFiles`. The
-`--mods` input is copied into every node seed; nodes and World Authority load these
-bytes locally and never fetch Workshop content at start. A `profileSettingsXml` patch
+`--mods` input goes into every node seed; nodes and World Authority load these
+bytes locally and never fetch Workshop content at start. The seeds share files by hard
+link wherever no write can reach them (SE-2874): a read-only mod or plugin input file, like
+Quasar's content store objects for the mods and the installation's plugins, is linked rather
+than copied, a writable one is copied, and the node seeds' premade worlds link one read-only
+copy of the world seed. Quasar.Host copies everything but the mods into each node's own
+folders. The inventories of one preparation hash each file once. A `profileSettingsXml` patch
 updates session settings and the mod list in a copy of the world seed. The bundle
 records `profileContent` so Quasar.Host can apply the same selection to stopped,
 preserved worlds. Cluster 1.1.11 advertises this with `managedProfileMigration: 1`.
@@ -407,6 +412,15 @@ Packaging also records `spaceEngineersVersion`, the game version (x.yyy.zzz, fro
 `SpaceEngineersGame.SE_VERSION`) of the DedicatedServer64 the plugins were compiled
 against. The plugins patch game code, so the release runs only on that game version.
 Quasar refuses guided setup on a Dedicated Server of another version.
+
+Release capability `steamLoginToken: 1` (SE-2104) declares the optional specification key
+`steamLoginTokenEnvironmentVariable`: the name of the Host environment variable that holds the cluster's Steam game
+server login token, a reference like the other credentials (needs `steamListen`). Only the process that runs the main
+Steam GameServer gets it, as `CLUSTER_STEAM_LOGIN_TOKEN` in its `secretEnvironment`: the Gateway host's `relay`
+(gateway-rs) with the external relay, the `gateway` with `gatewayRelay: internal`. A region relay and the nodes never
+get it ([EnvVars.md](EnvVars.md#steam-login-token)). Quasar.Host removes `QSR_MANAGED_*` variables from every child
+process, so a token kept under such a name reaches no other process. The Gateway reports the logon in
+`GET /admin/v1/status` (`steamLogon`, [AdminAPI.md](AdminAPI.md#steam-logon)).
 
 Release capability `storageService: 1` declares the shared storage service
 ([SharedStorage.md](SharedStorage.md), SE-2282). A specification with `storageListen`

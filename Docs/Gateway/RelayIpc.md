@@ -180,14 +180,16 @@ correlation.
 | Type | Name | Body |
 |---|---|---|
 | 20 | `SteamAuth` | `{op:"begin", clientId, ticket:base64}` (BeginAuthSession with the ticket from CLIENT_CONNECTED), `{op:"end", clientId}`, `{op:"group", clientId, groupId}` (RequestUserGroupStatus) |
-| 21 | `SteamEvent` (Rust→C#) | `{kind:"ticket", clientId, response, owner, missingDlcs?}`: ValidateAuthTicketResponse, `response` the raw EAuthSessionResponse (C# maps it with `SteamFrontend.Verdict`); also a later revocation. On an OK verdict `missingDlcs` lists the DLC app ids the player has no licence for (SE-1158). `{kind:"ticketRejected", clientId, response}`: BeginAuthSession failed (EBeginAuthSessionResult), C# treats it as TicketInvalid. `{kind:"group", clientId, member}`: GSClientGroupStatus (member or officer) |
+| 21 | `SteamEvent` (Rust→C#) | `{kind:"ticket", clientId, response, owner, missingDlcs?}`: ValidateAuthTicketResponse, `response` the raw EAuthSessionResponse (C# maps it with `SteamFrontend.Verdict`); also a later revocation. On an OK verdict `missingDlcs` lists the DLC app ids the player has no licence for (SE-1158). `{kind:"ticketRejected", clientId, response}`: BeginAuthSession failed (EBeginAuthSessionResult), C# treats it as TicketInvalid. `{kind:"group", clientId, member}`: GSClientGroupStatus (member or officer). `{kind:"logon", clientId:0, logon}` (SE-2104): the GameServer's Steam logon changed; `logon` is the object of Status `steam.logon` below (`clientId` 0 so an older ClusterRegistry ignores it) |
 | 22 | `SteamPublish` | `{serverName, mapName, maxPlayers, passwordProtected, tags, players:[{userId,name}]}`: the browser row. C# sends it on connect, every 5 s and after an admission; gateway-rs re-applies the last one every 5 s (BUpdateUserData per player, the players Steam will not name counted as bots) |
 | 23 | `SteamSkins` | C#→Rust `{clientId, session, data:base64}`: verify a signed inventory blob for the current Steam relay session. Rust→C# with the same correlation: `{skins:[assetModifierId,...]}` for verified Armor/Block items, `{skins:null}` on refusal, invalid ownership, timeout or session loss. One pending check per client, at most 5 seconds; waits for item definitions, rejects expired blobs and destroys every result handle. IPC loss discards outstanding correlations. |
 
 gateway-rs is then the whole Steam frontend of `SteamFrontend.cs`; C# keeps admission:
 
-- One GameServer identity (`GameServer.Init` on the Steam port, VAC-secure, anonymous logon, shared
-  query port). Master-server queries on that port are answered by the SDK from a query thread.
+- One GameServer identity (`GameServer.Init` on the Steam port, VAC-secure, shared query port). It logs
+  on with `CLUSTER_STEAM_LOGIN_TOKEN` when set (SE-2104), which main() takes out of the environment
+  before any thread starts; a region relay ignores the token and logs on anonymously
+  ([EnvVars.md](EnvVars.md#steam-login-token)). Master-server queries on that port are answered by the SDK from a query thread.
 - P2P uses vanilla channels 0 and 2. Steam reads omit the send mode. For plain packets the relay
   forwards single-part `CLIENT_UPDATE` and valid single-part CRC-flagged vanilla packets as
   Unreliable. `MyNetworkWriter` sets that flag for unreliable sends, including unreliable RPCs.
@@ -205,7 +207,10 @@ gateway-rs is then the whole Steam frontend of `SteamFrontend.cs`; C# keeps admi
   A P2P connect failure ends it at once (`disconnected`, `steam-session-failed: <error>`).
 - `silent` after 180 s without traffic, as before.
 - The Steam frontend is one more worker, so every per-client message routes to it by the owner map;
-  `Status` carries its `steam` section (`/transport/status` shows it).
+  `Status` carries its `steam` section (`/transport/status` shows it). SE-2104: `steam.logon` is
+  `{mode: "token"|"anonymous", state: "connecting"|"connected"|"failed", lastResult, lastResultName,
+  retrying, serverSteamId, changedAtUnixMs}` (`steam.rs` `Logon::json`, read by `SteamLogon.cs`), the
+  source of the admin status's `steamLogon` ([AdminAPI.md](AdminAPI.md#steam-logon)).
 - T-0244: a forced reconnect's Disconnected control message must name `steam.serverId` (the
   GameServer SteamID), the only id a vanilla client treats as "the host left"; C# learns it from
   `Status` (a `{purpose:"steam-identity"}` request every 5 s until known). A Steam session that shows

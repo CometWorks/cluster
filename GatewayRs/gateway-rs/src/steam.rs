@@ -12,9 +12,9 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -60,6 +60,186 @@ pub enum SteamCallback {
     Ticket { user: u64, response: i32, owner: u64 },
     Group { user: u64, member: bool },
     Log(String),
+    /// SE-2104 (steamLogon=v1): SteamServersConnected.
+    LogonConnected,
+    /// SteamServerConnectFailure: the raw EResult and whether Steam keeps trying by itself.
+    LogonFailed { result: i32, retrying: bool },
+    /// SteamServersDisconnected: the logon was lost; Steam logs on again by itself.
+    LogonLost { result: i32 },
+}
+
+// ------------------------------------------------------------------ the logon (SE-2104)
+
+/// The Steam game server login token's environment variable (Docs/Gateway/EnvVars.md).
+pub const LOGIN_TOKEN_VARIABLE: &str = "CLUSTER_STEAM_LOGIN_TOKEN";
+
+/// The login token, taken out of the environment at start; None for an anonymous logon.
+static LOGIN_TOKEN: OnceLock<Option<String>> = OnceLock::new();
+
+unsafe extern "C" {
+    fn getenv(name: *const std::ffi::c_char) -> *mut std::ffi::c_char;
+}
+
+/// Reads `CLUSTER_STEAM_LOGIN_TOKEN` and removes it from the process environment, overwriting the
+/// original bytes, so neither a child process nor `/proc/<pid>/environ` holds the token.
+///
+/// # Safety
+/// No other thread may exist yet: the environment is changed in place.
+pub unsafe fn take_login_token() -> Option<String> {
+    // SAFETY: single-threaded (the caller's promise); getenv points into the live environment block,
+    // which is writable and holds the value's bytes up to the NUL.
+    unsafe {
+        let value = getenv(c"CLUSTER_STEAM_LOGIN_TOKEN".as_ptr());
+        let token = if value.is_null() {
+            None
+        } else {
+            let bytes = std::ffi::CStr::from_ptr(value).to_bytes();
+            let token = String::from_utf8_lossy(bytes).into_owned();
+            std::ptr::write_bytes(value, 0, bytes.len());
+            Some(token)
+        };
+        std::env::remove_var(LOGIN_TOKEN_VARIABLE);
+        token.filter(|token| !token.trim().is_empty())
+    }
+}
+
+/// The token RealSteam logs on with; set once from main.
+pub fn set_login_token(token: Option<String>) {
+    let _ = LOGIN_TOKEN.set(token);
+}
+
+fn login_token() -> Option<&'static str> {
+    LOGIN_TOKEN.get().and_then(|token| token.as_deref())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogonState {
+    Connecting,
+    Connected,
+    Failed,
+}
+
+/// steamLogon=v1: how the GameServer logs on to Steam and how far it got. Holds the mode, never the token.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Logon {
+    pub token: bool,
+    pub state: LogonState,
+    /// The EResult of the last failure or lost logon, kept after a later connect.
+    pub last_result: Option<i32>,
+    /// Steam keeps trying to log on: while connecting, and after a failure it retries.
+    pub retrying: bool,
+    pub changed_at: SystemTime,
+}
+
+impl Logon {
+    pub fn new(token: bool) -> Self {
+        Self { token, state: LogonState::Connecting, last_result: None, retrying: true, changed_at: SystemTime::now() }
+    }
+
+    pub fn mode(&self) -> &'static str {
+        if self.token { "token" } else { "anonymous" }
+    }
+
+    /// Moves to `state`; `changed_at` moves only when the state does.
+    pub fn set(&mut self, state: LogonState, result: Option<i32>, retrying: bool) {
+        if self.state != state {
+            self.changed_at = SystemTime::now();
+        }
+        self.state = state;
+        self.last_result = result.or(self.last_result);
+        self.retrying = retrying;
+    }
+
+    /// The `logon` object of the Steam status and of the `logon` SteamEvent (SteamLogon.cs reads it).
+    pub fn json(&self, server_id: u64) -> serde_json::Value {
+        json!({
+            "mode": self.mode(),
+            "state": match self.state {
+                LogonState::Connecting => "connecting",
+                LogonState::Connected => "connected",
+                LogonState::Failed => "failed",
+            },
+            "lastResult": self.last_result,
+            "lastResultName": self.last_result.map(eresult_name),
+            "retrying": self.retrying,
+            "serverSteamId": (self.state == LogonState::Connected && server_id != 0).then_some(server_id),
+            "changedAtUnixMs": self.changed_at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
+        })
+    }
+}
+
+/// The EResult names a logon reports (SteamLogon.cs keeps the same table); others are `EResult<n>`.
+pub fn eresult_name(result: i32) -> String {
+    let name = match result {
+        1 => "OK",
+        2 => "Fail",
+        3 => "NoConnection",
+        5 => "InvalidPassword",
+        6 => "LoggedInElsewhere",
+        7 => "InvalidProtocolVer",
+        8 => "InvalidParam",
+        10 => "Busy",
+        11 => "InvalidState",
+        15 => "AccessDenied",
+        16 => "Timeout",
+        17 => "Banned",
+        18 => "AccountNotFound",
+        19 => "InvalidSteamID",
+        20 => "ServiceUnavailable",
+        21 => "NotLoggedOn",
+        25 => "LimitExceeded",
+        26 => "Revoked",
+        27 => "Expired",
+        34 => "LogonSessionReplaced",
+        35 => "ConnectFailed",
+        36 => "HandshakeFailed",
+        37 => "IOFailure",
+        38 => "RemoteDisconnect",
+        43 => "AccountDisabled",
+        48 => "TryAnotherCM",
+        63 => "AccountLogonDenied",
+        84 => "RateLimitExceeded",
+        102 => "GSLTDenied",
+        105 => "IPBanned",
+        106 => "GSLTExpired",
+        _ => return format!("EResult{result}"),
+    };
+    name.to_string()
+}
+
+/// The logon callbacks with their raw EResult (the crate's SteamError folds several into one), read
+/// as plain integers so a result the bindings do not name is no invalid enum.
+struct RawLogon(SteamCallback);
+
+struct RawConnected;
+// SAFETY: the ID is SteamServersConnected_t's; the struct is not read.
+unsafe impl steamworks::Callback for RawConnected {
+    const ID: i32 = steamworks_sys::SteamServersConnected_t_k_iCallback as i32;
+    unsafe fn from_raw(_raw: *mut std::ffi::c_void) -> Self {
+        Self
+    }
+}
+
+struct RawFailure(RawLogon);
+// SAFETY: SteamServerConnectFailure_t is repr(C) { EResult m_eResult (u32); bool m_bStillRetrying }.
+unsafe impl steamworks::Callback for RawFailure {
+    const ID: i32 = steamworks_sys::SteamServerConnectFailure_t_k_iCallback as i32;
+    unsafe fn from_raw(raw: *mut std::ffi::c_void) -> Self {
+        // SAFETY: Steam hands a live SteamServerConnectFailure_t.
+        let (result, retrying) = unsafe { (raw.cast::<u32>().read_unaligned(), raw.cast::<u8>().add(4).read() != 0) };
+        Self(RawLogon(SteamCallback::LogonFailed { result: result as i32, retrying }))
+    }
+}
+
+struct RawLost(RawLogon);
+// SAFETY: SteamServersDisconnected_t is repr(C) { EResult m_eResult (u32) }.
+unsafe impl steamworks::Callback for RawLost {
+    const ID: i32 = steamworks_sys::SteamServersDisconnected_t_k_iCallback as i32;
+    unsafe fn from_raw(raw: *mut std::ffi::c_void) -> Self {
+        // SAFETY: Steam hands a live SteamServersDisconnected_t.
+        let result = unsafe { raw.cast::<u32>().read_unaligned() };
+        Self(RawLogon(SteamCallback::LogonLost { result: result as i32 }))
+    }
 }
 
 /// T-0300: the P2P session's path: a Steam relay, or a direct address (which can also be a relay's).
@@ -107,6 +287,10 @@ pub trait SteamApi {
     /// SE-2194: in or out of the server list (SetAdvertiseServerActive).
     fn advertise(&mut self, _active: bool) {}
     fn identity(&self) -> Identity;
+    /// SE-2104: the GameServer logged on with a login token rather than anonymously.
+    fn token_logon(&self) -> bool {
+        false
+    }
     /// SE-1158: the `apps` the user has no licence for (UserHasLicenseForApp, during their auth session).
     fn missing_dlcs(&self, _user: u64, _apps: &[u32]) -> Vec<u32> {
         Vec::new()
@@ -126,6 +310,10 @@ pub struct RealSteam {
     server: steamworks::Server,
     raw: *mut steamworks_sys::ISteamGameServer,
     networking: steamworks::Networking,
+    token: bool,
+    /// The logon callbacks, in the order Steam sent them; kept registered by `_logon_callbacks`.
+    logon: Arc<Mutex<Vec<SteamCallback>>>,
+    _logon_callbacks: Vec<steamworks::CallbackHandle>,
 }
 
 // SAFETY: the raw interface pointer is process-global and Steamworks' game-server calls are
@@ -133,7 +321,7 @@ pub struct RealSteam {
 unsafe impl Send for RealSteam {}
 
 impl RealSteam {
-    /// `GameServer.Init` and the fixed settings (SteamFrontend.Start); logs on anonymously.
+    /// `GameServer.Init` and the fixed settings (SteamFrontend.Start); logs on with the login token or anonymously.
     pub fn start(config: &SteamConfig) -> Result<(Self, steamworks::Server), String> {
         install_steam_client();
         let address: Ipv4Addr = config.bind.as_deref().and_then(|b| b.parse().ok()).unwrap_or(Ipv4Addr::UNSPECIFIED);
@@ -153,10 +341,24 @@ impl RealSteam {
         server.set_bot_player_count(0);
         server.set_game_data(&version);
         server.set_key_value("CONSOLE_COMPATIBLE", "0");
+        let logon = Arc::new(Mutex::new(Vec::new()));
+        let queue = |logon: &Arc<Mutex<Vec<SteamCallback>>>| {
+            let logon = logon.clone();
+            move |callback: SteamCallback| logon.lock().unwrap_or_else(|e| e.into_inner()).push(callback)
+        };
+        let (connected, failed, lost) = (queue(&logon), queue(&logon), queue(&logon));
+        let logon_callbacks = vec![
+            server.register_callback(move |_: RawConnected| connected(SteamCallback::LogonConnected)),
+            server.register_callback(move |RawFailure(RawLogon(callback))| failed(callback)),
+            server.register_callback(move |RawLost(RawLogon(callback))| lost(callback)),
+        ];
         // SE-2104: a login token keeps the GameServer's SteamID across processes (see SteamFrontend.cs).
-        match std::env::var("CLUSTER_STEAM_LOGIN_TOKEN") {
-            Ok(token) if !token.is_empty() => server.log_on(&token),
-            _ => server.log_on_anonymous(),
+        // The token is never logged: only the mode is.
+        let token = login_token();
+        eprintln!("Steam GameServer logging on {}", if token.is_some() { "with the login token (CLUSTER_STEAM_LOGIN_TOKEN)" } else { "anonymously" });
+        match token {
+            Some(token) => server.log_on(token),
+            None => server.log_on_anonymous(),
         }
         server.set_advertise_server_active(true);
         // SAFETY: Init succeeded, so the accessor returns the live interface.
@@ -164,7 +366,7 @@ impl RealSteam {
         let networking = server.networking();
         // Definitions may only arrive after logon; ask again on SteamServersConnected below.
         unsafe { steamworks_sys::SteamAPI_ISteamInventory_LoadItemDefinitions(steamworks_sys::SteamAPI_SteamGameServerInventory_v003()) };
-        Ok((Self { server: server.clone(), raw, networking }, server))
+        Ok((Self { server: server.clone(), raw, networking, token: token.is_some(), logon, _logon_callbacks: logon_callbacks }, server))
     }
 }
 
@@ -220,16 +422,13 @@ impl SteamApi for RealSteam {
                 C::GSClientGroupStatus(status) => SteamCallback::Group { user: status.user.raw(), member: status.member || status.officer },
                 C::SteamServersConnected(_) => {
                     unsafe { steamworks_sys::SteamAPI_ISteamInventory_LoadItemDefinitions(inventory::api()) };
-                    SteamCallback::Log("Steam GameServer connected".into())
+                    return;
                 },
-                C::SteamServersDisconnected(lost) => SteamCallback::Log(format!("WARNING: Steam GameServer disconnected: {:?}", lost.reason)),
-                C::SteamServerConnectFailure(failure) => SteamCallback::Log(format!(
-                    "WARNING: Steam GameServer logon failed: {:?} retrying={}",
-                    failure.reason, failure.still_retrying
-                )),
+                // The logon callbacks come through the raw ones registered in start.
                 _ => return,
             });
         });
+        out.append(&mut self.logon.lock().unwrap_or_else(|e| e.into_inner()));
     }
 
     fn read(&mut self, channel: u8, buffer: &mut Vec<u8>) -> Option<(u64, usize)> {
@@ -304,6 +503,10 @@ impl SteamApi for RealSteam {
 
     fn advertise(&mut self, active: bool) {
         self.server.set_advertise_server_active(active);
+    }
+
+    fn token_logon(&self) -> bool {
+        self.token
     }
 
     fn missing_dlcs(&self, user: u64, apps: &[u32]) -> Vec<u32> {
@@ -573,6 +776,7 @@ pub struct SteamWorker<A: SteamApi> {
     published: HashSet<u64>,
     unnamed_reported: HashSet<u64>,
     identity: Identity,
+    logon: Logon,
     counters: Counters,
     pub queries: Arc<AtomicU64>,
     callbacks: Vec<SteamCallback>,
@@ -586,6 +790,7 @@ impl<A: SteamApi> SteamWorker<A> {
         let poll = Poll::new()?;
         let (mailbox, inbox) = Mailbox::new(Waker::new(poll.registry(), WAKE)?);
         let now = Instant::now();
+        let token = api.token_logon();
         Ok((
             Self {
                 index,
@@ -610,6 +815,7 @@ impl<A: SteamApi> SteamWorker<A> {
                 published: HashSet::new(),
                 unnamed_reported: HashSet::new(),
                 identity: Identity::default(),
+                logon: Logon::new(token),
                 counters: Counters::default(),
                 queries: Arc::new(AtomicU64::new(0)),
                 callbacks: Vec::new(),
@@ -637,14 +843,8 @@ impl<A: SteamApi> SteamWorker<A> {
         }
     }
 
-    /// One pass: Steam callbacks, P2P receive, commands, maintenance and publishing.
-    pub fn step(&mut self, now: Instant) {
-        let mut callbacks = std::mem::take(&mut self.callbacks);
-        self.api.callbacks(&mut callbacks);
-        for callback in callbacks.drain(..) {
-            self.callback(callback, now);
-        }
-        self.callbacks = callbacks;
+    /// Takes the GameServer's identity once it has one.
+    fn find_identity(&mut self) {
         if self.identity.server_id == 0 {
             let identity = self.api.identity();
             if identity.server_id != 0 {
@@ -658,6 +858,24 @@ impl<A: SteamApi> SteamWorker<A> {
                 self.identity = identity;
             }
         }
+    }
+
+    /// SE-2104: a logon callback moves the state; C# hears every change as a `logon` SteamEvent.
+    fn logon_changed(&mut self, state: LogonState, result: Option<i32>, retrying: bool) {
+        self.logon.set(state, result, retrying);
+        let logon = self.logon.json(self.identity.server_id);
+        self.steam_event(SteamEvent { kind: "logon", client_id: 0, logon: Some(logon), ..SteamEvent::default() });
+    }
+
+    /// One pass: Steam callbacks, P2P receive, commands, maintenance and publishing.
+    pub fn step(&mut self, now: Instant) {
+        let mut callbacks = std::mem::take(&mut self.callbacks);
+        self.api.callbacks(&mut callbacks);
+        for callback in callbacks.drain(..) {
+            self.callback(callback, now);
+        }
+        self.callbacks = callbacks;
+        self.find_identity();
         for channel in CHANNELS {
             let mut buffer = std::mem::take(&mut self.buffer);
             while let Some((user, length)) = self.api.read(channel, &mut buffer) {
@@ -744,12 +962,25 @@ impl<A: SteamApi> SteamWorker<A> {
                     ),
                     None => eprintln!("Steam ticket verdict for {user}: {response} owner {owner}"),
                 }
-                self.steam_event(SteamEvent { kind: "ticket", client_id: user, response: Some(response), owner: Some(owner), member: None, missing_dlcs });
+                self.steam_event(SteamEvent { kind: "ticket", client_id: user, response: Some(response), owner: Some(owner), member: None, missing_dlcs, logon: None });
             }
             SteamCallback::Group { user, member } => {
-                self.steam_event(SteamEvent { kind: "group", client_id: user, response: None, owner: None, member: Some(member), missing_dlcs: None });
+                self.steam_event(SteamEvent { kind: "group", client_id: user, response: None, owner: None, member: Some(member), missing_dlcs: None, logon: None });
             }
             SteamCallback::Log(line) => eprintln!("{line}"),
+            SteamCallback::LogonConnected => {
+                self.find_identity();
+                eprintln!("Steam GameServer connected ({} logon)", self.logon.mode());
+                self.logon_changed(LogonState::Connected, None, false);
+            }
+            SteamCallback::LogonFailed { result, retrying } => {
+                eprintln!("WARNING: Steam GameServer logon failed: {} ({result}) retrying={retrying}", eresult_name(result));
+                self.logon_changed(LogonState::Failed, Some(result), retrying);
+            }
+            SteamCallback::LogonLost { result } => {
+                eprintln!("WARNING: Steam GameServer disconnected: {} ({result})", eresult_name(result));
+                self.logon_changed(LogonState::Connecting, Some(result), true);
+            }
         }
     }
 
@@ -1197,7 +1428,7 @@ impl<A: SteamApi> SteamWorker<A> {
                 if result != 0 {
                     self.counters.auth_rejections += 1;
                     eprintln!("Steam BeginAuthSession for {user} failed: {result}");
-                    self.steam_event(SteamEvent { kind: "ticketRejected", client_id: user, response: Some(result), owner: None, member: None, missing_dlcs: None });
+                    self.steam_event(SteamEvent { kind: "ticketRejected", client_id: user, response: Some(result), owner: None, member: None, missing_dlcs: None, logon: None });
                 }
             }
             "end" => self.api.end_auth(user),
@@ -1328,6 +1559,7 @@ impl<A: SteamApi> SteamWorker<A> {
             "worldName": publish.map_name,
             "maxPlayers": publish.max_players,
             "tags": publish.tags,
+            "logon": self.logon.json(self.identity.server_id),
         })
     }
 }
