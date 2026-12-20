@@ -584,7 +584,8 @@ internal sealed partial class ClusterControlServer
             grid?.Close();
             throw new InvalidDataException("The server could not build the complete station.");
         }
-        MyEntities.Add(grid);
+        // SE-2939: the lobby station stays a partition's grid; its anchor save and readiness are the partition's.
+        GhostGrids.AddOutsideUnits(grid);
         return grid;
     }
 }

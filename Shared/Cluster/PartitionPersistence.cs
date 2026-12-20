@@ -3672,6 +3672,14 @@ internal sealed partial class PartitionPersistence
                         && !m_exitRequested
                         && slice.ElapsedMilliseconds < 1000
                     ) { }
+                    // SE-2942: this host's copies of the unit saves (UnitCopies.cs).
+                    if (!m_closed && !m_exitRequested)
+                        UnitCopies.Work(
+                            client,
+                            m_node,
+                            m_nodeEpoch,
+                            () => m_closed || m_exitRequested
+                        );
                     // T-0399: no copy handed out - the worker is idle, so it re-reads one held global copy (PartitionPersistence.Scrub.cs).
                     if (!copied && !m_closed && !m_exitRequested)
                         ScrubGlobals(client);
@@ -4967,6 +4975,9 @@ internal sealed partial class PartitionPersistence
                         empty = m_owned.Count == 0;
                     lock (m_drainSaves)
                         empty &= m_drainSaves.Count == 0;
+                    // SE-2942: and every unit this node simulates is saved with its final state.
+                    if (empty && !GhostGrids.FinalSavesWritten())
+                        empty = false;
                     if (empty)
                     {
                         Post(

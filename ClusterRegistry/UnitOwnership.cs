@@ -23,18 +23,202 @@ internal sealed partial class GatewayRegistry
             UnitNode owner =
                 LiveUnitNode(node)
                 ?? throw new RegistryConflictException($"node {node} is not live");
-            var row = new UnitRow
-            {
-                Unit = unit,
-                Owner = owner,
-                Epoch = 1,
-                Next = 2,
-                Previous = owner,
-            };
+            UnitRow row = NewUnitRow(unit, owner);
             _state.Units[unit] = row;
             PersistOwnership();
             return row.Copy();
         }
+    }
+
+    /// <summary>A new owner row. SE-2939: an id whose row ended starts above the epochs it had, so no node takes a
+    /// decision of the new row for an old one it has seen.</summary>
+    private UnitRow NewUnitRow(long unit, UnitNode owner)
+    {
+        long epoch = _state.UnitsEnded.TryGetValue(unit, out long next) ? Math.Max(1, next) : 1;
+        return new UnitRow
+        {
+            Unit = unit,
+            Owner = owner,
+            Epoch = epoch,
+            Next = epoch + 1,
+            Previous = owner,
+        };
+    }
+
+    /// <summary>
+    /// SE-2939: a node brings its units in line with its grids in one request (the UnitLifecycle model's Regroup):
+    /// new units for grid groups without one (built, pasted, spawned, split off), a new save for each unit whose grids
+    /// changed (a merge, a split, a grid joined or left) and the end of each unit that has no grid left or was merged
+    /// into another. Every unit it changes or ends must be the node's at the row's epoch, simulated, with no grant
+    /// pending, no probe out and not offline; a new id must have no row. Either all of it is written, durable on return,
+    /// or nothing (the model: rows changed without their saves lose a grid or put it in two saves).
+    ///
+    /// A request repeated after a lost answer finds its parts already done and is answered as before: a new unit owned
+    /// by the node with this save's stamp, a kept unit whose save has this stamp, an end with no row.
+    /// </summary>
+    internal UnitRegroupResult RegroupUnits(string node, long nodeEpoch, UnitRegroup regroup)
+    {
+        var bodies = (regroup.Units ?? [])
+            .Select(part =>
+            {
+                byte[] body = Convert.FromBase64String(part.Body);
+                return (
+                    Part: part,
+                    Body: part.Body,
+                    Sha256: Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(body))
+                );
+            })
+            .ToArray();
+        lock (_lock)
+        {
+            var from = new UnitNode(node, nodeEpoch);
+            // SE-2942: the saves this regroup writes share its id, which later saves of the units carry on.
+            long regrouped = NextRegroupId();
+            if (LiveUnitNode(node) != from)
+                throw new RegistryConflictException(
+                    $"node {node} at epoch {nodeEpoch} is not live"
+                );
+            if (
+                bodies
+                    .Select(x => x.Part.Unit)
+                    .Concat((regroup.Ends ?? []).Select(x => x.Unit))
+                    .GroupBy(x => x)
+                    .Any(x => x.Count() > 1)
+            )
+                throw new ArgumentException("a unit is named twice");
+            var created = new List<UnitRegroupRow>();
+            var kept = new List<UnitRegroupRow>();
+            var ended = new List<long>();
+            var todo = new List<Action>();
+            foreach (var (part, body, sha256) in bodies)
+            {
+                if (part.Grids <= 0 || body.Length == 0)
+                    throw new ArgumentException($"unit {part.Unit} has no grids");
+                _state.Units.TryGetValue(part.Unit, out UnitRow? row);
+                if (part.Epoch == 0)
+                {
+                    if (row != null)
+                    {
+                        if (
+                            row.Owner == from
+                            && _state.UnitSaves.TryGetValue(part.Unit, out UnitSave? done)
+                            && done.Stamp == part.Stamp
+                        )
+                        {
+                            created.Add(new UnitRegroupRow(part.Unit, row.Epoch));
+                            continue;
+                        }
+                        throw new RegistryConflictException($"unit {part.Unit} already has a row");
+                    }
+                    todo.Add(() =>
+                    {
+                        UnitRow made = NewUnitRow(part.Unit, from);
+                        _state.Units[part.Unit] = made;
+                        _state.UnitsEnded.Remove(part.Unit);
+                        StoreRegroupSave(made, part, body, sha256, regrouped);
+                        created.Add(new UnitRegroupRow(part.Unit, made.Epoch));
+                        Console.WriteLine(
+                            $"Unit {part.Unit}: created on {node} at epoch {made.Epoch} ({part.Grids} grids)"
+                        );
+                    });
+                    continue;
+                }
+                RequireRegroupable(row, part.Unit, part.Epoch, from);
+                if (
+                    _state.UnitSaves.TryGetValue(part.Unit, out UnitSave? same)
+                    && same.Stamp == part.Stamp
+                )
+                {
+                    kept.Add(new UnitRegroupRow(part.Unit, row!.Epoch));
+                    continue;
+                }
+                todo.Add(() =>
+                {
+                    StoreRegroupSave(row!, part, body, sha256, regrouped);
+                    TouchUnit(row!);
+                    kept.Add(new UnitRegroupRow(part.Unit, row!.Epoch));
+                });
+            }
+            foreach (UnitRegroupEnd end in regroup.Ends ?? [])
+            {
+                if (!_state.Units.TryGetValue(end.Unit, out UnitRow? row))
+                {
+                    if (!_state.UnitsEnded.ContainsKey(end.Unit))
+                        throw new RegistryConflictException($"unit {end.Unit} has no owner row");
+                    ended.Add(end.Unit);
+                    continue;
+                }
+                RequireRegroupable(row, end.Unit, end.Epoch, from);
+                todo.Add(() =>
+                {
+                    EndUnit(row, $"ended by {node} ({regroup.Why ?? "regroup"})");
+                    ended.Add(end.Unit);
+                });
+            }
+            foreach (Action action in todo)
+                action();
+            if (todo.Count > 0)
+                PersistOwnership();
+            return new UnitRegroupResult([.. created], [.. kept], [.. ended]);
+        }
+    }
+
+    private void RequireRegroupable(UnitRow? row, long unit, long epoch, UnitNode from)
+    {
+        if (row == null)
+            throw new RegistryConflictException($"unit {unit} has no owner row");
+        if (row.Offline)
+            throw new RegistryConflictException($"unit {unit} is offline");
+        if (row.Owner != from || row.Epoch != epoch)
+            throw new RegistryConflictException(
+                $"unit {unit} is owned by {row.Owner.Node} at epoch {row.Epoch}, not {from.Node} at {epoch}"
+            );
+        if (row.Grant != null)
+            throw new RegistryConflictException(
+                $"unit {unit} has a pending grant at {row.Grant.Epoch}"
+            );
+        if (row.Probing)
+            throw new RegistryConflictException($"unit {unit} has a probe out");
+    }
+
+    private void StoreRegroupSave(
+        UnitRow row,
+        UnitRegroupPart part,
+        string body,
+        string sha256,
+        long regrouped
+    ) =>
+        _state.UnitSaves[row.Unit] = new UnitSave
+        {
+            Unit = row.Unit,
+            Node = row.Owner.Node,
+            Epoch = row.Epoch,
+            Stamp = part.Stamp,
+            WallTicks = part.WallTicks,
+            Grids = part.Grids,
+            Body = body,
+            Sha256 = sha256,
+            Received = _clock(),
+            Regrouped = regrouped,
+        };
+
+    /// <summary>SE-2939: the unit's row and its auto-save go; the id remembers its next epoch (<see cref="NewUnitRow"/>).
+    /// The caller persists.</summary>
+    private void EndUnit(UnitRow row, string why)
+    {
+        _state.UnitsEnded[row.Unit] = row.Next;
+        _state.Units.Remove(row.Unit);
+        _state.UnitSaves.Remove(row.Unit);
+        _unitPlaces.TryRemove(row.Unit, out _);
+        _unitGrantedAt.TryRemove(row.Unit, out _);
+        Console.WriteLine($"Unit {row.Unit}: {why} at epoch {row.Epoch}");
+    }
+
+    /// <summary>SE-2939: the unit's row ended (merged into another unit, or its last grid gone).</summary>
+    internal bool UnitEnded(long unit)
+    {
+        lock (_lock)
+            return !_state.Units.ContainsKey(unit) && _state.UnitsEnded.ContainsKey(unit);
     }
 
     /// <summary>
@@ -91,9 +275,11 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>
     /// SE-2851: the unit's auto-save, written by its owner (or by the owner before the last flip, which saves its final
-    /// state after the flip). Kept when its stamp is newer than the stored one. The write is durable on return, except a
-    /// periodic save (<paramref name="durable"/> false), which the next flush commits (SE-2893): no node acts on it, and
-    /// a commit per save held the lock for most of each heartbeat's wait once hundreds of units were owned.
+    /// state after the flip). Kept when its stamp is newer than the stored one. The write is durable on return. A
+    /// periodic save (<paramref name="durable"/> false) is committed by a group commit outside the lock (SE-2942,
+    /// <see cref="CommitUnitSave"/>): a commit per save held the lock for most of each heartbeat's wait once hundreds of
+    /// units were owned (SE-2893), and an answer before the commit let a Registry crash lose a save its owner then never
+    /// wrote again.
     /// </summary>
     internal bool SaveUnit(
         long unit,
@@ -114,8 +300,13 @@ internal sealed partial class GatewayRegistry
         string? encodedProfiles = profiles is { Length: > 0 }
             ? Convert.ToBase64String(profiles)
             : null;
+        long sequence;
         lock (_lock)
         {
+            // SE-2939: a save of a unit whose row ended (merged, or its last grid gone) has nothing to keep; the owner
+            // before the last flip drops its final state on this answer.
+            if (!_state.Units.ContainsKey(unit) && _state.UnitsEnded.ContainsKey(unit))
+                throw new UnitEndedException(unit);
             UnitRow row = UnitRowOf(unit);
             var from = new UnitNode(node, nodeEpoch);
             if (UnitNodeLost(from) || (from != row.Owner && from != row.Previous))
@@ -136,13 +327,19 @@ internal sealed partial class GatewayRegistry
                 Sha256 = sha256,
                 Profiles = encodedProfiles,
                 Sphere = sphere,
+                Received = _clock(),
+                Regrouped = stored?.Regrouped ?? 0,
             };
             if (durable)
+            {
                 PersistOwnership();
-            else
-                Persist();
-            return true;
+                return true;
+            }
+            Persist();
+            sequence = _state.StateSequence;
         }
+        CommitUnitSave(sequence);
+        return true;
     }
 
     /// <summary>SE-2851: the unit's newest auto-save, or null.</summary>
@@ -574,6 +771,42 @@ internal sealed partial class GatewayRegistry
     internal static readonly UnitNode OfflineOwner = new("", 0);
 }
 
+/// <summary>SE-2939: a unit's row ended; its saves are answered 410.</summary>
+internal sealed class UnitEndedException(long unit) : Exception($"unit {unit} has ended")
+{
+    public long Unit { get; } = unit;
+}
+
+/// <summary>SE-2939: one unit of a regroup: an existing one at <paramref name="Epoch"/>, or a new one (0), with its
+/// grids' save (base64 of the gzip'd body, as <c>/registry/units/save</c> takes it).</summary>
+internal sealed record UnitRegroupPart(
+    long Unit,
+    long Epoch,
+    long Stamp,
+    long WallTicks,
+    int Grids,
+    string Body
+);
+
+/// <summary>SE-2939: a unit a regroup ends, at the epoch the node owns it at.</summary>
+internal sealed record UnitRegroupEnd(long Unit, long Epoch);
+
+/// <summary>SE-2939: the body of <c>POST /registry/units/regroup</c>; <paramref name="Why"/> is for the log.</summary>
+internal sealed record UnitRegroup(
+    UnitRegroupPart[]? Units,
+    UnitRegroupEnd[]? Ends,
+    string? Why = null
+);
+
+internal sealed record UnitRegroupRow(long Unit, long Epoch);
+
+/// <summary>SE-2939: the answer: the new units with their epochs, the kept ones, the ended ones.</summary>
+internal sealed record UnitRegroupResult(
+    UnitRegroupRow[] Created,
+    UnitRegroupRow[] Kept,
+    long[] Ended
+);
+
 /// <summary>A node process: a restarted one comes back under a new epoch.</summary>
 internal sealed record UnitNode(string Node, long Epoch);
 
@@ -599,6 +832,17 @@ internal sealed class UnitSave
 
     /// <summary>SE-2880: the unit's bounding sphere [x, y, z, r] when it was parked; null on any other save.</summary>
     public double[]? Sphere { get; set; }
+
+    /// <summary>SE-2942: when the Registry kept it; a save kept after a clean stop began is the unit's final save.</summary>
+    public DateTimeOffset Received { get; set; }
+
+    /// <summary>SE-2942: the copies of this save in the nodes' host stores (UnitSaveCopies.cs), one per node.</summary>
+    public List<UnitCopy> Copies { get; set; } = [];
+
+    /// <summary>SE-2942: the id of the last regroup (merge, split, new unit) that wrote the unit's save, carried on by
+    /// its later saves; 0 before any. The import of host copies keeps the backup's save of a unit whose copy names
+    /// another regroup.</summary>
+    public long Regrouped { get; set; }
 }
 
 /// <summary>A pending grant: the target and the unit epoch it will own the unit at.</summary>

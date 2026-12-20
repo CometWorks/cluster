@@ -345,7 +345,10 @@ the link is back.
 If the window runs out, the Registry declares the region host's nodes dead and main-host nodes
 recover their partitions from the main-host save copies. Those areas roll back to their last save
 before the cut (about a minute with the adaptive save clock), and whatever the region nodes
-simulated during the window is lost. The relays end the held sessions; players reconnect and land on
+simulated during the window is lost. Units ([SE-2837](https://tasks.cometworks.se/tasks/SE-2837)) need no
+copies for this: their saves are rows of the Registry on the main host, each committed before its
+owner was told it is kept, so the main-host nodes resume them from the last save before the cut
+([SE-2942](https://tasks.cometworks.se/tasks/SE-2942)). The relays end the held sessions; players reconnect and land on
 the recovered areas. When the region host comes back, its nodes are refused (409 on their
 heartbeat), stop, and `cluster-hostd` restarts them as spares.
 

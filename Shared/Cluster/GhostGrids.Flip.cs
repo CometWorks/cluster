@@ -136,6 +136,7 @@ internal static partial class GhostGrids
         TickParked();
         TickPreparing(nowMs);
         TickPlaces(nowMs);
+        TickLifecycle(nowMs);
         // A unit this node owns but holds no grids of resumes once the node serves: the startup clean-up drops
         // anything materialized before that.
         if (nowMs >= m_nextResumeCheckMs && UnitService.HasUnits && ClusterRuntime.IsServing)
@@ -192,6 +193,10 @@ internal static partial class GhostGrids
                     );
                     continue;
                 }
+                // SE-2939: a unit with a new grid in it, or docked to another unit's grids, waits for the unit pass,
+                // which gives the grant back and merges them. A pilot aboard no longer holds the flip (SE-2940).
+                if (NeedsRegroup(flip.Unit))
+                    continue;
                 flip.Attempt++;
                 flip.Announced = true;
                 flip.TWallMs = wallMs + lead;
@@ -587,7 +592,14 @@ internal static partial class GhostGrids
                 UnitService.SetUnitGrids(unit, UnitGrids(unit).Select(grid => grid.EntityId));
                 return;
             }
-            if (Resuming.Contains(unit) || !ClusterRuntime.IsServing)
+            // SE-2939 (UnitLifecycle's HeldGuard): a unit this node already held at this epoch lost its grids here
+            // (deleted, ground down, or its root grid closed): the unit pass ends or re-roots it. A resume would bring
+            // the closed grids back from the auto-save.
+            if (
+                Resuming.Contains(unit)
+                || !ClusterRuntime.IsServing
+                || Held.TryGetValue(unit, out long held) && held == epoch
+            )
                 return;
             Resume(unit, epoch);
             return;
@@ -618,11 +630,12 @@ internal static partial class GhostGrids
         Resuming.Add(unit);
         Task.Run(() =>
         {
-            (MyObjectBuilder_CubeGrid[] Builders, long Stamp, byte[] Profiles) saved = (
-                null,
-                0,
-                null
-            );
+            (
+                MyObjectBuilder_CubeGrid[] Builders,
+                long Stamp,
+                byte[] Profiles,
+                VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose
+            ) saved = (null, 0, null, null);
             object wake = null;
             try
             {
@@ -638,6 +651,13 @@ internal static partial class GhostGrids
                     while (wake != null && !OfflineCompensation.WakeReady(wake))
                         Thread.Sleep(50);
                 }
+                // SE-2939: a unit built from the Registry's save waits for the voxel edits around it, as a partition
+                // recovery does: built before them, its grids sat inside the old voxels (planet rescues, SE-2935).
+                if (
+                    saved.Builders is { Length: > 0 }
+                    && saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp)
+                )
+                    AwaitVoxelFence(unit, saved.Builders);
             }
             catch (Exception exception)
             {
@@ -651,9 +671,12 @@ internal static partial class GhostGrids
                 string from;
                 MyObjectBuilder_CubeGrid[] builders;
                 long stamp;
+                VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] loose = null;
+                bool copy = true;
                 if (saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp))
                 {
                     (from, builders, stamp) = ("the auto-save", saved.Builders, saved.Stamp);
+                    loose = saved.Loose;
                     if (wake != null)
                         try
                         {
@@ -682,20 +705,26 @@ internal static partial class GhostGrids
                 }
                 else if (
                     parkedStamp >= Math.Max(ownStamp, shadowStamp)
-                    && TakeParked(unit) is { } parkedBuilders
+                    && TakeParked(unit, out var parkedLoose) is { } parkedBuilders
                 )
+                {
                     (from, builders, stamp) = ("its parked state", parkedBuilders, parkedStamp);
+                    loose = parkedLoose;
+                }
                 else if (
                     ownStamp >= shadowStamp
                     && StoppedUnits.TryGetValue(unit, out StoppedUnit own)
                 )
                     (from, builders, stamp) = ("its final state", own.Builders, own.Stamp);
                 else if (Shadows.TryGetValue(unit, out ShadowUnit held))
+                {
                     (from, builders, stamp) = (
                         "its shadow",
                         held.Grids.Values.Select(Assemble).ToArray(),
                         held.Stamp
                     );
+                    copy = false;
+                }
                 else
                 {
                     // Logged once: the retry in TickFlips skips a unit held at this epoch.
@@ -706,17 +735,36 @@ internal static partial class GhostGrids
                     return;
                 }
                 StoppedUnits.TryRemove(unit, out _);
+                // SE-2939: the clean-ups of a partition recovery, for a copy that may be older than the node's world.
+                if (copy && LifecycleOn)
+                    builders = CleanResume(unit, builders);
                 Materialize(unit, builders, stamp, from);
+                if (LifecycleOn)
+                    BuildLoose(unit, loose);
                 Interlocked.Increment(ref m_unitResumes);
             });
         });
     }
 
     /// <summary>The Registry's auto-save of the unit; (null, 0) when it has none.</summary>
-    private static (MyObjectBuilder_CubeGrid[] Builders, long Stamp, byte[] Profiles) FetchUnitSave(
-        long unit
-    )
+    private static (
+        MyObjectBuilder_CubeGrid[] Builders,
+        long Stamp,
+        byte[] Profiles,
+        VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose
+    ) FetchUnitSave(long unit)
     {
+        // SE-2942: the current save from this host's copy, when it holds one.
+        if (UnitCopies.LocalSave(unit) is { } local)
+        {
+            var saved = PartitionSaveFile.DeserializeEntities(Unzip(local.Body), local.Grids).ToArray();
+            return (
+                saved.OfType<MyObjectBuilder_CubeGrid>().ToArray(),
+                local.Stamp,
+                local.Profiles,
+                saved.Where(entity => entity is not MyObjectBuilder_CubeGrid).ToArray()
+            );
+        }
         string gateway = Environment
             .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
             ?.TrimEnd('/');
@@ -727,7 +775,7 @@ internal static partial class GhostGrids
             .GetAwaiter()
             .GetResult();
         if ((int)response.StatusCode == 404)
-            return (null, 0, null);
+            return (null, 0, null, null);
         response.EnsureSuccessStatusCode();
         byte[] body = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
         long stamp = long.Parse(
@@ -747,11 +795,11 @@ internal static partial class GhostGrids
         int grids = response.Headers.TryGetValues("X-Unit-Grids", out IEnumerable<string> counts)
             ? int.Parse(counts.First(), CultureInfo.InvariantCulture)
             : 1;
-        MyObjectBuilder_CubeGrid[] builders = PartitionSaveFile
-            .DeserializeEntities(Unzip(body), grids)
-            .OfType<MyObjectBuilder_CubeGrid>()
-            .ToArray();
-        return (builders, stamp, profiles);
+        var entities = PartitionSaveFile.DeserializeEntities(Unzip(body), grids).ToArray();
+        MyObjectBuilder_CubeGrid[] builders = entities.OfType<MyObjectBuilder_CubeGrid>().ToArray();
+        // SE-2939: the loose entities the unit adopted follow its grids.
+        var loose = entities.Where(entity => entity is not MyObjectBuilder_CubeGrid).ToArray();
+        return (builders, stamp, profiles, loose);
     }
 
     /// <summary>Game thread: the unit's grids become simulated entities on this node, with the ids they had, in place
@@ -835,8 +883,13 @@ internal static partial class GhostGrids
             if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is MyEntity entity)
                 created.Add(entity);
         List<MyCubeGrid> neighbors = SleepingNeighbors(created);
-        foreach (MyEntity entity in created)
-            MyEntities.Add(entity);
+        // SE-2939: the unit's own grids, not new ones for the unit pass.
+        Building(() =>
+        {
+            foreach (MyEntity entity in created)
+                MyEntities.Add(entity);
+            return true;
+        });
         KeepAsleep(unit, builders, created, neighbors);
         UnitService.SetUnitGrids(unit, builders.Select(builder => builder.EntityId));
         Held[unit] = UnitService.StateOf(unit).Epoch;
@@ -1020,6 +1073,7 @@ internal static partial class GhostGrids
     {
         object status = new
         {
+            lifecycle = LifecycleStatus(),
             flips = Flips
                 .Values.Select(flip => new
                 {

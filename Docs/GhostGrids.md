@@ -273,6 +273,12 @@ Placement unloads it (`POST /registry/units/unload?unit=`) and loads it again on
 
 A later save of the unit carries no profiles, so the credit applies only to the interval since the park.
 
+### Save durability
+
+A unit's auto-save is committed to `registry.db` before the owner's post is answered, every host keeps copies of every unit's save
+(the newest 10, loaded from when they hold the current save), and a clean stop writes a final save of each unit before its node reports Empty. See
+`Docs/Gateway/StateDurability.md`, "Unit saves".
+
 ## Respawning in a unit
 
 A unit's grids are in no partition, so the partitions' respawn lists never had their medical rooms and survival kits
@@ -440,6 +446,53 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
 
 The partitions' offline profiles are dropped with the grids: the first load of a converted unit credits nothing.
 
+## Every grid a unit
+
+With `unit.lifecycle` on (SE-2939) a node gives every grid that appears on it a unit, whatever made the grid: built,
+pasted, a projection welded, split off, an NPC or encounter spawn, a drop container, a respawn pod, a ship taken from
+storage. The lobby station is the exception: it stays its partition's grid, because the lobby's anchor save
+and readiness are the partition's. `Models/GhostFlip/UnitLifecycle.tla` checks the rules below (README, "UnitLifecycle").
+
+1. A grid added to the scene that is no ghost, no unit's grid and no partition's member is marked new. No partition
+   counts it from then on. Grids a node builds from a unit's copy (resume, flip start, thaw) are not new.
+2. Once every `unit.lifecycleMs` the node's unit pass looks at the grids of the units it holds (owned at the row's
+   epoch, simulated, no flip or park on the way), the new grids, and everything docked to them. Each connected group
+   (`MyCubeGridGroups.Static.Physical`) belongs to the unit whose root grid is in it. When there are several, the
+   lowest id wins and the others end: a merge, by connector, merge block, landing gear, rotor or piston. A group with
+   no root gets a new unit named after its lowest grid: a new grid or a split. A held unit with no grid left ends.
+3. The pass sends all of it to the Registry as one request (`POST /registry/units/regroup`), with the auto-save of
+   every unit it creates or changes, taken on the game thread. The Registry applies the whole request or none of it.
+   It refuses a part whose row is not the node's at that epoch, is offline, or has a grant or probe pending. A
+   repeated request with the same saves is answered as before.
+4. A pending grant on a unit the pass would change is given back first. A unit that is docked to grids it doesn't
+   count, or whose root grid is gone, doesn't flip until a pass has regrouped it.
+5. An ended row leaves a tombstone (`UnitsEnded`) with the next epoch, so a later row for the same id never reuses
+   an epoch. A save of an ended unit is answered 410 and dropped.
+
+Rules the model found:
+
+- A node ends only units it held at this epoch. A unit just reassigned to it after a node loss has no grids on it
+  yet, and ending it would lose the saved grids.
+- A node never resumes a unit it already holds at this epoch. Otherwise a unit whose root grid was closed came back
+  from its auto-save before the pass ended it.
+- Splitting a unit and saving the new unit later loses a grid, or duplicates it, if the node crashes in between.
+  That's why the saves travel with the regroup.
+
+Loose entities count in no partition either. Each pass, the nearest unit the node simulates adopts the floating
+objects and inventory bags, saves them with its grids, parks them with it and builds them back on resume and thaw.
+A floating object or bag on a node without units stays in its partition. Meteors and missiles are gone in seconds
+and are not saved. A logged-off player's body standing within 50 m of a unit's
+sphere is adopted the same way. A seated pilot is in its cockpit's builder already, and a lone body far from every unit
+is [SE-2940](https://tasks.cometworks.se/tasks/SE-2940)'s.
+
+A unit built from a copy (its auto-save, or the stopped or parked state) gets the clean-ups of a partition recovery:
+it waits for the voxel fence around its saved grids (`voxel.fenceSeconds` at most); a pilot whose body is already on
+the node leaves the seat (a logged-off pilot has no live body and stays seated); a seat's stray character goes; and a grid that is now counted in another unit on the node
+is left out.
+
+Placement reads the load of a node's units: the partition report carries `unitsLoadUs`, and each unit grid gets the
+per-grid cost (`MemberCostUs`) that a partition's member gets. Before this a units-only node reported no load.
+
 ## Configuration
 
 Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`:
@@ -487,6 +540,9 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `unit.summonSeconds` | 90 | a unit summoned for a respawn stays on the player's node this long, like a pin (Registry) |
 | `respawns.unitWaitSeconds` | 60 | a respawn waiting for its unit to come to the node is given up after this |
 | `respawns.refusalGraceSeconds` | 20 | a respawn the World Authority keeps refusing is given up after this |
+| `unit.lifecycle` | true | every grid is a unit (see "Every grid a unit") |
+| `unit.lifecycleMs` | 1000 | the unit pass runs this often |
+| `unit.regroupHoldMs` | 0 | test seam (SE-2942): the node applies a regroup the Registry took this much later, so a rig can stop the cluster in between |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
@@ -506,7 +562,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
 | `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken, query) with their role changes and wall times |
 | `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
-| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes; `offline`: parked units and the parks, thaws, offline drops and credited resumes; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
+| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes; `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
 | `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant |
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
@@ -517,7 +573,9 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `GET /cluster/character-units`, `POST /cluster/character-release?client=&online=`, `/character-arrive`, `/character-drop?client=` | node, peer | the bodies sent away at T and the follow's steps on the source and the target |
 | `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room: placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}` |
 | `POST /registry/units/respawns?node=`, `GET /registry/units/respawns` | Registry | the owner's respawn points of its units (`[{unit, points}]`, points the ClusterRespawnPoint[] JSON), and every unit's points for the World Authority |
-| `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere |
+| `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere; 410 once the unit ended |
+| `GET /registry/unit-copies/next?node=&epoch=`, `GET /registry/unit-copies/save?unit=&stamp=`, `POST /registry/unit-copies/holders?unit=&stamp=&node=&epoch=&location=`, `GET /registry/unit-copies/stamp?unit=` | Registry | SE-2942: the copy a node should make for its host (a replica directive with `Unit`, or `null`), the save it copies (409 once the stamp moved on), its report that it holds the copy (`{kept}`), and the stamp of a unit's save (`{stamp}`), so a node loads from its own copy when that is current |
+| `POST /registry/units/regroup?node=&epoch=` | Registry | the unit pass (JSON: `units` with each unit's epoch (0 = new), stamp, wall time, grids and base64 save, `ends`, `why`): `{created, kept, ended}`, 409 when refused |
 
 ## Cost bench
 
@@ -578,9 +636,10 @@ The last three have no option yet: they belong to the placement that asks for fl
   grid was its last member), a crash of the owner could let a recovery load the grid from the old partition save.
 - A logged-off body alone is not in the world of a node that restarts: it comes back from its save when its player
   joins.
+- Loose entities stay on the node in a flip; the target's unit pass adopts what is near it there.
+- A ship docked to the lobby station pulls the station into its unit, and the lobby's anchor checks then wait for a
+  partition that no longer holds it. Lobby anchors on units are future work.
 - Characters, floating objects and voxels are never ghosted.
-- A resumed or loaded unit is materialized from its builders as they are: the clean-ups of a partition recovery
-  (pilots stripped, stale members, fence-tainted copies) don't run on it yet.
 - Offline units keep their whole state in the Registry's store as base64; the converter's dry run
   ([SE-2883](https://tasks.cometworks.se/tasks/SE-2883)) measures what that costs for a live world.
 - The converter keeps a seated pilot's group in its partition, so that group never becomes a unit, and it doesn't

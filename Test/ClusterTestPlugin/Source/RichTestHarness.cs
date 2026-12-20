@@ -848,6 +848,9 @@ public static class RichTestHarness
             }
         }
 
+        /// <summary>SE-2939: the grid's builder, for a paste.</summary>
+        public MyObjectBuilder_CubeGrid Builder => m_grid;
+
         public MyEntity Build()
         {
             return MyEntities.CreateFromObjectBuilderAndAdd(m_grid, fadeIn: false)
