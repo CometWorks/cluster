@@ -464,9 +464,10 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
   `result.json` the counts. A dry run writes only `result.json`. The source saves are only read.
 - `apply` adds the units as offline rows with their auto-saves and profiles, with the respawn points the offline
   partitions captured, and writes each grid unit's ledger (block-limit usage, safe zones, antennas, grid spheres) from
-  what the offline rows knew of its grids. A character home whose body was found becomes a character unit row: the
-  carrier is the unit the body sits in or stands on, and a body alone gets carrier 0 and its builder in
-  `CharacterSaves`. A home whose body is in no save gets no row, so its client joins as before (the node restores a
+  what the offline rows knew of its grids. The character unit rows are written anew, for every client with a
+  character home or a row a running build reported (that one names the newer body): a client whose body was found
+  gets a row whose carrier is the unit the body sits in or stands on, and a body alone gets carrier 0 and its builder
+  in `CharacterSaves`. A client whose body is in no save gets no row, so its client joins as before (the node restores a
   parked body, or the player respawns). Then it removes every partition: the rows go, every catalogued partition save
   moves to the archive with a stamp (as retention archives a retired partition's; the files stay), and the offline
   rows, the client routes and the shutdown manifests' entries are cleared, so the next start is warm with no partition
