@@ -492,8 +492,9 @@ def scenario(bench) -> None:
         f"Startup {lifecycle.get('Startup')}, {len(named)} units named",
     )
     # The converted world runs as a current cluster does: SE-2939's unit pass on.
-    got = bench.cluster.handover_config({"unit.lifecycle": "true"}) or {}
+    got = bench.cluster.handover_config() or {}
     values = got.get("values") or got.get("Values") or got
+    bench.cluster.handover_config({"unit.lifecycle": "true"})
     bench.check(
         "the converted world starts with partitions.enabled false and unit.placement on (SE-2943)",
         str(values.get("partitions.enabled", "")).lower() == "false"

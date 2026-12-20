@@ -550,8 +550,8 @@ seated, 4 aboard and 4 alone. 239 floating objects and bags rode their nearest u
 floating objects more than 1 km out were dropped. 2915 offline profiles and 4220 ledgers were placed. 81 of the 437
 character homes had a body and became character unit rows; the other 356 had none in any save (the Octahedron plugin
 removes parked bodies, or the home's partition was retired). By grid boxes, a load would pull in at most 1 resting
-neighbor (2 units have one). Plan, to-units and apply took 15, 43 and 20 seconds; to-units peaked at 3.9 GB and
-`registry.db` grew from 1.3 to 1.9 GB.
+neighbor (2 units have one). All 4220 unit rows got their grid boxes (3984 at rest, 940 static). Plan, to-units and
+apply took 17, 51 and 29 seconds; to-units peaked at 3.7 GB and `registry.db` grew from 1.3 to 1.9 GB.
 
 ## Every grid a unit
 
