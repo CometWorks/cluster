@@ -1213,6 +1213,9 @@ public static class ClusterRuntime
                     .GetAwaiter()
                     .GetResult();
                 response.EnsureSuccessStatusCode();
+                // SE-2940: the Registry answers after committing the body saves of this heartbeat.
+                if (!IsWorldAuthority)
+                    CharacterUnits.Acknowledge();
                 posted = beat.ElapsedMilliseconds;
                 double clockReceive = LocalMilliseconds;
                 using JsonDocument heartbeat = JsonDocument.Parse(response.Content.ReadAsStream());

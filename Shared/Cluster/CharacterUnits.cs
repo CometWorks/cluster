@@ -64,9 +64,26 @@ internal static class CharacterUnits
 
     private static readonly ConcurrentDictionary<ulong, SentBody> Sent = new();
 
-    /// <summary>Game thread: the last save of each body alone sent with a report: body, online then, when.</summary>
+    /// <summary>Game thread: the last save of each body alone the Registry acknowledged: body, online then, when. A save
+    /// goes with every report until a heartbeat answer acknowledges it (the Registry answers after its commit).</summary>
     private static readonly Dictionary<ulong, (long Character, bool Online, long At)> Saves = new();
-    private static object[] m_reports = Array.Empty<object>();
+
+    private sealed record Sampled(
+        object[] Reports,
+        (ulong Client, long Character, bool Online, long At)[] Saves
+    );
+
+    private static Sampled m_reports = new(
+        Array.Empty<object>(),
+        Array.Empty<(ulong, long, bool, long)>()
+    );
+    private static Sampled m_posted;
+    private static readonly ConcurrentQueue<(
+        ulong Client,
+        long Character,
+        bool Online,
+        long At
+    )> Acknowledged = new();
     private static long m_sent,
         m_released,
         m_arrived,
@@ -82,7 +99,21 @@ internal static class CharacterUnits
     internal static void Install() => ClusterRuntime.AuthorizeRegistryClient(Gateway);
 
     /// <summary>Any thread: the heartbeat's Characters field, as sampled last.</summary>
-    internal static object[] Reports() => Volatile.Read(ref m_reports);
+    /// <summary>The reports for the next heartbeat (any thread).</summary>
+    internal static object[] Reports()
+    {
+        Sampled sampled = Volatile.Read(ref m_reports);
+        Volatile.Write(ref m_posted, sampled);
+        return sampled.Reports;
+    }
+
+    /// <summary>The heartbeat with the last <see cref="Reports"/> was answered: the Registry has committed its saves.</summary>
+    internal static void Acknowledge()
+    {
+        if (Interlocked.Exchange(ref m_posted, null) is { } posted)
+            foreach (var save in posted.Saves)
+                Acknowledged.Enqueue(save);
+    }
 
     private static long WallMs => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
@@ -95,6 +126,17 @@ internal static class CharacterUnits
         if (ClusterRuntime.IsWorldAuthority || MySession.Static?.Players == null)
             return;
         KeepOrForget();
+        while (Acknowledged.TryDequeue(out var acknowledged))
+            if (
+                !Saves.TryGetValue(acknowledged.Client, out var known)
+                || known.At < acknowledged.At
+            )
+                Saves[acknowledged.Client] = (
+                    acknowledged.Character,
+                    acknowledged.Online,
+                    acknowledged.At
+                );
+        var pending = new List<(ulong, long, bool, long)>();
         long at = WallMs;
         double fastMps = ClusterConfig.GetInt("unit.fastMps");
         long saveMs = ClusterConfig.GetInt("unit.saveSeconds") * 1000L;
@@ -158,7 +200,7 @@ internal static class CharacterUnits
                 )
                 {
                     save = Serialize(body);
-                    Saves[client] = (body.EntityId, online, at);
+                    pending.Add((client, body.EntityId, online, at));
                     Interlocked.Increment(ref m_saves);
                 }
             }
@@ -211,7 +253,7 @@ internal static class CharacterUnits
             Add(sent.Client, sent.Identity, null, sent.Online, false);
         foreach (ulong gone in Saves.Keys.Where(client => !reported.Contains(client)).ToList())
             Saves.Remove(gone);
-        Volatile.Write(ref m_reports, reports.Values.ToArray());
+        Volatile.Write(ref m_reports, new Sampled(reports.Values.ToArray(), pending.ToArray()));
     }
 
     private static object Report(
