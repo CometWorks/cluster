@@ -196,6 +196,7 @@ internal static class UnitService
                                     place.Z,
                                     place.Radius,
                                     place.Aboard,
+                                    place.Fast,
                                 }
                                 : null,
                             Offer = report.Offer is { } offer
