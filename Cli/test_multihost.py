@@ -965,9 +965,11 @@ class RegionRelayStartTest(Fixture):
             return type("P", (), {"pid": 4242})()
         for host, expected in (("polaris", 0), ("ai", 1)):
             instance = self.make(host)
+            # SE-2104: a Steam login token in hostd's environment belongs to the main relay, never a region relay.
             with patch.object(instance, "_spawn", fake_spawn), \
                     patch.object(instance, "gateway_rs_binary", lambda: Path("/opt/gateway-rs")), \
-                    patch.object(cluster_hostd, "stop_region_relay", lambda root, timeout=10: None):
+                    patch.object(cluster_hostd, "stop_region_relay", lambda root, timeout=10: None), \
+                    patch.dict(cluster_hostd.os.environ, {"CLUSTER_STEAM_LOGIN_TOKEN": "GSLT" * 8}):
                 cluster_hostd.start_region_relay(instance, self.root, host, log=lambda *_: None)
             self.assertEqual(len(spawned), expected, host)
         name, argv, env = spawned[0]
@@ -976,6 +978,7 @@ class RegionRelayStartTest(Fixture):
                                     "--region", "us", "--ipc-dead-seconds", "10"])
         self.assertEqual(env["CLUSTER_RELAY_TOKEN"], "J" * 44)
         self.assertNotIn("J" * 44, " ".join(argv))
+        self.assertNotIn("CLUSTER_STEAM_LOGIN_TOKEN", env)
         self.assertEqual((self.root / cluster_hostd.REGION_RELAY_PID).read_text().strip(), "4242")
 
     def test_stop_ends_the_relay_process_group(self):

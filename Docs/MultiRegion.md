@@ -247,6 +247,8 @@ on the Gateway ([EnvVars.md](Gateway/EnvVars.md)).
 ## Steam
 
 Every relay with a `steam` bind logs on as its own GameServer and gets its own server list entry.
+A region relay always logs on anonymously: a Steam game server login token allows one logon at a time and belongs to
+the main relay, so a region relay ignores `CLUSTER_STEAM_LOGIN_TOKEN` ([EnvVars.md](Gateway/EnvVars.md#steam-login-token)).
 Each entry shows the whole cluster: every player online and the cluster-wide player cap, with the
 shared tags, mods and rules. A player picks the entry of their region; the entry decides their
 ingress region.
