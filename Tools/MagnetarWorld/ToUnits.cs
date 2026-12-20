@@ -6,6 +6,7 @@ using Sandbox.Common.ObjectBuilders;
 using VRage.Game;
 using VRage.Game.ObjectBuilders;
 using VRage.ObjectBuilders;
+using VRage.ObjectBuilders.Private;
 using VRageMath;
 
 /// <summary>
@@ -15,17 +16,17 @@ using VRageMath;
 /// the units already converted) and writes:
 ///
 /// - <c>units.jsonl</c>: one offline unit per grid group, seated pilots included (a pilot stays in its cockpit's
-///   builder), and one per lone character. Each line has the unit id (the group's lowest grid id, or the character's
-///   entity id), its sphere, its auto-save body (gzip of the entity stream: the grids, then the loose entities that
-///   ride with it), its offline profiles and its respawn points. A format 1 unit that gains loose entities is written
-///   again whole, with <c>replace</c> set.
+///   builder). Each line has the unit id (the group's lowest grid id), its sphere, its auto-save body (gzip of the
+///   entity stream: the grids, then the loose entities that ride with it), its offline profiles and its respawn points.
+///   A format 1 unit that gains loose entities is written again whole, with <c>replace</c> set.
 /// - <c>characters.jsonl</c>: every character body found: its entity, identity, the unit that carries it and how
-///   (seated, aboard, lone, or dead: a body that rides a unit like a bag).
+///   (seated, aboard, dead or stray: riding a unit like a bag), or, for a lone body, its builder (SE-2940's row).
 /// - <c>result.json</c>: the saves read and the counts; a dry run writes only this.
 ///
 /// Loose entities follow the rule of the runtime's unit pass (SE-2939, GhostGrids.AdoptLoose): each rides the unit whose
-/// sphere center is nearest; a living body only within <see cref="BodyReachMeters"/> of that sphere, otherwise it is a
-/// unit of its own. Meteors and missiles are dropped. The source saves are only read.
+/// sphere center is nearest; a living body only within <see cref="BodyReachMeters"/> of that sphere. A living body
+/// further away is lone when a client's home names it, otherwise it rides the nearest unit too. Meteors and missiles are
+/// dropped. The source saves are only read.
 /// </summary>
 internal static class ToUnits
 {
@@ -36,13 +37,17 @@ internal static class ToUnits
         long Sequence,
         bool Offline,
         string[] Locations,
-        string Checksum
+        string Checksum,
+        long CreatedMs
     );
+
+    /// <summary>A client's character home: its identity and the body entity it names.</summary>
+    private sealed record PlanHome(long Identity, long Entity);
 
     /// <summary>A unit of a format 1 world: its sphere, and its auto-save body for when it gains loose entities.</summary>
     private sealed record PlanUnit(long Unit, double[] Sphere, string Body, int Entities);
 
-    private sealed record Plan(PlanSave[] Saves, string UnitsFile);
+    private sealed record Plan(PlanSave[] Saves, string UnitsFile, PlanHome[] Homes);
 
     private sealed class UnitOut
     {
@@ -64,7 +69,9 @@ internal static class ToUnits
         long Unit,
         string Kind,
         long Seat,
-        double[] At
+        double[] At,
+        string Body = null,
+        long BodyAt = 0
     );
 
     private static readonly JsonSerializerOptions Json = new()
@@ -91,7 +98,7 @@ internal static class ToUnits
         var saves = new List<object>();
         var units = new List<UnitOut>();
         var characters = new List<CharacterOut>();
-        var loose = new List<(MyObjectBuilder_EntityBase Entity, ulong Partition)>();
+        var loose = new List<(MyObjectBuilder_EntityBase Entity, PlanSave Save)>();
         var dropped = new SortedDictionary<string, long>(StringComparer.Ordinal);
         var ridingGap = new SortedDictionary<string, long>(StringComparer.Ordinal);
         long started = Environment.TickCount64;
@@ -185,7 +192,7 @@ internal static class ToUnits
                 loose.AddRange(
                     members
                         .Where(member => member is not MyObjectBuilder_CubeGrid)
-                        .Select(member => (member, save.Partition))
+                        .Select(member => (member, save))
                 );
                 if (grids.Length == 0)
                     continue;
@@ -238,10 +245,13 @@ internal static class ToUnits
         foreach (MyObjectBuilder_CubeGrid grid in unit.Grids)
         foreach (MyObjectBuilder_CubeBlock block in grid.CubeBlocks)
             blockUnit.TryAdd(block.EntityId, unit);
-        var lone = new List<UnitOut>();
+        // SE-2940: a living body far from every unit keeps its own row only when a client's home names it.
+        var homeEntities = (plan.Homes ?? []).Select(home => home.Entity).ToHashSet();
+        var homeIdentities = (plan.Homes ?? []).Select(home => home.Identity).ToHashSet();
         long riding = 0;
-        foreach ((MyObjectBuilder_EntityBase entity, ulong partition) in loose)
+        foreach ((MyObjectBuilder_EntityBase entity, PlanSave save) in loose)
         {
+            ulong partition = save.Partition;
             string type = entity.TypeId.ToString().Replace("MyObjectBuilder_", "");
             Vector3D at = entity.PositionAndOrientation?.Position ?? Vector3D.Zero;
             UnitOut carrier;
@@ -264,29 +274,56 @@ internal static class ToUnits
                     break;
                 case MyObjectBuilder_Character body
                     when body.MovementState != MyCharacterMovementEnum.Died:
+                    long identity = body.OwningPlayerIdentityId ?? 0;
                     carrier = Nearest(units, at);
-                    if (carrier != null && Gap(carrier, at) > BodyReachMeters)
-                        carrier = null;
+                    if (carrier != null && Gap(carrier, at) <= BodyReachMeters)
+                    {
+                        characters.Add(
+                            new CharacterOut(
+                                body.EntityId,
+                                identity,
+                                carrier.Id,
+                                "aboard",
+                                0,
+                                At(at)
+                            )
+                        );
+                        break;
+                    }
+                    if (homeEntities.Contains(body.EntityId) || homeIdentities.Contains(identity))
+                    {
+                        // SE-2940: a body alone is no unit; its character row holds its builder.
+                        using var xml = new MemoryStream();
+                        if (!MyObjectBuilderSerializerKeen.SerializeXML(xml, body))
+                        {
+                            problems.Add(
+                                $"character {body.EntityId} of partition {partition}: no XML"
+                            );
+                            continue;
+                        }
+                        characters.Add(
+                            new CharacterOut(
+                                body.EntityId,
+                                identity,
+                                0,
+                                "lone",
+                                0,
+                                At(at),
+                                Convert.ToBase64String(xml.ToArray()),
+                                save.CreatedMs
+                            )
+                        );
+                        continue;
+                    }
+                    // No client can claim it: it rides the nearest unit like a bag, so it isn't lost.
                     if (carrier == null)
                     {
-                        // SE-2940: a lone body is its own unit, a save of one character builder.
-                        carrier = new UnitOut
-                        {
-                            Id = body.EntityId,
-                            Partition = partition,
-                            Sphere = new BoundingSphereD(at, 2),
-                        };
-                        lone.Add(carrier);
+                        Count(dropped, type);
+                        continue;
                     }
+                    Count(ridingGap, Band(Gap(carrier, at)));
                     characters.Add(
-                        new CharacterOut(
-                            body.EntityId,
-                            body.OwningPlayerIdentityId ?? 0,
-                            carrier.Id,
-                            carrier.Grids.Length == 0 ? "lone" : "aboard",
-                            0,
-                            At(at)
-                        )
+                        new CharacterOut(body.EntityId, identity, carrier.Id, "stray", 0, At(at))
                     );
                     break;
                 case MyObjectBuilder_Character:
@@ -322,7 +359,6 @@ internal static class ToUnits
             carrier.Gained = true;
             riding++;
         }
-        units.AddRange(lone);
 
         long written = 0,
             gridCount = 0,
@@ -398,8 +434,7 @@ internal static class ToUnits
             {
                 saves = plan.Saves.Length,
                 units = written,
-                gridUnits = written - lone.Count - extended,
-                characterUnits = lone.Count,
+                gridUnits = written - extended,
                 format1UnitsExtended = extended,
                 format1Units = existing.Count,
                 grids = gridCount,
@@ -411,7 +446,8 @@ internal static class ToUnits
                 charactersSeated = characters.Count(x => x.Kind == "seated"),
                 charactersAboard = characters.Count(x => x.Kind == "aboard"),
                 deadBodies = characters.Count(x => x.Kind == "dead"),
-                charactersLone = lone.Count,
+                charactersLone = characters.Count(x => x.Kind == "lone"),
+                charactersStray = characters.Count(x => x.Kind == "stray"),
                 looseRiding = riding,
                 dropped,
                 looseRidingGap = ridingGap,

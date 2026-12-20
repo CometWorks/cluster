@@ -11,8 +11,8 @@ namespace ClusterRegistry;
 ///   shutdown's manifest and the offline partitions' Finals) for <c>MagnetarWorld to-units</c>, and on a world in unit
 ///   format 1 the units already converted (<c>PLAN_JSON.units.jsonl</c>, their auto-saves);
 /// - <c>--convert-units apply REGISTRY_DIR OUTPUT_DIR</c> takes its output and leaves the world in unit format 2
-///   (SE-2944): every grid group and every lone character is an offline unit row with its auto-save, its offline
-///   profiles and its ledgers; no partition is left: their rows go, their saves move to the archive (as retention
+///   (SE-2944): every grid group is an offline unit row with its auto-save, its offline profiles and its ledgers,
+///   and every client whose body was found has a character unit row (SE-2940); no partition is left: their rows go, their saves move to the archive (as retention
 ///   archives a retired partition's), the offline rows, client routes and the shutdown manifests' entries are cleared.
 ///
 /// Both refuse a registry without a clean shutdown (a running or crashed cluster) or one already in format 2. Take a
@@ -31,7 +31,8 @@ internal sealed partial class GatewayRegistry
         long Sequence,
         bool Offline,
         string[] Locations,
-        string Checksum
+        string Checksum,
+        long CreatedMs
     );
 
     private sealed record ConvertedSave(string Id, ulong Partition, int Entities);
@@ -57,14 +58,17 @@ internal sealed partial class GatewayRegistry
     );
 
     /// <summary>A character body to-units found: <c>Kind</c> seated (in <c>Seat</c>), aboard (rides a grid unit), lone
-    /// (its own unit) or dead (rides a unit as a loose entity).</summary>
+    /// (no unit: <c>Body</c> is its builder's XML, saved at <c>BodyAt</c>), dead or stray (rides a unit as a loose
+    /// entity; a stray body is alive but no home names it).</summary>
     internal sealed record ConvertedCharacter(
         long Entity,
         long Identity,
         long Unit,
         string Kind,
         long Seat,
-        double[] At
+        double[] At,
+        string? Body = null,
+        long BodyAt = 0
     );
 
     /// <summary>SE-2944: what the World Authority's ledgers need of a converted unit while it is offline, from the
@@ -141,7 +145,8 @@ internal sealed partial class GatewayRegistry
                     id.Sequence,
                     offline.Contains(id),
                     [.. save.Locations],
-                    save.Checksum
+                    save.Checksum,
+                    save.Created.ToUnixTimeMilliseconds()
                 )
             );
         }
@@ -185,6 +190,12 @@ internal sealed partial class GatewayRegistry
                     format = state.UnitFormat,
                     unitsFile,
                     saves,
+                    // SE-2940: to-units keeps a body far from every unit as its client's row only when a home names it.
+                    homes = state.CharacterHomes.Values.Select(home => new
+                    {
+                        home.Identity,
+                        home.Entity,
+                    }),
                     problems,
                 },
                 new JsonSerializerOptions { WriteIndented = true }
@@ -399,7 +410,7 @@ internal sealed partial class GatewayRegistry
         Console.WriteLine(
             $"applied (unit format {from} -> 2): {added} offline units added ({withProfiles} with offline profiles, "
                 + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, "
-                + $"{characters.Length} bodies, {state.CharacterHomes.Count} character rows ({bodies} with a living body, {dead} with a dead one, {state.CharacterHomes.Count - bodies - dead} with none; {unclaimed} living bodies no home names), {partitions} partition rows removed, "
+                + $"{characters.Length} bodies, {bodies + dead} character rows of {state.CharacterHomes.Count} homes ({bodies} with a living body, {state.CharacterUnits.Values.Count(x => x.Body != null)} of them alone, {dead} dead; {unclaimed} living bodies no home names), {partitions} partition rows removed, "
                 + $"{archived} partition saves archived, unit.placement on"
         );
         return 0;
@@ -468,11 +479,11 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>
-    /// SE-2944: a character unit row (SE-2940) for every client with a character home: its body and the unit that
-    /// carries it (the cockpit's or the grid's unit, or the body's own unit when it is alone), found by the home's
-    /// entity, else by its living body's identity. A home whose body is dead or in no save is a dead player: the join
-    /// shows the respawn screen. Returns the rows with a living body, those whose body is dead, and the living bodies
-    /// no home names.
+    /// SE-2944: a character unit row (SE-2940) for every client whose body was found, by its home's entity, else by its
+    /// living body's identity: the unit that carries it (the cockpit's or the grid's), or Carrier 0 and the body's
+    /// builder for a body alone. A home whose body is dead gets a dead row (the join shows the respawn screen). A home
+    /// whose body is in no save gets no row: the client takes the default route and the node restores a parked body
+    /// (SE-854) as before. Returns the rows with a living body, the dead rows, and the living bodies no home names.
     /// </summary>
     private static (int Bodies, int Dead, int Unclaimed) KeepCharacters(
         RegistryState state,
@@ -493,19 +504,21 @@ internal sealed partial class GatewayRegistry
             ConvertedCharacter? body =
                 byEntity.GetValueOrDefault(home.Entity)
                 ?? byIdentity.GetValueOrDefault(home.Identity);
-            if (body?.Kind == "dead")
-            {
+            if (body == null)
+                continue;
+            bool died = body.Kind == "dead";
+            if (died)
                 dead++;
-                body = null;
-            }
-            if (body != null)
+            else
                 claimed.Add(body.Entity);
             state.CharacterUnits[client] = new CharacterUnitRow
             {
                 Identity = home.Identity,
-                Character = body?.Entity ?? 0,
-                Carrier = body?.Unit ?? 0,
-                Dead = body == null,
+                Character = died ? 0 : body.Entity,
+                Carrier = died ? 0 : body.Unit,
+                Dead = died,
+                Body = died ? null : body.Body,
+                BodyAt = died ? 0 : body.BodyAt,
             };
         }
         return (
