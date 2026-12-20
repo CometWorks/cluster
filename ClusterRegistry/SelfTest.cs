@@ -500,6 +500,8 @@ internal static partial class SelfTest
         ("unit-control-closed-previous", TestUnitControlClosedPrevious),
         ("unit-control-link-hold", TestUnitControlLinkHold),
         ("unit-control-drain", TestUnitControlDrain),
+        ("rotation-aboard-switch", TestRotationAboardSwitch),
+        ("character-closed-epoch", TestCharacterClosedEpoch),
         ("unit-control-region", TestUnitControlRegion),
         ("unit-rest-pair", TestUnitRestPair),
         ("character-units", TestCharacterUnits),

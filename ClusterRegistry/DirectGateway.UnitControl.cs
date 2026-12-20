@@ -224,7 +224,7 @@ internal sealed partial class DirectGateway
         registry.CharacterMoveStarted(follow.Client);
         try
         {
-            source = ControlNode(registry, follow.Source);
+            source = ControlNode(registry, follow.Source, closed: true);
             await PostNode(
                 source,
                 $"character-send?client={follow.Client}&target={Uri.EscapeDataString(follow.Target)}",

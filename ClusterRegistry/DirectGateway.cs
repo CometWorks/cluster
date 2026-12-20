@@ -10259,6 +10259,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         {
             if (session.PlayerReady == null)
                 continue;
+            // SE-2943: never away from a living body on the node; its unit's drain or the body send moves the session.
+            if (StaysWithBody(session, source, targetNode))
+                continue;
             try
             {
                 IPEndPoint rescueBackend = targetBackend;

@@ -320,6 +320,9 @@ internal sealed partial class GatewayRegistry
                 $"Client {client} character is moving with unit {row.Carrier} from {row.Node}"
             );
         string node = row.Node;
+        // SE-2943: the body is on the node at the epoch that reported it. A node recycled under the same name (a rotation
+        // restarts its slot as the hot spare) is a new process without the body: the old epoch is a lost node.
+        long epoch = row.NodeEpoch;
         if (row.Carrier != 0 && _state.Units.TryGetValue(row.Carrier, out UnitRow? carrier))
         {
             if (carrier.Offline)
@@ -331,9 +334,9 @@ internal sealed partial class GatewayRegistry
                 );
             }
             // A body aboard a unit went wherever the unit went, also while its player was away.
-            node = carrier.Owner.Node;
+            (node, epoch) = (carrier.Owner.Node, carrier.Owner.Epoch);
         }
-        route = RoutableNode(client, node);
+        route = RoutableNode(client, node, epoch);
         if (route != null)
             return true;
         double lostHoldMs =
@@ -380,7 +383,11 @@ internal sealed partial class GatewayRegistry
         string busy =
             _state.Units.Values.FirstOrDefault(x => x.Grant != null) is UnitRow moving
                 ? $"unit {moving.Unit} is in a flip"
-            : _state.Units.Values.FirstOrDefault(x => !x.Offline && x.Owner.Node == row.Node)
+            : _state.Units.Values.FirstOrDefault(x =>
+                !x.Offline
+                && x.Owner.Node == row.Node
+                && (row.NodeEpoch == 0 || x.Owner.Epoch == row.NodeEpoch)
+            )
                 is UnitRow left
                 ? $"unit {left.Unit} of {row.Node} has not resumed elsewhere"
             : "";
@@ -517,13 +524,14 @@ internal sealed partial class GatewayRegistry
     /// <summary>A load that failed: the next join tries again.</summary>
     internal void CharacterLoadFailed(ulong client) => _characterLoads.TryRemove(client, out _);
 
-    /// <summary>The route to a node that serves, or null.</summary>
-    private ClientRoute? RoutableNode(ulong client, string node)
+    /// <summary>The route to a node that serves, at <paramref name="epoch"/> when one is given, or null.</summary>
+    private ClientRoute? RoutableNode(ulong client, string node, long epoch = 0)
     {
         DateTimeOffset now = _clock();
         if (
             string.IsNullOrEmpty(node)
             || !_state.Nodes.TryGetValue(node, out NodeRegistration? registration)
+            || epoch != 0 && registration.Epoch != epoch
             || registration.Role != NodeRole.Regular
             || registration.State != NodeState.Active
             || registration.LeaseExpires <= now
@@ -567,7 +575,11 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>The node a connected client's session belongs on by its row, or null to leave it where it is: no row,
-    /// a dead player, a body in a flip's final state, or a node that doesn't serve.</summary>
+    /// a dead player, a body in a flip's final state or aboard a unit with a flip under way (the Gateway skips a client
+    /// with a follow or a send under way), or a node that doesn't serve or is Closed (its drain moves the body). SE-2943: a node gone at the row's
+    /// epoch (Empty, Dead, or recycled under the same name) answers "{node} epoch {epoch}, gone", which no session is
+    /// on: the session reconnects and the join takes the lost node path. The row named a Closed epoch of a rotated node
+    /// and its recycled slot as the session's node: the session was reconnected to a node without its body.</summary>
     internal string? CharacterSessionNode(ulong client)
     {
         lock (_lock)
@@ -576,9 +588,21 @@ internal sealed partial class GatewayRegistry
                 !_state.CharacterUnits.TryGetValue(client, out CharacterUnitRow? row)
                 || row.Dead
                 || row.Transit
+                || row.Carrier != 0
+                    && _state.Units.TryGetValue(row.Carrier, out UnitRow? carrier)
+                    && carrier.Grant != null
             )
                 return null;
-            return RoutableNode(client, row.Node)?.Node;
+            if (
+                row.NodeEpoch != 0
+                && (
+                    !_state.Nodes.TryGetValue(row.Node, out NodeRegistration? registration)
+                    || registration.Epoch != row.NodeEpoch
+                    || registration.State is NodeState.Empty or NodeState.Dead
+                )
+            )
+                return $"{row.Node} epoch {row.NodeEpoch}, gone";
+            return RoutableNode(client, row.Node, row.NodeEpoch)?.Node;
         }
     }
 }
