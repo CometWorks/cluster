@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -60,6 +61,7 @@ internal sealed partial class DirectGateway
     private void RunWorldExport(AdminOperationRecord record, TimeSpan ttl)
     {
         string staging = Path.Combine(_options.ExportRoot!, "staging-" + record.OperationId);
+        string units = Path.Combine(_options.ExportRoot!, "units-" + record.OperationId);
         try
         {
             // The consistency label is decided from registry evidence, never upgraded: the
@@ -84,11 +86,14 @@ internal sealed partial class DirectGateway
 
             Directory.CreateDirectory(_options.ExportRoot!);
             Directory.CreateDirectory(staging);
+            WriteUnitSaves(_registry.AllUnitSaves(), units);
             string[] arguments =
             [
                 "to-vanilla",
                 _options.World!,
                 staging,
+                "--units",
+                units,
                 .. _options.ExportDataRoots!,
             ];
             (int exitCode, string tail) = RunWorldTool(arguments, TimeSpan.FromMinutes(30));
@@ -169,7 +174,34 @@ internal sealed partial class DirectGateway
                     Directory.Delete(staging, true);
             }
             catch { }
+            try
+            {
+                if (Directory.Exists(units))
+                    Directory.Delete(units, true);
+            }
+            catch { }
         }
+    }
+
+    /// <summary>
+    /// SE-2941: a unit's state is its auto-save in the Registry, in no save store the tool reads. Each save goes to
+    /// <c>U-&lt;unit&gt;-s&lt;stamp&gt;-g&lt;grids&gt;.gz</c> (the body as the node gets it: gzip of the grids' entity
+    /// stream), which <c>to-vanilla --units</c> reads before any partition save.
+    /// </summary>
+    internal static void WriteUnitSaves(UnitSave[] saves, string directory)
+    {
+        Directory.CreateDirectory(directory);
+        foreach (UnitSave save in saves)
+            File.WriteAllBytes(
+                Path.Combine(
+                    directory,
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"U-{save.Unit}-s{save.Stamp}-g{save.Grids}.gz"
+                    )
+                ),
+                Convert.FromBase64String(save.Body)
+            );
     }
 
     private (int ExitCode, string Tail) RunWorldTool(string[] arguments, TimeSpan timeout)

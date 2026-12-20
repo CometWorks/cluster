@@ -263,6 +263,11 @@ Placement unloads it (`POST /registry/units/unload?unit=`) and loads it again on
 
 A later save of the unit carries no profiles, so the credit applies only to the interval since the park.
 
+The world export (`POST /admin/v1/world-exports`) writes every unit's auto-save from the Registry to a folder beside
+its staging folder and passes it to `MagnetarWorld to-vanilla --units` (SE-2941). The unit grids go into the world
+first, so they win over a stale copy in a partition save. That includes units that are online: the export takes the
+Registry's newest auto-save, not the owner's live state.
+
 ## Respawning in a unit
 
 A unit's grids are in no partition, so the partitions' respawn lists never had their medical rooms and survival kits
@@ -518,6 +523,7 @@ The last three have no option yet: they belong to the placement that asks for fl
   Large units will need the apply spread over frames.
 - A unit grid leaves its partition when the unit is made; until the partition's next save (or its release, when the
   grid was its last member), a crash of the owner could let a recovery load the grid from the old partition save.
+  The world export is safe from that: it writes unit grids first and leaves the partition copies out.
 - A player seated in a unit holds its flip back; moving the client with the flip is
   [SE-2861](https://tasks.cometworks.se/tasks/SE-2861).
 - Characters, floating objects and voxels are never ghosted.
