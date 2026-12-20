@@ -11,6 +11,9 @@ internal static class SecretRedactor
             Environment.GetEnvironmentVariable("CLUSTER_JOIN_TOKEN_CURRENT"),
             Environment.GetEnvironmentVariable("CLUSTER_JOIN_TOKEN_PREVIOUS"),
             Environment.GetEnvironmentVariable("CLUSTER_ADMIN_TOKEN"),
+            // SE-2104: also takes the Steam login token out of the environment, at start, before anything could pass
+            // it on to a child process. Only the in-process Steam frontend logs on with it.
+            SteamLoginToken.Value,
         ]);
 
     internal static void Configure(IEnumerable<string?> values) =>
