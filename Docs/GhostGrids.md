@@ -456,6 +456,11 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
     (it stays in the cockpit's builder) or stands inside one of its grids' boxes grown by 3 m. Any other body is
     alone and is no unit's member (SE-2940): when a client's character home or row names it, its builder is kept for
     that client's row; otherwise no client can claim it and it is dropped, counted;
+  - the physical groups (docks) are joined where two grids are both at rest (static, or under `unit.restSpeedCms`
+    and 0.05 rad/s by their saved velocities) and their world boxes are within `unit.restJoinMeters` of each other,
+    as SE-2939's `UnitRegroupPlanner.RestLinked` does at runtime: a ship landed on a pad without a lock is in the
+    pad's unit, so neither loads without the other. A unit's id is its lowest grid's id; a format 1 unit takes in the
+    groups resting on it, and two format 1 units are left for the runtime pass to merge;
   - floating objects and bags ride the unit with the nearest sphere center when they are within its sphere plus
     `unit.looseMeters` (SE-2939's `UnitRegroupPlanner.Ride`). Further out a bag still rides it, and its position goes
     to the unit's far riders (`UnitRiders`), while a floating object is dropped, counted: at runtime its node would

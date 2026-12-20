@@ -192,13 +192,10 @@ internal sealed partial class GatewayRegistry
                     unitsFile,
                     saves,
                     // SE-2939: the reach of a unit for floating objects; bags and bodies further out are far riders.
-                    looseMeters = double.TryParse(
-                        state.HandoverConfig.GetValueOrDefault("unit.looseMeters"),
-                        System.Globalization.CultureInfo.InvariantCulture,
-                        out double loose
-                    )
-                        ? loose
-                        : 1000,
+                    looseMeters = Setting(state, "unit.looseMeters", 1000),
+                    // SE-2939: grids at rest this close are one unit, lock or no lock (a ship landed on a pad).
+                    restJoinMeters = Setting(state, "unit.restJoinMeters", 1),
+                    restSpeedCms = Setting(state, "unit.restSpeedCms", 50),
                     // SE-2940: to-units keeps a body far from every unit as its client's row only when a home names it.
                     homes = Clients(state).Values.Select(x => new { x.Identity, x.Entity }),
                     problems,
@@ -484,6 +481,16 @@ internal sealed partial class GatewayRegistry
     /// SE-2942's <c>UnitStopsClean</c> on a stopped registry: an offline unit's parked save, a final save its owner wrote
     /// at the row's epoch after the stop began, or the save the stop before named, unchanged since.
     /// </summary>
+    private static double Setting(RegistryState state, string key, double fallback) =>
+        double.TryParse(
+            state.HandoverConfig.GetValueOrDefault(key),
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out double value
+        )
+            ? value
+            : fallback;
+
     private static bool StopsClean(RegistryState state, UnitRow row, UnitSave save) =>
         row.Offline
         || (

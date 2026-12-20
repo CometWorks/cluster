@@ -10,6 +10,7 @@ WA + node-1 + node-2, no client. On the nodes, in partitions:
 - a character standing on the rotor station, within SE-2940's 3 m of its box (aboard), one far from everything
   (lone), one 5 km from the plain station whose client has no row (stray); the lone body's client has a character home, and so has a client whose body no save holds (the
   game saves no dead body);
+- a ship resting 0.5 m above a pad with no lock joins the pad's unit, one 7.5 m off stays apart (SE-2939);
 - loose ore 40 m from the rotor station and a bag beside the plain station ride the unit whose center is nearest; a
   bag 3 km out rides as a far rider, and ore 20 km from any unit is dropped (SE-2939, unit.looseMeters 1000 m);
 - a third station that is already an offline unit, with loose ore 30 m from it, and the registry stamped unit
@@ -258,6 +259,15 @@ def scenario(bench) -> None:
     ore(bench, N2, 45000.0, 30.0)
     # SE-2942: a unit node-1 still simulates at the clean stop, which writes its final save.
     held = spawn(bench, N1, -20000.0, rotor=False)
+    # Viktor's rule (SE-2939): a ship landed on a pad without a lock is in the pad's unit. Both at rest, boxes 0.5 m
+    # apart; a second ship 7.5 m off the pad stays its own unit.
+    pad = spawn(bench, N1, 80000.0, rotor=False)
+    landed = node(
+        bench, N1, "/shadow-test-spawn?x=80000&y=5.5&z=0&owner=0&static=0&pb=0", "POST"
+    )["grid"]
+    apart = node(
+        bench, N1, "/shadow-test-spawn?x=80000&y=0&z=10&owner=0&static=0&pb=0", "POST"
+    )["grid"]
     bench.cluster.post(f"/registry/units/create?unit={held}&node={N1}")
     wait_until(lambda: (r := row(bench, held)) and r, 30, "the held unit has a row")
     bench.record(
@@ -273,6 +283,9 @@ def scenario(bench) -> None:
             "bag": bag,
             "old": old,
             "held": held,
+            "pad": pad,
+            "landed": landed,
+            "apart": apart,
         },
     )
     time.sleep(3)
@@ -353,6 +366,21 @@ def scenario(bench) -> None:
         and not any(stray in u["members"] for u in units.values())
         and counts["dropped"].get("Character (no client)") == 1,
         json.dumps(counts["dropped"]),
+    )
+    bench.check(
+        "resting (SE-2939): the ship landed on the pad without a lock is in the pad's unit, the one 7.5 m off is not",
+        landed in units.get(pad, {}).get("members", [])
+        and landed not in units
+        and apart in units
+        and apart not in units.get(pad, {}).get("members", [])
+        and counts["restJoins"] >= 1,
+        json.dumps(
+            {
+                "pad": units.get(pad, {}).get("members"),
+                "restJoins": counts.get("restJoins"),
+                "restUnits": counts.get("restUnits"),
+            }
+        ),
     )
     plain_members = units.get(plain, {}).get("members", [])
     bench.check(

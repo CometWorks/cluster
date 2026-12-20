@@ -53,7 +53,9 @@ internal static class ToUnits
         PlanSave[] Saves,
         string UnitsFile,
         PlanHome[] Homes,
-        double LooseMeters = 1000
+        double LooseMeters = 1000,
+        double RestJoinMeters = 1,
+        double RestSpeedCms = 50
     );
 
     private sealed class UnitOut
@@ -111,6 +113,10 @@ internal static class ToUnits
             unnamed = 0;
         long profilesSplit = 0,
             profilesUnmatched = 0;
+        // The physical groups (docks), each with its save's partition, or the format 1 unit it is.
+        var groups =
+            new List<(MyObjectBuilder_CubeGrid[] Grids, ulong Partition, UnitOut Existing)>();
+        var profileSets = new List<byte[]>();
 
         // Format 1: the units converted before. They take loose entities like the new ones.
         string unitsFile =
@@ -186,7 +192,6 @@ internal static class ToUnits
                     continue;
                 }
             }
-            var made = new List<UnitOut>();
             foreach (List<int> group in ImportActivateSlices.Groups(entities))
             {
                 MyObjectBuilder_EntityBase[] members = group.Select(i => entities[i]).ToArray();
@@ -200,41 +205,11 @@ internal static class ToUnits
                         .Where(member => member is not MyObjectBuilder_CubeGrid)
                         .Select(member => (member, save))
                 );
-                if (grids.Length == 0)
-                    continue;
-                var unit = new UnitOut
-                {
-                    Id = grids[0].EntityId,
-                    Partition = save.Partition,
-                    Grids = grids,
-                    Builders = [.. grids],
-                    Sphere = grids.Select(Sphere).Aggregate(BoundingSphereD.CreateMerged),
-                };
-                // SE-2940: a seated body stays in its cockpit's builder; the character row names the unit.
-                foreach (MyObjectBuilder_CubeGrid grid in grids)
-                foreach (
-                    MyObjectBuilder_Cockpit seat in grid.CubeBlocks.OfType<MyObjectBuilder_Cockpit>()
-                )
-                    if (seat.Pilot != null)
-                        characters.Add(
-                            new CharacterOut(
-                                seat.Pilot.EntityId,
-                                seat.Pilot.OwningPlayerIdentityId ?? 0,
-                                unit.Id,
-                                "seated",
-                                seat.EntityId,
-                                At(
-                                    seat.Pilot.PositionAndOrientation?.Position
-                                        ?? unit.Sphere.Center
-                                )
-                            )
-                        );
-                made.Add(unit);
+                if (grids.Length != 0)
+                    groups.Add((grids, save.Partition, null));
             }
-            (long split, long unmatched) = SplitProfiles(parsed.Profiles, made);
-            profilesSplit += split;
-            profilesUnmatched += unmatched;
-            units.AddRange(made);
+            if (parsed.Profiles != null)
+                profileSets.Add(parsed.Profiles);
             saves.Add(
                 new
                 {
@@ -243,6 +218,35 @@ internal static class ToUnits
                     entities = entities.Length,
                 }
             );
+        }
+
+        foreach (UnitOut unit in units)
+            groups.Add((unit.Grids, 0, unit));
+        (int restJoins, int restUnits) = JoinResting(plan, groups, units);
+        foreach (UnitOut unit in units)
+        foreach (MyObjectBuilder_CubeGrid grid in unit.Grids)
+        foreach (MyObjectBuilder_Cockpit seat in grid.CubeBlocks.OfType<MyObjectBuilder_Cockpit>())
+            // SE-2940: a seated body stays in its cockpit's builder; the character row names the unit.
+            if (seat.Pilot != null)
+                characters.Add(
+                    new CharacterOut(
+                        seat.Pilot.EntityId,
+                        seat.Pilot.OwningPlayerIdentityId ?? 0,
+                        unit.Id,
+                        "seated",
+                        seat.EntityId,
+                        At(seat.Pilot.PositionAndOrientation?.Position ?? unit.Sphere.Center)
+                    )
+                );
+        var byGrid = new Dictionary<long, UnitOut>();
+        foreach (UnitOut unit in units)
+        foreach (MyObjectBuilder_CubeGrid grid in unit.Grids)
+            byGrid[grid.EntityId] = unit;
+        foreach (byte[] profiles in profileSets)
+        {
+            (long split, long unmatched) = SplitProfiles(profiles, byGrid);
+            profilesSplit += split;
+            profilesUnmatched += unmatched;
         }
 
         // Block safe zones ride with their block's unit.
@@ -452,6 +456,8 @@ internal static class ToUnits
                 format1UnitsExtended = extended,
                 format1Units = existing.Count,
                 grids = gridCount,
+                restJoins,
+                restUnits,
                 seatedGroups = characters
                     .Where(x => x.Kind == "seated")
                     .Select(x => x.Unit)
@@ -494,6 +500,110 @@ internal static class ToUnits
             _ => "d: over 10 km",
         };
 
+    /// <summary>
+    /// SE-2939's unit pass on a saved world (UnitRegroupPlanner.RestLinked, BoxGap, Join): the physical groups joined
+    /// where two grids both at rest have world boxes within <c>unit.restJoinMeters</c>, so a ship landed on a pad without
+    /// a lock is in the pad's unit. At rest: linear speed under <c>unit.restSpeedCms</c> and angular speed under
+    /// 0.05 rad/s, or static. A component holding a format 1 unit extends it (two such units are never joined here: the
+    /// runtime pass merges them); any other is a new unit with its lowest grid's id and that grid's partition. Adds the
+    /// new units to <paramref name="units"/>; returns the rest links that joined two groups and the units they made.
+    /// </summary>
+    private static (int Joins, int Units) JoinResting(
+        Plan plan,
+        List<(MyObjectBuilder_CubeGrid[] Grids, ulong Partition, UnitOut Existing)> groups,
+        List<UnitOut> units
+    )
+    {
+        int[] parent = Enumerable.Range(0, groups.Count).ToArray();
+        UnitOut[] existing = groups.Select(group => group.Existing).ToArray();
+        int Find(int x)
+        {
+            while (parent[x] != x)
+                x = parent[x] = parent[parent[x]];
+            return x;
+        }
+        var grids = new List<(int Group, BoundingBoxD Box, bool Still)>();
+        for (int i = 0; i < groups.Count; i++)
+            foreach (MyObjectBuilder_CubeGrid grid in groups[i].Grids)
+                grids.Add((i, WorldBox(grid, 0), AtRest(grid, plan)));
+        // Sorted by the box's min X: a pair further apart than the join distance on X ends the inner loop.
+        grids.Sort((a, b) => a.Box.Min.X.CompareTo(b.Box.Min.X));
+        int joins = 0;
+        for (int i = 0; i < grids.Count; i++)
+        {
+            if (!grids[i].Still)
+                continue;
+            for (int j = i + 1; j < grids.Count; j++)
+            {
+                if (grids[j].Box.Min.X - grids[i].Box.Max.X > plan.RestJoinMeters)
+                    break;
+                if (!grids[j].Still || BoxGap(grids[i].Box, grids[j].Box) > plan.RestJoinMeters)
+                    continue;
+                int a = Find(grids[i].Group),
+                    b = Find(grids[j].Group);
+                if (a == b || existing[a] != null && existing[b] != null)
+                    continue;
+                parent[b] = a;
+                existing[a] ??= existing[b];
+                joins++;
+            }
+        }
+        int made = 0;
+        foreach (IGrouping<int, int> component in Enumerable.Range(0, groups.Count).GroupBy(Find))
+        {
+            MyObjectBuilder_CubeGrid[] all = component
+                .SelectMany(i => groups[i].Grids)
+                .OrderBy(grid => grid.EntityId)
+                .ToArray();
+            UnitOut unit = existing[component.Key];
+            if (unit != null)
+            {
+                if (all.Length == unit.Grids.Length)
+                    continue;
+                // A format 1 unit that a ship rests on: the new grids go into it, ahead of what rides with it.
+                unit.Builders =
+                [
+                    .. all,
+                    .. unit.Builders.Where(x => x is not MyObjectBuilder_CubeGrid),
+                ];
+                unit.Grids = all;
+                unit.Gained = true;
+            }
+            else
+            {
+                unit = new UnitOut
+                {
+                    Id = all[0].EntityId,
+                    Partition = component
+                        .Select(i => groups[i])
+                        .First(group => group.Grids.Contains(all[0]))
+                        .Partition,
+                    Grids = all,
+                    Builders = [.. all],
+                };
+                units.Add(unit);
+            }
+            unit.Sphere = all.Select(Sphere).Aggregate(BoundingSphereD.CreateMerged);
+            if (component.Count() > 1)
+                made++;
+        }
+        return (joins, made);
+    }
+
+    private static bool AtRest(MyObjectBuilder_CubeGrid grid, Plan plan) =>
+        grid.IsStatic
+        || ((Vector3)grid.LinearVelocity).Length() * 100 < plan.RestSpeedCms
+            && ((Vector3)grid.AngularVelocity).Length() < 0.05f;
+
+    /// <summary>SE-2939's UnitRegroupPlanner.BoxGap: the distance between two boxes, 0 when they touch or overlap.</summary>
+    private static double BoxGap(BoundingBoxD a, BoundingBoxD b)
+    {
+        double dx = Math.Max(0, Math.Max(a.Min.X - b.Max.X, b.Min.X - a.Max.X));
+        double dy = Math.Max(0, Math.Max(a.Min.Y - b.Max.Y, b.Min.Y - a.Max.Y));
+        double dz = Math.Max(0, Math.Max(a.Min.Z - b.Max.Z, b.Min.Z - a.Max.Z));
+        return Math.Sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
     private static double Gap(UnitOut unit, Vector3D at) =>
         Math.Max(0, Vector3D.Distance(unit.Sphere.Center, at) - unit.Sphere.Radius);
 
@@ -518,14 +628,13 @@ internal static class ToUnits
     /// <c>Members</c>) go to the units of their members, so a unit's first load credits the offline interval. Returns
     /// the profiles placed and those whose members are in no unit.
     /// </summary>
-    private static (long Split, long Unmatched) SplitProfiles(byte[] profiles, List<UnitOut> units)
+    private static (long Split, long Unmatched) SplitProfiles(
+        byte[] profiles,
+        Dictionary<long, UnitOut> byGrid
+    )
     {
-        if (profiles == null || JsonNode.Parse(profiles) is not JsonArray all)
+        if (JsonNode.Parse(profiles) is not JsonArray all)
             return (0, 0);
-        var byGrid = new Dictionary<long, UnitOut>();
-        foreach (UnitOut unit in units)
-        foreach (MyObjectBuilder_CubeGrid grid in unit.Grids)
-            byGrid[grid.EntityId] = unit;
         long split = 0,
             unmatched = 0;
         foreach (JsonNode profile in all.ToArray())
@@ -603,7 +712,7 @@ internal static class ToUnits
     /// A grid's world box grown by <see cref="StandMeters"/>, from its blocks' cells (a block's Min cell, half a cell
     /// around it: a block bigger than one cell at the edge is cut short, as in <see cref="Sphere"/>).
     /// </summary>
-    private static BoundingBoxD WorldBox(MyObjectBuilder_CubeGrid grid)
+    private static BoundingBoxD WorldBox(MyObjectBuilder_CubeGrid grid, double grow = StandMeters)
     {
         double size = grid.GridSizeEnum == MyCubeSize.Large ? 2.5 : 0.5;
         MatrixD matrix = grid.PositionAndOrientation?.GetMatrix() ?? MatrixD.Identity;
@@ -619,7 +728,7 @@ internal static class ToUnits
             min = max = Vector3D.Zero;
         return new BoundingBoxD((min - 0.5) * size, (max + 0.5) * size)
             .TransformFast(ref matrix)
-            .GetInflated(StandMeters);
+            .GetInflated(grow);
     }
 
     private static BoundingSphereD Sphere(MyObjectBuilder_CubeGrid grid)
