@@ -86,6 +86,15 @@ internal static partial class GhostGrids
     }
 
     /// <summary>Runs <paramref name="build"/> with the new-grid check off: the grids it adds are a unit's.</summary>
+    /// <summary>Game thread: adds a grid that stays in the partitions, no unit: the lobby station, whose anchor and
+    /// readiness are a partition's (ClusterControlServer.Lobby.cs).</summary>
+    internal static void AddOutsideUnits(MyEntity entity) =>
+        Building(() =>
+        {
+            MyEntities.Add(entity);
+            return 0;
+        });
+
     private static T Building<T>(Func<T> build)
     {
         bool before = t_building;

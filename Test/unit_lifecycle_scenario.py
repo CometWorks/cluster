@@ -19,7 +19,8 @@ floating object or bag on node-1 is a partition member.
   drop          a drop container prefab (Container_MK-1), the same path
   pod           the space respawn ship prefab (RespawnSpace), the same path
   storage       a cargo grid stored at a Services terminal and taken back (MyGridsStorageSessionComponent)
-  lobby         a lobby station uploaded as a blueprint (PUT /admin/v1/lobby blueprintXml)
+  lobby         a lobby station uploaded as a blueprint (PUT /admin/v1/lobby blueprintXml): created, and it stays
+                its partition's grid, no unit (its anchor and readiness are the partition's)
   merge         a station and a ship docked by connector: one unit, the other row ends
   delete        an admin grid delete of a unit's last grid ends the row; a later save is answered 410
   loose         a floating object, a bag and a logged-off body next to a unit are adopted by it and leave the
@@ -475,30 +476,18 @@ def case_lobby(bench, case: Case) -> None:
     ):
         return
     holder = N1 if state(bench, [grid], N1)[grid]["exists"] else N2
-    case.check(
-        "the station is on a regular node",
-        state(bench, [grid], holder)[grid]["exists"],
-        holder,
-    )
     entry = state(bench, [grid], holder)[grid]
-    case.record(
-        "station",
-        {"node": holder, "entry": entry, "row": rows(bench).get(entry["unit"])},
+    case.record("station", {"node": holder, "entry": entry})
+    # The lobby station is the one grid that stays a partition's: its anchor save and readiness are the partition's
+    # (GhostGrids.AddOutsideUnits). Before the exemption it became a unit and the operation never turned ready.
+    case.check(
+        f"the station stays in its partition on {holder}, no unit",
+        entry["exists"]
+        and entry["unit"] == 0
+        and entry["partition"] != 0
+        and grid not in rows(bench),
+        json.dumps(entry),
     )
-    if holder == N1:
-        case.units_of([grid])
-    else:
-        row = rows(bench).get(entry["unit"]) or {}
-        case.check(
-            f"the station is a unit of {holder}",
-            entry["unit"] != 0 and row.get("Owner", {}).get("Node") == holder,
-            json.dumps({"entry": entry, "row": row})[:400],
-        )
-        case.check(
-            "the station is in no partition",
-            entry["partition"] == 0 and grid not in members(bench, holder),
-            json.dumps(entry),
-        )
 
 
 def case_merge(bench, case: Case) -> None:
