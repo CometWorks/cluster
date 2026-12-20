@@ -6,9 +6,11 @@ using ClusterPlugin;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Definitions;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.Multiplayer;
+using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.Network;
@@ -378,9 +380,8 @@ internal static class UnitLifecycleTestRoutes
         {
             body = character.EntityId,
             identity = character.GetIdentity()?.IdentityId ?? 0,
-            controlled = Sandbox.Game.World.MySession.Static.Players.GetControllingPlayer(
-                    character
-                ) != null,
+            controlled = Sandbox.Game.World.MySession.Static.Players.GetControllingPlayer(character)
+                != null,
         };
     }
 
@@ -432,7 +433,8 @@ internal static class UnitLifecycleTestRoutes
                 && (
                     GhostGrids.IsLooseEntity(entity)
                     || entity is MyCharacter
-                    || entity is MyCubeGrid { Save: true } && !GhostGrids.IsGhost(entity as MyCubeGrid)
+                    || entity is MyCubeGrid { Save: true }
+                        && !GhostGrids.IsGhost(entity as MyCubeGrid)
                 )
             )
             .Select(entity => Entry(entity, entity.EntityId))
