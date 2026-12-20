@@ -23,8 +23,9 @@ using VRageMath;
 ///   how (seated, aboard, lone).
 /// - <c>result.json</c>: the saves read and the counts; a dry run writes only this.
 ///
-/// Loose entities (<see cref="Loose"/>) go to the nearest unit within <see cref="LooseMeters"/> of its sphere, or are
-/// dropped and counted by type. The source saves are only read.
+/// Loose entities follow the rule of the runtime's unit pass (SE-2939, GhostGrids.AdoptLoose): each rides the unit whose
+/// sphere center is nearest; a living body only within <see cref="BodyReachMeters"/> of that sphere, otherwise it is a
+/// unit of its own. Meteors and missiles are dropped. The source saves are only read.
 /// </summary>
 internal static class ToUnits
 {
@@ -71,14 +72,14 @@ internal static class ToUnits
         PropertyNameCaseInsensitive = true,
     };
 
-    /// <summary>A loose entity rides the nearest unit whose sphere is at most this far away (MAGNETAR_WORLD_LOOSE_METERS).</summary>
-    internal static double LooseMeters = double.TryParse(
-        Environment.GetEnvironmentVariable("MAGNETAR_WORLD_LOOSE_METERS"),
+    /// <summary>A living body rides the nearest unit only this close to its sphere (the runtime's BodyReachMeters).</summary>
+    internal static double BodyReachMeters = double.TryParse(
+        Environment.GetEnvironmentVariable("MAGNETAR_WORLD_BODY_REACH_METERS"),
         System.Globalization.CultureInfo.InvariantCulture,
         out double meters
     )
         ? meters
-        : 100;
+        : 50;
 
     internal static int Run(string planPath, string output, bool dryRun)
     {
@@ -92,7 +93,7 @@ internal static class ToUnits
         var characters = new List<CharacterOut>();
         var loose = new List<(MyObjectBuilder_EntityBase Entity, ulong Partition)>();
         var dropped = new SortedDictionary<string, long>(StringComparer.Ordinal);
-        var droppedAt = new SortedDictionary<string, long>(StringComparer.Ordinal);
+        var ridingGap = new SortedDictionary<string, long>(StringComparer.Ordinal);
         long started = Environment.TickCount64;
         int unresolved = CompatPatches.UnresolvedHashes,
             unnamed = 0;
@@ -264,6 +265,8 @@ internal static class ToUnits
                 case MyObjectBuilder_Character body
                     when body.MovementState != MyCharacterMovementEnum.Died:
                     carrier = Nearest(units, at);
+                        if (carrier != null && Gap(carrier, at) > BodyReachMeters)
+                        carrier = null;
                     if (carrier == null)
                     {
                         // SE-2940: a lone body is its own unit, a save of one character builder.
@@ -293,9 +296,9 @@ internal static class ToUnits
                     if (carrier == null)
                     {
                         Count(dropped, entity is MyObjectBuilder_Character ? "Corpse" : type);
-                        Count(droppedAt, Band(units, at));
                         continue;
                     }
+                    Count(ridingGap, Band(Gap(carrier, at)));
                     break;
                 default:
                     problems.Add(
@@ -321,7 +324,7 @@ internal static class ToUnits
         {
             if (unit.Existing && !unit.Gained)
                 continue;
-            // The grids first: a node that reads a unit save takes its grid count of entities (UnitSave.Grids).
+            // The grids first, then what rides with them; UnitSave.Grids counts every entity (SE-2939).
             List<MyObjectBuilder_EntityBase> builders =
             [
                 .. unit.Builders.OfType<MyObjectBuilder_CubeGrid>(),
@@ -398,12 +401,12 @@ internal static class ToUnits
                 charactersLone = lone.Count,
                 looseRiding = riding,
                 dropped,
-                droppedNearestUnit = droppedAt,
+                looseRidingGap = ridingGap,
                 profilesSplit,
                 profilesUnmatched,
                 unitBytes,
                 biggestUnitBytes = biggest,
-                looseMeters = LooseMeters,
+                bodyReachMeters = BodyReachMeters,
                 savesWithUnnamedSubtypes = unnamed,
                 seconds = (Environment.TickCount64 - started) / 1000.0,
             },
@@ -421,41 +424,29 @@ internal static class ToUnits
     private static void Count(SortedDictionary<string, long> counts, string key) =>
         counts[key] = counts.GetValueOrDefault(key) + 1;
 
-    /// <summary>How far the nearest grid unit is, as a band for the counts.</summary>
-    private static string Band(List<UnitOut> units, Vector3D at)
-    {
-        double gap = units
-            .Where(unit => unit.Grids.Length != 0)
-            .Select(unit =>
-                Math.Max(0, Vector3D.Distance(unit.Sphere.Center, at) - unit.Sphere.Radius)
-            )
-            .DefaultIfEmpty(double.MaxValue)
-            .Min();
-        return gap switch
+    /// <summary>How far a loose entity is from the unit it rides, as a band for the counts.</summary>
+    private static string Band(double gap) =>
+        gap switch
         {
-            < 1000 => "a: under 1 km",
-            < 10000 => "b: 1-10 km",
-            < 100000 => "c: 10-100 km",
-            _ => "d: over 100 km",
+            < 100 => "a: under 100 m",
+            < 1000 => "b: 100 m-1 km",
+            < 10000 => "c: 1-10 km",
+            _ => "d: over 10 km",
         };
-    }
+
+    private static double Gap(UnitOut unit, Vector3D at) =>
+        Math.Max(0, Vector3D.Distance(unit.Sphere.Center, at) - unit.Sphere.Radius);
 
     private static double[] At(Vector3D at) => [at.X, at.Y, at.Z];
 
-    /// <summary>The grid unit whose sphere is nearest to <paramref name="at"/>, within <see cref="LooseMeters"/>; null for none.</summary>
+    /// <summary>The grid unit whose sphere center is nearest to <paramref name="at"/>; null when there is none.</summary>
     private static UnitOut Nearest(List<UnitOut> units, Vector3D at)
     {
         UnitOut best = null;
-        double distance = LooseMeters;
+        double distance = double.MaxValue;
         foreach (UnitOut unit in units)
-        {
-            double gap = Math.Max(
-                0,
-                Vector3D.Distance(unit.Sphere.Center, at) - unit.Sphere.Radius
-            );
-            if (gap <= distance)
-                (best, distance) = (unit, gap);
-        }
+            if (Vector3D.DistanceSquared(unit.Sphere.Center, at) is var squared && squared < distance)
+                (best, distance) = (unit, squared);
         return best;
     }
 

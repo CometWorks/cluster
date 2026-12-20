@@ -360,9 +360,9 @@ itself is `DirectGateway.DecideUnit`, checked by the Registry self-test section 
 
 ## Converting a world
 
-A world partitioned before units converts once, on a stopped cluster (SE-2882): every grid group becomes an offline
-unit, and placement loads them near players. Back up the run root first; the conversion changes `registry.db` and the
-partition saves in place.
+A world converts once, on a stopped cluster: SE-2882 wrote unit format 1 (grid groups without a pilot), SE-2944 unit
+format 2, which leaves no partition. A format 2 build converts a world in format 0 or 1. Back up the run root first;
+the conversion changes `registry.db` in place.
 
 ```
 dotnet registry/ClusterRegistry.dll --convert-units plan RUN_ROOT/gateway-registry plan.json
@@ -371,19 +371,38 @@ dotnet tools/MagnetarWorld/MagnetarWorld.dll to-units plan.json out
 dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-registry out
 ```
 
-- `plan` needs a clean shutdown and lists the current save of every partition: the shutdown's manifest and the
-  offline partitions' Finals.
-- `to-units` reads each save (checking its checksum against the catalogue), splits it into physical groups
-  (mechanical, connector and landing gear links) and writes each all-grid group as a unit: `units.jsonl` holds the
-  unit id (the group's lowest grid id), its sphere and its auto-save body. Characters, floating objects and groups with
-  a seated pilot stay in the partition. The saves are written again without the units' grids, under the same ids.
-  `result.json` has the counts; a dry run writes only that.
-- `apply` puts the rewritten saves at every location the catalogue names that this host can reach (and drops the
-  others from the catalogue), updates the saves' checksums and the offline partitions' members, adds the units as
-  offline rows with their auto-saves, turns `unit.placement` on and stamps the registry unit format 1. A registry in a
-  newer format than the build knows is refused at start, and a converted one isn't converted again.
+- `plan` needs a clean shutdown. It lists the current save of every partition (the shutdown's manifest and the offline
+  partitions' Finals). When the registry already has units (format 1, or units made at runtime) it also writes their
+  auto-saves to `plan.json.units.jsonl`, next to the plan.
+- `to-units` reads each save (checking its checksum against the catalogue) and splits it into physical groups
+  (mechanical, connector and landing gear links). Every group with a grid becomes a unit, seated pilots included: a
+  pilot, also in a cryo chamber or a bed, stays in its cockpit's builder. The unit id is the group's lowest grid id.
+  The other entities of a save:
+  - a living character rides the nearest unit whose sphere is within 100 m (`MAGNETAR_WORLD_LOOSE_METERS`), otherwise
+    it becomes a unit of its own (its entity id, a body of one character builder);
+  - floating objects, bags and dead bodies ride the nearest unit within the same distance, otherwise they are dropped
+    and counted by type;
+  - meteors and missiles are dropped;
+  - a block safe zone's entity rides the unit of its block;
+  - any other type is a problem, so nothing is dropped silently.
 
-The partitions' offline profiles are dropped with the grids: the first load of a converted unit credits nothing.
+  A unit's body is gzip of the entity stream, its grids first, then what rides with it. A format 1 unit that gains
+  loose entities is written again whole. An offline Final's profiles are split per unit by each profile's members, so
+  the unit's first load credits the offline interval. `units.jsonl` holds the units (id, sphere, body, profiles,
+  respawn points), `characters.jsonl` every living body (entity, identity, its unit, and whether it is seated, aboard
+  or lone), and `result.json` the counts. A dry run writes only `result.json`. The source saves are only read.
+- `apply` adds the units as offline rows with their auto-saves and profiles, with the respawn points the offline
+  partitions captured and the ledgers (block-limit usage, safe zones, antennas, grid spheres) their rows knew of the
+  grids. Then it removes every partition: the rows go, every catalogued partition save moves to the archive with a
+  stamp (as retention archives a retired partition's; the files stay), and the offline rows, the client routes and
+  the shutdown manifests' entries are cleared, so the next start is warm with no partition to load. It turns
+  `unit.placement` on and stamps the registry unit format 2. A registry in a newer format than the build knows is
+  refused at start, and a format 2 one isn't converted again.
+
+The live Octahedron backup of 2026-12-20 03:12Z (2728 partition saves) converted with 0 problems into 4785 units: all
+5491 grids in 4781 grid units, 4 lone characters, 77 bodies seated or aboard, 165 loose entities riding, 2915 offline
+profiles placed. 804 floating objects and 43 bags were further than 100 m from any grid and were dropped. Plan,
+to-units and apply took 5, 19 and 11 seconds; to-units peaked at 3.6 GB and `registry.db` grew from 1.3 to 1.9 GB.
 
 ## Configuration
 

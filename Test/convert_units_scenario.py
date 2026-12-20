@@ -9,8 +9,8 @@ WA + node-1 + node-2, no client. On the nodes, in partitions:
 - a lounge with a seated pilot (seated);
 - a character standing 30 m from the rotor station (aboard), one far from everything (lone), and a dead body 20 m
   from the plain station (dead);
-- loose ore 40 m from the rotor station and a bag beside the plain station (they ride), and loose ore far away
-  (dropped);
+- loose ore 40 m from the rotor station, a bag beside the plain station and loose ore 60 km away: each rides the
+  unit whose center is nearest, as the runtime's unit pass adopts them (SE-2939);
 - a third station that is already an offline unit, with loose ore 30 m from it, and the registry stamped unit
   format 1: the shape of a world the first converter left.
 
@@ -18,8 +18,8 @@ The cluster stops cleanly and the converter runs: ``ClusterRegistry --convert-un
 to-units`` (a dry run first, then the real one) and ``--convert-units apply``. Checks:
 
 - the dry run writes only its report, and its counts equal the real run's;
-- the counts: one seated group and pilot, one character aboard, one lone character unit, the body, the bag and the
-  near ore ride, the far ore is dropped, the format 1 unit is extended with its ore;
+- the counts: one seated group and pilot, one character aboard, one lone character unit, the body, the bag and both
+  ores ride, nothing is dropped, the format 1 unit is extended with its ore;
 - the registry is in unit format 2 with no partition row, catalogued save, offline row or manifest entry left, and
   every partition save is archived;
 - a second apply is refused;
@@ -167,7 +167,7 @@ def scenario(bench) -> None:
         node(bench, N2, f"/convert-test-kill?entity={body}", "POST").get("dead"),
     )
     ore(bench, N1, 20000.0, 40.0)
-    ore(bench, N1, 80000.0)
+    ore(bench, N1, -40000.0)
     bag = node(bench, N2, "/bag-test-spawn?x=40000&y=-15&z=0&count=1", "POST")
     # Format 1: a station already an offline unit, loose ore beside it in a partition.
     old = spawn(bench, N2, 45000.0, rotor=False)
@@ -256,11 +256,12 @@ def scenario(bench) -> None:
         json.dumps(plain_members),
     )
     bench.check(
-        "loose: the bag and the near ore ride, the far ore is dropped",
+        "loose: the bag, the near ore and the far ore ride, nothing is dropped",
         len(plain_members) >= 3  # the station, the body and the bag
         and len(units.get(rotor, {}).get("members", [])) >= 4  # two grids, the person, the ore
-        and counts["dropped"] == {"FloatingObject": 1},
-        json.dumps(counts["dropped"]),
+        and counts["looseRiding"] >= 6  # the person, the body, the bag, three ores
+        and counts["dropped"] == {},
+        json.dumps({k: counts[k] for k in ("looseRiding", "looseRidingGap", "dropped")}),
     )
     bench.check(
         "format 1: the existing unit takes the ore beside it, whole, and nothing else of it changes",
