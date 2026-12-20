@@ -14882,6 +14882,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     // a handful of rows; IsRetired is an O(1) index lookup since 3bac425.
                     partitions = _registry.PartitionsReport(summary),
                     partitionCounts = summary ? _registry.PartitionCounts() : null,
+                    units = AdminUnitCounts(),
                     handovers = _registry.Incomplete(),
                     handoverBlocked = _registry.HandoverBlocks(),
                     // T-0296: runtime invariant audit (duplicate copies, abandoned partitions), Docs/ConcurrencyReview.md 8.

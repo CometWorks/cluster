@@ -445,6 +445,17 @@ internal sealed partial class GatewayRegistry
             return LobbyPartitionLocked();
     }
 
+    /// <summary>lobbyUnit=v1: the unit in lobby mode, the one holding a dedicated lobby station, or 0.</summary>
+    internal long LobbyUnit()
+    {
+        lock (_lock)
+            return
+                _state.LobbyAnchor is { Dedicated: true, Unit: > 0 } anchor
+                && _state.Units.ContainsKey(anchor.Unit)
+                ? anchor.Unit
+                : 0;
+    }
+
     private ulong LobbyPartitionLocked() =>
         _state.LobbyAnchor is { Dedicated: true } anchor
             ? LivePartition(anchor.Partition, anchor.GridId)
