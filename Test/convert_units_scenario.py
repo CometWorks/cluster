@@ -21,7 +21,9 @@ to-units`` (a dry run first, then the real one) and ``--convert-units apply``. C
 - the dry run writes only its report, and its counts equal the real run's;
 - the counts: one seated group and pilot, one character aboard, one lone body kept for its row, the stray body, the
   bag and both ores ride, nothing is dropped, the format 1 unit is extended with its ore;
-- the character unit rows: the lone body's has its builder in CharacterSaves, and the home without a body gets none;
+- the character unit rows are written anew (the nodes' reports named partition nodes): the seated and aboard bodies'
+  carry their unit, the lone body's has its builder in CharacterSaves, and the stray body (its row removed) and the
+  home without a body get none;
 - the registry is in unit format 2 with no partition row, catalogued save, offline row or manifest entry left, and
   every partition save is archived;
 - a second apply is refused;
@@ -171,8 +173,9 @@ def stamp_format_1(registry) -> None:
         db.close()
 
 
-def add_homes(registry, homes: dict[int, tuple[int, int]]) -> None:
-    """Character homes as joins leave them (the scenario has no client): steam id -> (identity, body entity)."""
+def add_homes(registry, homes: dict[int, tuple[int, int]], homeless: list[int]) -> None:
+    """Character homes as joins leave them (the scenario has no client): steam id -> (identity, body entity). The
+    clients in ``homeless`` lose the character row the nodes reported for them."""
     db = sqlite3.connect(registry / "registry.db")
     try:
         found = db.execute("select v from state where k='CharacterHomes'").fetchone()
@@ -188,6 +191,14 @@ def add_homes(registry, homes: dict[int, tuple[int, int]]) -> None:
         db.execute(
             "insert or replace into state(k, v) values ('CharacterHomes', ?)",
             (json.dumps(rows).encode(),),
+        )
+        found = db.execute("select v from state where k='CharacterUnits'").fetchone()
+        people = json.loads(found[0]) if found else {}
+        for steam in homeless:
+            people.pop(str(steam), None)
+        db.execute(
+            "insert or replace into state(k, v) values ('CharacterUnits', ?)",
+            (json.dumps(people).encode(),),
         )
         db.commit()
         db.execute("pragma wal_checkpoint(truncate)")
@@ -264,6 +275,7 @@ def scenario(bench) -> None:
             76561190000029443: (lone_identity, lone),
             76561190000029446: (144115188075855999, 1),
         },
+        homeless=[76561190000029445],
     )
     work = bench.run_root / "convert"
     plan = work / "plan.json"
@@ -376,11 +388,15 @@ def scenario(bench) -> None:
     lone_row = people.get("76561190000029443", {})
     lone_save = bodies.get("76561190000029443", {})
     bench.check(
-        "character rows: aboard and seated have none (no home), the lone body's row has its save, a home without a body gets none",
-        set(people) == {"76561190000029443"}
+        "character rows: written anew with no node, the seated and aboard bodies' carry their unit, the lone body's has"
+        " its save, the stray body and a home without a body get none",
+        people.get("76561190000029441", {}).get("Carrier") == lounge
+        and people.get("76561190000029442", {}).get("Carrier") == rotor
         and lone_row.get("Character") == lone
         and lone_row.get("Carrier") == 0
-        and not lone_row.get("Dead")
+        and not any(r.get("Dead") or r.get("Node") for r in people.values())
+        and "76561190000029445" not in people
+        and "76561190000029446" not in people
         and set(bodies) == {"76561190000029443"}
         and lone_save.get("Character") == lone
         and "MyObjectBuilder_Character"

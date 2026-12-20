@@ -191,11 +191,7 @@ internal sealed partial class GatewayRegistry
                     unitsFile,
                     saves,
                     // SE-2940: to-units keeps a body far from every unit as its client's row only when a home names it.
-                    homes = state.CharacterHomes.Values.Select(home => new
-                    {
-                        home.Identity,
-                        home.Entity,
-                    }),
+                    homes = Clients(state).Values.Select(x => new { x.Identity, x.Entity }),
                     problems,
                 },
                 new JsonSerializerOptions { WriteIndented = true }
@@ -398,7 +394,7 @@ internal sealed partial class GatewayRegistry
                     ?? throw new InvalidDataException("Empty character line")
                 ),
         ];
-        (int rows, int unclaimed) = KeepCharacters(state, characters);
+        (int rows, int clients, int unclaimed) = KeepCharacters(state, characters);
         (int partitions, int archived) = RetireAllPartitions(store, state);
 
         // A converted world's grids are all offline units: placement loads them near players.
@@ -410,7 +406,7 @@ internal sealed partial class GatewayRegistry
         Console.WriteLine(
             $"applied (unit format {from} -> 2): {added} offline units added ({withProfiles} with offline profiles, "
                 + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, "
-                + $"{characters.Length} bodies, {rows} character rows of {state.CharacterHomes.Count} homes ({state.CharacterSaves.Count} bodies alone; {unclaimed} bodies no home names), {partitions} partition rows removed, "
+                + $"{characters.Length} bodies, {rows} character rows of {clients} clients ({state.CharacterSaves.Count} bodies alone; {unclaimed} bodies no client names), {partitions} partition rows removed, "
                 + $"{archived} partition saves archived, unit.placement on"
         );
         return 0;
@@ -478,14 +474,29 @@ internal sealed partial class GatewayRegistry
             };
     }
 
+    /// <summary>SE-2944: every client with a body to look for: its character home, or the row a running SE-2940 build
+    /// reported, which is newer.</summary>
+    private static Dictionary<ulong, (long Identity, long Entity)> Clients(RegistryState state)
+    {
+        var clients = state.CharacterHomes.ToDictionary(
+            x => x.Key,
+            x => (x.Value.Identity, x.Value.Entity)
+        );
+        // A row is newer than the home a partition kept.
+        foreach ((ulong client, CharacterUnitRow row) in state.CharacterUnits)
+            if (row.Character != 0)
+                clients[client] = (row.Identity, row.Character);
+        return clients;
+    }
+
     /// <summary>
-    /// SE-2944: a character unit row (SE-2940) for every client whose living body was found, by its home's entity, else
-    /// by its body's identity: the unit that carries it (the cockpit's or the grid's), or Carrier 0 and a CharacterSaves
-    /// entry with the body's builder for a body alone. A home whose body is in no save gets no row: the client takes
-    /// the default route and the node restores a parked body (SE-854) or offers a respawn, as before. The game saves no
-    /// dead body, so no row is dead. Returns the rows and the living bodies no home names.
+    /// SE-2944: a character unit row (SE-2940) for every client whose living body was found (<see cref="Clients"/>),
+    /// by its entity, else by its identity: the unit that carries it (the cockpit's or the grid's), or Carrier 0 and a
+    /// CharacterSaves entry with the body's builder for a body alone. A client whose body is in no save gets no row: it
+    /// takes the default route and the node restores a parked body (SE-854) or offers a respawn, as before. The game
+    /// saves no dead body, so no row is dead. Returns the rows, the clients and the bodies no client names.
     /// </summary>
-    private static (int Rows, int Unclaimed) KeepCharacters(
+    private static (int Rows, int Clients, int Unclaimed) KeepCharacters(
         RegistryState state,
         ConvertedCharacter[] characters
     )
@@ -498,7 +509,11 @@ internal sealed partial class GatewayRegistry
             .GroupBy(x => x.Identity)
             .ToDictionary(x => x.Key, x => x.First());
         var claimed = new HashSet<long>();
-        foreach ((ulong client, CharacterHome home) in state.CharacterHomes)
+        Dictionary<ulong, (long Identity, long Entity)> clients = Clients(state);
+        // The rows a running SE-2940 build reported name nodes and carriers of the partition world: all are written anew.
+        state.CharacterUnits.Clear();
+        state.CharacterSaves.Clear();
+        foreach ((ulong client, (long Identity, long Entity) home) in clients)
         {
             ConvertedCharacter? body =
                 byEntity.GetValueOrDefault(home.Entity)
@@ -521,6 +536,6 @@ internal sealed partial class GatewayRegistry
                     At = body.BodyAt,
                 };
         }
-        return (claimed.Count, characters.Count(x => !claimed.Contains(x.Entity)));
+        return (claimed.Count, clients.Count, characters.Count(x => !claimed.Contains(x.Entity)));
     }
 }
