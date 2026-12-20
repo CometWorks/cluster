@@ -8280,6 +8280,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             )
             {
                 HandleUnitLedgers(context);
+                return;
+            }
+            if (
+                _registry != null
                 && path.StartsWith("/registry/unit-copies", StringComparison.OrdinalIgnoreCase)
             )
             {
