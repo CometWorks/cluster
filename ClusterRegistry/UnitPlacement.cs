@@ -66,7 +66,8 @@ internal sealed partial class DirectGateway
         foreach ((ServedNode node, PartitionReport report) in reports)
             // SE-2939: plus the node's units, whose grids are in no partition.
             _spreadLoad[node.Node] =
-                report.Partitions.Sum(partition => (double)partition.SimLoadUs) + report.UnitsLoadUs;
+                report.Partitions.Sum(partition => (double)partition.SimLoadUs)
+                + report.UnitsLoadUs;
         string[] candidates =
         [
             .. hosts.Keys.Where(node =>

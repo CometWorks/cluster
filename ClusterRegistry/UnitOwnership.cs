@@ -73,8 +73,16 @@ internal sealed partial class GatewayRegistry
         {
             var from = new UnitNode(node, nodeEpoch);
             if (LiveUnitNode(node) != from)
-                throw new RegistryConflictException($"node {node} at epoch {nodeEpoch} is not live");
-            if (bodies.Select(x => x.Part.Unit).Concat((regroup.Ends ?? []).Select(x => x.Unit)).GroupBy(x => x).Any(x => x.Count() > 1))
+                throw new RegistryConflictException(
+                    $"node {node} at epoch {nodeEpoch} is not live"
+                );
+            if (
+                bodies
+                    .Select(x => x.Part.Unit)
+                    .Concat((regroup.Ends ?? []).Select(x => x.Unit))
+                    .GroupBy(x => x)
+                    .Any(x => x.Count() > 1)
+            )
                 throw new ArgumentException("a unit is named twice");
             var created = new List<UnitRegroupRow>();
             var kept = new List<UnitRegroupRow>();
@@ -114,7 +122,10 @@ internal sealed partial class GatewayRegistry
                     continue;
                 }
                 RequireRegroupable(row, part.Unit, part.Epoch, from);
-                if (_state.UnitSaves.TryGetValue(part.Unit, out UnitSave? same) && same.Stamp == part.Stamp)
+                if (
+                    _state.UnitSaves.TryGetValue(part.Unit, out UnitSave? same)
+                    && same.Stamp == part.Stamp
+                )
                 {
                     kept.Add(new UnitRegroupRow(part.Unit, row!.Epoch));
                     continue;
@@ -762,7 +773,11 @@ internal sealed record UnitRegroupPart(
 internal sealed record UnitRegroupEnd(long Unit, long Epoch);
 
 /// <summary>SE-2939: the body of <c>POST /registry/units/regroup</c>; <paramref name="Why"/> is for the log.</summary>
-internal sealed record UnitRegroup(UnitRegroupPart[]? Units, UnitRegroupEnd[]? Ends, string? Why = null);
+internal sealed record UnitRegroup(
+    UnitRegroupPart[]? Units,
+    UnitRegroupEnd[]? Ends,
+    string? Why = null
+);
 
 internal sealed record UnitRegroupRow(long Unit, long Epoch);
 

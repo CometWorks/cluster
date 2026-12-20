@@ -14,8 +14,7 @@ internal static partial class SelfTest
         string node,
         UnitRegroupPart[] units,
         UnitRegroupEnd[]? ends = null
-    ) =>
-        bed.Registry.RegroupUnits(node, bed.Nodes[node].Epoch, new UnitRegroup(units, ends ?? []));
+    ) => bed.Registry.RegroupUnits(node, bed.Nodes[node].Epoch, new UnitRegroup(units, ends ?? []));
 
     /// <summary>Create: a new grid's unit gets a row owned by the node at epoch 1 with its save; the same request
     /// again (a lost answer) is answered as before.</summary>

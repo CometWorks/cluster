@@ -225,7 +225,12 @@ internal static partial class GhostGrids
         long stamp = NextStamp();
         long wall = DateTime.UtcNow.Ticks;
         var parts =
-            new List<(long Unit, long Epoch, long[] Grids, MyObjectBuilder_EntityBase[] Entities)>();
+            new List<(
+                long Unit,
+                long Epoch,
+                long[] Grids,
+                MyObjectBuilder_EntityBase[] Entities
+            )>();
         foreach ((long unit, long[] grids) in plan.Units)
         {
             ShadowCapture.Active = false;
@@ -234,7 +239,14 @@ internal static partial class GhostGrids
                 .Select(id => (MyObjectBuilder_EntityBase)byId[id].GetObjectBuilder())
                 .ToList();
             entities.AddRange(CaptureLoose(unit));
-            parts.Add((unit, epochs.TryGetValue(unit, out long epoch) ? epoch : 0, grids, entities.ToArray()));
+            parts.Add(
+                (
+                    unit,
+                    epochs.TryGetValue(unit, out long epoch) ? epoch : 0,
+                    grids,
+                    entities.ToArray()
+                )
+            );
         }
         foreach (long unit in plan.Touched.Concat(plan.Created))
             Regrouping[unit] = true;
@@ -280,7 +292,9 @@ internal static partial class GhostGrids
                         ),
                     })
                     .ToArray(),
-                Ends = plan.Ended.Select(unit => new { Unit = unit, Epoch = epochs[unit] }).ToArray(),
+                Ends = plan
+                    .Ended.Select(unit => new { Unit = unit, Epoch = epochs[unit] })
+                    .ToArray(),
                 Why = why,
             };
             string gateway = Environment
@@ -295,7 +309,11 @@ internal static partial class GhostGrids
                         + Interlocked
                             .Read(ref ClusterRuntime.RegistryNodeEpoch)
                             .ToString(CultureInfo.InvariantCulture),
-                    new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json")
+                    new StringContent(
+                        JsonSerializer.Serialize(body),
+                        Encoding.UTF8,
+                        "application/json"
+                    )
                 )
                 .GetAwaiter()
                 .GetResult();
@@ -304,8 +322,11 @@ internal static partial class GhostGrids
                 throw new InvalidOperationException((int)response.StatusCode + " " + answer.Trim());
             Dictionary<long, long> created = new Dictionary<long, long>();
             using (JsonDocument document = JsonDocument.Parse(answer))
-                foreach (JsonElement row in document.RootElement.GetProperty("created").EnumerateArray())
-                    created[row.GetProperty("unit").GetInt64()] = row.GetProperty("epoch").GetInt64();
+                foreach (
+                    JsonElement row in document.RootElement.GetProperty("created").EnumerateArray()
+                )
+                    created[row.GetProperty("unit").GetInt64()] = row.GetProperty("epoch")
+                        .GetInt64();
             Post(() => ApplyRegroup(plan, parts, created, why));
         }
         catch (Exception exception)
@@ -432,7 +453,14 @@ internal static partial class GhostGrids
             }
             catch (Exception exception)
             {
-                Log("loose entity " + entity.EntityId + " of unit " + unit + " not saved: " + exception.Message);
+                Log(
+                    "loose entity "
+                        + entity.EntityId
+                        + " of unit "
+                        + unit
+                        + " not saved: "
+                        + exception.Message
+                );
             }
         return builders.ToArray();
     }
@@ -450,7 +478,9 @@ internal static partial class GhostGrids
     private static int BuildLoose(long unit, IEnumerable<MyObjectBuilder_EntityBase> loose)
     {
         int built = 0;
-        foreach (MyObjectBuilder_EntityBase builder in loose ?? Array.Empty<MyObjectBuilder_EntityBase>())
+        foreach (
+            MyObjectBuilder_EntityBase builder in loose ?? Array.Empty<MyObjectBuilder_EntityBase>()
+        )
         {
             if (MyEntities.EntityExists(builder.EntityId))
                 continue;
@@ -464,7 +494,14 @@ internal static partial class GhostGrids
             }
             catch (Exception exception)
             {
-                Log("loose entity " + builder.EntityId + " of unit " + unit + " not built: " + exception.Message);
+                Log(
+                    "loose entity "
+                        + builder.EntityId
+                        + " of unit "
+                        + unit
+                        + " not built: "
+                        + exception.Message
+                );
             }
         }
         return built;
@@ -478,7 +515,10 @@ internal static partial class GhostGrids
     /// seat's stray character goes, and a grid now counted in another unit here is left out (a stale member).
     /// Returns the builders to build.
     /// </summary>
-    private static MyObjectBuilder_CubeGrid[] CleanResume(long unit, MyObjectBuilder_CubeGrid[] builders)
+    private static MyObjectBuilder_CubeGrid[] CleanResume(
+        long unit,
+        MyObjectBuilder_CubeGrid[] builders
+    )
     {
         if (builders == null)
             return null;
@@ -539,7 +579,13 @@ internal static partial class GhostGrids
         long started = Environment.TickCount64;
         while (!fence.Ready())
             Thread.Sleep(50);
-        Log("unit " + unit + " waited " + (Environment.TickCount64 - started) + " ms for the voxel fence");
+        Log(
+            "unit "
+                + unit
+                + " waited "
+                + (Environment.TickCount64 - started)
+                + " ms for the voxel fence"
+        );
     }
 
     /// <summary>A grid builder's bounds: its position and the farthest block from it.</summary>
@@ -548,7 +594,10 @@ internal static partial class GhostGrids
         Vector3D center = builder.PositionAndOrientation?.Position ?? Vector3D.Zero;
         double size = builder.GridSizeEnum == MyCubeSize.Large ? 2.5 : 0.5;
         double radius = size;
-        foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks ?? new List<MyObjectBuilder_CubeBlock>())
+        foreach (
+            MyObjectBuilder_CubeBlock block in builder.CubeBlocks
+                ?? new List<MyObjectBuilder_CubeBlock>()
+        )
             radius = Math.Max(radius, ((Vector3D)(Vector3I)block.Min).Length() * size + 2 * size);
         return new BoundingSphereD(center, radius);
     }

@@ -379,7 +379,11 @@ foreach (
 
 // SE-2939: the unit pass, UnitLifecycle's Regroup.
 {
-    UnitRegroupPlanner.Plan Plan(long[][] components, (long Grid, long Unit)[] labels, params long[] holding) =>
+    UnitRegroupPlanner.Plan Plan(
+        long[][] components,
+        (long Grid, long Unit)[] labels,
+        params long[] holding
+    ) =>
         UnitRegroupPlanner.Make(
             components,
             labels.ToDictionary(x => x.Grid, x => x.Unit),
@@ -391,25 +395,102 @@ foreach (
             : $"created [{string.Join(",", plan.Created)}] changed [{string.Join(",", plan.Changed)}] ended [{string.Join(",", plan.Ended)}] "
                 + string.Join(" ", plan.Units.Select(x => x.Key + ":" + string.Join(",", x.Value)));
 
-    var built = Plan([[12]], []);
-    Check("create: a new grid gets a unit", Show(built) == "created [12] changed [] ended [] 12:12", Show(built));
-    var group = Plan([[15, 13, 14]], []);
-    Check("create: a new group is named after its lowest grid", Show(group) == "created [13] changed [] ended [] 13:13,14,15", Show(group));
-    var quiet = Plan([[10, 11]], [(10, 10), (11, 10)], 10);
+    var built = Plan(
+        [
+            [12],
+        ],
+        []
+    );
+    Check(
+        "create: a new grid gets a unit",
+        Show(built) == "created [12] changed [] ended [] 12:12",
+        Show(built)
+    );
+    var group = Plan(
+        [
+            [15, 13, 14],
+        ],
+        []
+    );
+    Check(
+        "create: a new group is named after its lowest grid",
+        Show(group) == "created [13] changed [] ended [] 13:13,14,15",
+        Show(group)
+    );
+    var quiet = Plan(
+        [
+            [10, 11],
+        ],
+        [(10, 10), (11, 10)],
+        10
+    );
     Check("nothing changed, nothing to do", quiet == null, Show(quiet));
-    var merge = Plan([[10, 11, 20]], [(10, 10), (11, 10), (20, 20)], 10, 20);
-    Check("merge: docked units become the lowest", Show(merge) == "created [] changed [10] ended [20] 10:10,11,20", Show(merge));
-    var split = Plan([[10], [11, 12]], [(10, 10), (11, 10), (12, 10)], 10);
-    Check("split: the part without the root is a new unit", Show(split) == "created [11] changed [10] ended [] 10:10 11:11,12", Show(split));
-    var rootGone = Plan([[11, 12]], [(11, 10), (12, 10)], 10);
-    Check("root gone: the rest is a new unit, the old one ends", Show(rootGone) == "created [11] changed [] ended [10] 11:11,12", Show(rootGone));
+    var merge = Plan(
+        [
+            [10, 11, 20],
+        ],
+        [(10, 10), (11, 10), (20, 20)],
+        10,
+        20
+    );
+    Check(
+        "merge: docked units become the lowest",
+        Show(merge) == "created [] changed [10] ended [20] 10:10,11,20",
+        Show(merge)
+    );
+    var split = Plan(
+        [
+            [10],
+            [11, 12],
+        ],
+        [(10, 10), (11, 10), (12, 10)],
+        10
+    );
+    Check(
+        "split: the part without the root is a new unit",
+        Show(split) == "created [11] changed [10] ended [] 10:10 11:11,12",
+        Show(split)
+    );
+    var rootGone = Plan(
+        [
+            [11, 12],
+        ],
+        [(11, 10), (12, 10)],
+        10
+    );
+    Check(
+        "root gone: the rest is a new unit, the old one ends",
+        Show(rootGone) == "created [11] changed [] ended [10] 11:11,12",
+        Show(rootGone)
+    );
     var lastGone = Plan([], [], 10);
-    Check("last grid gone: the unit ends", Show(lastGone) == "created [] changed [] ended [10] ", Show(lastGone));
+    Check(
+        "last grid gone: the unit ends",
+        Show(lastGone) == "created [] changed [] ended [10] ",
+        Show(lastGone)
+    );
     var notHeld = Plan([], []);
     Check("HoldToEnd: an owned unit not held yet doesn't end", notHeld == null, Show(notHeld));
-    var welded = Plan([[10, 30]], [(10, 10)], 10);
-    Check("a new grid docked to a unit joins it", Show(welded) == "created [] changed [10] ended [] 10:10,30", Show(welded));
-    var frozen = Plan([[10, 40], [11]], [(10, 10), (40, 40), (11, 10)], 10);
+    var welded = Plan(
+        [
+            [10, 30],
+        ],
+        [(10, 10)],
+        10
+    );
+    Check(
+        "a new grid docked to a unit joins it",
+        Show(welded) == "created [] changed [10] ended [] 10:10,30",
+        Show(welded)
+    );
+    var frozen = Plan(
+        [
+            [10, 40],
+            [11],
+        ],
+        [(10, 10), (40, 40), (11, 10)],
+        10
+    );
     Check("a unit docked to one in a flip waits", frozen == null, Show(frozen));
 }
 

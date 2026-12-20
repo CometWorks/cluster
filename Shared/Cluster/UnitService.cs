@@ -103,7 +103,9 @@ internal static class UnitService
         lock (Lock)
         {
             if (States.Remove(unit, out UnitNodeState state))
-                GhostGrids.Log("unit " + unit + " " + state.Role + " -> ended at epoch " + state.Epoch);
+                GhostGrids.Log(
+                    "unit " + unit + " " + state.Role + " -> ended at epoch " + state.Epoch
+                );
             if (GridsByUnit.TryRemove(unit, out long[] grids))
                 foreach (long grid in grids)
                     ((ICollection<KeyValuePair<long, long>>)UnitGridIds).Remove(

@@ -1170,10 +1170,8 @@ internal sealed class PartitionManager
         }
         // SE-2939: the units this node simulates, measured like partitions. Their grids are in no partition, so the
         // per-grid cost placement reads (GhostGrids.UnitLoadUs) and a units-only node's load read 0 before.
-        Dictionary<long, (double UpdateTicks, int ActiveBodies, int Grids)> rawUnits = new Dictionary<
-            long,
-            (double, int, int)
-        >();
+        Dictionary<long, (double UpdateTicks, int ActiveBodies, int Grids)> rawUnits =
+            new Dictionary<long, (double, int, int)>();
         foreach ((long unit, long _) in UnitService.Owned())
         {
             double updateTicks = 0;
@@ -1184,8 +1182,7 @@ internal sealed class PartitionManager
                 long ticks = grid.SimCostTicks;
                 seenTicks[grid.EntityId] = ticks;
                 long delta =
-                    ticks
-                    - (m_lastSimTicks.TryGetValue(grid.EntityId, out long last) ? last : 0);
+                    ticks - (m_lastSimTicks.TryGetValue(grid.EntityId, out long last) ? last : 0);
                 updateTicks += delta;
                 bool active = grid.Physics != null && grid.Physics.IsActive;
                 if (active)
@@ -1260,8 +1257,7 @@ internal sealed class PartitionManager
             x => x.Id,
             x => x.Members.Count
         );
-        double totalMembers =
-            memberCounts.Values.Sum() + rawUnits.Values.Sum(unit => unit.Grids);
+        double totalMembers = memberCounts.Values.Sum() + rawUnits.Values.Sum(unit => unit.Grids);
         double unattributedUs = Math.Max(0, MainThreadUsPerSimSecond() - attributedUs);
 
         foreach (KeyValuePair<ulong, (double UpdateTicks, int ActiveBodies)> row in raw)
