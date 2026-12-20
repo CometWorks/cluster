@@ -1,0 +1,497 @@
+using System.Text.Json;
+
+namespace ClusterRegistry;
+
+/// <summary>
+/// SE-2942: unit saves lose nothing when the Registry process, a node or a region's link is lost, a clean stop names
+/// every unit's final save, a copy of every save goes to another host, and a registry backup restored on a fresh
+/// cluster brings every unit back (Models/UnitSaves). A crash is a copy of the registry directory taken while the
+/// registry is open, as in the store-recovery section.
+/// </summary>
+internal static partial class SelfTest
+{
+    private static void DurabilityAssert(bool value, string what)
+    {
+        if (!value)
+            throw new InvalidOperationException("unit save durability: " + what);
+    }
+
+    private static byte[] UnitBody(long unit, long stamp) =>
+        System.Text.Encoding.UTF8.GetBytes($"unit {unit} at {stamp}");
+
+    private static bool SaveOf(
+        GatewayRegistry registry,
+        long unit,
+        NodeRegistration node,
+        long stamp,
+        bool durable = false
+    ) =>
+        registry.SaveUnit(
+            unit,
+            node.Node,
+            node.Epoch,
+            stamp,
+            stamp,
+            1,
+            UnitBody(unit, stamp),
+            durable: durable
+        );
+
+    private static string BedFolder(UnitBed bed) =>
+        (string)
+            typeof(UnitBed)
+                .GetField(
+                    "m_directory",
+                    System.Reflection.BindingFlags.NonPublic
+                        | System.Reflection.BindingFlags.Instance
+                )!
+                .GetValue(bed)!;
+
+    /// <summary>Moves the bed's clock on.</summary>
+    private static void Advance(UnitBed bed, double seconds)
+    {
+        System.Reflection.FieldInfo field = typeof(UnitBed).GetField(
+            "m_now",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance
+        )!;
+        field.SetValue(bed, (DateTimeOffset)field.GetValue(bed)! + TimeSpan.FromSeconds(seconds));
+    }
+
+    private static string CrashCopy(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        foreach (string file in Directory.GetFiles(from, RegistryStore.FileName + "*"))
+            if (!file.EndsWith("-shm", StringComparison.Ordinal))
+                File.Copy(file, Path.Combine(to, Path.GetFileName(file)), true);
+        return to;
+    }
+
+    /// <summary>NoAckedLoss: periodic saves sent at once share group commits, and every one answered is in registry.db
+    /// when the Registry crashes right after (with a 60 s flush interval, before SE-2942 none of them was).</summary>
+    private static void TestUnitSaveRegistryCrash()
+    {
+        using var bed = new UnitBed();
+        NodeRegistration one = bed.Nodes["one"];
+        long[] units = Enumerable.Range(1, 12).Select(x => 8000L + x).ToArray();
+        foreach (long unit in units)
+            bed.Registry.CreateUnit(unit, "one");
+        long before = bed.Registry.UnitGroupCommits;
+        Parallel.ForEach(
+            units,
+            new ParallelOptions { MaxDegreeOfParallelism = 4 },
+            unit => DurabilityAssert(SaveOf(bed.Registry, unit, one, 100 + unit), "save kept")
+        );
+        long commits = bed.Registry.UnitGroupCommits - before;
+        DurabilityAssert(
+            commits >= 1 && commits < units.Length,
+            $"{units.Length} saves shared {commits} commit(s)"
+        );
+        string crash = CrashCopy(
+            BedFolder(bed),
+            Path.Combine(Path.GetTempPath(), "unit-save-crash-" + Guid.NewGuid())
+        );
+        try
+        {
+            using var crashed = new GatewayRegistry(crash, Admission);
+            foreach (long unit in units)
+                DurabilityAssert(
+                    crashed.UnitSaveOf(unit)?.Stamp == 100 + unit,
+                    $"unit {unit}: the answered save survived the crash"
+                );
+        }
+        finally
+        {
+            Directory.Delete(crash, true);
+        }
+        Console.Error.WriteLine(
+            $"unit-save-registry-crash: {units.Length} periodic saves, {commits} group commit(s), all {units.Length} in the crash copy"
+        );
+    }
+
+    /// <summary>A lost owner's unit goes to another node with its newest save, which the new owner resumes and saves on
+    /// at its own epoch.</summary>
+    private static void TestUnitSaveNodeLoss()
+    {
+        using var bed = new UnitBed();
+        NodeRegistration one = bed.Nodes["one"];
+        DurabilityAssert(SaveOf(bed.Registry, TestUnit, one, 500), "save kept");
+        bed.Lose("one");
+        UnitRow row = bed.Row;
+        DurabilityAssert(row.Owner.Node != "one" && row.Epoch == 2, "the unit has a new owner");
+        DurabilityAssert(
+            bed.Registry.UnitSaveOf(TestUnit)?.Stamp == 500,
+            "its save is the lost owner's newest"
+        );
+        NodeRegistration next = bed.Nodes[row.Owner.Node];
+        DurabilityAssert(SaveOf(bed.Registry, TestUnit, next, 600), "the new owner saves on");
+        DurabilityAssert(
+            bed.Registry.UnitSaveOf(TestUnit) is { Stamp: 600, Epoch: 2 },
+            "the new owner's save at its epoch"
+        );
+    }
+
+    /// <summary>A region node owns the unit; the link is cut. Inside the window the owner keeps it; when the window runs
+    /// out the main-host node takes it with the save the Registry (on the main host) holds.</summary>
+    private static void TestUnitSaveLinkLoss()
+    {
+        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
+        TextWriter console = Console.Out;
+        Console.SetOut(TextWriter.Null);
+        try
+        {
+            DateTimeOffset now = DateTimeOffset.UnixEpoch + TimeSpan.FromDays(400);
+            using var registry = new GatewayRegistry(
+                directory,
+                Admission,
+                () => now,
+                TimeSpan.FromSeconds(10)
+            );
+            registry.RegionLinkHosts = GatewayRegistry.RegionLinkHostsFrom(
+                null,
+                name => name == "CLUSTER_REGION_LINK_HOSTS" ? "eu1=30" : null
+            );
+            NodeRegistration On(string node, string host) =>
+                registry.RegisterNode(
+                    Join(node, node + "-ep", Guid.NewGuid()) with
+                    {
+                        Host = host,
+                    }
+                );
+            NodeRegistration m1 = On("m1", "main"),
+                r1 = On("r1", "eu1");
+            registry.ExpireLeases();
+            registry.CreateUnit(TestUnit, "r1");
+            DurabilityAssert(SaveOf(registry, TestUnit, r1, 700), "region save kept");
+            void Advance(double seconds)
+            {
+                for (double left = seconds; left > 0; left -= 4)
+                {
+                    now += TimeSpan.FromSeconds(Math.Min(4, left));
+                    registry.Heartbeat(m1.Node, m1.Epoch, []);
+                    registry.ExpireLeases();
+                }
+            }
+            Advance(20);
+            DurabilityAssert(
+                registry.UnitOwner(TestUnit)?.Owner.Node == "r1",
+                "inside the window the region owner keeps the unit"
+            );
+            Advance(30);
+            UnitRow row = registry.UnitOwner(TestUnit)!;
+            DurabilityAssert(
+                row.Owner.Node == "m1",
+                "after the window the main-host node owns the unit: " + row.Owner.Node
+            );
+            DurabilityAssert(
+                registry.UnitSaveOf(TestUnit)?.Stamp == 700,
+                "the main host resumes from the region owner's newest save"
+            );
+            DurabilityAssert(SaveOf(registry, TestUnit, m1, 800), "the main-host owner saves on");
+        }
+        finally
+        {
+            Console.SetOut(console);
+            Directory.Delete(directory, true);
+        }
+    }
+
+    /// <summary>CleanStopLosesNothing: a stop waits for the final save of a unit whose owner is live, names a unit whose
+    /// owner died first as dirty, lists every other unit's save in the manifest and the shutdown snapshot, and the next
+    /// start is warm only while every unit's save is still the one the manifest names.</summary>
+    private static void TestUnitSaveCleanStop()
+    {
+        const long Other = 7002;
+        using var bed = new UnitBed();
+        NodeRegistration one = bed.Nodes["one"],
+            two = bed.Nodes["two"],
+            three = bed.Nodes["three"];
+        bed.Registry.CreateUnit(Other, "two");
+        DurabilityAssert(SaveOf(bed.Registry, TestUnit, one, 100), "periodic save");
+        DurabilityAssert(SaveOf(bed.Registry, Other, two, 100), "periodic save");
+        // Every unit saved: an online snapshot names both saves.
+        SnapshotRegistration online = bed.Registry.CreateOnlineSnapshot("online", 1);
+        DurabilityAssert(
+            online.UnitRefs is { Length: 2 } && !online.Dirty.Any(x => x.StartsWith("unit:")),
+            "the online snapshot names both units"
+        );
+
+        Advance(bed, 1);
+        bed.Registry.BeginShutdown(false, TimeSpan.FromMinutes(5));
+        Advance(bed, 1);
+        bed.Registry.MarkEmpty(three.Node, three.Epoch);
+        string? refused = null;
+        try
+        {
+            bed.Registry.CompleteShutdown(false);
+        }
+        catch (RegistryConflictException conflict)
+        {
+            refused = conflict.Message;
+        }
+        DurabilityAssert(
+            refused?.Contains("unit:" + TestUnit) == true,
+            "the stop waits for the final save of a unit with a live owner: " + refused
+        );
+        // The final save, then the node is Empty.
+        DurabilityAssert(SaveOf(bed.Registry, TestUnit, one, 200, durable: true), "final save");
+        bed.Registry.MarkEmpty(one.Node, one.Epoch);
+        // two dies before its final save: its unit cannot be waited for any more.
+        bed.Lose("two");
+        ShutdownMarker marker = bed.Registry.CompleteShutdown(false).LastShutdown!;
+        DurabilityAssert(
+            marker.Dirty.Contains("unit:" + Other) && !marker.Dirty.Contains("unit:" + TestUnit),
+            "dirty names the unit without a final save only: " + string.Join(",", marker.Dirty)
+        );
+        DurabilityAssert(
+            marker.Units is [{ Unit: TestUnit, Stamp: 200, Epoch: 1 }],
+            "the manifest names the final save"
+        );
+
+        // A clean stop of both: the next start is warm, and warm again after a stop that nothing simulated in between.
+        using var clean = new UnitBed();
+        clean.Registry.CreateUnit(Other, "two");
+        clean.Registry.BeginShutdown(false, TimeSpan.FromMinutes(5));
+        Advance(clean, 1);
+        DurabilityAssert(SaveOf(clean.Registry, TestUnit, clean.Nodes["one"], 300, true), "final");
+        DurabilityAssert(SaveOf(clean.Registry, Other, clean.Nodes["two"], 300, true), "final");
+        foreach (NodeRegistration node in clean.Nodes.Values)
+            clean.Registry.MarkEmpty(node.Node, node.Epoch);
+        ShutdownMarker stopped = clean.Registry.CompleteShutdown(false).LastShutdown!;
+        DurabilityAssert(
+            stopped.Dirty.Length == 0 && stopped.Units?.Length == 2,
+            "a clean stop names both units"
+        );
+        DurabilityAssert(
+            clean
+                .Registry.SnapshotsForSelfTest()
+                .Any(x => x.Kind == SnapshotKind.CleanShutdown && x.UnitRefs?.Length == 2),
+            "the shutdown snapshot names both units"
+        );
+        clean.Reopen();
+        DurabilityAssert(clean.Registry.Lifecycle().Startup == StartupKind.Warm, "warm start");
+        // Stopped again before any node took the units: their saves still stand.
+        clean.Registry.BeginShutdown(false, TimeSpan.FromMinutes(5));
+        ShutdownMarker again = clean.Registry.CompleteShutdown(false).LastShutdown!;
+        DurabilityAssert(
+            again.Dirty.Length == 0 && again.Units?.Length == 2,
+            "a stop with nothing simulated since names the standing saves: "
+                + string.Join(",", again.Dirty)
+        );
+        // A save that is not the manifest's (a newer copy imported, a hand edit): the start is a recovery start.
+        clean.Registry.ReplaceUnitSaveForSelfTest(TestUnit, 999);
+        clean.Reopen();
+        DurabilityAssert(
+            clean.Registry.Lifecycle().Startup == StartupKind.Recovery,
+            "a unit save other than the manifest's makes a recovery start"
+        );
+    }
+
+    /// <summary>
+    /// The copies on every host: one node of each host that runs regular nodes copies the save, another node of the same
+    /// host is not handed the same copy, a node in a unit flip gets none, and readiness names unitCopiesBehind until every
+    /// host holds the current save. After the Registry host is lost, an older registry backup plus the import of a
+    /// host's copies brings the newest saves back.
+    /// </summary>
+    private static void TestUnitSaveCopies()
+    {
+        string root = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
+        TextWriter console = Console.Out;
+        Console.SetOut(TextWriter.Null);
+        try
+        {
+            string live = Path.Combine(root, "live"),
+                backup = Path.Combine(root, "backup"),
+                copies = Path.Combine(root, "copies");
+            Directory.CreateDirectory(copies);
+            DateTimeOffset now = DateTimeOffset.UnixEpoch + TimeSpan.FromDays(400);
+            using (
+                var registry = new GatewayRegistry(
+                    live,
+                    Admission,
+                    () => now,
+                    TimeSpan.FromSeconds(10)
+                )
+            )
+            {
+                registry.GatewayHost = "main";
+                NodeRegistration On(string node, string host) =>
+                    registry.RegisterNode(
+                        Join(node, node + "-ep", Guid.NewGuid()) with
+                        {
+                            Host = host,
+                        }
+                    );
+                NodeRegistration m1 = On("m1", "main"),
+                    r1 = On("r1", "eu1"),
+                    r2 = On("r2", "eu1"),
+                    u1 = On("u1", "us1");
+                registry.ExpireLeases();
+                registry.CreateUnit(TestUnit, "m1");
+                DurabilityAssert(SaveOf(registry, TestUnit, m1, 100), "save");
+                bool Behind() =>
+                    registry.AdminRecoveryReadiness().Risks.Contains("unitCopiesBehind");
+                DurabilityAssert(Behind(), "an uncopied save is a risk");
+                string Copy(NodeRegistration node, long stamp)
+                {
+                    ReplicaDirective directive = registry.NextUnitCopy(node.Node, node.Epoch)!;
+                    DurabilityAssert(
+                        directive != null
+                            && directive.Unit == TestUnit
+                            && directive.SaveId.Sequence == stamp,
+                        node.Node + " copies the unit's save " + stamp
+                    );
+                    UnitSave save = registry.UnitSaveForCopy(TestUnit, stamp)!;
+                    DurabilityAssert(
+                        GatewayRegistry.UnitCopyIntact(save) && save.Sha256 == directive!.Checksum,
+                        "the served save is intact"
+                    );
+                    string file = Path.Combine(copies, node.Node, $"U-{TestUnit}-{stamp}.json");
+                    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                    File.WriteAllText(file, JsonSerializer.Serialize(save));
+                    DurabilityAssert(
+                        registry.RegisterUnitCopy(TestUnit, stamp, node.Node, node.Epoch, file),
+                        "copy registered"
+                    );
+                    return file;
+                }
+                DurabilityAssert(
+                    registry.NextUnitCopy(r1.Node, r1.Epoch) != null
+                        && registry.NextUnitCopy(r2.Node, r2.Epoch) == null,
+                    "a second node of a host is not handed the copy its host's first node makes"
+                );
+                Copy(r1, 100);
+                Copy(m1, 100);
+                DurabilityAssert(Behind(), "a host without the copy keeps the risk");
+                Copy(u1, 100);
+                DurabilityAssert(
+                    !Behind()
+                        && registry.NextUnitCopy(r2.Node, r2.Epoch) == null
+                        && registry.NextUnitCopy(u1.Node, u1.Epoch) == null,
+                    "every host holds the save: no risk and no copy left to make"
+                );
+                Directory.CreateDirectory(backup);
+                registry.CopyStore(Path.Combine(backup, RegistryStore.FileName));
+                now += TimeSpan.FromSeconds(1);
+                foreach (NodeRegistration node in new[] { m1, r1, r2, u1 })
+                    registry.Heartbeat(node.Node, node.Epoch, []);
+                DurabilityAssert(SaveOf(registry, TestUnit, m1, 200), "newer save");
+                DurabilityAssert(Behind(), "the newer save is not copied yet");
+                File.Delete(Path.Combine(copies, "u1", $"U-{TestUnit}-100.json"));
+                Copy(u1, 200);
+                DurabilityAssert(
+                    registry.UnitSaveForCopy(TestUnit, 100) == null,
+                    "an outdated stamp is not served"
+                );
+                // A unit in flight to u1: u1 takes no copies while its link carries the flip.
+                registry.CreateUnit(TestUnit + 1, "m1");
+                DurabilityAssert(SaveOf(registry, TestUnit + 1, m1, 300), "second unit saved");
+                registry.GrantUnit(TestUnit + 1, "u1");
+                DurabilityAssert(
+                    registry.NextUnitCopy(u1.Node, u1.Epoch) == null
+                        && registry.NextUnitCopy(r1.Node, r1.Epoch) != null,
+                    "a node in a unit flip copies nothing, the other hosts go on"
+                );
+            }
+            // The Registry host is lost: the backup holds stamp 100, the copies stamp 200 among older ones.
+            DurabilityAssert(
+                GatewayRegistry.ImportUnitCopies([backup, copies]) == 0,
+                "the import succeeds"
+            );
+            using (var restored = new GatewayRegistry(backup, Admission))
+                DurabilityAssert(
+                    restored.UnitSaveOf(TestUnit) is { Stamp: 200 } save
+                        && GatewayRegistry.UnitCopyIntact(save),
+                    "the restored registry has the newest copy"
+                );
+        }
+        finally
+        {
+            Console.SetOut(console);
+            Directory.Delete(root, true);
+        }
+    }
+
+    /// <summary>A registry backup taken from a running cluster and opened as a fresh cluster's registry brings every unit
+    /// back: each row with its newest save, and the nodes of the fresh cluster take them over.</summary>
+    private static void TestUnitSaveBackupRestore()
+    {
+        string root = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
+        TextWriter console = Console.Out;
+        Console.SetOut(TextWriter.Null);
+        try
+        {
+            string fresh = Path.Combine(root, "fresh");
+            var saved = new Dictionary<long, string>();
+            using (var bed = new UnitBed())
+            {
+                NodeRegistration one = bed.Nodes["one"],
+                    two = bed.Nodes["two"];
+                for (long unit = 9001; unit <= 9040; unit++)
+                {
+                    NodeRegistration owner = unit % 2 == 0 ? one : two;
+                    bed.Registry.CreateUnit(unit, owner.Node);
+                    DurabilityAssert(SaveOf(bed.Registry, unit, owner, unit), "save");
+                    saved[unit] = bed.Registry.UnitSaveOf(unit)!.Sha256;
+                }
+                Directory.CreateDirectory(fresh);
+                bed.Registry.CopyStore(Path.Combine(fresh, RegistryStore.FileName));
+            }
+            DateTimeOffset now = DateTimeOffset.UnixEpoch + TimeSpan.FromDays(1);
+            using var restored = new GatewayRegistry(
+                fresh,
+                Admission,
+                () => now,
+                TimeSpan.FromSeconds(10)
+            );
+            foreach ((long unit, string sha) in saved)
+                DurabilityAssert(
+                    restored.UnitOwner(unit) != null
+                        && restored.UnitSaveOf(unit) is { } save
+                        && save.Sha256 == sha
+                        && save.Stamp == unit,
+                    $"unit {unit} is back with its save"
+                );
+            // The fresh cluster's nodes register anew: every unit goes to one of them.
+            NodeRegistration a = Register(restored, "one", "ep-one", Guid.NewGuid());
+            NodeRegistration b = Register(restored, "four", "ep-four", Guid.NewGuid());
+            // Past the start-up hold: the backup's own nodes are silent, so their leases lapse.
+            for (int i = 0; i < 40; i++)
+            {
+                now += TimeSpan.FromSeconds(5);
+                restored.Heartbeat(a.Node, a.Epoch, []);
+                restored.Heartbeat(b.Node, b.Epoch, []);
+                restored.ExpireLeases();
+            }
+            UnitRow[] rows = restored.Units();
+            DurabilityAssert(
+                // The bed's own unit (never saved) comes back too.
+                rows.Length
+                    == saved.Count + 1
+                    && rows.All(x =>
+                        (x.Owner.Node == a.Node && x.Owner.Epoch == a.Epoch)
+                        || (x.Owner.Node == b.Node && x.Owner.Epoch == b.Epoch)
+                    ),
+                "every restored unit is owned by a node of the fresh cluster: "
+                    + string.Join(
+                        ",",
+                        rows.Select(x => x.Owner.Node + "/" + x.Owner.Epoch).Distinct()
+                    )
+                    + " nodes "
+                    + string.Join(
+                        ",",
+                        restored
+                            .Nodes()
+                            .Select(x => x.Node + "/" + x.Epoch + "/" + x.State + "/" + x.Role)
+                    )
+            );
+            Console.Error.WriteLine(
+                $"unit-save-backup-restore: {saved.Count} of {saved.Count} units back with their saves, all owned again"
+            );
+        }
+        finally
+        {
+            Console.SetOut(console);
+            Directory.Delete(root, true);
+        }
+    }
+}

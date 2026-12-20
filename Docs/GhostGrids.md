@@ -278,6 +278,12 @@ its staging folder and passes it to `MagnetarWorld to-vanilla --units` (SE-2941)
 first, so they win over a stale copy in a partition save. That includes units that are online: the export takes the
 Registry's newest auto-save, not the owner's live state.
 
+### Save durability
+
+A unit's auto-save is committed to `registry.db` before the owner's post is answered, every host keeps copies of every unit's save
+(the newest 10, loaded from when they hold the current save), and a clean stop writes a final save of each unit before its node reports Empty. See
+`Docs/Gateway/StateDurability.md`, "Unit saves".
+
 ## Units in the cluster services
 
 The services that learned about grids from partitions and offline partitions see units too (SE-2941):
@@ -560,6 +566,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `POST /registry/unit-ledgers?node=`, `GET /registry/unit-ledgers` | Registry | the owner's ledger of a unit (`{Unit, Usage, SafeZones, Antennas, Spheres}`), and the offline units' ledgers for the World Authority |
 | `POST /registry/units/respawns?node=`, `GET /registry/units/respawns` | Registry | the owner's respawn points of its units (`[{unit, points}]`, points the ClusterRespawnPoint[] JSON), and every unit's points for the World Authority |
 | `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere |
+| `GET /registry/unit-copies/next?node=&epoch=`, `GET /registry/unit-copies/save?unit=&stamp=`, `POST /registry/unit-copies/holders?unit=&stamp=&node=&epoch=&location=`, `GET /registry/unit-copies/stamp?unit=` | Registry | SE-2942: the copy a node should make for its host (a replica directive with `Unit`, or `null`), the save it copies (409 once the stamp moved on), its report that it holds the copy (`{kept}`), and the stamp of a unit's save (`{stamp}`), so a node loads from its own copy when that is current |
 
 ## Cost bench
 
