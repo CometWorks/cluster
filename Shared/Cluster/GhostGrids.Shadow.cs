@@ -1224,6 +1224,15 @@ internal static partial class GhostGrids
                 }
                 continue;
             }
+            if (fromGhost)
+                Log("ghost of grid " + grid + " is built again as a shadow: " + cause);
+            else if (old == null && Ghosts.TryGetValue(grid, out Ghost held) && held.Unit == 0)
+                Log(
+                    "ghost of grid "
+                        + grid
+                        + " is built again as a shadow: "
+                        + (held.State == null ? "its builder is unknown" : held.Built + " detail")
+                );
             if (cause != null)
                 lock (RebuildCauses)
                     RebuildCauses[cause] = RebuildCauses.TryGetValue(cause, out int n) ? n + 1 : 1;
@@ -1289,20 +1298,31 @@ internal static partial class GhostGrids
         if (removed.Count > 0)
             return "block removed";
         List<MyObjectBuilder_CubeBlock> before = new(),
-            after = new();
+            after = new(),
+            armorBefore = new(),
+            armorAfter = new();
         foreach ((long key, byte[] bytes) in changed)
         {
-            if (key < 0)
-                return "armor block";
             if (!old.Blocks.TryGetValue(key, out byte[] was))
                 return "block added";
-            before.Add(ReadBlock(was));
-            after.Add(ReadBlock(bytes));
+            (key < 0 ? armorBefore : before).Add(ReadBlock(was));
+            (key < 0 ? armorAfter : after).Add(ReadBlock(bytes));
+        }
+        MyObjectBuilder_CubeGrid left = ReadHeader(old.Header),
+            right = ReadHeader(next.Header);
+        // SE-2916: an armor block's bytes can differ with nothing changed (a grid built from its builder writes some
+        // defaults the loaded one left out); only a real difference needs the rebuild.
+        if (armorBefore.Count > 0)
+        {
+            MyObjectBuilder_CubeGrid armorLeft = ReadHeader(old.Header),
+                armorRight = ReadHeader(old.Header);
+            armorLeft.CubeBlocks = armorBefore;
+            armorRight.CubeBlocks = armorAfter;
+            if (ImportRoundTrip.DiffPaths(armorLeft, armorRight).Count > 0)
+                return "armor block";
         }
         if (!headerChanged && before.Count == 0)
             return null;
-        MyObjectBuilder_CubeGrid left = ReadHeader(old.Header),
-            right = ReadHeader(next.Header);
         left.CubeBlocks = before;
         right.CubeBlocks = after;
         List<string> paths = ImportRoundTrip
@@ -1327,8 +1347,8 @@ internal static partial class GhostGrids
 
     private static string Shorten(string text) => text.Length <= 80 ? text : text.Substring(0, 80);
 
-    /// <summary>Game thread: the grid's shadow becomes a plain ghost again: it keeps its entity and stops following the
-    /// unit's state; the next detail pass may rebuild it as a shell with fresh ids.</summary>
+    /// <summary>Game thread: the grid's shadow becomes a plain ghost again: it keeps its entity and the source's ids and
+    /// stops following the unit's state.</summary>
     private static void Downgrade(long grid)
     {
         if (Ghosts.TryGetValue(grid, out Ghost ghost))

@@ -738,8 +738,11 @@ def case_keep_entity(bench, case: Case) -> None:
     )
     bench.record("keep-entity-churn", results)
     for name in (N1, N2):
-        kept = node(bench, name, "/ghosts")["kept"]
-        bench.record(f"keep-entity-kept-{name}", kept)
+        status = node(bench, name, "/ghosts")
+        bench.record(f"keep-entity-kept-{name}", status["kept"])
+        bench.record(
+            f"keep-entity-rebuild-causes-{name}", status["shadow"].get("rebuildCauses")
+        )
     print(json.dumps(results), flush=True)
     off = results["off"]
     case.check(

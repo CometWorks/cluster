@@ -53,8 +53,10 @@ flip (SE-2852) starts from.
   programmable block storage, program and argument, battery charge, tank fill, text panel screens, names and switches.
   A full ghost of a unit already has the source's entity ids and names and remembers the builder it shows (SE-2916),
   so the first state is applied to it as a delta on that builder. Any other ghost is built again once, from the
-  snapshot, with the source's ids and names. A change no applier covers (a block added or removed, damage, an armor
-  block) builds that grid again. The pose stays with the ghost feed.
+  snapshot, with the source's ids and names. A block's first custom data or mod storage adds the storage component to
+  the live block. A change no applier covers (a block added or removed, damage, a changed armor block) builds that grid
+  again; an armor block whose bytes differ but whose fields don't counts as unchanged. The pose stays with the ghost
+  feed.
 - **Guard.** A state is taken only as the model's `OnDelta` allows (`UnitNodeState.OnDelta`): for a grant newer than
   any it refused or saw decided, and newer than the state it holds. The target answers 409 to anything else, and the
   owner's next state is a snapshot.
