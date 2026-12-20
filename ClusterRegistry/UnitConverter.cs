@@ -1,24 +1,28 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace ClusterRegistry;
 
 /// <summary>
-/// SE-2882: the Registry half of the offline unit converter (Docs/GhostGrids.md, "Converting a world"), on a stopped
-/// cluster's registry directory, never on a running Gateway's:
+/// The Registry half of the offline unit converter (Docs/GhostGrids.md, "Converting a world"), on a stopped cluster's
+/// registry directory, never on a running Gateway's:
 ///
-/// - <c>--convert-units plan REGISTRY_DIR PLAN_JSON</c> writes the current save of every partition (the clean
-///   shutdown's manifest and the offline partitions' Finals) for <c>MagnetarWorld to-units</c>;
-/// - <c>--convert-units apply REGISTRY_DIR OUTPUT_DIR</c> takes its output: every grid group becomes an offline unit
-///   row with its auto-save, the rewritten partition saves replace the files at each location the catalogue names,
-///   offline partitions keep only the members left, and the registry is stamped unit format 1.
+/// - <c>--convert-units plan REGISTRY_DIR PLAN_JSON</c> writes the current save of every live partition (the clean
+///   shutdown's manifest and the offline partitions' Finals) for <c>MagnetarWorld to-units</c>, and on a world in unit
+///   format 1 the units already converted (<c>PLAN_JSON.units.jsonl</c>, their auto-saves);
+/// - <c>--convert-units apply REGISTRY_DIR OUTPUT_DIR</c> takes its output and leaves the world in unit format 2
+///   (SE-2944): every grid group and every lone character is an offline unit row with its auto-save, its offline
+///   profiles and its ledgers; no partition is left: their rows go, their saves move to the archive (as retention
+///   archives a retired partition's), the offline rows, client routes and the shutdown manifests' entries are cleared.
 ///
-/// Both refuse a registry without a clean shutdown (a running or crashed cluster) or one already converted. Take a
-/// backup first: apply changes registry.db and the save files in place.
+/// Both refuse a registry without a clean shutdown (a running or crashed cluster) or one already in format 2. Take a
+/// backup first: apply changes registry.db in place. The save files are left as they are.
 /// </summary>
 internal sealed partial class GatewayRegistry
 {
-    /// <summary>The unit format this build reads: 1, grids converted into offline units (SE-2882).</summary>
-    internal const int UnitFormatKnown = 1;
+    /// <summary>The unit format this build reads: 1, grids converted into offline units (SE-2882); 2, everything
+    /// is a unit and no partition is left (SE-2944).</summary>
+    internal const int UnitFormatKnown = 2;
 
     private sealed record ConvertPlanSave(
         string Id,
@@ -30,25 +34,48 @@ internal sealed partial class GatewayRegistry
         string Checksum
     );
 
-    private sealed record ConvertedSave(
-        string Id,
-        string File,
-        string Checksum,
-        long Size,
-        int Entities,
-        long[] Members,
-        double[][] MemberSpheres
-    );
+    private sealed record ConvertedSave(string Id, ulong Partition, int Entities);
 
-    private sealed record ConvertResult(bool DryRun, ConvertedSave[] Saves, string[] Problems);
+    private sealed record ConvertResult(
+        bool DryRun,
+        int Format,
+        ConvertedSave[] Saves,
+        string[] Problems
+    );
 
     private sealed record ConvertedUnit(
         long Unit,
         ulong Partition,
         long[] Grids,
+        long[] Members,
+        int Entities,
         double[] Sphere,
         string Body,
+        bool Replace = false,
+        string? Profiles = null,
         string? Respawns = null
+    );
+
+    /// <summary>A character body to-units found: <c>Kind</c> seated (in <c>Seat</c>), aboard (rides a grid unit) or
+    /// lone (its own unit).</summary>
+    internal sealed record ConvertedCharacter(
+        long Entity,
+        long Identity,
+        long Unit,
+        string Kind,
+        long Seat,
+        double[] At
+    );
+
+    /// <summary>SE-2944: what the World Authority's ledgers need of a converted unit while it is offline, from the
+    /// offline partition rows' per-grid facts (SE-2941's UnitLedger). Null fields are unknown: the owner reports them
+    /// once the unit is loaded.</summary>
+    internal sealed record ConvertedLedger(
+        long Unit,
+        string? Usage,
+        string? SafeZones,
+        string? Antennas,
+        double[][] Spheres
     );
 
     private static readonly JsonSerializerOptions ConvertJson = new()
@@ -75,7 +102,7 @@ internal sealed partial class GatewayRegistry
             throw new InvalidOperationException(
                 "The registry has no clean shutdown: stop the cluster before converting it"
             );
-        if (state.UnitFormat != 0)
+        if (state.UnitFormat >= 2)
             throw new InvalidOperationException(
                 $"The registry is already in unit format {state.UnitFormat}"
             );
@@ -118,15 +145,52 @@ internal sealed partial class GatewayRegistry
                 )
             );
         }
+        // Format 1: the units take loose entities of the partitions left, so to-units needs their bodies.
+        string? unitsFile = null;
+        if (state.UnitFormat == 1)
+        {
+            unitsFile = Path.GetFileName(planPath) + ".units.jsonl";
+            using var lines = new StreamWriter(
+                Path.Combine(Path.GetDirectoryName(Path.GetFullPath(planPath))!, unitsFile)
+            );
+            foreach (UnitRow row in state.Units.Values.OrderBy(row => row.Unit))
+            {
+                if (!state.UnitSaves.TryGetValue(row.Unit, out UnitSave? save))
+                {
+                    problems.Add($"unit {row.Unit}: no auto-save");
+                    continue;
+                }
+                if (!row.Offline)
+                    problems.Add($"unit {row.Unit}: not offline at the clean stop");
+                lines.WriteLine(
+                    JsonSerializer.Serialize(
+                        new
+                        {
+                            row.Unit,
+                            Sphere = row.Sphere ?? save.Sphere,
+                            save.Body,
+                            // A format 1 body holds its grids only.
+                            Entities = save.Grids,
+                        }
+                    )
+                );
+            }
+        }
         File.WriteAllText(
             planPath,
             JsonSerializer.Serialize(
-                new { saves, problems },
+                new
+                {
+                    format = state.UnitFormat,
+                    unitsFile,
+                    saves,
+                    problems,
+                },
                 new JsonSerializerOptions { WriteIndented = true }
             )
         );
         Console.WriteLine(
-            $"plan: {saves.Count} saves ({saves.Count(x => x.Offline)} offline, {empty} empty skipped), {problems.Count} problems -> {planPath}"
+            $"plan: {saves.Count} saves ({saves.Count(x => x.Offline)} offline, {empty} empty skipped), unit format {state.UnitFormat} ({state.Units.Count} units), {problems.Count} problems -> {planPath}"
         );
         foreach (string problem in problems)
             Console.Error.WriteLine("problem: " + problem);
@@ -135,24 +199,50 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>SE-2911: a converted unit's respawn points: the grid half's, each replaced by the point its offline
     /// partition captured when there is one (that one knows power and oxygen).</summary>
-    private static string? UnitPoints(
-        string? converted,
-        Dictionary<long, System.Text.Json.Nodes.JsonNode> captured
-    )
+    private static string? UnitPoints(string? converted, Dictionary<long, JsonNode> captured)
     {
-        if (
-            converted is not { Length: > 2 }
-            || System.Text.Json.Nodes.JsonNode.Parse(converted)
-                is not System.Text.Json.Nodes.JsonArray points
-        )
+        if (converted is not { Length: > 2 } || JsonNode.Parse(converted) is not JsonArray points)
             return null;
-        return new System.Text.Json.Nodes.JsonArray([
+        return new JsonArray([
             .. points.Select(point =>
                 (
                     captured.TryGetValue(RespawnEntityOf(point), out var known) ? known : point
                 )?.DeepClone()
             ),
         ]).ToJsonString();
+    }
+
+    /// <summary>
+    /// SE-2944: the ledgers of a unit from what the offline partition rows knew of its grids at the freeze. Usage and
+    /// safe zones are null when any grid's are unknown (a row from an older node, or a grid of an online partition);
+    /// antennas are the rows' entries of its grids.
+    /// </summary>
+    private static ConvertedLedger UnitLedgerOf(
+        ConvertedUnit unit,
+        Dictionary<long, (OfflineGrid? Grid, double[]? Sphere)> grids,
+        Dictionary<long, List<JsonNode>> antennas
+    )
+    {
+        OfflineGrid[]? known = unit.Grids.All(id => grids.GetValueOrDefault(id).Grid != null)
+            ? [.. unit.Grids.Select(id => grids[id].Grid!)]
+            : null;
+        OfflineUsage[]? usage = OfflineUsage.Total(known);
+        OfflineSafeZone[]? zones = OfflineSafeZone.All(known);
+        JsonNode[] entries =
+        [
+            .. unit.Grids.SelectMany(id => antennas.GetValueOrDefault(id) ?? []).Select(x => x.DeepClone()),
+        ];
+        return new ConvertedLedger(
+            unit.Unit,
+            usage == null ? null : JsonSerializer.Serialize(usage),
+            zones == null ? null : JsonSerializer.Serialize(zones),
+            entries.Length == 0 ? null : new JsonArray(entries).ToJsonString(),
+            [
+                .. unit.Grids.Select(id => grids.GetValueOrDefault(id).Sphere)
+                    .Where(sphere => sphere is { Length: 4 })
+                    .Select(sphere => sphere!),
+            ]
+        );
     }
 
     private static int ConvertApply(RegistryStore store, RegistryState state, string output)
@@ -164,6 +254,10 @@ internal sealed partial class GatewayRegistry
             ) ?? throw new InvalidDataException("No result.json in " + output);
         if (result.DryRun)
             throw new InvalidOperationException("The output is a dry run's");
+        if (result.Format != 2)
+            throw new InvalidOperationException(
+                "The output is not unit format 2: run this build's MagnetarWorld to-units"
+            );
         if (result.Problems.Length != 0)
             throw new InvalidOperationException(
                 "The grid half reported problems; fix them first: "
@@ -174,75 +268,63 @@ internal sealed partial class GatewayRegistry
             if (!state.Saves.ContainsKey(converted.Id))
                 throw new InvalidOperationException(converted.Id + " is no longer catalogued");
 
-        // SE-2911: the respawn points the offline partitions captured, by medical room: the units their grids become
-        // take them over, and the rows keep only the points of the members left.
-        var captured = new Dictionary<long, System.Text.Json.Nodes.JsonNode>();
+        // What the offline rows captured at the freeze, by grid: the units their grids become take it over.
+        var captured = new Dictionary<long, JsonNode>();
+        var grids = new Dictionary<long, (OfflineGrid? Grid, double[]? Sphere)>();
+        var antennas = new Dictionary<long, List<JsonNode>>();
         foreach (OfflinePartition row in state.OfflinePartitions.Values)
-            if (
-                row.RespawnPoints is { Length: > 2 }
-                && System.Text.Json.Nodes.JsonNode.Parse(row.RespawnPoints)
-                    is System.Text.Json.Nodes.JsonArray points
-            )
-                foreach (System.Text.Json.Nodes.JsonNode? point in points)
+        {
+            if (row.RespawnPoints is { Length: > 2 } && JsonNode.Parse(row.RespawnPoints) is JsonArray points)
+                foreach (JsonNode? point in points)
                     if (point != null)
                         captured[RespawnEntityOf(point)] = point;
-
-        int files = 0,
-            dropped = 0;
-        foreach (ConvertedSave converted in result.Saves)
-        {
-            SaveRegistration save = state.Saves[converted.Id];
-            byte[] bytes = File.ReadAllBytes(Path.Combine(output, "saves", converted.File));
-            var rewritten = new HashSet<string>();
-            foreach (string location in save.Locations.Where(File.Exists))
-            {
-                string temporary = location + ".convert-" + Guid.NewGuid().ToString("N");
-                File.WriteAllBytes(temporary, bytes);
-                File.Move(temporary, location, overwrite: true);
-                rewritten.Add(location);
-            }
-            if (rewritten.Count == 0)
-                throw new InvalidOperationException(
-                    converted.Id + ": no location of it exists here"
-                );
-            files += rewritten.Count;
-            // A copy this host can't reach still holds the grids: it is no longer a copy of the save.
-            dropped += save.Locations.Count - rewritten.Count;
-            state.Saves[converted.Id] = save with
-            {
-                Locations = rewritten,
-                Checksum = converted.Checksum,
-                SizeBytes = converted.Size,
-                Entities = converted.Entities,
-                // The characters' home stamps stay valid: characters keep their partitions.
-                HomeStamps = save.HomeStamps,
-                LocationHolders = save
-                    .LocationHolders.Where(pair => rewritten.Contains(pair.Key))
-                    .ToDictionary(),
-            };
-            if (
-                state.OfflinePartitions.Values.FirstOrDefault(row =>
-                    $"{row.Save.Partition}:{row.Save.Generation}:{row.Save.Sequence}"
-                    == converted.Id
-                ) is
-                { } offline
-            )
-            {
-                var left = converted.Members.ToHashSet();
-                offline.Members = converted.Members;
-                offline.MemberSpheres = converted.MemberSpheres;
-                offline.Grids = offline.Grids?.Where(grid => left.Contains(grid.Id)).ToArray();
-                offline.RespawnPoints = PointsOfGrids(offline.RespawnPoints, left);
-            }
+            for (int i = 0; i < row.Members.Length; i++)
+                grids[row.Members[i]] = (null, i < row.MemberSpheres.Length ? row.MemberSpheres[i] : null);
+            foreach (OfflineGrid grid in row.Grids ?? [])
+                grids[grid.Id] = (grid, grids.GetValueOrDefault(grid.Id).Sphere);
+            if (row.Antennas is { Length: > 2 } && JsonNode.Parse(row.Antennas) is JsonArray entries)
+                foreach (JsonNode? entry in entries)
+                    if (entry?["GridEntityId"]?.GetValue<long>() is long id and not 0)
+                        (antennas.TryGetValue(id, out var list) ? list : antennas[id] = []).Add(entry);
         }
 
-        long units = 0;
+        long added = 0,
+            replaced = 0,
+            withProfiles = 0,
+            ledgersKnown = 0;
         long wall = DateTime.UtcNow.Ticks;
+        var ledgers = new List<ConvertedLedger>();
         foreach (string line in File.ReadLines(Path.Combine(output, "units.jsonl")))
         {
             ConvertedUnit unit =
                 JsonSerializer.Deserialize<ConvertedUnit>(line, ConvertJson)
                 ?? throw new InvalidDataException("Empty unit line");
+            byte[] body = Convert.FromBase64String(unit.Body);
+            string sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(body));
+            if (unit.Replace)
+            {
+                // A format 1 unit that took loose entities: the same unit, a newer save.
+                if (
+                    !state.Units.TryGetValue(unit.Unit, out UnitRow? row)
+                    || !state.UnitSaves.TryGetValue(unit.Unit, out UnitSave? old)
+                )
+                    throw new InvalidOperationException($"Unit {unit.Unit} to extend has no row");
+                state.UnitSaves[unit.Unit] = new UnitSave
+                {
+                    Unit = unit.Unit,
+                    Node = old.Node,
+                    Epoch = old.Epoch,
+                    Stamp = old.Stamp + 1,
+                    WallTicks = wall,
+                    Grids = unit.Grids.Length,
+                    Body = unit.Body,
+                    Sha256 = sha256,
+                    Profiles = old.Profiles,
+                    Sphere = old.Sphere,
+                };
+                replaced++;
+                continue;
+            }
             if (state.Units.ContainsKey(unit.Unit))
                 throw new InvalidOperationException("Unit " + unit.Unit + " exists already");
             state.Units[unit.Unit] = new UnitRow
@@ -256,7 +338,7 @@ internal sealed partial class GatewayRegistry
                 Sphere = unit.Sphere,
                 RespawnPoints = UnitPoints(unit.Respawns, captured),
             };
-            byte[] body = Convert.FromBase64String(unit.Body);
+            // A unit's resume credits the offline interval from the profiles of an offline save (SE-2880).
             state.UnitSaves[unit.Unit] = new UnitSave
             {
                 Unit = unit.Unit,
@@ -266,19 +348,101 @@ internal sealed partial class GatewayRegistry
                 WallTicks = wall,
                 Grids = unit.Grids.Length,
                 Body = unit.Body,
-                Sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(body)),
+                Sha256 = sha256,
+                Profiles = unit.Profiles,
                 Sphere = unit.Sphere,
             };
-            units++;
+            if (unit.Profiles != null)
+                withProfiles++;
+            if (unit.Grids.Length != 0)
+            {
+                ConvertedLedger ledger = UnitLedgerOf(unit, grids, antennas);
+                if (ledger.Usage != null)
+                    ledgersKnown++;
+                ledgers.Add(ledger);
+            }
+            added++;
         }
+        KeepLedgers(state, ledgers);
+        ConvertedCharacter[] characters =
+        [
+            .. File.ReadLines(Path.Combine(output, "characters.jsonl"))
+                .Select(line =>
+                    JsonSerializer.Deserialize<ConvertedCharacter>(line, ConvertJson)
+                    ?? throw new InvalidDataException("Empty character line")
+                ),
+        ];
+        int routed = KeepCharacters(state, characters);
+        (int partitions, int archived) = RetireAllPartitions(store, state);
+
         // A converted world's grids are all offline units: placement loads them near players.
         state.HandoverConfig["unit.placement"] = "true";
-        state.UnitFormat = 1;
+        int from = state.UnitFormat;
+        state.UnitFormat = 2;
         store.Write(state);
         store.Checkpoint();
         Console.WriteLine(
-            $"applied: {units} offline units, {result.Saves.Length} partition saves rewritten ({files} files, {dropped} unreachable copies dropped), unit format 1, unit.placement on"
+            $"applied (unit format {from} -> 2): {added} offline units added ({withProfiles} with offline profiles, "
+                + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, "
+                + $"{characters.Length} characters ({routed} homes), {partitions} partition rows removed, "
+                + $"{archived} partition saves archived, unit.placement on"
         );
         return 0;
+    }
+
+    /// <summary>
+    /// SE-2944: no partition is left. Every partition row goes, with its weight and handover block; every catalogued
+    /// partition save moves to the archive with a stamp, as <see cref="ArchiveRetired"/> moves a retired partition's
+    /// (its files stay, and Rehydrate still finds it); the offline rows, the client routes and the shutdown manifests'
+    /// entries are cleared, so the next start is warm with no partition to load. Returns the rows and saves.
+    /// </summary>
+    private static (int Partitions, int Saves) RetireAllPartitions(RegistryStore store, RegistryState state)
+    {
+        int partitions = state.Partitions.Count;
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        int archived = 0;
+        foreach (
+            IGrouping<ulong, KeyValuePair<string, SaveRegistration>> partition in state
+                .Saves.ToArray()
+                .GroupBy(pair => pair.Value.SaveId.Partition)
+        )
+        {
+            foreach ((string key, SaveRegistration save) in partition)
+            {
+                store.Archive(
+                    partition.Key,
+                    key,
+                    save.SaveId.Generation,
+                    save.Locations.Count != 0,
+                    save,
+                    typeof(SaveRegistration)
+                );
+                state.Saves.Remove(key);
+                archived++;
+            }
+            store.Stamp(partition.Key, now);
+        }
+        state.Partitions.Clear();
+        state.PartitionWeights.Clear();
+        state.HandoverBlocks.Clear();
+        state.OfflinePartitions.Clear();
+        state.ClientPartitions.Clear();
+        if (state.CleanShutdown != null)
+            state.CleanShutdown = state.CleanShutdown with { Manifest = [] };
+        if (state.LastShutdown != null)
+            state.LastShutdown = state.LastShutdown with { Manifest = [] };
+        return (partitions, archived);
+    }
+
+    /// <summary>SE-2944: the converted units' ledgers.</summary>
+    // TODO(SE-2941): into RegistryState.UnitLedgers once that table is on this branch.
+    private static void KeepLedgers(RegistryState state, List<ConvertedLedger> ledgers) { }
+
+    /// <summary>SE-2944: the character bodies found. Returns the homes that point at one.</summary>
+    // TODO(SE-2940): CharacterUnits rows once that table is on this branch.
+    private static int KeepCharacters(RegistryState state, ConvertedCharacter[] characters)
+    {
+        HashSet<long> bodies = characters.Select(x => x.Entity).ToHashSet();
+        return state.CharacterHomes.Values.Count(home => bodies.Contains(home.Entity));
     }
 }
