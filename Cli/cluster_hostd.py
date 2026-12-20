@@ -367,7 +367,10 @@ def start_region_relay(cluster: cl.Cluster, root: Path, host: str, log=print) ->
     argv = [sys.executable, str(Path(cl.__file__).with_name("gateway_supervisor.py")), str(cluster.gateway_rs_binary()),
             "--ipc", f"tcp://{entry['ipcListen']}", "--gateway-id", host, "--region", entry["region"],
             "--ipc-dead-seconds", f"{link['deadSeconds']:g}"]
-    env = {**os.environ, "CLUSTER_RELAY_TOKEN": token}
+    # SE-2104: a Steam login token allows one logon at a time and belongs to the main relay; a region relay logs
+    # on anonymously (gateway-rs ignores the token there too).
+    env = {key: value for key, value in os.environ.items() if key != "CLUSTER_STEAM_LOGIN_TOKEN"}
+    env["CLUSTER_RELAY_TOKEN"] = token
     env.setdefault("ERROR_REPORTING_DIRECTORY", str(root / "diagnostics/runs/region-relay"))
     process = cluster._spawn("region-relay", argv, env)
     (root / REGION_RELAY_PID).write_text(f"{process.pid}\n")
