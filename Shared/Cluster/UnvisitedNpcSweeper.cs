@@ -354,9 +354,9 @@ internal static class UnvisitedNpcSweeper
                 keepBlocks,
                 out List<MyCubeGrid> group
             );
-            holders ??= partitions.Holders();
+            holders ??= UnitHolders.With(partitions.Holders());
             ulong partition = holders.TryGetValue(grid.EntityId, out ulong holder) ? holder : 0;
-            if (blocker == null && (partition == 0 || !persistence.OwnsPartition(partition)))
+            if (blocker == null && !UnitHolders.Owns(persistence, partition))
                 blocker = "partition not owned here";
             if (
                 blocker == null
@@ -391,7 +391,10 @@ internal static class UnvisitedNpcSweeper
             HashSet<long> closing = list.SelectMany(x => x.Group)
                 .Select(x => x.EntityId)
                 .ToHashSet();
-            bool emptied = partitions.Peek(partition).Members.All(closing.Contains);
+            // SE-2941: a unit has no partition to empty; the unit service keeps its grids.
+            bool emptied =
+                !UnitHolders.IsUnit(partition)
+                && partitions.Peek(partition).Members.All(closing.Contains);
             // An emptied partition is never saved again, so its newest save would still hold the grids: it has to be
             // released with an empty Final, as GridDeleteService does. Not possible right now: the next pass.
             if (emptied && persistence.EmptyReleaseBlocker(partition) is { } release)
@@ -425,7 +428,7 @@ internal static class UnvisitedNpcSweeper
                 Console.WriteLine(
                     string.Format(
                         CultureInfo.InvariantCulture,
-                        "[ClusterPlugin] npc sweep removed grid {0} '{1}' ({2} grid(s), {3} blocks) at {4:F0},{5:F0},{6:F0} in partition {7}: "
+                        "[ClusterPlugin] npc sweep removed grid {0} '{1}' ({2} grid(s), {3} blocks) at {4:F0},{5:F0},{6:F0} in {7}: "
                             + "unvisited {8:F0}s, gap {9}, kind {12}, installation {14}; {10} removed since start, {11} in gaps, "
                             + "{13} unowned, {15} by the installation rule",
                         root.EntityId,
@@ -435,7 +438,7 @@ internal static class UnvisitedNpcSweeper
                         position.X,
                         position.Y,
                         position.Z,
-                        partition,
+                        UnitHolders.Label(partition),
                         seconds,
                         gap.ToString().ToLowerInvariant(),
                         m_removedTotal,

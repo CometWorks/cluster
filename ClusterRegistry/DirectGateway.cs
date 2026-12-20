@@ -8272,6 +8272,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
+                && path.Equals("/registry/unit-ledgers", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                HandleUnitLedgers(context);
+                return;
+            }
+            if (
+                _registry != null
                 && path.StartsWith("/registry/units", StringComparison.OrdinalIgnoreCase)
             )
             {
@@ -8664,7 +8672,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         _lastPartitionReports,
                         _registry.OfflinePartitions(0).Partitions,
                         _registry.LivePartitions(),
-                        _voxelResetMemory
+                        _voxelResetMemory,
+                        _registry.UnitOccupants()
                     ),
                     redact: false
                 );

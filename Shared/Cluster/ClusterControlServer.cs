@@ -3292,7 +3292,14 @@ internal sealed partial class ClusterControlServer
                 string membership = Invoke(() =>
                 {
                     ulong found = PartitionOfEntity(memberEntity);
-                    return "{\"entity\":" + memberEntity + ",\"partition\":" + found + "}";
+                    // SE-2941: a unit grid is in no partition; the remote pull summons its unit instead.
+                    return "{\"entity\":"
+                        + memberEntity
+                        + ",\"partition\":"
+                        + found
+                        + ",\"unit\":"
+                        + UnitService.UnitOf(memberEntity)
+                        + "}";
                 });
                 Write(
                     context,

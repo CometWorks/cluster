@@ -147,7 +147,10 @@ internal static class WreckageCleaner
                 due.Count - MaxRemovalsPerPass;
             due = due.OrderByDescending(x => x.Clear).Take(MaxRemovalsPerPass).ToList();
         }
-        Dictionary<long, ulong> holders = partitions.Holders();
+        Dictionary<long, ulong> holders = UnitHolders.With(
+            partitions.Holders(),
+            due.SelectMany(x => x.Group).Select(x => x.EntityId)
+        );
         foreach (
             var byPartition in due.GroupBy(x =>
                 holders.TryGetValue(x.Root.EntityId, out ulong holder) ? holder : 0
@@ -167,7 +170,9 @@ internal static class WreckageCleaner
                 skips[blocker] = skips.GetValueOrDefault(blocker) + list.Count;
                 continue;
             }
-            bool emptied = Empties(partitions, partition, list.SelectMany(x => x.Group));
+            bool emptied =
+                !UnitHolders.IsUnit(partition)
+                && Empties(partitions, partition, list.SelectMany(x => x.Group));
             if (emptied && persistence.EmptyReleaseBlocker(partition) is { } release)
             {
                 skips["empties partition and " + release] = list.Count;
@@ -479,7 +484,7 @@ internal static class WreckageCleaner
         PartitionPersistence persistence
     )
     {
-        if (partition == 0 || !persistence.OwnsPartition(partition))
+        if (!UnitHolders.Owns(persistence, partition))
             return "partition not owned here";
         foreach (List<MyCubeGrid> group in groups)
             if (
@@ -522,7 +527,7 @@ internal static class WreckageCleaner
             string.Format(
                 CultureInfo.InvariantCulture,
                 "[ClusterPlugin] wreck cleanup removed grid {0} '{1}' ({2} grid(s), {3} blocks, {4} not cheap, kind {5}) at {6:F0},{7:F0},{8:F0} "
-                    + "in partition {9}: {10}, regime {11}, clear {12:F0}s; {13} removed since start, {14} near players, {15} before offline",
+                    + "in {9}: {10}, regime {11}, clear {12:F0}s; {13} removed since start, {14} near players, {15} before offline",
                 root.EntityId,
                 name,
                 group.Count,
@@ -532,7 +537,7 @@ internal static class WreckageCleaner
                 position.X,
                 position.Y,
                 position.Z,
-                partition,
+                UnitHolders.Label(partition),
                 cause,
                 m_aggressive ? "aggressive" : "normal",
                 clearSeconds,

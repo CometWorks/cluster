@@ -107,6 +107,11 @@ and an admin token, and the rig also checks that no node refused a ghost call fo
 the medical room of a unit: offline, simulated on the other node, switched off, and pinned to the other node. The
 first two check that the player is alive on its own node within 10 s; the last two that the node gives the request up
 and shows the respawn screen again.
+`python Test/unit_services_scenario.py [--cases ...]` (P2-UNIT-SERVICES, SE-2941) checks that the cluster services
+see units: an offline unit's PCU, antenna, safe zone and jump obstacle box stay at the World Authority, a ghost or
+shadow adds nothing to its owner's PCU, contract offers live only on the simulating node and move with a flip, a ghost
+can't be stored in ship storage, the wreckage cleaner removes a unit wreck on its owner node, and `/partition-of`
+names the unit of a unit grid.
 `python Test/convert_units_scenario.py` (P2-UNIT-CONVERT, SE-2882) stops a cluster with two such stations, one with a
 rotor, converts it (plan, a dry run, `to-units`, apply) and starts it again: both stations are offline units that no
 node holds, a second conversion is refused, and a load builds both grids of the rotor station on node-2, which runs on
@@ -243,6 +248,7 @@ Nothing here names a host, a user or a path outside the repository: everything h
 | `coverage.py` | which `TestPlan.md` ids are native, retired, a plan gap, or need a host capability this host lacks |
 | `soak_1149.py` | SE-1149, run by hand: a regular node's live heap and live grid count under handover churn, with a gcdump of both nodes every `SOAK_DUMP_EVERY` seconds. `SOAK_MODE` picks clientless ping-pong (default), client traversals or antenna proxies. `SOAK_TOOLCORE=on\|off` adds the ToolCore mod with `RespectPlayerMaxPCU` on (red: every grid a handover brought in stays alive) or off (green: the live grids stay at the spawned ones) |
 | `mixed_bench.py` | SE-2094, the precondition of an online roll-out: `--old A --new B` compares the two packages' compatibility contracts (`Docs/Compatibility.md`), then runs both builds in one cluster: handovers and crash recovery between nodes on different builds, the World Authority on one build with nodes on the other. Prints `MIXED-BUILD PASS\|FAIL <result file>` |
+| `to_vanilla_units.py` | SE-2941, standalone (no cluster): `MagnetarWorld to-vanilla --units` on a `to-bulk` world whose grid 0 is also a unit save, renamed and moved. Passes when the export without units has the partition copy, the one with units has only the unit's copy and reports both partition copies as stale, and a torn unit save falls back to the partition copy with exit 5 |
 | `to_vanilla_memory.py` | SE-2277/SE-2278, standalone (no cluster): `MagnetarWorld to-vanilla` on a world grown by `to-bulk` to 2 million blocks in 100 partitions plus a stale copy of each, under a 384 MiB GC heap limit. Passes when every entity comes out with peak RSS under 768 MiB, a torn newest save falls back to the older copy with exit 5, and a partition too big for the heap fails the run (no exit 0 or 5, no world left behind) |
 | `nas_smoke.py`, `probe_lab.py` | manual tools: connect+spawn against a deployed cluster; movement probe lab |
 
