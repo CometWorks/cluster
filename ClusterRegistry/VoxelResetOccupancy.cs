@@ -38,6 +38,18 @@ internal sealed record VoxelResetOccupancy(
         bool Offline,
         double[][] Spheres,
         double? Envelope,
+        bool Fast,
+        long Unit = 0
+    );
+
+    /// <summary>SE-2941: a unit as the occupancy counts it. Sphere is [x, y, z, r]: where its owner last reported it,
+    /// or its parked sphere when it is offline; null while the Gateway knows no position of it. Node is the owner, null
+    /// for an offline unit.</summary>
+    internal readonly record struct UnitOccupant(
+        long Unit,
+        string? Node,
+        bool Offline,
+        double[]? Sphere,
         bool Fast
     );
 
@@ -87,11 +99,12 @@ internal sealed record VoxelResetOccupancy(
         (DateTime At, (string Node, PartitionReport Report)[] Reports)? pass,
         IEnumerable<OfflinePartition> offline,
         IEnumerable<LivePartition> livePartitions,
-        Memory memory
+        Memory memory,
+        IEnumerable<UnitOccupant>? units = null
     )
     {
         lock (memory)
-            return BuildLocked(now, pass, offline, livePartitions, memory);
+            return BuildLocked(now, pass, offline, livePartitions, memory, units ?? []);
     }
 
     private static VoxelResetOccupancy BuildLocked(
@@ -99,7 +112,8 @@ internal sealed record VoxelResetOccupancy(
         (DateTime At, (string Node, PartitionReport Report)[] Reports)? pass,
         IEnumerable<OfflinePartition> offline,
         IEnumerable<LivePartition> livePartitions,
-        Memory memory
+        Memory memory,
+        IEnumerable<UnitOccupant> units
     )
     {
         if (pass is not { } reports)
@@ -224,5 +238,43 @@ internal sealed partial class GatewayRegistry
                     x.Value.Recovering
                 ))
                 .ToArray();
+    }
+}
+
+internal sealed partial class GatewayRegistry
+{
+    /// <summary>SE-2941: every unit with where it is: an online one where its owner last reported it (the newest report,
+    /// however old: its grids may be there still), else its parked sphere; an offline one at its parked sphere.</summary>
+    public VoxelResetOccupancy.UnitOccupant[] UnitOccupants()
+    {
+        lock (_lock)
+            return
+            [
+                .. _state.Units.Values.Select(row =>
+                    row.Offline
+                        ? new VoxelResetOccupancy.UnitOccupant(
+                            row.Unit,
+                            null,
+                            true,
+                            row.Sphere,
+                            false
+                        )
+                    : _unitPlaces.TryGetValue(row.Unit, out var place)
+                        ? new VoxelResetOccupancy.UnitOccupant(
+                            row.Unit,
+                            row.Owner.Node,
+                            false,
+                            [place.Place.X, place.Place.Y, place.Place.Z, place.Place.Radius],
+                            place.Place.Fast
+                        )
+                    : new VoxelResetOccupancy.UnitOccupant(
+                        row.Unit,
+                        row.Owner.Node,
+                        false,
+                        row.Sphere,
+                        false
+                    )
+                ),
+            ];
     }
 }

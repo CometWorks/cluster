@@ -94,7 +94,8 @@ internal sealed partial class DirectGateway
                     pass,
                     registry.OfflinePartitions(0).Partitions,
                     registry.LivePartitions(),
-                    _voxelResetMemory
+                    _voxelResetMemory,
+                    registry.UnitOccupants()
                 ),
                 // A registry is built only with an admission (the constructor).
                 _options.Admission!.SyncDistance,

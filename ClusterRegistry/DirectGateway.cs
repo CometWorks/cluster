@@ -8664,7 +8664,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         _lastPartitionReports,
                         _registry.OfflinePartitions(0).Partitions,
                         _registry.LivePartitions(),
-                        _voxelResetMemory
+                        _voxelResetMemory,
+                        _registry.UnitOccupants()
                     ),
                     redact: false
                 );
