@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using Sandbox.Game.Entities;
 using VRage.Game;
+using VRage.ObjectBuilders;
 
 namespace ClusterPlugin;
 
@@ -21,6 +22,9 @@ internal static partial class GhostGrids
     {
         public long Epoch;
         public MyObjectBuilder_CubeGrid[] Builders;
+
+        /// <summary>SE-2939: the loose entities the unit adopted; only its save carries them.</summary>
+        public MyObjectBuilder_EntityBase[] Loose;
         public long Stamp;
         public long Wall;
 
@@ -71,12 +75,16 @@ internal static partial class GhostGrids
     }
 
     /// <summary>Game thread: takes the final state of every simulated unit not taken yet and (re)sends what is not kept.
-    /// A unit with a save still out waits for the next pass, a second later.</summary>
+    /// A unit with a save still out waits for the next pass, a second later, and so does every unit while a regroup is
+    /// on its way: its merge or split changes which grids each unit holds (no new one starts once the pass began,
+    /// <see cref="TickLifecycle"/>).</summary>
     private static void FinalPass()
     {
-        bool waiting = false;
+        bool waiting = Volatile.Read(ref m_regrouping) != 0;
         foreach ((long unit, long epoch) in UnitService.Owned())
         {
+            if (waiting)
+                break;
             if (FinalSaves.ContainsKey(unit))
                 continue;
             if (!Saving.TryAdd(unit, true))
@@ -89,12 +97,15 @@ internal static partial class GhostGrids
             Saving.TryRemove(unit, out _);
             if (builders.Length == 0)
                 continue;
+            MyObjectBuilder_EntityBase[] loose = CaptureLoose(unit);
             CloseNow(grids);
+            CloseLoose(unit);
             UnitService.SetUnitGrids(unit, Array.Empty<long>());
             FinalSaves[unit] = new FinalSave
             {
                 Epoch = epoch,
                 Builders = builders,
+                Loose = loose,
                 Stamp = NextStamp(),
                 Wall = DateTime.UtcNow.Ticks,
             };
@@ -138,7 +149,8 @@ internal static partial class GhostGrids
                 else if (!UnitService.Owned().Contains((unit, final.Epoch)))
                     Volatile.Write(ref final.Done, 2);
                 Volatile.Write(ref final.Writing, 0);
-            }
+            },
+            loose: final.Loose
         );
     }
 }

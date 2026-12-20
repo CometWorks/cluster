@@ -586,11 +586,19 @@ def case_loose(bench, case: Case) -> None:
     bag = node(bench, N1, f"/bag-test-spawn?{case.point(dy=6)}&count=1", "POST")[
         "bags"
     ][0]
-    body = node(bench, N1, f"/lifecycle-test-body?{case.point(dz=8)}", "POST")
-    case.record("body", body)
+    # Review finding 3: a body rides only the unit it stands on (its grid box grown by 3 m); one 25 m away is a body
+    # alone (SE-2940's own save) and stays on the node when the unit unloads.
+    body = node(bench, N1, f"/lifecycle-test-body?{case.point(dz=2)}", "POST")
+    lone = node(bench, N1, f"/lifecycle-test-body?{case.point(dz=25)}", "POST")
+    case.record("body", {"carried": body, "lone": lone})
+    lone_id = int(lone.get("body") or 0)
 
     def adopted():
-        found = [e for e in near(bench, case.at, 40) if e["type"] != "MyCubeGrid"]
+        found = [
+            e
+            for e in near(bench, case.at, 40)
+            if e["type"] != "MyCubeGrid" and e["id"] != lone_id
+        ]
         kinds = {e["type"] for e in found if e["adoptedBy"] == unit}
         return (
             found
@@ -605,8 +613,18 @@ def case_loose(bench, case: Case) -> None:
             "loose: the unit adopts the floating object, the bag and the body",
         )
     except ClusterError:
-        loose = [e for e in near(bench, case.at, 40) if e["type"] != "MyCubeGrid"]
+        loose = [
+            e
+            for e in near(bench, case.at, 40)
+            if e["type"] != "MyCubeGrid" and e["id"] != lone_id
+        ]
     case.record("adopted", loose)
+    lone_state = state(bench, [lone_id])[lone_id] if lone_id else {}
+    case.check(
+        "a body 25 m from the unit is not adopted",
+        lone_id != 0 and lone_state.get("exists") and lone_state.get("adoptedBy") == 0,
+        json.dumps(lone_state)[:300],
+    )
     listed = members(bench)
     for kind in ("MyFloatingObject", "MyInventoryBagEntity", "MyCharacter"):
         rows_of = [e for e in loose if e["type"] == kind]
@@ -641,6 +659,11 @@ def case_loose(bench, case: Case) -> None:
         "unloaded: the grid and the adopted entities left node-1",
         parked,
         json.dumps({"row": rows(bench)[unit], "near": near(bench, case.at, 40)})[:400],
+    )
+    case.check(
+        "unloaded: the lone body stays on node-1",
+        lone_id != 0 and state(bench, [lone_id])[lone_id]["exists"],
+        str(lone_id),
     )
     bench.cluster.post(f"/registry/units/load?unit={unit}&node={N1}")
     try:

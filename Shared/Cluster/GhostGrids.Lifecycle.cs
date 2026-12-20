@@ -133,7 +133,12 @@ internal static partial class GhostGrids
     {
         if (!LifecycleOn)
             return;
-        if (nowMs < m_nextLifecycleMs || !ClusterRuntime.IsServing)
+        // SE-2942: once the final saves of a stop began, the units' grids and loose entities stay as they were taken.
+        if (
+            nowMs < m_nextLifecycleMs
+            || !ClusterRuntime.IsServing
+            || Volatile.Read(ref m_finalPass) != 0
+        )
             return;
         m_nextLifecycleMs = nowMs + Math.Max(100, ClusterConfig.GetInt("unit.lifecycleMs"));
         AdoptLoose();
@@ -340,6 +345,11 @@ internal static partial class GhostGrids
             if (!response.IsSuccessStatusCode)
                 throw new InvalidOperationException((int)response.StatusCode + " " + answer.Trim());
             Dictionary<long, long> created = UnitRegroupPlanner.CreatedOf(answer);
+            // SE-2942 test seam (unit.regroupHoldMs, default 0): the Registry took the regroup, the node applies it
+            // that much later, for the rig that stops the cluster in between.
+            int hold = ClusterConfig.GetInt("unit.regroupHoldMs");
+            if (hold > 0)
+                Thread.Sleep(hold);
             Post(() => ApplyRegroup(plan, parts, created, why));
         }
         catch (Exception exception)
@@ -445,7 +455,7 @@ internal static partial class GhostGrids
         {
             MyFloatingObject => UnitRegroupPlanner.LooseKind.Floating,
             MyInventoryBagEntity => UnitRegroupPlanner.LooseKind.Bag,
-            MyCharacter => UnitRegroupPlanner.LooseKind.Body,
+            MyCharacter => UnitRegroupPlanner.LooseKind.LoneBody,
             _ => UnitRegroupPlanner.LooseKind.Transient,
         };
 
@@ -453,7 +463,8 @@ internal static partial class GhostGrids
     private static readonly ConcurrentDictionary<long, string> ReportedRiders = new();
 
     /// <summary>Game thread, once a pass: the nearest unit simulated here adopts each floating object, bag and
-    /// logged-off body by <see cref="UnitRegroupPlanner.Ride"/> (review finding 8) and saves it with its grids. A body
+    /// logged-off body it carries (stands on, review finding 3) by <see cref="UnitRegroupPlanner.Ride"/> (review finding 8)
+    /// and saves it with its grids. A body
     /// whose player came back drops out on the next pass. The far riders' positions go to the Registry.</summary>
     private static void AdoptLoose()
     {
@@ -475,6 +486,25 @@ internal static partial class GhostGrids
             if (!KeepsLoose(entity) || entity.MarkedForClose || !entity.Save)
                 continue;
             Vector3D at = entity.PositionComp.GetPosition();
+            if (entity is MyCharacter body)
+            {
+                // Review finding 3: SE-2940's one rule for aboard.
+                long carrier = CharacterUnits.CarrierOf(body);
+                if (
+                    UnitRegroupPlanner.Ride(
+                        carrier != 0
+                            ? UnitRegroupPlanner.LooseKind.CarriedBody
+                            : UnitRegroupPlanner.LooseKind.LoneBody,
+                        0,
+                        0,
+                        looseMeters
+                    ) != UnitRegroupPlanner.LooseRide.Near
+                )
+                    continue;
+                Adopted[entity.EntityId] = carrier;
+                alive.Add(entity.EntityId);
+                continue;
+            }
             (long Unit, Vector3D Center, double Radius) nearest =
                 units.Count == 0
                     ? (0, at, 0)

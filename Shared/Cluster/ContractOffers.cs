@@ -91,6 +91,19 @@ internal static class ContractOffers
         // a copy adopts once it is simulated here (a flip keeps the entity), see Update.
         if (UnitCopy(block))
         {
+            // The node simulated the unit until a flip away: the cluster close of its grid kept the offers here, and
+            // the new owner offers them now. Without this the old owner's ghost offered them a second time.
+            int dropped = 0;
+            foreach (long id in LocalIds(system, block.EntityId))
+                if (system.m_inactiveContracts.ContainsKey(id) && system.RemoveContract(id))
+                    dropped++;
+            if (dropped > 0)
+                Console.WriteLine(
+                    "[ClusterPlugin] contract offers left with the unit block="
+                        + block.EntityId
+                        + " dropped="
+                        + dropped
+                );
             Copies.Add(block);
             return;
         }

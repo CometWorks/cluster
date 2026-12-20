@@ -101,6 +101,11 @@ and an admin token, and the rig also checks that no node refused a ghost call fo
 the medical room of a unit: offline, simulated on the other node, switched off, and pinned to the other node. The
 first two check that the player is alive on its own node within 10 s; the last two that the node gives the request up
 and shows the respawn screen again.
+`python Test/unit_services_scenario.py [--cases ...]` (P2-UNIT-SERVICES, SE-2941) checks that the cluster services
+see units: an offline unit's PCU, antenna, safe zone and jump obstacle box stay at the World Authority, a ghost or
+shadow adds nothing to its owner's PCU, contract offers live only on the simulating node and move with a flip, a ghost
+can't be stored in ship storage, the wreckage cleaner removes a unit wreck on its owner node, and `/partition-of`
+names the unit of a unit grid.
 `python Test/convert_units_scenario.py` (P2-UNIT-CONVERT, SE-2882) stops a cluster with two such stations, one with a
 rotor, converts it (plan, a dry run, `to-units`, apply) and starts it again: both stations are offline units that no
 node holds, a second conversion is refused, and a load builds both grids of the rotor station on node-2, which runs on

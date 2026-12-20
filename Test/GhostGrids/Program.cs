@@ -535,18 +535,17 @@ foreach (
         UnitRegroupPlanner.Ride(kind, distance, 10, 1000);
     var floating = UnitRegroupPlanner.LooseKind.Floating;
     var bag = UnitRegroupPlanner.LooseKind.Bag;
-    var body = UnitRegroupPlanner.LooseKind.Body;
+    var carried = UnitRegroupPlanner.LooseKind.CarriedBody;
+    var lone = UnitRegroupPlanner.LooseKind.LoneBody;
     Check(
-        "within unit.looseMeters every saved kind rides the unit",
+        "within unit.looseMeters a floating object or bag rides the unit",
         R(floating, 900) == UnitRegroupPlanner.LooseRide.Near
-            && R(bag, 900) == UnitRegroupPlanner.LooseRide.Near
-            && R(body, 900) == UnitRegroupPlanner.LooseRide.Near,
+            && R(bag, 900) == UnitRegroupPlanner.LooseRide.Near,
         ""
     );
     Check(
-        "beyond it a bag or body rides at any distance, reported far; a floating object is held unsaved",
+        "beyond it a bag rides at any distance, reported far; a floating object is held unsaved",
         R(bag, 50_000) == UnitRegroupPlanner.LooseRide.Far
-            && R(body, 1500) == UnitRegroupPlanner.LooseRide.Far
             && R(floating, 1500) == UnitRegroupPlanner.LooseRide.Held,
         ""
     );
@@ -554,6 +553,13 @@ foreach (
         "a node with no unit holds everything unsaved; meteors and missiles are never saved",
         R(bag, double.PositiveInfinity) == UnitRegroupPlanner.LooseRide.Held
             && R(UnitRegroupPlanner.LooseKind.Transient, 1) == UnitRegroupPlanner.LooseRide.Never,
+        ""
+    );
+    Check(
+        "a body rides only the unit that carries it; a lone body is SE-2940's, near or far",
+        R(carried, 0) == UnitRegroupPlanner.LooseRide.Near
+            && R(lone, 20) == UnitRegroupPlanner.LooseRide.Never
+            && R(lone, 5000) == UnitRegroupPlanner.LooseRide.Never,
         ""
     );
     double[][] far = UnitRegroupPlanner.FarRiders([(5000.04, 0, 1), (-3000, 10.06, 2.5)]);

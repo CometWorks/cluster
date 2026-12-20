@@ -202,7 +202,14 @@ internal sealed partial class GatewayRegistry
             Profiles = save.Profiles,
             Sphere = save.Sphere,
             Received = save.Received,
+            Regrouped = save.Regrouped,
         };
+
+    private long _lastRegroupId;
+
+    /// <summary>Under the lock: a regroup id, unique to this Registry (wall ticks, kept increasing).</summary>
+    private long NextRegroupId() =>
+        _lastRegroupId = Math.Max(_clock().UtcTicks, _lastRegroupId + 1);
 
     /// <summary>POST /registry/unit-copies/holders: <paramref name="node"/> wrote the copy of the unit's save at
     /// <paramref name="stamp"/> to <paramref name="location"/>. False when the save moved on meanwhile (the node keeps
@@ -380,6 +387,7 @@ internal sealed partial class GatewayRegistry
         int imported = 0,
             older = 0,
             unknown = 0,
+            regrouped = 0,
             corrupt = 0;
         var newest = new Dictionary<long, UnitSave>();
         foreach (string dir in args[1..])
@@ -413,12 +421,20 @@ internal sealed partial class GatewayRegistry
                 Console.Error.WriteLine($"problem: unit {copy.Unit}: no row in the registry");
                 continue;
             }
-            if (
-                state.UnitSaves.TryGetValue(copy.Unit, out UnitSave? stored)
-                && stored.Stamp >= copy.Stamp
-            )
+            state.UnitSaves.TryGetValue(copy.Unit, out UnitSave? stored);
+            if (stored != null && stored.Stamp >= copy.Stamp)
             {
                 older++;
+                continue;
+            }
+            // A merge or split after the backup: the copy holds grids the backup counts in other units (or misses
+            // grids of units the backup has no row for), so the backup's save of the unit stays.
+            if (copy.Regrouped != (stored?.Regrouped ?? 0))
+            {
+                regrouped++;
+                Console.Error.WriteLine(
+                    $"problem: unit {copy.Unit}: regrouped (merged or split) after the backup, the backup's save is kept"
+                );
                 continue;
             }
             copy.Copies = [];
@@ -428,9 +444,9 @@ internal sealed partial class GatewayRegistry
         store.Write(state);
         store.Checkpoint();
         Console.WriteLine(
-            $"unit copies: {imported} imported, {older} not newer than the registry's, {unknown} of unknown units, {corrupt} unreadable"
+            $"unit copies: {imported} imported, {older} not newer than the registry's, {regrouped} regrouped after the backup, {unknown} of unknown units, {corrupt} unreadable"
         );
-        return unknown + corrupt == 0 ? 0 : 1;
+        return unknown + regrouped + corrupt == 0 ? 0 : 1;
     }
 
     /// <summary>The copy's body is the bytes its hash names.</summary>

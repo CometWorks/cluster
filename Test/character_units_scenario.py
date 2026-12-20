@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import signal
 import time
 from datetime import datetime, timezone
 
@@ -42,7 +44,16 @@ from scenarios_wa import _session as _session_of
 from scenarios_wa_ops import _medical_click, _poll, _points, _try
 
 N1, N2, WA = "node-1", "node-2", "wa-1"
-CASES = ["seated", "standing", "alone", "logoff", "respawn"]
+CASES = [
+    "seated",
+    "standing",
+    "alone",
+    "logoff",
+    "respawn",
+    "parked",
+    "hop",
+    "nodeloss",
+]
 CONFIG = {
     "shadow.intervalMs": "500",
     "unit.saveSeconds": "2",
@@ -52,6 +63,7 @@ CONFIG = {
     # The station of the respawn case has no player near: keep placement from unloading it while the run goes on.
     "unit.idleSeconds": "3600",
     "unit.summonSeconds": "60",
+    "character.lostNodeSeconds": "10",
 }
 FOLLOW_SECONDS = 30
 
@@ -373,6 +385,270 @@ def case_respawn(run: Run) -> None:
     run.check(
         "respawn: the client never reconnected", connected_at(run.bench) == before
     )
+
+
+def body_save(bench) -> dict:
+    saves = character_units(bench).get("saves") or []
+    return next((x for x in saves if x.get("Client") == CLIENT_ID), {})
+
+
+def unit_row(bench, grid: int) -> dict:
+    return next(
+        (
+            r
+            for r in _try(bench.cluster.get, "/registry/units") or []
+            if isinstance(r, dict) and r.get("Unit") == grid
+        ),
+        {},
+    )
+
+
+def case_parked(run: Run) -> None:
+    """Log off 20 m from a base, the base unloads, rejoin: the body is a body alone (only a seat or a grid's box + 3 m
+    make a carrier), so it stays in its node's world and the join gets it back (cross-ticket review finding 3).
+    """
+    here = node_of(run.bench)
+    if (_character(run.api) or {}).get("state") == "sitting":
+        run.api.character_use()
+        time.sleep(2)
+    at = (_character(run.api) or {}).get("position")
+    spawned = run.bench.cluster.node(
+        here,
+        f"/shadow-test-spawn?x={at[0] + 200}&y={at[1]}&z={at[2]}&owner=0",
+        "POST",
+    )
+    base = spawned["grid"]
+    run.bench.cluster.post(f"/registry/units/create?unit={base}&node={here}")
+    wait_until(
+        lambda: unit_owner(run.bench, base) == here, 30, f"the base is a unit of {here}"
+    )
+    character = (
+        _try(run.bench.cluster.node, here, f"/respawn-test-player?userId={CLIENT_ID}")
+        or {}
+    ).get("character") or 0
+    # The base's centre is 200 m out; 170 m along puts the body some 20 m off its blocks.
+    run.bench.cluster.node(
+        here,
+        f"/test-position?entity={character}&relativeTo={character}&x=170",
+        "POST",
+    )
+    _poll(lambda: body_row(run.bench).get("Carrier") == 0, 15)
+    run.bench.kill_client(CLIENT_ID)
+    wait_until(
+        lambda: _session_of(run.bench, CLIENT_ID) is None,
+        60,
+        "the Gateway ends the session",
+    )
+    run.bench.cluster.post(f"/registry/units/unload?unit={base}")
+    unloaded = _poll(lambda: unit_row(run.bench, base).get("Offline") is True, 60)
+    run.snapshot("parked-away")
+    run.check(
+        "parked: the base unloaded with its player logged off 20 m away",
+        bool(unloaded),
+        json.dumps(unit_row(run.bench, base))[:300],
+    )
+    run.check(
+        "parked: the row keeps the body alone on its node",
+        body_row(run.bench).get("Node") == here
+        and body_row(run.bench).get("Carrier") == 0
+        and body_row(run.bench).get("Character") == character,
+        json.dumps(body_row(run.bench)),
+    )
+    run.api = run.bench.start_client(CLIENT_ID)
+    run.bench.wait_spawned(CLIENT_ID)
+    run.snapshot("parked-back")
+    player = _try(
+        run.bench.cluster.node, here, f"/respawn-test-player?userId={CLIENT_ID}"
+    )
+    run.check(
+        "parked: the rejoin got the same body back, alive, on its node",
+        node_of(run.bench) == here
+        and isinstance(player, dict)
+        and player.get("character") == character
+        and player.get("dead") is False,
+        f"session on {node_of(run.bench)}, {json.dumps(player)[:300]}",
+    )
+
+
+def case_hop(run: Run) -> None:
+    """A body alone flies to a unit pinned to the other node: the body and the session move there (SE-2940)."""
+    here = node_of(run.bench)
+    other = N2 if here == N1 else N1
+    if (_character(run.api) or {}).get("state") == "sitting":
+        run.api.character_use()
+        time.sleep(2)
+    at = (_character(run.api) or {}).get("position")
+    # The outpost 400 m along x from the body, so the body's node has its ghost in view.
+    spawned = run.bench.cluster.node(
+        other,
+        f"/shadow-test-spawn?x={at[0] + 400}&y={at[1]}&z={at[2]}&owner=0",
+        "POST",
+    )
+    station = spawned["grid"]
+    run.bench.cluster.post(f"/registry/units/create?unit={station}&node={other}")
+    run.bench.cluster.post(f"/registry/units/pin?unit={station}&node={other}")
+    wait_until(
+        lambda: unit_owner(run.bench, station) == other,
+        30,
+        f"the outpost is a unit of {other}",
+    )
+    try:
+        character = (
+            _try(
+                run.bench.cluster.node, here, f"/respawn-test-player?userId={CLIENT_ID}"
+            )
+            or {}
+        ).get("character") or 0
+        before = connected_at(run.bench)
+        # The flight: the body comes in from 400 m, a step a second (the test can't steer a jetpack).
+        asked = None
+        for x in (100, 100, 100, 60):
+            if asked is None and node_of(run.bench) == other:
+                break
+            # The body may hop before it reaches 30 m: then it is no more on this node.
+            _try(
+                lambda: run.bench.cluster.node(
+                    here,
+                    f"/test-position?entity={character}&relativeTo={character}&x={x}",
+                    "POST",
+                )
+            )
+            time.sleep(1)
+        asked = time.monotonic()
+        moved = _poll(lambda: node_of(run.bench) == other, 30)
+        run.snapshot("hop")
+        run.check(
+            f"hop: the session followed the body to {other}",
+            bool(moved),
+            f"session on {node_of(run.bench)}, {time.monotonic() - asked:.1f} s after the flight ended",
+        )
+        run.check(
+            "hop: the client never reconnected", connected_at(run.bench) == before
+        )
+        player = _try(
+            run.bench.cluster.node, other, f"/respawn-test-player?userId={CLIENT_ID}"
+        )
+        run.check(
+            f"hop: {other} binds the player to the same body",
+            isinstance(player, dict) and player.get("character") == character,
+            json.dumps(player)[:300],
+        )
+        run.check(
+            "hop: the outpost stayed on its node",
+            unit_owner(run.bench, station) == other,
+        )
+        run.check("hop: the client is alive", _character(run.api) is not None)
+    finally:
+        run.bench.cluster.post(f"/registry/units/pin?unit={station}&node=")
+
+
+def case_nodeloss(run: Run) -> None:
+    """A body alone whose node dies comes back from its save on the other node, the same body (SE-2940)."""
+    here = node_of(run.bench)
+    other = N2 if here == N1 else N1
+    player = (
+        _try(run.bench.cluster.node, here, f"/respawn-test-player?userId={CLIENT_ID}")
+        or {}
+    )
+    character = player.get("character") or 0
+    if (_character(run.api) or {}).get("state") == "sitting":
+        run.api.character_use()
+        time.sleep(2)
+    run.bench.cluster.node(
+        here,
+        f"/test-position?entity={character}&relativeTo={character}&x=2000",
+        "POST",
+    )
+    _poll(lambda: body_row(run.bench).get("Carrier") == 0, 30)
+    time.sleep(5)  # a save of the body alone reaches the Registry (unit.saveSeconds)
+    run.bench.record("body-save", body_save(run.bench))
+    saves = (
+        (_try(run.bench.cluster.node, here, "/character-units") or {}).get("counters")
+        or {}
+    ).get("saves")
+    run.check(
+        "nodeloss: the node sent saves of the body alone",
+        bool(saves),
+        f"saves={saves}",
+    )
+    pid = node_pid(run.bench, here)
+    run.check(f"nodeloss: {here} has a process", pid is not None)
+    if pid is None:
+        return
+    # The loss a node crash costs: what the body did since its last save. It moves 100 m right before the kill.
+    run.bench.cluster.node(
+        here,
+        f"/test-position?entity={character}&relativeTo={character}&x=100",
+        "POST",
+    )
+    at_kill = (_character(run.api) or {}).get("position")
+    save = body_save(run.bench)
+    os.kill(pid, signal.SIGKILL)
+    killed_ms = time.time() * 1000
+    run.bench.kill_client(CLIENT_ID)
+    started = time.time()
+    run.api = run.bench.start_client(CLIENT_ID)
+    run.bench.wait_spawned(CLIENT_ID)
+    took = time.time() - started
+    run.snapshot("nodeloss")
+    back = _try(
+        run.bench.cluster.node, other, f"/respawn-test-player?userId={CLIENT_ID}"
+    )
+    run.check(
+        f"nodeloss: the join went to {other}",
+        node_of(run.bench) == other,
+        f"session on {node_of(run.bench)} after {took:.1f} s",
+    )
+    run.check(
+        "nodeloss: the client got the same body back from its save",
+        isinstance(back, dict)
+        and back.get("character") == character
+        and not back.get("dead"),
+        json.dumps(back)[:300],
+    )
+    after = (_character(run.api) or {}).get("position")
+    lost_m = (
+        sum((a - b) ** 2 for a, b in zip(at_kill, after)) ** 0.5
+        if at_kill and after
+        else None
+    )
+    run.bench.record(
+        "nodeloss-loss",
+        {
+            "saveAgeMs": killed_ms - save["At"] if save.get("At") else None,
+            "saveBytes": save.get("Bytes"),
+            "positionLostMeters": lost_m,
+            "atKill": at_kill,
+            "after": after,
+        },
+    )
+    run.check(
+        "nodeloss: the body lost at most one save interval",
+        bool(save.get("At")) and killed_ms - save["At"] <= 3500,
+        f"save {killed_ms - save.get('At', 0):.0f} ms old at the kill, {save.get('Bytes')} bytes, body {lost_m} m from where it was at the kill",
+    )
+    run.check(
+        "nodeloss: the Gateway loaded the save",
+        bool(_lines(run.bench, "gateway", r"loaded from its save")),
+        json.dumps(_lines(run.bench, "gateway", r"character .*(lost node|save)")[-6:])[
+            :600
+        ],
+    )
+
+
+def node_pid(bench, name: str) -> int | None:
+    marker = str(bench.run_root / f"{name}-magnetar")
+    for proc in os.listdir("/proc"):
+        if not proc.isdigit():
+            continue
+        try:
+            with open(f"/proc/{proc}/cmdline", "rb") as handle:
+                cmdline = handle.read().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            continue
+        if "MagnetarInterim.bin" in cmdline.split(" ")[0] and marker in cmdline:
+            return int(proc)
+    return None
 
 
 def run(bench, selected: list[str]) -> None:

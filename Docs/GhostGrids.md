@@ -304,7 +304,8 @@ The services that learned about grids from partitions and offline partitions see
   shadow got, and the old owner writes its offers back into the block and lets them go.
 - Ship storage refuses to store a ghost or shadow, and its sweep of stored ships leaves copies to the unit's owner.
 - Voxel reset and `partitionAt`. Units are occupants: an online unit at its owner's newest reported place, an offline
-  one at its parked sphere. A unit with no known place makes the occupancy incomplete, so the reset waits. `partitionAt`
+  one at its parked sphere, each grown by `unit.looseMeters` for the floating objects and bags the unit adopts, and
+  a 10 m sphere at each of its far riders (`/registry/units/riders`). A unit with no known place makes the occupancy incomplete, so the reset waits. `partitionAt`
   answers a position in an online unit with its owner node and no partition.
 - Cleaners. The wreckage cleaner, the bot ship cleaner, the unvisited NPC sweeper and the drop container removal act on
   a group only when one holder owns it here. A unit this node simulates, outside a flip, is such a holder
@@ -354,8 +355,33 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   reported in the last 5 s: that is a session that hasn't followed its body yet.
 - A join goes to the carrier's owner for a body aboard a unit, else to the row's node, else (dead) to the node the
   player died on. It waits while the body moves with its carrier, until a report newer than the client's last log-off
-  has come in (10 s at most), and while the body's node is lost (120 s; then the default backend). A body aboard an
-  offline unit loads the unit for the join, on the node it was on if that node serves.
+  has come in (10 s at most), and while the body's node is lost (`character.lostNodeSeconds`, 120 s). A body aboard
+  an offline unit loads the unit for the join, on the node it was on if that node serves.
+- No partition holds a character (`PartitionManager.IsMember`). A body aboard a unit lives in the unit's save. A body
+  alone has a save of its own in the Registry (`CharacterSaves`): its node sends the character's builder with its
+  report every `unit.saveSeconds` (120 s), online or not, and at once when the body steps off a unit or its player
+  logs off or on; a death drops it. A node loss costs a body alone at most that interval of what it did, inventory
+  included, the same as a unit's grids. The save is the character's builder XML in base64, a few KB for an empty
+  inventory and tens of KB for a full one, written to `registry.db` (`CharacterSaves`) once per interval for each
+  body alone. The Registry answers a heartbeat with a save, or with a death that drops one, only after the unit saves'
+  group commit has written it (SE-2942, `CLUSTER_UNIT_SAVE_COMMIT_MS`); the node sends the save with every heartbeat
+  until an answer comes, so a Registry crash loses no save it acknowledged. When the body's node is lost, a join loads that save on a serving node (`/cluster/character-arrive`) and
+  goes there. The load waits until no unit is in a flip, none is left on the lost node, and every serving node has
+  sent a heartbeat since the unit owners last changed: the body may have been aboard one of those units after all.
+  Without a save the join goes to the default backend and the player gets a fresh body.
+- One rule says what is aboard a unit (`CharacterUnits.CarrierOf`): seated in one of its seats, or inside one of its
+  grids' boxes grown by 3 m. The flip takes those bodies along, the row names the unit as their carrier, and a unit
+  that parks or unloads keeps only those in its save. A logged-off body 20 m from a base is a body alone: it stays in
+  its node's world with its own save when the base unloads.
+- A body alone stays on the node it is on: nothing moves it between nodes by itself. Placement brings the units a
+  player nears to that player's node instead (see Placement). When the unit stays where it is (pinned, or another
+  player is nearer), an online body alone within `character.hopMeters` (50 m) of it for `character.hopSeconds` (3 s)
+  hops to the unit's node: the Registry measures the body's reported place against the units' places (the bounding
+  spheres their owners report for placement), the Gateway asks the source to keep the session as sent
+  (`/cluster/character-hop`), then moves the body and the session exactly as for a flip (release,
+  arrive, bind, switch, drop). A unit simulated on the body's own node within the same distance keeps the body there,
+  so it doesn't hop back and forth between two near units. Once aboard, the body rides the unit's flips. A hop gives
+  way when its body sits down (the flip takes it), dies, or the target is lost: the source keeps the body.
 - A connected session that stays on another node than its body for `SessionAwayGrace` is reconnected, which routes
   it to the body. A client without a row still goes by its partition.
 - The spawn, encounter and drop directors resolve a player's node through `GET /registry/client-routes`, so they
@@ -533,15 +559,20 @@ Rules the model found:
 Loose entities count in no partition either, and nothing about them needs a partition (`UnitRegroupPlanner.Ride`).
 Each pass, the nearest unit the node simulates adopts:
 
-- every floating object, inventory bag and logged-off player's body within `unit.looseMeters` of the unit's sphere;
-- beyond that, bags (a dead player's items) and logged-off bodies at any distance. These are the unit's far riders.
+- every floating object and inventory bag within `unit.looseMeters` of the unit's sphere;
+- beyond that, bags (a dead player's items) at any distance. These are the unit's far riders.
   Their positions go to the Registry (`POST /registry/units/riders`, read with `GET /registry/units/riders`), so the
   voxel reset can keep clear of them while the unit is online or offline.
 
 An adopted entity is saved with the unit's grids, parked with it and built back on resume and thaw. A floating object
 beyond `unit.looseMeters`, and anything on a node that simulates no unit, is held by that node and not saved: a
 restart or a node loss drops it, as the game's own floating object cleanup would. Meteors and missiles are gone in
-seconds and are never saved. A seated pilot is in its cockpit's builder already.
+seconds and are never saved.
+
+A logged-off player's body rides only the unit it stands on: inside one of the unit's grid boxes grown by 3 m, the
+same rule as SE-2940's `CharacterUnits.CarrierOf`. A flip takes exactly those bodies along, and the Registry names that
+unit as their carrier. Any other body is a body alone with its own save
+([SE-2940](https://tasks.cometworks.se/tasks/SE-2940)). A seated pilot is in its cockpit's builder already.
 
 A unit built from a copy (its auto-save, or the stopped or parked state) gets the clean-ups of a partition recovery:
 it waits for the voxel fence around its saved grids (`voxel.fenceSeconds` at most); a pilot whose body is already on
@@ -600,7 +631,8 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `respawns.refusalGraceSeconds` | 20 | a respawn the World Authority keeps refusing is given up after this |
 | `unit.lifecycle` | true | every grid is a unit (see "Every grid a unit") |
 | `unit.lifecycleMs` | 1000 | the unit pass runs this often |
-| `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags and logged-off bodies further out ride it as far riders |
+| `unit.regroupHoldMs` | 0 | test seam (SE-2942): the node applies a regroup the Registry took this much later, so a rig can stop the cluster in between |
+| `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
@@ -696,8 +728,8 @@ The last three have no option yet: they belong to the placement that asks for fl
 - A unit grid leaves its partition when the unit is made; until the partition's next save (or its release, when the
   grid was its last member), a crash of the owner could let a recovery load the grid from the old partition save.
   The world export is safe from that: it writes unit grids first and leaves the partition copies out.
-- The partitions' census still counts characters, so a body is also a member of its node's partition until the
-  census leaves them out.
+- A logged-off body alone is not in the world of a node that restarts: it comes back from its save when its player
+  joins.
 - Loose entities stay on the node in a flip; the target's unit pass adopts what is near it there.
 - A ship docked to the lobby station pulls the station into its unit, and the lobby's anchor checks then wait for a
   partition that no longer holds it. Lobby anchors on units are future work.

@@ -32,23 +32,37 @@ XSI_TYPE = "{http://www.w3.org/2001/XMLSchema-instance}type"
 
 
 def run(tool: Path, args: list[str]) -> tuple[int, str]:
-    result = subprocess.run(["dotnet", str(tool), *args], capture_output=True, text=True)
+    result = subprocess.run(
+        ["dotnet", str(tool), *args], capture_output=True, text=True
+    )
     return result.returncode, result.stdout + result.stderr
 
 
 def grids(world: Path) -> list[tuple[int, str, float]]:
     """(entity id, display name, position Y) of every grid in the exported sector."""
     found = []
-    for entity in ElementTree.parse(world / "SANDBOX_0_0_0_.sbs").getroot().iter("MyObjectBuilder_EntityBase"):
+    for entity in (
+        ElementTree.parse(world / "SANDBOX_0_0_0_.sbs")
+        .getroot()
+        .iter("MyObjectBuilder_EntityBase")
+    ):
         if entity.get(XSI_TYPE) != "MyObjectBuilder_CubeGrid":
             continue
         position = entity.find("PositionAndOrientation/Position")
-        found.append((int(entity.findtext("EntityId")), entity.findtext("DisplayName"), float(position.get("y"))))
+        found.append(
+            (
+                int(entity.findtext("EntityId")),
+                entity.findtext("DisplayName"),
+                float(position.get("y")),
+            )
+        )
     return found
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument(
         "--tool",
         type=Path,
@@ -60,9 +74,16 @@ def main() -> int:
         type=Path,
         help="tool that builds the fixture (default: --tool; to test a build without the unit save option of to-bulk)",
     )
-    parser.add_argument("--work", type=Path, help="work folder (default: a new temporary one, removed at the end)")
+    parser.add_argument(
+        "--work",
+        type=Path,
+        help="work folder (default: a new temporary one, removed at the end)",
+    )
     options = parser.parse_args()
-    os.environ.setdefault("SPACE_ENGINEERS_BIN64", str(STEAM / "SpaceEngineersDedicatedServer/DedicatedServer64"))
+    os.environ.setdefault(
+        "SPACE_ENGINEERS_BIN64",
+        str(STEAM / "SpaceEngineersDedicatedServer/DedicatedServer64"),
+    )
     os.environ.setdefault("SPACE_ENGINEERS_ROOT", str(STEAM / "SpaceEngineers"))
 
     work = options.work or Path(tempfile.mkdtemp(prefix="to-vanilla-units-"))
@@ -89,7 +110,10 @@ def main() -> int:
         for path in (split, units):
             shutil.rmtree(path, ignore_errors=True)
         seed = str(ROOT / "Test/Saves/Cluster-Simple")
-        for args in (["to-split", seed, str(split)], ["to-bulk", str(split), str(GRIDS), "1", "8", str(units)]):
+        for args in (
+            ["to-split", seed, str(split)],
+            ["to-bulk", str(split), str(GRIDS), "1", "8", str(units)],
+        ):
             code, output = run(fixture_tool, args)
             if code != 0:
                 print(f"FAIL fixture: {args[0]} exited {code}\n{output[-2000:]}")
@@ -99,7 +123,9 @@ def main() -> int:
         copies = [x for x in found if x[0] == UNIT_GRID]
         check(
             "without units",
-            code == 0 and f"with {SEED_ENTITIES + GRIDS} entities" in output and [x[1] for x in copies] == ["Bulk 0"],
+            code == 0
+            and f"with {SEED_ENTITIES + GRIDS} entities" in output
+            and [x[1] for x in copies] == ["Bulk 0"],
             f"exit {code}, {len(found)} grid(s), grid 0 as {[x[1] for x in copies]}",
             output,
         )
@@ -111,7 +137,8 @@ def main() -> int:
             code == 0
             and [(x[1], x[2]) for x in copies] == [("Unit 0", 1000.0)]
             and f"with {SEED_ENTITIES + GRIDS} entities" in output
-            and "1 entities from 1 of 1 unit save(s) written first; 2 stale cop(ies) of unit grids" in output,
+            and "1 entities from 1 of 1 unit save(s) written first; 2 stale cop(ies) of unit grids"
+            in output,
             f"exit {code}, {len(found)} grid(s), grid 0 as {[(x[1], x[2]) for x in copies]} (want [('Unit 0', 1000.0)])",
             output,
         )
