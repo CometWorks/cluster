@@ -604,7 +604,7 @@ internal static partial class GhostGrids
             Resume(unit, epoch);
             return;
         }
-        if (role == UnitNodeState.Stopped || role == UnitNodeState.Parked)
+        if (!UnitNodeState.ClosesGrids(role))
             return;
         if (StoppedUnits.ContainsKey(unit))
             DropStopped(unit, "another node owns it");
