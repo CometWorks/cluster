@@ -71,13 +71,16 @@ The constants switch off a rule the code has, to show it is needed:
 
 | Configuration | Bounds | Result | Distinct states | Time |
 | --- | --- | --- | --- | --- |
-| `Validated` | 3 nodes, 2 flips, 1 of each fault, symmetry | pass | 3,893,264 | 40 s |
-| `ValidatedLive` | 2 nodes, the same, with the liveness properties | pass | 518,906 | 86 s |
-| `ValidatedSafety` (manual) | 3 nodes, 3 flips | pass | 18,980,170 | 130 s |
-| `JoinWhileMoving` | `HoldMovingJoin` off | `NoFork` violated | 1,881 | 2 s |
-| `RespawnScreenAtFlip` | `MarkSent` off | `NoFork` violated | 183 | 2 s |
-| `JoinOnStaleRow` | `HoldStaleJoin` off | `NoFork` violated | 18,185 | 1 s |
-| `LoadBeforeResume` | `WaitResumed` off | `NoFork` violated | | |
+| `Validated` | 3 nodes, 1 flip, 1 hop, 1 of each fault, symmetry | pass | 18,537,727 | 158 s |
+| `ValidatedLive` | 2 nodes, the same, with the liveness properties | pass | 13,360,556 | 28 min |
+| `ValidatedSafety` (manual) | 3 nodes, 2 flips | pass | 193,749,996 | 25 min |
+| `JoinWhileMoving` | `HoldMovingJoin` off | `NoFork` violated | 4,665 | 1 s |
+| `RespawnScreenAtFlip` | `MarkSent` off | `NoFork` violated | 211 | 1 s |
+| `JoinOnStaleRow` | `HoldStaleJoin` off | `NoFork` violated | 20,407 | 2 s |
+| `LoadBeforeResume` | `WaitResumed` off | `NoFork` violated | 3,573 | 1 s |
+
+With 3 flips `ValidatedSafety` passed 256 million distinct states before it was stopped; the bounds came down to keep
+the manual run under half an hour.
 
 ## Findings
 
