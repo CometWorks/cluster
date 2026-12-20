@@ -59,10 +59,10 @@ internal static partial class GhostGrids
     private static long m_grantsGivenBack;
     private static string m_lastRegroupError;
 
-    /// <summary>Game thread, once: grids added from now on are checked for a unit.</summary>
+    /// <summary>Game thread, every frame (<see cref="Tick"/>): grids added from now on are checked for a unit.</summary>
     private static void HookLifecycle()
     {
-        if (Interlocked.Exchange(ref m_lifecycleHooked, 1) == 0)
+        if (m_lifecycleHooked == 0 && Interlocked.Exchange(ref m_lifecycleHooked, 1) == 0)
             MyEntities.OnEntityAdd += OnEntityAdd;
     }
 
@@ -123,7 +123,6 @@ internal static partial class GhostGrids
     {
         if (!LifecycleOn)
             return;
-        HookLifecycle();
         if (nowMs < m_nextLifecycleMs || !ClusterRuntime.IsServing)
             return;
         m_nextLifecycleMs = nowMs + Math.Max(100, ClusterConfig.GetInt("unit.lifecycleMs"));
