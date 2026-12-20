@@ -237,7 +237,9 @@ internal static class ToUnits
             {
                 if (
                     block.TypeId.ToString()
-                    is not ("MyObjectBuilder_MedicalRoom" or "MyObjectBuilder_SurvivalKit")
+                        is not ("MyObjectBuilder_MedicalRoom" or "MyObjectBuilder_SurvivalKit")
+                    // A refill station is a medical room without respawn: the client would crash picking it.
+                    || !RespawnRooms.Allows(block.SubtypeName)
                 )
                     continue;
                 Vector3D at = Vector3D.Transform(
