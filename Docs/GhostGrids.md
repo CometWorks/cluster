@@ -418,7 +418,8 @@ per pass, the units nearest to a player first. A rotation that moved a player's 
 around it in one pass; the shadow streams and flips starved both nodes, the old node missed its lease and the world
 froze for the player. No unit goes to a retiring node. A retiring node's unit goes to the node of a player within
 `unit.wakeMeters` and unloads otherwise; one near a player of the retiring node itself waits for that player's partition
-to move. The node closes once its units are gone, or after 5 minutes; units left on it then count as lost and the
+to move. With partitions off (see "Units only") that unit goes to the node's drain receiver instead, with the player
+in it. The node closes once its units are gone, or after 5 minutes; units left on it then count as lost and the
 Registry reassigns them.
 
 A unit loads without waking resting physics (SE-2898, `unit.keepAsleep`). Havok adds every body awake, and an awake
@@ -540,6 +541,57 @@ is left out.
 Placement reads the load of a node's units: the partition report carries `unitsLoadUs`, and each unit grid gets the
 per-grid cost (`MemberCostUs`) that a partition's member gets. Before this a units-only node reported no load.
 
+## Units only
+
+`partitions.enabled` (SE-2943, default `true` until SE-2946 deletes the partition code) switches partitions off. A
+world converted to unit format 2 starts with it `false` (see "Converting a world"). With it off:
+
+- The Registry refuses every partition write with a 409 and an error line: claims, id allocation, saves, handovers,
+  offline partitions (take offline, load). Recovery claims come back empty. A node that still reports a partition with
+  members gets an error line once per partition. Each line starts with `PARTITIONS OFF:`, and the Registry counts them.
+- The invariant audit reports every partition row and every reported partition as `partitions-off`.
+- The nodes refuse the same work on their side, with `[ClusterPlugin] PARTITIONS OFF: refused ...`: no census, no
+  allocator, no claims or recovery claims, no partition saves or offline loads, and a 409 on the capture, snapshot,
+  presync, import, commit, save-capture, restore-partition and quarantine-repair routes. Drain and Empty work without
+  partitions.
+- The Gateway's automatic pass (balancer, split and merge, offline loads) stops. A unit control loop runs every second
+  instead (`DirectGateway.UnitControl.cs`): scale-in, placement, then the region tier.
+
+So the log of a units-only run has no `PARTITIONS OFF` line; any one of them is a defect. The lobby station is still a
+partition grid: one created with partitions off stays pending.
+
+### Drains
+
+Rotation and scale-in drain a node to its drain receiver: the rotation's hot spare, or the node that replaces it, or
+else the served node of the same region with the fewest units. A unit with a player of the retiring node aboard or
+near is granted there, and the player flips with it. A body alone (a character row with no carrier) has no unit to
+ride, so the Gateway sends it: the node releases the body (`character-send`), the receiver builds it, the session
+moves, and the source drops its copy. At most 4 sends run at once, and a client is retried after 10 s at the earliest.
+A send that fails before the body arrives keeps the body on the source (`character-keep`); a source that hears nothing
+for 120 s keeps it too, or drops it when it was already released. Nothing is pinned.
+
+### Region tier
+
+A player's units and body move to the player's region by the rule partitions used (see `GlobalLoadBalancing.md`): a
+region's want is its players through the region's relay plus 0.5 x the owners' share of the group's PCU, with
+hysteresis 0.5, a 120 s confirm and a 600 s dwell (`CostModel.Deployed()`). A group is a carrier unit with the
+characters aboard it, or one body alone. The pass moves at most one group per region pair, and never one on a
+retiring or held node, in a flip, unloading or offline. Bots don't count. It pauses with the partition tier's pauses
+(link loss, a missing report, a rotation, a scale-in, the network window). Otherwise unit spread stays inside a region.
+
+### Node loss and link loss
+
+A lost owner's unit goes back to its previous owner when that node is live and in the same region. Otherwise the
+Registry picks an Active regular node, in this order: same region as the lost owner, neither spare nor retiring, its
+host holds a copy of the unit's current save (`UnitCopies`), same host as the lost owner, fewest units, name. A region
+whose last node is gone hands its units to another region.
+
+While a region's link is down its nodes keep their leases for the hold window (`LinkLossHeld`), and `ReconcileUnits`
+leaves their units alone. The Registry refuses grants into or out of a held node and loads onto one, and placement
+leaves its units be. Once the window runs out the node is Dead, and its units are reassigned from their saves as above.
+Self-tests: `unit-control-switch`, `unit-control-reassign`, `unit-control-link-hold`, `unit-control-drain`,
+`unit-control-region`, `unit-save-link-loss`.
+
 ## Configuration
 
 Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`:
@@ -589,6 +641,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `respawns.refusalGraceSeconds` | 20 | a respawn the World Authority keeps refusing is given up after this |
 | `unit.lifecycle` | true | every grid is a unit (see "Every grid a unit") |
 | `unit.lifecycleMs` | 1000 | the unit pass runs this often |
+| `partitions.enabled` | true | partitions on; off runs the cluster on units alone (see "Units only") |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
