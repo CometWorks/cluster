@@ -115,6 +115,20 @@ internal sealed partial class GatewayRegistry
         && item.Serving
         && ManagedNodeReady(item);
 
+    /// <summary>A unit's owner simulates it at the unit epoch; there is none while it is offline or flipping.</summary>
+    private bool ResolveUnitOwner(long unit, out string? node, out long epoch, out long generation)
+    {
+        (node, epoch, generation) = (null, 0, 0);
+        if (
+            !_state.Units.TryGetValue(unit, out UnitRow? row)
+            || row.Offline
+            || row.Grant is not null
+        )
+            return false;
+        (node, epoch, generation) = (row.Owner.Node, row.Owner.Epoch, row.Epoch);
+        return true;
+    }
+
     private PluginResult ResolvePluginOwner(PluginTarget? target)
     {
         if (target is null || !Enum.IsDefined(target.Kind))
@@ -137,6 +151,10 @@ internal sealed partial class GatewayRegistry
                 epoch = wa.Epoch;
                 generation = wa.Generation;
                 break;
+            case PluginTargetKind.Unit:
+                if (!ResolveUnitOwner(target.Unit, out node, out epoch, out generation))
+                    return PluginResult.Failure(PluginResultCode.Unavailable);
+                break;
             default:
                 if (_state.Partitions.TryGetValue(target.Partition, out var partition))
                 {
@@ -148,17 +166,17 @@ internal sealed partial class GatewayRegistry
                     break;
                 }
                 // SE-2891: a unit id in the partition slot (unit ids are grid entity ids, far above any partition
-                // id). Its owner simulates it at the unit epoch; there is none while it is offline or flipping.
+                // id); SE-2945 keeps it as the deprecated alias of a Unit target.
                 if (
                     target.Partition > long.MaxValue
-                    || !_state.Units.TryGetValue((long)target.Partition, out UnitRow? unit)
-                    || unit.Offline
-                    || unit.Grant is not null
+                    || !ResolveUnitOwner(
+                        (long)target.Partition,
+                        out node,
+                        out epoch,
+                        out generation
+                    )
                 )
                     return PluginResult.Failure(PluginResultCode.Unavailable);
-                node = unit.Owner.Node;
-                epoch = unit.Owner.Epoch;
-                generation = unit.Epoch;
                 break;
         }
         if (!PluginNodeReady(node, epoch))

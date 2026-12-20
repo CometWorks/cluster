@@ -49,6 +49,7 @@ internal sealed class PluginServices
             Node = node,
             WorldAuthorityGeneration = ClusterRuntime.AuthorityGeneration,
             OwnedPartitions = PluginOwnership(),
+            OwnedUnits = UnitService.Owned().ToDictionary(x => x.Unit, x => x.Epoch),
             Incarnation = ClusterRuntime.RegistryNodeEpoch,
             Role = ClusterRuntime.IsWorldAuthority ? "WorldAuthority" : "Regular",
             Available =
@@ -355,6 +356,7 @@ internal sealed class PluginServices
                     : role == UnitNodeState.Sim ? PluginEntityResidence.Local
                     : PluginEntityResidence.Unowned,
                 Partition = (ulong)unit,
+                Unit = unit,
                 Node = node,
             };
         }
@@ -552,6 +554,32 @@ internal sealed class PluginServices
                     Generation = after.WorldAuthorityGeneration,
                 }
             );
+        // SE-2945: the unit events first; the partition events below repeat them for plugins built before PluginSdk 1.5
+        // (a unit is in OwnedPartitions under its id).
+        foreach (var owned in after.OwnedUnits.OrderBy(p => p.Key))
+            if (!before.OwnedUnits.TryGetValue(owned.Key, out long epoch) || epoch != owned.Value)
+                Raise(
+                    new PluginClusterEvent
+                    {
+                        Kind = PluginClusterEventKind.UnitAcquired,
+                        Node = node,
+                        Incarnation = after.Incarnation,
+                        Unit = owned.Key,
+                        Generation = owned.Value,
+                    }
+                );
+        foreach (var lost in before.OwnedUnits.OrderBy(p => p.Key))
+            if (!after.OwnedUnits.ContainsKey(lost.Key))
+                Raise(
+                    new PluginClusterEvent
+                    {
+                        Kind = PluginClusterEventKind.UnitLost,
+                        Node = node,
+                        Incarnation = before.Incarnation,
+                        Unit = lost.Key,
+                        Generation = lost.Value,
+                    }
+                );
         foreach (var owned in after.OwnedPartitions.OrderBy(p => p.Key))
             if (
                 !before.OwnedPartitions.TryGetValue(owned.Key, out long generation)

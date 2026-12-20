@@ -68,6 +68,7 @@ internal static class PluginEventRoutes
                                         incarnation = change.Incarnation,
                                         role = change.Role,
                                         partition = change.Partition.ToString(),
+                                        unit = change.Unit.ToString(),
                                         generation = change.Generation,
                                         gameThread = Sandbox.MySandboxGame.Static?.UpdateThread
                                             == System.Threading.Thread.CurrentThread,

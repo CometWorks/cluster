@@ -73,6 +73,7 @@ internal static class PluginViewRoutes
                                 placed.EntityId,
                                 residence = placed.Residence.ToString(),
                                 partition = placed.Partition.ToString(),
+                                unit = placed.Unit.ToString(),
                                 placed.Node,
                             }
                         : null,
@@ -84,13 +85,21 @@ internal static class PluginViewRoutes
                     && partition != 0
                 )
                 {
+                    // SE-2945: kind=unit resolves a PluginSdk 1.5 Unit target, otherwise the (deprecated) Partition kind.
+                    bool unit = context.Request.QueryString["kind"] == "unit";
                     var result = client
                         .ResolveOwnerAsync(
-                            new PluginTarget
-                            {
-                                Kind = PluginTargetKind.Partition,
-                                Partition = partition,
-                            }
+                            unit
+                                ? new PluginTarget
+                                {
+                                    Kind = PluginTargetKind.Unit,
+                                    Unit = (long)partition,
+                                }
+                                : new PluginTarget
+                                {
+                                    Kind = PluginTargetKind.Partition,
+                                    Partition = partition,
+                                }
                         )
                         .GetAwaiter()
                         .GetResult();

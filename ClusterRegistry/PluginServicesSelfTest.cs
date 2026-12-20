@@ -224,6 +224,38 @@ internal static partial class SelfTest
                         )
                         .Code == PluginResultCode.Success
                 );
+                // SE-2945: PluginSdk 1.5's Unit target resolves the same owner as the Partition alias, and its fence
+                // validates; an unknown unit is Unavailable.
+                PluginResult ByUnit(long unit) =>
+                    registry.PluginOperation(
+                        new PluginRequest
+                        {
+                            Plugin = "example",
+                            Action = "owner",
+                            Node = first.Node,
+                            Incarnation = first.Epoch,
+                            Target = new PluginTarget { Kind = PluginTargetKind.Unit, Unit = unit },
+                        }
+                    );
+                var byUnit = ByUnit(unitId);
+                Assert(
+                    byUnit.Code == PluginResultCode.Success
+                        && byUnit.Owner.Node == first.Node
+                        && byUnit.Owner.Generation == 1
+                        && registry
+                            .PluginOperation(
+                                new PluginRequest
+                                {
+                                    Plugin = "example",
+                                    Action = "validate",
+                                    Node = first.Node,
+                                    Incarnation = first.Epoch,
+                                    Fence = byUnit.Owner,
+                                }
+                            )
+                            .Code == PluginResultCode.Success
+                        && ByUnit(unitId + 1).Code == PluginResultCode.Unavailable
+                );
                 var message = new PluginMessage
                 {
                     Id = Guid.NewGuid(),
