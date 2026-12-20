@@ -192,6 +192,15 @@ public static class ClusterConfig
         // finding and a failing self-test. A world converted to units (SE-2944) starts with it false. SE-2946 deletes
         // the partition code and this key.
         ["partitions.enabled"] = "true",
+        // Review finding 8: a floating object rides the nearest unit only this far outside its sphere, meters; beyond it
+        // the node holds it unsaved. Bags further out still ride it, as far riders.
+        ["unit.looseMeters"] = "1000",
+        // SE-2939 (Viktor): a grid resting on another one is in the same unit, lock or no lock: both at rest (under
+        // unit.restSpeedCms) with their boxes within unit.restJoinMeters. Grids of one unit stay together within
+        // unit.restLeaveMeters, so lifting off or rolling across a pad doesn't flap (GhostGrids.RestJoin).
+        ["unit.restJoinMeters"] = "1",
+        ["unit.restLeaveMeters"] = "5",
+        ["unit.restSpeedCms"] = "50",
         ["release.closePerFrame"] = "0",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a

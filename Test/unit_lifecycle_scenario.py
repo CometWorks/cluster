@@ -586,11 +586,24 @@ def case_loose(bench, case: Case) -> None:
     bag = node(bench, N1, f"/bag-test-spawn?{case.point(dy=6)}&count=1", "POST")[
         "bags"
     ][0]
-    body = node(bench, N1, f"/lifecycle-test-body?{case.point(dz=8)}", "POST")
-    case.record("body", body)
+    # Review finding 3: a body rides only the unit it stands on (its grid box grown by 3 m); one 25 m away is a body
+    # alone (SE-2940's own save) and stays on the node when the unit unloads.
+    body = node(bench, N1, f"/lifecycle-test-body?{case.point(dz=2)}", "POST")
+    lone = node(bench, N1, f"/lifecycle-test-body?{case.point(dz=25)}", "POST")
+    case.record("body", {"carried": body, "lone": lone})
+    lone_id = int(lone.get("body") or 0)
+    # Review finding 8: a bag past unit.looseMeters (1000 m) rides the nearest unit as a far rider, which the owner
+    # reports to the Registry by position.
+    far = node(bench, N1, f"/bag-test-spawn?{case.point(dy=1500)}&count=1", "POST")[
+        "bags"
+    ][0]
 
     def adopted():
-        found = [e for e in near(bench, case.at, 40) if e["type"] != "MyCubeGrid"]
+        found = [
+            e
+            for e in near(bench, case.at, 40)
+            if e["type"] != "MyCubeGrid" and e["id"] != lone_id
+        ]
         kinds = {e["type"] for e in found if e["adoptedBy"] == unit}
         return (
             found
@@ -605,8 +618,45 @@ def case_loose(bench, case: Case) -> None:
             "loose: the unit adopts the floating object, the bag and the body",
         )
     except ClusterError:
-        loose = [e for e in near(bench, case.at, 40) if e["type"] != "MyCubeGrid"]
+        loose = [
+            e
+            for e in near(bench, case.at, 40)
+            if e["type"] != "MyCubeGrid" and e["id"] != lone_id
+        ]
     case.record("adopted", loose)
+    lone_state = state(bench, [lone_id])[lone_id] if lone_id else {}
+    case.check(
+        "a body 25 m from the unit is not adopted",
+        lone_id != 0 and lone_state.get("exists") and lone_state.get("adoptedBy") == 0,
+        json.dumps(lone_state)[:300],
+    )
+
+    def far_rider():
+        entry = state(bench, [far])[far]
+        riders = bench.cluster.get("/registry/units/riders") or {}
+        x, y, z = case.at
+        listed = any(
+            abs(r[0] - x) < 10 and abs(r[1] - (y + 1500)) < 10 and abs(r[2] - z) < 10
+            for r in riders.get(str(unit)) or []
+        )
+        return (entry, riders) if entry["adoptedBy"] == unit and listed else None
+
+    try:
+        far_entry, riders = wait_until(
+            far_rider, 30, "loose: the far bag rides the unit as a far rider"
+        )
+        far_ok = True
+    except ClusterError:
+        far_entry, riders = state(bench, [far])[far], bench.cluster.get(
+            "/registry/units/riders"
+        )
+        far_ok = False
+    case.record("far-bag", {"entry": far_entry, "riders": riders})
+    case.check(
+        f"a bag 1.5 km away is adopted by unit {unit} and listed in /registry/units/riders",
+        far_ok and far_entry["partition"] == 0,
+        json.dumps({"entry": far_entry, "riders": riders})[:400],
+    )
     listed = members(bench)
     for kind in ("MyFloatingObject", "MyInventoryBagEntity", "MyCharacter"):
         rows_of = [e for e in loose if e["type"] == kind]
@@ -641,6 +691,11 @@ def case_loose(bench, case: Case) -> None:
         "unloaded: the grid and the adopted entities left node-1",
         parked,
         json.dumps({"row": rows(bench)[unit], "near": near(bench, case.at, 40)})[:400],
+    )
+    case.check(
+        "unloaded: the lone body stays on node-1",
+        lone_id != 0 and state(bench, [lone_id])[lone_id]["exists"],
+        str(lone_id),
     )
     bench.cluster.post(f"/registry/units/load?unit={unit}&node={N1}")
     try:

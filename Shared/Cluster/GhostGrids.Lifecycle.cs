@@ -205,6 +205,8 @@ internal static partial class GhostGrids
             if (component.Count > 0)
                 components.Add(component);
         }
+        // SE-2939 (Viktor): a grid resting on another one is in its unit too, lock or no lock.
+        components = RestJoin(components, label, byId, seen);
         UnitRegroupPlanner.Plan plan = UnitRegroupPlanner.Make(components, label, holding);
         if (plan == null)
             return;
@@ -239,7 +241,8 @@ internal static partial class GhostGrids
                 long Unit,
                 long Epoch,
                 long[] Grids,
-                MyObjectBuilder_EntityBase[] Entities
+                MyObjectBuilder_EntityBase[] Entities,
+                long[] From
             )>();
         foreach ((long unit, long[] grids) in plan.Units)
         {
@@ -254,7 +257,8 @@ internal static partial class GhostGrids
                     unit,
                     epochs.TryGetValue(unit, out long epoch) ? epoch : 0,
                     grids,
-                    entities.ToArray()
+                    entities.ToArray(),
+                    UnitRegroupPlanner.SourcesOf(grids, label)
                 )
             );
         }
@@ -268,6 +272,112 @@ internal static partial class GhostGrids
         Task.Run(() => SendRegroup(plan, parts, epochs, stamp, wall, why.Trim()));
     }
 
+    /// <summary>
+    /// Game thread: <paramref name="components"/> joined by <see cref="UnitRegroupPlanner.RestLinked"/>: grids at rest
+    /// within <c>unit.restJoinMeters</c> of each other, and grids of one unit within <c>unit.restLeaveMeters</c>. A unit
+    /// grid or new grid found near one in play is taken in with its physical group; a partition's grid is left out.
+    /// </summary>
+    private static List<IReadOnlyCollection<long>> RestJoin(
+        List<IReadOnlyCollection<long>> components,
+        Dictionary<long, long> label,
+        Dictionary<long, MyCubeGrid> byId,
+        HashSet<long> seen
+    )
+    {
+        double join = ClusterConfig.GetInt("unit.restJoinMeters");
+        double leave = Math.Max(join, ClusterConfig.GetInt("unit.restLeaveMeters"));
+        double restSpeed = ClusterConfig.GetInt("unit.restSpeedCms") / 100.0;
+        Dictionary<long, int> componentOf = new Dictionary<long, int>();
+        for (int i = 0; i < components.Count; i++)
+            foreach (long id in components[i])
+                componentOf[id] = i;
+        Dictionary<int, bool> atRest = new Dictionary<int, bool>();
+        bool AtRest(int component) =>
+            atRest.TryGetValue(component, out bool known)
+                ? known
+                : atRest[component] = components[component]
+                    .All(id =>
+                        byId[id].Physics is not { } physics
+                        || byId[id].IsStatic
+                        || physics.LinearVelocity.Length() < restSpeed
+                            && physics.AngularVelocity.Length() < 0.05
+                    );
+        HashSet<long> isNew = UnitService.NewGrids().ToHashSet();
+        Queue<long> todo = new Queue<long>(componentOf.Keys);
+        List<(long, long)> links = new List<(long, long)>();
+        List<MyEntity> found = new List<MyEntity>();
+        while (todo.Count > 0)
+        {
+            MyCubeGrid grid = byId[todo.Dequeue()];
+            BoundingBoxD box = grid.PositionComp.WorldAABB;
+            BoundingBoxD search = box.GetInflated(leave);
+            found.Clear();
+            MyGamePruningStructure.GetTopMostEntitiesInBox(ref search, found);
+            foreach (MyEntity entity in found)
+            {
+                if (
+                    entity is not MyCubeGrid other
+                    || other == grid
+                    || other.MarkedForClose
+                    || !other.Save
+                    || IsGhost(other)
+                )
+                    continue;
+                if (!componentOf.ContainsKey(other.EntityId))
+                {
+                    if (seen.Contains(other.EntityId))
+                        continue;
+                    List<MyCubeGrid> group = MyCubeGridGroups
+                        .Static.Physical.GetGroupNodes(other)
+                        .Where(x => !x.MarkedForClose && x.Save && !IsGhost(x))
+                        .ToList();
+                    if (
+                        group.Count == 0
+                        || group.Any(x =>
+                            UnitService.UnitOf(x.EntityId) == 0 && !isNew.Contains(x.EntityId)
+                        )
+                    )
+                        continue;
+                    components.Add([.. group.Select(x => x.EntityId)]);
+                    foreach (MyCubeGrid x in group)
+                    {
+                        seen.Add(x.EntityId);
+                        byId[x.EntityId] = x;
+                        componentOf[x.EntityId] = components.Count - 1;
+                        long unit = UnitService.UnitOf(x.EntityId);
+                        if (unit != 0)
+                            label[x.EntityId] = unit;
+                        todo.Enqueue(x.EntityId);
+                    }
+                }
+                int a = componentOf[grid.EntityId],
+                    b = componentOf[other.EntityId];
+                if (a == b)
+                    continue;
+                BoundingBoxD near = other.PositionComp.WorldAABB;
+                double gap = UnitRegroupPlanner.BoxGap(
+                    (box.Min.X, box.Min.Y, box.Min.Z),
+                    (box.Max.X, box.Max.Y, box.Max.Z),
+                    (near.Min.X, near.Min.Y, near.Min.Z),
+                    (near.Max.X, near.Max.Y, near.Max.Z)
+                );
+                if (
+                    UnitRegroupPlanner.RestLinked(
+                        gap,
+                        AtRest(a),
+                        AtRest(b),
+                        label.GetValueOrDefault(grid.EntityId),
+                        label.GetValueOrDefault(other.EntityId),
+                        join,
+                        leave
+                    )
+                )
+                    links.Add((grid.EntityId, other.EntityId));
+            }
+        }
+        return links.Count == 0 ? components : UnitRegroupPlanner.Join(components, links);
+    }
+
     private static MyCubeGrid LiveGrid(long id) =>
         MyEntities.GetEntityById(id) is MyCubeGrid grid
         && !grid.MarkedForClose
@@ -278,7 +388,13 @@ internal static partial class GhostGrids
 
     private static void SendRegroup(
         UnitRegroupPlanner.Plan plan,
-        List<(long Unit, long Epoch, long[] Grids, MyObjectBuilder_EntityBase[] Entities)> parts,
+        List<(
+            long Unit,
+            long Epoch,
+            long[] Grids,
+            MyObjectBuilder_EntityBase[] Entities,
+            long[] From
+        )> parts,
         Dictionary<long, long> epochs,
         long stamp,
         long wall,
@@ -300,6 +416,7 @@ internal static partial class GhostGrids
                         Body = Convert.ToBase64String(
                             Zip(PartitionSaveFile.SerializeEntities(part.Entities.ToList()))
                         ),
+                        part.From,
                     })
                     .ToArray(),
                 Ends = plan
@@ -349,7 +466,13 @@ internal static partial class GhostGrids
     /// <summary>Game thread: the Registry took the regroup; the node's labels and unit states follow it.</summary>
     private static void ApplyRegroup(
         UnitRegroupPlanner.Plan plan,
-        List<(long Unit, long Epoch, long[] Grids, MyObjectBuilder_EntityBase[] Entities)> parts,
+        List<(
+            long Unit,
+            long Epoch,
+            long[] Grids,
+            MyObjectBuilder_EntityBase[] Entities,
+            long[] From
+        )> parts,
         Dictionary<long, long> created,
         string why
     )
@@ -409,31 +532,52 @@ internal static partial class GhostGrids
     internal static bool IsLooseEntity(MyEntity entity) =>
         entity is MyFloatingObject or MyInventoryBagEntity or MyMeteor or MyMissile;
 
-    /// <summary>A loose entity no partition counts: a unit adopted it, or it is a meteor or missile, gone in seconds.
-    /// A floating object or bag far from every unit here stays in its partition until a unit adopts it.</summary>
+    /// <summary>A loose entity no partition counts (review finding 8, nothing depends on a partition): every floating
+    /// object, bag, meteor and missile once the unit lifecycle is on, and a logged-off body a unit adopted. Which of them
+    /// are saved is <see cref="UnitRegroupPlanner.Ride"/>'s rule.</summary>
     internal static bool RidesUnit(MyEntity entity) =>
-        entity is MyMeteor or MyMissile
-        || (
-            (IsLooseEntity(entity) || entity is MyCharacter) && Adopted.ContainsKey(entity.EntityId)
-        );
-
-    /// <summary>How far outside a unit's sphere a logged-off body still counts as near it (SE-2940).</summary>
-    private const double BodyReachMeters = 50;
+        IsLooseEntity(entity) || (entity is MyCharacter && Adopted.ContainsKey(entity.EntityId));
 
     /// <summary>A logged-off player's body standing about: alive, in no seat, nobody controls it. A seated one is in
-    /// its cockpit's builder already; a lone one far from every unit is SE-2940's own unit.</summary>
+    /// its cockpit's builder already.</summary>
     private static bool IsLoggedOffBody(MyEntity entity) =>
         entity is MyCharacter { IsDead: false, Parent: null } character
         && MySession.Static.Players.GetControllingPlayer(character) == null;
 
-    /// <summary>Loose entities worth saving: a meteor or missile is gone in seconds.</summary>
+    /// <summary>Loose entities that may be saved with a unit: a meteor or missile is gone in seconds.</summary>
     private static bool KeepsLoose(MyEntity entity) =>
         entity is MyFloatingObject or MyInventoryBagEntity || IsLoggedOffBody(entity);
 
-    /// <summary>Game thread, once a pass: each floating object and bag on the node is adopted by the nearest unit
-    /// simulated here (SE-2837's decision), which saves it with its grids; so is a logged-off body standing within
-    /// <see cref="BodyReachMeters"/> of that unit's sphere (SE-2940). A body whose player came back drops out on the
-    /// next pass.</summary>
+    private static UnitRegroupPlanner.LooseKind KindOf(MyEntity entity) =>
+        entity switch
+        {
+            MyFloatingObject => UnitRegroupPlanner.LooseKind.Floating,
+            MyInventoryBagEntity => UnitRegroupPlanner.LooseKind.Bag,
+            MyCharacter => UnitRegroupPlanner.LooseKind.LoneBody,
+            _ => UnitRegroupPlanner.LooseKind.Transient,
+        };
+
+    /// <summary>How far around a unit grid's box a body counts as standing on it: SE-2940's CharacterUnits.StandMeters.</summary>
+    private const double StandMeters = 3;
+
+    /// <summary>Review finding 3: the unit simulated here whose grid box (grown by <see cref="StandMeters"/>) the body
+    /// stands in, 0 for none. The same rule as SE-2940's <c>CharacterUnits.CarrierOf</c> for a standing body (a seated
+    /// one is in its cockpit's builder); once both are merged this can call it.</summary>
+    private static long CarrierOf(Vector3D position, List<(long Unit, BoundingBoxD Box)> boxes)
+    {
+        foreach ((long unit, BoundingBoxD box) in boxes)
+            if (box.Contains(position) == ContainmentType.Contains)
+                return unit;
+        return 0;
+    }
+
+    /// <summary>The far riders each unit simulated here reported to the Registry last.</summary>
+    private static readonly ConcurrentDictionary<long, string> ReportedRiders = new();
+
+    /// <summary>Game thread, once a pass: the nearest unit simulated here adopts each floating object, bag and
+    /// logged-off body it carries (stands on, review finding 3) by <see cref="UnitRegroupPlanner.Ride"/> (review finding 8)
+    /// and saves it with its grids. A body
+    /// whose player came back drops out on the next pass. The far riders' positions go to the Registry.</summary>
     private static void AdoptLoose()
     {
         List<(long Unit, Vector3D Center, double Radius)> units = Places
@@ -446,24 +590,122 @@ internal static partial class GhostGrids
             )
             .ToList();
         HashSet<long> alive = new HashSet<long>();
+        Dictionary<long, List<(double X, double Y, double Z)>> far =
+            new Dictionary<long, List<(double X, double Y, double Z)>>();
+        double looseMeters = ClusterConfig.GetInt("unit.looseMeters");
+        List<(long Unit, BoundingBoxD Box)> boxes = null;
         foreach (MyEntity entity in MyEntities.GetEntities())
         {
-            if (!KeepsLoose(entity) || entity.MarkedForClose || !entity.Save || units.Count == 0)
+            if (!KeepsLoose(entity) || entity.MarkedForClose || !entity.Save)
                 continue;
             Vector3D at = entity.PositionComp.GetPosition();
-            var nearest = units.MinBy(unit => Vector3D.DistanceSquared(unit.Center, at));
-            // SE-2940: a logged-off body only when it stands on or near the unit.
-            if (
-                entity is MyCharacter
-                && Vector3D.Distance(nearest.Center, at) > nearest.Radius + BodyReachMeters
-            )
+            if (entity is MyCharacter)
+            {
+                boxes ??= Places
+                    .Keys.SelectMany(unit =>
+                        UnitGrids(unit)
+                            .Select(grid =>
+                                (unit, grid.PositionComp.WorldAABB.GetInflated(StandMeters))
+                            )
+                    )
+                    .ToList();
+                long carrier = CarrierOf(at, boxes);
+                if (
+                    UnitRegroupPlanner.Ride(
+                        carrier != 0
+                            ? UnitRegroupPlanner.LooseKind.CarriedBody
+                            : UnitRegroupPlanner.LooseKind.LoneBody,
+                        0,
+                        0,
+                        looseMeters
+                    ) != UnitRegroupPlanner.LooseRide.Near
+                )
+                    continue;
+                Adopted[entity.EntityId] = carrier;
+                alive.Add(entity.EntityId);
+                continue;
+            }
+            (long Unit, Vector3D Center, double Radius) nearest =
+                units.Count == 0
+                    ? (0, at, 0)
+                    : units.MinBy(unit => Vector3D.DistanceSquared(unit.Center, at));
+            UnitRegroupPlanner.LooseRide ride = UnitRegroupPlanner.Ride(
+                KindOf(entity),
+                units.Count == 0 ? double.PositiveInfinity : Vector3D.Distance(nearest.Center, at),
+                nearest.Radius,
+                looseMeters
+            );
+            if (ride is not (UnitRegroupPlanner.LooseRide.Near or UnitRegroupPlanner.LooseRide.Far))
                 continue;
             Adopted[entity.EntityId] = nearest.Unit;
             alive.Add(entity.EntityId);
+            if (ride == UnitRegroupPlanner.LooseRide.Far)
+            {
+                if (!far.TryGetValue(nearest.Unit, out var list))
+                    far[nearest.Unit] = list = new List<(double X, double Y, double Z)>();
+                list.Add((at.X, at.Y, at.Z));
+            }
         }
         foreach (long id in Adopted.Keys)
             if (!alive.Contains(id))
                 Adopted.TryRemove(id, out _);
+        ReportFarRiders(far);
+    }
+
+    /// <summary>Game thread: tells the Registry each unit's far riders when they changed
+    /// (<c>POST /registry/units/riders</c>), off the game thread.</summary>
+    private static void ReportFarRiders(Dictionary<long, List<(double X, double Y, double Z)>> far)
+    {
+        foreach (long unit in Places.Keys.Concat(ReportedRiders.Keys).Distinct().ToArray())
+        {
+            if (!Places.ContainsKey(unit) && !far.ContainsKey(unit))
+            {
+                // No longer simulated here: its new owner or its last save speaks for it now.
+                ReportedRiders.TryRemove(unit, out _);
+                continue;
+            }
+            double[][] riders = UnitRegroupPlanner.FarRiders(
+                far.TryGetValue(unit, out var list) ? list : []
+            );
+            string json = JsonSerializer.Serialize(riders);
+            string last = ReportedRiders.TryGetValue(unit, out string sent) ? sent : "[]";
+            if (json == last)
+                continue;
+            ReportedRiders[unit] = json;
+            long epoch = UnitService.StateOf(unit).Epoch;
+            Task.Run(() => SendFarRiders(unit, epoch, json));
+        }
+    }
+
+    private static void SendFarRiders(long unit, long epoch, string json)
+    {
+        try
+        {
+            string gateway = Environment
+                .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
+                ?.TrimEnd('/');
+            using HttpResponseMessage response = ClusterRuntime
+                .RegistryClient.PostAsync(
+                    gateway
+                        + "/registry/units/riders?unit="
+                        + unit.ToString(CultureInfo.InvariantCulture)
+                        + "&node="
+                        + Uri.EscapeDataString(NodeId)
+                        + "&epoch="
+                        + epoch.ToString(CultureInfo.InvariantCulture),
+                    new StringContent(json, Encoding.UTF8, "application/json")
+                )
+                .GetAwaiter()
+                .GetResult();
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException(((int)response.StatusCode).ToString());
+        }
+        catch (Exception exception)
+        {
+            // Sent again on the next pass, an empty list too.
+            ReportedRiders[unit] = "unsent";
+            Log("unit " + unit + ": far riders not reported: " + exception.Message);
+        }
     }
 
     /// <summary>Game thread: the loose entities <paramref name="unit"/> adopted, live.</summary>
