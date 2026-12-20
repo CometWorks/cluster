@@ -27,7 +27,8 @@ internal static class GhostHitTestHarness
 
     public static void Register()
     {
-        // POST /ghost-hit-test-wall?x=&y=&z=&owner= -> {grid}: a static wall facing +Z, centered on the point.
+        // POST /ghost-hit-test-wall?x=&y=&z=&owner=&static=true|false -> {grid}: a wall facing +Z, centered on the
+        // point; static=false makes it a ship that drifts (no thrusters, no gyros).
         TestRoutes.Add(
             "POST",
             "/ghost-hit-test-wall",
@@ -35,7 +36,13 @@ internal static class GhostHitTestHarness
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Wall(At(context), Owner(context)))
+                    TestRoutes.OnGameThread(() =>
+                        Wall(
+                            At(context),
+                            Owner(context),
+                            TestRoutes.Query(context, "static", "true") == "true"
+                        )
+                    )
                 )
         );
         // POST /ghost-hit-test-gun?x=&y=&z=&owner=&kind=fixed|turret -> {grid}
@@ -78,6 +85,36 @@ internal static class GhostHitTestHarness
                     TestRoutes.Double(context, "dz")
                 );
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Move(gridId, by)));
+            }
+        );
+        // POST /ghost-hit-test-velocity?grid=&vx=&vy=&vz=: sets the linear velocity of a ship simulated here and stops
+        // its rotation.
+        TestRoutes.Add(
+            "POST",
+            "/ghost-hit-test-velocity",
+            context =>
+            {
+                long gridId = TestRoutes.Long(context, "grid");
+                Vector3 velocity = new(
+                    (float)TestRoutes.Double(context, "vx"),
+                    (float)TestRoutes.Double(context, "vy"),
+                    (float)TestRoutes.Double(context, "vz")
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        if (
+                            MyEntities.GetEntityById(gridId)
+                            is not MyCubeGrid { Physics: { } physics }
+                        )
+                            throw new KeyNotFoundException("No grid " + gridId);
+                        physics.LinearVelocity = velocity;
+                        physics.AngularVelocity = Vector3.Zero;
+                        return new { velocity = physics.LinearVelocity.ToString() };
+                    })
+                );
             }
         );
         // GET /ghost-hit-test-state?grid= -> the block integrities of the grid here, or of its ghost when this node
@@ -135,9 +172,10 @@ internal static class GhostHitTestHarness
         return block;
     }
 
-    private static object Wall(Vector3D at, long owner)
+    private static object Wall(Vector3D at, long owner, bool isStatic)
     {
         MyObjectBuilder_CubeGrid builder = Grid(at, MyCubeSize.Large, "ghost-hit-wall");
+        builder.IsStatic = isStatic;
         for (int x = -2; x <= 2; x++)
         for (int y = -2; y <= 2; y++)
             builder.CubeBlocks.Add(
@@ -293,6 +331,8 @@ internal static class GhostHitTestHarness
                 grid.PositionComp.GetPosition().Y,
                 grid.PositionComp.GetPosition().Z,
             },
+            velocity = grid.Physics?.LinearVelocity.Length() ?? 0,
+            wallMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             count = blocks.Count,
             damaged = grid.GetBlocks().Count(block => block.Integrity < block.MaxIntegrity),
             blocks,

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Net.Http;
@@ -55,6 +56,42 @@ internal static partial class GhostGrids
     private static long m_rayTests;
     private static long m_rayBoxes;
     private static long m_hitsSent;
+
+    // Benches (SE-2854): the shooter's time from sending a hit to its answer, and the target's displayed pose error.
+    private static readonly List<double> RttMs = new List<double>();
+    private static readonly List<double> ErrorMeters = new List<double>();
+
+    private static void Sample(List<double> samples, double value)
+    {
+        lock (samples)
+        {
+            if (samples.Count >= 5000)
+                samples.RemoveAt(0);
+            samples.Add(value);
+        }
+    }
+
+    private static object Spread(List<double> samples, bool reset)
+    {
+        lock (samples)
+        {
+            double[] sorted = samples.OrderBy(value => value).ToArray();
+            if (reset)
+                samples.Clear();
+            double At(double q) =>
+                sorted.Length == 0
+                    ? 0
+                    : sorted[(int)Math.Min(sorted.Length - 1, q * sorted.Length)];
+            return new
+            {
+                n = sorted.Length,
+                p50 = At(0.5),
+                p95 = At(0.95),
+                max = sorted.Length == 0 ? 0 : sorted[^1],
+            };
+        }
+    }
+
     private static long m_hitsAccepted;
     private static long m_hitsRejected;
     private static long m_hitsFailed;
@@ -114,7 +151,9 @@ internal static partial class GhostGrids
         };
         customdata = null;
         found = true;
-        m_shot = new GhostShot(best, line, bestHit, best.Entity.WorldMatrix, DateTime.UtcNow.Ticks);
+        // The entity moves every few frames: it shows the grid as it was when it was last moved, not as it is now.
+        long shown = best.PlacedTicks != 0 ? best.PlacedTicks : DateTime.UtcNow.Ticks;
+        m_shot = new GhostShot(best, line, bestHit, best.Entity.WorldMatrix, shown);
     }
 
     /// <summary>Where the segment first meets a block of <paramref name="grid"/>, or null.</summary>
@@ -186,6 +225,8 @@ internal static partial class GhostGrids
         {
             try
             {
+                long sentAt = Stopwatch.GetTimestamp();
+                UnitFaults.LinkDelay();
                 string control = SpawnDirectorService.ResolveNodeControl(node).Control;
                 using HttpResponseMessage response = Http.PostAsync(
                         control.TrimEnd('/') + "/cluster/ghost-hit",
@@ -193,9 +234,11 @@ internal static partial class GhostGrids
                     )
                     .GetAwaiter()
                     .GetResult();
+                UnitFaults.LinkDelay();
                 string text = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
                 response.EnsureSuccessStatusCode();
                 HitAnswer answer = JsonSerializer.Deserialize<HitAnswer>(text);
+                Sample(RttMs, (Stopwatch.GetTimestamp() - sentAt) * 1000.0 / Stopwatch.Frequency);
                 if (!answer.Accepted)
                 {
                     Interlocked.Increment(ref m_hitsRejected);
@@ -284,7 +327,7 @@ internal static partial class GhostGrids
 
     /// <summary>The grid's pose at the wall time, interpolated between the two recorded poses around it; null outside
     /// the history.</summary>
-    private static MatrixD? PoseAt(long grid, long wallTicks)
+    private static MatrixD? PoseAt(long grid, long wallTicks, MatrixD now, long nowTicks)
     {
         if (
             !PoseHistory.TryGetValue(grid, out List<(long WallTicks, MatrixD Pose)> poses)
@@ -301,7 +344,15 @@ internal static partial class GhostGrids
                 double amount = t1 == t0 ? 1 : (wallTicks - t0) / (double)(t1 - t0);
                 return MatrixD.Slerp(p0, p1, amount);
             }
-        return poses[^1].Pose;
+        // Newer than the last recorded pose (they are recorded every few frames): between that and the grid now.
+        (long last, MatrixD lastPose) = poses[^1];
+        if (nowTicks <= last)
+            return lastPose;
+        return MatrixD.Slerp(
+            lastPose,
+            now,
+            Math.Min(1, (wallTicks - last) / (double)(nowTicks - last))
+        );
     }
 
     /// <summary>Handler thread: POST /cluster/ghost-hit from the node that showed the ghost.</summary>
@@ -368,12 +419,13 @@ internal static partial class GhostGrids
             return (Reject(hit, "not simulated here", 0), null, null);
         MatrixD now = grid.WorldMatrix;
         MatrixD displayed = Mat(hit.Displayed);
-        MatrixD truth = PoseAt(hit.Grid, hit.WallTicks) ?? now;
+        MatrixD truth = PoseAt(hit.Grid, hit.WallTicks, now, DateTime.UtcNow.Ticks) ?? now;
         Vector3D point = Vec(hit.Hit);
         // How far the displayed pose was from the truth where the shot met it.
         Vector3D local = Vector3D.Transform(point, MatrixD.Invert(displayed));
         double error = Vector3D.Distance(Vector3D.Transform(local, truth), point);
         bool asSeen = error <= ClusterConfig.GetInt("ghost.hitToleranceCm") / 100.0;
+        Sample(ErrorMeters, error);
         if (!asSeen)
             Interlocked.Increment(ref m_hitsBeyondTolerance);
         // The shot's line relative to the grid (as seen, or in the true past pose), placed on the grid as it is now.
@@ -480,6 +532,8 @@ internal static partial class GhostGrids
                 failed = Interlocked.Read(ref m_hitsFailed),
                 applied = Interlocked.Read(ref m_hitsApplied),
                 beyondTolerance = Interlocked.Read(ref m_hitsBeyondTolerance),
+                rttMs = Spread(RttMs, reset),
+                errorMeters = Spread(ErrorMeters, reset),
                 recent = RecentHits.ToArray(),
             };
         if (reset)

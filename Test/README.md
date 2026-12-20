@@ -96,7 +96,23 @@ that the run count never falls below the newest surviving state, and that the st
 (P2-GHOST-HITS, SE-2853) shoots at a ghost: node-2 shows node-1's armor wall as a ghost and fires a fixed gatling gun and
 a gatling turret at it, then fires again after node-1 moved the wall out of the line while node-2's pose feed was held
 back. It checks that node-1 applies the hits, that the block damage is equal on both nodes, and that the shots beyond
-`ghost.hitToleranceCm` are rejected.
+`ghost.hitToleranceCm` are rejected. `python Test/near_field_bench.py [--parts area,flip,course,combat] [--quick]`
+(P2-NEAR-FIELD, SE-2854) is a benchmark, run alone: one area of ships on one node against the same area split over two
+nodes with mutual ghosts, flips of a drifting ship at three link delays, a ship closing on the other node's station at
+several speeds and trigger distances, and a turret shooting at a moving ghost. It prints a table per part and the
+proposed option defaults. `python Test/upgrade_rollback_scenario.py --main BUILD --ghosts BUILD` (P2-GHOST-UPGRADE, SE-2854)
+takes a world made on a build without ghost grids through a warm restart on the ghosts build, makes a unit, flips it and
+ghosts a ship there, then warm restarts on the first build again. Each BUILD folder holds that build's three cluster
+DLLs and its test plugin, which the rig swaps into the package (give it a package copy of its own). It checks that
+nothing is lost or doubled on the way up and that the rollback loads, serves and saved no ghost; it reports whether the
+unit's ship survives the rollback. `--world` starts it from another world instead of the package's example, such as a
+fresh Octahedron world from the worlds repo's `octahedron/build_world.py`, with `--workshop` (the world's Workshop mods, a `Tools/round-trip-sweep/fetch_backup.py --mods`
+mirror), `--plugins` (plugin folders the nodes also run) and `--at` (where the ships go). The world's own entities may
+come and go between the legs then (MES encounters), so only the rig's ships are checked strictly and the rest is
+recorded. `python Test/registry_upgrade_check.py --db registry.db --main BUILD --ghosts BUILD` takes a Registry database, such as
+a live backup's, through main, the ghosts build, main and the ghosts build again with the Gateway alone, and checks that
+no table is lost or changed beyond what a start on main changes by itself. Run it inside `unshare -rn` so the Gateway
+cannot reach the hosts the database names.
 
 The partition report's per-grid cost and bridges (SE-2483) have three checks without a game process:
 `dotnet run -c Release --project Test/PartitionBridges/PartitionBridgesChecks.csproj` runs the bridge search on

@@ -68,6 +68,10 @@ internal static partial class GhostGrids
         public int Phase;
         public int Moves;
 
+        /// <summary>The wall time of the pose the entity was last moved to: a shot at it hit the grid as it was then
+        /// (SE-2853).</summary>
+        public long PlacedTicks;
+
         /// <summary>SE-2851: the unit whose full-state shadow this ghost is, 0 for a plain ghost. A shadow keeps the
         /// source's entity ids and is never rebuilt as a shell.</summary>
         public long Unit;
@@ -292,6 +296,7 @@ internal static partial class GhostGrids
             // The blocks that keep their own world matrix (thrusters, lights, ...) are most of a move's cost: they follow
             // every childrenEvery-th move.
             ghost.Moves++;
+            ghost.PlacedTicks = wall;
             ghost.Entity.PositionComp.SetWorldMatrix(
                 ref matrix,
                 updateChildren: rest || stale || ghost.Moves % m_childrenEvery == 0
