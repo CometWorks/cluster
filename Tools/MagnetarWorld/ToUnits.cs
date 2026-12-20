@@ -47,13 +47,23 @@ internal static class ToUnits
     /// <summary>A unit of a format 1 world: its sphere, and its auto-save body for when it gains loose entities.</summary>
     private sealed record PlanUnit(long Unit, double[] Sphere, string Body, int Entities);
 
-    private sealed record Plan(PlanSave[] Saves, string UnitsFile, PlanHome[] Homes);
+    /// <summary>The plan: the saves, the units already there, the clients' bodies, and the cluster's
+    /// <c>unit.looseMeters</c> (SE-2939's reach of a unit for floating objects).</summary>
+    private sealed record Plan(
+        PlanSave[] Saves,
+        string UnitsFile,
+        PlanHome[] Homes,
+        double LooseMeters = 1000
+    );
 
     private sealed class UnitOut
     {
         public long Id;
         public ulong Partition;
         public List<MyObjectBuilder_EntityBase> Builders = [];
+
+        /// <summary>SE-2939's far riders: where its bags and bodies beyond its sphere plus looseMeters are.</summary>
+        public List<Vector3D> Riders = [];
         public MyObjectBuilder_CubeGrid[] Grids = [];
         public BoundingSphereD Sphere;
         public JsonArray Profiles;
@@ -324,11 +334,23 @@ internal static class ToUnits
                 case MyObjectBuilder_Character:
                 case MyObjectBuilder_FloatingObject:
                 case MyObjectBuilder_InventoryBagEntity:
+                    // SE-2939's UnitRegroupPlanner.Ride: the nearest unit by sphere center. Within its sphere plus
+                    // looseMeters everything rides; further out a bag rides as a far rider, and a floating object,
+                    // which the runtime holds unsaved there, is dropped.
                     carrier = Nearest(units, at);
                     if (carrier == null)
                     {
                         Count(dropped, entity is MyObjectBuilder_Character ? "Corpse" : type);
                         continue;
+                    }
+                    if (Gap(carrier, at) > plan.LooseMeters)
+                    {
+                        if (entity is MyObjectBuilder_FloatingObject)
+                        {
+                            Count(dropped, type + " (beyond unit.looseMeters)");
+                            continue;
+                        }
+                        carrier.Riders.Add(at);
                     }
                     Count(ridingGap, Band(Gap(carrier, at)));
                     break;
@@ -398,6 +420,15 @@ internal static class ToUnits
                             ),
                         // SE-2911: the respawn screen lists the unit's medical rooms while it is offline.
                         respawns = unit.Existing ? null : RespawnPoints(unit.Grids, unit.Partition),
+                        // SE-2939's UnitRegroupPlanner.FarRiders: a decimeter, sorted.
+                        riders = unit
+                            .Riders.Select(p =>
+                                new[] { Math.Round(p.X, 1), Math.Round(p.Y, 1), Math.Round(p.Z, 1) }
+                            )
+                            .OrderBy(p => p[0])
+                            .ThenBy(p => p[1])
+                            .ThenBy(p => p[2])
+                            .ToArray(),
                     }
                 )
             );

@@ -54,7 +54,8 @@ internal sealed partial class GatewayRegistry
         string Body,
         bool Replace = false,
         string? Profiles = null,
-        string? Respawns = null
+        string? Respawns = null,
+        double[][]? Riders = null
     );
 
     /// <summary>A character body to-units found: <c>Kind</c> seated (in <c>Seat</c>), aboard (rides a grid unit), lone
@@ -190,6 +191,14 @@ internal sealed partial class GatewayRegistry
                     format = state.UnitFormat,
                     unitsFile,
                     saves,
+                    // SE-2939: the reach of a unit for floating objects; bags and bodies further out are far riders.
+                    looseMeters = double.TryParse(
+                        state.HandoverConfig.GetValueOrDefault("unit.looseMeters"),
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out double loose
+                    )
+                        ? loose
+                        : 1000,
                     // SE-2940: to-units keeps a body far from every unit as its client's row only when a home names it.
                     homes = Clients(state).Values.Select(x => new { x.Identity, x.Entity }),
                     problems,
@@ -322,6 +331,8 @@ internal sealed partial class GatewayRegistry
                 JsonSerializer.Deserialize<ConvertedUnit>(line, ConvertJson)
                 ?? throw new InvalidDataException("Empty unit line");
             byte[] body = Convert.FromBase64String(unit.Body);
+            if (unit.Riders is { Length: > 0 })
+                state.UnitRiders[unit.Unit] = unit.Riders;
             string sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(body));
             if (unit.Replace)
             {

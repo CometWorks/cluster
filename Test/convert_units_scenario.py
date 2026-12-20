@@ -10,8 +10,8 @@ WA + node-1 + node-2, no client. On the nodes, in partitions:
 - a character standing on the rotor station, within SE-2940's 3 m of its box (aboard), one far from everything
   (lone), one 5 km from the plain station whose client has no row (stray); the lone body's client has a character home, and so has a client whose body no save holds (the
   game saves no dead body);
-- loose ore 40 m from the rotor station, a bag beside the plain station and loose ore 60 km away: each rides the
-  unit whose center is nearest, as the runtime's unit pass adopts them (SE-2939);
+- loose ore 40 m from the rotor station and a bag beside the plain station ride the unit whose center is nearest; a
+  bag 3 km out rides as a far rider, and ore 20 km from any unit is dropped (SE-2939, unit.looseMeters 1000 m);
 - a third station that is already an offline unit, with loose ore 30 m from it, and the registry stamped unit
   format 1: the shape of a world the first converter left;
 - a fourth station that node-1 still simulates as a unit at the stop (SE-2942 writes its final save).
@@ -41,6 +41,7 @@ from __future__ import annotations
 import json
 import os
 import base64
+import math
 import sqlite3
 import subprocess
 import sys
@@ -157,6 +158,7 @@ def registry_counts(registry) -> dict:
             "offlinePartitions": len(state("OfflinePartitions") or {}),
             "clientPartitions": len(state("ClientPartitions") or {}),
             "manifest": len((state("CleanShutdown") or {}).get("Manifest") or []),
+            "unitRiders": count("UnitRiders"),
         }
     finally:
         db.close()
@@ -240,6 +242,8 @@ def scenario(bench) -> None:
     ore(bench, N1, 20000.0, 40.0)
     ore(bench, N1, -40000.0)
     bag = node(bench, N2, "/bag-test-spawn?x=40000&y=-15&z=0&count=1", "POST")
+    # SE-2939: 3 km from the plain station, beyond its sphere plus unit.looseMeters (1000 m): a far rider.
+    node(bench, N2, "/bag-test-spawn?x=40000&y=-3000&z=0&count=1", "POST")
     # Format 1: a station already an offline unit, loose ore beside it in a partition.
     old = spawn(bench, N2, 45000.0, rotor=False)
     bench.cluster.post(f"/registry/units/create?unit={old}&node={N2}")
@@ -345,16 +349,20 @@ def scenario(bench) -> None:
         "stray: a living body off every unit that no client names is dropped, in no unit's save",
         stray not in characters
         and not any(stray in u["members"] for u in units.values())
-        and counts["dropped"] == {"Character (no client)": 1},
+        and counts["dropped"].get("Character (no client)") == 1,
         json.dumps(counts["dropped"]),
     )
     plain_members = units.get(plain, {}).get("members", [])
     bench.check(
-        "loose: the bag, the near ore and the far ore ride",
-        len(plain_members) >= 2  # the station and the bag
+        "loose (SE-2939): the near ores and both bags ride, the far bag as a far rider, the ore 20 km out is dropped",
+        len(plain_members) >= 3  # the station and both bags
         and len(units.get(rotor, {}).get("members", []))
         >= 4  # two grids, the person, the ore
-        and counts["looseRiding"] >= 5,  # the person, the bag, three ores
+        and counts["looseRiding"] >= 5  # the person, both bags, two ores
+        and counts["dropped"]
+        == {"Character (no client)": 1, "FloatingObject (beyond unit.looseMeters)": 1}
+        and len(riders := units.get(plain, {}).get("riders", [])) == 1
+        and math.dist(riders[0], (40000, -3000, 0)) < 5,
         json.dumps(
             {k: counts[k] for k in ("looseRiding", "looseRidingGap", "dropped")}
         ),
@@ -382,9 +390,11 @@ def scenario(bench) -> None:
     )
     after = registry_counts(registry)
     bench.check(
-        "unit format 2, and no partition row, save, offline row, client route or manifest entry left",
+        "unit format 2, and no partition row, save, offline row, client route or manifest entry left; the far bag's"
+        " unit has its far riders",
         after["unitFormat"] == 2
         and after["archivedSaves"] > 0
+        and after["unitRiders"] == 1
         and all(
             after[key] == 0
             for key in (

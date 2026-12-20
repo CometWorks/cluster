@@ -456,8 +456,10 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
     (it stays in the cockpit's builder) or stands inside one of its grids' boxes grown by 3 m. Any other body is
     alone and is no unit's member (SE-2940): when a client's character home or row names it, its builder is kept for
     that client's row; otherwise no client can claim it and it is dropped, counted;
-  - floating objects and bags ride the unit with the nearest sphere center, however far it is; they are dropped only
-    when the save has no unit at all. The game saves no dead body (death clears the character's Save flag);
+  - floating objects and bags ride the unit with the nearest sphere center when they are within its sphere plus
+    `unit.looseMeters` (SE-2939's `UnitRegroupPlanner.Ride`). Further out a bag still rides it, and its position goes
+    to the unit's far riders (`UnitRiders`), while a floating object is dropped, counted: at runtime its node would
+    hold it unsaved. The game saves no dead body (death clears the character's Save flag);
   - meteors and missiles are dropped;
   - a block safe zone's entity rides the unit of its block;
   - any other type is a problem, so nothing is dropped silently.
