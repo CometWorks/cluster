@@ -171,8 +171,17 @@ internal sealed record VoxelResetOccupancy(
                 unplaced.Add(unit.Unit);
                 continue;
             }
+            double[][] riders =
+            [
+                .. (unit.Riders ?? [])
+                    .Where(x => x is [_, _, _])
+                    .Select(x => (double[])[x[0], x[1], x[2], RiderMeters]),
+            ];
             spheres.Add(sphere);
-            occupants.Add(new(0, unit.Node, unit.Offline, [sphere], null, unit.Fast, unit.Unit));
+            spheres.AddRange(riders);
+            occupants.Add(
+                new(0, unit.Node, unit.Offline, [sphere, .. riders], null, unit.Fast, unit.Unit)
+            );
         }
         HashSet<string> reporters = [.. reports.Reports.Select(x => x.Node)];
         HashSet<ulong> alive = [.. known];
@@ -293,7 +302,8 @@ internal sealed partial class GatewayRegistry
                             null,
                             true,
                             Grown(row.Sphere),
-                            false
+                            false,
+                            _state.UnitRiders.GetValueOrDefault(row.Unit)
                         )
                     : _unitPlaces.TryGetValue(row.Unit, out var place)
                         ? new VoxelResetOccupancy.UnitOccupant(
@@ -306,14 +316,16 @@ internal sealed partial class GatewayRegistry
                                 place.Place.Z,
                                 place.Place.Radius,
                             ]),
-                            place.Place.Fast
+                            place.Place.Fast,
+                            _state.UnitRiders.GetValueOrDefault(row.Unit)
                         )
                     : new VoxelResetOccupancy.UnitOccupant(
                         row.Unit,
                         row.Owner.Node,
                         false,
                         Grown(row.Sphere),
-                        false
+                        false,
+                        _state.UnitRiders.GetValueOrDefault(row.Unit)
                     )
                 ),
             ];
