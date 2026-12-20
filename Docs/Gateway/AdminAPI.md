@@ -36,7 +36,7 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | --- | --- |
 | `GET /admin/v1/health` | API process liveness and Registry availability — never cluster health |
 | `GET /admin/v1/capabilities` | protocol version, the operation list this build serves, feature flags, and the caller's own scope |
-| `GET /admin/v1/status` | one Registry-consistent snapshot: lifecycle phase, startup kind, shutdown markers, nodes, executors, World Authority, catalog counts — plus `acceptingPlayers`, server-computed `health` (`Healthy`/`Warning`/`Unhealthy`), stable `reasonCodes[]` (`bootstrapping`, `draining`, `clusterDown`, `paused`, `nodeDead`, `saveFailure`, `globalSaveStale`, `executorSilence`, `globalSpawnFailure`, `spawnFailureAlert`, `capacityShortfall`, `networkIdSpaceLow`), and `observedAt`, so a control plane never decodes internals to judge severity |
+| `GET /admin/v1/status` | one Registry-consistent snapshot: lifecycle phase, startup kind, shutdown markers, nodes, executors, World Authority, catalog counts — plus `acceptingPlayers`, server-computed `health` (`Healthy`/`Warning`/`Unhealthy`), stable `reasonCodes[]` (`bootstrapping`, `draining`, `clusterDown`, `paused`, `nodeDead`, `saveFailure`, `globalSaveStale`, `executorSilence`, `globalSpawnFailure`, `spawnFailureAlert`, `capacityShortfall`, `networkIdSpaceLow`, `steamLogonFailed`), `observedAt`, and with `steamLogon=v1` the Steam GameServer's logon (`steamLogon`, see [Steam logon](#steam-logon)), so a control plane never decodes internals to judge severity |
 | `GET /admin/v1/plan` | Registry-published NodePlan: slot goals, spawn observations, incumbent actions, failure/retry state |
 | `GET /admin/v1/nodes` | fleet view: every registered node incarnation with slot key, host, epoch, role, state, endpoints, simulation frame, and lease freshness. `node` is the id the node registered with (`CLUSTER_NODE_ID`), equal to PluginSdk `Context.Node`, and `epoch` is its `Context.Incarnation`. `slotKey` is a deployment label, the node plan slot that observes the node: it may differ from the node id, and is null without a node plan |
 | `GET /admin/v1/world-authority` | WA incarnation: node, epoch, authority generation, lease |
@@ -341,7 +341,12 @@ when set. Exit codes are deterministic: `0` success, `2` usage, `3` authorizatio
   protocol), and the node-control sections `node-control-ids`, `-states`, `-policy`,
   `-remove-recycle`, `-force`, `-history`, `-hosts-file`, `-selectors` (with the
   node-control routes and the managed read-only case in `admin-contract` and `admin-operations`),
-  and `partition-at` (the cover rules; its route and scope are checked in `offline-admin`).
+  `partition-at` (the cover rules; its route and scope are checked in `offline-admin`), and
+  `steam-logon` (the logon state, gateway-rs's wire, the status severity, and the login token
+  leaving the environment and every report).
+- `cargo test -p gateway-rs`: `steam::tests::logon_state_reaches_cluster_registry` (the logon state
+  and its `logon` SteamEvent) and `e2e::the_steam_login_token_leaves_the_environment_and_never_reaches_the_log`
+  (the real binary: `/proc/<pid>/environ` and stderr, main and region relay).
 - `ClusterRegistry.Cli --self-test` asserts the parser, the exit-code table, and the
   **static parity sweep**: the CLI command registry maps 1:1 onto
   `AdminProtocol.Operations` and every spelling parses to its operation's method+route,
@@ -463,3 +468,50 @@ draining, a handover or recovery since the pass), the member spheres the Gateway
 `distance` is metres from the position to the envelope's edge (negative inside) and `envelope` the D + m or D applied.
 Errors: `invalid_arguments` 400 for a missing, non-finite or out-of-range coordinate, `partition_reports_unavailable`
 503 before the first complete pass. CLI spelling: `partition-at X Y Z`.
+
+## Steam logon
+
+Contract 0.20.0 adds `features.steamLogon == "v1"` and `ClusterStatus.steamLogon` in `GET /admin/v1/status` (query
+scope): how the Gateway's Steam GameServer logged on and how far it got, so an operator sees a rejected or expired
+login token (`CLUSTER_STEAM_LOGIN_TOKEN`, [EnvVars.md](EnvVars.md#steam-login-token)) without reading stderr.
+
+```
+"steamLogon": { "mode": "Token", "state": "Failed", "lastResult": 102, "lastResultName": "GSLTDenied",
+                "retrying": false, "serverSteamId": null, "changedAt": "2026-12-19T20:14:03+00:00" }
+```
+
+- `mode`: `Token` (logged on with the login token, the SteamID stays across processes) or `Anonymous` (a new SteamID
+  every process). The token itself is never part of any response, log line or report.
+- `state`: `Connecting` (since the start, or again after a lost logon), `Connected`, or `Failed` (the last attempt
+  failed).
+- `lastResult`: the Steam `EResult` of the last failure or lost logon, kept after a later connect; null when there was
+  none. `lastResultName` is its name without `k_EResult`. Typical ones: `GSLTDenied` (102) or `InvalidParam` (8) for
+  a token Steam does not accept, `GSLTExpired` (106), `AccessDenied` (15), `Banned` (17), `NoConnection` (3) or
+  `ServiceUnavailable` (20) while Steam is unreachable, `LogonSessionReplaced` (34) or `LoggedInElsewhere` (6) when
+  another GameServer logged on with the same token ([GatewaySwap.md](GatewaySwap.md#one-logon-per-login-token)).
+  One the Gateway does not name is `EResult<n>`.
+- `retrying`: Steam keeps trying to log on by itself: true while connecting, Steam's own flag after a failure, false
+  once connected. A `Failed` logon that does not retry stays failed until the process restarts.
+- `serverSteamId`: the GameServer's SteamID while `Connected`, otherwise null.
+- `changedAt`: when `state` last changed (a failure after a failure keeps it).
+
+`steamLogon` is null when the Gateway has no Steam frontend (`--steam` unset), and with the external relay while the
+main gateway-rs is not connected or has not reported its logon yet: within about 5 s of connecting, and never for a
+gateway-rs older than this build. A `Failed` logon adds the reason code `steamLogonFailed` and makes `health` at least
+`Warning`: Steam clients cannot join while it lasts. `Connecting` alone changes no severity.
+
+Where the state comes from:
+
+- **In-process frontend** (`SteamFrontend.cs`): its Steam callbacks. The admin listener starts only after the
+  frontend obtained a SteamID (`DirectGateway.Run`), and a frontend without one after 30 s stops the process with
+  `Steam GameServer did not obtain an identity: token logon, failed, last result GSLTDenied (102), retrying=False`. So
+  this frontend reports `Connected`, and later a lost logon; a token Steam refuses at start shows only in that line
+  (stderr and the diagnostic report), not in the API.
+- **gateway-rs** (`--relay external`, the managed default): its logon callbacks with the raw EResult
+  (`steam.rs`, `Logon`). It keeps serving without a SteamID, so the API shows every state. Every change reaches
+  ClusterRegistry as a `logon` SteamEvent and the state is part of gateway-rs's Status `steam.logon`
+  ([RelayIpc.md](RelayIpc.md)); a ClusterRegistry that starts beside a running gateway-rs reads it from Status.
+
+`/transport/status` shows the same object, in the IPC's form, as `steam.logon`. Region relays report theirs in their
+own Status; the admin status covers the main GameServer only.
+
