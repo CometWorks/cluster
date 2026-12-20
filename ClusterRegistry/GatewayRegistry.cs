@@ -1337,6 +1337,7 @@ internal sealed partial class GatewayRegistry : IDisposable
         {
             RequireNotTestRejected(node);
             RequireRegularActiveNode(node, epoch);
+            RefusePartitionsOff($"claim of partition {partition} by {node} epoch {epoch}");
             _state.Partitions.TryGetValue(partition, out PartitionOwnership? old);
             // T-0193: an offline partition comes back only through a directed recovery claim. A startup
             // claim naming one is a node's stale seed or template copy - the offline Final is the truth.
@@ -1496,6 +1497,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             // persistence heartbeat): read as one, it wiped what the node simulates and the audit went blind.
             if (!LivenessIsNoReport || !liveness)
                 RecordReportedOwnerships(node, epoch, ownerships);
+            NotePartitionsReported(node, epoch, ownerships);
             bool nowServing = (serving ?? true) && ManagedNodeReady(current);
             if (current.Serving != nowServing)
             {
@@ -1750,6 +1752,9 @@ internal sealed partial class GatewayRegistry : IDisposable
                 throw new RegistryConflictException(
                     $"Node '{node}' epoch {epoch} still owns partitions"
                 );
+            // SE-2943: not yet, rather than no (503, the drain asks again; a 409 would fence the node).
+            if (UnitsHoldingEmpty(node, epoch) is { } holding)
+                throw new RegistryBusyException($"Node '{node}' epoch {epoch}: {holding}");
             current.State = NodeState.Empty;
             Emit(
                 "node.empty",
@@ -2711,6 +2716,15 @@ internal sealed partial class GatewayRegistry : IDisposable
         lock (_lock)
         {
             RequireRegularActiveNode(node, epoch);
+            // SE-2943: no recovery claims with partitions off; an empty answer, not a 409 (that fences the node).
+            if (!PartitionsOn)
+            {
+                if (partitions.Length != 0)
+                    PartitionsOffError(
+                        $"node {node} epoch {epoch} asked for recovery claims of {partitions.Length} partition(s); none given"
+                    );
+                return [];
+            }
             // A hot spare must not accumulate content, and must NOT be answered with an error:
             // a 409 on the node's registry loop fences and terminates the process.
             if (_state.SpareNodes.Contains(node))
@@ -4323,6 +4337,7 @@ internal sealed partial class GatewayRegistry : IDisposable
         lock (_lock)
         {
             RequireRegularActiveNode(node, epoch);
+            RefusePartitionsOff($"allocation of {count} partition id(s) by {node} epoch {epoch}");
             if (count < 1 || count > 1024)
                 throw new ArgumentOutOfRangeException(nameof(count));
             List<ulong> ids = [];
@@ -4360,6 +4375,7 @@ internal sealed partial class GatewayRegistry : IDisposable
         lock (_lock)
         {
             NodeRegistration current = RequireNode(node, epoch);
+            RefusePartitionsOff($"{kind} save {id} of {node} epoch {epoch}");
             if (current.State is NodeState.Dead or NodeState.Empty)
                 throw new RegistryConflictException(
                     $"Node '{node}' epoch {epoch} cannot register a {kind} save while {current.State}"
@@ -5438,6 +5454,9 @@ internal sealed partial class GatewayRegistry : IDisposable
                 throw new ArgumentException(
                     "Handover requires an id and different source and target nodes"
                 );
+            RefusePartitionsOff(
+                $"handover {id} of partition {partition} {sourceNode} -> {targetNode}"
+            );
             NodeRegistration source = RequireNode(sourceNode, sourceEpoch);
             if (source.State is not (NodeState.Active or NodeState.Closed))
                 throw new RegistryConflictException(
@@ -6209,6 +6228,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             throw new ArgumentException("Persistence saves identify exactly one partition");
         lock (_lock)
         {
+            RefusePartitionsOff($"save {id} of partition {cover[0]} by {node} epoch {epoch}");
             SaveRegistration? existing = _state.Saves.Values.FirstOrDefault(x => x.LegacyId == id);
             if (existing != null)
             {
@@ -10037,12 +10057,12 @@ internal sealed partial class GatewayRegistry : IDisposable
         /// <summary>SE-2851: the newest auto-save of each unit (UnitOwnership.cs).</summary>
         public TrackedDictionary<long, UnitSave> UnitSaves { get; set; } = [];
 
-        /// <summary>SE-2941: the ledger facts of each unit as its owner last reported them (UnitLedgers.cs).</summary>
-        public TrackedDictionary<long, UnitLedger> UnitLedgers { get; set; } = [];
-
         /// <summary>SE-2939: units whose row ended (merged into another, or their last grid gone), with the next epoch
         /// the id would have had: a new row of that id starts there (UnitOwnership.cs).</summary>
         public TrackedDictionary<long, long> UnitsEnded { get; set; } = [];
+
+        /// <summary>SE-2941: the ledger facts of each unit as its owner last reported them (UnitLedgers.cs).</summary>
+        public TrackedDictionary<long, UnitLedger> UnitLedgers { get; set; } = [];
 
         /// <summary>SE-2939: what each regroup did to each unit, for an import of host copies (UnitOwnership.cs).</summary>
         public TrackedDictionary<long, UnitLineage> UnitLineage { get; set; } = [];

@@ -217,6 +217,31 @@ foreach (
     started.Role = UnitNodeState.Sim;
     Check("answer started", started.OnProbe(6) == (6, true, false) && started.Refused == 0);
 
+    // SE-2943: a flip target queues a reconcile as the shadow; the end marker starts the unit before the game thread
+    // runs it. The reconcile reads the role when it runs: the node is the owner and keeps the grids it just started.
+    var racing = new UnitNodeState(7);
+    Check("race: the target shadows grant 8", racing.OnDelta(8, 100, 0));
+    (string Role, long Epoch) ran = default;
+    Action queued = UnitNodeState.ReconcileLater(
+        7,
+        _ => (racing.Role, racing.Epoch),
+        (_, role, epoch) => ran = (role, epoch)
+    );
+    Check("race: the end marker starts it before the reconcile runs", racing.OnEnd(8));
+    queued();
+    Check(
+        "race: the reconcile sees sim and keeps the grids",
+        ran == (UnitNodeState.Sim, 8) && !UnitNodeState.ClosesGrids(ran.Role),
+        ran.ToString()
+    );
+    Check(
+        "a shadow or ghost closes the unit's grids, the owner and a stopped or parked one keep them",
+        UnitNodeState.ClosesGrids(UnitNodeState.Shadow)
+            && UnitNodeState.ClosesGrids(UnitNodeState.Ghost)
+            && !UnitNodeState.ClosesGrids(UnitNodeState.Stopped)
+            && !UnitNodeState.ClosesGrids(UnitNodeState.Parked)
+    );
+
     // Abandon: the grant is given back and the source keeps the unit.
     var source = new UnitNodeState(7);
     source.OnDecision(1, "one", "one", true);

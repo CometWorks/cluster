@@ -55,6 +55,13 @@ internal sealed partial class GatewayRegistry
     ///
     /// A request repeated after a lost answer finds its parts already done and is answered as before: a new unit owned
     /// by the node with this save's stamp, a kept unit whose save has this stamp, an end with no row.
+    ///
+    /// SE-2943, the end guard: an end that is no merge (the unit is in no part's <c>From</c>) is refused while the unit's
+    /// newest save comes from another node or an older epoch: the node never held a confirmed state of the unit, so a
+    /// unit it lost its grids of by a defect is not deleted with the state its owner before the flip saved. The whole
+    /// request is refused, as for any other refused part, and the unit goes offline from that save
+    /// (<see cref="OfflineFromSave"/>); the node forgets it, plans again without it, and placement loads it where a
+    /// player needs it.
     /// </summary>
     internal UnitRegroupResult RegroupUnits(string node, long nodeEpoch, UnitRegroup regroup)
     {
@@ -178,6 +185,7 @@ internal sealed partial class GatewayRegistry
                     kept.Add(new UnitRegroupRow(part.Unit, row!.Epoch));
                 });
             }
+            var guarded = new List<(UnitRow Row, UnitSave Save)>();
             foreach (UnitRegroupEnd end in regroup.Ends ?? [])
             {
                 if (!_state.Units.TryGetValue(end.Unit, out UnitRow? row))
@@ -188,12 +196,37 @@ internal sealed partial class GatewayRegistry
                     continue;
                 }
                 RequireRegroupable(row, end.Unit, end.Epoch, from);
+                if (
+                    !sourceStamps.ContainsKey(end.Unit)
+                    && _state.UnitSaves.TryGetValue(end.Unit, out UnitSave? last)
+                    && (last.Node != node || last.Epoch != row.Epoch)
+                )
+                {
+                    guarded.Add((row, last));
+                    continue;
+                }
                 todo.Add(() =>
                 {
                     AddLineage(end.Unit, regroupStamp, regroupWall, null, sourceStamps, true);
                     EndUnit(row, $"ended by {node} ({regroup.Why ?? "regroup"})");
                     ended.Add(end.Unit);
                 });
+            }
+            if (guarded.Count > 0)
+            {
+                foreach ((UnitRow row, UnitSave last) in guarded)
+                    OfflineFromSave(
+                        row,
+                        last,
+                        from,
+                        $"{node} reported it ended at epoch {row.Epoch} but never saved it; its newest save is from {last.Node} at epoch {last.Epoch}"
+                    );
+                PersistOwnership();
+                throw new RegistryConflictException(
+                    "end refused: "
+                        + string.Join(", ", guarded.Select(x => x.Row.Unit))
+                        + $" never saved by {node} at its epoch; offline from the newest save"
+                );
             }
             foreach (Action action in todo)
                 action();
@@ -380,6 +413,7 @@ internal sealed partial class GatewayRegistry
                 throw new RegistryConflictException($"node {target} already owns unit {unit}");
             if (UnitNodeLost(row.Owner))
                 throw new RegistryConflictException($"the owner of unit {unit} is lost");
+            RefuseLinkHeld(unit, row.Owner.Node, to.Node);
             row.Grant = new UnitGrant(to, row.Next);
             _unitGrantedAt[unit] = DateTime.UtcNow;
             row.Next++;
@@ -428,7 +462,8 @@ internal sealed partial class GatewayRegistry
         byte[] body,
         byte[]? profiles = null,
         double[]? sphere = null,
-        bool durable = true
+        bool durable = true,
+        UnitRestFacts? rest = null
     )
     {
         // SE-2893: the encoding stays out of the lock.
@@ -464,6 +499,10 @@ internal sealed partial class GatewayRegistry
                 Sha256 = sha256,
                 Profiles = encodedProfiles,
                 Sphere = sphere,
+                Box = rest?.Box,
+                GridBoxes = rest?.GridBoxes,
+                AtRest = rest?.AtRest,
+                Static = rest?.Static ?? false,
                 Received = _clock(),
                 // SE-2939: every later save carries the unit's newest regroup lineage on (SE-2942's import).
                 Lineage = stored?.Lineage,
@@ -647,17 +686,7 @@ internal sealed partial class GatewayRegistry
             && save.Stamp >= offer.Stamp
         )
         {
-            row.Offline = true;
-            row.Owner = OfflineOwner;
-            row.Epoch = row.Next;
-            row.Next++;
-            row.Unload = 0;
-            row.Probing = false;
-            row.Sphere = save.Sphere;
-            row.Tell.Add(new UnitTell(from, UnitMessage.NoOwner, row.Epoch));
-            Console.WriteLine(
-                $"Unit {row.Unit}: offline at epoch {row.Epoch} (unload {offer.Unload} from {from.Node}, stamp {save.Stamp})"
-            );
+            OfflineFromSave(row, save, from, $"unload {offer.Unload} from {from.Node}");
             return true;
         }
         replies.Add(
@@ -669,6 +698,34 @@ internal sealed partial class GatewayRegistry
             return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// SE-2880: the unit goes offline at a new epoch, to be loaded from <paramref name="save"/>; where it is comes from the
+    /// save (a parked one has its sphere and box), else from its last reported place, so placement's wake pass finds it.
+    /// <paramref name="tell"/> hears that no node owns it. The caller persists.
+    /// </summary>
+    private void OfflineFromSave(UnitRow row, UnitSave save, UnitNode tell, string why)
+    {
+        UnitPlace? place = _unitPlaces.TryGetValue(row.Unit, out var seen) ? seen.Place : null;
+        row.Offline = true;
+        row.Owner = OfflineOwner;
+        row.Epoch = row.Next;
+        row.Next++;
+        row.Grant = null;
+        row.Unload = 0;
+        row.Probing = false;
+        row.Sphere =
+            save.Sphere ?? (place == null ? null : [place.X, place.Y, place.Z, place.Radius]);
+        row.Box = save.Box ?? place?.Box;
+        row.GridBoxes = save.GridBoxes ?? place?.GridBoxes;
+        row.AtRest = save.AtRest ?? place?.AtRest;
+        row.Static = save.Static || place?.Static == true;
+        row.Tell.Add(new UnitTell(tell, UnitMessage.NoOwner, row.Epoch));
+        TouchUnit(row);
+        Console.WriteLine(
+            $"Unit {row.Unit}: offline at epoch {row.Epoch} from save stamp {save.Stamp} ({why})"
+        );
     }
 
     /// <summary>
@@ -710,6 +767,7 @@ internal sealed partial class GatewayRegistry
             UnitNode owner =
                 LiveUnitNode(node)
                 ?? throw new RegistryConflictException($"node {node} is not live");
+            RefuseLinkHeld(unit, node);
             row.Offline = false;
             SetUnitOwner(row, owner, row.Next, []);
             TouchUnit(row);
@@ -809,16 +867,80 @@ internal sealed partial class GatewayRegistry
         return changed;
     }
 
+    /// <summary>
+    /// SE-2943: the node a lost owner's unit goes to. The owner before the last flip first, whatever its region
+    /// (decision 2): it may still hold the stopped copy of the flip's final state, while the auto-save can be older
+    /// than the flip (GhostFlip's AnyNodeOnLoss: a cross-region flip whose target is lost before the final save is
+    /// written rolled back to it). It qualifies only as a regular Active node at the same epoch that is not retiring
+    /// (NodeLifecycle U-F2: a Closed one is draining, and may have reported Empty already). Then the unit stays in its
+    /// region while the region has a live node, so its players stay near it. Among those, a node on a host that holds a
+    /// copy of the unit's current save (it loads from a local file), then one on the lost owner's host, then the fewest
+    /// units. A region with no live node left (its host was lost) hands its units to the rest of the cluster by the
+    /// same order. Hot spares and retiring nodes are passed over while another node will do. Caller holds _lock.
+    /// </summary>
     private UnitNode? ReassignTarget(UnitRow row)
     {
-        if (!UnitNodeLost(row.Previous))
+        if (
+            LiveUnitNode(row.Previous.Node) == row.Previous
+            && !_state.Scale.Retiring.Contains(row.Previous.Node)
+        )
             return row.Previous;
+        string? region = UnitNodeRegion(row.Owner.Node);
+        UnitSave? save = _state.UnitSaves.GetValueOrDefault(row.Unit);
+        string? ownerHost = HostOfNode(row.Owner.Node);
+        var counts = _state
+            .Units.Values.GroupBy(u => u.Owner.Node)
+            .ToDictionary(g => g.Key, g => g.Count());
         return _state
             .Nodes.Values.Where(x => x.Role == NodeRole.Regular && x.State == NodeState.Active)
-            .OrderBy(x => _state.Units.Values.Count(u => u.Owner.Node == x.Node))
+            .OrderBy(x => UnitNodeRegion(x.Node) == region ? 0 : 1)
+            .ThenBy(x =>
+                _state.SpareNodes.Contains(x.Node) || _state.Scale.Retiring.Contains(x.Node) ? 1 : 0
+            )
+            .ThenBy(x =>
+                save != null
+                && HostOfNode(x.Node) is { } host
+                && save.Copies.Any(c =>
+                    c.Stamp == save.Stamp
+                    && string.Equals(c.Host, host, StringComparison.OrdinalIgnoreCase)
+                )
+                    ? 0
+                    : 1
+            )
+            .ThenBy(x =>
+                string.Equals(HostOfNode(x.Node), ownerHost, StringComparison.OrdinalIgnoreCase)
+                    ? 0
+                    : 1
+            )
+            .ThenBy(x => counts.GetValueOrDefault(x.Node))
             .ThenBy(x => x.Node, StringComparer.Ordinal)
             .Select(x => new UnitNode(x.Node, x.Epoch))
             .FirstOrDefault();
+    }
+
+    /// <summary>SE-2943: a node's region for the unit rules: the Gateway's (<see cref="NodeRegion"/>), else its host when
+    /// that is a region host, else the home region (null). Caller holds _lock.</summary>
+    private string? UnitNodeRegion(string node)
+    {
+        if (NodeRegion?.Invoke(node) is { } region)
+            return region;
+        string? host = HostOfNode(node);
+        return IsRegionHost(host) ? host : null;
+    }
+
+    /// <summary>
+    /// SE-2943: no grant or load into or out of a node whose lapsed lease a link-loss window (or a network window) holds:
+    /// its host is cut off, so a flip could not finish and a load could not start. The unit waits for the window's end:
+    /// the link is back, or the node is declared Dead and its units are reassigned. Caller holds _lock.
+    /// </summary>
+    private void RefuseLinkHeld(long unit, params string[] nodes)
+    {
+        DateTimeOffset now = _clock();
+        foreach (string node in nodes)
+            if (_state.Nodes.TryGetValue(node, out NodeRegistration? row) && LapsedHeld(row, now))
+                throw new RegistryConflictException(
+                    $"unit {unit}: node {node} is cut off inside a link-loss or network window"
+                );
     }
 
     /// <summary>The grant's target becomes the owner at the grant's epoch (the model's Commit).</summary>
@@ -993,6 +1115,13 @@ internal sealed class UnitSave
     /// <summary>SE-2880: the unit's bounding sphere [x, y, z, r] when it was parked; null on any other save.</summary>
     public double[]? Sphere { get; set; }
 
+    /// <summary>SE-2943: the parked unit's world box [minX, minY, minZ, maxX, maxY, maxZ], whether it was at rest and
+    /// whether it holds a static grid; null and false on any other save.</summary>
+    public double[]? Box { get; set; }
+    public double[][]? GridBoxes { get; set; }
+    public bool? AtRest { get; set; }
+    public bool Static { get; set; }
+
     /// <summary>SE-2942: when the Registry kept it; a save kept after a clean stop began is the unit's final save.</summary>
     public DateTimeOffset Received { get; set; }
 
@@ -1043,6 +1172,22 @@ internal sealed class UnitRow
     /// <summary>SE-2880: where an offline unit is, [x, y, z, r], from its parked save; for placement's wake pass.</summary>
     public double[]? Sphere { get; set; }
 
+    /// <summary>SE-2943: where an offline unit is, its world box [minX, minY, minZ, maxX, maxY, maxZ] from its parked save
+    /// (or the converter); placement loads the offline units it rests on, and those resting on it, with it. Null on an
+    /// older row: it pulls in nothing and nothing pulls it in.</summary>
+    public double[]? Box { get; set; }
+
+    /// <summary>SE-2943: each grid's world box, the same way. Two units rest on each other when a grid box of one is
+    /// within unit.restJoinMeters of a grid box of the other; <see cref="Box"/> only filters first. A row without them
+    /// pulls in nothing.</summary>
+    public double[][]? GridBoxes { get; set; }
+
+    /// <summary>SE-2943: whether every grid was at rest when parked; null when unknown (then the box alone counts).</summary>
+    public bool? AtRest { get; set; }
+
+    /// <summary>SE-2943: whether the unit holds a static grid: a static unit is the support of a pair.</summary>
+    public bool Static { get; set; }
+
     /// <summary>SE-2911: the unit's respawn points, ClusterRespawnPoint[] JSON as its owner last reported them (or the
     /// converter seeded them); null when none were reported.</summary>
     public string? RespawnPoints { get; set; }
@@ -1062,6 +1207,10 @@ internal sealed class UnitRow
             Unload = Unload,
             Unloads = Unloads,
             Sphere = Sphere,
+            Box = Box,
+            GridBoxes = GridBoxes,
+            AtRest = AtRest,
+            Static = Static,
             RespawnPoints = RespawnPoints,
         };
 }
@@ -1105,7 +1254,20 @@ internal sealed record UnitPlace(
     bool Aboard,
     bool Fast = false,
     double Speed = 0,
-    double LoadUs = 0
+    double LoadUs = 0,
+    double[]? Box = null,
+    bool AtRest = false,
+    bool Static = false,
+    double[][]? GridBoxes = null
+);
+
+/// <summary>SE-2943: a parked unit's box [minX, minY, minZ, maxX, maxY, maxZ], rest flags and grid boxes, sent with its
+/// save.</summary>
+internal sealed record UnitRestFacts(
+    double[] Box,
+    bool AtRest,
+    bool Static,
+    double[][]? GridBoxes = null
 );
 
 /// <summary>SE-2880: a parked owner's offer: the unload it parked for and the stamp of its saved final state.</summary>

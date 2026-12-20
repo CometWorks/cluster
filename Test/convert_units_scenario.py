@@ -43,6 +43,7 @@ import json
 import os
 import base64
 import math
+import re
 import sqlite3
 import subprocess
 import sys
@@ -418,6 +419,12 @@ def scenario(bench) -> None:
         "1 owned units parked" in done.stdout,
         done.stdout.strip()[-300:],
     )
+    boxed = re.search(r"(\d+)/(\d+) units with grid boxes", done.stdout)
+    bench.check(
+        "every unit row has its grid boxes, the format 1 ones too (SE-2943)",
+        boxed is not None and boxed[1] == boxed[2] and int(boxed[2]) > 0,
+        boxed[0] if boxed else done.stdout.strip()[-300:],
+    )
     after = registry_counts(registry)
     bench.check(
         "unit format 2, and no partition row, save, offline row, client route or manifest entry left; the far bag's"
@@ -485,11 +492,28 @@ def scenario(bench) -> None:
         f"Startup {lifecycle.get('Startup')}, {len(named)} units named",
     )
     # The converted world runs as a current cluster does: SE-2939's unit pass on.
+    got = bench.cluster.handover_config() or {}
+    values = got.get("values") or got.get("Values") or got
     bench.cluster.handover_config({"unit.lifecycle": "true"})
+    bench.check(
+        "the converted world starts with partitions.enabled false and unit.placement on (SE-2943)",
+        str(values.get("partitions.enabled", "")).lower() == "false"
+        and str(values.get("unit.placement", "")).lower() == "true",
+        json.dumps(values)[:400],
+    )
     rows = {grid: row(bench, grid) for grid in (rotor, plain, lounge, old, held)}
     bench.check(
-        "every station, the lounge and the held unit are offline unit rows",
-        all(r and r["Offline"] and r["Sphere"] for r in rows.values()),
+        "every station, the lounge and the held unit are offline unit rows with their box, grid boxes and rest flag",
+        all(
+            r
+            and r["Offline"]
+            and r["Sphere"]
+            and len(r.get("Box") or []) == 6
+            and r.get("GridBoxes")
+            and all(len(b) == 6 for b in r["GridBoxes"])
+            and r.get("AtRest") is not None
+            for r in rows.values()
+        ),
         json.dumps(rows),
     )
     time.sleep(10)
@@ -529,6 +553,22 @@ def scenario(bench) -> None:
         "the station runs on node-2",
     )
     bench.check("simulated again", later > resumed, f"{resumed} -> {later}")
+    # SE-2943: a node refuses a partition with partitions off; the world's leftover catalog seed is skipped.
+    refused = {
+        path.name: n
+        for path in sorted(
+            [
+                *bench.run_root.glob("*.log*"),
+                *bench.run_root.glob("node-*-data/SpaceEngineersDedicated_*.log"),
+            ]
+        )
+        if (n := path.read_text(errors="replace").count("PARTITIONS OFF"))
+    }
+    bench.check(
+        "no PARTITIONS OFF line in the Gateway's or any node's log",
+        not refused,
+        json.dumps(refused),
+    )
 
 
 scenario.regular_nodes = 2

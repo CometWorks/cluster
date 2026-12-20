@@ -60,7 +60,14 @@ internal static class CharacterUnits
         // A standing body of a player who is offline: taken at T and closed then (nobody keeps it on its feet here).
         public string Builder;
         public long SentMs;
+
+        // SE-2943: the Gateway took the body (character-release).
+        public bool Released;
     }
+
+    /// <summary>SE-2943: a body alone sent by the Gateway that it neither drops nor keeps within this is settled here: one
+    /// never released stays, one released is dropped (the target has it).</summary>
+    private const long SendPatienceMs = 120_000;
 
     private static readonly ConcurrentDictionary<ulong, SentBody> Sent = new();
 
@@ -362,8 +369,10 @@ internal static class CharacterUnits
                 body.IsDead
                 || identity == 0
                 || RealClient(players, identity) is not ulong client
-                // A hop's entry gives way: the body sat down and rides the flip (the hop's release then fails).
-                || Sent.TryGetValue(client, out SentBody prior) && prior.Unit != 0
+                // The entry of a body alone (a hop or a send) the Gateway has not released gives way: the body sat
+                // down and rides the flip (the release then fails).
+                || Sent.TryGetValue(client, out SentBody prior)
+                    && (prior.Unit != 0 || prior.Released)
             )
                 return;
             bool online =
@@ -477,6 +486,16 @@ internal static class CharacterUnits
     {
         foreach (SentBody sent in Sent.Values)
         {
+            if (sent.Unit == 0)
+            {
+                if (WallMs - sent.SentMs < SendPatienceMs)
+                    continue;
+                if (sent.Released)
+                    Drop(sent.Client);
+                else
+                    Keep(sent.Client, "the Gateway did not take it");
+                continue;
+            }
             if (UnitService.StateOf(sent.Unit).Role != UnitNodeState.Sim)
                 continue;
             if (!Sent.TryRemove(sent.Client, out _))
@@ -542,6 +561,8 @@ internal static class CharacterUnits
                     or "character-arrive"
                     or "character-bind"
                     or "character-drop"
+                    or "character-send"
+                    or "character-keep"
                 )
         )
             return false;
@@ -610,12 +631,14 @@ internal static class CharacterUnits
                 {
                     if (!Sent.TryGetValue(client, out SentBody sent))
                         return null;
-                    // A hop whose body rides a flip now: the flip's follow moves it.
-                    if (context.Request.QueryString["hop"] == "true" && sent.Unit != 0)
+                    // A body alone (a hop or a send) that rides a flip now: the flip's follow moves it.
+                    if (context.Request.QueryString["alone"] == "true" && sent.Unit != 0)
                         return null;
-                    // A hop of a body that sat down or died meanwhile: it stays here (the model's HopFail).
+                    // A body alone, still live here, that sat down or died meanwhile: it stays here (the model's
+                    // HopFail). A logged-off body's send took it already (Builder).
                     if (
                         sent.Unit == 0
+                        && sent.Builder == null
                         && (
                             MyEntities.GetEntityById(sent.Character) is not MyCharacter hopping
                             || hopping.IsDead
@@ -627,6 +650,7 @@ internal static class CharacterUnits
                         Interlocked.Increment(ref m_kept);
                         return null;
                     }
+                    sent.Released = true;
                     string state =
                         online && ReplicationServerPatch.HasClient(client)
                             ? WithBody(ClusterControlServer.DetachClientView(client), sent)
@@ -646,6 +670,24 @@ internal static class CharacterUnits
                     status = 409;
                     answer = "{\"error\":\"no body of this client was sent from here\"}";
                 }
+                break;
+            }
+            case "character-send":
+            {
+                string target =
+                    context.Request.QueryString["target"]
+                    ?? throw new ArgumentException("Missing target query parameter");
+                answer = ClusterControlServer.Invoke(() => SendAlone(client, target));
+                if (answer.StartsWith("{\"error\"", StringComparison.Ordinal))
+                    status = 409;
+                break;
+            }
+            case "character-keep":
+            {
+                bool kept = ClusterControlServer.Invoke(() =>
+                    Keep(client, "the Gateway gave up its send")
+                );
+                answer = "{\"kept\":" + (kept ? "true" : "false") + "}";
                 break;
             }
             case "character-arrive":
@@ -679,23 +721,95 @@ internal static class CharacterUnits
             }
             default:
             {
-                bool dropped = ClusterControlServer.Invoke(() =>
-                {
-                    if (!Sent.TryRemove(client, out SentBody sent))
-                        return false;
-                    if (
-                        MyEntities.GetEntityById(sent.Character) is MyCharacter left
-                        && !left.MarkedForClose
-                    )
-                        left.Close();
-                    Interlocked.Increment(ref m_dropped);
-                    return true;
-                });
+                bool dropped = ClusterControlServer.Invoke(() => Drop(client));
                 answer = "{\"dropped\":" + (dropped ? "true" : "false") + "}";
                 break;
             }
         }
         Write(context, status, answer);
+        return true;
+    }
+
+    /// <summary>Game thread: the Gateway's follow is done; this node lets go of the body it kept.</summary>
+    private static bool Drop(ulong client)
+    {
+        if (!Sent.TryRemove(client, out SentBody sent))
+            return false;
+        if (MyEntities.GetEntityById(sent.Character) is MyCharacter left && !left.MarkedForClose)
+            left.Close();
+        Interlocked.Increment(ref m_dropped);
+        return true;
+    }
+
+    /// <summary>
+    /// Game thread, SE-2943: the Gateway sends a body alone (no carrier) to <paramref name="target"/>, for a drain or a
+    /// region move. Like a standing body at a flip's T (<see cref="AtStop"/>) without the unit: the body is marked sent,
+    /// an online player's stays live here until the Gateway releases it, a logged-off one's is taken now and closed. A
+    /// body aboard a unit goes with its unit's flip instead. Answers JSON; an error object when there is nothing to send.
+    /// </summary>
+    private static string SendAlone(ulong client, string target)
+    {
+        if (Sent.ContainsKey(client))
+            return "{\"sent\":true,\"already\":true}";
+        MyPlayerCollection players = MySession.Static?.Players;
+        if (players == null)
+            return "{\"error\":\"no session\"}";
+        MyCharacter body =
+            players.GetPlayerById(new MyPlayer.PlayerId(client, 0)) is MyPlayer player
+            && player.Character is MyCharacter own
+            && !own.IsDead
+                ? own
+                : Bodies()
+                    .FirstOrDefault(x =>
+                        !x.IsDead && RealClient(players, x.GetPlayerIdentityId()) == client
+                    );
+        if (body == null || body.MarkedForClose)
+            return "{\"error\":\"no living body of this client here\"}";
+        if (body.GetTopMostParent() != body || CarrierOf(body, SimulatedUnitBoxes()) != 0)
+            return "{\"error\":\"the body is aboard a unit; it goes with the unit\"}";
+        long identity = body.GetPlayerIdentityId();
+        bool online =
+            players.GetPlayerById(new MyPlayer.PlayerId(client, 0)) is MyPlayer owner
+            && owner.Character == body;
+        SentBody entry = new SentBody
+        {
+            Client = client,
+            Identity = identity,
+            Character = body.EntityId,
+            Unit = 0,
+            Grant = 0,
+            Target = target,
+            Seated = false,
+            Online = online,
+            Controlled = body.EntityId,
+            SentMs = WallMs,
+        };
+        if (!online)
+        {
+            entry.Builder = Serialize(body);
+            body.Close();
+        }
+        Sent[client] = entry;
+        Interlocked.Increment(ref m_sent);
+        Log(
+            "character of client "
+                + client
+                + " sent alone to "
+                + target
+                + (online ? "" : " (player offline)")
+        );
+        return "{\"sent\":true}";
+    }
+
+    /// <summary>Game thread, SE-2943: a send of a body alone that did not happen: the body stays here.</summary>
+    private static bool Keep(ulong client, string why)
+    {
+        if (!Sent.TryRemove(client, out SentBody sent))
+            return false;
+        if (sent.Builder != null)
+            Arrive(sent.Builder);
+        Interlocked.Increment(ref m_kept);
+        Log("character of client " + client + " stays: " + why);
         return true;
     }
 

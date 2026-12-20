@@ -27,6 +27,8 @@ CONSTANTS
     MaxCloses,      \* grids closed (ground down, destroyed or deleted)
     MaxCrashes,     \* node processes lost
     MaxFlips,       \* flips
+    MaxDrops,       \* SE-2943: a node loses a unit's grids without a close before it saved the unit (a defect:
+                    \* dd0ecf0c's stale reconcile role closed a flip target's grids)
     AtomicRegroup,  \* TRUE: one Registry request creates, ends and saves every unit a regroup
                     \* touches. FALSE: the rows change at once, the saves follow with the next
                     \* auto-save of each unit.
@@ -35,13 +37,16 @@ CONSTANTS
     HoldToEnd,      \* TRUE: a node ends only a unit whose grids it held at this epoch. FALSE: any
                     \* unit it owns that has no grids here.
     RestGroups,     \* TRUE: grids resting on each other (no lock) are one unit. FALSE: only docks.
-    Hysteresis      \* TRUE: grids of one unit within the leave gap stay together once they no
+    Hysteresis,     \* TRUE: grids of one unit within the leave gap stay together once they no
                     \* longer rest on each other. FALSE: they split as soon as the contact ends.
+    EndGuard        \* SE-2943: TRUE: the Registry refuses an end (no merge) of a unit the node never saved at
+                    \* its epoch while a save exists, and takes the unit offline from that save. FALSE: it
+                    \* ends the row whatever the node saved.
 
 ASSUME /\ Grids \subseteq Nat /\ 0 \notin Grids
-       /\ {MaxOps, MaxCloses, MaxCrashes, MaxFlips} \subseteq Nat
+       /\ {MaxOps, MaxCloses, MaxCrashes, MaxFlips, MaxDrops} \subseteq Nat
        /\ AtomicRegroup \in BOOLEAN /\ HeldGuard \in BOOLEAN /\ HoldToEnd \in BOOLEAN
-       /\ RestGroups \in BOOLEAN /\ Hysteresis \in BOOLEAN
+       /\ RestGroups \in BOOLEAN /\ Hysteresis \in BOOLEAN /\ EndGuard \in BOOLEAN
 
 None == "none"
 
@@ -61,10 +66,13 @@ VARIABLES
     built,      \* grids built so far (a grid id is never used twice)
     dead,       \* grids closed and not rolled back by a crash
     saved,      \* grids that were in an auto-save at some time
-    ops, closes, crashes, flips     \* budgets used
+    wrote,      \* unit -> <<node, epoch>> that wrote its newest save (UnitSave.Node, .Epoch), <<None, 0>> without
+    ops, closes, crashes, flips, drops     \* budgets used
 
 vars == <<alive, world, rest, close, label, view, held, owner, ep, next, save, granted, built, dead, saved,
-          ops, closes, crashes, flips>>
+          wrote, ops, closes, crashes, flips, drops>>
+
+NoWrite == <<None, 0>>
 
 Min(S) == CHOOSE x \in S : \A y \in S : x <= y
 Sim(n) == UNION world[n]
@@ -114,7 +122,8 @@ Init ==
     /\ built = {}
     /\ dead = {}
     /\ saved = {}
-    /\ ops = 0 /\ closes = 0 /\ crashes = 0 /\ flips = 0
+    /\ wrote = [u \in Grids |-> NoWrite]
+    /\ ops = 0 /\ closes = 0 /\ crashes = 0 /\ flips = 0 /\ drops = 0
 
 -----------------------------------------------------------------------------
 (* What happens to the grids on a node (the game) *)
@@ -127,7 +136,7 @@ Build(n, g) ==
     /\ built' = built \cup {g}
     /\ world' = [world EXCEPT ![n] = @ \cup {{g}}]
     /\ UNCHANGED <<alive, rest, close, label, view, held, owner, ep, next, save, granted, dead, saved, ops,
-                   closes, crashes, flips>>
+                   closes, crashes, flips, drops, wrote>>
 
 \* Two components dock.
 Link(n) ==
@@ -138,7 +147,7 @@ Link(n) ==
         /\ world' = [world EXCEPT ![n] = (@ \ {C1, C2}) \cup {C1 \cup C2}]
     /\ ops' = ops + 1
     /\ UNCHANGED <<alive, rest, close, label, view, held, owner, ep, next, save, granted, built, dead, saved,
-                   closes, crashes, flips>>
+                   closes, crashes, flips, drops, wrote>>
 
 \* A component comes apart (undock, a merge block or rotor head detached, a grid split by damage).
 Unlink(n) ==
@@ -149,7 +158,7 @@ Unlink(n) ==
         /\ world' = [world EXCEPT ![n] = (@ \ {C}) \cup {P, C \ P}]
     /\ ops' = ops + 1
     /\ UNCHANGED <<alive, rest, close, label, view, held, owner, ep, next, save, granted, built, dead, saved,
-                   closes, crashes, flips>>
+                   closes, crashes, flips, drops, wrote>>
 
 \* A grid is closed: ground down, destroyed, deleted by an admin or a cleaner.
 Close(n, g) ==
@@ -163,7 +172,7 @@ Close(n, g) ==
     /\ dead' = dead \cup {g}
     /\ closes' = closes + 1
     /\ UNCHANGED <<alive, view, held, owner, ep, next, save, granted, built, saved, ops, crashes,
-                   flips>>
+                   flips, drops, wrote>>
 
 \* A grid comes to rest on another one it isn't docked to: a ship landed on a pad, no lock.
 Land(n) ==
@@ -176,7 +185,7 @@ Land(n) ==
         /\ close' = [close EXCEPT ![n] = @ \cup {{a, b}}]
     /\ ops' = ops + 1
     /\ UNCHANGED <<alive, world, label, view, held, owner, ep, next, save, granted, built, dead,
-                   saved, closes, crashes, flips>>
+                   saved, closes, crashes, flips, drops, wrote>>
 
 \* The contact ends but the grids are still near: the ship lifts off, a rover rolls on.
 Lift(n) ==
@@ -185,7 +194,7 @@ Lift(n) ==
     /\ \E p \in rest[n] : rest' = [rest EXCEPT ![n] = @ \ {p}]
     /\ ops' = ops + 1
     /\ UNCHANGED <<alive, world, close, label, view, held, owner, ep, next, save, granted, built,
-                   dead, saved, closes, crashes, flips>>
+                   dead, saved, closes, crashes, flips, drops, wrote>>
 
 \* The grids are beyond the leave gap.
 Depart(n) ==
@@ -194,10 +203,20 @@ Depart(n) ==
     /\ \E p \in close[n] \ rest[n] : close' = [close EXCEPT ![n] = @ \ {p}]
     /\ ops' = ops + 1
     /\ UNCHANGED <<alive, world, rest, label, view, held, owner, ep, next, save, granted, built,
-                   dead, saved, closes, crashes, flips>>
+                   dead, saved, closes, crashes, flips, drops, wrote>>
 
 -----------------------------------------------------------------------------
 (* The node's unit pass and the Registry's regroup *)
+
+\* SE-2943, the end guard: the ends of the node's pass the Registry refuses. An end that is no merge
+\* (none of the unit's grids is left in the node's world, so no part names it in its From) of a
+\* unit whose newest save another node or an older epoch wrote: the node never held a confirmed state
+\* of it.
+EndBlocked(n) ==
+    LET nl == NewLabel(n)
+        old == Labels(n, Sim(n)) \cup (IF HoldToEnd THEN Holding(n) ELSE Owned(n))
+        ended == old \ {nl[g] : g \in Sim(n)}
+    IN {u \in ended : EndGuard /\ GridsOf(n, u) = {} /\ wrote[u] # NoWrite /\ wrote[u] # <<n, ep[u]>>}
 
 \* The node brings its units in line with its components: one Registry request for every unit
 \* whose grids change (merge, split, a new grid joins) or that has none left (ends), and every new
@@ -215,6 +234,7 @@ Regroup(n) ==
            touched == changed \cup ended
        IN
         /\ touched \cup created # {}
+        /\ EndBlocked(n) = {}
         /\ \A u \in touched : owner[u] = n /\ ep[u] = view[n][u] /\ granted[u] = None
         /\ \A u \in created : owner[u] = None
         /\ label' = [label EXCEPT ![n] = nl]
@@ -236,7 +256,51 @@ Regroup(n) ==
                       ELSE save[u]]
         /\ saved' = IF AtomicRegroup THEN saved \cup UNION {grids(u) : u \in created \cup changed}
                     ELSE saved
-    /\ UNCHANGED <<alive, world, rest, close, granted, built, dead, ops, closes, crashes, flips>>
+        /\ wrote' = [u \in Grids |->
+                       IF u \in ended THEN NoWrite
+                       ELSE IF u \in created \cup changed /\ AtomicRegroup
+                            THEN <<n, IF u \in created THEN next[u] ELSE ep[u]>>
+                       ELSE wrote[u]]
+    /\ UNCHANGED <<alive, world, rest, close, granted, built, dead, ops, closes, crashes, flips, drops>>
+
+\* The Registry refuses the whole pass (all or none) and takes each such unit offline from its save;
+\* a load puts it on a live node m at a new epoch, which resumes it (one step here). The node hears
+\* that it no longer owns the unit and plans again without it. The Registry can't tell the defect from
+\* a real close: a unit whose last grid was closed after a flip or a load, before its new owner first
+\* saved it, comes back from the save, like a crash rolls a unit back.
+EndRefused(n) ==
+    LET B == EndBlocked(n) IN
+    /\ alive[n]
+    /\ B # {}
+    /\ \A u \in B : owner[u] = n /\ ep[u] = view[n][u] /\ granted[u] = None
+    /\ \E m \in Nodes :
+        /\ alive[m]
+        /\ owner' = [u \in Grids |-> IF u \in B THEN m ELSE owner[u]]
+        /\ ep' = [u \in Grids |-> IF u \in B THEN next[u] ELSE ep[u]]
+        /\ next' = [u \in Grids |-> IF u \in B THEN next[u] + 1 ELSE next[u]]
+        /\ view' = [view EXCEPT ![n] = [u \in Grids |-> IF u \in B THEN 0 ELSE @[u]],
+                                ![m] = [u \in Grids |-> IF u \in B THEN next[u] ELSE @[u]]]
+    /\ dead' = dead \ UNION {save[u] : u \in B}
+    /\ UNCHANGED <<alive, world, rest, close, label, held, save, granted, built, saved, wrote, ops,
+                   closes, crashes, flips, drops>>
+
+\* SE-2943: the defect the end guard stands against: a node loses the grids of a unit it got (a flip,
+\* a load) before its first save of it, without a close (dd0ecf0c: a reconcile queued as the shadow
+\* ran after the end marker had started the unit, and closed its grids).
+Drop(n, u) ==
+    LET s == GridsOf(n, u) IN
+    /\ alive[n]
+    /\ drops < MaxDrops
+    /\ owner[u] = n /\ ep[u] = view[n][u] /\ held[n][u] = ep[u]
+    /\ wrote[u] # <<n, ep[u]>>
+    /\ s # {}
+    /\ world' = [world EXCEPT ![n] = {C \ s : C \in @} \ {{}}]
+    /\ rest' = [rest EXCEPT ![n] = {p \in @ : p \cap s = {}}]
+    /\ close' = [close EXCEPT ![n] = {p \in @ : p \cap s = {}}]
+    /\ label' = [label EXCEPT ![n] = [g \in Grids |-> IF g \in s THEN 0 ELSE @[g]]]
+    /\ drops' = drops + 1
+    /\ UNCHANGED <<alive, view, held, owner, ep, next, save, granted, built, dead, saved, wrote, ops,
+                   closes, crashes, flips>>
 
 \* The owner's periodic auto-save of a unit.
 AutoSave(n, u) ==
@@ -246,8 +310,9 @@ AutoSave(n, u) ==
     /\ save[u] # GridsOf(n, u)
     /\ save' = [save EXCEPT ![u] = GridsOf(n, u)]
     /\ saved' = saved \cup GridsOf(n, u)
+    /\ wrote' = [wrote EXCEPT ![u] = <<n, ep[u]>>]
     /\ UNCHANGED <<alive, world, rest, close, label, view, held, owner, ep, next, granted, built, dead, ops,
-                   closes, crashes, flips>>
+                   closes, crashes, flips, drops>>
 
 \* A node that owns a unit whose root grid it does not simulate resumes it from the auto-save
 \* (it materializes the saved grids, replacing any entity of the same id).
@@ -263,7 +328,7 @@ Resume(n, u) ==
     /\ label' = [label EXCEPT ![n] = [g \in Grids |-> IF g \in save[u] THEN u ELSE @[g]]]
     /\ held' = [held EXCEPT ![n][u] = ep[u]]
     /\ UNCHANGED <<alive, view, owner, ep, next, save, granted, built, dead, saved, ops, closes,
-                   crashes, flips>>
+                   crashes, flips, drops, wrote>>
 
 -----------------------------------------------------------------------------
 (* Ownership, as single steps (GhostFlip.tla has them in full) *)
@@ -274,7 +339,7 @@ Grant(u, m) ==
     /\ granted[u] = None
     /\ granted' = [granted EXCEPT ![u] = m]
     /\ UNCHANGED <<alive, world, rest, close, label, view, held, owner, ep, next, save, built, dead, saved,
-                   ops, closes, crashes, flips>>
+                   ops, closes, crashes, flips, drops, wrote>>
 
 \* The flip: only a unit that is one group of its own (nothing docked to it or resting on it from
 \* another unit, no new grid in it) with its root grid here. The final state is saved; the unit's
@@ -303,9 +368,11 @@ Flip(u) ==
     /\ next' = [next EXCEPT ![u] = @ + 1]
     /\ save' = [save EXCEPT ![u] = s]
     /\ saved' = saved \cup s
+    \* The source writes the final state, at its own epoch: the target has saved nothing of it yet.
+    /\ wrote' = [wrote EXCEPT ![u] = <<n, ep[u]>>]
     /\ granted' = [granted EXCEPT ![u] = None]
     /\ flips' = flips + 1
-    /\ UNCHANGED <<alive, built, dead, ops, closes, crashes>>
+    /\ UNCHANGED <<alive, built, dead, ops, closes, crashes, drops>>
 
 \* The owner gives a grant back while the unit can't flip (docked to another unit, a new grid in
 \* it, its root gone); the target's loss ends it too.
@@ -316,7 +383,7 @@ GiveBack(u) ==
           /\ LET s == GridsOf(owner[u], u) IN ~(u \in s /\ Group(owner[u], u) = s)
     /\ granted' = [granted EXCEPT ![u] = None]
     /\ UNCHANGED <<alive, world, rest, close, label, view, held, owner, ep, next, save, built, dead, saved,
-                   ops, closes, crashes, flips>>
+                   ops, closes, crashes, flips, drops, wrote>>
 
 \* A node process is lost with everything it simulated. A grid it closed comes back with the
 \* auto-save of its unit that still holds it.
@@ -332,14 +399,14 @@ Crash(n) ==
     /\ held' = [held EXCEPT ![n] = [u \in Grids |-> 0]]
     /\ dead' = dead \ UNION {save[u] : u \in {v \in Grids : owner[v] = n}}
     /\ crashes' = crashes + 1
-    /\ UNCHANGED <<owner, ep, next, save, granted, built, saved, ops, closes, flips>>
+    /\ UNCHANGED <<owner, ep, next, save, granted, built, saved, ops, closes, flips, drops, wrote>>
 
 \* A restarted process comes back empty, under a new node epoch.
 Restart(n) ==
     /\ ~alive[n]
     /\ alive' = [alive EXCEPT ![n] = TRUE]
     /\ UNCHANGED <<world, rest, close, label, view, held, owner, ep, next, save, granted, built, dead, saved,
-                   ops, closes, crashes, flips>>
+                   ops, closes, crashes, flips, drops, wrote>>
 
 \* The Registry gives a lost owner's unit to a live node at a new epoch.
 RegReassign(u, m) ==
@@ -351,14 +418,14 @@ RegReassign(u, m) ==
     /\ next' = [next EXCEPT ![u] = @ + 1]
     /\ view' = [view EXCEPT ![m][u] = next[u]]
     /\ UNCHANGED <<alive, world, rest, close, label, held, save, granted, built, dead, saved, ops, closes,
-                   crashes, flips>>
+                   crashes, flips, drops, wrote>>
 
 Next ==
     \/ \E n \in Nodes, g \in Grids : Build(n, g) \/ Close(n, g)
     \/ \E n \in Nodes : Link(n) \/ Unlink(n) \/ Land(n) \/ Lift(n) \/ Depart(n) \/ Regroup(n)
-                        \/ Crash(n) \/ Restart(n)
+                        \/ Crash(n) \/ Restart(n) \/ EndRefused(n)
     \/ \E n \in Nodes, u \in Grids : AutoSave(n, u) \/ Resume(n, u) \/ Grant(u, n)
-                                     \/ RegReassign(u, n)
+                                     \/ RegReassign(u, n) \/ Drop(n, u)
     \/ \E u \in Grids : Flip(u) \/ GiveBack(u)
 
 Spec == Init /\ [][Next]_vars
@@ -373,6 +440,7 @@ TypeOK ==
     /\ \A n \in Nodes : rest[n] \subseteq close[n]
     /\ \A u \in Grids : owner[u] \in Nodes \cup {None} /\ save[u] \subseteq Grids
     /\ \A u \in Grids : granted[u] \in Nodes \cup {None}
+    /\ \A u \in Grids : wrote[u][1] \in Nodes \cup {None}
 
 \* U1: no grid is simulated by two live nodes.
 OneSim ==
@@ -387,8 +455,8 @@ OneHome ==
 NoLostGrid ==
     \A g \in saved \ dead : \E u \in Grids : owner[u] # None /\ g \in save[u]
 
-\* U4: a closed grid comes back only with a crash that rolls its unit back to an auto-save that
-\* still holds it, never because its owner resumed a unit it already held.
+\* U4: a closed grid comes back only with a crash (or, SE-2943, a refused end) that rolls its unit back
+\* to an auto-save that still holds it, never because its owner resumed a unit it already held.
 NoResurrect ==
     \A n \in Nodes : alive[n] => Sim(n) \cap dead = {}
 

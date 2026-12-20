@@ -12,3 +12,12 @@ HandoverFixed.cfg       HandoverLease.tla pass                         ci
 HandoverStagedCopy.cfg  HandoverLease.tla violates:NoCopyAfterThaw     ci
 MainLarge.cfg           NodeLifecycle.tla pass                         manual
 FixedLarge.cfg          NodeLifecycle.tla pass                         manual
+UnitsEmptyRace.cfg      NodeLifecycle.tla violates:OneSimulating       ci
+UnitsClosedPrevious.cfg NodeLifecycle.tla violates:GrantToActive       ci
+UnitsEmptyHolds.cfg     NodeLifecycle.tla pass                         ci
+UnitsMain.cfg           NodeLifecycle.tla pass                         ci
+UnitsFixed.cfg          NodeLifecycle.tla pass                         ci
+UnitsStallKill.cfg      NodeLifecycle.tla pass                         ci
+UnitsStall.cfg          NodeLifecycle.tla pass                         ci
+UnitsFixedLive.cfg      NodeLifecycle.tla pass                         ci
+UnitsFixedLarge.cfg     NodeLifecycle.tla pass                         manual

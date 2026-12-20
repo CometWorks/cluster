@@ -178,11 +178,99 @@ internal sealed partial class DirectGateway
             .ToDictionary(group => group.Key, group => group.Count());
         var pacer = new UnitMovePacer(cap, retiring, pending);
         UnitSpread? spread = UnitSpreadOn ? Spread(registry, reports, served, retiring) : null;
+        // SE-2943: no move into or out of a node cut off inside a link-loss window (the Registry refuses it too).
+        IReadOnlySet<string> held = registry.LapsedHeldNodes();
+        Dictionary<string, string?> receivers = [];
+        string? DrainTo(string node) =>
+            receivers.TryGetValue(node, out string? known)
+                ? known
+                : receivers[node] = DrainReceiver(registry, node, served, retiring);
+        // SE-2943: units resting on each other on two nodes come together first, ahead of every rule below; until then
+        // (and until a node's unit pass merged a pair on one node) the rules below move neither.
+        HashSet<long> restBound = PlaceRestPairs(
+            registry,
+            rows,
+            served,
+            retiring,
+            held,
+            pacer,
+            now
+        );
+        double join = OfflineConfig("unit.restJoinMeters", 1);
+        int pullMax = (int)OfflineConfig("unit.restPullMax", 10);
+        List<UnitRestPlacement.Body> offline =
+        [
+            .. rows.Select(UnitRestPlacement.OfflineBody).OfType<UnitRestPlacement.Body>(),
+        ];
+        HashSet<long> loaded = [];
+        // SE-2943: an offline unit loads with the offline units it rests on, first, and those resting on it, after it,
+        // all on its node and in this pass. Such a group may take the node over its load cap: split over two passes, a
+        // ship would load a pass before its pad.
+        string Load(UnitRow row, string node)
+        {
+            (long[] supports, long[] riders, int dropped) = UnitRestPlacement.OfflineBody(row)
+                is { } body
+                ? UnitRestPlacement.Neighbors(
+                    body,
+                    offline.Where(other =>
+                        !loaded.Contains(other.Unit)
+                        && (PinOf(other.Unit, now) is not { } pin || pin == node)
+                    ),
+                    join,
+                    pullMax
+                )
+                : ([], [], 0);
+            if (dropped > 0)
+                Console.WriteLine(
+                    $"Unit placement: unit {row.Unit} loads with its {pullMax} nearest rest neighbors, {dropped} more left offline (unit.restPullMax)"
+                );
+            long[] withSupports = [.. supports.Where(unit => LoadNeighbor(unit, node))];
+            registry.LoadUnit(row.Unit, node);
+            loaded.Add(row.Unit);
+            long[] withRiders = [.. riders.Where(unit => LoadNeighbor(unit, node))];
+            return (
+                    withSupports.Length > 0
+                        ? $", after the units it rests on: {string.Join(",", withSupports)}"
+                        : ""
+                )
+                + (
+                    withRiders.Length > 0
+                        ? $", before the units resting on it: {string.Join(",", withRiders)}"
+                        : ""
+                );
+        }
+        bool LoadNeighbor(long unit, string node)
+        {
+            try
+            {
+                registry.LoadUnit(unit, node);
+            }
+            catch (RegistryConflictException exception)
+            {
+                Console.WriteLine(
+                    $"Unit placement: unit {unit} not loaded with its neighbor ({exception.Message})"
+                );
+                return false;
+            }
+            loaded.Add(unit);
+            pacer.Count(node);
+            _unitAsked[unit] = now;
+            return true;
+        }
         foreach (UnitRow row in rows.OrderBy(row => PlayerGap(registry, row, players)))
         {
             if (
                 _unitAsked.TryGetValue(row.Unit, out DateTime asked)
                 && now - asked < UnitDecisionSpacing
+            )
+                continue;
+            if (
+                loaded.Contains(row.Unit)
+                // A grant in flight still gets withdrawn when it does not flip.
+                || restBound.Contains(row.Unit)
+                    && row.Grant == null
+                    && !retiring.Contains(row.Owner.Node)
+                    && PinOf(row.Unit, now) == null
             )
                 continue;
             try
@@ -199,6 +287,14 @@ internal sealed partial class DirectGateway
                         retiring,
                         decision =>
                         {
+                            if (
+                                decision.Move != UnitMove.Idle
+                                && (
+                                    held.Contains(row.Owner.Node)
+                                    || decision.Node != null && held.Contains(decision.Node)
+                                )
+                            )
+                                return false;
                             if (!pacer.Admit(decision))
                                 return false;
                             if (
@@ -213,7 +309,9 @@ internal sealed partial class DirectGateway
                             }
                             return true;
                         },
-                        spread
+                        spread,
+                        DrainTo,
+                        Load
                     ) is
                     { } decision
                 )
@@ -239,6 +337,115 @@ internal sealed partial class DirectGateway
             _unitIdleSince.Remove(gone);
             _unitFarSince.Remove(gone);
         }
+    }
+
+    // On unless set to false, like unit.spread: the nodes' unit pass, which merges units resting on each other.
+    private bool UnitLifecycleOn =>
+        _registry != null
+        && (
+            !_registry.HandoverConfig().Values.TryGetValue("unit.lifecycle", out string? value)
+            || !bool.TryParse(value, out bool on)
+            || on
+        );
+
+    /// <summary>
+    /// SE-2943: grants that bring units resting on each other onto one node (<see cref="UnitRestPlacement"/>); the units
+    /// of every such pair are returned, for the other rules to leave alone this pass. A pair already on one node is
+    /// left alone only while the nodes' unit pass runs (<c>unit.lifecycle</c>), which merges it into one unit within a
+    /// second, and for <see cref="UnitRestMergeWait"/> at most; the merged unit then follows the rules as one. A pinned unit stays: the other one of its pair comes to
+    /// it, and a pair of two pinned units is the pins' business.
+    /// </summary>
+    /// <summary>SE-2943: since when each unit has had a rest partner on its own node, not merged yet.</summary>
+    private readonly Dictionary<long, DateTime> _unitRestSince = [];
+
+    /// <summary>SE-2943: the unit pass merges a pair on one node within a second or two; this is ample.</summary>
+    private static readonly TimeSpan UnitRestMergeWait = TimeSpan.FromSeconds(30);
+
+    private HashSet<long> PlaceRestPairs(
+        GatewayRegistry registry,
+        UnitRow[] rows,
+        HashSet<string> served,
+        HashSet<string> retiring,
+        IReadOnlySet<string> held,
+        UnitMovePacer pacer,
+        DateTime now
+    )
+    {
+        var byUnit = rows.ToDictionary(row => row.Unit);
+        List<UnitRestPlacement.Pair> pairs = UnitRestPlacement.Pairs(
+            rows.Where(row => !row.Offline && served.Contains(row.Owner.Node))
+                .Select(row => UnitRestPlacement.PlacedBody(row, registry.UnitPlaceOf(row.Unit)))
+                .OfType<UnitRestPlacement.Body>(),
+            OfflineConfig("unit.restJoinMeters", 1)
+        );
+        HashSet<long> bound = [];
+        // A pair on one node that the unit pass has not merged within UnitRestMergeWait (a regroup refused, say) is
+        // left to the other rules again, so no unit is held forever.
+        HashSet<long> together = [];
+        if (UnitLifecycleOn)
+            foreach (UnitRestPlacement.Pair pair in pairs.Where(pair => !pair.Split))
+            foreach (long unit in new[] { pair.Mover.Unit, pair.Keeper.Unit })
+            {
+                together.Add(unit);
+                if (!_unitRestSince.TryGetValue(unit, out DateTime since))
+                    _unitRestSince[unit] = since = now;
+                if (now - since < UnitRestMergeWait)
+                    bound.Add(unit);
+            }
+        foreach (long unit in _unitRestSince.Keys.Where(unit => !together.Contains(unit)).ToArray())
+            _unitRestSince.Remove(unit);
+        bool Pinned(long unit) => PinOf(unit, now) != null;
+        bool Busy(long unit) =>
+            byUnit.TryGetValue(unit, out UnitRow? row)
+            && (row.Grant != null || row.Unload != 0 || row.Probing);
+        foreach (
+            UnitRestPlacement.Pair pair in UnitRestPlacement.Moves(
+                pairs
+                    .Where(pair => !(Pinned(pair.Mover.Unit) && Pinned(pair.Keeper.Unit)))
+                    .Select(pair =>
+                        Pinned(pair.Mover.Unit)
+                            ? pair with
+                            {
+                                Mover = pair.Keeper,
+                                Keeper = pair.Mover,
+                            }
+                            : pair
+                    )
+            )
+        )
+        {
+            bound.UnionWith([pair.Mover.Unit, pair.Keeper.Unit]);
+            if (
+                _unitAsked.TryGetValue(pair.Mover.Unit, out DateTime asked)
+                && now - asked < UnitDecisionSpacing
+            )
+                continue;
+            UnitDecision decision = UnitRestPlacement.Decide(pair, Busy, retiring, held);
+            if (decision.Move != UnitMove.Grant || !pacer.Admit(decision))
+                continue;
+            try
+            {
+                long epoch = registry.GrantUnit(pair.Mover.Unit, decision.Node!);
+                Console.WriteLine(
+                    $"Unit placement: unit {pair.Mover.Unit} granted to {decision.Node} at {epoch}: {decision.Why}"
+                );
+                if (registry.UnitPlaceOf(pair.Mover.Unit) is { LoadUs: var load })
+                {
+                    _spreadLoad[decision.Node!] =
+                        _spreadLoad.GetValueOrDefault(decision.Node!) + load;
+                    _spreadLoad[pair.Mover.Node] =
+                        _spreadLoad.GetValueOrDefault(pair.Mover.Node) - load;
+                }
+            }
+            catch (RegistryConflictException exception)
+            {
+                Console.WriteLine(
+                    $"Unit placement: unit {pair.Mover.Unit} skipped ({exception.Message})"
+                );
+            }
+            _unitAsked[pair.Mover.Unit] = now;
+        }
+        return bound;
     }
 
     /// <summary>SE-2940: placement's players: the characters on serving nodes, without the fast ones (SE-2899).</summary>
@@ -280,7 +487,9 @@ internal sealed partial class DirectGateway
         DateTime now,
         HashSet<string> retiring,
         Func<UnitDecision, bool> admit,
-        UnitSpread? spread
+        UnitSpread? spread,
+        Func<string, string?> drainTo,
+        Func<UnitRow, string, string> load
     )
     {
         TimeSpan? idleFor = _unitIdleSince.TryGetValue(row.Unit, out DateTime since)
@@ -298,7 +507,8 @@ internal sealed partial class DirectGateway
                 idleFor,
                 idle,
                 retiring.Contains(row.Owner.Node),
-                spread
+                spread,
+                retiring.Contains(row.Owner.Node) ? drainTo(row.Owner.Node) : null
             );
         // SE-2913: a unit is spread away only once it has stayed beyond its player's near range for unit.spreadSeconds.
         // The near range follows the player's speed, so a unit a flying player passes at a steady distance went back and
@@ -324,8 +534,8 @@ internal sealed partial class DirectGateway
         switch (decision.Move)
         {
             case UnitMove.Load:
-                registry.LoadUnit(row.Unit, decision.Node!);
-                return $"loaded on {decision.Node}: {decision.Why}";
+                string with = load(row, decision.Node!);
+                return $"loaded on {decision.Node}: {decision.Why}{with}";
             case UnitMove.Grant:
                 long epoch = registry.GrantUnit(row.Unit, decision.Node!);
                 return $"granted to {decision.Node} at {epoch}: {decision.Why}";
@@ -355,7 +565,8 @@ internal sealed partial class DirectGateway
         TimeSpan? idleFor,
         TimeSpan idle,
         bool ownerRetiring = false,
-        UnitSpread? spread = null
+        UnitSpread? spread = null,
+        string? drainTo = null
     )
     {
         if (row.Offline)
@@ -410,8 +621,17 @@ internal sealed partial class DirectGateway
                     null,
                     $"its node {row.Owner.Node} retires"
                 );
+            // SE-2943: a player of the retiring node itself moves to the drain's receiver (the hot spare of a rotation):
+            // a body aboard goes with the unit, a body alone is sent there (DrainBodiesAlone). Waiting for that player
+            // to leave first held the unit, and a pilot aboard it, until the drain's patience ran out.
             if (near.Node == row.Owner.Node)
-                return default;
+                return drainTo != null && drainTo != row.Owner.Node
+                    ? new UnitDecision(
+                        UnitMove.Grant,
+                        drainTo,
+                        $"its node {row.Owner.Node} retires, its player there is {nearestGap:F0} m away; to the drain's receiver"
+                    )
+                    : default;
             string heir =
                 spread is { } across && nearestGap >= across.NearOf(near)
                     ? across.Target(near.Node, at.LoadUs) ?? near.Node
@@ -678,6 +898,10 @@ internal sealed class UnitMovePacer(int cap, ISet<string> retiring, Dictionary<s
         counts[target] = count + 1;
         return true;
     }
+
+    /// <summary>SE-2943: a load that comes with another one (a rest neighbor) counts against the cap, past it if need
+    /// be.</summary>
+    internal void Count(string target) => _loads[target] = _loads.GetValueOrDefault(target) + 1;
 }
 
 /// <summary>

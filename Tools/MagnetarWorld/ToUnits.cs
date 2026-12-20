@@ -412,10 +412,30 @@ internal static class ToUnits
         using StreamWriter unitLines = dryRun
             ? StreamWriter.Null
             : new StreamWriter(Path.Combine(output, "units.jsonl"));
+        // SE-2943: a format 1 unit that took nothing keeps its save, but its row needs the boxes too.
+        using StreamWriter boxLines = dryRun
+            ? StreamWriter.Null
+            : new StreamWriter(Path.Combine(output, "boxes.jsonl"));
         foreach (UnitOut unit in units)
         {
             if (unit.Existing && !unit.Gained)
+            {
+                boxLines.WriteLine(
+                    JsonSerializer.Serialize(
+                        new
+                        {
+                            unit = unit.Id,
+                            box = UnitBox(unit.Grids),
+                            gridBoxes = unit
+                                .Grids.Select(grid => Round(WorldBox(grid, 0)))
+                                .ToArray(),
+                            atRest = unit.Grids.All(grid => AtRest(grid, plan)),
+                            @static = unit.Grids.Any(grid => grid.IsStatic),
+                        }
+                    )
+                );
                 continue;
+            }
             // The grids first, then what rides with them; UnitSave.Grids counts every entity (SE-2939).
             List<MyObjectBuilder_EntityBase> builders =
             [

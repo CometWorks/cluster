@@ -92,6 +92,9 @@ internal static partial class GhostGrids
         public VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose;
         public byte[] Profiles;
         public BoundingSphereD Sphere;
+
+        /// <summary>SE-2943: its box and rest flags when parked, for the offline row (placement's rest neighbors).</summary>
+        public UnitRest? Rest;
         public long Stamp;
         public long WallTicks;
         public int Saved;
@@ -140,6 +143,7 @@ internal static partial class GhostGrids
             Loose = CaptureLoose(unit),
             Profiles = profiles,
             Sphere = sphere,
+            Rest = RestOf(grids),
             Stamp = NextStamp(),
             WallTicks = DateTime.UtcNow.Ticks,
         };
@@ -183,7 +187,8 @@ internal static partial class GhostGrids
             },
             parked.Profiles,
             parked.Sphere,
-            loose: parked.Loose
+            loose: parked.Loose,
+            rest: parked.Rest
         );
     }
 

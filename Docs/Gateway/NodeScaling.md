@@ -40,6 +40,11 @@ automatic loop (never during recovery) drains it:
 4. the registry turns the node's plan slot to `Kill`; the launcher stops the process (it usually exits by itself
    first) and reports it `Gone`; the node leaves the live list and goes to the node history.
 
+With `partitions.enabled` false (SE-2943) nothing is pinned. The unit control loop drains the node instead: placement
+grants its units to the drain receiver (the spare, or the same-region served node with the fewest units), and the
+Gateway sends the bodies standing alone there. The node counts as drained once it owns no unit and no body alone. See
+"Units only" in `Docs/GhostGrids.md`.
+
 Entity and network ID ranges are per node epoch and never reused, so a stopped node leaves nothing to reclaim.
 Its registry row stays (Empty) because it may still hold catalogued saves, and so does its data dir until
 `cluster nodes prune`.

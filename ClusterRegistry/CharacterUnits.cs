@@ -190,6 +190,30 @@ internal sealed partial class GatewayRegistry
         }
     }
 
+    /// <summary>
+    /// SE-2943 (CharacterUnits HoldSendJoin): the Gateway moves the client's body alone (a send or a hop). The row names
+    /// the source until the source's heartbeat reports the body in transit, and after the move until the target reports
+    /// it, so a join in between went to a node without the body: the respawn screen there, the body on the target. A
+    /// join waits while the move runs and, once the body arrived, for a report from the target newer than the move.
+    /// </summary>
+    internal void CharacterMoveStarted(ulong client) =>
+        _characterMoves[client] = (null, _clock().ToUnixTimeMilliseconds());
+
+    /// <summary>The move of <see cref="CharacterMoveStarted"/> ended: the body is on <paramref name="target"/>, or (null)
+    /// it stayed on the source, whose row stands.</summary>
+    internal void CharacterMoveEnded(ulong client, string? target)
+    {
+        if (target == null)
+            _characterMoves.TryRemove(client, out _);
+        else
+            _characterMoves[client] = (target, _clock().ToUnixTimeMilliseconds());
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<
+        ulong,
+        (string? Target, long SinceMs)
+    > _characterMoves = new();
+
     internal CharacterUnitRow? CharacterUnitOf(ulong client)
     {
         lock (_lock)
@@ -228,14 +252,26 @@ internal sealed partial class GatewayRegistry
             return _state.CharacterUnits.ToDictionary(x => x.Key, x => x.Value.Copy());
     }
 
-    /// <summary>The players for unit placement: every online, living character reported in the last 10 s.</summary>
+    /// <summary>
+    /// The players for unit placement: every online, living character reported in the last 10 s. SE-2943: a place
+    /// aboard a unit that has flipped to another node since is left out until the new owner reports the body. The old
+    /// node's place pulled the unit straight back: placement undid every region move of a ship with its pilot aboard
+    /// within 3 s ("its player is -1 m and 0 s away, node-5's none").
+    /// </summary>
     internal CharacterPlace[] CharacterPlaces()
     {
         DateTime now = DateTime.UtcNow;
-        return _characterPlaces
-            .Values.Where(x => now - x.At < TimeSpan.FromSeconds(10))
-            .Select(x => x.Place)
-            .ToArray();
+        lock (_lock)
+            return _characterPlaces
+                .Values.Where(x => now - x.At < TimeSpan.FromSeconds(10))
+                .Select(x => x.Place)
+                .Where(place =>
+                    place.Carrier == 0
+                    || !_state.Units.TryGetValue(place.Carrier, out UnitRow? carrier)
+                    || carrier.Offline
+                    || carrier.Owner.Node == place.Node
+                )
+                .ToArray();
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<
@@ -258,6 +294,21 @@ internal sealed partial class GatewayRegistry
             throw new RegistryBusyException(
                 $"Client {client} character: waiting for its body's report since its last session ended"
             );
+        if (_characterMoves.TryGetValue(client, out (string? Target, long SinceMs) move))
+        {
+            if (move.Target == null)
+                throw new RegistryBusyException(
+                    $"Client {client} character: its body is being moved alone"
+                );
+            if (
+                (row.Node != move.Target || row.At < move.SinceMs)
+                && nowMs - move.SinceMs < CharacterLeftHold.TotalMilliseconds
+            )
+                throw new RegistryBusyException(
+                    $"Client {client} character: waiting for {move.Target}'s report of the body it was sent"
+                );
+            _characterMoves.TryRemove(client, out _);
+        }
         if (row.Dead)
         {
             // A dead player has no body to fork: its last node if it serves, else anywhere.
@@ -273,7 +324,7 @@ internal sealed partial class GatewayRegistry
         {
             if (carrier.Offline)
             {
-                string load = CharacterLoadNode(row.Node);
+                string load = CharacterLoadNode(row.Node, client);
                 LoadUnit(row.Carrier, load);
                 throw new RegistryBusyException(
                     $"Client {client} character is aboard offline unit {row.Carrier}: loading it on {load}"
@@ -354,7 +405,7 @@ internal sealed partial class GatewayRegistry
             throw new RegistryBusyException(
                 $"Client {client} character on lost node {row.Node}: waiting for a heartbeat of {silent.Node}"
             );
-        string load = CharacterLoadNode(row.Node);
+        string load = CharacterLoadNode(row.Node, client);
         _characterLoads[client] = new CharacterLoad(client, load, save.Character, save.Body);
         _characterLoadMarks.Remove(client);
         Console.WriteLine(
@@ -490,17 +541,25 @@ internal sealed partial class GatewayRegistry
         );
     }
 
-    /// <summary>Where a join loads the offline unit its body is aboard: the node it was on, else the serving node with
-    /// the fewest units.</summary>
-    private string CharacterLoadNode(string preferred)
+    /// <summary>SE-2943: the region of a client for the load of its body: where it connects, else its home region.
+    /// Set by the Gateway; null leaves the region out.</summary>
+    internal Func<ulong, string?>? ClientRegion { get; set; }
+
+    /// <summary>Where a join loads the offline unit its body is aboard, or its saved body alone: the node it was on,
+    /// else a serving node in the client's region (SE-2943: a body alone of a lost node loaded on whichever node had the
+    /// fewest units, so a player of one region could wake up in another), else any serving node; the fewest units
+    /// first.</summary>
+    private string CharacterLoadNode(string preferred, ulong client)
     {
         if (LiveUnitNode(preferred) != null && RoutableNode(0, preferred) != null)
             return preferred;
+        string? region = ClientRegion?.Invoke(client);
         return _state
                 .Nodes.Values.Where(x =>
                     LiveUnitNode(x.Node) != null && RoutableNode(0, x.Node) != null
                 )
-                .OrderBy(x => _state.Units.Values.Count(u => u.Owner.Node == x.Node))
+                .OrderBy(x => region != null && UnitNodeRegion(x.Node) == region ? 0 : 1)
+                .ThenBy(x => _state.Units.Values.Count(u => u.Owner.Node == x.Node))
                 .ThenBy(x => x.Node, StringComparer.Ordinal)
                 .Select(x => x.Node)
                 .FirstOrDefault()

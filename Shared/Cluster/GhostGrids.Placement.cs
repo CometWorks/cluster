@@ -23,8 +23,54 @@ internal static partial class GhostGrids
         bool Aboard,
         bool Fast,
         double Speed,
-        double LoadUs
+        double LoadUs,
+        double[] Box,
+        double[][] GridBoxes,
+        bool AtRest,
+        bool Static
     );
+
+    /// <summary>SE-2943: what placement needs to keep units that rest on each other on one node: the unit's world box
+    /// [minX, minY, minZ, maxX, maxY, maxZ] (the union of its grids' WorldAABB), each grid's box the same way (two units
+    /// rest on each other when a grid box of one is near a grid box of the other, as in RestJoin; the union is only the
+    /// first filter), whether every grid is at rest (<see cref="GridAtRest"/>, RestJoin's test) and whether any grid is
+    /// static.</summary>
+    internal readonly record struct UnitRest(
+        double[] Box,
+        double[][] GridBoxes,
+        bool AtRest,
+        bool Static
+    );
+
+    // Centimeters are plenty against a join gap of meters, and keep the heartbeat short.
+    private static double[] Corners(BoundingBoxD box) =>
+        new[] { box.Min.X, box.Min.Y, box.Min.Z, box.Max.X, box.Max.Y, box.Max.Z }
+            .Select(v => Math.Round(v, 2))
+            .ToArray();
+
+    /// <summary>Game thread: <see cref="UnitRest"/> of <paramref name="grids"/>, none of them closed; null for none.</summary>
+    internal static UnitRest? RestOf(List<MyCubeGrid> grids)
+    {
+        if (grids.Count == 0)
+            return null;
+        double restSpeed = ClusterConfig.GetInt("unit.restSpeedCms") / 100.0;
+        BoundingBoxD box = grids[0].PositionComp.WorldAABB;
+        for (int i = 1; i < grids.Count; i++)
+            box.Include(grids[i].PositionComp.WorldAABB);
+        return new UnitRest(
+            Corners(box),
+            grids.Select(grid => Corners(grid.PositionComp.WorldAABB)).ToArray(),
+            grids.All(grid => GridAtRest(grid, restSpeed)),
+            grids.Any(grid => grid.IsStatic)
+        );
+    }
+
+    /// <summary>SE-2939: a grid at rest for <see cref="RestJoin"/> and placement: static, without physics, or moving
+    /// slower than <paramref name="restSpeed"/> m/s with nearly no spin.</summary>
+    internal static bool GridAtRest(MyCubeGrid grid, double restSpeed) =>
+        grid.Physics is not { } physics
+        || grid.IsStatic
+        || physics.LinearVelocity.Length() < restSpeed && physics.AngularVelocity.Length() < 0.05;
 
     private static readonly ConcurrentDictionary<long, UnitPlace> Places = new();
     private static long m_nextPlaceMs;
@@ -77,6 +123,7 @@ internal static partial class GhostGrids
         );
         foreach ((long unit, BoundingSphereD sphere) in spheres)
         {
+            UnitRest rest = RestOf(UnitGrids(unit)) ?? default;
             Places[unit] = new UnitPlace(
                 sphere.Center.X,
                 sphere.Center.Y,
@@ -85,7 +132,11 @@ internal static partial class GhostGrids
                 Aboard(unit),
                 UnitMotion.IsFast(unit),
                 UnitMotion.SpeedOf(unit),
-                UnitLoadUs(unit)
+                UnitLoadUs(unit),
+                rest.Box,
+                rest.GridBoxes,
+                rest.AtRest,
+                rest.Static
             );
             simulated.Add(unit);
         }

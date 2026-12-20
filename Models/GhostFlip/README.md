@@ -287,6 +287,18 @@ grant is given back) and `kill-presync`; finding 5 is `two-flips` with the Regis
 
 Findings 5 and 6 refine decisions 1 to 3 and were not asked separately.
 
+**SE-2943, the region preference (not modeled separately).** `RegReassign` picks among the previous
+owner and every other node already, so the model needs no change: a pick that passes over a live
+previous owner is `AnyNodeOnLoss`. That run violates S4 with `SaveAtStop` on. A flip across regions
+whose target is lost before the source's final-state save is written restarts the unit in the
+target's region from an auto-save from before the flip, while the source in the other region still
+holds the final state. Decision 2 holds only when the previous owner comes first whatever its
+region; the region order is safe for the other candidates. The first region rule took the previous
+owner only within the lost owner's region, which is that run. `UnitOwnership.ReassignTarget` now
+takes the previous owner first whatever its region, and only while it is Active at the same epoch
+and not retiring ([NodeLifecycle U-F2](../NodeLifecycle/README.md#unit-mode-se-2943)), then the
+region's nodes, then the rest of the cluster. Self-test `unit-control-reassign`.
+
 ## UnitLifecycle
 
 `UnitLifecycle.tla` checks how the set of units follows the grids once every grid is a unit
@@ -313,6 +325,9 @@ merge), else to a new unit named after its lowest grid.
 | `AutoSave` | `GhostGrids.WriteUnitSave`; a save of an ended unit is refused with 410 (`UnitEndedException`) |
 | `Resume` and the `HeldGuard` switch | `GhostGrids.ReconcileUnit` returns when `Held[unit]` is the row's epoch |
 | `next` (the epoch after an end) | `RegistryState.UnitsEnded`, used by `NewUnitRow` |
+| `wrote` | `UnitSave.Node` and `UnitSave.Epoch` of the unit's newest save |
+| `EndBlocked`, `EndRefused`, the `EndGuard` switch | The end guard in `UnitOwnership.RegroupUnits`: an end with no `from` naming the unit, while the newest save is another node's or an older epoch's, refuses the request (409) and takes the unit offline from that save (`OfflineFromSave`); a later load resumes it |
+| `Drop` | A defect, bounded by `MaxDrops`: the node loses a unit's grids without a close before its first save of it (dd0ecf0c's stale reconcile role, `UnitNodeState.ReconcileLater`) |
 | `Grant`, `Flip`, `GiveBack`, `Crash`, `Restart`, `RegReassign` | `GhostFlip.tla` has them in full |
 
 ### Properties
@@ -322,28 +337,29 @@ merge), else to a new unit named after its lowest grid.
 | U1 | `OneSim` | No grid is simulated by two live nodes |
 | U2 | `OneHome` | No grid is in the auto-saves of two units, so a resume of either can't duplicate it |
 | U3 | `NoLostGrid` | A grid that was saved once stays in the auto-save of a unit with a row until it is closed |
-| U4 | `NoResurrect` | A closed grid comes back only with a crash that rolls its unit back, never because its owner resumed a unit it held |
+| U4 | `NoResurrect` | A closed grid comes back only with a crash (or a refused end) that rolls its unit back, never because its owner resumed a unit it held |
 | U5 | `LabelOwned` | A node counts a grid only in a unit it owns at the row's epoch |
 | U6 | `RestTogether` | A unit pass puts grids that rest on each other into one unit, lock or no lock |
 | U7 | `NoFlap` | A unit pass never splits grids of one unit that are still within the leave gap |
 
 ### Runs
 
-Constants in the order nodes, grids, ops (build, link, unlink, land, lift, depart), closes, crashes, flips;
-`RestGroups` and `Hysteresis` on unless named. On a Linux test host on 2026-12-20 with 8 workers and a 12 GB heap
-(manual runs 12 workers, 24 GB), after the resting contact rule was added.
+Constants in the order nodes, grids, ops (build, link, unlink, land, lift, depart), closes, crashes, flips, drops;
+`RestGroups`, `Hysteresis` and `EndGuard` on unless named. On msi (Linux, 20 cores) on 2026-12-20 with 4 workers
+and a 4 GB heap (`UnitsValidated` 3 workers), after the end guard was added (SE-2943).
 
 | Configuration | Constants | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `UnitsValidated` | 2, 3, 2, 1, 1, 1 | U1 to U7 hold | 1,489,963, 434,770 | 19 s |
-| `UnitsSaveLater` | same; `AtomicRegroup = FALSE` | U3 violated | 6,853, 2,989 | 1 s |
-| `UnitsSaveLaterHome` | same; `AtomicRegroup = FALSE` | U2 violated | 58,803, 19,959 | 1 s |
-| `UnitsResumeClosed` | same; `HeldGuard = FALSE` | U4 violated | 1,150, 566 | 1 s |
-| `UnitsEndUnheld` | same; `HoldToEnd = FALSE` | U3 violated | 3,628, 1,664 | 1 s |
-| `UnitsRestIgnored` | same; `RestGroups = FALSE` | U6 violated | 404, 231 | 0 s |
-| `UnitsNoHysteresis` | same; `Hysteresis = FALSE` | U7 violated | 3,938, 1,766 | 1 s |
-| `UnitsValidatedThreeNodes` (manual) | 3, 3, 2, 1, 2, 2 | U1 to U7 hold | THREE | |
-| `UnitsValidatedFour` (manual) | 2, 4, 3, 2, 1, 1 | U1 to U7 hold | FOUR | |
+| `UnitsValidated` | 2, 3, 2, 1, 1, 1, 1 | U1 to U7 hold | 14,435,217, 4,337,859 | 785 s |
+| `UnitsSaveLater` | 2, 3, 2, 1, 1, 1, 0; `AtomicRegroup = FALSE` | U3 violated | 5,573, 2,458 | 1 s |
+| `UnitsSaveLaterHome` | same; `AtomicRegroup = FALSE` | U2 violated | 55,261, 18,910 | 2 s |
+| `UnitsResumeClosed` | same; `HeldGuard = FALSE` | U4 violated | 831, 424 | 1 s |
+| `UnitsEndUnheld` | same; `HoldToEnd = FALSE`, `EndGuard = FALSE` (the guard alone also refuses that end) | U3 violated | 2,968, 1,363 | 1 s |
+| `UnitsEndUnsaved` | as `UnitsValidated`; `EndGuard = FALSE` | U3 violated | 7,246, 2,954 | 2 s |
+| `UnitsRestIgnored` | 2, 3, 2, 1, 1, 1, 0; `RestGroups = FALSE` | U6 violated | 280, 159 | 1 s |
+| `UnitsNoHysteresis` | same; `Hysteresis = FALSE` | U7 violated | 2,858, 1,296 | 1 s |
+| `UnitsValidatedThreeNodes` (manual) | 3, 3, 2, 1, 2, 2, 0 | U1 to U7 hold | THREE | |
+| `UnitsValidatedFour` (manual) | 2, 4, 3, 2, 1, 1, 0 | U1 to U7 hold | FOUR | |
 
 ### Findings
 
@@ -364,3 +380,10 @@ Constants in the order nodes, grids, ops (build, link, unlink, land, lift, depar
    that rule. Grouping by contact alone splits the unit as soon as the contact ends for a moment, and a unit loaded
    from its save would split on its first pass (`UnitsNoHysteresis`). Rule: grids of one unit stay together within
    the leave gap. The rule keeps no memory on the node; it reads the labels, so it holds across restarts and flips.
+5. **A node ends a unit it never saved (U3, `UnitsEndUnsaved`, SE-2943).** A flip target's reconcile, queued while
+   it was the shadow, ran after the end marker had started the unit and closed its grids (dd0ecf0c). Its next pass
+   saw a held unit with no grids and ended the row, and with it the source's final save, the only copy of the
+   ship. The model's `Drop` stands for any such loss. Rule: the Registry refuses an end that is no merge while the
+   unit's newest save is another node's or an older epoch's, and takes the unit offline from that save
+   (`EndGuard`). A grid really closed in that window (after the flip or load, before the new owner's first save)
+   comes back with the unit, as after a crash, so `NoResurrect` allows it.
