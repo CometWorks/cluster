@@ -100,7 +100,7 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `reg.owner`, `reg.ep`, `reg.prev`, `reg.next` | `UnitRow.Owner`, `Epoch`, `Previous`, `Next`. A node is a `UnitNode` (name and node epoch) |
 | `reg.grant` | `UnitRow.Grant` (`UnitGrant`: target and epoch) |
 | `reg.rec` | `UnitRow.Probing` |
-| `reg.lost` | `UnitNodeLost`: the node's registration is Dead, gone, or under a newer node epoch |
+| `reg.lost` | `UnitNodeLost`: the node's registration is Dead, retired (Empty, which the launcher stops), gone, or under a newer node epoch |
 | `Dec` messages in `msgs` | `UnitRow.Tell` (`UnitTell`), repeated in the node's heartbeat answers until its report says `Handled` |
 | `grant`, `probe` messages | `UnitMessage` `grant` to the owner and `probe` to the target, in every heartbeat answer while pending |
 | `started`, `query`, `abandon`, `answer` messages | `UnitReport.Role` = `sim` at the grant's epoch, `Query`, `Abandoned`, `Answer` |
@@ -130,7 +130,7 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `OnStarted` | The end marker's answer (`started`), then `UnitNodeState.OnStarted` in `TickFlips` |
 | `Query` | `UnitService.SetQuery`: a stopped owner without "started", a shadow without a state or end marker, after `flip.queryMs` |
 | `Resume` | `GhostGrids.ReconcileUnit` and `Resume`: the newest of the stopped copy, the shadow and the Registry's auto-save, by stamp; once the node serves (`TickFlips` retries a unit it owns but holds no grids of) |
-| `role` = `sim` | The unit's grids are simulated entities on the node (`GhostGrids.Materialize`); every other role closes them |
+| `role` = `sim` | The unit's grids are simulated entities on the node (`GhostGrids.Materialize`, or SE-2916 `StartInPlace` from the shadow's entities); every other role closes them or, at T, turns them into ghosts that are not simulated (`ToGhosts`) |
 | `reg.owner` = `Offline`, `reg.unl` | `UnitRow.Offline` (`Owner` is `GatewayRegistry.OfflineOwner`), `Unload` (pending, 0 without) and `Unloads` |
 | `RegUnload`, `RegLoad` | `GatewayRegistry.UnloadUnit`, `LoadUnit` (`POST /registry/units/unload`, `/load`) |
 | `unload`, `refuse` messages | `UnitMessage` `unload` (repeated while pending) and `refuse`, with the unload's `Number` |

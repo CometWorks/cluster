@@ -225,7 +225,31 @@ public void Main(string argument, UpdateType updateSource) {
                 );
             }
         );
-        // GET /shadow-test-awake?grids= -> {live, awake} (SE-2898): how many of the grids have an awake body.
+        // POST /shadow-test-push?grids=&mps= (SE-2913): gives the grids a velocity along +x, which wakes them.
+        TestRoutes.Add(
+            "POST",
+            "/shadow-test-push",
+            context =>
+            {
+                long[] grids = GridList(context);
+                float mps = (float)TestRoutes.Double(context, "mps");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        int pushed = 0;
+                        foreach (MyCubeGrid grid in Bodies(grids))
+                        {
+                            grid.Physics.LinearVelocity = new Vector3(mps, 0, 0);
+                            pushed++;
+                        }
+                        return new { pushed };
+                    })
+                );
+            }
+        );
+        // GET /shadow-test-awake?grids= -> {live, awake, positions} (SE-2898): how many of the grids have an awake body.
         TestRoutes.Add(
             "GET",
             "/shadow-test-awake",
@@ -242,9 +266,63 @@ public void Main(string argument, UpdateType updateSource) {
                         {
                             live = live.Length,
                             awake = live.Count(grid => grid.Physics.RigidBody.IsActive),
+                            positions = live.Select(grid =>
+                                    new[]
+                                    {
+                                        grid.PositionComp.GetPosition().X,
+                                        grid.PositionComp.GetPosition().Y,
+                                        grid.PositionComp.GetPosition().Z,
+                                    }
+                                )
+                                .ToArray(),
                         };
                     })
                 );
+            }
+        );
+        // GET /entity-churn?x=&y=&z=&radius=[&reset=1] (SE-2916) -> the grids this node added and removed within radius
+        // of the point since the last reset: each removal of a grid a client sees is a re-download for it. Hooked on the
+        // first call, in the loaded session (the session's unload drops the handlers).
+        TestRoutes.Add(
+            "GET",
+            "/entity-churn",
+            context =>
+            {
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                double radius = TestRoutes.Double(context, "radius");
+                bool reset = TestRoutes.Query(context, "reset", "0") == "1";
+                TestRoutes.OnGameThread(() =>
+                {
+                    if (!m_churnHooked)
+                    {
+                        m_churnHooked = true;
+                        MyEntities.OnEntityAdd += entity => Churn("add", entity);
+                        MyEntities.OnEntityRemove += entity => Churn("remove", entity);
+                    }
+                    return true;
+                });
+                lock (ChurnEvents)
+                {
+                    var near = ChurnEvents
+                        .Where(e => Vector3D.Distance(e.At, at) <= radius)
+                        .ToArray();
+                    if (reset)
+                        ChurnEvents.Clear();
+                    TestRoutes.Json(
+                        context,
+                        200,
+                        new
+                        {
+                            adds = near.Count(e => e.Kind == "add"),
+                            removes = near.Count(e => e.Kind == "remove"),
+                            events = near.Select(e => e.Kind + " " + e.Grid).ToArray(),
+                        }
+                    );
+                }
             }
         );
         // GET /shadow-test-state?grid= -> the PB's run count and the containers' item amounts
@@ -257,6 +335,22 @@ public void Main(string argument, UpdateType updateSource) {
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => State(grid)));
             }
         );
+    }
+
+    private static bool m_churnHooked;
+    private static readonly System.Collections.Generic.List<(
+        string Kind,
+        long Grid,
+        Vector3D At
+    )> ChurnEvents = new();
+
+    private static void Churn(string kind, MyEntity entity)
+    {
+        if (entity is not MyCubeGrid grid)
+            return;
+        lock (ChurnEvents)
+            if (ChurnEvents.Count < 100_000)
+                ChurnEvents.Add((kind, grid.EntityId, grid.PositionComp.GetPosition()));
     }
 
     private static long[] GridList(HttpListenerContext context) =>

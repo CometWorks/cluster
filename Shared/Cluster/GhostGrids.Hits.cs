@@ -278,6 +278,9 @@ internal static partial class GhostGrids
             || ghost.Entity is not { MarkedForClose: false } grid
         )
             return;
+        // SE-2916: the ghost no longer shows the builder it remembers.
+        ghost.State = null;
+        ghost.Revision++;
         foreach (HitChange change in answer.Changes ?? Array.Empty<HitChange>())
         {
             Vector3I cell = new Vector3I(change.Block[0], change.Block[1], change.Block[2]);

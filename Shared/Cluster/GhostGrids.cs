@@ -76,6 +76,25 @@ internal static partial class GhostGrids
         /// source's entity ids and is never rebuilt as a shell.</summary>
         public long Unit;
 
+        /// <summary>SE-2916: a ghost of a unit's grid. It has the source's entity ids and names, also when it is
+        /// rebuilt, so a shadow and the simulated grid can take over its entity.</summary>
+        public bool KeepIds;
+
+        /// <summary>SE-2916: the builder the full ghost of a unit shows (header and blocks, as the source wrote it), or
+        /// null when unknown. The first state of a shadow is applied to the ghost as a delta on it.</summary>
+        public GridState State;
+
+        /// <summary>SE-2916: bumped by every change to the ghost's blocks; a state encoded for an older revision is
+        /// dropped.</summary>
+        public int Revision;
+
+        /// <summary>SE-2916: the bodies taken out of the Havok world for the ghost, enabled again when its entity
+        /// is simulated here.</summary>
+        public List<MyEntity> Disabled;
+
+        /// <summary>SE-2916: a switch to the shell is held back now (counted once per hold).</summary>
+        public bool HeldShell;
+
         /// <summary>Read by the replication patches on any thread: swapped whole, never changed in place.</summary>
         public volatile Motion Motion = Motion.Rest;
     }
@@ -256,6 +275,30 @@ internal static partial class GhostGrids
             )
                 if (player?.Character != null || player?.Controller?.ControlledEntity != null)
                     m_players.Add(player.GetPosition());
+            // Tests (SE-2916): a viewer at this point counts as a player on this node.
+            string[] viewer = ClusterConfig.Get("ghost.testViewerAt").Split(',');
+            if (
+                viewer.Length == 3
+                && double.TryParse(
+                    viewer[0],
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out double vx
+                )
+                && double.TryParse(
+                    viewer[1],
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out double vy
+                )
+                && double.TryParse(
+                    viewer[2],
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out double vz
+                )
+            )
+                m_players.Add(new Vector3D(vx, vy, vz));
         }
         while (Incoming.TryPeek(out (long Due, GhostPose Pose) item) && item.Due <= now)
         {
@@ -359,6 +402,21 @@ internal static partial class GhostGrids
                 : Detail.Shell;
         if (wanted == ghost.Built)
             return;
+        // SE-2916: a switch to the shell replaces the entity, which a client in sync range sees as the grid's removal
+        // and a new grid: held back while a player on this node is that near.
+        if (
+            wanted == Detail.Shell
+            && KeepEntity
+            && NearestPlayer(ghost.Entity.PositionComp.GetPosition()) is double near
+            && near < VRage.Network.MyLayers.GetSyncDistance()
+        )
+        {
+            if (!ghost.HeldShell)
+                Interlocked.Increment(ref m_heldShells);
+            ghost.HeldShell = true;
+            return;
+        }
+        ghost.HeldShell = false;
         ghost.Rebuilding = true;
         string source = ghost.Source;
         long grid = ghost.SourceGrid;
@@ -393,14 +451,16 @@ internal static partial class GhostGrids
     // ================================================================== receiver: watch, install, feed
 
     /// <summary>Handler thread: POST /cluster/ghost-watch?source=&amp;grid=[&amp;detail=auto|full|shell].</summary>
-    internal static object Watch(string source, long grid, string detail)
+    internal static object Watch(string source, long grid, string detail, bool keepIds = false)
     {
         if (string.IsNullOrWhiteSpace(source) || source == NodeId)
             throw new ArgumentException("source must name another node");
         bool auto = string.IsNullOrEmpty(detail) || detail == "auto";
         Detail first = detail == "full" ? Detail.Full : Detail.Shell;
         byte[] snapshot = FetchSnapshot(source, grid, first);
-        object installed = MySandboxGameInvoke(() => Install(source, grid, auto, first, snapshot));
+        object installed = MySandboxGameInvoke(() =>
+            Install(source, grid, auto, first, snapshot, keepIds)
+        );
         Watched[grid] = source;
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
         Subscribe();
@@ -466,7 +526,8 @@ internal static partial class GhostGrids
         long grid,
         bool auto,
         Detail detail,
-        byte[] snapshot
+        byte[] snapshot,
+        bool keepIds = false
     ) =>
         Install(
             source,
@@ -476,11 +537,13 @@ internal static partial class GhostGrids
             PartitionSaveFile.DeserializeEntities(Unzip(snapshot), 1)[0] as MyObjectBuilder_CubeGrid
                 ?? throw new InvalidDataException("The snapshot of " + grid + " holds no grid"),
             snapshot.Length,
-            0
+            0,
+            keepIds
         );
 
     /// <summary>Game thread: build the ghost from <paramref name="builder"/> and replace the one it had, if any. A
-    /// <paramref name="unit"/> other than 0 builds a shadow: the source's entity ids and names stay.</summary>
+    /// <paramref name="unit"/> other than 0 builds a shadow: the source's entity ids and names stay. So do they for
+    /// <paramref name="keepIds"/> and for a ghost that kept them before (SE-2916, a unit's ghost).</summary>
     private static object Install(
         string source,
         long grid,
@@ -488,7 +551,8 @@ internal static partial class GhostGrids
         Detail detail,
         MyObjectBuilder_CubeGrid builder,
         int snapshotBytes,
-        long unit
+        long unit,
+        bool keepIds = false
     )
     {
         if (!Ghosts.TryGetValue(grid, out Ghost ghost))
@@ -503,9 +567,14 @@ internal static partial class GhostGrids
         if (MyEntities.GetEntityById(grid) is MyEntity existing && existing != ghost.Entity)
             throw new InvalidOperationException("Grid " + grid + " is simulated on this node");
         MyCubeGrid old = ghost.Entity;
-        Prepare(builder, keepIds: unit != 0);
-        // A shadow carries the source's ids, which the entity it replaces holds: that one goes first.
-        if (unit != 0 && old != null)
+        bool keep = unit != 0 || keepIds || ghost.KeepIds;
+        // SE-2916: a full ghost of a unit remembers what it shows, for its upgrade to a shadow in place.
+        ghost.State =
+            keep && unit == 0 && detail == Detail.Full && KeepEntity ? Encode(builder) : null;
+        ghost.Revision++;
+        Prepare(builder, keepIds: keep);
+        // A ghost with the source's ids replaces an entity that holds them: that one goes first.
+        if (keep && old != null)
         {
             // Closed now, not at the end of the frame: until the close its ids are taken.
             if (ByEntity.TryRemove(old.EntityId, out _))
@@ -526,9 +595,14 @@ internal static partial class GhostGrids
         HashSet<VRage.ModAPI.IMyEntity> children = new HashSet<VRage.ModAPI.IMyEntity>();
         entity.Hierarchy?.GetChildrenRecursive(children);
         bodies.AddRange(children.OfType<MyEntity>().Where(child => child.Physics != null));
+        List<MyEntity> disabled = new List<MyEntity>();
         for (int index = bodies.Count - 1; index >= 0; index--)
             if (bodies[index].Physics != null)
+            {
+                if (bodies[index].Physics.Enabled)
+                    disabled.Add(bodies[index]);
                 bodies[index].Physics.Enabled = false;
+            }
         entity.Save = false;
         if (ByEntity.TryAdd(entity.EntityId, ghost))
             Interlocked.Increment(ref m_count);
@@ -538,6 +612,8 @@ internal static partial class GhostGrids
         ghost.Entity = entity;
         ghost.Built = detail;
         ghost.Unit = unit;
+        ghost.KeepIds = keep;
+        ghost.Disabled = disabled;
         ghost.Blocks = entity.BlocksCount;
         ghost.SnapshotBytes = snapshotBytes;
         ghost.MaxSpeed = entity.IsStatic
@@ -989,6 +1065,7 @@ internal static partial class GhostGrids
             snapshotBytesOut = Interlocked.Read(ref m_snapshotBytesOut),
             placements = Interlocked.Read(ref m_placements),
             rebuilds = Interlocked.Read(ref m_rebuilds),
+            kept = KeptStatus(reset),
             ghostSamples = samples ? Samples(GhostSamples) : null,
             truthSamples = samples ? Samples(TruthSamples) : null,
         };

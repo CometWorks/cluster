@@ -1152,13 +1152,45 @@ internal static partial class GhostGrids
             (
                 long grid,
                 byte[] header,
-                List<(long Key, byte[] Bytes)> changed,
-                List<long> removed
+                List<(long Key, byte[] Bytes)> sentChanged,
+                List<long> sentRemoved
             ) in message.Grids
         )
         {
+            List<(long Key, byte[] Bytes)> changed = sentChanged;
+            List<long> removed = sentRemoved;
             if (!shadow.Grids.TryGetValue(grid, out GridState old))
                 previous?.TryGetValue(grid, out old);
+            // SE-2916: a full ghost of the unit that knows what it shows takes the first state in place.
+            bool fromGhost = false;
+            if (
+                old == null
+                && message.Snapshot
+                && Ghosts.TryGetValue(grid, out Ghost plain)
+                && plain.Unit == 0
+                && plain.State != null
+                && plain.Built == Detail.Full
+                && plain.Entity is { MarkedForClose: false }
+            )
+            {
+                old = plain.State;
+                plain.Unit = message.Unit;
+                fromGhost = true;
+            }
+            bool headerChanged = header != null;
+            if (message.Snapshot && old != null)
+            {
+                // A snapshot on a state this node holds: only what differs is a change, and what it lacks is removed.
+                headerChanged = header != null && !Same(old.Header, header);
+                HashSet<long> keys = changed.Select(block => block.Key).ToHashSet();
+                removed = old.Blocks.Keys.Where(key => !keys.Contains(key)).ToList();
+                changed = changed
+                    .Where(block =>
+                        !old.Blocks.TryGetValue(block.Key, out byte[] was)
+                        || !Same(was, block.Bytes)
+                    )
+                    .ToList();
+            }
             GridState next = new GridState
             {
                 Header = header ?? old?.Header,
@@ -1174,18 +1206,33 @@ internal static partial class GhostGrids
                         grid,
                     }
                 );
-            foreach ((long key, byte[] bytes) in changed)
+            // The state takes what was sent; the diff of a snapshot only decides how the entity follows.
+            foreach ((long key, byte[] bytes) in sentChanged)
                 next.Blocks[key] = bytes;
-            foreach (long key in removed)
+            foreach (long key in sentRemoved)
                 next.Blocks.Remove(key);
             shadow.Grids[grid] = next;
             string cause =
-                old == null ? null : PatchCause(grid, old, next, header != null, changed, removed);
+                old == null ? null : PatchCause(grid, old, next, headerChanged, changed, removed);
             if (old != null && cause == null)
             {
                 patched++;
+                if (fromGhost)
+                {
+                    Watched[grid] = source;
+                    Interlocked.Increment(ref m_keptUpgrades);
+                }
                 continue;
             }
+            if (fromGhost)
+                Log("ghost of grid " + grid + " is built again as a shadow: " + cause);
+            else if (old == null && Ghosts.TryGetValue(grid, out Ghost held) && held.Unit == 0)
+                Log(
+                    "ghost of grid "
+                        + grid
+                        + " is built again as a shadow: "
+                        + (held.State == null ? "its builder is unknown" : held.Built + " detail")
+                );
             if (cause != null)
                 lock (RebuildCauses)
                     RebuildCauses[cause] = RebuildCauses.TryGetValue(cause, out int n) ? n + 1 : 1;
@@ -1251,20 +1298,31 @@ internal static partial class GhostGrids
         if (removed.Count > 0)
             return "block removed";
         List<MyObjectBuilder_CubeBlock> before = new(),
-            after = new();
+            after = new(),
+            armorBefore = new(),
+            armorAfter = new();
         foreach ((long key, byte[] bytes) in changed)
         {
-            if (key < 0)
-                return "armor block";
             if (!old.Blocks.TryGetValue(key, out byte[] was))
                 return "block added";
-            before.Add(ReadBlock(was));
-            after.Add(ReadBlock(bytes));
+            (key < 0 ? armorBefore : before).Add(ReadBlock(was));
+            (key < 0 ? armorAfter : after).Add(ReadBlock(bytes));
+        }
+        MyObjectBuilder_CubeGrid left = ReadHeader(old.Header),
+            right = ReadHeader(next.Header);
+        // SE-2916: an armor block's bytes can differ with nothing changed (a grid built from its builder writes some
+        // defaults the loaded one left out); only a real difference needs the rebuild.
+        if (armorBefore.Count > 0)
+        {
+            MyObjectBuilder_CubeGrid armorLeft = ReadHeader(old.Header),
+                armorRight = ReadHeader(old.Header);
+            armorLeft.CubeBlocks = armorBefore;
+            armorRight.CubeBlocks = armorAfter;
+            if (ImportRoundTrip.DiffPaths(armorLeft, armorRight).Count > 0)
+                return "armor block";
         }
         if (!headerChanged && before.Count == 0)
             return null;
-        MyObjectBuilder_CubeGrid left = ReadHeader(old.Header),
-            right = ReadHeader(next.Header);
         left.CubeBlocks = before;
         right.CubeBlocks = after;
         List<string> paths = ImportRoundTrip
@@ -1289,8 +1347,8 @@ internal static partial class GhostGrids
 
     private static string Shorten(string text) => text.Length <= 80 ? text : text.Substring(0, 80);
 
-    /// <summary>Game thread: the grid's shadow becomes a plain ghost again: it keeps its entity and stops following the
-    /// unit's state; the next detail pass may rebuild it as a shell with fresh ids.</summary>
+    /// <summary>Game thread: the grid's shadow becomes a plain ghost again: it keeps its entity and the source's ids and
+    /// stops following the unit's state.</summary>
     private static void Downgrade(long grid)
     {
         if (Ghosts.TryGetValue(grid, out Ghost ghost))
@@ -1303,7 +1361,19 @@ internal static partial class GhostGrids
         if (!Shadows.Remove(unit, out ShadowUnit shadow))
             return;
         foreach (long grid in shadow.Grids.Keys)
+        {
             Downgrade(grid);
+            // SE-2916: the ghost shows the shadow's last state, the base of its next upgrade in place.
+            if (
+                KeepEntity
+                && Ghosts.TryGetValue(grid, out Ghost ghost)
+                && ghost.Built == Detail.Full
+            )
+            {
+                ghost.State = shadow.Grids[grid];
+                ghost.Revision++;
+            }
+        }
         Log("shadow of unit " + unit + " is a ghost again (stamp " + shadow.Stamp + ")");
     }
 
@@ -1449,6 +1519,13 @@ internal static partial class GhostGrids
             unitSavesUnchanged = Interlocked.Read(ref m_unitSavesUnchanged),
             unitSavesDeferred = Interlocked.Read(ref m_unitSavesDeferred),
             unitNeighborsWoken = Interlocked.Read(ref m_neighborsWoken),
+            physicsWorldsStepped = Interlocked.Read(
+                ref Shared.Patches.MyPhysicsIdleWorldsPatch.SteppedWorlds
+            ),
+            physicsWorldsSkipped = Interlocked.Read(
+                ref Shared.Patches.MyPhysicsIdleWorldsPatch.SkippedWorlds
+            ),
+            physicsStepUs = Ticks(MyPhysicsSeams.StepWallTicks),
             unitSavesInFlight = Volatile.Read(ref m_periodicSaves),
             ownedUnits = m_ownedUnits,
             oldestUnitSaveAgeS = m_oldestSaveAgeS,

@@ -118,9 +118,14 @@ public static class ClusterConfig
         ["ghost.shellPoseFrames"] = "30",
         ["ghost.childrenEvery"] = "6",
         ["ghost.weaponRangeMeters"] = "2000",
+        // SE-2916: a unit's grid keeps its entity through ghost, shadow, sim and stop on a node (GhostGrids.Keep.cs), and a
+        // full ghost a player is within sync range of is not switched to the shell. False builds it again at each switch.
+        ["ghost.keepEntity"] = "true",
         ["ghost.testDelayMs"] = "0",
         ["ghost.testJitterMs"] = "0",
         ["ghost.sampleGrid"] = "0",
+        // SE-2916, tests: "x,y,z" puts a viewer there on every node, as a player would be for the detail switches.
+        ["ghost.testViewerAt"] = "",
         // SE-2853: a hit on a ghost counts as the shooter saw it while the displayed pose was within this distance of the
         // truth at the hit point; the simulating node keeps this much pose history for the rewind.
         ["ghost.hitToleranceCm"] = "300",
@@ -150,8 +155,19 @@ public static class ClusterConfig
         // SE-2881: the Gateway places units (load near players, follow the nearest player's node, unload when nobody
         // is near; unit.wakeMeters, unit.idleSeconds); the owners flip what it grants.
         ["unit.placement"] = "false",
-        ["unit.wakeMeters"] = "5000",
+        ["unit.wakeMeters"] = "3000",
         ["unit.idleSeconds"] = "120",
+        // SE-2913: placement's grants in flight to one node, and its loads on one node per pass, at most.
+        ["unit.maxPendingMoves"] = "8",
+        // SE-2913: units beyond a player's near range (unit.nearMeters, or its speed times unit.nearSeconds) go to the
+        // node on the player's host with the fewest units; the player's node keeps their ghosts.
+        ["unit.spread"] = "true",
+        ["unit.nearMeters"] = "500",
+        ["unit.nearSeconds"] = "10",
+        // SE-2913: a unit is spread away once it has stayed beyond its player's near range this long.
+        ["unit.spreadSeconds"] = "60",
+        // SE-2913: a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit (SE-2899).
+        ["unit.fastMps"] = "500",
         // SE-2898: a unit loads without waking resting physics, its own or its neighbors' (GhostGrids.KeepAsleep).
         ["unit.keepAsleep"] = "true",
         ["release.closePerFrame"] = "0",
@@ -341,6 +357,10 @@ public static class ClusterConfig
         // With physics.partitionWorlds, also split ordinary partitions that share a Havok world. Off: same-partition
         // grids could end up in overlapping worlds that never merge, and member churn re-adds whole worlds.
         ["physics.partitionOrdinaryWorlds"] = "false",
+        // SE-2913: step a Havok world with no awake island and no character only every physics.idleWorldStepFrames
+        // frames. The game steps and waits for every world each frame; idle worlds cost a node ~2 ms a frame.
+        ["physics.skipIdleWorlds"] = "true",
+        ["physics.idleWorldStepFrames"] = "10",
         // T-0339 (design C2): widen that transfer to a band. A piece may also go to a partition whose nearest member is
         // D <= gap < min(split distance, D + piece speed x transferBandSeconds, its gap to the rest of its source - D/3)
         // (speed = the largest member speed of the piece, physics, no direction). Needs partition.transfer (and a registry
@@ -1058,6 +1078,27 @@ public static class ClusterConfig
                 : throw new ArgumentException(
                     "Config key " + key + " expects true/false, got " + value
                 );
+        // SE-2916, tests: a point "x,y,z", or empty for none.
+        if (key == "ghost.testViewerAt")
+        {
+            string point = (value ?? string.Empty).Trim();
+            string[] parts = point.Split(',');
+            return
+                point.Length == 0
+                || parts.Length == 3
+                    && parts.All(part =>
+                        double.TryParse(
+                            part,
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out _
+                        )
+                    )
+                ? point
+                : throw new ArgumentException(
+                    "Config key " + key + " expects a point x,y,z, got " + value
+                );
+        }
         // SE-2849: an entity id does not fit an int.
         if (key == "ghost.sampleGrid")
             return

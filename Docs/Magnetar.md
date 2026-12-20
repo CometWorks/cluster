@@ -212,6 +212,12 @@ ordinary partitions that share a Havok world, keeping the larger group's world. 
 experimental: grids of one partition can end up in overlapping worlds that never merge (no
 docking or contact between them), and members joining or leaving re-add whole worlds.
 
+`physics.skipIdleWorlds` (default `true`, SE-2913) steps a Havok world with no awake island and no character only every
+`physics.idleWorldStepFrames` (default 10) frames, with a one-frame step, so pending adds and wake-ups still run. The
+game steps every world each frame on one job queue and waits for all of them; on a node with one unit the 10 idle
+worlds cost about 2 ms a frame. `GET /cluster/ghosts` counts `physicsWorldsStepped` and `physicsWorldsSkipped`. Rig:
+`Test/idle_worlds_scenario.py`.
+
 A fast world needs clear space: no asteroid, nothing inside a planet's maximum radius, and no
 edited voxels in its box. Edits elsewhere on the planet don't matter, so a station far above an
 edited planet's surface still gets its departures their own worlds at once. When a fast partition
