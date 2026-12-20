@@ -483,11 +483,11 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
   build knows is refused at start, and a format 2 one isn't converted again.
 
 The live Octahedron backup of 2026-12-20 03:12Z (2728 partition saves) converted with 0 problems into 4781 units
-holding all 5491 grids. 73 bodies were seated, 4 aboard and 4 alone; 1008 floating objects and bags rode their
-nearest unit (809 of them more than 1 km away), and nothing was dropped. 2915 offline profiles and 4781 ledgers were
-placed. 81 of the 437 character homes had a body and became character unit rows; the other 356 had none in any save
-(the Octahedron plugin removes parked bodies, or the home's partition was retired). Plan, to-units and apply took 6,
-20 and 11 seconds; to-units peaked at 3.7 GB and `registry.db` grew from 1.3 to 1.9 GB.
+holding all 5491 grids. 73 bodies were seated, 4 aboard and 4 alone. 239 floating objects and bags rode their nearest
+unit, 40 of the bags as far riders; 769 floating objects more than 1 km out were dropped. 2915 offline profiles and
+4781 ledgers were placed. 81 of the 437 character homes had a body and became character unit rows; the other 356 had
+none in any save (the Octahedron plugin removes parked bodies, or the home's partition was retired). Plan, to-units
+and apply took 8, 26 and 12 seconds; to-units peaked at 3.6 GB and `registry.db` grew from 1.3 to 1.9 GB.
 
 ## Every grid a unit
 
