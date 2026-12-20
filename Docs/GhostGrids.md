@@ -571,6 +571,14 @@ and readiness are the partition's. `Models/GhostFlip/UnitLifecycle.tla` checks t
    count, or whose root grid is gone, doesn't flip until a pass has regrouped it.
 5. An ended row leaves a tombstone (`UnitsEnded`) with the next epoch, so a later row for the same id never reuses
    an epoch. A save of an ended unit is answered 410 and dropped.
+6. The end guard (SE-2943): the Registry refuses an end that is no merge (no part names the unit in its `from`)
+   while the unit's newest save was written by another node or at an older epoch. The node got the unit by a flip
+   or a load and never saved it, so it never held a confirmed state of it. The whole request is refused, and the
+   unit goes offline from that save, at its last reported place; the node hears that nobody owns it and plans
+   again without it. In the rig a flip target's stale reconcile role closed a ship it had just started, and its
+   pass reported the ship ended while the source's final save was the only copy. The cost: a ship whose last grid
+   really is closed in that window (after the flip or load, before the new owner's first auto-save) comes back
+   from the save.
 
 Rules the model found:
 

@@ -169,6 +169,100 @@ internal static partial class SelfTest
         UnitAssert(!bed.Registry.UnitEnded(9001), "and is no longer ended");
     }
 
+    /// <summary>
+    /// SE-2943, the end guard: a node that got a unit by a flip and never saved it reports it ended (in the rig its stale
+    /// reconcile role closed the ship's grids). The Registry refuses the whole request and takes the unit offline from
+    /// the final save its owner before the flip wrote, at its last place; nothing else of the request is written. An end
+    /// within a merge, and an end of a unit the node saved at its epoch, still go through.
+    /// </summary>
+    private static void TestUnitEndGuard()
+    {
+        using var bed = new UnitBed();
+        NodeRegistration one = bed.Nodes["one"];
+        Regroup(bed, "one", [RegroupPart(9001, 0, 100, 1), RegroupPart(9003, 0, 100, 1)]);
+        void Flip(long unit)
+        {
+            long grant = bed.Registry.GrantUnit(unit, "two");
+            bed.Beat(
+                "two",
+                new UnitReport(
+                    unit,
+                    UnitReport.Sim,
+                    grant,
+                    Place: new UnitPlace(10, 20, 30, 40, false)
+                )
+            );
+            UnitAssert(bed.Registry.UnitOwner(unit)?.Owner.Node == "two", $"{unit} flipped to two");
+            // The source's final state, saved after the commit (it owned the unit before the last flip).
+            bed.Registry.SaveUnit(unit, one.Node, one.Epoch, 200, 200, 1, [7]);
+        }
+        Flip(9001);
+        long epoch = bed.Registry.UnitOwner(9001)!.Epoch;
+        UnitAssert(
+            UnitRefused(() =>
+                Regroup(
+                    bed,
+                    "two",
+                    [RegroupPart(9002, 0, 300, 1)],
+                    [new UnitRegroupEnd(9001, epoch)]
+                )
+            ),
+            "the end of a unit two never saved is refused"
+        );
+        UnitRow parked = bed.Registry.UnitOwner(9001)!;
+        UnitAssert(
+            parked.Offline
+                && parked.Epoch > epoch
+                && !bed.Registry.UnitEnded(9001)
+                && bed.Registry.UnitSaveOf(9001)?.Stamp == 200
+                && parked.Sphere is [10, 20, 30, 40],
+            "the unit is offline from the source's final save, at its last place"
+        );
+        UnitAssert(
+            bed.Registry.UnitOwner(9002) == null,
+            "all or none: the new unit of the same request is not written"
+        );
+        UnitAssert(
+            bed.Beat("two")
+                .Any(x =>
+                    x.Unit == 9001 && x.Node == UnitMessage.NoOwner && x.Epoch == parked.Epoch
+                ),
+            "two hears that nobody owns it now"
+        );
+        UnitAssert(
+            Regroup(bed, "two", [RegroupPart(9002, 0, 300, 1)]).Created.Single().Unit == 9002,
+            "the pass planned again without it goes through"
+        );
+        bed.Reopen();
+        UnitAssert(
+            bed.Registry.UnitOwner(9001)?.Offline == true,
+            "the offline row survives a Gateway restart"
+        );
+        // A merge: the flipped unit's grids go into two's unit, which saves them. Its end is part of the merge.
+        Flip(9003);
+        long merged = bed.Registry.UnitOwner(9003)!.Epoch;
+        UnitAssert(
+            Regroup(
+                bed,
+                "two",
+                [RegroupPart(9002, 1, 400, 2) with { From = [9002, 9003] }],
+                [new UnitRegroupEnd(9003, merged)]
+            )
+                .Ended.Single() == 9003,
+            "an end within a merge goes through"
+        );
+        // A unit two saved at its epoch ends when its last grid is gone.
+        NodeRegistration two = bed.Nodes["two"];
+        UnitAssert(
+            bed.Registry.SaveUnit(9002, two.Node, two.Epoch, 500, 500, 2, [8]),
+            "two saved its unit"
+        );
+        UnitAssert(
+            Regroup(bed, "two", [], [new UnitRegroupEnd(9002, 1)]).Ended.Single() == 9002,
+            "the end of a unit two saved at its epoch goes through"
+        );
+    }
+
     /// <summary>Review finding 2: a save newer than the regroup (the final save of the old grouping at a clean stop)
     /// wins. The whole regroup is refused and nothing of it is written, so neither grids are lost nor duplicated.</summary>
     private static void TestUnitRegroupNewerSave()

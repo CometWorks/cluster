@@ -55,6 +55,13 @@ internal sealed partial class GatewayRegistry
     ///
     /// A request repeated after a lost answer finds its parts already done and is answered as before: a new unit owned
     /// by the node with this save's stamp, a kept unit whose save has this stamp, an end with no row.
+    ///
+    /// SE-2943, the end guard: an end that is no merge (the unit is in no part's <c>From</c>) is refused while the unit's
+    /// newest save comes from another node or an older epoch: the node never held a confirmed state of the unit, so a
+    /// unit it lost its grids of by a defect is not deleted with the state its owner before the flip saved. The whole
+    /// request is refused, as for any other refused part, and the unit goes offline from that save
+    /// (<see cref="OfflineFromSave"/>); the node forgets it, plans again without it, and placement loads it where a
+    /// player needs it.
     /// </summary>
     internal UnitRegroupResult RegroupUnits(string node, long nodeEpoch, UnitRegroup regroup)
     {
@@ -178,6 +185,7 @@ internal sealed partial class GatewayRegistry
                     kept.Add(new UnitRegroupRow(part.Unit, row!.Epoch));
                 });
             }
+            var guarded = new List<(UnitRow Row, UnitSave Save)>();
             foreach (UnitRegroupEnd end in regroup.Ends ?? [])
             {
                 if (!_state.Units.TryGetValue(end.Unit, out UnitRow? row))
@@ -188,12 +196,37 @@ internal sealed partial class GatewayRegistry
                     continue;
                 }
                 RequireRegroupable(row, end.Unit, end.Epoch, from);
+                if (
+                    !sourceStamps.ContainsKey(end.Unit)
+                    && _state.UnitSaves.TryGetValue(end.Unit, out UnitSave? last)
+                    && (last.Node != node || last.Epoch != row.Epoch)
+                )
+                {
+                    guarded.Add((row, last));
+                    continue;
+                }
                 todo.Add(() =>
                 {
                     AddLineage(end.Unit, regroupStamp, regroupWall, null, sourceStamps, true);
                     EndUnit(row, $"ended by {node} ({regroup.Why ?? "regroup"})");
                     ended.Add(end.Unit);
                 });
+            }
+            if (guarded.Count > 0)
+            {
+                foreach ((UnitRow row, UnitSave last) in guarded)
+                    OfflineFromSave(
+                        row,
+                        last,
+                        from,
+                        $"{node} reported it ended at epoch {row.Epoch} but never saved it; its newest save is from {last.Node} at epoch {last.Epoch}"
+                    );
+                PersistOwnership();
+                throw new RegistryConflictException(
+                    "end refused: "
+                        + string.Join(", ", guarded.Select(x => x.Row.Unit))
+                        + $" never saved by {node} at its epoch; offline from the newest save"
+                );
             }
             foreach (Action action in todo)
                 action();
@@ -653,21 +686,7 @@ internal sealed partial class GatewayRegistry
             && save.Stamp >= offer.Stamp
         )
         {
-            row.Offline = true;
-            row.Owner = OfflineOwner;
-            row.Epoch = row.Next;
-            row.Next++;
-            row.Unload = 0;
-            row.Probing = false;
-            row.Sphere = save.Sphere;
-            row.Box = save.Box;
-            row.GridBoxes = save.GridBoxes;
-            row.AtRest = save.AtRest;
-            row.Static = save.Static;
-            row.Tell.Add(new UnitTell(from, UnitMessage.NoOwner, row.Epoch));
-            Console.WriteLine(
-                $"Unit {row.Unit}: offline at epoch {row.Epoch} (unload {offer.Unload} from {from.Node}, stamp {save.Stamp})"
-            );
+            OfflineFromSave(row, save, from, $"unload {offer.Unload} from {from.Node}");
             return true;
         }
         replies.Add(
@@ -679,6 +698,34 @@ internal sealed partial class GatewayRegistry
             return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// SE-2880: the unit goes offline at a new epoch, to be loaded from <paramref name="save"/>; where it is comes from the
+    /// save (a parked one has its sphere and box), else from its last reported place, so placement's wake pass finds it.
+    /// <paramref name="tell"/> hears that no node owns it. The caller persists.
+    /// </summary>
+    private void OfflineFromSave(UnitRow row, UnitSave save, UnitNode tell, string why)
+    {
+        UnitPlace? place = _unitPlaces.TryGetValue(row.Unit, out var seen) ? seen.Place : null;
+        row.Offline = true;
+        row.Owner = OfflineOwner;
+        row.Epoch = row.Next;
+        row.Next++;
+        row.Grant = null;
+        row.Unload = 0;
+        row.Probing = false;
+        row.Sphere =
+            save.Sphere ?? (place == null ? null : [place.X, place.Y, place.Z, place.Radius]);
+        row.Box = save.Box ?? place?.Box;
+        row.GridBoxes = save.GridBoxes ?? place?.GridBoxes;
+        row.AtRest = save.AtRest ?? place?.AtRest;
+        row.Static = save.Static || place?.Static == true;
+        row.Tell.Add(new UnitTell(tell, UnitMessage.NoOwner, row.Epoch));
+        TouchUnit(row);
+        Console.WriteLine(
+            $"Unit {row.Unit}: offline at epoch {row.Epoch} from save stamp {save.Stamp} ({why})"
+        );
     }
 
     /// <summary>
