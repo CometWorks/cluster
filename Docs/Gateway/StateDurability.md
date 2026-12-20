@@ -508,12 +508,13 @@ What makes the rows as durable as partition saves were:
   reports a unit without a save as a missing artifact and a save that some host lacks as the risk
   `unitCopiesBehind`. After the loss of the Registry host,
   `ClusterRegistry --import-unit-copies REGISTRY_DIR COPY_DIR...` puts the newest copies that are
-  newer than the restored registry's saves back, after checking each body's SHA-256. A copy of
-  a unit that merged or split after the backup doesn't fit the restored rows: a merged unit's copy
-  holds the grids of a unit the backup still has, a split one's lacks the grids of a unit the
-  backup has no row for. Each regroup gives the saves it writes its id (`Regrouped`), later
-  saves carry it on, and the import keeps the backup's save of every unit whose copy names
-  another regroup and reports it.
+  newer than the restored registry's saves back, after checking each body's SHA-256. The import
+  follows the merges and splits since the backup through the lineage SE-2939 puts on every unit
+  save (`UnitSave.Lineage`, carried on by later saves): a unit merged into another ends, since
+  its grids are in the survivor's copy, and a unit split off gets a row owned like its source's.
+  A split-off unit whose source has no copy newer than the split is left out and reported, since
+  the source's save still holds its grids. A unit whose last grid was deleted after the backup
+  comes back from its last copy.
 - **Final saves at a clean stop.** A Closed node writes a durable save of every unit it simulates,
   with the loose entities the unit adopted, and closes their grids and those entities before it
   reports Empty. It waits while a regroup is on its way, so a merge or split the Registry took is

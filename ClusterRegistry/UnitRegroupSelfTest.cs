@@ -243,10 +243,25 @@ internal static partial class SelfTest
             bed.Registry.UnitLineageSince(all[3].Seq).Length == 2,
             "read from a sequence number on"
         );
+        // SE-2942: the newest regroup entry travels on the unit's save, and every later save carries it on, so an
+        // import of host copies after a restored backup can follow the regroups the backup missed.
+        UnitAssert(
+            bed.Registry.UnitSaveOf(9003)?.Lineage is { Unit: 9003, Stamp: 300 } made
+                && made.From.Single() == new UnitLineageSource(9001, 200),
+            "the split-off unit's save names where it came from"
+        );
+        NodeRegistration one = bed.Nodes["one"];
+        bed.Registry.SaveUnit(9001, one.Node, one.Epoch, 400, 400, 1, [7]);
+        bed.Reopen();
+        UnitAssert(
+            bed.Registry.UnitSaveOf(9001) is { Stamp: 400, Lineage: { Stamp: 300 } carried }
+                && carried.From.Single().Unit == 9001,
+            "a later save carries the lineage on, across a restart"
+        );
     }
 
     /// <summary>Review finding 8, with no partition in the Registry at all (the bed claims none): a unit's far riders,
-    /// the bags and logged-off bodies it saves beyond its sphere plus unit.looseMeters, are kept by position from its
+    /// the bags it saves beyond its sphere plus unit.looseMeters, are kept by position from its
     /// owner only, survive a restart, an empty report clears them, and they go with the row.
     /// </summary>
     private static void TestUnitRegroupFarRiders()
