@@ -31,7 +31,7 @@ namespace ClusterPlugin;
 /// </summary>
 internal static partial class AdminSafeZones
 {
-    private const string Subsystem = "admin-safezones";
+    private const string Subsystem = GlobalCommandLedger.AdminSafeZonesSubsystem;
     private const int CommandTimeoutMilliseconds = 10000;
 
     internal sealed record Request(
@@ -236,7 +236,7 @@ internal static partial class AdminSafeZones
                         + SecretRedactor.Redact(error.Message)
                 );
             }
-            // The answer is the set right after the change: no publish that crossed it on the way can undo it here. It is
+            // The answer is the set at or after the change. A crossed older publish cannot undo it here. It is
             // offered while the change is still queued, which keeps Update from applying an older set in between (#1273).
             lock (Gate)
             {

@@ -224,7 +224,7 @@ internal static partial class ClusterSelfTest
             string WorldAuthority(AdminSafeZones.Request request, Guid operationId)
             {
                 GlobalCommandResult result = GlobalCommandLedger.Execute(
-                    "self-test-admin-safezones",
+                    GlobalCommandLedger.AdminSafeZonesSubsystem,
                     operationId,
                     JsonSerializer.Serialize(request),
                     () =>
@@ -236,7 +236,7 @@ internal static partial class ClusterSelfTest
                 );
                 if (!result.Success)
                     throw new InvalidOperationException(result.Error);
-                return result.Payload;
+                return GlobalCommandLedger.ZoneReply(result, () => version.ToString()).Payload;
             }
 
             var outbox = new List<AdminSafeZones.Queued>
@@ -286,8 +286,8 @@ internal static partial class ClusterSelfTest
             attempts = sent;
             if (!freshIdPerAttempt)
                 Check(
-                    offered[0] == "1",
-                    "the ledger answers the retry from the first attempt (version 1), got "
+                    offered[0] == "2",
+                    "the retry returns the newer set after Remove (version 2), got "
                         + offered[0]
                 );
             return zones.ContainsKey(Z);

@@ -7,6 +7,8 @@ public sealed record GlobalCommandResult(bool Success, string Payload, string Er
 
 public static class GlobalCommandCodec
 {
+    internal const int MaxPayloadLength = 1024 * 1024;
+
     public static string Write(GlobalCommandResult result) => JsonSerializer.Serialize(result);
 
     public static GlobalCommandResult Read(string payload)
@@ -17,7 +19,7 @@ public static class GlobalCommandCodec
         if (
             result.Payload == null
             || result.Error == null
-            || result.Payload.Length > 1024 * 1024
+            || result.Payload.Length > MaxPayloadLength
             || result.Error.Length > 4096
             || result.Success == (result.Error.Length != 0)
         )

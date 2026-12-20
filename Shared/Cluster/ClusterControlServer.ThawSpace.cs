@@ -68,11 +68,12 @@ internal sealed partial class ClusterControlServer
             topLevel = new();
         int outside = 0;
         BoundingBoxD union = BoundingBoxD.CreateInvalid();
-        foreach ((long id, FrozenState state) in transfer.Frozen)
+        foreach ((FreezeKey key, FrozenState state) in transfer.Frozen)
         {
             if (!state.HadPhysics || !state.PhysicsEnabled)
                 continue;
-            if (!MyEntities.TryGetEntityById(id, out MyEntity entity) || entity.MarkedForClose)
+            MyEntity entity = key.Resolve();
+            if (entity == null || entity.MarkedForClose)
                 continue;
             if (entity.Physics is not MyPhysicsBody body || body.IsStaticForCluster)
                 continue;

@@ -10,6 +10,7 @@ namespace ClusterPlugin;
 
 internal static class GlobalCommandLedger
 {
+    internal const string AdminSafeZonesSubsystem = "admin-safezones";
     private const int MaxEntries = 4096;
     private static readonly object Sync = new();
     private static readonly Dictionary<Key, Stored> Results = new();
@@ -106,7 +107,7 @@ internal static class GlobalCommandLedger
         }
         lock (Sync)
         {
-            Results[key] = new Stored(order = ++m_order, fingerprint, result);
+            Results[key] = Store(subsystem, order = ++m_order, fingerprint, result);
             Pending.Remove(key);
             // ponytail: retain recent outcomes; move this table to durable transaction storage if 4096 live operations is insufficient.
             Trim();
@@ -139,6 +140,32 @@ internal static class GlobalCommandLedger
                 .Key;
             Results.Remove(victim);
         }
+    }
+
+    // A successful zone edit returns the entire replica set. The global save already
+    // carries that set. Keep the receipt (including on restore from older saves), so
+    // a retry can get the current view without executing the edit a second time.
+    private static Stored Store(
+        string subsystem,
+        long order,
+        string fingerprint,
+        GlobalCommandResult result
+    )
+    {
+        if (subsystem == AdminSafeZonesSubsystem && result.Success)
+            result = result with { Payload = string.Empty };
+        return new Stored(order, fingerprint, result);
+    }
+
+    // Called outside Sync: reading the current set takes the safe-zone lock.
+    internal static GlobalCommandResult ZoneReply(GlobalCommandResult result, Func<string> snapshot)
+    {
+        if (!result.Success || result.Payload.Length != 0)
+            return result;
+        string view = snapshot();
+        if (view == null || view.Length > GlobalCommandCodec.MaxPayloadLength)
+            return new(false, "", "World Authority safe zone snapshot unavailable");
+        return result with { Payload = view };
     }
 
     private static GlobalCommandResult Conflict() =>
@@ -247,7 +274,7 @@ internal static class GlobalCommandLedger
         {
             while (m_capturing)
                 System.Threading.Monitor.Wait(Sync);
-            Results[new Key(subsystem, operationId)] = new Stored(order, fingerprint, result);
+            Results[new Key(subsystem, operationId)] = Store(subsystem, order, fingerprint, result);
             m_order = Math.Max(m_order, order);
             Trim();
         }
@@ -295,7 +322,8 @@ internal static class GlobalCommandLedger
             foreach (Entry entry in snapshot.Entries)
                 Results.Add(
                     new Key(entry.Subsystem, entry.OperationId),
-                    new Stored(
+                    Store(
+                        entry.Subsystem,
                         entry.Order,
                         entry.Fingerprint,
                         GlobalCommandCodec.Read(GlobalCommandCodec.Write(entry.Result))

@@ -218,6 +218,22 @@ disagreeing for good. So the WA answers a command only when it is recoverable wi
   `CLUSTER_GLOBAL_JOURNAL=0` on the WA turns it off. A faction founded after the last save is not replayed (#1335):
   vanilla allocates the faction id at random.
 
+### Admin safe-zone retries
+
+The command ledger holds up to 4,096 results keyed by subsystem and operation ID.
+A retry with the same payload reuses its order. A different payload under that ID
+is refused. Edits to the same zone have separate IDs, so forgetting the first ID
+could let a late retry of a Set recreate a zone after its Remove.
+
+The global save has a 16 MiB ledger limit. Older builds kept a copy of the
+entire zone set in every successful reply and could exceed that limit with
+just a few dozen edits. The WA now keeps the success, order and fingerprint
+for each edit. It also compacts those replies when loading an older save.
+The zone set has its own global save section. The first reply carries the set
+from the edit, and a retry gets the current versioned set without reapplying
+the edit. Both wait for the same durability check. Failed commands and other
+subsystems keep their original results.
+
 ## NPC factions a regular node loads: the World Authority's (#1365)
 
 Vanilla founds every `IsDefault` faction of the definitions (mods such as MES and its packs) that the world lacks, at
