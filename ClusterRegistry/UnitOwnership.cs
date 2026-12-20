@@ -91,7 +91,9 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>
     /// SE-2851: the unit's auto-save, written by its owner (or by the owner before the last flip, which saves its final
-    /// state after the flip). Kept when its stamp is newer than the stored one; the write is durable on return.
+    /// state after the flip). Kept when its stamp is newer than the stored one. The write is durable on return, except a
+    /// periodic save (<paramref name="durable"/> false), which the next flush commits (SE-2893): no node acts on it, and
+    /// a commit per save held the lock for most of each heartbeat's wait once hundreds of units were owned.
     /// </summary>
     internal bool SaveUnit(
         long unit,
@@ -102,9 +104,16 @@ internal sealed partial class GatewayRegistry
         int grids,
         byte[] body,
         byte[]? profiles = null,
-        double[]? sphere = null
+        double[]? sphere = null,
+        bool durable = true
     )
     {
+        // SE-2893: the encoding stays out of the lock.
+        string encoded = Convert.ToBase64String(body);
+        string sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(body));
+        string? encodedProfiles = profiles is { Length: > 0 }
+            ? Convert.ToBase64String(profiles)
+            : null;
         lock (_lock)
         {
             UnitRow row = UnitRowOf(unit);
@@ -123,12 +132,15 @@ internal sealed partial class GatewayRegistry
                 Stamp = stamp,
                 WallTicks = wallTicks,
                 Grids = grids,
-                Body = Convert.ToBase64String(body),
-                Sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(body)),
-                Profiles = profiles is { Length: > 0 } ? Convert.ToBase64String(profiles) : null,
+                Body = encoded,
+                Sha256 = sha256,
+                Profiles = encodedProfiles,
                 Sphere = sphere,
             };
-            PersistOwnership();
+            if (durable)
+                PersistOwnership();
+            else
+                Persist();
             return true;
         }
     }

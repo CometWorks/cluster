@@ -126,10 +126,17 @@ public static class ClusterConfig
         ["ghost.hitToleranceCm"] = "300",
         ["ghost.hitHistoryMs"] = "2000",
         // SE-2851, unit shadows (GhostGrids.Shadow.cs): the owner of a granted unit sends the grant's target a state of
-        // the unit every intervalMs (the headers and changed blocks of its grids); the owner of a unit writes the unit's
-        // auto-save to the Registry every unit.saveSeconds (0 = never).
+        // the unit every intervalMs (the headers and changed blocks of its grids). SE-2893: the owner of a unit looks at it
+        // once per unit.saveSeconds (its shortest save period, 0 = no periodic saves) and writes its auto-save to the
+        // Registry when it changed (blocks, integrity, a move of unit.saveMoveMeters, cargo mass, 5 % of stored energy)
+        // or its last save is unit.saveMaxSeconds old, at most unit.savesPerSecond saves and unit.saveBytesPerSecond
+        // bytes per second per node.
         ["shadow.intervalMs"] = "1000",
-        ["unit.saveSeconds"] = "30",
+        ["unit.saveSeconds"] = "120",
+        ["unit.saveMaxSeconds"] = "600",
+        ["unit.saveMoveMeters"] = "10",
+        ["unit.savesPerSecond"] = "4",
+        ["unit.saveBytesPerSecond"] = "2097152",
         // SE-2852, the flip of a unit (Docs/GhostGrids.md "The flip"): the owner announces a release this far ahead of
         // the wall time T it stops at (at least the ack's round trip plus jitter), tries this many announcements before
         // it gives the grant back, and a node holding a unit frozen (stopped without "started", a shadow without states

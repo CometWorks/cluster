@@ -68,9 +68,28 @@ Placement can withdraw a pending grant (`POST /registry/units/withdraw`, the mod
 probes the target as for a frozen unit, and the answer decides. "Not started" binds the target, the owner keeps the
 unit at a new epoch and the target's shadow ends.
 
-The owner of a unit also writes the unit's auto-save to the Registry every `unit.saveSeconds`
-(`POST /registry/units/save`, the scripts' `Save()` runs as for a world save). The Registry keeps the newest per unit,
-written by the owner or the owner before the last flip, and stores it before it answers.
+The owner of a unit also writes the unit's auto-save to the Registry (`POST /registry/units/save`, the scripts'
+`Save()` runs as for a world save). The Registry keeps the newest per unit, written by the owner or the owner before
+the last flip.
+
+Periodic saves (SE-2893) are paced so that hundreds of owned units don't flood the Registry's lock:
+
+- The owner looks at each unit once per `unit.saveSeconds`, which is also the shortest period between two of its
+  periodic saves.
+- It saves the unit only when it changed since its last save at this epoch, or that save is `unit.saveMaxSeconds` old.
+  A change is a grid that came or went, a changed block count or integrity (damage, building), a move of more than
+  `unit.saveMoveMeters`, stored energy or gas off by more than 5 % of capacity, an item type whose amount moved by
+  more than 5 % of itself or of the unit's cargo capacity, or a block setting: a synced field (on/off and terminal
+  settings), the name, custom data, owner or show on HUD. Synced fields that carry running state (stored power,
+  production progress, turret aim, connector and landing gear state and the like, `StateSyncs` in
+  `GhostGrids.Shadow.cs`) don't count, and a timer's countdown isn't synced. Text and programs that are not synced
+  fields (LCD text, programmable block code and storage) are saved by the age limit.
+- A node writes at most `unit.savesPerSecond` saves and `unit.saveBytesPerSecond` bytes per second, four at a time.
+  A unit over the budget waits for the next pass.
+- The Registry commits a periodic save with its next flush. The final save after a flip and the park save, which the
+  node acts on, are stored before the Registry answers.
+- Every minute the node logs `unit_saves` with its owned units, saves, skipped and deferred ones, errors, and the age
+  of the oldest and 95th percentile last save; `GET /cluster/ghosts` has the same numbers under `shadow`.
 
 ## The flip
 
@@ -270,7 +289,11 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `ghost.testDelayMs`, `ghost.testJitterMs` | 0 | tests: hold each received feed batch back this long, normally distributed |
 | `ghost.sampleGrid` | 0 | tests: record the true (source) and ghost (viewer) position of this source grid every frame |
 | `shadow.intervalMs` | 1000 | the owner of a granted unit sends the target a state this often |
-| `unit.saveSeconds` | 30 | the owner of a unit writes its auto-save to the Registry this often; 0 = never |
+| `unit.saveSeconds` | 120 | the owner looks at each unit this often and saves it when it changed (see above); 0 = no periodic saves |
+| `unit.saveMaxSeconds` | 600 | an unchanged unit is saved anyway once its last save is this old |
+| `unit.saveMoveMeters` | 10 | a move of more than this counts as a change |
+| `unit.savesPerSecond` | 4 | periodic saves per second per node |
+| `unit.saveBytesPerSecond` | 2097152 | periodic save bytes per second per node |
 | `flip.leadMs` | 500 | the owner announces T this far ahead; at least the ack's round trip with jitter (see "Near-field bench") |
 | `flip.attempts` | 3 | announcements before the owner gives the grant back |
 | `flip.queryMs` | 5000 | a frozen unit's nodes ask the Registry after this long |

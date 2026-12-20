@@ -14323,7 +14323,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     int.Parse(Required(context, "grids"), CultureInfo.InvariantCulture),
                     all[..(all.Length - profileBytes)],
                     profileBytes > 0 ? all[(all.Length - profileBytes)..] : null,
-                    sphere
+                    sphere,
+                    // SE-2893: a periodic save says durable=0 and is committed with the next flush.
+                    context.Request.QueryString["durable"] != "0"
                 );
                 WriteJson(context, 200, new { kept });
                 return;

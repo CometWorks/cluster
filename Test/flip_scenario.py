@@ -78,6 +78,8 @@ CONFIG = {
     "offline.enabled": "false",
     "shadow.intervalMs": "500",
     "unit.saveSeconds": "2",
+    # SE-2893: save every pass, changed or not: the checks expect the programmable block's newest state.
+    "unit.saveMaxSeconds": "2",
     "flip.leadMs": "300",
     "flip.attempts": "2",
     "flip.queryMs": "3000",
