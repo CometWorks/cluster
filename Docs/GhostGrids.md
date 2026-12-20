@@ -285,16 +285,27 @@ is and whether a player sits in it, once a second in its heartbeat.
   partitions' `fast.enterMps`, so a ship at 360 m/s past a station pulled none of the units it could hit. A ship in a trade lane so wakes no
   unit along its way and pulls none to its node.
 
-Placement spreads units over the nodes of a player's host (SE-2913, `unit.spread`). Only a unit the player may reach
-soon has to be on the player's node: one within the player's near range, `unit.nearMeters` or the player's speed times
-`unit.nearSeconds`, whichever is larger. A unit farther out goes to the node of the player's host with the fewest
-units once it has stayed out there for `unit.spreadSeconds`, and the player's node keeps its ghost, so the player still
-sees it and can shoot it. The near range follows the player's speed, so without that wait a unit a flying player passes
-went back and forth with every change of speed. It stays on any node of
-that host until the player comes within the near range, then flips to the player's node. Between the near range and
-10% (at least 200 m) beyond it nothing moves, so a unit doesn't flip back and forth at the edge. A unit still loads on
-the player's node first and moves on from there: that flip leaves the player's node its ghost. Nodes on other hosts
-never get spread units, so a spread adds no latency beyond the local network.
+Placement sends units away from an overloaded player's node (SE-2913, SE-2917, `unit.spread`). Only a unit the
+player may reach soon has to be on the player's node: one within the player's near range, `unit.nearMeters` or the
+player's speed times `unit.nearSeconds`, whichever is larger. The rest may go elsewhere, and the player's node keeps
+their ghosts, so the player still sees them and can shoot them. But a move costs: a shadow stream, a flip and a load on
+the receiving node. On the test cluster a shadow state took 25 to 46 ms of the receiving node's game thread and a
+start 9 to 24 ms (0.3.97, `/cluster/unit-flips` and `/cluster/ghosts`), about 150 ms per move. So a unit moves away
+only when all of these hold:
+
+- the player's node is over its load budget, `unit.nodeLoadUs` (600 000 us/s): the sum of its partitions' measured sim
+  load, units included. On the test cluster the player's node held sim speed 1.0 up to about 600 000 us/s, and below
+  0.9 a fifth of the time above it;
+- the unit has stayed beyond the near range for `unit.spreadSeconds`;
+- a node takes it and stays at 85% of the budget or under;
+- the unit's own load (each node reports it with the unit's place, its grids' per-member cost) over
+  `unit.moveHorizonSeconds` pays for the move: `unit.moveCostUs` within a host, times `unit.moveCostOtherHost` to
+  another host of the region (its ghosts answer over the network). A unit never moves to another region this way.
+
+The cheapest route wins, then the least loaded node. Within a pass, each move counts against both nodes' loads, so the
+spread stops once the player's node is back under its budget. A unit off the player's node stays where it is until the
+player comes within the near range, then flips to the player's node, whatever the load: what a player may touch has to
+be simulated there.
 
 Placement is paced (SE-2913). Each node has at most `unit.maxPendingMoves` grants in flight and takes as many loads
 per pass, the units nearest to a player first. A rotation that moved a player's partition once granted all 214 units
@@ -383,11 +394,15 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
 | `unit.maxPendingMoves` | 8 | placement's grants in flight to one node, and loads on one node per pass, at most |
-| `unit.spread` | true | spread units beyond a player's near range over the nodes of the player's host |
+| `unit.spread` | true | send units beyond a player's near range away from an overloaded player's node (SE-2917) |
 | `unit.nearMeters` | 500 | the smallest near range of a player |
 | `unit.nearSeconds` | 10 | the near range grows to the player's speed times this |
 | `unit.spreadSeconds` | 60 | how long a unit stays beyond its player's near range before it is spread away |
 | `unit.fastMps` | 500 | a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit |
+| `unit.nodeLoadUs` | 600000 | a player's node sends units away only while its measured sim load is over this, us/s |
+| `unit.moveCostUs` | 150000 | a move's cost on the receiving node, us |
+| `unit.moveHorizonSeconds` | 120 | a unit moves only when its load over this many seconds pays for the move |
+| `unit.moveCostOtherHost` | 4 | the move cost's factor to another host of the region |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |

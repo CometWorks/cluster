@@ -47,12 +47,13 @@ internal sealed partial class DirectGateway
             || on
         );
 
-    /// <summary>SE-2913: units per node this pass (simulated plus granted to it), for the spread's least-loaded pick.</summary>
-    private readonly Dictionary<string, int> _spreadUnits = [];
+    /// <summary>SE-2917: each node's sim load this pass, us/s: its partitions' measured load (units included), plus
+    /// and minus the units placement moved in the pass.</summary>
+    private readonly Dictionary<string, double> _spreadLoad = [];
 
     private UnitSpread Spread(
         GatewayRegistry registry,
-        UnitRow[] rows,
+        (ServedNode Node, PartitionReport Report)[] reports,
         HashSet<string> served,
         HashSet<string> retiring
     )
@@ -61,33 +62,75 @@ internal sealed partial class DirectGateway
             .Nodes()
             .Where(node => node.Role == NodeRole.Regular && !node.Spare)
             .ToDictionary(node => node.Node, node => node.Host ?? "");
-        _spreadUnits.Clear();
-        foreach (UnitRow row in rows.Where(row => !row.Offline))
-        {
-            string at = row.Grant?.Target.Node ?? row.Owner.Node;
-            _spreadUnits[at] = _spreadUnits.GetValueOrDefault(at) + 1;
-        }
+        _spreadLoad.Clear();
+        foreach ((ServedNode node, PartitionReport report) in reports)
+            _spreadLoad[node.Node] = report.Partitions.Sum(partition =>
+                (double)partition.SimLoadUs
+            );
         string[] candidates =
         [
-            .. hosts.Keys.Where(node => served.Contains(node) && !retiring.Contains(node)),
+            .. hosts.Keys.Where(node =>
+                served.Contains(node) && !retiring.Contains(node) && _spreadLoad.ContainsKey(node)
+            ),
         ];
+        double budget = OfflineConfig("unit.nodeLoadUs", 600000);
+        double moveCost = OfflineConfig("unit.moveCostUs", 150000);
+        double horizon = OfflineConfig("unit.moveHorizonSeconds", 120);
+        double otherHost = OfflineConfig("unit.moveCostOtherHost", 4);
         bool SameHost(string a, string b) =>
             hosts.TryGetValue(a, out string? x)
             && x != ""
             && hosts.TryGetValue(b, out string? y)
             && x == y;
+        // A move's cost by where it goes: the measured cost of a flip on the receiving node within a host, more to
+        // another host (its ghosts answer over the network), never to another region.
+        double Factor(string from, string to) =>
+            SameHost(from, to) ? 1
+            : RegionOfNode(from) == RegionOfNode(to) ? otherHost
+            : double.PositiveInfinity;
         return new UnitSpread(
-            player =>
-                candidates
-                    .Where(node => node != player && SameHost(node, player))
-                    .OrderBy(node => _spreadUnits.GetValueOrDefault(node))
-                    .ThenBy(node => node, StringComparer.Ordinal)
-                    .FirstOrDefault(),
-            SameHost,
+            (from, load) =>
+                SpreadTarget(
+                    from,
+                    load,
+                    candidates,
+                    _spreadLoad,
+                    budget,
+                    moveCost,
+                    horizon,
+                    Factor
+                ),
+            (owner, player) => owner != player && Factor(owner, player) < double.PositiveInfinity,
+            node => _spreadLoad.GetValueOrDefault(node) > budget,
             OfflineConfig("unit.nearMeters", 500),
             OfflineConfig("unit.nearSeconds", 10)
         );
     }
+
+    /// <summary>SE-2917: where a unit of <paramref name="load"/> us/s goes from <paramref name="from"/>: a node that
+    /// stays at 85% of <paramref name="budget"/> or under with it, where the load saved over <paramref name="horizon"/>
+    /// seconds pays for the move (<paramref name="moveCost"/> us on the receiving node, times the route's factor); the
+    /// cheapest route first, then the least loaded node. Null when no node qualifies.</summary>
+    internal static string? SpreadTarget(
+        string from,
+        double load,
+        IEnumerable<string> candidates,
+        IReadOnlyDictionary<string, double> loads,
+        double budget,
+        double moveCost,
+        double horizon,
+        Func<string, string, double> factor
+    ) =>
+        candidates
+            .Where(node =>
+                node != from
+                && loads.GetValueOrDefault(node) + load <= 0.85 * budget
+                && load * horizon >= moveCost * factor(from, node)
+            )
+            .OrderBy(node => factor(from, node))
+            .ThenBy(node => loads.GetValueOrDefault(node))
+            .ThenBy(node => node, StringComparer.Ordinal)
+            .FirstOrDefault();
 
     // A boolean key ("true"/"false", ClusterConfig's defaults); OfflineConfig reads numbers only.
     private bool UnitPlacementOn =>
@@ -145,7 +188,7 @@ internal sealed partial class DirectGateway
             .GroupBy(row => row.Grant!.Target.Node)
             .ToDictionary(group => group.Key, group => group.Count());
         var pacer = new UnitMovePacer(cap, retiring, pending);
-        UnitSpread? spread = UnitSpreadOn ? Spread(registry, rows, served, retiring) : null;
+        UnitSpread? spread = UnitSpreadOn ? Spread(registry, reports, served, retiring) : null;
         foreach (UnitRow row in rows.OrderBy(row => PlayerGap(registry, row, players)))
         {
             if (
@@ -172,11 +215,12 @@ internal sealed partial class DirectGateway
                             if (
                                 spread != null
                                 && decision is { Move: UnitMove.Grant, Node: { } to }
+                                && registry.UnitPlaceOf(row.Unit) is { LoadUs: var load }
                             )
                             {
-                                _spreadUnits[to] = _spreadUnits.GetValueOrDefault(to) + 1;
-                                _spreadUnits[row.Owner.Node] =
-                                    _spreadUnits.GetValueOrDefault(row.Owner.Node) - 1;
+                                _spreadLoad[to] = _spreadLoad.GetValueOrDefault(to) + load;
+                                _spreadLoad[row.Owner.Node] =
+                                    _spreadLoad.GetValueOrDefault(row.Owner.Node) - load;
                             }
                             return true;
                         },
@@ -370,7 +414,7 @@ internal sealed partial class DirectGateway
                 return default;
             string heir =
                 spread is { } across && nearestGap >= across.NearOf(near)
-                    ? across.Target(near.Node) ?? near.Node
+                    ? across.Target(near.Node, at.LoadUs) ?? near.Node
                     : near.Node;
             return nearestGap < wake
                 ? new UnitDecision(
@@ -405,13 +449,18 @@ internal sealed partial class DirectGateway
             double near = s.NearOf(closest);
             if (nearestGap >= near + Math.Max(200, 0.1 * near))
             {
-                if (row.Owner.Node != closest.Node && s.SameHost(row.Owner.Node, closest.Node))
+                if (s.Keeps(row.Owner.Node, closest.Node))
                     return default;
-                return s.Target(closest.Node) is { } target && target != row.Owner.Node
+                // SE-2917: the player's node sends a unit away only while it is over its load budget, and only where
+                // the load it saves pays for the move.
+                if (!s.Overloaded(row.Owner.Node))
+                    return default;
+                return s.Target(row.Owner.Node, at.LoadUs) is { } target
                     ? new UnitDecision(
                         UnitMove.Grant,
                         target,
-                        $"its player is {nearestGap:F0} m away, beyond its near range of {near:F0} m",
+                        $"its player is {nearestGap:F0} m away, beyond its near range of {near:F0} m, and "
+                            + $"{row.Owner.Node} is over its load budget; the unit costs {at.LoadUs:F0} us/s",
                         true
                     )
                     : default;
@@ -652,13 +701,16 @@ internal sealed class UnitMovePacer(int cap, ISet<string> retiring, Dictionary<s
 }
 
 /// <summary>
-/// SE-2913: placement spreads units a player cannot reach soon over the nodes of the player's host. <c>Target</c> is
-/// the node of a player's host with the fewest units, other than the player's own (null: none); <c>SameHost</c> tells
-/// whether two nodes share a host (no extra latency between them).
+/// SE-2913, SE-2917: placement sends units a player cannot reach soon away from an overloaded node.
+/// <c>Target(from, load)</c> is the node a unit of that load goes to from <c>from</c>: one with room for it, where the
+/// load saves pays for the move, the cheapest move first (same host, then another host of the region), then the least
+/// loaded; null for none. <c>Keeps(owner, player)</c>: a unit on <c>owner</c> stays there while the player of node
+/// <c>player</c> is beyond the near range. <c>Overloaded(node)</c>: the node's load is over <c>unit.nodeLoadUs</c>.
 /// </summary>
 internal sealed record UnitSpread(
-    Func<string, string?> Target,
-    Func<string, string, bool> SameHost,
+    Func<string, double, string?> Target,
+    Func<string, string, bool> Keeps,
+    Func<string, bool> Overloaded,
     double NearMeters,
     double NearSeconds
 )

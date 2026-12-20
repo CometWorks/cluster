@@ -200,8 +200,9 @@ internal static partial class SelfTest
 
         // SE-2913: units beyond a player's near range spread over the nodes of the player's host.
         var spread = new UnitSpread(
-            player => player == "one" ? "two" : "one",
-            (_, _) => true,
+            (from, _) => from == "one" ? "two" : "one",
+            (owner, player) => owner != player,
+            _ => true,
             500,
             10
         );
@@ -252,6 +253,67 @@ internal static partial class SelfTest
                 )
                 .Move == DirectGateway.UnitMove.None,
             "without the spread a unit stays on its player's node"
+        );
+        DirectGateway.UnitMove SpreadWith(UnitSpread with) =>
+            DirectGateway
+                .DecideUnit(
+                    PlacedRow(),
+                    here,
+                    null,
+                    [Player("one", 2000)],
+                    served,
+                    5000,
+                    null,
+                    idle,
+                    false,
+                    with
+                )
+                .Move;
+        UnitAssert(
+            SpreadWith(spread with { Overloaded = _ => false }) == DirectGateway.UnitMove.None,
+            "SE-2917: a node within its load budget keeps a far unit"
+        );
+        UnitAssert(
+            SpreadWith(spread with { Target = (_, _) => null }) == DirectGateway.UnitMove.None,
+            "SE-2917: a unit whose move doesn't pay stays"
+        );
+        var loads = new Dictionary<string, double>
+        {
+            ["one"] = 700000,
+            ["two"] = 300000,
+            ["three"] = 100000,
+            ["far"] = 0,
+        };
+        double Route(string from, string to) =>
+            to == "three" ? 4
+            : to == "far" ? double.PositiveInfinity
+            : 1;
+        string? Pick(double load) =>
+            DirectGateway.SpreadTarget(
+                "one",
+                load,
+                ["one", "two", "three", "far"],
+                loads,
+                600000,
+                150000,
+                120,
+                Route
+            );
+        UnitAssert(
+            Pick(5000) == "two",
+            "SE-2917: the same host first, though another host is less loaded"
+        );
+        UnitAssert(
+            Pick(1000) == null,
+            "SE-2917: a unit of 1000 us/s doesn't pay for a 150 ms move in 120 s"
+        );
+        UnitAssert(
+            Pick(250000) == "three",
+            "SE-2917: a unit that would push the same-host node over 85% goes to another host"
+        );
+        UnitAssert(
+            Pick(500000) == null,
+            "SE-2917: no node has room, and another region never counts"
         );
 
         // SE-2913: placement's pace.
