@@ -102,7 +102,11 @@ internal static class UnitLifecycleTestRoutes
             context =>
             {
                 Vector3D at = Point(context);
-                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Pair(at)));
+                double lift = double.Parse(
+                    TestRoutes.Query(context, "lift", "0"),
+                    System.Globalization.CultureInfo.InvariantCulture
+                );
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Pair(at, lift)));
             }
         );
         TestRoutes.Add(
@@ -342,7 +346,9 @@ internal static class UnitLifecycleTestRoutes
 
     /// <summary>A static station with a connector facing up and a ship above it with a connector facing down, the
     /// faces 0.3 m apart (RichTestHarness' gap), not locked.</summary>
-    private static object Pair(Vector3D at)
+    /// <summary>A station and a ship whose connectors are 0.3 m apart, or <paramref name="lift"/> m further: a ship
+    /// at rest that close is in the station's unit already (unit.restJoinMeters).</summary>
+    private static object Pair(Vector3D at, double lift)
     {
         var station = new RichTestHarness.GridBuilder("se2939-station", at, 0) { IsStatic = true };
         for (int x = -1; x <= 1; x++)
@@ -359,7 +365,11 @@ internal static class UnitLifecycleTestRoutes
             )
         );
         station.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", 1, 1, 1);
-        var ship = new RichTestHarness.GridBuilder("se2939-ship", at + new Vector3D(0, 5.3, 0), 0);
+        var ship = new RichTestHarness.GridBuilder(
+            "se2939-ship",
+            at + new Vector3D(0, 5.3 + lift, 0),
+            0
+        );
         ship.Add<MyObjectBuilder_ShipConnector>(
             "Connector",
             0,

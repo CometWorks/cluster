@@ -21,7 +21,7 @@ floating object or bag on node-1 is a partition member.
   storage       a cargo grid stored at a Services terminal and taken back (MyGridsStorageSessionComponent)
   lobby         a lobby station uploaded as a blueprint (PUT /admin/v1/lobby blueprintXml): created, and it stays
                 its partition's grid, no unit (its anchor and readiness are the partition's)
-  merge         a station and a ship docked by connector: one unit, the other row ends
+  merge         a station and a ship docked by connector (the ship moved in from 10 m): one unit, the other row ends
   delete        an admin grid delete of a unit's last grid ends the row; a later save is answered 410
   resting       a small ship resting unlocked on a static pad in a gravity generator's field: one unit with the pad;
                 unloaded and loaded, the ship is back where it rested and stays at rest; moved 40 m away, it splits
@@ -495,7 +495,9 @@ def case_lobby(bench, case: Case) -> None:
 
 
 def case_merge(bench, case: Case) -> None:
-    pair = node(bench, N1, f"/lifecycle-test-pair?{case.point()}", "POST")
+    # The ship starts 10 m above its docking spot: at rest within unit.restJoinMeters it would be in the station's
+    # unit from the start.
+    pair = node(bench, N1, f"/lifecycle-test-pair?{case.point()}&lift=10", "POST")
     case.record("pair", pair)
     station, ship = pair["station"], pair["ship"]
     units = case.units_of([station, ship])
@@ -504,6 +506,7 @@ def case_merge(bench, case: Case) -> None:
         units[station] == station and units[ship] == ship,
         json.dumps(units),
     )
+    node(bench, N1, f"/lifecycle-test-move?grid={ship}&dx=0&dy=-10&dz=0", "POST")
 
     def docked():
         node(
