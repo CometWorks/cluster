@@ -445,15 +445,30 @@ internal static partial class GhostGrids
         {
             MyFloatingObject => UnitRegroupPlanner.LooseKind.Floating,
             MyInventoryBagEntity => UnitRegroupPlanner.LooseKind.Bag,
-            MyCharacter => UnitRegroupPlanner.LooseKind.Body,
+            MyCharacter => UnitRegroupPlanner.LooseKind.LoneBody,
             _ => UnitRegroupPlanner.LooseKind.Transient,
         };
+
+    /// <summary>How far around a unit grid's box a body counts as standing on it: SE-2940's CharacterUnits.StandMeters.</summary>
+    private const double StandMeters = 3;
+
+    /// <summary>Review finding 3: the unit simulated here whose grid box (grown by <see cref="StandMeters"/>) the body
+    /// stands in, 0 for none. The same rule as SE-2940's <c>CharacterUnits.CarrierOf</c> for a standing body (a seated
+    /// one is in its cockpit's builder); once both are merged this can call it.</summary>
+    private static long CarrierOf(Vector3D position, List<(long Unit, BoundingBoxD Box)> boxes)
+    {
+        foreach ((long unit, BoundingBoxD box) in boxes)
+            if (box.Contains(position) == ContainmentType.Contains)
+                return unit;
+        return 0;
+    }
 
     /// <summary>The far riders each unit simulated here reported to the Registry last.</summary>
     private static readonly ConcurrentDictionary<long, string> ReportedRiders = new();
 
     /// <summary>Game thread, once a pass: the nearest unit simulated here adopts each floating object, bag and
-    /// logged-off body by <see cref="UnitRegroupPlanner.Ride"/> (review finding 8) and saves it with its grids. A body
+    /// logged-off body it carries (stands on, review finding 3) by <see cref="UnitRegroupPlanner.Ride"/> (review finding 8)
+    /// and saves it with its grids. A body
     /// whose player came back drops out on the next pass. The far riders' positions go to the Registry.</summary>
     private static void AdoptLoose()
     {
@@ -470,11 +485,38 @@ internal static partial class GhostGrids
         Dictionary<long, List<(double X, double Y, double Z)>> far =
             new Dictionary<long, List<(double X, double Y, double Z)>>();
         double looseMeters = ClusterConfig.GetInt("unit.looseMeters");
+        List<(long Unit, BoundingBoxD Box)> boxes = null;
         foreach (MyEntity entity in MyEntities.GetEntities())
         {
             if (!KeepsLoose(entity) || entity.MarkedForClose || !entity.Save)
                 continue;
             Vector3D at = entity.PositionComp.GetPosition();
+            if (entity is MyCharacter)
+            {
+                boxes ??= Places
+                    .Keys.SelectMany(unit =>
+                        UnitGrids(unit)
+                            .Select(grid =>
+                                (unit, grid.PositionComp.WorldAABB.GetInflated(StandMeters))
+                            )
+                    )
+                    .ToList();
+                long carrier = CarrierOf(at, boxes);
+                if (
+                    UnitRegroupPlanner.Ride(
+                        carrier != 0
+                            ? UnitRegroupPlanner.LooseKind.CarriedBody
+                            : UnitRegroupPlanner.LooseKind.LoneBody,
+                        0,
+                        0,
+                        looseMeters
+                    ) != UnitRegroupPlanner.LooseRide.Near
+                )
+                    continue;
+                Adopted[entity.EntityId] = carrier;
+                alive.Add(entity.EntityId);
+                continue;
+            }
             (long Unit, Vector3D Center, double Radius) nearest =
                 units.Count == 0
                     ? (0, at, 0)

@@ -424,15 +424,20 @@ Rules the model found:
 Loose entities count in no partition either, and nothing about them needs a partition (`UnitRegroupPlanner.Ride`).
 Each pass, the nearest unit the node simulates adopts:
 
-- every floating object, inventory bag and logged-off player's body within `unit.looseMeters` of the unit's sphere;
-- beyond that, bags (a dead player's items) and logged-off bodies at any distance. These are the unit's far riders.
+- every floating object and inventory bag within `unit.looseMeters` of the unit's sphere;
+- beyond that, bags (a dead player's items) at any distance. These are the unit's far riders.
   Their positions go to the Registry (`POST /registry/units/riders`, read with `GET /registry/units/riders`), so the
   voxel reset can keep clear of them while the unit is online or offline.
 
 An adopted entity is saved with the unit's grids, parked with it and built back on resume and thaw. A floating object
 beyond `unit.looseMeters`, and anything on a node that simulates no unit, is held by that node and not saved: a
 restart or a node loss drops it, as the game's own floating object cleanup would. Meteors and missiles are gone in
-seconds and are never saved. A seated pilot is in its cockpit's builder already.
+seconds and are never saved.
+
+A logged-off player's body rides only the unit it stands on: inside one of the unit's grid boxes grown by 3 m, the
+same rule as SE-2940's `CharacterUnits.CarrierOf`. A flip takes exactly those bodies along, and the Registry names that
+unit as their carrier. Any other body is a body alone with its own save
+([SE-2940](https://tasks.cometworks.se/tasks/SE-2940)). A seated pilot is in its cockpit's builder already.
 
 A unit built from a copy (its auto-save, or the stopped or parked state) gets the clean-ups of a partition recovery:
 it waits for the voxel fence around its saved grids (`voxel.fenceSeconds` at most); a pilot whose body is already on
@@ -491,7 +496,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `respawns.refusalGraceSeconds` | 20 | a respawn the World Authority keeps refusing is given up after this |
 | `unit.lifecycle` | true | every grid is a unit (see "Every grid a unit") |
 | `unit.lifecycleMs` | 1000 | the unit pass runs this often |
-| `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags and logged-off bodies further out ride it as far riders |
+| `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
