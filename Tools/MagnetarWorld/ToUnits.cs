@@ -19,14 +19,14 @@ using VRageMath;
 ///   builder). Each line has the unit id (the group's lowest grid id), its sphere, its auto-save body (gzip of the
 ///   entity stream: the grids, then the loose entities that ride with it), its offline profiles and its respawn points.
 ///   A format 1 unit that gains loose entities is written again whole, with <c>replace</c> set.
-/// - <c>characters.jsonl</c>: every character body found: its entity, identity, the unit that carries it and how
-///   (seated, aboard, or stray: riding a unit like a bag), or, for a lone body, its builder (SE-2940's row).
+/// - <c>characters.jsonl</c>: every living body found: its entity, identity and the unit that carries it (seated or
+///   aboard), or, for a body alone, its builder and save time (SE-2940's row and CharacterSaves).
 /// - <c>result.json</c>: the saves read and the counts; a dry run writes only this.
 ///
-/// Loose entities follow the rule of the runtime's unit pass (SE-2939, GhostGrids.AdoptLoose): each rides the unit whose
-/// sphere center is nearest; a living body only within <see cref="BodyReachMeters"/> of that sphere. A living body
-/// further away is lone when a client's home names it, otherwise it rides the nearest unit too. Meteors and missiles are
-/// dropped. The source saves are only read.
+/// Floating objects and bags follow the runtime unit pass (SE-2939, GhostGrids.AdoptLoose): each rides the unit whose
+/// sphere center is nearest. A body follows SE-2940's CarrierOf: it is aboard a unit when it sits in one of its seats or
+/// stands inside one of its grids' boxes grown by <see cref="StandMeters"/>; any other body is alone when a client names
+/// it, and is dropped (counted) when none does. Meteors and missiles are dropped. The source saves are only read.
 /// </summary>
 internal static class ToUnits
 {
@@ -80,14 +80,8 @@ internal static class ToUnits
         PropertyNameCaseInsensitive = true,
     };
 
-    /// <summary>A living body rides the nearest unit only this close to its sphere (the runtime's BodyReachMeters).</summary>
-    internal static double BodyReachMeters = double.TryParse(
-        Environment.GetEnvironmentVariable("MAGNETAR_WORLD_BODY_REACH_METERS"),
-        System.Globalization.CultureInfo.InvariantCulture,
-        out double meters
-    )
-        ? meters
-        : 50;
+    /// <summary>A body stands on a grid inside its box grown by this much (SE-2940's CharacterUnits.StandMeters).</summary>
+    private const double StandMeters = 3;
 
     internal static int Run(string planPath, string output, bool dryRun)
     {
@@ -250,6 +244,10 @@ internal static class ToUnits
         // SE-2940: a living body far from every unit keeps its own row only when a client's home names it.
         var homeEntities = (plan.Homes ?? []).Select(home => home.Entity).ToHashSet();
         var homeIdentities = (plan.Homes ?? []).Select(home => home.Identity).ToHashSet();
+        // SE-2940's CarrierOf: a body stands on a unit inside one of its grids' boxes grown by StandMeters.
+        var standOn = units
+            .SelectMany(unit => unit.Grids.Select(grid => (Unit: unit, Box: WorldBox(grid))))
+            .ToList();
         long riding = 0;
         foreach ((MyObjectBuilder_EntityBase entity, PlanSave save) in loose)
         {
@@ -277,8 +275,10 @@ internal static class ToUnits
                 case MyObjectBuilder_Character body
                     when body.MovementState != MyCharacterMovementEnum.Died:
                     long identity = body.OwningPlayerIdentityId ?? 0;
-                    carrier = Nearest(units, at);
-                    if (carrier != null && Gap(carrier, at) <= BodyReachMeters)
+                    carrier = standOn
+                        .FirstOrDefault(x => x.Box.Contains(at) == ContainmentType.Contains)
+                        .Unit;
+                    if (carrier != null)
                     {
                         characters.Add(
                             new CharacterOut(
@@ -317,17 +317,9 @@ internal static class ToUnits
                         );
                         continue;
                     }
-                    // No client can claim it: it rides the nearest unit like a bag, so it isn't lost.
-                    if (carrier == null)
-                    {
-                        Count(dropped, type);
-                        continue;
-                    }
-                    Count(ridingGap, Band(Gap(carrier, at)));
-                    characters.Add(
-                        new CharacterOut(body.EntityId, identity, carrier.Id, "stray", 0, At(at))
-                    );
-                    break;
+                    // No client can claim it, and a body off a unit's grids must not ride in its save (SE-2940).
+                    Count(dropped, "Character (no client)");
+                    continue;
                 // The game doesn't save a dead body (MyCharacter.OnDeath clears Save); a modded save's would ride.
                 case MyObjectBuilder_Character:
                 case MyObjectBuilder_FloatingObject:
@@ -437,7 +429,6 @@ internal static class ToUnits
                 charactersSeated = characters.Count(x => x.Kind == "seated"),
                 charactersAboard = characters.Count(x => x.Kind == "aboard"),
                 charactersLone = characters.Count(x => x.Kind == "lone"),
-                charactersStray = characters.Count(x => x.Kind == "stray"),
                 looseRiding = riding,
                 dropped,
                 looseRidingGap = ridingGap,
@@ -445,7 +436,6 @@ internal static class ToUnits
                 profilesUnmatched,
                 unitBytes,
                 biggestUnitBytes = biggest,
-                bodyReachMeters = BodyReachMeters,
                 savesWithUnnamedSubtypes = unnamed,
                 seconds = (Environment.TickCount64 - started) / 1000.0,
             },
@@ -578,6 +568,29 @@ internal static class ToUnits
     }
 
     /// <summary>A grid's bounding sphere from its blocks' positions (cube cells, so slightly generous).</summary>
+    /// <summary>
+    /// A grid's world box grown by <see cref="StandMeters"/>, from its blocks' cells (a block's Min cell, half a cell
+    /// around it: a block bigger than one cell at the edge is cut short, as in <see cref="Sphere"/>).
+    /// </summary>
+    private static BoundingBoxD WorldBox(MyObjectBuilder_CubeGrid grid)
+    {
+        double size = grid.GridSizeEnum == MyCubeSize.Large ? 2.5 : 0.5;
+        MatrixD matrix = grid.PositionAndOrientation?.GetMatrix() ?? MatrixD.Identity;
+        Vector3D min = new(double.MaxValue),
+            max = new(double.MinValue);
+        foreach (MyObjectBuilder_CubeBlock block in grid.CubeBlocks)
+        {
+            Vector3D at = new Vector3D(block.Min.X, block.Min.Y, block.Min.Z);
+            min = Vector3D.Min(min, at);
+            max = Vector3D.Max(max, at);
+        }
+        if (grid.CubeBlocks.Count == 0)
+            min = max = Vector3D.Zero;
+        return new BoundingBoxD((min - 0.5) * size, (max + 0.5) * size)
+            .TransformFast(ref matrix)
+            .GetInflated(StandMeters);
+    }
+
     private static BoundingSphereD Sphere(MyObjectBuilder_CubeGrid grid)
     {
         double size = grid.GridSizeEnum == MyCubeSize.Large ? 2.5 : 0.5;

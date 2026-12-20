@@ -452,10 +452,10 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
   (mechanical, connector and landing gear links). Every group with a grid becomes a unit, seated pilots included: a
   pilot, also in a cryo chamber or a bed, stays in its cockpit's builder. The unit id is the group's lowest grid id.
   The other entities of a save follow the runtime unit pass (SE-2939):
-  - a living character, not seated, rides the unit with the nearest sphere center when it is within that sphere's
-    radius plus 50 m (`MAGNETAR_WORLD_BODY_REACH_METERS`). Further away it is alone: when a client's character home
-    names it, its builder is kept for that client's row (SE-2940: a body alone is no unit); otherwise it rides the
-    nearest unit like a bag, so it isn't lost;
+  - a living character follows SE-2940's carrier rule: it is aboard a unit when it sits in one of the unit's seats
+    (it stays in the cockpit's builder) or stands inside one of its grids' boxes grown by 3 m. Any other body is
+    alone and is no unit's member (SE-2940): when a client's character home or row names it, its builder is kept for
+    that client's row; otherwise no client can claim it and it is dropped, counted;
   - floating objects and bags ride the unit with the nearest sphere center, however far it is; they are dropped only
     when the save has no unit at all. The game saves no dead body (death clears the character's Save flag);
   - meteors and missiles are dropped;
@@ -466,7 +466,7 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
   entity of the body. A format 1 unit that gains loose entities is written again whole. An offline Final's profiles
   are split per unit by each profile's members, so the unit's first load credits the offline interval. `units.jsonl`
   holds the units (id, sphere, body, profiles, respawn points), `characters.jsonl` every living body (entity,
-  identity, its unit, and whether it is seated, aboard, stray or alone, with a lone body's builder and save time), and
+  identity, and its unit when seated or aboard, or a lone body's builder and save time), and
   `result.json` the counts. A dry run writes only `result.json`. The source saves are only read.
 - `apply` adds the units as offline rows with their auto-saves and profiles, with the respawn points the offline
   partitions captured, and writes each grid unit's ledger (block-limit usage, safe zones, antennas, grid spheres) from

@@ -7,8 +7,8 @@ WA + node-1 + node-2, no client. On the nodes, in partitions:
 - a station with a rotor (ShadowTestHarness: a programmable block counts its runs in Storage), so its unit has two
   grids, and a plain station;
 - a lounge with a seated pilot (seated);
-- a character standing 30 m from the rotor station (aboard), one far from everything (lone), one 5 km from the plain
-  station (stray); the lone body's client has a character home, and so has a client whose body no save holds (the
+- a character standing on the rotor station, within SE-2940's 3 m of its box (aboard), one far from everything
+  (lone), one 5 km from the plain station whose client has no row (stray); the lone body's client has a character home, and so has a client whose body no save holds (the
   game saves no dead body);
 - loose ore 40 m from the rotor station, a bag beside the plain station and loose ore 60 km away: each rides the
   unit whose center is nearest, as the runtime's unit pass adopts them (SE-2939);
@@ -20,8 +20,8 @@ The cluster stops cleanly and the converter runs: ``ClusterRegistry --convert-un
 to-units`` (a dry run first, then the real one) and ``--convert-units apply``. Checks:
 
 - the dry run writes only its report, and its counts equal the real run's;
-- the counts: one seated group and pilot, one character aboard, one lone body kept for its row, the stray body, the
-  bag and both ores ride, nothing is dropped, the format 1 unit is extended with its ore;
+- the counts: one seated group and pilot, one character aboard, one lone body kept for its row, the stray body
+  dropped (no unit save may hold a body off its grids), the bag and both ores ride, nothing is dropped, the format 1 unit is extended with its ore;
 - the character unit rows are written anew (the nodes' reports named partition nodes): the seated and aboard bodies'
   carry their unit, the lone body's has its builder in CharacterSaves, and the stray body (its row removed) and the
   home without a body get none;
@@ -232,7 +232,8 @@ def scenario(bench) -> None:
     pilot = node(
         bench, N1, f"/bot-ship-test-pilot?grid={lounge}&owner={seated}", "POST"
     )["pilot"]
-    aboard, _ = person(bench, N1, 20000.0, 30.0, 76561190000029442)
+    # The station's box is y -1.25 to 3.75 (cells 0 and 1 of 2.5 m): 5 m is above its deck, within 3 m.
+    aboard, _ = person(bench, N1, 20018.75, 5.0, 76561190000029442)
     lone, lone_identity = person(bench, N2, 60000.0, 0.0, 76561190000029443)
     # Far from everything too, but no home names it.
     stray, _ = person(bench, N2, 40000.0, 5000.0, 76561190000029445)
@@ -341,19 +342,19 @@ def scenario(bench) -> None:
         json.dumps({k: v for k, v in characters.get(lone, {}).items() if k != "Body"}),
     )
     bench.check(
-        "stray: a living body far away that no home names rides its nearest unit",
-        characters.get(stray, {}).get("Kind") == "stray"
-        and stray in units.get(plain, {}).get("members", []),
-        json.dumps(characters.get(stray)),
+        "stray: a living body off every unit that no client names is dropped, in no unit's save",
+        stray not in characters
+        and not any(stray in u["members"] for u in units.values())
+        and counts["dropped"] == {"Character (no client)": 1},
+        json.dumps(counts["dropped"]),
     )
     plain_members = units.get(plain, {}).get("members", [])
     bench.check(
-        "loose: the bag, the near ore and the far ore ride, nothing is dropped",
-        len(plain_members) >= 3  # the station, the stray and the bag
+        "loose: the bag, the near ore and the far ore ride",
+        len(plain_members) >= 2  # the station and the bag
         and len(units.get(rotor, {}).get("members", []))
         >= 4  # two grids, the person, the ore
-        and counts["looseRiding"] >= 6  # the person, the stray, the bag, three ores
-        and counts["dropped"] == {},
+        and counts["looseRiding"] >= 5,  # the person, the bag, three ores
         json.dumps(
             {k: counts[k] for k in ("looseRiding", "looseRidingGap", "dropped")}
         ),
