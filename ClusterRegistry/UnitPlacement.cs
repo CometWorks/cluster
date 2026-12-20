@@ -122,13 +122,16 @@ internal sealed partial class DirectGateway
                     players.Add(new PlayerPlace(node.Node, partition));
         }
         // SE-2899: a player passing by fast (a trade lane) wakes no unit and pulls none to its node until it slows down.
+        // SE-2913: fast for placement is unit.fastMps (500 m/s), not the partitions' fast.enterMps: a ship flying at
+        // 360 m/s past a station still pulls the units it may hit.
+        double fastMps = OfflineConfig("unit.fastMps", 500);
         UnitPlace[] rides = registry
             .Units()
             .Select(row => registry.UnitPlaceOf(row.Unit))
             .OfType<UnitPlace>()
-            .Where(place => place.Aboard && place.Fast)
+            .Where(place => place.Aboard && place.Speed >= fastMps)
             .ToArray();
-        players.RemoveAll(player => FastPlayer(player, rides));
+        players.RemoveAll(player => FastPlayer(player, rides, fastMps));
         var served = reports.Select(x => x.Node.Node).ToHashSet();
         // SE-2913: grants and loads are paced. A rotation once moved a player's partition and placement granted all 214
         // units around it to the new node in one pass: their 214 shadow streams and flips starved both nodes' thread
@@ -505,11 +508,15 @@ internal sealed partial class DirectGateway
 
     internal IReadOnlyDictionary<long, string> UnitPins => _unitPins;
 
-    /// <summary>SE-2899: the player's partition is fast, or the player rides a fast unit (a member of its partition
-    /// is inside the sphere of a fast unit with a player aboard).</summary>
-    internal static bool FastPlayer(PlayerPlace player, IReadOnlyList<UnitPlace> rides)
+    /// <summary>SE-2899: the player's partition moves at <paramref name="fastMps"/> or more, or the player rides a fast
+    /// unit (a member of its partition is inside the sphere of one of <paramref name="rides"/>).</summary>
+    internal static bool FastPlayer(
+        PlayerPlace player,
+        IReadOnlyList<UnitPlace> rides,
+        double fastMps
+    )
     {
-        if (player.Partition.Fast)
+        if (Math.Max(player.Partition.MaxMemberSpeed, player.Partition.FastSpeed) >= fastMps)
             return true;
         if (rides.Count == 0)
             return false;

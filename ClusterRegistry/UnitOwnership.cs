@@ -695,7 +695,8 @@ internal sealed record UnitPlace(
     double Z,
     double Radius,
     bool Aboard,
-    bool Fast = false
+    bool Fast = false,
+    double Speed = 0
 );
 
 /// <summary>SE-2880: a parked owner's offer: the unload it parked for and the stamp of its saved final state.</summary>

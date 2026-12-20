@@ -20,7 +20,8 @@ internal static partial class GhostGrids
         double Z,
         double Radius,
         bool Aboard,
-        bool Fast
+        bool Fast,
+        double Speed
     );
 
     private static readonly ConcurrentDictionary<long, UnitPlace> Places = new();
@@ -65,7 +66,8 @@ internal static partial class GhostGrids
                 sphere.Center.Z,
                 sphere.Radius,
                 Aboard(unit),
-                UnitMotion.IsFast(unit)
+                UnitMotion.IsFast(unit),
+                UnitMotion.SpeedOf(unit)
             );
             simulated.Add(unit);
         }

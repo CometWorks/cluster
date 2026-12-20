@@ -109,24 +109,22 @@ internal static partial class SelfTest
             "a unit with a seated player is never unloaded"
         );
         // SE-2899: a fast player wakes nothing.
-        var ride = new UnitPlace(3000, 0, 0, 40, true, true);
+        var ride = new UnitPlace(3000, 0, 0, 40, true, true, 600);
         UnitAssert(
-            DirectGateway.FastPlayer(Player("two", 3000), [ride]),
+            DirectGateway.FastPlayer(Player("two", 3000), [ride], 500),
             "a player inside a fast unit with a player aboard is fast"
         );
         UnitAssert(
-            !DirectGateway.FastPlayer(Player("two", 3100), [ride]),
+            !DirectGateway.FastPlayer(Player("two", 3100), [ride], 500),
             "a player outside it is not"
         );
         UnitAssert(
-            DirectGateway.FastPlayer(
-                Player("two", 3000) with
-                {
-                    Partition = Player("two", 3000).Partition with { Fast = true },
-                },
-                []
-            ),
-            "a player of a fast partition is fast"
+            DirectGateway.FastPlayer(Player("two", 3000, 600), [], 500),
+            "a player at 600 m/s is fast"
+        );
+        UnitAssert(
+            !DirectGateway.FastPlayer(Player("two", 3000, 360), [], 500),
+            "a player at 360 m/s is not fast: it still pulls the units it may hit"
         );
 
         // SE-2913: a pinned unit goes to its pin node and stays, whoever is near.

@@ -161,6 +161,8 @@ public static class ClusterConfig
         ["unit.nearSeconds"] = "10",
         // SE-2913: a unit is spread away once it has stayed beyond its player's near range this long.
         ["unit.spreadSeconds"] = "60",
+        // SE-2913: a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit (SE-2899).
+        ["unit.fastMps"] = "500",
         // SE-2898: a unit loads without waking resting physics, its own or its neighbors' (GhostGrids.KeepAsleep).
         ["unit.keepAsleep"] = "true",
         ["release.closePerFrame"] = "0",

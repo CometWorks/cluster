@@ -241,9 +241,10 @@ is and whether a player sits in it, once a second in its heartbeat.
   within 60 s is withdrawn.
 - A simulated unit with no player within 1.5 x `unit.wakeMeters` for `unit.idleSeconds` is unloaded.
 - A unit with a seated player is neither granted nor unloaded: the flip doesn't move a client yet (SE-2861).
-- A fast player counts for none of these until it slows down (SE-2899): one whose partition is fast (T-0292), or one
-  inside a fast unit with a player aboard. The unit's owner measures that speed the way it does for partition members
-  (`FastMotionTracker`, over `fast.enterMps`) and reports it with the unit's place. A ship in a trade lane so wakes no
+- A fast player counts for none of these until it slows down (SE-2899): one whose partition moves at `unit.fastMps`
+  (500 m/s) or more, or one inside a unit that fast with a player aboard. The unit's owner measures that speed the way
+  it does for partition members (`FastMotionTracker`) and reports it with the unit's place. Until SE-2913 this used the
+  partitions' `fast.enterMps`, so a ship at 360 m/s past a station pulled none of the units it could hit. A ship in a trade lane so wakes no
   unit along its way and pulls none to its node.
 
 Placement spreads units over the nodes of a player's host (SE-2913, `unit.spread`). Only a unit the player may reach
@@ -346,6 +347,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `unit.nearMeters` | 500 | the smallest near range of a player |
 | `unit.nearSeconds` | 10 | the near range grows to the player's speed times this |
 | `unit.spreadSeconds` | 60 | how long a unit stays beyond its player's near range before it is spread away |
+| `unit.fastMps` | 500 | a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
