@@ -585,20 +585,27 @@ def case_resting(bench, case: Case) -> None:
     case.record("made", made)
     pad, ship = made["pad"], made["ship"]
     case.check(
-        "the pad's gravity generator works",
-        bool((made.get("generator") or {}).get("working")),
+        "the pad's gravity generator and the ship's artificial mass work",
+        bool((made.get("generator") or {}).get("working"))
+        and bool((made.get("mass") or {}).get("working")),
         json.dumps(made),
     )
 
+    x, y, z = case.at
+
     def rested():
         entry = state(bench, [ship])[ship]
-        return entry if entry["speed"] < 0.05 and entry["spin"] < 0.05 else None
+        fell = entry["position"][1] < y + 1.65
+        return (
+            entry if fell and entry["speed"] < 0.05 and entry["spin"] < 0.05 else None
+        )
 
     try:
-        rest = wait_until(rested, 30, "resting: the ship comes to rest on the pad")
+        rest = wait_until(
+            rested, 30, "resting: the ship falls and comes to rest on the pad"
+        )
     except ClusterError:
         rest = state(bench, [ship])[ship]
-    x, y, z = case.at
     case.check(
         "the ship rests on the pad (fell 0.3 m, speed near 0)",
         rest["speed"] < 0.05 and abs(rest["position"][1] - (y + 1.5)) < 0.3,

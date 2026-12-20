@@ -10,6 +10,7 @@ using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.Multiplayer;
+using Sandbox.Game.World;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
@@ -383,8 +384,8 @@ internal static class UnitLifecycleTestRoutes
     }
 
     /// <summary>A static pad (7x7 large armor) with a powered gravity generator under it, its 40 m field pulling
-    /// along -Y, and a small ship (3x3 small armor, no gear, no connector) 0.3 m above the pad: it falls and rests on
-    /// the pad unlocked.</summary>
+    /// along -Y, and a small ship (3x3 small blocks with an artificial mass, no gear, no connector) 0.3 m above the
+    /// pad: it falls and rests on the pad unlocked. Turns the session's gravity drives on.</summary>
     private static object Rest(Vector3D at)
     {
         var pad = new RichTestHarness.GridBuilder("se2939-pad", at, 0) { IsStatic = true };
@@ -409,7 +410,18 @@ internal static class UnitLifecycleTestRoutes
         ship.Builder.GridSizeEnum = MyCubeSize.Small;
         for (int x = -1; x <= 1; x++)
         for (int z = -1; z <= 1; z++)
-            ship.Armor(x, 0, z, "SmallBlockArmorBlock");
+            if (x != 0 || z != 0)
+                ship.Armor(x, 0, z, "SmallBlockArmorBlock");
+        // A generator's field pulls a grid only through an artificial mass block, and only with gravity drives
+        // allowed (MyGravityGeneratorBase): the ship carries one, at its center, powered by a small battery.
+        MySession.Static.Settings.AllowGravityDrives = true;
+        ship.Add<MyObjectBuilder_VirtualMass>("VirtualMassSmall", 0, 0, 0);
+        ship.Add<MyObjectBuilder_BatteryBlock>(
+            "SmallBlockSmallBatteryBlock",
+            0,
+            1,
+            0
+        ).CurrentStoredPower = 0.05f;
         MyCubeGrid padGrid = (MyCubeGrid)pad.Build();
         MyCubeGrid shipGrid = (MyCubeGrid)ship.Build();
         return new
@@ -419,6 +431,11 @@ internal static class UnitLifecycleTestRoutes
             generator = padGrid
                 .GetFatBlocks<MyFunctionalBlock>()
                 .Where(b => b.BlockDefinition.Id.TypeId.ToString().EndsWith("GravityGenerator"))
+                .Select(b => new { id = b.EntityId, working = b.IsWorking })
+                .FirstOrDefault(),
+            mass = shipGrid
+                .GetFatBlocks<MyFunctionalBlock>()
+                .Where(b => b.BlockDefinition.Id.TypeId.ToString().EndsWith("VirtualMass"))
                 .Select(b => new { id = b.EntityId, working = b.IsWorking })
                 .FirstOrDefault(),
         };
