@@ -1,0 +1,6 @@
+# <configuration> <module> <pass|violates:Property> <ci|manual>     (see ../README.md)
+Validated.cfg        UnitSaves.tla pass                              ci
+AckBeforeCommit.cfg  UnitSaves.tla violates:NoAckedLoss              ci
+NoFinalSaves.cfg     UnitSaves.tla violates:CleanStopLosesNothing    ci
+SimulateAfterFinal.cfg UnitSaves.tla violates:CleanStopLosesNothing  ci
+ValidatedLarge.cfg   UnitSaves.tla pass                              manual
