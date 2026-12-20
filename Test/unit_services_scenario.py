@@ -17,9 +17,16 @@ plain ghost the withdrawn grant leaves.
                    flip to node-2 the cluster offers it once, on node-2
   ghost-store      node-2 stores node-1's unit at a Services terminal through its ghost: refused, the unit keeps flying
                    on node-1 and no stored copy appears
+  offline-safezone a unit with a safe zone that is on is unloaded: the World Authority's safe zone ledger keeps the
+                   zone under the offline origin, and node-2 still lists it
+  cleaner-unit     an ownerless 8-block armor wreck is a unit of node-1: the wreckage cleaner removes it
+                   (cleanup.wreckSeconds 10) and its log line names the unit
+  remote-pull      node-1's partition-of answers the unit of a unit grid: the remote pull's summons look it up there.
+                   The pull itself needs a client with antenna reach on node-2, which this rig has none of
 
 Before SE-2941 an offline unit dropped out of the PCU ledger, the antenna graph and the jump obstacles, a copy counted
-its blocks a second time, adopted the unit's offers and could be stored.
+its blocks a second time, adopted the unit's offers and could be stored. Its safe zone dropped out of the ledger, the
+cleaners skipped a unit as "partition not owned here", and a pull of a unit grid ended as "partition-unknown".
 
 Prints a line per check and PASS or FAIL.
 """
@@ -44,6 +51,9 @@ CASES = [
     "offline-jump",
     "contract-ghost",
     "ghost-store",
+    "offline-safezone",
+    "cleaner-unit",
+    "remote-pull",
 ]
 CONFIG = {
     "offline.enabled": "false",
@@ -57,6 +67,7 @@ CONFIG = {
 }
 SETTLE = 45  # seconds: a node reports its usage every second, the units' ledgers go every 5 s, the WA polls every 5 s
 REFUSED_LINE = "a copy of a unit simulated on another node"
+WRECK_SECONDS = 10
 
 
 def node(bench, name: str, path: str, method: str = "GET", timeout: float = 120):
@@ -425,15 +436,19 @@ def case_contract_ghost(bench, fx: Fixture, index: int) -> None:
     )
 
 
-def refusals(bench) -> list[str]:
-    log = bench.run_root / f"{N2}.log"
+def log_lines(bench, name: str, text: str) -> list[str]:
+    log = bench.run_root / f"{name}.log"
     if not log.exists():
         return []
     return [
         line.strip()
         for line in log.read_text(errors="replace").splitlines()
-        if REFUSED_LINE in line
+        if text in line
     ]
+
+
+def refusals(bench) -> list[str]:
+    return log_lines(bench, N2, REFUSED_LINE)
 
 
 def case_ghost_store(bench, fx: Fixture, index: int) -> None:
@@ -495,6 +510,113 @@ def case_ghost_store(bench, fx: Fixture, index: int) -> None:
     )
 
 
+def case_offline_safezone(bench, fx: Fixture, index: int) -> None:
+    spawned = fx.station("offline-safezone", index, "&safezone=1")
+    grid, block = spawned["grid"], spawned["safezone"]
+    on = node(bench, N1, f"/block-test-safezone-on?block={block}", "POST")
+    bench.record("offline-safezone-on", on)
+    views = {}
+
+    def under(name: str, origin: str) -> bool:
+        views[name] = node(bench, name, "/safe-zone-ledger")
+        return any(
+            z["i"] == block
+            for r in views[name]["status"]["nodes"]
+            if r["origin"] == origin
+            for z in r["zones"]
+        )
+
+    online = poll(lambda: under(WA, N1), SETTLE)
+    bench.check(
+        "offline-safezone: the World Authority's ledger has the zone from node-1",
+        bool(online) and on.get("enabled") is True,
+        json.dumps({"on": on, "wa": views.get(WA)}),
+    )
+    fx.unload("offline-safezone", grid)
+    offline = poll(lambda: under(WA, "offline:partitions"), SETTLE)
+    remote = poll(
+        lambda: any(
+            z["block"] == block for z in node(bench, N2, "/safe-zone-ledger")["remote"]
+        ),
+        SETTLE,
+    )
+    bench.record(
+        "offline-safezone",
+        {"block": block, "views": views, "ledgers": ledgers(bench)},
+    )
+    bench.check(
+        "offline-safezone: the offline unit's zone stays in the World Authority's ledger (offline origin)",
+        bool(offline),
+        json.dumps(views.get(WA)),
+    )
+    bench.check(
+        "offline-safezone: node-2 still lists the zone",
+        bool(remote),
+        json.dumps(node(bench, N2, "/safe-zone-ledger")["remote"]),
+    )
+
+
+def case_cleaner_unit(bench, fx: Fixture, index: int) -> None:
+    wreck = node(
+        bench,
+        N1,
+        f"/trash-test-spawn?x={index * 20000.0}&y=0&z=-50000&blocks=8&builtBy=0",
+        "POST",
+    )
+    bench.record("cleaner-unit-spawned", wreck)
+    grid = int(wreck["grid"])
+    bench.cluster.post(f"/registry/units/create?unit={grid}&node={N1}")
+    wait_until(
+        lambda: units(bench, N1, grid)["role"] == "sim",
+        30,
+        "cleaner-unit: node-1 owns the unit",
+    )
+    wait_until(
+        lambda: node(bench, N1, f"/partition-of?entity={grid}")["partition"] == 0,
+        30,
+        "cleaner-unit: the wreck leaves its partition",
+    )
+    # Only now: in its partition the wreck would go before it is a unit.
+    bench.record(
+        "cleaner-unit-config",
+        bench.cluster.handover_config({"cleanup.wreckSeconds": str(WRECK_SECONDS)}),
+    )
+    try:
+        gone = poll(
+            lambda: not node(bench, N1, f"/shadow-test-state?grid={grid}")["present"],
+            WRECK_SECONDS + 50,
+        )
+    finally:
+        bench.cluster.handover_config({"cleanup.wreckSeconds": "0"})
+    lines = log_lines(bench, N1, f"wreck cleanup removed grid {grid} ")
+    skips = log_lines(bench, N1, "wreck cleanup")[-3:]
+    bench.record(
+        "cleaner-unit",
+        {"grid": grid, "gone": bool(gone), "lines": lines, "skips": skips},
+    )
+    bench.check(
+        f"cleaner-unit: the wreckage cleaner removes the unit wreck on node-1 within {WRECK_SECONDS + 50} s",
+        bool(gone),
+        str(skips),
+    )
+    bench.check(
+        f"cleaner-unit: its log line names 'unit {grid}'",
+        any(f"in unit {grid}:" in line for line in lines),
+        str(lines[-1:] or skips),
+    )
+
+
+def case_remote_pull(bench, fx: Fixture, index: int) -> None:
+    grid = fx.station("remote-pull", index)["grid"]
+    of = node(bench, N1, f"/partition-of?entity={grid}")
+    bench.record("remote-pull", of)
+    bench.check(
+        "remote-pull: node-1's partition-of answers the unit of a unit grid (no partition)",
+        of.get("partition") == 0 and of.get("unit") == grid,
+        json.dumps(of),
+    )
+
+
 def run(bench, selected: list[str]) -> None:
     bench.start_cluster()
     bench.record("config", bench.cluster.handover_config(CONFIG))
@@ -538,7 +660,7 @@ def main() -> int:
     outcome = bench_module.run_scenario(
         scenario,
         "P2-UNIT-SERVICES",
-        "SE-2941: offline units in the ledgers, ghost copies out of the PCU, contract offers and ship storage",
+        "SE-2941: offline units in the ledgers, ghost copies out of the PCU, contract offers, ship storage, cleaners, pull",
         "2",
         results,
     )
