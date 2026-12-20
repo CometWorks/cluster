@@ -225,6 +225,8 @@ def character_rows(registry) -> tuple[dict, dict]:
 
 def scenario(bench) -> None:
     bench.start_cluster()
+    # A world from before SE-2939: grids stay in their partitions unless made units below.
+    bench.cluster.handover_config({"unit.lifecycle": "false"})
     rotor = spawn(bench, N1, 20000.0, rotor=True)
     plain = spawn(bench, N2, 40000.0, rotor=False)
     lounge = node(bench, N1, "/rich-test-spawn?kind=lounge&x=24000&y=0&z=0", "POST")[
@@ -420,7 +422,9 @@ def scenario(bench) -> None:
         and not any(r.get("Dead") or r.get("Node") for r in people.values())
         and "76561190000029445" not in people
         and "76561190000029446" not in people
-        and set(bodies) == {"76561190000029443"}
+        # The harness's own client body at the origin is alone too.
+        and "76561190000029443" in bodies
+        and all(people[k]["Carrier"] == 0 for k in bodies)
         and lone_save.get("Character") == lone
         and "MyObjectBuilder_Character"
         in base64.b64decode(lone_save.get("Body") or "").decode(errors="replace")
