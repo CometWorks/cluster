@@ -121,14 +121,21 @@ class Case:
             30,
             f"{name}: the station leaves its partition",
         )
-        wait_until(
-            lambda: any(
-                r["Unit"] == self.grid
-                for r in bench.cluster.get("/registry/units/respawns")
-            ),
-            30,
-            f"{name}: node-1 reports the unit's medical room",
-        )
+        try:
+            wait_until(
+                lambda: any(
+                    r["Unit"] == self.grid
+                    for r in bench.cluster.get("/registry/units/respawns")
+                ),
+                30,
+                f"{name}: node-1 reports the unit's medical room",
+            )
+        except (
+            Exception
+        ) as exception:  # noqa: BLE001 - a build before SE-2911 has no such route
+            self.check(
+                "node-1 reports the unit's medical room", False, str(exception)[:200]
+            )
         self.steam = STEAM_BASE + index
         made = node(
             bench,

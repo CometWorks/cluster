@@ -51,14 +51,15 @@ internal sealed partial class GatewayRegistry
     /// SE-2911: a converted registry's offline partitions kept the respawn points of grids the converter moved into units
     /// (SE-2882 before this fix). Each such point named a medical room no partition holds any more: the respawn screen
     /// listed it, and a respawn there loaded the partition and waited for a room that never came. Points whose grid is no
-    /// longer a member are dropped. A registry without units is left alone: an old row may list no members at all.
+    /// longer a member are dropped. A registry without units, and a row that lists no members, are left alone.
     /// </summary>
     private void DropMovedRespawnPoints()
     {
         if (_state.UnitFormat < 1)
             return;
         foreach (OfflinePartition row in _state.OfflinePartitions.Values)
-            row.RespawnPoints = PointsOfGrids(row.RespawnPoints, row.Members.ToHashSet());
+            if (row.Members.Length != 0)
+                row.RespawnPoints = PointsOfGrids(row.RespawnPoints, row.Members.ToHashSet());
     }
 
     /// <summary>The points of <paramref name="points"/> on one of <paramref name="grids"/>; the input when none moved.</summary>
