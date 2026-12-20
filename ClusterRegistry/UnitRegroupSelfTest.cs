@@ -244,4 +244,47 @@ internal static partial class SelfTest
             "read from a sequence number on"
         );
     }
+
+    /// <summary>Review finding 8, with no partition in the Registry at all (the bed claims none): a unit's far riders,
+    /// the bags and logged-off bodies it saves beyond its sphere plus unit.looseMeters, are kept by position from its
+    /// owner only, survive a restart, an empty report clears them, and they go with the row.
+    /// </summary>
+    private static void TestUnitRegroupFarRiders()
+    {
+        using var bed = new UnitBed();
+        Regroup(bed, "one", [RegroupPart(9001, 0, 100, 2)]);
+        NodeRegistration one = bed.Nodes["one"];
+        double[][] riders =
+        [
+            [5000, 0, 0],
+            [-3000, 10, 2.5],
+        ];
+        bed.Registry.SetUnitRiders(9001, one.Node, one.Epoch, riders);
+        UnitAssert(
+            UnitRefused(() =>
+                bed.Registry.SetUnitRiders(
+                    9001,
+                    "two",
+                    bed.Nodes["two"].Epoch,
+                    [
+                        [1, 2, 3],
+                    ]
+                )
+            ),
+            "another node can't report them"
+        );
+        bed.Reopen();
+        double[][]? kept = bed.Registry.UnitRiders().GetValueOrDefault(9001);
+        UnitAssert(
+            kept is { Length: 2 }
+                && kept[0].SequenceEqual(riders[0])
+                && kept[1].SequenceEqual(riders[1]),
+            "far riders kept by position across a restart"
+        );
+        bed.Registry.SetUnitRiders(9001, one.Node, one.Epoch, []);
+        UnitAssert(!bed.Registry.UnitRiders().ContainsKey(9001), "an empty report clears them");
+        bed.Registry.SetUnitRiders(9001, one.Node, one.Epoch, riders);
+        Regroup(bed, "one", [], [new UnitRegroupEnd(9001, 1)]);
+        UnitAssert(!bed.Registry.UnitRiders().ContainsKey(9001), "they go with the unit's row");
+    }
 }

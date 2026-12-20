@@ -270,6 +270,40 @@ internal sealed partial class GatewayRegistry
             _state.UnitLineage.Remove(old);
     }
 
+    /// <summary>
+    /// Review finding 8: the positions [x, y, z] of a unit's far riders, the bags and logged-off bodies it saves beyond
+    /// its sphere plus <c>unit.looseMeters</c>, as its owner reported them last (an empty list clears them). They stay
+    /// while the unit is offline and go with its row.
+    /// </summary>
+    internal void SetUnitRiders(long unit, string node, long nodeEpoch, double[][] riders)
+    {
+        if (riders.Any(rider => rider is not { Length: 3 } || rider.Any(double.IsNaN)))
+            throw new ArgumentException("a rider is [x, y, z]");
+        lock (_lock)
+        {
+            UnitRow row = UnitRowOf(unit);
+            if (row.Owner != new UnitNode(node, nodeEpoch))
+                throw new RegistryConflictException(
+                    $"node {node} at epoch {nodeEpoch} doesn't own unit {unit}"
+                );
+            if (riders.Length == 0)
+            {
+                if (!_state.UnitRiders.Remove(unit))
+                    return;
+            }
+            else
+                _state.UnitRiders[unit] = riders;
+            Persist();
+        }
+    }
+
+    /// <summary>Review finding 8: every unit's far riders, for the voxel reset's occupancy and the converter.</summary>
+    internal Dictionary<long, double[][]> UnitRiders()
+    {
+        lock (_lock)
+            return _state.UnitRiders.ToDictionary(pair => pair.Key, pair => pair.Value);
+    }
+
     /// <summary>Review finding 5: the lineage entries after <paramref name="since"/>, oldest first.</summary>
     internal UnitLineage[] UnitLineageSince(long since)
     {
@@ -289,6 +323,7 @@ internal sealed partial class GatewayRegistry
         _state.UnitsEnded[row.Unit] = row.Next;
         _state.Units.Remove(row.Unit);
         _state.UnitSaves.Remove(row.Unit);
+        _state.UnitRiders.Remove(row.Unit);
         _unitPlaces.TryRemove(row.Unit, out _);
         _unitGrantedAt.TryRemove(row.Unit, out _);
         Console.WriteLine($"Unit {row.Unit}: {why} at epoch {row.Epoch}");

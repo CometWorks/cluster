@@ -529,19 +529,40 @@ foreach (
     );
 }
 
-// Review finding 8: a bag rides a unit only within unit.looseMeters of its sphere, a logged-off body within 50 m.
-Check(
-    "a bag 1.2 km from a unit's sphere stays out, one 900 m away rides",
-    !UnitRegroupPlanner.Adopts(1210, 10, body: false, looseMeters: 1000)
-        && UnitRegroupPlanner.Adopts(910, 10, body: false, looseMeters: 1000),
-    ""
-);
-Check(
-    "a logged-off body rides only within 50 m",
-    UnitRegroupPlanner.Adopts(55, 10, body: true, looseMeters: 1000)
-        && !UnitRegroupPlanner.Adopts(70, 10, body: true, looseMeters: 1000),
-    ""
-);
+// Review finding 8: what becomes of a loose entity; no partition takes part in it.
+{
+    UnitRegroupPlanner.LooseRide R(UnitRegroupPlanner.LooseKind kind, double distance) =>
+        UnitRegroupPlanner.Ride(kind, distance, 10, 1000);
+    var floating = UnitRegroupPlanner.LooseKind.Floating;
+    var bag = UnitRegroupPlanner.LooseKind.Bag;
+    var body = UnitRegroupPlanner.LooseKind.Body;
+    Check(
+        "within unit.looseMeters every saved kind rides the unit",
+        R(floating, 900) == UnitRegroupPlanner.LooseRide.Near
+            && R(bag, 900) == UnitRegroupPlanner.LooseRide.Near
+            && R(body, 900) == UnitRegroupPlanner.LooseRide.Near,
+        ""
+    );
+    Check(
+        "beyond it a bag or body rides at any distance, reported far; a floating object is held unsaved",
+        R(bag, 50_000) == UnitRegroupPlanner.LooseRide.Far
+            && R(body, 1500) == UnitRegroupPlanner.LooseRide.Far
+            && R(floating, 1500) == UnitRegroupPlanner.LooseRide.Held,
+        ""
+    );
+    Check(
+        "a node with no unit holds everything unsaved; meteors and missiles are never saved",
+        R(bag, double.PositiveInfinity) == UnitRegroupPlanner.LooseRide.Held
+            && R(UnitRegroupPlanner.LooseKind.Transient, 1) == UnitRegroupPlanner.LooseRide.Never,
+        ""
+    );
+    double[][] far = UnitRegroupPlanner.FarRiders([(5000.04, 0, 1), (-3000, 10.06, 2.5)]);
+    Check(
+        "far riders are reported rounded and sorted",
+        far.Length == 2 && far[0].SequenceEqual(new[] { -3000, 10.1, 2.5 }) && far[1][0] == 5000,
+        string.Join(" ", far.Select(p => string.Join(",", p)))
+    );
+}
 
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");
 return failed == 0 ? 0 : 1;

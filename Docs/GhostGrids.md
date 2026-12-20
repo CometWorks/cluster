@@ -421,12 +421,18 @@ Rules the model found:
 - Splitting a unit and saving the new unit later loses a grid, or duplicates it, if the node crashes in between.
   That's why the saves travel with the regroup.
 
-Loose entities count in no partition either. Each pass, the nearest unit the node simulates adopts the floating
-objects and inventory bags within `unit.looseMeters` of its sphere, saves them with its grids, parks them with it and builds them back on resume and thaw.
-A floating object or bag on a node without units stays in its partition. Meteors and missiles are gone in seconds
-and are not saved. A logged-off player's body standing within 50 m of a unit's
-sphere is adopted the same way. A seated pilot is in its cockpit's builder already, and a lone body far from every unit
-is [SE-2940](https://tasks.cometworks.se/tasks/SE-2940)'s.
+Loose entities count in no partition either, and nothing about them needs a partition (`UnitRegroupPlanner.Ride`).
+Each pass, the nearest unit the node simulates adopts:
+
+- every floating object, inventory bag and logged-off player's body within `unit.looseMeters` of the unit's sphere;
+- beyond that, bags (a dead player's items) and logged-off bodies at any distance. These are the unit's far riders.
+  Their positions go to the Registry (`POST /registry/units/riders`, read with `GET /registry/units/riders`), so the
+  voxel reset can keep clear of them while the unit is online or offline.
+
+An adopted entity is saved with the unit's grids, parked with it and built back on resume and thaw. A floating object
+beyond `unit.looseMeters`, and anything on a node that simulates no unit, is held by that node and not saved: a
+restart or a node loss drops it, as the game's own floating object cleanup would. Meteors and missiles are gone in
+seconds and are never saved. A seated pilot is in its cockpit's builder already.
 
 A unit built from a copy (its auto-save, or the stopped or parked state) gets the clean-ups of a partition recovery:
 it waits for the voxel fence around its saved grids (`voxel.fenceSeconds` at most); a pilot whose body is already on
@@ -485,7 +491,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `respawns.refusalGraceSeconds` | 20 | a respawn the World Authority keeps refusing is given up after this |
 | `unit.lifecycle` | true | every grid is a unit (see "Every grid a unit") |
 | `unit.lifecycleMs` | 1000 | the unit pass runs this often |
-| `unit.looseMeters` | 1000 | a floating object or bag rides the nearest unit only this far outside its sphere |
+| `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags and logged-off bodies further out ride it as far riders |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
@@ -515,6 +521,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `POST /registry/units/respawns?node=`, `GET /registry/units/respawns` | Registry | the owner's respawn points of its units (`[{unit, points}]`, points the ClusterRespawnPoint[] JSON), and every unit's points for the World Authority |
 | `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere; 410 once the unit ended |
 | `POST /registry/units/regroup?node=&epoch=` | Registry | the unit pass (JSON: `units` with each unit's epoch (0 = new), stamp, wall time, grids and base64 save, `ends`, `why`; each unit's `from`): `{created, kept, ended}`, 409 when refused |
+| `POST /registry/units/riders?unit=&node=&epoch=`, `GET /registry/units/riders` | Registry | the owner's far riders of a unit (JSON `[[x, y, z], ...]`, empty clears them); every unit's: `{unit: [[x, y, z], ...]}` |
 | `GET /registry/units/lineage[?since=seq]` | Registry | what each regroup did to each unit: `[{seq, unit, stamp, wallTicks, from: [{unit, stamp}], ended}]` |
 
 ## Cost bench
