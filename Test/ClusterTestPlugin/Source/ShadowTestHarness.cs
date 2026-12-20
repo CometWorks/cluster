@@ -42,7 +42,7 @@ public void Main(string argument, UpdateType updateSource) {
 
     public static void Register()
     {
-        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0] -> {grid}
+        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1] -> {grid[, medbay]}
         TestRoutes.Add(
             "POST",
             "/shadow-test-spawn",
@@ -57,10 +57,11 @@ public void Main(string argument, UpdateType updateSource) {
                 bool rotor = TestRoutes.Query(context, "rotor", "0") == "1";
                 bool pb = TestRoutes.Query(context, "pb", "1") == "1";
                 bool isStatic = TestRoutes.Query(context, "static", "1") == "1";
+                bool medbay = TestRoutes.Query(context, "medbay", "0") == "1";
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Spawn(at, owner, rotor, pb, isStatic))
+                    TestRoutes.OnGameThread(() => Spawn(at, owner, rotor, pb, isStatic, medbay))
                 );
             }
         );
@@ -407,13 +408,14 @@ public void Main(string argument, UpdateType updateSource) {
     }
 
     /// <summary>SE-2880: rotor=1 adds a rotor with its top, so the station is a unit of two grids. SE-2893: pb=0 leaves
-    /// out the programmable block. SE-2898: static=0 spawns it as a ship.</summary>
+    /// out the programmable block. SE-2898: static=0 spawns it as a ship. SE-2911: medbay=1 adds a medical room.</summary>
     private static object Spawn(
         Vector3D at,
         long owner,
         bool rotor = false,
         bool withPb = true,
-        bool isStatic = true
+        bool isStatic = true,
+        bool medbay = false
     )
     {
         var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
@@ -474,6 +476,10 @@ public void Main(string argument, UpdateType updateSource) {
         pb.Storage = "";
         if (withPb)
             builder.CubeBlocks.Add(pb);
+        if (medbay)
+            builder.CubeBlocks.Add(
+                Block<MyObjectBuilder_MedicalRoom>("LargeMedicalRoom", 1, 1, owner, "shadow-medbay")
+            );
         if (rotor)
             builder.CubeBlocks.Add(
                 Block<MyObjectBuilder_MotorAdvancedStator>(
@@ -510,7 +516,15 @@ public void Main(string argument, UpdateType updateSource) {
                         true,
                     }
                 );
-        return new { grid = grid.EntityId, blocks = grid.BlocksCount };
+        return new
+        {
+            grid = grid.EntityId,
+            blocks = grid.BlocksCount,
+            medbay = grid.GetFatBlocks<SpaceEngineers.Game.Entities.Blocks.MyMedicalRoom>()
+                .FirstOrDefault()
+                ?.EntityId
+                ?? 0,
+        };
     }
 
     private static object State(long gridId)

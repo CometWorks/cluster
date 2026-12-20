@@ -97,6 +97,10 @@ turns placement on with no player connected and checks that the Gateway unloads 
 `sim`, that one simulated copy is left, that the run count never falls below the newest surviving state, and that the station runs again.
 With `--credentials` (SE-2891) the nodes run the way Quasar runs them, control on the host's LAN address with a join
 and an admin token, and the rig also checks that no node refused a ghost call for a missing credential.
+`python Test/unit_respawn_scenario.py [--cases ...]` (P2-UNIT-RESPAWN, SE-2911) has a player with no client respawn at
+the medical room of a unit: offline, simulated on the other node, switched off, and pinned to the other node. The
+first two check that the player is alive on its own node within 10 s; the last two that the node gives the request up
+and shows the respawn screen again.
 `python Test/convert_units_scenario.py` (P2-UNIT-CONVERT, SE-2882) stops a cluster with two such stations, one with a
 rotor, converts it (plan, a dry run, `to-units`, apply) and starts it again: both stations are offline units that no
 node holds, a second conversion is refused, and a load builds both grids of the rotor station on node-2, which runs on

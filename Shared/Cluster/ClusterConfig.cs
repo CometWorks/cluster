@@ -510,6 +510,11 @@ public static class ClusterConfig
         // WA only (SE-1865): a respawn point change of only positions and oxygen levels (medbays on moving ships) is
         // published to the nodes at most every motionPublishSeconds; other changes go out at once. 0 = every change.
         ["respawns.motionPublishSeconds"] = "10",
+        // Regular nodes (SE-2911): a pending respawn the World Authority keeps refusing ("Respawn point is unavailable",
+        // "not working", ...) is given up after refusalGraceSeconds, one waiting for its unit to come to the node after
+        // unitWaitSeconds; the player is shown the respawn screen again.
+        ["respawns.refusalGraceSeconds"] = "20",
+        ["respawns.unitWaitSeconds"] = "60",
         // WA only (SE-1870): a player's camera settings (per controlled entity) are dropped once no node has reported
         // their entity for cameraRetentionSeconds (0 = never by age), and a player keeps the maxCameras most recently
         // seen. Without this every respawn's character added one, up to 256 per player, all broadcast and saved.

@@ -47,7 +47,8 @@ internal sealed partial class GatewayRegistry
         ulong Partition,
         long[] Grids,
         double[] Sphere,
-        string Body
+        string Body,
+        string? Respawns = null
     );
 
     private static readonly JsonSerializerOptions ConvertJson = new()
@@ -132,6 +133,28 @@ internal sealed partial class GatewayRegistry
         return problems.Count == 0 ? 0 : 1;
     }
 
+    /// <summary>SE-2911: a converted unit's respawn points: the grid half's, each replaced by the point its offline
+    /// partition captured when there is one (that one knows power and oxygen).</summary>
+    private static string? UnitPoints(
+        string? converted,
+        Dictionary<long, System.Text.Json.Nodes.JsonNode> captured
+    )
+    {
+        if (
+            converted is not { Length: > 2 }
+            || System.Text.Json.Nodes.JsonNode.Parse(converted)
+                is not System.Text.Json.Nodes.JsonArray points
+        )
+            return null;
+        return new System.Text.Json.Nodes.JsonArray([
+            .. points.Select(point =>
+                (
+                    captured.TryGetValue(RespawnEntityOf(point), out var known) ? known : point
+                )?.DeepClone()
+            ),
+        ]).ToJsonString();
+    }
+
     private static int ConvertApply(RegistryStore store, RegistryState state, string output)
     {
         ConvertResult result =
@@ -150,6 +173,19 @@ internal sealed partial class GatewayRegistry
         foreach (ConvertedSave converted in result.Saves)
             if (!state.Saves.ContainsKey(converted.Id))
                 throw new InvalidOperationException(converted.Id + " is no longer catalogued");
+
+        // SE-2911: the respawn points the offline partitions captured, by medical room: the units their grids become
+        // take them over, and the rows keep only the points of the members left.
+        var captured = new Dictionary<long, System.Text.Json.Nodes.JsonNode>();
+        foreach (OfflinePartition row in state.OfflinePartitions.Values)
+            if (
+                row.RespawnPoints is { Length: > 2 }
+                && System.Text.Json.Nodes.JsonNode.Parse(row.RespawnPoints)
+                    is System.Text.Json.Nodes.JsonArray points
+            )
+                foreach (System.Text.Json.Nodes.JsonNode? point in points)
+                    if (point != null)
+                        captured[RespawnEntityOf(point)] = point;
 
         int files = 0,
             dropped = 0;
@@ -196,6 +232,7 @@ internal sealed partial class GatewayRegistry
                 offline.Members = converted.Members;
                 offline.MemberSpheres = converted.MemberSpheres;
                 offline.Grids = offline.Grids?.Where(grid => left.Contains(grid.Id)).ToArray();
+                offline.RespawnPoints = PointsOfGrids(offline.RespawnPoints, left);
             }
         }
 
@@ -217,6 +254,7 @@ internal sealed partial class GatewayRegistry
                 Next = 2,
                 Offline = true,
                 Sphere = unit.Sphere,
+                RespawnPoints = UnitPoints(unit.Respawns, captured),
             };
             byte[] body = Convert.FromBase64String(unit.Body);
             state.UnitSaves[unit.Unit] = new UnitSave

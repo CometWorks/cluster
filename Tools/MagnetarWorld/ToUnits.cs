@@ -152,6 +152,8 @@ internal static class ToUnits
                                     sphere.Radius,
                                 },
                                 body = Convert.ToBase64String(body),
+                                // SE-2911: the respawn screen lists the unit's medical rooms while it is offline.
+                                respawns = RespawnPoints(grids, save.Partition),
                             }
                         )
                     );
@@ -216,6 +218,58 @@ internal static class ToUnits
         foreach (string problem in problems)
             Console.Error.WriteLine("problem: " + problem);
         return problems.Count == 0 ? 0 : 1;
+    }
+
+    /// <summary>
+    /// SE-2911: the medical rooms and survival kits of a unit's grids, as ClusterRespawnPoint[] JSON (null for none). A
+    /// save doesn't say whether a block has power or oxygen, so each enabled one counts as working with full oxygen until
+    /// the node that loads the unit reports what it finds; the Registry half prefers the points the offline partition
+    /// captured, which do.
+    /// </summary>
+    private static string? RespawnPoints(MyObjectBuilder_CubeGrid[] grids, ulong partition)
+    {
+        var points = new List<object>();
+        foreach (MyObjectBuilder_CubeGrid grid in grids)
+        {
+            double size = grid.GridSizeEnum == MyCubeSize.Large ? 2.5 : 0.5;
+            MatrixD matrix = grid.PositionAndOrientation?.GetMatrix() ?? MatrixD.Identity;
+            foreach (MyObjectBuilder_CubeBlock block in grid.CubeBlocks)
+            {
+                if (
+                    block.TypeId.ToString()
+                        is not ("MyObjectBuilder_MedicalRoom" or "MyObjectBuilder_SurvivalKit")
+                    // A refill station is a medical room without respawn: the client would crash picking it.
+                    || !RespawnRooms.Allows(block.SubtypeName)
+                )
+                    continue;
+                Vector3D at = Vector3D.Transform(
+                    new Vector3D(block.Min.X, block.Min.Y, block.Min.Z) * size,
+                    matrix
+                );
+                points.Add(
+                    new
+                    {
+                        Origin = "converter",
+                        RespawnEntityId = block.EntityId,
+                        GridEntityId = grid.EntityId,
+                        PartitionId = partition,
+                        Generation = 1,
+                        Name = (block as MyObjectBuilder_TerminalBlock)?.CustomName
+                            ?? block.SubtypeName,
+                        OwnerIdentityId = block.Owner,
+                        ShareMode = (int)block.ShareMode,
+                        Working = (block as MyObjectBuilder_FunctionalBlock)?.Enabled ?? true,
+                        SpawnWithoutOxygen = true,
+                        SetFactionToSpawnee = false,
+                        OxygenLevel = 1f,
+                        at.X,
+                        at.Y,
+                        at.Z,
+                    }
+                );
+            }
+        }
+        return points.Count == 0 ? null : JsonSerializer.Serialize(points);
     }
 
     /// <summary>A grid's bounding sphere from its blocks' positions (cube cells, so slightly generous).</summary>
