@@ -28,6 +28,21 @@ internal sealed partial class GatewayRegistry
             return PartitionsOn;
     }
 
+    /// <summary>
+    /// What a node still owns, for the rotation and node control lines: its partitions, or with the switch off its
+    /// units. Caller holds _lock.
+    /// </summary>
+    private string OwnedText(string node)
+    {
+        if (PartitionsOn)
+            return $"{OwnedPartitions(node)} partition(s)";
+        long epoch = _state.Nodes.TryGetValue(node, out NodeRegistration? row) ? row.Epoch : -1;
+        int units = _state.Units.Values.Count(x =>
+            !x.Offline && x.Owner.Node == node && x.Owner.Epoch == epoch
+        );
+        return $"{units} unit(s)";
+    }
+
     private long _partitionsOffErrors;
 
     /// <summary>How many partition operations were refused or reported with the switch off, since the start.</summary>
