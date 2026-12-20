@@ -72,8 +72,6 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
         {
             var from = new UnitNode(node, nodeEpoch);
-            // SE-2942: the saves this regroup writes share its id, which later saves of the units carry on.
-            long regrouped = NextRegroupId();
             if (LiveUnitNode(node) != from)
                 throw new RegistryConflictException(
                     $"node {node} at epoch {nodeEpoch} is not live"
@@ -124,14 +122,19 @@ internal sealed partial class GatewayRegistry
                         UnitRow made = NewUnitRow(part.Unit, from);
                         _state.Units[part.Unit] = made;
                         _state.UnitsEnded.Remove(part.Unit);
-                        StoreRegroupSave(made, part, body, sha256, regrouped);
-                        AddLineage(
-                            part.Unit,
-                            part.Stamp,
-                            part.WallTicks,
-                            part.From,
-                            sourceStamps,
-                            false
+                        StoreRegroupSave(
+                            made,
+                            part,
+                            body,
+                            sha256,
+                            AddLineage(
+                                part.Unit,
+                                part.Stamp,
+                                part.WallTicks,
+                                part.From,
+                                sourceStamps,
+                                false
+                            )
                         );
                         created.Add(new UnitRegroupRow(part.Unit, made.Epoch));
                         Console.WriteLine(
@@ -157,14 +160,19 @@ internal sealed partial class GatewayRegistry
                 }
                 todo.Add(() =>
                 {
-                    StoreRegroupSave(row!, part, body, sha256, regrouped);
-                    AddLineage(
-                        part.Unit,
-                        part.Stamp,
-                        part.WallTicks,
-                        part.From,
-                        sourceStamps,
-                        false
+                    StoreRegroupSave(
+                        row!,
+                        part,
+                        body,
+                        sha256,
+                        AddLineage(
+                            part.Unit,
+                            part.Stamp,
+                            part.WallTicks,
+                            part.From,
+                            sourceStamps,
+                            false
+                        )
                     );
                     TouchUnit(row!);
                     kept.Add(new UnitRegroupRow(part.Unit, row!.Epoch));
@@ -213,15 +221,18 @@ internal sealed partial class GatewayRegistry
             throw new RegistryConflictException($"unit {unit} has a probe out");
     }
 
+    /// <summary>SE-2939: a regroup's save of one unit, with the regroup's lineage entry on it (SE-2942's import of
+    /// host copies reads it from the copies, since a restored registry.db misses every regroup after its backup).</summary>
     private void StoreRegroupSave(
         UnitRow row,
         UnitRegroupPart part,
         string body,
         string sha256,
-        long regrouped
+        UnitLineage lineage
     ) =>
         _state.UnitSaves[row.Unit] = new UnitSave
         {
+            Lineage = lineage,
             Unit = row.Unit,
             Node = row.Owner.Node,
             Epoch = row.Epoch,
@@ -231,15 +242,15 @@ internal sealed partial class GatewayRegistry
             Body = body,
             Sha256 = sha256,
             Received = _clock(),
-            Regrouped = regrouped,
         };
 
     /// <summary>Review finding 5: lineage is kept this long (by the node's wall time) and at most this many entries.</summary>
     private static readonly long LineageKeepTicks = TimeSpan.FromDays(30).Ticks;
     private const int LineageMax = 100_000;
 
-    /// <summary>SE-2939: one lineage entry (<see cref="UnitLineage"/>). The caller persists.</summary>
-    private void AddLineage(
+    /// <summary>SE-2939: one lineage entry (<see cref="UnitLineage"/>), returned for the unit's save. The caller
+    /// persists.</summary>
+    private UnitLineage AddLineage(
         long unit,
         long stamp,
         long wallTicks,
@@ -249,7 +260,7 @@ internal sealed partial class GatewayRegistry
     )
     {
         long seq = _state.UnitLineage.Count == 0 ? 1 : _state.UnitLineage.Keys.Max() + 1;
-        _state.UnitLineage[seq] = new UnitLineage
+        UnitLineage entry = _state.UnitLineage[seq] = new UnitLineage
         {
             Seq = seq,
             Unit = unit,
@@ -278,6 +289,7 @@ internal sealed partial class GatewayRegistry
                 .ToArray()
         )
             _state.UnitLineage.Remove(old);
+        return entry;
     }
 
     /// <summary>
@@ -453,7 +465,8 @@ internal sealed partial class GatewayRegistry
                 Profiles = encodedProfiles,
                 Sphere = sphere,
                 Received = _clock(),
-                Regrouped = stored?.Regrouped ?? 0,
+                // SE-2939: every later save carries the unit's newest regroup lineage on (SE-2942's import).
+                Lineage = stored?.Lineage,
             };
             if (durable)
             {
@@ -986,10 +999,9 @@ internal sealed class UnitSave
     /// <summary>SE-2942: the copies of this save in the nodes' host stores (UnitSaveCopies.cs), one per node.</summary>
     public List<UnitCopy> Copies { get; set; } = [];
 
-    /// <summary>SE-2942: the id of the last regroup (merge, split, new unit) that wrote the unit's save, carried on by
-    /// its later saves; 0 before any. The import of host copies keeps the backup's save of a unit whose copy names
-    /// another regroup.</summary>
-    public long Regrouped { get; set; }
+    /// <summary>SE-2939: the newest regroup that made or changed this unit, carried on by every later save, so an
+    /// import of host copies can follow merges and splits; null for a unit no regroup has touched.</summary>
+    public UnitLineage? Lineage { get; set; }
 }
 
 /// <summary>A pending grant: the target and the unit epoch it will own the unit at.</summary>
