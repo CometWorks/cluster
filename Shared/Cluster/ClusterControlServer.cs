@@ -1653,6 +1653,43 @@ internal sealed partial class ClusterControlServer
                 );
                 return;
             }
+            // SE-2853: hits on ghosts. ghost-hit is a peer route (N12); ghost-hits is the operator's.
+            if (
+                path.EndsWith("/ghost-hit", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                string hitBody = Encoding.UTF8.GetString(
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(GhostGrids.OnHit(hitBody)))
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/ghost-hits", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                bool resetHits = string.Equals(
+                    context.Request.QueryString["reset"],
+                    "true",
+                    StringComparison.OrdinalIgnoreCase
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(
+                        JsonSerializer.Serialize(GhostGrids.HitStatus(resetHits))
+                    )
+                );
+                return;
+            }
             // SE-2852: the flip. ghost-announce is a peer route (N12); unit-flip and unit-flips are the operator's.
             if (
                 path.EndsWith("/ghost-announce", StringComparison.OrdinalIgnoreCase)

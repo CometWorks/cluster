@@ -121,6 +121,10 @@ public static class ClusterConfig
         ["ghost.testDelayMs"] = "0",
         ["ghost.testJitterMs"] = "0",
         ["ghost.sampleGrid"] = "0",
+        // SE-2853: a hit on a ghost counts as the shooter saw it while the displayed pose was within this distance of the
+        // truth at the hit point; the simulating node keeps this much pose history for the rewind.
+        ["ghost.hitToleranceCm"] = "300",
+        ["ghost.hitHistoryMs"] = "2000",
         // SE-2851, unit shadows (GhostGrids.Shadow.cs): the owner of a granted unit sends the grant's target a state of
         // the unit every intervalMs (the headers and changed blocks of its grids); the owner of a unit writes the unit's
         // auto-save to the Registry every unit.saveSeconds (0 = never).

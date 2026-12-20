@@ -116,6 +116,7 @@ internal static partial class SelfTest
                 ("/cluster/ghost-shadow-sent", "GET", ClusterNet.ControlAccess.JoinOrAdmin),
                 ("/cluster/ghost-shadow-check", "GET", ClusterNet.ControlAccess.Admin),
                 ("/cluster/ghost-announce", "POST", ClusterNet.ControlAccess.JoinOrAdmin),
+                ("/cluster/ghost-hit", "POST", ClusterNet.ControlAccess.JoinOrAdmin),
                 ("/cluster/ghost-watch", "POST", ClusterNet.ControlAccess.Admin),
                 ("/cluster/unit-flip", "POST", ClusterNet.ControlAccess.Admin),
                 ("/cluster/voxel-journal/append", "POST", ClusterNet.ControlAccess.JoinOrAdmin),
