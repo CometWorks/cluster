@@ -29,6 +29,11 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   kill-after-t     the owner is killed after T, its end marker lost: the unit resumes from the final state
   kill-target      the target is killed right after the flip: the owner before it resumes from the auto-save
   two-flips        node-1 -> node-2 -> node-1 with the Registry's answers to both nodes 2.5 s late (finding 5)
+  offline          SE-2880: the unit is unloaded (parked, saved, offered, offline: no node simulates it) and loaded on
+                   node-2, which resumes it from the parked save with the offline interval credited
+  offline-refused  SE-2880: an unload whose offer meets a pending grant is refused: node-1 thaws and simulates on
+  kill-parked      SE-2880: node-1 is killed parked, its offer held back: the unit is reassigned and resumes from the
+                   parked save, not offline
 
 Prints a line per check and PASS or FAIL.
 """
@@ -58,6 +63,9 @@ CASES = [
     "kill-presync",
     "kill-after-t",
     "kill-target",
+    "offline",
+    "offline-refused",
+    "kill-parked",
 ]
 CONFIG = {
     "offline.enabled": "false",
@@ -66,6 +74,8 @@ CONFIG = {
     "flip.leadMs": "300",
     "flip.attempts": "2",
     "flip.queryMs": "3000",
+    # SE-2880: an unloaded unit is profiled this long before it parks (Concealment's observation).
+    "offline.observeSeconds": "5",
 }
 LEASE_SECONDS = "6"
 NODE_TIMEOUT = 600
@@ -112,20 +122,30 @@ def clear_faults(bench) -> None:
             ackDelayMs=0,
             cut=0,
             messageDelayMs=0,
+            holdOffer=0,
         )
 
 
 class Case:
     """One station made a unit of node-1 and granted to node-2."""
 
-    def __init__(self, bench, name: str, index: int):
+    def __init__(self, bench, name: str, index: int, rotor: bool = False):
         self.bench = bench
         self.name = name
         self.started_ms = int(time.time() * 1000)
         spawned = node(
-            bench, N1, f"/shadow-test-spawn?x={index * 20000.0}&y=0&z=0&owner=0", "POST"
+            bench,
+            N1,
+            f"/shadow-test-spawn?x={index * 20000.0}&y=0&z=0&owner=0&rotor={int(rotor)}",
+            "POST",
         )
         self.grid = spawned["grid"]
+        if rotor:
+            wait_until(
+                lambda: station(bench, N1, self.grid).get("groupGrids") == 2,
+                30,
+                f"{name}: the rotor top is attached",
+            )
         first = station(bench, N1, self.grid)
         wait_until(
             lambda: runs(station(bench, N1, self.grid)) > runs(first),
@@ -526,6 +546,109 @@ def case_kill_target(bench, case: Case) -> None:
     case.finish(N1, final, "the final state of the flip")
 
 
+def unload(bench, case: Case) -> int:
+    return bench.cluster.post(f"/registry/units/unload?unit={case.grid}")["unload"]
+
+
+def offline(bench, name: str, grid: int) -> dict:
+    return flips(bench, name)["offline"]
+
+
+def case_offline(bench, case: Case) -> None:
+    before = last_runs(bench, N1, case.grid)
+    number = unload(bench, case)
+    wait_until(
+        lambda: row(bench, case.grid)["Offline"],
+        60,
+        "offline: the Registry takes the unit offline",
+    )
+    r = row(bench, case.grid)
+    case.check(
+        "offline row: no owner, a sphere, no unload pending",
+        r["Owner"]["Node"] == "" and r["Sphere"] is not None and r["Unload"] == 0,
+        json.dumps(r),
+    )
+    parked = offline(bench, N1, case.grid)
+    case.check(
+        f"node-1 parked for unload {number} and dropped its copy",
+        parked["parks"] >= 1 and parked["offline"] >= 1 and not parked["parked"],
+        json.dumps(parked),
+    )
+    time.sleep(5)
+    states = {name: station(bench, name, case.grid) for name in (N1, N2)}
+    case.check(
+        "no node simulates the offline unit",
+        not any(s["present"] and not s["ghost"] for s in states.values()),
+        json.dumps(states),
+    )
+    bench.cluster.post(f"/registry/units/load?unit={case.grid}&node={N2}")
+    case.owner_is(N2, timeout=60)
+    loaded = station(bench, N2, case.grid)
+    case.check(
+        "every grid of the unit is loaded (the station and its rotor top)",
+        loaded.get("groupGrids") == 2,
+        json.dumps(loaded),
+    )
+    credits = offline(bench, N2, case.grid)["credits"]
+    case.check(
+        "node-2 resumes from the parked save's offline profiles and credits the interval",
+        credits >= 1,
+        f"credits {credits}",
+    )
+    case.finish(N2, before, "the state before the unload")
+
+
+def case_offline_refused(bench, case: Case) -> None:
+    before = last_runs(bench, N1, case.grid)
+    fault(bench, N1, holdOffer=1)
+    number = unload(bench, case)
+    wait_until(
+        lambda: offline(bench, N1, case.grid)["parked"],
+        30,
+        "offline-refused: node-1 parks the unit",
+    )
+    # The grant comes after the park: the owner cannot take it parked, and its offer is refused.
+    grant = bench.cluster.post(f"/registry/units/grant?unit={case.grid}&target={N2}")[
+        "grant"
+    ]
+    fault(bench, N1, holdOffer=0)
+    wait_until(
+        lambda: offline(bench, N1, case.grid)["thaws"] >= 1,
+        30,
+        f"offline-refused: node-1 thaws after the refusal of unload {number}",
+    )
+    r = row(bench, case.grid)
+    case.check(
+        "the unit is online with its grant",
+        not r["Offline"] and r["Grant"] is not None and r["Grant"]["Epoch"] == grant,
+        json.dumps(r),
+    )
+    bench.cluster.post(f"/registry/units/withdraw?unit={case.grid}")
+    owner = case.owner_any()
+    case.finish(owner, before, "the state before the unload")
+
+
+def case_kill_parked(bench, case: Case) -> None:
+    floor = last_runs(bench, N1, case.grid)
+    fault(bench, N1, holdOffer=1)
+    unload(bench, case)
+    wait_until(
+        lambda: (o := offline(bench, N1, case.grid))["parked"]
+        and o["parked"][0]["saved"],
+        30,
+        "kill-parked: node-1 parked and saved",
+    )
+    parked = offline(bench, N1, case.grid)["parked"][0]
+    restart(bench, N1)
+    owner = case.owner_any(timeout=180)
+    case.check(
+        "not offline: a lost parked owner's unit is reassigned",
+        not row(bench, case.grid)["Offline"],
+        json.dumps(parked),
+    )
+    case.finish(owner, floor, "the state before the unload")
+
+
 def run(bench, selected: list[str]) -> None:
     bench.start_cluster()
     bench.record("config", bench.cluster.handover_config(CONFIG))
@@ -535,7 +658,7 @@ def run(bench, selected: list[str]) -> None:
     for index, name in enumerate(selected, start=1):
         print(f"--- case {name}", flush=True)
         try:
-            case = Case(bench, name, index)
+            case = Case(bench, name, index, rotor=name == "offline")
             globals()["case_" + name.replace("-", "_")](bench, case)
         except (
             Exception

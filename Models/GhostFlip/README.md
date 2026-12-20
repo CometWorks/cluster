@@ -57,6 +57,8 @@ variant constants keep the other readings checkable. The code follows the decide
 | `msgs` | Messages on the wire. A handler may take one late, more than once, or never | |
 | `save` | Version of the group's newest auto-save (shared storage) | "Grid group auto-saves" |
 | `hi` | History: the newest version that still exists somewhere it can be resumed from | |
+| `reg.owner` = `Offline`, `reg.unl` | An offline unit (no node simulates it, its state is the auto-save) and the unloads placement asked for | SE-2880 |
+| `role` = `parked`, `flip` = [`att` unload, `phase` "parked"] | An owner that parked the unit for an unload, with the grids closed, until the Registry decides | SE-2880 |
 
 ## Actions
 
@@ -80,6 +82,10 @@ variant constants keep the other readings checkable. The code follows the decide
 | `OnDecision`, `RegResend` | A node acts on a newer owner decision; the Registry repeats a lost one to the owner | |
 | `Lose` | A link drop loses a message | "Lost announcement, lost ack, link drop at each step" |
 | `Crash`, `RegLost`, `RegReassign` | A node is lost; the Registry declares it once its lease lapsed and gives its group to another node | "Node loss", decision 2 |
+| `RegUnload`, `OnUnload` | Placement unloads the unit; the owner parks it unless it is in a flip | SE-2880 |
+| `ParkSave`, `Offer` | The parked owner saves its final state, then offers the unit with the saved version | SE-2880 |
+| `RegOnOffer`, `OnRefuse` | The Registry takes the unit offline from its owner with no grant pending and a save at least as new, else refuses; a refused owner simulates on | SE-2880 |
+| `RegLoad` | Demand loads an offline unit on a node at a new epoch; it resumes from the save | SE-2880 |
 
 ## Code
 
@@ -125,6 +131,13 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `Query` | `UnitService.SetQuery`: a stopped owner without "started", a shadow without a state or end marker, after `flip.queryMs` |
 | `Resume` | `GhostGrids.ReconcileUnit` and `Resume`: the newest of the stopped copy, the shadow and the Registry's auto-save, by stamp; once the node serves (`TickFlips` retries a unit it owns but holds no grids of) |
 | `role` = `sim` | The unit's grids are simulated entities on the node (`GhostGrids.Materialize`); every other role closes them |
+| `reg.owner` = `Offline`, `reg.unl` | `UnitRow.Offline` (`Owner` is `GatewayRegistry.OfflineOwner`), `Unload` (pending, 0 without) and `Unloads` |
+| `RegUnload`, `RegLoad` | `GatewayRegistry.UnloadUnit`, `LoadUnit` (`POST /registry/units/unload`, `/load`) |
+| `unload`, `refuse` messages | `UnitMessage` `unload` (repeated while pending) and `refuse`, with the unload's `Number` |
+| `offer` message | `UnitReport.Offer` (`UnitOffer`: the unload and the saved stamp), on every heartbeat while parked and saved |
+| `RegOnOffer` | `GatewayRegistry.OnOffer`, from `OnUnitReport` |
+| `OnUnload`, `OnRefuse`, `ParkSave` | `UnitNodeState.Park`, `OnRefuse`, `OnParkSaved`; `GhostGrids.ParkUnit`, `ThawUnit`, `SaveParked` (`Shared/Cluster/GhostGrids.Offline.cs`) |
+| `MayDrop` while parked | `GhostGrids.ParkedSaved` |
 
 Where the code differs from the model:
 
@@ -147,6 +160,10 @@ Where the code differs from the model:
   is gone from the area. It probes the target like a recovery, so the target's answer decides as in `RegOnAnswer`;
   the model has it in the validated configurations (`Withdraw = TRUE`). It has no fairness: placement may never
   withdraw.
+- An offline unit's save also holds its offline profiles, and a load credits the interval offline (Concealment's
+  compensation). The model has no simulated time while offline: `ver` does not move.
+- `RegUnload` is placement's and has no fairness, like `RegWithdraw`. A grant drops a pending unload, so the owner
+  never meets both; the model lets both exist and has the owner refuse to park in a flip.
 - A restarted node process registers under a new node epoch and counts as lost for the rows that name its old one,
   as the model's lost node that never comes back. It gets a unit again only by a new decision.
 
@@ -178,13 +195,17 @@ Where the code differs from the model:
 | L1 | `KeepsSimulating` | Once failures stop, the group is simulated again: no lost group, no group frozen for good |
 | L2 | `StopResolves` | A stopped source does not hold the final state for good |
 | L3 | `GrantSettles` | Every grant is used or given back |
+| S5 | `OfflineNone` | No node simulates an offline unit |
+| L4 | `ParkResolves` | A parked owner does not stay parked for good: the unit goes offline or is simulated again |
 
 ## Runs
 
 Three nodes in every run. Constants in the order ticks, grants, attempts, losses, crashes; the
 switches are `probe`, `ResumeNewest`, `SaveAtStop`, `PreferPrevious` and `Withdraw` on unless named
 (`Withdraw` is off in the five plan configurations that are expected to fail). On sirius
-(Linux, 2026-12-19), `check.sh GhostFlip --all` with 8 workers and a 16 GB heap.
+(Linux, 2026-12-19), `check.sh GhostFlip --all` with 8 workers and a 16 GB heap. The `OfflineUnits` rows ran
+on other Linux hosts the same day: the CI ones with CI's 4 workers and 6 GB heap, `ValidatedOfflineFull` with 14
+workers.
 
 | Configuration | Constants | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
@@ -198,6 +219,12 @@ switches are `probe`, `ResumeNewest`, `SaveAtStop`, `PreferPrevious` and `Withdr
 | `ValidatedTwoLosses` (manual) | 2, 1, 2, 2, 1 | S1 to S4 hold | 392,337,049, 71,159,632 | 434 s |
 | `ValidatedTwoGrantsNoLoss` (manual) | 1, 2, 1, 0, 1 | S1 to S4 hold | 551,365,347, 146,367,016 | 1140 s |
 | `ValidatedLiveTwoAttempts` (manual) | 1, 1, 2, 1, 1 | L1 to L3 hold | 28,796,649, 6,982,408 | 911 s |
+| `ValidatedOffline` | 1, 1, 1, 1, 0; `OfflineUnits`, 1 unload | S1 to S5 hold | 45,610,273, 9,087,152 | 134 s |
+| `ValidatedOfflineCrash` | 1, 1, 1, 0, 1; `OfflineUnits`, 1 unload | S1 to S5 hold | 43,345,149, 12,409,560 | 164 s |
+| `ValidatedOfflineLive` | 0, 1, 1, 0, 0; `OfflineUnits`, 1 unload | L1 to L4 hold | 771,309, 222,376 | 83 s |
+| `ValidatedOfflineFull` (manual) | 1, 1, 1, 1, 1; `OfflineUnits`, 1 unload | S1 to S5 hold | 819,690,075, 172,635,472 | 1249 s |
+| `ValidatedOfflineLiveCrash` (manual) | 0, 1, 1, 0, 1; `OfflineUnits`, 1 unload | L1 to L4 hold | 12,103,091, 3,612,056 | 1029 s (8 workers) |
+| `ValidatedOfflineTwoUnloads` (manual) | 2, 1, 1, 1, 1; `OfflineUnits`, 2 unloads | not finished: over 326M distinct states after 42 min on 8 workers | | |
 
 Two grants with a lost message do not finish in an hour and have no configuration. Stopped by
 their time limit without a violation: 2, 2, 2, 1, 1 after 444 million distinct states (depth 26,

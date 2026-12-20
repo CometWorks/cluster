@@ -54,10 +54,15 @@ public void Main(string argument, UpdateType updateSource) {
                     TestRoutes.Double(context, "z")
                 );
                 long owner = long.Parse(TestRoutes.Query(context, "owner", "0"));
-                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Spawn(at, owner)));
+                bool rotor = TestRoutes.Query(context, "rotor", "0") == "1";
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Spawn(at, owner, rotor))
+                );
             }
         );
-        // POST /unit-fault?announce=&ack=&end=&started=&ackDelayMs=&cut=&messageDelayMs=&peerDelayMs= (SE-2852, SE-2854): drops to make on this node, a held
+        // POST /unit-fault?announce=&ack=&end=&started=&ackDelayMs=&cut=&messageDelayMs=&peerDelayMs=&holdOffer= (SE-2852, SE-2854, SE-2880): drops to make on this node, a held
         // ack and a cut link to the other nodes; each one given replaces what it was.
         TestRoutes.Add(
             "POST",
@@ -77,6 +82,7 @@ public void Main(string argument, UpdateType updateSource) {
                 Set(context, "cut", ref UnitFaults.Cut);
                 Set(context, "messageDelayMs", ref UnitFaults.MessageDelayMs);
                 Set(context, "peerDelayMs", ref UnitFaults.PeerDelayMs);
+                Set(context, "holdOffer", ref UnitFaults.HoldOffer);
                 TestRoutes.Json(
                     context,
                     200,
@@ -90,6 +96,7 @@ public void Main(string argument, UpdateType updateSource) {
                         cut = UnitFaults.Cut,
                         messageDelayMs = UnitFaults.MessageDelayMs,
                         peerDelayMs = UnitFaults.PeerDelayMs,
+                        holdOffer = UnitFaults.HoldOffer,
                     }
                 );
             }
@@ -121,7 +128,8 @@ public void Main(string argument, UpdateType updateSource) {
         return block;
     }
 
-    private static object Spawn(Vector3D at, long owner)
+    /// <summary>SE-2880: rotor=1 adds a rotor with its top, so the station is a unit of two grids.</summary>
+    private static object Spawn(Vector3D at, long owner, bool rotor = false)
     {
         var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
         builder.GridSizeEnum = MyCubeSize.Large;
@@ -180,6 +188,16 @@ public void Main(string argument, UpdateType updateSource) {
         pb.Program = Script;
         pb.Storage = "";
         builder.CubeBlocks.Add(pb);
+        if (rotor)
+            builder.CubeBlocks.Add(
+                Block<MyObjectBuilder_MotorAdvancedStator>(
+                    "LargeAdvancedStator",
+                    12,
+                    1,
+                    owner,
+                    "shadow-rotor"
+                )
+            );
         MyCubeGrid grid =
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false) as MyCubeGrid
             ?? throw new InvalidOperationException("Could not spawn the shadow station");
@@ -189,6 +207,23 @@ public void Main(string argument, UpdateType updateSource) {
         inventory.AddItems(400, new MyObjectBuilder_Ingot { SubtypeName = "Iron" });
         inventory.AddItems(200, new MyObjectBuilder_Ore { SubtypeName = "Stone" });
         inventory.AddItems(50, new MyObjectBuilder_Component { SubtypeName = "SteelPlate" });
+        if (rotor)
+            typeof(Sandbox.Game.Entities.Blocks.MyMechanicalConnectionBlockBase)
+                .GetMethod(
+                    "CreateTopPartAndAttach",
+                    System.Reflection.BindingFlags.Instance
+                        | System.Reflection.BindingFlags.NonPublic
+                )
+                .Invoke(
+                    grid.GetFatBlocks<Sandbox.Game.Entities.Blocks.MyMechanicalConnectionBlockBase>()
+                        .First(),
+                    new object[]
+                    {
+                        owner,
+                        MyMechanicalConnectionBlockBase.MyTopBlockSize.Normal,
+                        true,
+                    }
+                );
         return new { grid = grid.EntityId, blocks = grid.BlocksCount };
     }
 
@@ -201,6 +236,9 @@ public void Main(string argument, UpdateType updateSource) {
         {
             present = true,
             ghost = GhostGrids.IsGhost(grid),
+            groupGrids = MyCubeGridGroups.Static.Physical.GetGroupNodes(grid).Count,
+            blocks = grid.BlocksCount,
+            closed = grid.MarkedForClose,
             runs = ((Sandbox.ModAPI.Ingame.IMyProgrammableBlock)pb)?.CustomData,
             storage = pb == null ? null : ((Sandbox.ModAPI.IMyProgrammableBlock)pb).StorageData,
             containers = grid.GetFatBlocks<MyCargoContainer>()

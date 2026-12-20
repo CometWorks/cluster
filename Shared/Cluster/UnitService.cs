@@ -174,6 +174,10 @@ internal static class UnitService
                                     answer.Shadow,
                                 }
                                 : null,
+                            Offer = report.Offer is { } offer
+                            && System.Threading.Volatile.Read(ref UnitFaults.HoldOffer) == 0
+                                ? new { offer.Unload, offer.Stamp }
+                                : null,
                         }
                     );
             return reports.Count == 0 ? null : reports.ToArray();
@@ -184,7 +188,7 @@ internal static class UnitService
     /// not an array).</summary>
     internal static void OnMessages(JsonElement units)
     {
-        List<(long Unit, string Type, long Epoch, string Node)> messages = new();
+        List<(long Unit, string Type, long Epoch, string Node, long Number)> messages = new();
         if (units.ValueKind == JsonValueKind.Array)
             foreach (JsonElement message in units.EnumerateArray())
                 messages.Add(
@@ -192,7 +196,10 @@ internal static class UnitService
                         Prop(message, "Unit").GetInt64(),
                         Prop(message, "Type").GetString(),
                         Prop(message, "Epoch").GetInt64(),
-                        Prop(message, "Node").GetString()
+                        Prop(message, "Node").GetString(),
+                        TryProp(message, "Number") is { ValueKind: JsonValueKind.Number } number
+                            ? number.GetInt64()
+                            : 0
                     )
                 );
         // Tests (SE-2852, finding 5): the Registry's answers reach the node late, and out of order.
@@ -207,7 +214,7 @@ internal static class UnitService
 
     /// <summary>Applies the Registry's messages, then brings the shadow stream and the shadow in line with each state.</summary>
     internal static void Apply(
-        IEnumerable<(long Unit, string Type, long Epoch, string Node)> messages
+        IEnumerable<(long Unit, string Type, long Epoch, string Node, long Number)> messages
     )
     {
         lock (Lock)
@@ -216,26 +223,34 @@ internal static class UnitService
             foreach (
                 IGrouping<
                     long,
-                    (long Unit, string Type, long Epoch, string Node)
+                    (long Unit, string Type, long Epoch, string Node, long Number)
                 > unit in messages.GroupBy(m => m.Unit)
             )
             {
                 UnitNodeState state = Get(unit.Key);
                 heard.Add(unit.Key);
                 (string role, long epoch) = (state.Role, state.Epoch);
-                // Decision 2: a stopped source drops its copy only once its final state is saved.
+                long id = unit.Key;
+                // Decision 2: a stopped source or a parked owner drops its copy only once its final state is saved.
                 state.Apply(
-                    unit.Select(m => (m.Type, m.Epoch, m.Node)),
+                    unit.Select(m => (m.Type, m.Epoch, m.Node, m.Number)),
                     Self,
-                    mayDrop: state.Role != UnitNodeState.Stopped
-                        || GhostGrids.StoppedSaved(unit.Key)
+                    mayDrop: state.Role switch
+                    {
+                        UnitNodeState.Stopped => GhostGrids.StoppedSaved(id),
+                        UnitNodeState.Parked => GhostGrids.ParkedSaved(id),
+                        _ => true,
+                    },
+                    onUnload: number => GhostGrids.Post(() => GhostGrids.ParkUnit(id, number)),
+                    onRefuse: () => GhostGrids.Post(() => GhostGrids.ThawUnit(id)),
+                    mayPark: number => GhostGrids.ReadyToPark(id, number)
                 );
                 Record(state, role, epoch);
             }
             // A unit the Registry sent nothing for ends its repeated probe answer.
             foreach (UnitNodeState state in States.Values)
                 if (!heard.Contains(state.Unit))
-                    state.Apply(Array.Empty<(string, long, string)>(), Self, true);
+                    state.Apply(Array.Empty<(string, long, string, long)>(), Self, true);
             foreach (UnitNodeState state in States.Values)
                 Reconcile(state);
         }
@@ -281,6 +296,41 @@ internal static class UnitService
                         : null,
                 })
                 .ToArray();
+    }
+
+    /// <summary>SE-2880: <paramref name="scope"/> of an offline profile is a unit this node simulates or parks (unit ids
+    /// are grid entity ids, far above any partition id).</summary>
+    internal static bool IsUnitScope(ulong scope)
+    {
+        lock (Lock)
+            return States.TryGetValue((long)scope, out UnitNodeState state)
+                && (state.Role == UnitNodeState.Sim || state.Role == UnitNodeState.Parked);
+    }
+
+    /// <summary>SE-2880: the unit's epoch as the profile's generation.</summary>
+    internal static uint Generation(ulong scope)
+    {
+        lock (Lock)
+            return States.TryGetValue((long)scope, out UnitNodeState state)
+                ? unchecked((uint)state.Epoch)
+                : 0;
+    }
+
+    /// <summary>SE-2880: this node may profile the unit: it simulates or parks it at <paramref name="generation"/>.</summary>
+    internal static bool CanProfile(ulong scope, uint generation) =>
+        ClusterRuntime.IsServing && (generation == 0 || Generation(scope) == generation);
+
+    /// <summary>SE-2880: the parked final state of <paramref name="unit"/> for <paramref name="unload"/> is saved with
+    /// <paramref name="stamp"/>: the node offers the unit from its next heartbeat.</summary>
+    internal static bool OnParkSaved(long unit, long unload, long stamp) =>
+        Change(unit, state => state.OnParkSaved(unload, stamp));
+
+    private static JsonElement? TryProp(JsonElement element, string name)
+    {
+        foreach (JsonProperty property in element.EnumerateObject())
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                return property.Value;
+        return null;
     }
 
     private static JsonElement Prop(JsonElement element, string name)

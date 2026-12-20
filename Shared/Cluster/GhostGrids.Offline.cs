@@ -1,0 +1,236 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using Sandbox.Game.Entities;
+using VRage.Game;
+using VRageMath;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// SE-2880: offline units (Docs/GhostGrids.md, "Offline units"), the GhostFlip model's OnUnload, ParkSave, Offer and
+/// OnRefuse on the owner. Placement unloads a unit nobody is near: the owner parks it (takes the final state with the
+/// offline profiles, closes its grids), writes it as the unit's auto-save and offers the unit in its heartbeat until the
+/// Registry takes it offline or refuses. A refusal thaws it; offline, the parked copy is dropped. A node the Registry
+/// later names owner resumes from the auto-save and credits the offline interval before the grids are built.
+/// </summary>
+internal static partial class GhostGrids
+{
+    /// <summary>A unit the Registry asked to unload, profiled until its offline profile is complete before it parks
+    /// (as a partition's grace does), or until <c>offline.observeSeconds</c> plus a minute have passed: it then parks
+    /// with what is known, the way a drained partition does.</summary>
+    private sealed class PrepareState
+    {
+        public long Unload;
+        public long SinceMs;
+        public volatile bool Complete;
+        public volatile bool Ready;
+    }
+
+    private static readonly ConcurrentDictionary<long, PrepareState> Preparing = new();
+    private static long m_nextPrepareMs;
+
+    /// <summary>Any thread (heartbeat): the owner may park the unit for <paramref name="unload"/> now. The first ask
+    /// starts the profiling.</summary>
+    internal static bool ReadyToPark(long unit, long unload)
+    {
+        if (!ClusterConfig.GetBool("offline.compensate"))
+            return true;
+        PrepareState state = Preparing.AddOrUpdate(
+            unit,
+            _ => new PrepareState { Unload = unload, SinceMs = WallMs },
+            (_, old) =>
+                old.Unload == unload ? old : new PrepareState { Unload = unload, SinceMs = WallMs }
+        );
+        return state.Ready;
+    }
+
+    /// <summary>Game thread, once a second: one profiling step of each unit waiting to park.</summary>
+    private static void TickPreparing(long nowMs)
+    {
+        if (Preparing.IsEmpty || nowMs < m_nextPrepareMs)
+            return;
+        m_nextPrepareMs = nowMs + 1000;
+        long limitMs = (ClusterConfig.GetInt("offline.observeSeconds") + 60) * 1000L;
+        foreach (KeyValuePair<long, PrepareState> pair in Preparing)
+        {
+            if (UnitService.StateOf(pair.Key).Role != UnitNodeState.Sim)
+            {
+                // Parked (ParkUnit takes the entry), refused by a grant, or gone.
+                if (UnitService.StateOf(pair.Key).Role != UnitNodeState.Parked)
+                    Preparing.TryRemove(pair.Key, out _);
+                continue;
+            }
+            PrepareState state = pair.Value;
+            try
+            {
+                if (OfflineCompensation.PrepareUnit(pair.Key, UnitGrids(pair.Key)))
+                    state.Complete = true;
+            }
+            catch (Exception exception)
+            {
+                Log("offline profile of unit " + pair.Key + " not prepared: " + exception.Message);
+            }
+            if (state.Complete || WallMs - state.SinceMs > limitMs)
+                state.Ready = true;
+        }
+    }
+
+    private sealed class ParkedUnit
+    {
+        public long Unit;
+        public long Unload;
+        public MyObjectBuilder_CubeGrid[] Builders;
+        public byte[] Profiles;
+        public BoundingSphereD Sphere;
+        public long Stamp;
+        public long WallTicks;
+        public int Saved;
+    }
+
+    private static readonly ConcurrentDictionary<long, ParkedUnit> ParkedUnits = new();
+    private static long m_unitParks;
+    private static long m_unitThaws;
+    private static long m_unitOffline;
+    private static long m_unitCredits;
+
+    /// <summary>Any thread: the parked final state of <paramref name="unit"/> is saved, so it may be dropped.</summary>
+    internal static bool ParkedSaved(long unit) =>
+        ParkedUnits.TryGetValue(unit, out ParkedUnit parked)
+        && Volatile.Read(ref parked.Saved) == 1;
+
+    /// <summary>Game thread: OnUnload took the unload <paramref name="number"/>: park the unit.</summary>
+    internal static void ParkUnit(long unit, long number)
+    {
+        if (UnitService.StateOf(unit).Role != UnitNodeState.Parked || ParkedUnits.ContainsKey(unit))
+            return;
+        List<MyCubeGrid> grids = UnitGrids(unit);
+        MyObjectBuilder_CubeGrid[] builders = CaptureUnit(unit, save: true);
+        byte[] profiles = null;
+        bool complete = Preparing.TryRemove(unit, out PrepareState prepare) && prepare.Complete;
+        try
+        {
+            profiles = OfflineCompensation.CaptureForUnit(unit, grids, quick: !complete);
+        }
+        catch (Exception exception)
+        {
+            // The unit then only misses compensation, as a drained partition does (SE-1091).
+            Log("offline profiles of unit " + unit + " not captured: " + exception.Message);
+        }
+        BoundingSphereD sphere =
+            grids.Count == 0
+                ? default
+                : grids
+                    .Select(grid => grid.PositionComp.WorldVolume)
+                    .Aggregate(BoundingSphereD.CreateMerged);
+        ParkedUnit parked = new ParkedUnit
+        {
+            Unit = unit,
+            Unload = number,
+            Builders = builders,
+            Profiles = profiles,
+            Sphere = sphere,
+            Stamp = NextStamp(),
+            WallTicks = DateTime.UtcNow.Ticks,
+        };
+        CloseNow(grids);
+        UnitService.SetUnitGrids(unit, Array.Empty<long>());
+        ParkedUnits[unit] = parked;
+        Interlocked.Increment(ref m_unitParks);
+        Log(
+            "unit "
+                + unit
+                + " parked for unload "
+                + number
+                + " ("
+                + builders.Length
+                + " grids, final stamp "
+                + parked.Stamp
+                + ", profiles "
+                + (profiles?.Length ?? 0)
+                + " bytes)"
+        );
+        SaveParked(parked);
+    }
+
+    private static void SaveParked(ParkedUnit parked)
+    {
+        if (!Saving.TryAdd(parked.Unit, true))
+            return;
+        WriteUnitSave(
+            parked.Unit,
+            parked.Builders,
+            parked.Stamp,
+            parked.WallTicks,
+            kept =>
+            {
+                if (!kept)
+                    return;
+                Volatile.Write(ref parked.Saved, 1);
+                UnitService.OnParkSaved(parked.Unit, parked.Unload, parked.Stamp);
+                Log("parked state of unit " + parked.Unit + " saved: offered to the Registry");
+            },
+            parked.Profiles,
+            parked.Sphere
+        );
+    }
+
+    /// <summary>Game thread, from <see cref="TickFlips"/>: a parked state whose save failed is written again.</summary>
+    private static void TickParked()
+    {
+        foreach (ParkedUnit parked in ParkedUnits.Values)
+            if (Volatile.Read(ref parked.Saved) == 0 && !Saving.ContainsKey(parked.Unit))
+                SaveParked(parked);
+    }
+
+    /// <summary>Game thread: OnRefuse: the Registry refused the offer, the parked state is simulated again.</summary>
+    internal static void ThawUnit(long unit)
+    {
+        if (!ParkedUnits.TryRemove(unit, out ParkedUnit parked))
+            return;
+        Materialize(
+            unit,
+            parked.Builders,
+            parked.Stamp,
+            "its parked state (the offer was refused)"
+        );
+        Interlocked.Increment(ref m_unitThaws);
+    }
+
+    /// <summary>Game thread: the unit is offline or owned elsewhere: the parked copy goes (its state is saved).</summary>
+    private static void DropParked(long unit, string why)
+    {
+        if (!ParkedUnits.TryRemove(unit, out _))
+            return;
+        Interlocked.Increment(ref m_unitOffline);
+        Log("unit " + unit + ": the parked state is dropped, " + why);
+    }
+
+    /// <summary>The parked copy as a resume source: its stamp, 0 without one.</summary>
+    private static long ParkedStamp(long unit) =>
+        ParkedUnits.TryGetValue(unit, out ParkedUnit parked) ? parked.Stamp : 0;
+
+    private static MyObjectBuilder_CubeGrid[] TakeParked(long unit) =>
+        ParkedUnits.TryRemove(unit, out ParkedUnit parked) ? parked.Builders : null;
+
+    internal static object OfflineStatus() =>
+        new
+        {
+            parks = Interlocked.Read(ref m_unitParks),
+            thaws = Interlocked.Read(ref m_unitThaws),
+            offline = Interlocked.Read(ref m_unitOffline),
+            credits = Interlocked.Read(ref m_unitCredits),
+            parked = ParkedUnits
+                .Values.Select(parked => new
+                {
+                    unit = parked.Unit,
+                    unload = parked.Unload,
+                    stamp = parked.Stamp,
+                    saved = Volatile.Read(ref parked.Saved) == 1,
+                    grids = parked.Builders.Length,
+                })
+                .ToArray(),
+        };
+}
