@@ -41,7 +41,10 @@ outlives the respawn and that the items are in the backpack.
 Player moderation can be checked without game processes or Steam:
 `dotnet run --project Test/PlayerModeration/PlayerModeration.csproj` exercises the
 production promotion owner, command ledger and global-save section codec using
-inert game/scheduler/envelope adapters. The Registry's `--self-test player-moderation`
+inert game/scheduler/envelope adapters. It also checks that a large safe-zone
+reply is compacted in the ledger, that retries keep the original operation order
+after recovery and that the writer enforces the reader's UTF-8 byte limit.
+The Registry's `--self-test player-moderation`
 uses real loopback HTTP auth and UDP WA command routing, plus admission state and
 durable operation recovery. A plain plugin build no longer deploys to a local Magnetar
 (deployment is opt-in, see [Manual deployment](../Docs/ManualDeployment.md#deploying-a-build-into-a-local-magnetar-or-pulsar));

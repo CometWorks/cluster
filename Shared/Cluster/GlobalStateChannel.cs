@@ -759,6 +759,8 @@ public static class GlobalStateChannel
                 );
             if (result == null)
                 return false;
+            if (envelope.Subsystem == GlobalCommandLedger.AdminSafeZonesSubsystem)
+                result = GlobalCommandLedger.ZoneReply(result, AdminSafeZones.PersistedRecord);
             var response = new Envelope(
                 "Response",
                 envelope.Generation,
