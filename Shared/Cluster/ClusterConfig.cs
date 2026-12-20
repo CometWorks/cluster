@@ -154,6 +154,11 @@ public static class ClusterConfig
         ["unit.idleSeconds"] = "120",
         // SE-2913: placement's grants in flight to one node, and its loads on one node per pass, at most.
         ["unit.maxPendingMoves"] = "8",
+        // SE-2913: units beyond a player's near range (unit.nearMeters, or its speed times unit.nearSeconds) go to the
+        // node on the player's host with the fewest units; the player's node keeps their ghosts.
+        ["unit.spread"] = "true",
+        ["unit.nearMeters"] = "500",
+        ["unit.nearSeconds"] = "10",
         // SE-2898: a unit loads without waking resting physics, its own or its neighbors' (GhostGrids.KeepAsleep).
         ["unit.keepAsleep"] = "true",
         ["release.closePerFrame"] = "0",

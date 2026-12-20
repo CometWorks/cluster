@@ -231,10 +231,14 @@ With `unit.placement` on, the Gateway places units on every automatic balance pa
 `ClusterRegistry/UnitPlacement.cs`). Players are the partitions with a client; each unit's owner reports where the unit
 is and whether a player sits in it, once a second in its heartbeat.
 
-- An offline unit loads on the node of the nearest player within `unit.wakeMeters`.
-- A simulated unit is granted to the node of the nearest player within `unit.wakeMeters` when the owner's own nearest
-  player is farther by 10% of that range (at least 200 m). The owner flips it as soon as the shadow holds a state, the
-  way `flip.auto` does. A grant not flipped within 60 s is withdrawn.
+- Of the players within `unit.wakeMeters`, a unit belongs to the one with the shortest time to contact: the gap over
+  the player's speed (the partition's fastest member, at least 10 m/s). Reports carry no headings, so it is the time if
+  the player heads straight for the unit. A ship racing in at 300 m/s from 2 km (7 s) beats a player parked 500 m
+  away (50 s).
+- An offline unit loads on that player's node.
+- A simulated unit is granted to that player's node unless a player of the owner's node may reach it within 20 s (or
+  10%) of that. The owner flips it as soon as the shadow holds a state, the way `flip.auto` does. A grant not flipped
+  within 60 s is withdrawn.
 - A simulated unit with no player within 1.5 x `unit.wakeMeters` for `unit.idleSeconds` is unloaded.
 - A unit with a seated player is neither granted nor unloaded: the flip doesn't move a client yet (SE-2861).
 - A fast player counts for none of these until it slows down (SE-2899): one whose partition is fast (T-0292), or one
@@ -242,11 +246,22 @@ is and whether a player sits in it, once a second in its heartbeat.
   (`FastMotionTracker`, over `fast.enterMps`) and reports it with the unit's place. A ship in a trade lane so wakes no
   unit along its way and pulls none to its node.
 
+Placement spreads units over the nodes of a player's host (SE-2913, `unit.spread`). Only a unit the player may reach
+soon has to be on the player's node: one within the player's near range, `unit.nearMeters` or the player's speed times
+`unit.nearSeconds`, whichever is larger. A unit farther out goes to the node of the player's host with the fewest
+units, and the player's node keeps its ghost, so the player still sees it and can shoot it. It stays on any node of
+that host until the player comes within the near range, then flips to the player's node. Between the near range and
+10% (at least 200 m) beyond it nothing moves, so a unit doesn't flip back and forth at the edge. A unit still loads on
+the player's node first and moves on from there: that flip leaves the player's node its ghost. Nodes on other hosts
+never get spread units, so a spread adds no latency beyond the local network.
+
 Placement is paced (SE-2913). Each node has at most `unit.maxPendingMoves` grants in flight and takes as many loads
 per pass, the units nearest to a player first. A rotation that moved a player's partition once granted all 214 units
 around it in one pass; the shadow streams and flips starved both nodes, the old node missed its lease and the world
-froze for the player. No unit goes to a retiring node, an idle unit of a retiring node unloads at once, and a retiring
-node closes only once its units moved or unloaded (at most 3 minutes later).
+froze for the player. No unit goes to a retiring node. A retiring node's unit goes to the node of a player within
+`unit.wakeMeters` and unloads otherwise; one near a player of the retiring node itself waits for that player's partition
+to move. The node closes once its units are gone, or after 5 minutes; units left on it then count as lost and the
+Registry reassigns them.
 
 A unit loads without waking resting physics (SE-2898, `unit.keepAsleep`). Havok adds every body awake, and an awake
 body wakes every sleeping body it touches, so each load near a field of resting grids woke the whole field. Now the
@@ -325,6 +340,9 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
 | `unit.maxPendingMoves` | 8 | placement's grants in flight to one node, and loads on one node per pass, at most |
+| `unit.spread` | true | spread units beyond a player's near range over the nodes of the player's host |
+| `unit.nearMeters` | 500 | the smallest near range of a player |
+| `unit.nearSeconds` | 10 | the near range grows to the player's speed times this |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |

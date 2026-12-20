@@ -3,7 +3,7 @@ namespace ClusterRegistry;
 /// <summary>SE-2881: placement v1's rule (<see cref="DirectGateway.DecideUnit"/>), one case per decision.</summary>
 internal static partial class SelfTest
 {
-    private static DirectGateway.PlayerPlace Player(string node, double x) =>
+    private static DirectGateway.PlayerPlace Player(string node, double x, double speed = 0) =>
         new(
             node,
             new PartitionInfo(
@@ -11,7 +11,7 @@ internal static partial class SelfTest
                 1,
                 false,
                 new PartitionSphere(x, 0, 0, 1),
-                0,
+                speed,
                 [76561198000000001UL]
             )
         );
@@ -151,6 +151,109 @@ internal static partial class SelfTest
             DirectGateway.DecidePinned(PlacedRow(), "gone", null, served).Move
                 == DirectGateway.UnitMove.None,
             "a pin to a node that does not serve moves nothing"
+        );
+
+        // SE-2913: of the players in range, the one that may reach the unit first gets it.
+        UnitAssert(
+            Decide(PlacedRow(), here, [Player("one", 500), Player("two", 2000, 300)])
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "a player racing in (7 s away) takes the unit from a parked one 500 m away (50 s)"
+        );
+        UnitAssert(
+            Decide(PlacedRow(), here, [Player("one", 200), Player("two", 2000, 300)]).Move
+                == DirectGateway.UnitMove.None,
+            "a parked player 200 m away (20 s) keeps the unit against one 7 s away (hysteresis)"
+        );
+        UnitAssert(
+            Decide(PlacedRow(), here, [Player("one", 2000), Player("two", 6000, 1000)]).Move
+                == DirectGateway.UnitMove.None,
+            "a fast player beyond wakeMeters does not take the unit"
+        );
+
+        // SE-2913: a retiring node's unit leaves it.
+        DirectGateway.UnitDecision Retiring(DirectGateway.PlayerPlace[] players) =>
+            DirectGateway.DecideUnit(
+                PlacedRow(),
+                here,
+                null,
+                players,
+                served,
+                5000,
+                null,
+                idle,
+                true
+            );
+        UnitAssert(
+            Retiring([Player("two", 4000)]) is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "a retiring node's unit goes to another node's player within range, without hysteresis"
+        );
+        UnitAssert(
+            Retiring([Player("two", 6000)]).Move == DirectGateway.UnitMove.Unload,
+            "a retiring node's unit at the edge of a player's range unloads"
+        );
+        UnitAssert(
+            Retiring([]).Move == DirectGateway.UnitMove.Unload,
+            "a retiring node's unit with no player near unloads at once"
+        );
+        UnitAssert(
+            Retiring([Player("one", 100)]).Move == DirectGateway.UnitMove.None,
+            "a retiring node's unit near that node's own player waits for its partition to move"
+        );
+
+        // SE-2913: units beyond a player's near range spread over the nodes of the player's host.
+        var spread = new UnitSpread(
+            player => player == "one" ? "two" : "one",
+            (_, _) => true,
+            500,
+            10
+        );
+        DirectGateway.UnitDecision Spread(UnitRow row, DirectGateway.PlayerPlace[] players) =>
+            DirectGateway.DecideUnit(
+                row,
+                here,
+                null,
+                players,
+                served,
+                5000,
+                null,
+                idle,
+                false,
+                spread
+            );
+        UnitAssert(
+            Spread(PlacedRow(), [Player("one", 2000)])
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "a unit beyond its player's near range moves to another node of the player's host"
+        );
+        UnitAssert(
+            Spread(PlacedRow("two"), [Player("one", 2000)]).Move == DirectGateway.UnitMove.None,
+            "a spread unit stays on its node while its player is beyond the near range"
+        );
+        UnitAssert(
+            Spread(PlacedRow("two"), [Player("one", 300)])
+                is { Move: DirectGateway.UnitMove.Grant, Node: "one" },
+            "a spread unit comes to its player's node once inside the near range"
+        );
+        UnitAssert(
+            Spread(PlacedRow(), [Player("one", 600)]).Move == DirectGateway.UnitMove.None,
+            "a unit just past the near range stays (hysteresis)"
+        );
+        UnitAssert(
+            DirectGateway
+                .DecideUnit(
+                    PlacedRow(),
+                    here,
+                    null,
+                    [Player("one", 2000)],
+                    served,
+                    5000,
+                    null,
+                    idle,
+                    false,
+                    null
+                )
+                .Move == DirectGateway.UnitMove.None,
+            "without the spread a unit stays on its player's node"
         );
 
         // SE-2913: placement's pace.

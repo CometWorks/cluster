@@ -35,6 +35,54 @@ internal sealed partial class DirectGateway
     /// <summary>One decision per unit this often at most: a flip or a load takes a few seconds to show in the reports.</summary>
     private static readonly TimeSpan UnitDecisionSpacing = TimeSpan.FromSeconds(10);
 
+    private bool UnitSpreadOn =>
+        _registry != null
+        && _registry.HandoverConfig().Values.TryGetValue("unit.spread", out string? value)
+        && bool.TryParse(value, out bool on)
+        && on;
+
+    /// <summary>SE-2913: units per node this pass (simulated plus granted to it), for the spread's least-loaded pick.</summary>
+    private readonly Dictionary<string, int> _spreadUnits = [];
+
+    private UnitSpread Spread(
+        GatewayRegistry registry,
+        UnitRow[] rows,
+        HashSet<string> served,
+        HashSet<string> retiring
+    )
+    {
+        var hosts = registry
+            .Nodes()
+            .Where(node => node.Role == NodeRole.Regular && !node.Spare)
+            .ToDictionary(node => node.Node, node => node.Host ?? "");
+        _spreadUnits.Clear();
+        foreach (UnitRow row in rows.Where(row => !row.Offline))
+        {
+            string at = row.Grant?.Target.Node ?? row.Owner.Node;
+            _spreadUnits[at] = _spreadUnits.GetValueOrDefault(at) + 1;
+        }
+        string[] candidates =
+        [
+            .. hosts.Keys.Where(node => served.Contains(node) && !retiring.Contains(node)),
+        ];
+        bool SameHost(string a, string b) =>
+            hosts.TryGetValue(a, out string? x)
+            && x != ""
+            && hosts.TryGetValue(b, out string? y)
+            && x == y;
+        return new UnitSpread(
+            player =>
+                candidates
+                    .Where(node => node != player && SameHost(node, player))
+                    .OrderBy(node => _spreadUnits.GetValueOrDefault(node))
+                    .ThenBy(node => node, StringComparer.Ordinal)
+                    .FirstOrDefault(),
+            SameHost,
+            OfflineConfig("unit.nearMeters", 500),
+            OfflineConfig("unit.nearSeconds", 10)
+        );
+    }
+
     // A boolean key ("true"/"false", ClusterConfig's defaults); OfflineConfig reads numbers only.
     private bool UnitPlacementOn =>
         _registry != null
@@ -88,6 +136,7 @@ internal sealed partial class DirectGateway
             .GroupBy(row => row.Grant!.Target.Node)
             .ToDictionary(group => group.Key, group => group.Count());
         var pacer = new UnitMovePacer(cap, retiring, pending);
+        UnitSpread? spread = UnitSpreadOn ? Spread(registry, rows, served, retiring) : null;
         foreach (UnitRow row in rows.OrderBy(row => PlayerGap(registry, row, players)))
         {
             if (
@@ -107,7 +156,22 @@ internal sealed partial class DirectGateway
                         idle,
                         now,
                         retiring,
-                        pacer.Admit
+                        decision =>
+                        {
+                            if (!pacer.Admit(decision))
+                                return false;
+                            if (
+                                spread != null
+                                && decision is { Move: UnitMove.Grant, Node: { } to }
+                            )
+                            {
+                                _spreadUnits[to] = _spreadUnits.GetValueOrDefault(to) + 1;
+                                _spreadUnits[row.Owner.Node] =
+                                    _spreadUnits.GetValueOrDefault(row.Owner.Node) - 1;
+                            }
+                            return true;
+                        },
+                        spread
                     ) is
                     { } decision
                 )
@@ -155,7 +219,8 @@ internal sealed partial class DirectGateway
         TimeSpan idle,
         DateTime now,
         HashSet<string> retiring,
-        Func<UnitDecision, bool> admit
+        Func<UnitDecision, bool> admit,
+        UnitSpread? spread
     )
     {
         TimeSpan? idleFor = _unitIdleSince.TryGetValue(row.Unit, out DateTime since)
@@ -171,14 +236,9 @@ internal sealed partial class DirectGateway
                 served,
                 wake,
                 idleFor,
-                idle
-            );
-        // SE-2913: an idle unit of a retiring node unloads now, so the node can close.
-        if (decision.Move == UnitMove.Idle && retiring.Contains(row.Owner.Node) && pin == null)
-            decision = new UnitDecision(
-                UnitMove.Unload,
-                null,
-                $"its node {row.Owner.Node} retires"
+                idle,
+                retiring.Contains(row.Owner.Node),
+                spread
             );
         if (!admit(decision))
             return null;
@@ -221,15 +281,17 @@ internal sealed partial class DirectGateway
         ISet<string> served,
         double wake,
         TimeSpan? idleFor,
-        TimeSpan idle
+        TimeSpan idle,
+        bool ownerRetiring = false,
+        UnitSpread? spread = null
     )
     {
         if (row.Offline)
         {
             if (row.Sphere is not [var x, var y, var z, var r])
                 return default;
-            (PlayerPlace? near, double gap) = Nearest(players, x, y, z, r, _ => true);
-            return near is { } player && gap < wake
+            (PlayerPlace? near, double gap, _) = Soonest(players, x, y, z, r, _ => true, wake);
+            return near is { } player
                 ? new UnitDecision(UnitMove.Load, player.Node, $"a player {gap:F0} m away")
                 : default;
         }
@@ -253,6 +315,47 @@ internal sealed partial class DirectGateway
             at.Radius,
             _ => true
         );
+        // SE-2913: of the players within wakeMeters, the unit goes to the one that may reach it first.
+        (PlayerPlace? soonest, double soonGap, double soonSeconds) = Soonest(
+            players,
+            at.X,
+            at.Y,
+            at.Z,
+            at.Radius,
+            _ => true,
+            wake
+        );
+        if (soonest != null)
+            (nearest, nearestGap) = (soonest, soonGap);
+        // SE-2913: a retiring node's unit leaves it: to the node of a player within wakeMeters, else to the Registry. A
+        // unit at the edge of a player's range used to stay, and the node closed with it after the drain's patience.
+        // A unit near a player of the retiring node itself waits for that player's partition to move first.
+        if (ownerRetiring && !at.Aboard)
+        {
+            if (nearest is not { } near || nearestGap >= 1.5 * wake)
+                return new UnitDecision(
+                    UnitMove.Unload,
+                    null,
+                    $"its node {row.Owner.Node} retires"
+                );
+            if (near.Node == row.Owner.Node)
+                return default;
+            string heir =
+                spread is { } across && nearestGap >= across.NearOf(near)
+                    ? across.Target(near.Node) ?? near.Node
+                    : near.Node;
+            return nearestGap < wake
+                ? new UnitDecision(
+                    UnitMove.Grant,
+                    heir,
+                    $"its node {row.Owner.Node} retires, its player is {nearestGap:F0} m away"
+                )
+                : new UnitDecision(
+                    UnitMove.Unload,
+                    null,
+                    $"its node {row.Owner.Node} retires, no player within {wake:F0} m"
+                );
+        }
         if (nearest is not { } closest || nearestGap >= 1.5 * wake)
         {
             if (at.Aboard)
@@ -265,24 +368,47 @@ internal sealed partial class DirectGateway
                 )
                 : new UnitDecision(UnitMove.Idle);
         }
+        // SE-2913: only a unit the player may reach soon has to be on the player's node; a ghost there is enough for the
+        // rest. Beyond the player's near range (unit.nearMeters, or its speed times unit.nearSeconds) a unit goes to the
+        // node on the player's host with the fewest units, and stays on any node of that host. It still loads on the
+        // player's node first: the flip away leaves that node the unit's ghost, which a direct load elsewhere would not.
+        if (spread is { } s && !at.Aboard)
+        {
+            double near = s.NearOf(closest);
+            if (nearestGap >= near + Math.Max(200, 0.1 * near))
+            {
+                if (row.Owner.Node != closest.Node && s.SameHost(row.Owner.Node, closest.Node))
+                    return default;
+                return s.Target(closest.Node) is { } target && target != row.Owner.Node
+                    ? new UnitDecision(
+                        UnitMove.Grant,
+                        target,
+                        $"its player is {nearestGap:F0} m away, beyond its near range of {near:F0} m"
+                    )
+                    : default;
+            }
+            if (nearestGap >= near)
+                return default;
+        }
         if (closest.Node == row.Owner.Node || at.Aboard || nearestGap >= wake)
             return default;
-        (_, double ownGap) = Nearest(
+        (_, double ownGap, double ownSeconds) = Soonest(
             players,
             at.X,
             at.Y,
             at.Z,
             at.Radius,
-            p => p.Node == row.Owner.Node
+            p => p.Node == row.Owner.Node,
+            double.MaxValue
         );
-        // Hysteresis: a player of the owner's node about as near keeps the unit where it is.
-        if (ownGap < nearestGap + Math.Max(200, 0.1 * wake))
+        // Hysteresis: a player of the owner's node that may reach the unit about as soon keeps it where it is.
+        if (ownSeconds < soonSeconds + Math.Max(UnitContactHysteresisSeconds, 0.1 * soonSeconds))
             return default;
         return new UnitDecision(
             UnitMove.Grant,
             closest.Node,
-            $"its player is {nearestGap:F0} m away, {row.Owner.Node}'s "
-                + (ownGap == double.MaxValue ? "none" : ownGap.ToString("F0") + " m")
+            $"its player is {nearestGap:F0} m and {soonSeconds:F0} s away, {row.Owner.Node}'s "
+                + (ownGap == double.MaxValue ? "none" : $"{ownGap:F0} m and {ownSeconds:F0} s")
         );
     }
 
@@ -385,6 +511,46 @@ internal sealed partial class DirectGateway
 
     /// <summary>The nearest player and its gap to a sphere: centers apart minus both radii, by member when the
     /// partition reports its members.</summary>
+    /// <summary>SE-2913: the slowest closing speed time to contact counts with, in m/s (a player on foot or jetpack).</summary>
+    internal const double UnitMinClosingSpeed = 10;
+
+    /// <summary>SE-2913: a unit stays with its owner's player unless another may reach it this much sooner, or 10%.</summary>
+    internal const double UnitContactHysteresisSeconds = 20;
+
+    /// <summary>
+    /// SE-2913: of the players <paramref name="which"/> selects within <paramref name="maxGap"/> of the unit, the one with
+    /// the shortest time to contact: the gap over the player's speed (the partition's fastest member, at least
+    /// <see cref="UnitMinClosingSpeed"/>). The reports carry no headings, so this is the time if the player heads
+    /// straight for the unit; a tie (both inside the unit's reach) goes to the nearer.
+    /// </summary>
+    private static (PlayerPlace? Player, double Gap, double Seconds) Soonest(
+        IReadOnlyList<PlayerPlace> players,
+        double x,
+        double y,
+        double z,
+        double radius,
+        Func<PlayerPlace, bool> which,
+        double maxGap
+    )
+    {
+        (PlayerPlace? Player, double Gap, double Seconds) best = (
+            null,
+            double.MaxValue,
+            double.MaxValue
+        );
+        foreach (PlayerPlace player in players.Where(which))
+        {
+            double gap = Nearest([player], x, y, z, radius, _ => true).Gap;
+            if (gap >= maxGap)
+                continue;
+            double seconds =
+                Math.Max(0, gap) / Math.Max(UnitMinClosingSpeed, player.Partition.MaxMemberSpeed);
+            if (seconds < best.Seconds || (seconds == best.Seconds && gap < best.Gap))
+                best = (player, gap, seconds);
+        }
+        return best;
+    }
+
     private static (PlayerPlace? Player, double Gap) Nearest(
         IReadOnlyList<PlayerPlace> players,
         double x,
@@ -450,4 +616,20 @@ internal sealed class UnitMovePacer(int cap, ISet<string> retiring, Dictionary<s
         counts[target] = count + 1;
         return true;
     }
+}
+
+/// <summary>
+/// SE-2913: placement spreads units a player cannot reach soon over the nodes of the player's host. <c>Target</c> is
+/// the node of a player's host with the fewest units, other than the player's own (null: none); <c>SameHost</c> tells
+/// whether two nodes share a host (no extra latency between them).
+/// </summary>
+internal sealed record UnitSpread(
+    Func<string, string?> Target,
+    Func<string, string, bool> SameHost,
+    double NearMeters,
+    double NearSeconds
+)
+{
+    internal double NearOf(DirectGateway.PlayerPlace player) =>
+        Math.Max(NearMeters, player.Partition.MaxMemberSpeed * NearSeconds);
 }

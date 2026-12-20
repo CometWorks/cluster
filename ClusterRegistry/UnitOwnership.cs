@@ -514,12 +514,13 @@ internal sealed partial class GatewayRegistry
                 row.Tell.Add(new UnitTell(to, owner.Node, epoch));
     }
 
-    /// <summary>A node the Registry has declared lost: Dead, gone, or registered again under a new epoch (a restarted
-    /// process knows nothing of the unit).</summary>
+    /// <summary>A node the Registry has declared lost: Dead, retired (Empty: the launcher stops it), gone, or
+    /// registered again under a new epoch (a restarted process knows nothing of the unit). SE-2913: a node retired with
+    /// units still on it (the drain's patience ran out) left them owned by an Empty node, and nobody simulated them.</summary>
     private bool UnitNodeLost(UnitNode node) =>
         !_state.Nodes.TryGetValue(node.Node, out NodeRegistration? row)
         || row.Epoch != node.Epoch
-        || row.State == NodeState.Dead;
+        || row.State is NodeState.Dead or NodeState.Empty;
 
     private UnitNode? LiveUnitNode(string node) =>
         _state.Nodes.TryGetValue(node, out NodeRegistration? row)

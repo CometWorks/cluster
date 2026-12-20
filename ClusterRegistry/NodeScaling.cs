@@ -389,7 +389,7 @@ internal sealed partial class DirectGateway
     /// every join/settle deferral; then closes a retiring node that owns nothing. Returns the retiring set.
     /// </summary>
     /// <summary>SE-2913: how long a retiring node waits for its units before it closes anyway.</summary>
-    private static readonly TimeSpan UnitDrainPatience = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan UnitDrainPatience = TimeSpan.FromMinutes(5);
 
     private readonly Dictionary<string, DateTime> _retiringUnitsSince = [];
 
