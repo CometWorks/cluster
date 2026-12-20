@@ -63,7 +63,8 @@ public static class MySpaceRespawnComponentRespawnRequestPatch
     }
 }
 
-/// <summary>Normal server respawn choices omit the guest landing, including native automatic respawn.</summary>
+/// <summary>Normal server respawn choices omit the guest landing, including native automatic respawn, and rooms that
+/// can't take a respawn on this node (SE-2911).</summary>
 [HarmonyPatch(
     typeof(MySpaceRespawnComponent),
     nameof(MySpaceRespawnComponent.GetAvailableRespawnPoints)
@@ -78,7 +79,11 @@ public static class MySpaceRespawnComponentAvailablePointsPatch
         if (!Sync.IsServer || !ClusterRuntime.IsClustered || ClusterRuntime.IsWorldAuthority)
             return;
         long lobbyGrid = AdminSafeZones.LobbyRespawnGrid;
-        if (lobbyGrid != 0)
-            __result.List.RemoveAll(point => point.MedicalRoomGridId == lobbyGrid);
+        // SE-2911: a room on a ghost, a shadow or a unit stopped here can't take a respawn on this node. The World
+        // Authority's list has the unit's room, which summons the unit here first.
+        __result.List.RemoveAll(point =>
+            lobbyGrid != 0 && point.MedicalRoomGridId == lobbyGrid
+            || UnitRespawns.NotSimulatedHere(point.MedicalRoomGridId)
+        );
     }
 }

@@ -14259,7 +14259,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// /registry/units/save?unit= (the body, its stamp in X-Unit-Stamp). SE-2880 offline units: POST
     /// /registry/units/unload?unit= and /load?unit=&amp;node=; a parked unit's save carries its offline profiles after the
     /// body (profiles= their length, X-Unit-Profiles on the GET) and its sphere (x, y, z, r). Create, grant, withdraw,
-    /// unload and load are placement's and the tests'.
+    /// unload and load are placement's and the tests'. SE-2911 respawns: POST /registry/units/summon?unit=&amp;node=
+    /// (a respawn at the unit's medical room), POST /registry/units/respawns?node= (the owner's points of its units) and
+    /// GET /registry/units/respawns (every unit's points, for the World Authority).
     /// </summary>
     private void HandleUnits(HttpListenerContext context, string path)
     {
@@ -14311,6 +14313,37 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             case ("unload", "POST"):
                 WriteJson(context, 200, new { unload = registry.UnloadUnit(Unit()) });
                 return;
+            case ("summon", "POST"):
+            {
+                // SE-2911: a respawn at a medical room of the unit; placement brings it to node=.
+                string node = Required(context, "node");
+                WriteJson(
+                    context,
+                    200,
+                    new
+                    {
+                        unit = Unit(),
+                        node,
+                        until = SummonUnit(Unit(), node),
+                    }
+                );
+                return;
+            }
+            case ("respawns", "GET"):
+                WriteJson(context, 200, registry.UnitRespawns());
+                return;
+            case ("respawns", "POST"):
+            {
+                // SE-2911: the owner's points of each unit it simulates, [{"unit":..,"points":"[...]"}].
+                string node = Required(context, "node");
+                GatewayRegistry.UnitRespawnReport[] reports =
+                    ReadJson<GatewayRegistry.UnitRespawnReport[]>(context) ?? [];
+                int kept = reports.Count(report =>
+                    registry.ReportUnitRespawns(node, report.Unit, report.Points)
+                );
+                WriteJson(context, 200, new { kept });
+                return;
+            }
             case ("load", "POST"):
                 WriteJson(context, 200, registry.LoadUnit(Unit(), Required(context, "node")));
                 return;

@@ -263,6 +263,32 @@ Placement unloads it (`POST /registry/units/unload?unit=`) and loads it again on
 
 A later save of the unit carries no profiles, so the credit applies only to the interval since the park.
 
+## Respawning in a unit
+
+A unit's grids are in no partition, so the partitions' respawn lists never had their medical rooms and survival kits
+(SE-2911). A respawn at one of them waited on the respawn screen until the node gave up after 5 minutes, silently. A
+converted world was worse: its offline partitions still listed the rooms that had moved into units, and a respawn there
+loaded a partition that no longer held the room.
+
+- The node that simulates a unit reports the unit's respawn points to the Registry
+  (`POST /registry/units/respawns?node=`) when they change, and a change of only positions and oxygen levels at most
+  once a minute. The Registry keeps them on the unit row, from the owner only, and an offline unit keeps the points
+  its owner last reported. The converter seeds them: the points the offline partition captured, else one per medical
+  room or survival kit in the save, counted as working.
+- The World Authority reads every unit's points (`GET /registry/units/respawns`) every 5 s and lists them with the
+  offline partitions' points, origin `unit:ID`. A registry in unit format 1 drops an offline partition's points whose
+  grid is no longer a member, so an already converted world stops listing moved rooms.
+- A node leaves a room on a ghost, a shadow or a unit stopped there out of its own list; the World Authority's list has
+  it.
+- A respawn the World Authority places in `unit:ID` respawns at once when the player's node simulates the unit.
+  Otherwise the node summons it (`POST /registry/units/summon?unit=&node=`): placement holds the unit on that node
+  like a pin for `unit.summonSeconds`, loading it there if it is offline or granting it there if another node has it.
+  The request stays pending and is retried every second until the unit is simulated here.
+- A pending respawn ends with the respawn screen shown again and a chat line, so the player can pick another point,
+  when the unit hasn't come for `respawns.unitWaitSeconds`, or when the World Authority has refused it ("Respawn point
+  is unavailable", "is not working", "has no oxygen", "access denied") for `respawns.refusalGraceSeconds`. A manual
+  pin wins over a summons.
+
 ## Placement
 
 With `unit.placement` on, the Gateway places units on every automatic balance pass (SE-2881,
@@ -403,6 +429,9 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `unit.moveCostUs` | 150000 | a move's cost on the receiving node, us |
 | `unit.moveHorizonSeconds` | 120 | a unit moves only when its load over this many seconds pays for the move |
 | `unit.moveCostOtherHost` | 4 | the move cost's factor to another host of the region |
+| `unit.summonSeconds` | 90 | a unit summoned for a respawn stays on the player's node this long, like a pin (Registry) |
+| `respawns.unitWaitSeconds` | 60 | a respawn waiting for its unit to come to the node is given up after this |
+| `respawns.refusalGraceSeconds` | 20 | a respawn the World Authority keeps refusing is given up after this |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
@@ -428,6 +457,8 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
 | `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=`, `/load?unit=&node=` | Registry | the unit rows, for placement and tests |
 | `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
+| `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room: placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}` |
+| `POST /registry/units/respawns?node=`, `GET /registry/units/respawns` | Registry | the owner's respawn points of its units (`[{unit, points}]`, points the ClusterRespawnPoint[] JSON), and every unit's points for the World Authority |
 | `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere |
 
 ## Cost bench
