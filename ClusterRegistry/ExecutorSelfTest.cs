@@ -1031,6 +1031,159 @@ internal static partial class SelfTest
     }
 
     /// <summary>
+    /// SE-2931: two regions, eu (host-1, home) and us (region host host-us), each with its own hot spare. While eu's
+    /// spare is not ready, the due eu node waits instead of draining into the us spare; once eu's spare is ready, it
+    /// takes the node's place. Red before SE-2931: the us spare was taken, moving eu's partitions to the us region
+    /// (two-region rehearsal 2026-12-20).
+    /// </summary>
+    private static void TestManagedRotationRegion()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("managed-rotation-region: " + what);
+        }
+        string root = Path.Combine(
+            Path.GetTempPath(),
+            "cluster-managed-rotation-region-" + Guid.NewGuid()
+        );
+        DateTimeOffset now = DateTimeOffset.UnixEpoch;
+        (string Node, string Host, bool Spare)[] slots =
+        [
+            ("r1", "host-1", false),
+            ("r2", "host-1", false),
+            ("s1", "host-1", true),
+            ("u1", "host-us", false),
+            ("su", "host-us", true),
+        ];
+        string Endpoint(string node) =>
+            "127.0.0.1:" + (28440 + Array.FindIndex(slots, x => x.Node == node));
+        var deployment = new ManagedDeployment(
+            "deployment-1",
+            Guid.NewGuid(),
+            [
+                .. slots.Select(x => new ManagedSlot(
+                    x.Node,
+                    x.Host,
+                    x.Node,
+                    Endpoint(x.Node),
+                    NodeRole.Regular,
+                    Spare: x.Spare
+                )),
+                new("wa", "host-1", "wa", "127.0.0.1:28449", NodeRole.WA),
+            ]
+        );
+        GatewayRegistry? registry = null;
+        try
+        {
+            registry = new GatewayRegistry(
+                root,
+                Admission,
+                () => now,
+                TimeSpan.FromSeconds(10),
+                managedDeployment: deployment
+            );
+            registry.RegionLinkHosts = new Dictionary<string, double>(
+                StringComparer.OrdinalIgnoreCase
+            )
+            {
+                ["host-us"] = 240,
+            };
+            var requests = new[] { "host-1", "host-us" }
+                .Select(host => new Admin.ExecutorPollRequest(
+                    host,
+                    "executor-" + host,
+                    Guid.NewGuid(),
+                    null,
+                    1,
+                    []
+                )
+                {
+                    DeploymentRevision = deployment.Revision,
+                })
+                .ToArray();
+            for (int i = 0; i < requests.Length; i++)
+                requests[i] = requests[i] with { Lease = registry.PollExecutor(requests[i]).Lease };
+            foreach ((string node, _, _) in slots)
+                Register(registry, node, Endpoint(node), Guid.NewGuid());
+            registry.RegisterNode(
+                Join("wa", "127.0.0.1:28449", Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                }
+            );
+            bool s1Ready = true;
+            string? Tick(int seconds)
+            {
+                for (int second = 0; second < seconds; second++)
+                {
+                    now = now.AddSeconds(1);
+                    foreach (
+                        NodeRegistration node in registry!
+                            .Nodes()
+                            .Where(x => x.State is NodeState.Active or NodeState.Closed)
+                    )
+                        registry.Heartbeat(
+                            node.Node,
+                            node.Epoch,
+                            [],
+                            serving: node.Node != "s1" || s1Ready,
+                            deploymentRevision: deployment.Revision,
+                            configurationVerified: true
+                        );
+                    if (second % 5 == 0)
+                        for (int i = 0; i < requests.Length; i++)
+                        {
+                            requests[i] = requests[i] with
+                            {
+                                Sequence = requests[i].Sequence + 1,
+                                Reports = [],
+                            };
+                            registry.PollExecutor(requests[i]);
+                        }
+                    bool idle = registry.RetiringNodes().Length == 0;
+                    registry.NodeControlPass();
+                    if (idle && registry.RetiringNodes() is [string started])
+                        return started;
+                }
+                return null;
+            }
+            Tick(1);
+            Check(
+                registry.Lifecycle().Phase == ClusterPhase.Serving,
+                "the cluster serves: " + registry.Lifecycle().Phase
+            );
+            // eu's spare stops reporting itself serving (as a spare still loading its world does).
+            s1Ready = false;
+            Tick(1);
+            registry.SetHandoverConfig(
+                new Dictionary<string, string?> { [GatewayRegistry.RotationLifetimeKey] = "300" }
+            );
+            string? recycled = Tick(400);
+            Check(
+                recycled == null,
+                $"no recycle while eu's spare is not ready, though the us spare is: {recycled} recycled, "
+                    + $"spare s1 {(registry.Nodes().Single(x => x.Node == "s1").Spare ? "kept" : "taken")}, "
+                    + $"su {(registry.Nodes().Single(x => x.Node == "su").Spare ? "kept" : "taken")}"
+            );
+            s1Ready = true;
+            recycled = Tick(10);
+            Check(
+                recycled is "r1" or "r2"
+                    && registry.PreferredDrainReceiver(recycled) == "s1"
+                    && registry.Nodes().Single(x => x.Node == "su").Spare,
+                $"once eu's spare is ready, it takes the eu node's place: {recycled} recycled"
+            );
+            registry.Flush();
+        }
+        finally
+        {
+            registry?.Dispose();
+            Directory.Delete(root, true);
+        }
+    }
+
+    /// <summary>
     /// SE-214: a managed node the Registry declares Dead while its host still reports the process running (hung, not
     /// crashed) gets a fenced Kill of exactly that incarnation; Gone clears it and the slot respawns after the backoff.
     /// A crash, a node the host knows no epoch of, and a held lease plan no kill, and a second hang backs off longer.
