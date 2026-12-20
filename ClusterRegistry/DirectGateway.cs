@@ -8272,6 +8272,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
+                && path.StartsWith("/registry/unit-copies", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                HandleUnitCopies(context, path); // SE-2942
+                return;
+            }
+            if (
+                _registry != null
                 && path.StartsWith("/registry/units", StringComparison.OrdinalIgnoreCase)
             )
             {
@@ -9285,7 +9293,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     200,
                     _registry.ReplicaWork(
                         Required(context, "node"),
-                        long.Parse(Required(context, "epoch"))
+                        long.Parse(Required(context, "epoch")),
+                        context.Request.QueryString["units"] == "1"
                     )
                 );
                 return;

@@ -4967,6 +4967,9 @@ internal sealed partial class PartitionPersistence
                         empty = m_owned.Count == 0;
                     lock (m_drainSaves)
                         empty &= m_drainSaves.Count == 0;
+                    // SE-2942: and every unit this node simulates is saved with its final state.
+                    if (empty && !GhostGrids.FinalSavesWritten())
+                        empty = false;
                     if (empty)
                     {
                         Post(
@@ -5552,10 +5555,13 @@ internal sealed partial class PartitionPersistence
                 + Uri.EscapeDataString(m_node)
                 + "&epoch="
                 + m_nodeEpoch.ToString(CultureInfo.InvariantCulture)
+                + "&units=1" // SE-2942: unit save copies too
         );
         JsonElement directive = work.RootElement.EnumerateArray().FirstOrDefault();
         if (directive.ValueKind == JsonValueKind.Undefined)
             return false;
+        if (directive.TryGetProperty("Unit", out JsonElement unitCopy) && unitCopy.GetInt64() != 0)
+            return ReplicateUnit(client, directive);
         JsonElement id = directive.GetProperty("SaveId");
         ulong partition = id.GetProperty("Partition").GetUInt64();
         uint generation = checked((uint)id.GetProperty("Generation").GetInt64()),

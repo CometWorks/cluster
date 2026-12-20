@@ -302,6 +302,7 @@ public static class ClusterNet
                 || p.StartsWith("/registry/replicas", StringComparison.Ordinal)
                 || p.StartsWith("/registry/deletions", StringComparison.Ordinal)
                 || p.StartsWith("/registry/global-saves", StringComparison.Ordinal)
+                || p.StartsWith("/registry/unit-copies", StringComparison.Ordinal)
                 || p == "/registry/grants"
             )
                 return "R5";
