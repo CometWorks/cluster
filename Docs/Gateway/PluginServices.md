@@ -46,7 +46,9 @@ cluster v1.0.3 do not supply these services.
 Runtime context reports observed WA and owned partition generations, and notifies plugins
 when those observations change. A unit this node simulates counts as an owned partition under its unit id at its
 unit epoch (SE-2945), so `PartitionAcquired`/`PartitionLost` and `Partition` targets keep working for plugins built
-before PluginSdk contract 1.5. PluginStats publishes ownership changes and current
+before PluginSdk contract 1.5. With 1.5 the context also lists `OwnedUnits`, `UnitAcquired`/`UnitLost` come before the
+partition events they repeat, a `Unit` target resolves and fences the unit's owner, and `LocateEntity` names the unit
+in `Unit`. The cluster requires contract 1.5. PluginStats publishes ownership changes and current
 ownership counts/generation without making those observations a substitute for Registry fences.
 
 Authenticated, correlated requests rejected by a changed ownership fence receive `Fenced`;

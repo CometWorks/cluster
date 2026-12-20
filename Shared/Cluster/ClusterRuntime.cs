@@ -653,6 +653,9 @@ public static class ClusterRuntime
                 // SE-2891: a unit this node simulates at the fence's generation (its epoch)
                 || UnitService.StateOf((long)fence.Target.Partition)
                     == (UnitNodeState.Sim, fence.Generation),
+            // SE-2945: PluginSdk 1.5's unit target.
+            PluginSdk.Clustering.PluginTargetKind.Unit => UnitService.StateOf(fence.Target.Unit)
+                == (UnitNodeState.Sim, fence.Generation),
             _ => false,
         };
     }

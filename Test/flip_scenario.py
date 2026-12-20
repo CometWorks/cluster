@@ -44,6 +44,9 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    checks next to them. One model the checks use gets a single convex hull without vertices, as the
                    crashed node's query had, and grids and asteroids sit at the broadphase corners. node-2 must live
                    through it, and the hull must be left out of the checks (CLUSTER_EMPTY_HULL_FIX=0: queried)
+  plugin-events    SE-2945: a plugin on each node sees the flip as UnitLost on node-1 and UnitAcquired on node-2, each
+                   followed by its deprecated PartitionLost/PartitionAcquired alias with the unit id; on node-2
+                   LocateEntity names the unit, and a Unit target and the Partition alias resolve node-2 at the grant
   lobby-move       SE-2945: an operator makes the station (a medical room on it) the lobby: lobby-set moves it to the
                    previewed site alone in its unit, confirmed by the unit's next save; the lobby reads unit, owner
                    node-1 and the landing at the medical room. Unloaded by hand, the lobby unit is loaded again within
@@ -89,6 +92,7 @@ CASES = [
     "offline-refused",
     "kill-parked",
     "placement-pin",
+    "plugin-events",
     "lobby-move",
     "keep-entity",
     "shadow-storm",
@@ -342,6 +346,88 @@ def last_runs(bench, name: str, grid: int) -> int:
 
 
 # ---------------------------------------------------------------------------- cases
+
+
+def plugin_events(bench, name: str) -> list:
+    """The test plugin's cluster events on ``name`` (the first call subscribes)."""
+    return node(bench, name, "/plugin-events", timeout=60)["events"]
+
+
+def case_plugin_events(bench, case: Case) -> None:
+    for name in (N1, N2):
+        plugin_events(bench, name)
+    # The context diff runs every 250 ms: let both subscriptions see one before the flip.
+    time.sleep(1.0)
+    grant = case.grant()
+    case.flip()
+    case.owner_is(N2)
+    unit = str(case.grid)
+
+    def seen(name: str, kind: str, field: str):
+        return next(
+            (
+                (i, e)
+                for i, e in enumerate(plugin_events(bench, name))
+                if e["kind"] == kind and e[field] == unit
+            ),
+            None,
+        )
+
+    acquired = wait_until(
+        lambda: seen(N2, "UnitAcquired", "unit"), 30, "UnitAcquired on node-2"
+    )
+    alias = wait_until(
+        lambda: seen(N2, "PartitionAcquired", "partition"),
+        30,
+        "PartitionAcquired on node-2",
+    )
+    lost = wait_until(lambda: seen(N1, "UnitLost", "unit"), 30, "UnitLost on node-1")
+    lost_alias = wait_until(
+        lambda: seen(N1, "PartitionLost", "partition"), 30, "PartitionLost on node-1"
+    )
+    bench.record("plugin-events", {n: plugin_events(bench, n) for n in (N1, N2)})
+    case.check(
+        "node-2 raised UnitAcquired at the grant, then its PartitionAcquired alias",
+        acquired[1]["generation"] == grant
+        and alias[1]["generation"] == grant
+        and acquired[0] < alias[0],
+        json.dumps([acquired, alias]),
+    )
+    case.check(
+        "node-1 raised UnitLost, then its PartitionLost alias",
+        lost[0] < lost_alias[0] and lost[1]["generation"] < grant,
+        json.dumps([lost, lost_alias]),
+    )
+    case.check(
+        "every unit event on the game thread",
+        all(
+            e["gameThread"]
+            for n in (N1, N2)
+            for e in plugin_events(bench, n)
+            if e["kind"].startswith("Unit")
+        ),
+    )
+    views = node(bench, N2, f"/plugin-views?entity={unit}&resolve={unit}&kind=unit")
+    case.check(
+        "node-2's LocateEntity: Local in the unit",
+        (views.get("placement") or {}).get("residence") == "Local"
+        and views["placement"].get("unit") == unit
+        and views["placement"].get("partition") == unit,
+        json.dumps(views.get("placement")),
+    )
+    alias_views = node(bench, N1, f"/plugin-views?resolve={unit}")
+    for label, owner in (
+        ("a Unit target", views.get("owner")),
+        ("the Partition alias", alias_views.get("owner")),
+    ):
+        case.check(
+            f"{label} resolves node-2 at the grant",
+            owner is not None
+            and owner["code"] == "Success"
+            and owner["node"] == N2
+            and owner["generation"] == grant,
+            json.dumps(owner),
+        )
 
 
 def admin(bench, path: str, method: str = "GET", body=None):

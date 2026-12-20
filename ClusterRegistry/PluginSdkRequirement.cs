@@ -88,12 +88,15 @@ internal static partial class SelfTest
                     (new Version(2, 4, 2, 1), true, null, false),
                     (new Version(2, 4, 3, 7), true, "1.0", false),
                     (new Version(2, 4, 3, 7), true, "1.1", false),
-                    (new Version(2, 4, 3, 7), true, "1.2", true),
-                    (new Version(2, 4, 3, 7), true, "1.4", true),
+                    (new Version(2, 4, 3, 7), true, "1.2", false),
+                    (new Version(2, 4, 3, 7), true, "1.4", false),
+                    // SE-2945: unit events and targets are PluginSdk 1.5 API.
+                    (new Version(2, 4, 3, 7), true, "1.5", true),
+                    (new Version(2, 4, 3, 7), true, "1.12", true),
                     (new Version(2, 4, 3, 7), true, "2.0", false),
                     (new Version(2, 4, 3, 7), true, "0.9", false),
                     (new Version(2, 4, 3, 7), true, "1", false),
-                    (new Version(2, 4, 3, 7), false, "1.2", false),
+                    (new Version(2, 4, 3, 7), false, "1.5", false),
                 }
             )
             {
