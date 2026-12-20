@@ -1235,6 +1235,128 @@ internal static partial class SelfTest
     }
 
     /// <summary>
+    /// SE-2934: the region link-loss hold under Quasar. Every node registers the same machine name (two Quasar hosts on
+    /// one machine, no CLUSTER_NODE_HOST); the region host id host-us comes only from the slots and the region relay.
+    /// A cut of host-us holds its nodes' leases inside the window and the Gateway holds their clients, while the eu
+    /// nodes keep heartbeating. Red before SE-2934: the window was looked up by the registered machine name, so none
+    /// opened, the us nodes were declared Dead and their partitions recovered on eu (two-region rehearsal 2026-12-20).
+    /// </summary>
+    private static void TestManagedRegionLinkLoss()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("managed-region-link-loss: " + what);
+        }
+        string root = Path.Combine(
+            Path.GetTempPath(),
+            "cluster-managed-region-link-loss-" + Guid.NewGuid()
+        );
+        DateTimeOffset now = DateTimeOffset.UnixEpoch;
+        (string Node, string Host)[] slots =
+        [
+            ("r1", "host-1"),
+            ("r2", "host-1"),
+            ("u1", "host-us"),
+            ("u2", "host-us"),
+        ];
+        string Endpoint(string node) =>
+            "127.0.0.1:" + (28460 + Array.FindIndex(slots, x => x.Node == node));
+        var deployment = new ManagedDeployment(
+            "deployment-1",
+            Guid.NewGuid(),
+            [
+                .. slots.Select(x => new ManagedSlot(
+                    x.Node,
+                    x.Host,
+                    x.Node,
+                    Endpoint(x.Node),
+                    NodeRole.Regular
+                )),
+                new("wa", "host-1", "wa", "127.0.0.1:28469", NodeRole.WA),
+            ]
+        );
+        TextWriter console = Console.Out;
+        Console.SetOut(TextWriter.Null);
+        GatewayRegistry? registry = null;
+        try
+        {
+            registry = new GatewayRegistry(
+                root,
+                Admission,
+                () => now,
+                TimeSpan.FromSeconds(10),
+                managedDeployment: deployment
+            );
+            // As the us region relay's id: the Quasar host id, never the machine name its nodes register.
+            registry.RegionLinkHosts = new Dictionary<string, double>(
+                StringComparer.OrdinalIgnoreCase
+            )
+            {
+                ["host-us"] = 240,
+            };
+            foreach ((string node, _) in slots)
+                registry.RegisterNode(
+                    Join(node, Endpoint(node), Guid.NewGuid()) with
+                    {
+                        Host = "ai",
+                    }
+                );
+            registry.RegisterNode(
+                Join("wa", "127.0.0.1:28469", Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                    Host = "ai",
+                }
+            );
+            // The us link is cut: only the eu nodes heartbeat, for well past the lease TTL.
+            for (int second = 0; second < 60; second++)
+            {
+                now = now.AddSeconds(1);
+                foreach (
+                    NodeRegistration node in registry
+                        .Nodes()
+                        .Where(x =>
+                            x.Node is not ("u1" or "u2")
+                            && x.State is NodeState.Active or NodeState.Closed
+                        )
+                )
+                    registry.Heartbeat(node.Node, node.Epoch, []);
+                registry.ExpireLeases();
+            }
+            Check(
+                Active(registry, "u1") && Active(registry, "u2"),
+                "the us nodes keep their leases inside host-us's window: "
+                    + string.Join(", ", registry.Nodes().Select(x => $"{x.Node} {x.State}"))
+            );
+            RegionLinkState link = registry.LinkLossStatus().Single();
+            Check(link is { Host: "host-us", State: "held" }, "host-us's window holds: " + link);
+            Check(
+                registry.LapsedHeldNodes().Order().SequenceEqual(["u1", "u2"]),
+                "exactly the us nodes are held: " + string.Join(", ", registry.LapsedHeldNodes())
+            );
+            Check(
+                registry.LinkLossHoldAt(Endpoint("u1")) == TimeSpan.FromSeconds(240)
+                    && registry.LinkLossHoldAt(Endpoint("r1")) == null,
+                "the Gateway holds the clients of a us node, not of an eu node"
+            );
+            NodeRegistration u1 = registry.Nodes().Single(x => x.Node == "u1");
+            Check(
+                registry.RegionHostOf(u1) == "host-us"
+                    && registry.RegionHostHoldSecondsFor(registry.RegionHostOf(u1)) == 240,
+                "a us node's heartbeat answer carries its region host's window"
+            );
+            registry.Flush();
+        }
+        finally
+        {
+            Console.SetOut(console);
+            registry?.Dispose();
+            Directory.Delete(root, true);
+        }
+    }
+
+    /// <summary>
     /// SE-214: a managed node the Registry declares Dead while its host still reports the process running (hung, not
     /// crashed) gets a fenced Kill of exactly that incarnation; Gone clears it and the slot respawns after the backoff.
     /// A crash, a node the host knows no epoch of, and a held lease plan no kill, and a second hang backs off longer.

@@ -135,7 +135,7 @@ internal sealed partial class GatewayRegistry
                 break;
             string hostKey =
                 (IsHostHolder(holder) ? HostOfHolder(holder) : null)
-                ?? _state.Nodes.GetValueOrDefault(holder)?.Host
+                ?? RegisteredHostOf(holder)
                 ?? "#" + holder;
             // Multi-host: the second copy must be on another host, as the replica queue counts it (Satisfied).
             if (multiHost && keep.Count == 1 && hosts.Contains(hostKey))

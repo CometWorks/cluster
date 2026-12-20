@@ -115,7 +115,7 @@ internal sealed partial class GatewayRegistry
         DateTimeOffset now = _clock();
         RefreshReplicaQueue(now);
         SaveRegistration? next = null;
-        string? host = _state.Nodes.GetValueOrDefault(node)?.Host;
+        string? host = RegisteredHostOf(node);
         foreach (ReplicaEntry entry in _replicaQueue)
         {
             if (EligibleReplica(entry.Save, node, host, now))
@@ -169,7 +169,7 @@ internal sealed partial class GatewayRegistry
                 name,
                 usable,
                 registration.State == NodeState.Closed,
-                registration.Host,
+                HostOfRow(registration),
                 usable
                     && registration.State == NodeState.Active
                     && registration.Role == NodeRole.Regular,
@@ -373,7 +373,7 @@ internal sealed partial class GatewayRegistry
             )
             {
                 usable++;
-                hosts.Add(_state.Nodes.GetValueOrDefault(holder)?.Host ?? "#" + holder);
+                hosts.Add(RegisteredHostOf(holder) ?? "#" + holder);
             }
         bool reserved =
             _replicaReservations.TryGetValue(
@@ -542,7 +542,7 @@ internal sealed partial class GatewayRegistry
         {
             if (
                 RankOf(save) is not ReplicaRank key
-                || !EligibleReplica(save, node, _state.Nodes.GetValueOrDefault(node)?.Host, now)
+                || !EligibleReplica(save, node, RegisteredHostOf(node), now)
             )
                 continue;
             var entry = new ReplicaEntry(key, save);

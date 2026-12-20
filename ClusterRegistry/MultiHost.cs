@@ -758,7 +758,7 @@ internal sealed partial class GatewayRegistry
         && (
             LeaseHold is { } hold && hold.Active(now) && hold.Remote(node.Host)
             // SE-2197: no handover into or out of a region host inside its link-loss window.
-            || LinkLossOpen(node.Host, now)
+            || LinkLossOpen(HostOfRow(node), now)
         );
 
     private static readonly IReadOnlySet<string> EmptyNodeSet = new HashSet<string>();

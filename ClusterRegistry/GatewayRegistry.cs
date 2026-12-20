@@ -8449,7 +8449,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             && !save.CorruptHolders.Contains(holder)
             && _state.Nodes.TryGetValue(holder, out NodeRegistration? node)
             && node.State is NodeState.Active or NodeState.Closed
-            && LinkLossOpen(node.Host, now)
+            && LinkLossOpen(HostOfRow(node), now)
         );
 
     /// <summary>SE-2514: an alarm that clears says so, so an operator does not keep chasing it.</summary>
