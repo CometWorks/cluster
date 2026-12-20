@@ -77,7 +77,11 @@ public static class SafeZoneLedgerService
         m_nextReport = ClusterRuntime.LocalMilliseconds + 1000;
         if (ClusterRuntime.IsWorldAuthority)
         {
-            Zone[] offline = OfflinePartitionService.SafeZones();
+            // SE-2941: and the offline units'.
+            Zone[] offline = OfflinePartitionService
+                .SafeZones()
+                .Concat(OfflineUnitService.SafeZones())
+                .ToArray();
             lock (Sync)
             {
                 Reports[Node] = new StampedReport(

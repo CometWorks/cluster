@@ -5,7 +5,7 @@ namespace ClusterRegistry;
 /// <summary>
 /// SE-1595: everything the World Authority's voxel reset must keep away from, as [x,y,z,r] member spheres: the
 /// members of every partition in the last complete report pass of the serving nodes, plus the members of every
-/// offline partition.
+/// offline partition. SE-2941: and every unit, online where its owner last reported it, offline at its parked sphere.
 /// <para>
 /// SE-1706: a live partition the pass does not list is judged by the member spheres it was last seen with
 /// (<see cref="Memory"/>), since its saved content may come back there. One its owner left out of a complete report
@@ -38,6 +38,18 @@ internal sealed record VoxelResetOccupancy(
         bool Offline,
         double[][] Spheres,
         double? Envelope,
+        bool Fast,
+        long Unit = 0
+    );
+
+    /// <summary>SE-2941: a unit as the occupancy counts it. Sphere is [x, y, z, r]: where its owner last reported it,
+    /// or its parked sphere when it is offline; null while the Gateway knows no position of it. Node is the owner, null
+    /// for an offline unit.</summary>
+    internal readonly record struct UnitOccupant(
+        long Unit,
+        string? Node,
+        bool Offline,
+        double[]? Sphere,
         bool Fast
     );
 
@@ -87,11 +99,12 @@ internal sealed record VoxelResetOccupancy(
         (DateTime At, (string Node, PartitionReport Report)[] Reports)? pass,
         IEnumerable<OfflinePartition> offline,
         IEnumerable<LivePartition> livePartitions,
-        Memory memory
+        Memory memory,
+        IEnumerable<UnitOccupant>? units = null
     )
     {
         lock (memory)
-            return BuildLocked(now, pass, offline, livePartitions, memory);
+            return BuildLocked(now, pass, offline, livePartitions, memory, units ?? []);
     }
 
     private static VoxelResetOccupancy BuildLocked(
@@ -99,7 +112,8 @@ internal sealed record VoxelResetOccupancy(
         (DateTime At, (string Node, PartitionReport Report)[] Reports)? pass,
         IEnumerable<OfflinePartition> offline,
         IEnumerable<LivePartition> livePartitions,
-        Memory memory
+        Memory memory,
+        IEnumerable<UnitOccupant> units
     )
     {
         if (pass is not { } reports)
@@ -142,6 +156,19 @@ internal sealed record VoxelResetOccupancy(
                 occupants.Add(new(row.Partition, null, true, rows, null, false));
             memory.LastSpheres[row.Partition] = rows;
             memory.UnlistedSince.Remove(row.Partition);
+        }
+        // SE-2941: a unit's grids are in no partition. One whose position is unknown (made, and its owner hasn't reported
+        // yet) leaves the answer incomplete, as a partition without one does.
+        var unplaced = new List<long>();
+        foreach (UnitOccupant unit in units)
+        {
+            if (unit.Sphere is not [_, _, _, _] sphere)
+            {
+                unplaced.Add(unit.Unit);
+                continue;
+            }
+            spheres.Add(sphere);
+            occupants.Add(new(0, unit.Node, unit.Offline, [sphere], null, unit.Fast, unit.Unit));
         }
         HashSet<string> reporters = [.. reports.Reports.Select(x => x.Node)];
         HashSet<ulong> alive = [.. known];
@@ -188,20 +215,22 @@ internal sealed record VoxelResetOccupancy(
         foreach (ulong gone in memory.UnlistedSince.Keys.Where(x => !alive.Contains(x)).ToArray())
             memory.UnlistedSince.Remove(gone);
         double age = Math.Round(Math.Max(0, (now - reports.At).TotalSeconds), 1);
-        return missing.Count == 0
+        string? reason =
+            missing.Count == 0
+                ? null
+                : $"partitions without a known position: {string.Join(",", missing.Take(4))}"
+                    + (missing.Count > 4 ? $" (+{missing.Count - 4})" : "");
+        if (unplaced.Count > 0)
+            reason =
+                (reason == null ? "" : reason + "; ")
+                + $"units without a known position: {string.Join(",", unplaced.Take(4))}"
+                + (unplaced.Count > 4 ? $" (+{unplaced.Count - 4})" : "");
+        return reason == null
             ? new(true, null, age, spheres.ToArray(), remembered, memberless)
             {
                 Occupants = [.. occupants],
             }
-            : new(
-                false,
-                $"partitions without a known position: {string.Join(",", missing.Take(4))}"
-                    + (missing.Count > 4 ? $" (+{missing.Count - 4})" : ""),
-                age,
-                spheres.ToArray(),
-                remembered,
-                memberless
-            )
+            : new(false, reason, age, spheres.ToArray(), remembered, memberless)
             {
                 Occupants = [.. occupants],
             };
@@ -224,5 +253,43 @@ internal sealed partial class GatewayRegistry
                     x.Value.Recovering
                 ))
                 .ToArray();
+    }
+}
+
+internal sealed partial class GatewayRegistry
+{
+    /// <summary>SE-2941: every unit with where it is: an online one where its owner last reported it (the newest report,
+    /// however old: its grids may be there still), else its parked sphere; an offline one at its parked sphere.</summary>
+    public VoxelResetOccupancy.UnitOccupant[] UnitOccupants()
+    {
+        lock (_lock)
+            return
+            [
+                .. _state.Units.Values.Select(row =>
+                    row.Offline
+                        ? new VoxelResetOccupancy.UnitOccupant(
+                            row.Unit,
+                            null,
+                            true,
+                            row.Sphere,
+                            false
+                        )
+                    : _unitPlaces.TryGetValue(row.Unit, out var place)
+                        ? new VoxelResetOccupancy.UnitOccupant(
+                            row.Unit,
+                            row.Owner.Node,
+                            false,
+                            [place.Place.X, place.Place.Y, place.Place.Z, place.Place.Radius],
+                            place.Place.Fast
+                        )
+                    : new VoxelResetOccupancy.UnitOccupant(
+                        row.Unit,
+                        row.Owner.Node,
+                        false,
+                        row.Sphere,
+                        false
+                    )
+                ),
+            ];
     }
 }

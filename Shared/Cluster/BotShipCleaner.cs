@@ -421,7 +421,7 @@ internal static class BotShipCleaner
         foreach (MyCubeGrid grid in group)
             if (UnvisitedNpcSweeper.Visited(grid, sync, humans))
                 return "human player within sync distance";
-        if (partition == 0 || !persistence.OwnsPartition(partition))
+        if (!UnitHolders.Owns(persistence, partition))
             return "partition not owned here";
         return null;
     }
@@ -440,7 +440,10 @@ internal static class BotShipCleaner
         double radius = ClusterConfig.GetInt("cleanup.botShipUseRadius");
         List<(ulong Steam, Vector3D At)> people = People();
         List<Vector3D> humans = HumanPositions(bots);
-        Dictionary<long, ulong> holders = partitions.Holders();
+        Dictionary<long, ulong> holders = UnitHolders.With(
+            partitions.Holders(),
+            ships.SelectMany(Group).Select(x => x.EntityId)
+        );
         var due =
             new List<(MyCubeGrid Root, List<MyCubeGrid> Group, ulong Partition, long LastUse)>();
         var kept = new Dictionary<string, int>();
@@ -482,7 +485,7 @@ internal static class BotShipCleaner
         foreach (var byPartition in due.GroupBy(x => x.Partition))
             removed += Remove(
                 byPartition.ToList(),
-                partitions.Peek(byPartition.Key),
+                UnitHolders.IsUnit(byPartition.Key) ? null : partitions.Peek(byPartition.Key),
                 persistence,
                 mode,
                 backupAt,
@@ -592,7 +595,8 @@ internal static class BotShipCleaner
     )
     {
         HashSet<long> closing = ships.SelectMany(x => x.Group).Select(x => x.EntityId).ToHashSet();
-        bool emptied = partition.Members.All(closing.Contains);
+        // SE-2941: a unit has no partition (null): the unit service keeps its grids.
+        bool emptied = partition != null && partition.Members.All(closing.Contains);
         // An emptied partition is never saved again, so its newest save would still hold the ships: it is released with an
         // empty Final (GridDeleteService, #1334). Not possible right now: they wait for the next run.
         if (
@@ -615,7 +619,7 @@ internal static class BotShipCleaner
             string line = string.Format(
                 CultureInfo.InvariantCulture,
                 "[ClusterPlugin] bot ship cleanup {0} grid {1} '{2}' ({3} grid(s), {4} blocks) owned by {5} at {6:F0},{7:F0},{8:F0} "
-                    + "in partition {9}: unused since {10:u} ({11:F0} min), still so at the backup of {12:u}, {13}",
+                    + "in {9}: unused since {10:u} ({11:F0} min), still so at the backup of {12:u}, {13}",
                 mode == Mode.On ? "removed" : "would remove",
                 root.EntityId,
                 root.DisplayName,
@@ -625,7 +629,7 @@ internal static class BotShipCleaner
                 position.X,
                 position.Y,
                 position.Z,
-                id,
+                UnitHolders.Label(id),
                 DateTimeOffset.FromUnixTimeSeconds(lastUse),
                 (now - lastUse) / 60.0,
                 DateTimeOffset.FromUnixTimeSeconds(backupAt),

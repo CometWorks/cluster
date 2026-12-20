@@ -10018,6 +10018,9 @@ internal sealed partial class GatewayRegistry : IDisposable
 
         /// <summary>SE-2851: the newest auto-save of each unit (UnitOwnership.cs).</summary>
         public TrackedDictionary<long, UnitSave> UnitSaves { get; set; } = [];
+
+        /// <summary>SE-2941: the ledger facts of each unit as its owner last reported them (UnitLedgers.cs).</summary>
+        public TrackedDictionary<long, UnitLedger> UnitLedgers { get; set; } = [];
         public Dictionary<ulong, HandoverBlockRecord> HandoverBlocks { get; set; } = [];
         public TrackedList<LineageRecord> Lineage { get; set; } = [];
         public List<SnapshotRegistration> Snapshots { get; set; } = [];

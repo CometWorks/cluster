@@ -473,6 +473,8 @@ internal static partial class SelfTest
         ("unit-owner-row", TestUnitOwnerRow),
         ("unit-offline", TestUnitOffline),
         ("unit-respawns", TestUnitRespawns),
+        ("unit-voxel-reset", TestUnitVoxelReset),
+        ("unit-ledgers", TestUnitLedgers),
         ("unit-respawn-moved-points", TestUnitRespawnMovedPoints),
         ("unit-placement", TestUnitPlacement),
         ("unit-offline-refused", TestUnitOfflineRefused),

@@ -23,6 +23,38 @@ internal static class RemoteUse
             ) || RemotePullService.WaitingUsers().Any(p => ids.Contains(p.Entity));
     }
 
+    /// <summary>
+    /// SE-2941: the units this node simulates that a client here uses from afar (a pinned terminal or camera, a remote
+    /// control) while its body is elsewhere. A partition in use is kept from going offline by its report; a unit is kept
+    /// here by summoning it again while the use lasts (OfflineUnitService). Game thread.
+    /// </summary>
+    internal static HashSet<long> CaptureUnits()
+    {
+        var units = new HashSet<long>();
+        if (
+            !UnitService.HasUnits
+            || MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
+        )
+            return units;
+        HashSet<long> owned = UnitService.Owned().Select(x => x.Unit).ToHashSet();
+        foreach (var pair in server.m_clientStates)
+        {
+            MySession.Static.Players.TryGetPlayerBySteamId(pair.Key.Id.Value, out MyPlayer player);
+            long home = UnitService.UnitOf(player?.Character?.GetTopMostParent()?.EntityId ?? 0);
+            void Add(long grid)
+            {
+                long unit = UnitService.UnitOf(grid);
+                if (unit != 0 && unit != home && owned.Contains(unit))
+                    units.Add(unit);
+            }
+            foreach (var pin in pair.Value.PermanentReplicables.Keys)
+                if (pin is MyCubeGridReplicable grid && grid.Instance != null)
+                    Add(grid.Instance.EntityId);
+            Add(player?.Controller?.ControlledEntity?.Entity?.GetTopMostParent()?.EntityId ?? 0);
+        }
+        return units;
+    }
+
     internal static Dictionary<ulong, ulong[]> Capture(
         IEnumerable<PartitionManager.Partition> partitions
     )
