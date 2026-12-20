@@ -1,0 +1,731 @@
+"""SE-2939: every grid is a unit. One case per way a grid appears on a node, plus merge, delete and loose entities.
+
+    python Test/unit_lifecycle_scenario.py [--cases built,pasted,...]   (Test/'s virtualenv, host.env done)
+
+WA + node-1 + node-2, no client, unit.lifecycle on with a 500 ms unit pass and 2 s unit saves. Every case makes its
+grids on node-1 through the server path the game action runs (Test/ClusterTestPlugin UnitLifecycleTestRoutes and the
+node's own routes) and checks that each new grid ends up in a unit: a Registry row owned by node-1, the grid counted
+in that unit on node-1, partition-of 0, and no partition of node-1 listing it as a member. After every case no
+floating object or bag on node-1 is a partition member.
+
+  built         one armor block placed in space, static and dynamic (MyCubeBuilder.SpawnStaticGrid/SpawnDynamicGrid,
+                what a client's build request runs)
+  pasted        a three-block grid pasted (MyCubeGrid.TryPasteGrid_Implementation, locally invoked)
+  welded        a rotor base built on a unit's grid the way a projector's weld builds it (BuildBlockRequestInternal,
+                isProjection): its top part is a new grid and joins the unit
+  split         armor-reactor-armor-armor, the reactor removed: the split-off part is a new unit, the rest keeps its own
+  npc           a cargo ship prefab spawned by the node (POST /cluster/spawn-execute, MyPrefabManager)
+  encounter     a global encounter prefab (GE_Ambush), the same path
+  drop          a drop container prefab (Container_MK-1), the same path
+  pod           the space respawn ship prefab (RespawnSpace), the same path
+  storage       a cargo grid stored at a Services terminal and taken back (MyGridsStorageSessionComponent)
+  lobby         a lobby station uploaded as a blueprint (PUT /admin/v1/lobby blueprintXml)
+  merge         a station and a ship docked by connector: one unit, the other row ends
+  delete        an admin grid delete of a unit's last grid ends the row; a later save is answered 410
+  loose         a floating object, a bag and a logged-off body next to a unit are adopted by it and leave the
+                partitions; unloaded and loaded again, the unit brings them back
+
+Prints a line per check and PASS or FAIL.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime, timezone
+
+import bench as bench_module
+from cluster import ClusterError, wait_until
+
+N1, N2, WA = "node-1", "node-2", "wa-1"
+CASES = [
+    "built",
+    "pasted",
+    "welded",
+    "split",
+    "npc",
+    "encounter",
+    "drop",
+    "pod",
+    "storage",
+    "lobby",
+    "merge",
+    "delete",
+    "loose",
+]
+CONFIG = {
+    "offline.enabled": "false",
+    "unit.lifecycle": "true",
+    "unit.lifecycleMs": "500",
+    "unit.saveSeconds": "2",
+    "unit.saveMaxSeconds": "2",
+    "offline.observeSeconds": "5",
+}
+LOOSE_TYPES = {"MyFloatingObject", "MyInventoryBagEntity"}
+PREFABS = {
+    "npc": "C00_Builder_Hauler",
+    "encounter": "GE_Ambush",
+    "drop": "Container_MK-1",
+    "pod": "RespawnSpace",
+}
+
+
+def node(bench, name: str, path: str, method: str = "GET", timeout: float = 120):
+    return bench.cluster.node(name, path, method, timeout=timeout)
+
+
+def node_body(bench, name: str, path: str, body: dict, timeout: float = 120):
+    control = next(n.control for n in bench.cluster.config.nodes if n.node_id == name)
+    return bench.cluster._request(
+        "POST", f"/cluster{path}", control, timeout, body=body
+    )
+
+
+def admin(bench, path: str, method: str = "GET", body=None) -> dict:
+    headers = {"Idempotency-Key": str(uuid.uuid4())} if method != "GET" else None
+    answer = bench.cluster._request(
+        method,
+        "/admin/v1" + path,
+        bench.cluster.config.gateway_control,
+        60,
+        body=body,
+        headers=headers,
+    )
+    return answer.get("data", answer) if isinstance(answer, dict) else answer
+
+
+def state(bench, ids, name: str = N1) -> dict[int, dict]:
+    query = ",".join(str(i) for i in ids)
+    rows = node(bench, name, f"/lifecycle-test-state?ids={query}")["entities"]
+    return {row["id"]: row for row in rows}
+
+
+def near(bench, at, radius: float, name: str = N1) -> list[dict]:
+    x, y, z = at
+    return node(
+        bench, name, f"/lifecycle-test-loose?x={x}&y={y}&z={z}&radius={radius}"
+    )["loose"]
+
+
+def rows(bench) -> dict[int, dict]:
+    return {r["Unit"]: r for r in bench.cluster.get("/registry/units")}
+
+
+def members(bench, name: str = N1) -> dict[int, str]:
+    """Every partition member of the node: id -> type."""
+    found = {}
+    for partition in node(bench, name, "/partitions").get("partitions") or []:
+        for member in partition.get("members") or []:
+            found[int(member["id"])] = member.get("type", "")
+    return found
+
+
+def result(bench, token: str, timeout: float = 30) -> list[int]:
+    grids = wait_until(
+        lambda: (r := node(bench, N1, f"/lifecycle-test-result?token={token}"))["done"]
+        and r["grids"],
+        timeout,
+        f"the grids of {token}",
+    )
+    return [g for g in grids if g]
+
+
+class Case:
+    def __init__(self, bench, name: str, index: int):
+        self.bench = bench
+        self.name = name
+        self.at = (100000.0 + index * 5000.0, 0.0, 0.0)
+
+    def point(self, dx: float = 0.0, dy: float = 0.0, dz: float = 0.0) -> str:
+        x, y, z = self.at
+        return f"x={x + dx}&y={y + dy}&z={z + dz}"
+
+    def check(self, label: str, ok: bool, detail: str = "") -> bool:
+        self.bench.check(f"{self.name}: {label}", ok, detail)
+        return ok
+
+    def record(self, label: str, data) -> None:
+        self.bench.record(f"{self.name}-{label}", data)
+
+    def units_of(self, grids: list[int], timeout: float = 30) -> dict[int, int]:
+        """Waits until each grid counts in a unit of node-1 with a Registry row owned by node-1; then checks the
+        grid is in no partition. Returns grid -> unit (0 for a grid that never got one).
+        """
+
+        def ready():
+            seen = state(self.bench, grids)
+            table = rows(self.bench)
+            done = {}
+            for grid in grids:
+                entry = seen[grid]
+                row = table.get(entry["unit"])
+                if (
+                    entry["exists"]
+                    and entry["unit"]
+                    and not entry["isNew"]
+                    and row
+                    and row["Owner"]["Node"] == N1
+                ):
+                    done[grid] = entry["unit"]
+            return done if len(done) == len(grids) else None
+
+        try:
+            found = wait_until(ready, timeout, f"{self.name}: the grids are units")
+        except ClusterError:
+            found = None
+        seen = state(self.bench, grids)
+        table = rows(self.bench)
+        listed = members(self.bench)
+        self.record(
+            "units",
+            {
+                "grids": grids,
+                "state": seen,
+                "rows": {g: table.get(seen[g]["unit"]) for g in grids},
+            },
+        )
+        for grid in grids:
+            entry = seen[grid]
+            row = table.get(entry["unit"]) or {}
+            self.check(
+                f"grid {grid} is in unit {entry['unit']}, a Registry row of node-1",
+                bool(found)
+                and grid in found
+                and row.get("Owner", {}).get("Node") == N1,
+                json.dumps({"entry": entry, "row": row})[:400],
+            )
+            self.check(
+                f"grid {grid} is counted in its unit on node-1",
+                grid in (entry["unitGrids"] or []),
+                json.dumps(entry["unitGrids"]),
+            )
+            self.check(
+                f"grid {grid} is in no partition",
+                entry["partition"] == 0 and grid not in listed,
+                f"partition-of {entry['partition']}, member {grid in listed}",
+            )
+        return {grid: seen[grid]["unit"] for grid in grids}
+
+    def no_loose_in_partitions(self) -> None:
+        loose = {i: t for i, t in members(self.bench).items() if t in LOOSE_TYPES}
+        self.check(
+            "no floating object or bag is a partition member on node-1",
+            not loose,
+            json.dumps(loose),
+        )
+
+
+# ---------------------------------------------------------------------------- cases
+
+
+def case_built(bench, case: Case) -> None:
+    grids = []
+    for static, dx in (("true", 0), ("false", 50)):
+        token = node(
+            bench, N1, f"/lifecycle-test-build?{case.point(dx)}&static={static}", "POST"
+        )["token"]
+        grids += result(bench, token)
+    case.check("two grids built", len(grids) == 2, json.dumps(grids))
+    units = case.units_of(grids)
+    case.check(
+        "each built grid is a unit of its own, named after it",
+        all(units[g] == g for g in grids),
+        json.dumps(units),
+    )
+
+
+def case_pasted(bench, case: Case) -> None:
+    token = node(bench, N1, f"/lifecycle-test-paste?{case.point()}", "POST")["token"]
+    grids = result(bench, token)
+    case.check("the paste added a grid", len(grids) == 1, json.dumps(grids))
+    if grids:
+        units = case.units_of(grids)
+        case.check("the pasted grid is a unit of its own", units[grids[0]] == grids[0])
+
+
+def case_welded(bench, case: Case) -> None:
+    token = node(
+        bench, N1, f"/lifecycle-test-build?{case.point()}&static=true", "POST"
+    )["token"]
+    (base,) = result(bench, token)
+    unit = case.units_of([base])[base]
+    welded = node(bench, N1, f"/lifecycle-test-weld?grid={base}", "POST")
+    case.record("weld", welded)
+    top = welded["top"] or next(iter(welded["added"]), 0)
+    if not case.check(
+        "the rotor base was built and its top added as a new grid",
+        top != 0,
+        json.dumps(welded),
+    ):
+        return
+    units = case.units_of([base, top])
+    case.check(
+        "the top joined the base's unit",
+        units[top] == unit and units[base] == unit,
+        json.dumps({"unit": unit, "units": units}),
+    )
+    case.check("the top's own id has no Registry row", top not in rows(bench))
+
+
+def case_split(bench, case: Case) -> None:
+    bar = node(bench, N1, f"/lifecycle-test-bar?{case.point()}", "POST")
+    grid = bar["grid"]
+    unit = case.units_of([grid])[grid]
+    case.check("the bar is a unit of its own", unit == grid, json.dumps(bar))
+    known = {e["id"] for e in near(bench, case.at, 100)}
+    removed = node(bench, N1, f"/test-remove-block?entity={bar['middle']}", "POST")
+    case.record("removed", removed)
+    split = wait_until(
+        lambda: [
+            e["id"]
+            for e in near(bench, case.at, 100)
+            if e["type"] == "MyCubeGrid" and e["id"] not in known
+        ],
+        30,
+        "split: the split-off grid appears",
+    )
+    case.check("one grid split off", len(split) == 1, json.dumps(split))
+    units = case.units_of([grid, *split])
+    case.check("the rest keeps its unit", units[grid] == unit, json.dumps(units))
+    new = split[0]
+    case.check(
+        "the split-off part is a new unit named after it",
+        units[new] == new and new != unit,
+        json.dumps(units),
+    )
+
+
+def spawn_prefab(bench, case: Case, prefab: str) -> list[int]:
+    operation = str(uuid.uuid4())
+    x, y, z = case.at
+    request = {
+        "OperationId": operation,
+        "Origin": N1,
+        "PrefabName": prefab,
+        "TargetClient": 0,
+        "X": x,
+        "Y": y,
+        "Z": z,
+        "OwnerId": 0,
+        "BeaconName": None,
+    }
+    first = node_body(bench, N1, "/spawn-execute", request)
+    case.record("spawn", first)
+    outcome = wait_until(
+        lambda: (r := node(bench, N1, f"/spawn-result?operation={operation}"))
+        and not r.get("Pending")
+        and r,
+        60,
+        f"{case.name}: the prefab spawn completes",
+    )
+    case.record("spawn-result", outcome)
+    grids = outcome.get("GridEntityIds") or []
+    case.check(
+        f"prefab {prefab} spawned",
+        outcome.get("Success") and grids,
+        json.dumps(outcome),
+    )
+    return grids
+
+
+def prefab_case(bench, case: Case) -> None:
+    grids = spawn_prefab(bench, case, PREFABS[case.name])
+    if grids:
+        case.units_of(grids)
+
+
+case_npc = case_encounter = case_drop = case_pod = prefab_case
+
+
+def case_storage(bench, case: Case) -> None:
+    from scenarios_blocks import (
+        TERMINAL,
+        _identity,
+        _request_result,
+        block_catalog,
+        spawn,
+    )
+
+    owner = _identity(bench, "se2939-storage")
+    catalog = block_catalog()
+    answer = spawn(
+        bench,
+        [
+            {"key": TERMINAL, **catalog[TERMINAL]},
+            {"key": "ship", **catalog["CargoContainer"]},
+        ],
+        owner,
+        spacing=60,
+    )
+    built = {row["key"]: row for row in answer["built"]}
+    terminal, ship = built[TERMINAL], built["ship"]
+    case.units_of([terminal["grid"], ship["grid"]])
+    request = node(
+        bench,
+        N1,
+        f"/block-test-store-grid?terminal={terminal['block']}&grid={ship['grid']}&owner={owner}",
+        "POST",
+    )["request"]
+    stored = _request_result(bench, N1, request)
+    if not case.check("the ship is stored", stored == "Success", str(stored)):
+        return
+    listing = node(bench, N1, "/block-test-stored-grids")["grids"]
+    case.record("listing", listing)
+    stored_id = listing[-1]["id"]
+    position = state(bench, [terminal["grid"]])[terminal["grid"]]["position"]
+    before = {e["id"] for e in near(bench, position, 500)}
+    request = node(
+        bench,
+        N1,
+        f"/block-test-retrieve-grid?terminal={terminal['block']}&id={stored_id}&owner={owner}",
+        "POST",
+    )["request"]
+    taken = _request_result(bench, N1, request)
+    if not case.check("the ship is taken from storage", taken == "Success", str(taken)):
+        return
+    new = wait_until(
+        lambda: [
+            e["id"]
+            for e in near(bench, position, 500)
+            if e["type"] == "MyCubeGrid" and e["id"] not in before
+        ],
+        30,
+        "storage: the taken ship appears",
+    )
+    units = case.units_of(new)
+    case.check(
+        "the taken ship is a unit of its own",
+        all(units[g] == g for g in new),
+        json.dumps(units),
+    )
+
+
+LOBBY_BLUEPRINT = """<?xml version="1.0"?>
+<Definitions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <ShipBlueprints>
+    <ShipBlueprint xsi:type="MyObjectBuilder_ShipBlueprintDefinition">
+      <Id Type="MyObjectBuilder_ShipBlueprintDefinition" Subtype="se2939-lobby" />
+      <DisplayName>se2939-lobby</DisplayName>
+      <CubeGrids>
+        <CubeGrid>
+          <SubtypeName />
+          <EntityId>119393939393939</EntityId>
+          <PersistentFlags>CastShadows InScene</PersistentFlags>
+          <PositionAndOrientation>
+            <Position x="0" y="0" z="0" />
+            <Forward x="0" y="0" z="-1" />
+            <Up x="0" y="1" z="0" />
+            <Orientation><X>0</X><Y>0</Y><Z>0</Z><W>1</W></Orientation>
+          </PositionAndOrientation>
+          <GridSizeEnum>Large</GridSizeEnum>
+          <CubeBlocks>
+            <MyObjectBuilder_CubeBlock xsi:type="MyObjectBuilder_CubeBlock">
+              <SubtypeName>LargeBlockArmorBlock</SubtypeName>
+            </MyObjectBuilder_CubeBlock>
+            <MyObjectBuilder_CubeBlock xsi:type="MyObjectBuilder_CubeBlock">
+              <SubtypeName>LargeBlockArmorBlock</SubtypeName>
+              <Min x="1" y="0" z="0" />
+            </MyObjectBuilder_CubeBlock>
+          </CubeBlocks>
+          <DisplayName>se2939-lobby</DisplayName>
+          <IsStatic>true</IsStatic>
+        </CubeGrid>
+      </CubeGrids>
+    </ShipBlueprint>
+  </ShipBlueprints>
+</Definitions>
+"""
+
+
+def case_lobby(bench, case: Case) -> None:
+    revision = int((admin(bench, "/lobby") or {}).get("revision") or 0)
+    started = admin(
+        bench,
+        "/lobby",
+        "PUT",
+        {"expectedRevision": revision, "blueprintXml": LOBBY_BLUEPRINT},
+    )
+    case.record("set", started)
+    try:
+        operation = wait_until(
+            lambda: (o := admin(bench, "/operations/" + started["operationId"])).get(
+                "state"
+            )
+            != "Running"
+            and o,
+            300,
+            "lobby: the operation finished",
+        )
+    except ClusterError:
+        operation = admin(bench, "/operations/" + started["operationId"])
+    lobby = admin(bench, "/lobby")
+    case.record("operation", {"operation": operation, "lobby": lobby})
+    grid = int(((lobby or {}).get("anchor") or {}).get("gridId") or 0)
+    if not case.check(
+        "the lobby station was created",
+        grid != 0 and operation.get("state") == "Succeeded",
+        json.dumps({"operation": operation, "lobby": lobby})[:500],
+    ):
+        return
+    holder = N1 if state(bench, [grid], N1)[grid]["exists"] else N2
+    case.check(
+        "the station is on a regular node",
+        state(bench, [grid], holder)[grid]["exists"],
+        holder,
+    )
+    entry = state(bench, [grid], holder)[grid]
+    case.record(
+        "station",
+        {"node": holder, "entry": entry, "row": rows(bench).get(entry["unit"])},
+    )
+    if holder == N1:
+        case.units_of([grid])
+    else:
+        row = rows(bench).get(entry["unit"]) or {}
+        case.check(
+            f"the station is a unit of {holder}",
+            entry["unit"] != 0 and row.get("Owner", {}).get("Node") == holder,
+            json.dumps({"entry": entry, "row": row})[:400],
+        )
+        case.check(
+            "the station is in no partition",
+            entry["partition"] == 0 and grid not in members(bench, holder),
+            json.dumps(entry),
+        )
+
+
+def case_merge(bench, case: Case) -> None:
+    pair = node(bench, N1, f"/lifecycle-test-pair?{case.point()}", "POST")
+    case.record("pair", pair)
+    station, ship = pair["station"], pair["ship"]
+    units = case.units_of([station, ship])
+    case.check(
+        "station and ship start as two units",
+        units[station] == station and units[ship] == ship,
+        json.dumps(units),
+    )
+
+    def docked():
+        node(
+            bench,
+            N1,
+            f"/lifecycle-test-connect?connector={pair['shipConnector']}",
+            "POST",
+        )
+        group = state(bench, [station])[station]["group"]
+        return set(group) == {station, ship} and group
+
+    wait_until(docked, 60, "merge: the connectors lock")
+    keeper, other = min(station, ship), max(station, ship)
+    wait_until(lambda: other not in rows(bench), 30, f"merge: the row of {other} ends")
+    units = case.units_of([station, ship])
+    case.check(
+        f"both grids are in unit {keeper}",
+        units[station] == keeper and units[ship] == keeper,
+        json.dumps(units),
+    )
+    case.check(f"the row of {other} ended", other not in rows(bench))
+    case.check(
+        "node-1 no longer holds the ended unit",
+        all(u["unit"] != other for u in node(bench, N1, "/units")),
+    )
+
+
+def case_delete(bench, case: Case) -> None:
+    token = node(
+        bench, N1, f"/lifecycle-test-build?{case.point()}&static=true", "POST"
+    )["token"]
+    (grid,) = result(bench, token)
+    unit = case.units_of([grid])[grid]
+    row = rows(bench)[unit]
+    name = state(bench, [grid])[grid]["name"]
+    deleted = node_body(bench, N1, f"/grid-delete?entityId={grid}", {"name": name})
+    case.record("delete", deleted)
+    case.check(
+        "the admin delete removed the grid",
+        deleted.get("deleted") is True,
+        json.dumps(deleted),
+    )
+    try:
+        wait_until(lambda: unit not in rows(bench), 30, "delete: the unit's row ends")
+    except ClusterError:
+        pass
+    case.check(
+        "the unit's row ended",
+        unit not in rows(bench),
+        json.dumps(rows(bench).get(unit)),
+    )
+    url = (
+        f"http://{bench.cluster.config.gateway_bind}/registry/units/save?unit={unit}&node={N1}"
+        f"&epoch={row['Epoch']}&stamp={int(time.time() * 1000)}&wall={datetime.now(timezone.utc).timestamp()}"
+        f"&grids=1"
+    )
+    request = urllib.request.Request(url, data=b"\x1f\x8b", method="POST")
+    token = bench.cluster.config.admin_token()
+    if token:
+        request.add_header("Authorization", "Bearer " + token)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            status = response.status
+    except urllib.error.HTTPError as error:
+        status = error.code
+    case.check(
+        "a later save of the ended unit is answered 410", status == 410, str(status)
+    )
+
+
+def case_loose(bench, case: Case) -> None:
+    token = node(
+        bench, N1, f"/lifecycle-test-build?{case.point()}&static=true", "POST"
+    )["token"]
+    (grid,) = result(bench, token)
+    unit = case.units_of([grid])[grid]
+    node(bench, N1, f"/test-spawn-floating?{case.point(dx=6)}", "POST")
+    bag = node(bench, N1, f"/bag-test-spawn?{case.point(dy=6)}&count=1", "POST")[
+        "bags"
+    ][0]
+    body = node(bench, N1, f"/lifecycle-test-body?{case.point(dz=8)}", "POST")
+    case.record("body", body)
+
+    def adopted():
+        found = [e for e in near(bench, case.at, 40) if e["type"] != "MyCubeGrid"]
+        kinds = {e["type"] for e in found if e["adoptedBy"] == unit}
+        return (
+            found
+            if {"MyFloatingObject", "MyInventoryBagEntity", "MyCharacter"} <= kinds
+            else None
+        )
+
+    try:
+        loose = wait_until(
+            adopted,
+            30,
+            "loose: the unit adopts the floating object, the bag and the body",
+        )
+    except ClusterError:
+        loose = [e for e in near(bench, case.at, 40) if e["type"] != "MyCubeGrid"]
+    case.record("adopted", loose)
+    listed = members(bench)
+    for kind in ("MyFloatingObject", "MyInventoryBagEntity", "MyCharacter"):
+        rows_of = [e for e in loose if e["type"] == kind]
+        case.check(
+            f"the {kind} is adopted by unit {unit}",
+            bool(rows_of) and all(e["adoptedBy"] == unit for e in rows_of),
+            json.dumps(rows_of)[:300],
+        )
+        case.check(
+            f"the {kind} is in no partition",
+            bool(rows_of)
+            and all(e["partition"] == 0 and e["id"] not in listed for e in rows_of),
+            json.dumps([(e["id"], e["partition"], e["id"] in listed) for e in rows_of]),
+        )
+    case.check("the bag is the one spawned", bag in {e["id"] for e in loose})
+    # Let a periodic save carry the adopted entities, then park the unit and load it again.
+    time.sleep(4)
+    ids = {e["id"] for e in loose}
+    bench.cluster.post(f"/registry/units/unload?unit={unit}")
+    try:
+        wait_until(
+            lambda: rows(bench)[unit].get("Offline")
+            and not state(bench, [grid])[grid]["exists"]
+            and not ids & {e["id"] for e in near(bench, case.at, 40)},
+            90,
+            "loose: the unit and its loose entities leave node-1",
+        )
+        parked = True
+    except ClusterError:
+        parked = False
+    case.check(
+        "unloaded: the grid and the adopted entities left node-1",
+        parked,
+        json.dumps({"row": rows(bench)[unit], "near": near(bench, case.at, 40)})[:400],
+    )
+    bench.cluster.post(f"/registry/units/load?unit={unit}&node={N1}")
+    try:
+        wait_until(
+            lambda: state(bench, [grid])[grid]["exists"]
+            and ids <= {e["id"] for e in near(bench, case.at, 40)},
+            90,
+            "loose: the unit comes back with its loose entities",
+        )
+    except ClusterError:
+        pass
+    back = near(bench, case.at, 40)
+    case.record("back", back)
+    case.check(
+        "loaded: the grid and the adopted entities are back on node-1",
+        state(bench, [grid])[grid]["exists"] and ids <= {e["id"] for e in back},
+        json.dumps({"missing": sorted(ids - {e["id"] for e in back}), "back": back})[
+            :400
+        ],
+    )
+
+
+def run(bench, selected: list[str]) -> None:
+    bench.start_cluster()
+    bench.record("config", bench.cluster.handover_config(CONFIG))
+    for index, name in enumerate(selected, start=1):
+        print(f"--- case {name}", flush=True)
+        case = Case(bench, name, index)
+        try:
+            globals()["case_" + name](bench, case)
+            case.no_loose_in_partitions()
+        except (
+            Exception
+        ) as exception:  # noqa: BLE001 - one case failing must not hide the others
+            bench.check(
+                f"{name}: ran to the end",
+                False,
+                f"{type(exception).__name__}: {exception}",
+            )
+    for name in (N1, N2):
+        bench.record(
+            f"{name}-lifecycle", node(bench, name, "/unit-flips").get("lifecycle")
+        )
+    bench.record("registry-units", bench.cluster.get("/registry/units"))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cases", default=",".join(CASES))
+    args = parser.parse_args()
+    selected = [name for name in args.cases.split(",") if name]
+    unknown = [name for name in selected if name not in CASES]
+    if unknown:
+        parser.error(f"unknown cases {unknown}")
+    label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-unit-lifecycle")
+    results = bench_module.HOST.results / label
+    results.mkdir(parents=True, exist_ok=True)
+
+    def scenario(bench):
+        run(bench, selected)
+
+    scenario.regular_nodes = 2
+    outcome = bench_module.run_scenario(
+        scenario, "P2-UNIT-LIFECYCLE", "SE-2939: every grid is a unit", "2", results
+    )
+    print(
+        json.dumps(
+            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
+        )
+    )
+    print(
+        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
+    )
+    for item in outcome.checks:
+        print(
+            ("ok     " if item.passed else "FAILED ")
+            + item.label
+            + (f" - {item.detail}" if item.detail else "")
+        )
+    print("PASS" if outcome.passed else "FAIL")
+    return 0 if outcome.passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

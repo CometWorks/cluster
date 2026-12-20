@@ -30,7 +30,7 @@ namespace ClusterTestPlugin;
 /// connectors 0.3 m apart, <c>POST /lifecycle-test-connect</c> locks them. <c>POST /lifecycle-test-body</c> stands a
 /// character nobody controls (a logged-off body). <c>GET /lifecycle-test-state?ids=</c> and
 /// <c>GET /lifecycle-test-loose?x=&amp;y=&amp;z=&amp;radius=</c> show the unit, the partition and the physical group
-/// of each entity, and the loose entities near a point with the unit that adopted them.
+/// of each entity, and the loose entities, bodies and grids near a point with the unit that adopted them.
 /// </summary>
 internal static class UnitLifecycleTestRoutes
 {
@@ -393,6 +393,14 @@ internal static class UnitLifecycleTestRoutes
             exists = entity != null && !entity.MarkedForClose,
             type = entity?.GetType().Name,
             name = entity?.DisplayName,
+            position = entity == null
+                ? null
+                : new[]
+                {
+                    entity.PositionComp.GetPosition().X,
+                    entity.PositionComp.GetPosition().Y,
+                    entity.PositionComp.GetPosition().Z,
+                },
             unit,
             unitGrids = unit != 0 ? UnitService.GridIdsOf(unit) : Array.Empty<long>(),
             isNew = UnitService.NewGrids().Contains(id),
@@ -421,7 +429,11 @@ internal static class UnitLifecycleTestRoutes
         object[] rows = found
             .Where(entity =>
                 !entity.MarkedForClose
-                && (GhostGrids.IsLooseEntity(entity) || entity is MyCharacter)
+                && (
+                    GhostGrids.IsLooseEntity(entity)
+                    || entity is MyCharacter
+                    || entity is MyCubeGrid { Save: true } && !GhostGrids.IsGhost(entity as MyCubeGrid)
+                )
             )
             .Select(entity => Entry(entity, entity.EntityId))
             .ToArray();
