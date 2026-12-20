@@ -9,7 +9,9 @@ body to the flip's target, and the Gateway moves the session after it
 
 One client and one carrier. The carrier's own protocol (grant, T, end marker, probe, recovery) is GhostFlip's
 ([GhostFlip](../GhostFlip/README.md)); here it is reduced to its outcomes: stopped at T, started on the target or
-resumed on the source, withdrawn, unloaded and loaded, and reassigned after a node loss.
+resumed on the source, withdrawn, unloaded and loaded, and reassigned after a node loss. A body alone has no unit
+save to live in: the Registry keeps a save of it (`CharacterSaves`), and a join loads that save when the body's node
+is lost.
 
 The question the model answers: can a client ever get a fresh body from a node while its body is somewhere else (a
 fork: `NoFork`)? And does the session, and the Registry's row, end up where the body is (`SessionFollowsBody`,
@@ -21,12 +23,14 @@ fork: `NoFork`)? And does the session, and the Registry's row, end up where the 
 | --- | --- |
 | `alive` | node processes that are up |
 | `carrier` | the carrier unit: owner (a node or `Offline`), grant target, stopped past T |
-| `body` | where the body is: a node, `Transit` (in the carrier's final state, between T and the start), `Saved` (in an offline carrier's save) or `Gone` (dead) |
+| `body` | where the body is: a node, `Transit` (in the carrier's final state, between T and the start), `Saved` (in an offline carrier's save), `Kept` (only in the Registry's save of the body alone, its node lost) or `Gone` (dead) |
 | `mode` | seated or standing on the carrier (rides its flips), or alone |
 | `moves` | counts the body's moves, death and respawn |
 | `online`, `session`, `left` | the client is connected, the node its session is on, `moves` when its last session ended |
 | `sent` | a node stopped the carrier with this body aboard and still holds the session |
-| `row` | the Registry's row: node, the `moves` of the report it took, dead |
+| `row` | the Registry's row: node, the `moves` of the report it took, dead, alone |
+| `saved` | the Registry holds a save of the body alone; a death report drops it |
+| `heard` | the nodes whose whole heartbeat (every body they hold) the Registry took since the last node loss or unit owner change |
 | `reports` | each node's latest body report on the wire |
 | `forked` | a node gave the client a fresh body while its body was elsewhere |
 
@@ -40,7 +44,9 @@ fork: `NoFork`)? And does the session, and the Registry's row, end up where the 
 | `Board`, `LeaveCarrier` | `CharacterUnits.CarrierOf`: the seat's grid, or the unit grid whose box (3 m grown) holds the body |
 | `Die`, `Respawn` | vanilla; a dead player is reported `Dead` by the node that serves it |
 | `PreviewSwitch`, `Summon` | `RespawnRegistryService.SwitchForPreview`; `RemotePullService` summons a unit's room instead (SE-2936) |
-| `Report`, `RegOnReport`, `LoseReport` | `CharacterUnits.Update` → heartbeat `Characters` → `ClusterRegistry/CharacterUnits.cs` `ReportCharacters` |
+| `Report`, `RegOnReport`, `LoseReport` | `CharacterUnits.Update` → heartbeat `Characters` → `ClusterRegistry/CharacterUnits.cs` `ReportCharacters`; a report of a body alone carries its save now and then (`Body`, every `unit.saveSeconds` and at once when it steps off a unit or its player logs off or on) |
+| `Hear` | a node's heartbeat lists every body it holds; `NodeRegistration.Heard` is its time |
+| `JoinFromSave` | `ResolveCharacterRoute` → `LoadSavedBody` once `character.lostNodeSeconds` passed; the Gateway posts the save to `/cluster/character-arrive` (`DirectGateway.CharacterUnits.cs` `LoadSavedBody`) |
 | `Route`, `Join` | `GatewayRegistry.ResolveClientRoute` → `ResolveCharacterRoute` |
 | `Logoff` | `DirectGateway.RemoveSession` → `CharacterSessionEnded` |
 | `Switch` | `FollowBody` → `MoveSessionToBody`; `ReconnectSessionsAwayFromCharacter` for a session left behind |
@@ -53,6 +59,7 @@ The constants switch off a rule the code has, to show it is needed:
 | `HoldMovingJoin` | a join waits while the body is in a flip's final state, or its carrier is stopped | `ResolveCharacterRoute`: `Transit` → busy |
 | `MarkSent` | the source keeps the session of a body it sent away at T, until the Gateway moves it | `CharacterUnits.Sent`, reported as `Transit` |
 | `HoldStaleJoin` | a join waits until the Registry has heard of the body since the client's last session ended | `CharacterUnitRow.LeftAt`, `CharacterLeftHold` |
+| `WaitResumed` | a load from the save waits until no unit is in a flip, none is left on the lost node, and every serving node has sent a heartbeat since the unit owners last changed | `LoadSavedBody`: `Grant`, `Owner.Node`, `_characterLoadMarks`, `Heard` |
 
 ## Runs
 
@@ -66,6 +73,7 @@ The constants switch off a rule the code has, to show it is needed:
 | `JoinWhileMoving` | `HoldMovingJoin` off | `NoFork` violated | 1,881 | 2 s |
 | `RespawnScreenAtFlip` | `MarkSent` off | `NoFork` violated | 183 | 2 s |
 | `JoinOnStaleRow` | `HoldStaleJoin` off | `NoFork` violated | 18,185 | 1 s |
+| `LoadBeforeResume` | `WaitResumed` off | `NoFork` violated | | |
 
 ## Findings
 
@@ -84,3 +92,13 @@ The constants switch off a rule the code has, to show it is needed:
 - A dead report of a node without the body, while another node reports the living body, is a session that hasn't
   followed yet, not a death; the code ignores it for `CharacterDeadOverride` (5 s). The model has no such report: its
   dead report comes only from a dead body.
+- A body alone on a lost node may have stepped onto a unit of that node after its last report, and the unit then
+  resumed elsewhere with the body in its save: loading the Registry's save as well forks. The load waits until the
+  lost node's units run elsewhere and every node has listed the bodies it holds since (`LoadBeforeResume`). The
+  first version waited only for the units and forked when a flip moved the resumed body after a node's heartbeat:
+  the wait starts over whenever a unit changes owner, and no unit may be in a flip.
+- An unload of a carrier with a logged-off body aboard comes minutes after the body's last report (the unit's idle
+  time), so the model's `Unload` needs a row that names the body aboard. Without that bound the model lost the report
+  and loaded the save of a body that sat in the unloaded carrier.
+- A body that died on the lost node before its death report reached the Registry comes back from the save when its
+  player joins: one death lost with the node, not a second body. The model accepts it (`JoinFromSave`).

@@ -353,8 +353,15 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   reported in the last 5 s: that is a session that hasn't followed its body yet.
 - A join goes to the carrier's owner for a body aboard a unit, else to the row's node, else (dead) to the node the
   player died on. It waits while the body moves with its carrier, until a report newer than the client's last log-off
-  has come in (10 s at most), and while the body's node is lost (120 s; then the default backend). A body aboard an
-  offline unit loads the unit for the join, on the node it was on if that node serves.
+  has come in (10 s at most), and while the body's node is lost (`character.lostNodeSeconds`, 120 s). A body aboard
+  an offline unit loads the unit for the join, on the node it was on if that node serves.
+- No partition holds a character (`PartitionManager.IsMember`). A body aboard a unit lives in the unit's save. A body
+  alone has a save of its own in the Registry (`CharacterSaves`): its node sends the character's builder with its
+  report every `unit.saveSeconds`, and at once when the body steps off a unit or its player logs off or on; a death
+  drops it. When the body's node is lost, a join loads that save on a serving node (`/cluster/character-arrive`) and
+  goes there. The load waits until no unit is in a flip, none is left on the lost node, and every serving node has
+  sent a heartbeat since the unit owners last changed: the body may have been aboard one of those units after all.
+  Without a save the join goes to the default backend and the player gets a fresh body.
 - A connected session that stays on another node than its body for `SessionAwayGrace` is reconnected, which routes
   it to the body. A client without a row still goes by its partition.
 - The spawn, encounter and drop directors resolve a player's node through `GET /registry/client-routes`, so they
@@ -679,8 +686,8 @@ The last three have no option yet: they belong to the placement that asks for fl
 - A ship docked to the lobby station pulls the station into its unit, and the lobby's anchor checks then wait for a
   partition that no longer holds it. Lobby anchors on units are future work.
   The world export is safe from that: it writes unit grids first and leaves the partition copies out.
-- The partitions' census still counts characters, so a body is also a member of its node's partition until the
-  census leaves them out.
+- A logged-off body alone is not in the world of a node that restarts: it comes back from its save when its player
+  joins.
 - Characters, floating objects and voxels are never ghosted.
 - Offline units keep their whole state in the Registry's store as base64; the converter's dry run
   ([SE-2883](https://tasks.cometworks.se/tasks/SE-2883)) measures what that costs for a live world.

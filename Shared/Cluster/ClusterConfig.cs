@@ -157,6 +157,8 @@ public static class ClusterConfig
         ["unit.placement"] = "false",
         ["unit.wakeMeters"] = "3000",
         ["unit.idleSeconds"] = "120",
+        // SE-2940: how long a join waits for a body alone whose node stopped reporting before it loads the body's save.
+        ["character.lostNodeSeconds"] = "120",
         // SE-2913: placement's grants in flight to one node, and its loads on one node per pass, at most.
         ["unit.maxPendingMoves"] = "8",
         // SE-2913: units beyond a player's near range (unit.nearMeters, or its speed times unit.nearSeconds) go to the
