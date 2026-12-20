@@ -419,12 +419,13 @@ Rules the model found:
 Loose entities count in no partition either. Each pass, the nearest unit the node simulates adopts the floating
 objects and inventory bags, saves them with its grids, parks them with it and builds them back on resume and thaw.
 A floating object or bag on a node without units stays in its partition. Meteors and missiles are gone in seconds
-and are not saved. Characters stay with their partitions for now
-([SE-2940](https://tasks.cometworks.se/tasks/SE-2940)).
+and are not saved. A logged-off player's body standing within 50 m of a unit's
+sphere is adopted the same way. A seated pilot is in its cockpit's builder already, and a lone body far from every unit
+is [SE-2940](https://tasks.cometworks.se/tasks/SE-2940)'s.
 
 A unit built from a copy (its auto-save, or the stopped or parked state) gets the clean-ups of a partition recovery:
 it waits for the voxel fence around its saved grids (`voxel.fenceSeconds` at most); a pilot whose body is already on
-the node leaves the seat; a seat's stray character goes; and a grid that is now counted in another unit on the node
+the node leaves the seat (a logged-off pilot has no live body and stays seated); a seat's stray character goes; and a grid that is now counted in another unit on the node
 is left out.
 
 Placement reads the load of a node's units: the partition report carries `unitsLoadUs`, and each unit grid gets the

@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Weapons;
+using Sandbox.Game.World;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.ObjectBuilders;
@@ -409,18 +410,37 @@ internal static partial class GhostGrids
     /// A floating object or bag far from every unit here stays in its partition until a unit adopts it.</summary>
     internal static bool RidesUnit(MyEntity entity) =>
         entity is MyMeteor or MyMissile
-        || (IsLooseEntity(entity) && Adopted.ContainsKey(entity.EntityId));
+        || (
+            (IsLooseEntity(entity) || entity is MyCharacter) && Adopted.ContainsKey(entity.EntityId)
+        );
+
+    /// <summary>How far outside a unit's sphere a logged-off body still counts as near it (SE-2940).</summary>
+    private const double BodyReachMeters = 50;
+
+    /// <summary>A logged-off player's body standing about: alive, in no seat, nobody controls it. A seated one is in
+    /// its cockpit's builder already; a lone one far from every unit is SE-2940's own unit.</summary>
+    private static bool IsLoggedOffBody(MyEntity entity) =>
+        entity is MyCharacter { IsDead: false, Parent: null } character
+        && MySession.Static.Players.GetControllingPlayer(character) == null;
 
     /// <summary>Loose entities worth saving: a meteor or missile is gone in seconds.</summary>
     private static bool KeepsLoose(MyEntity entity) =>
-        entity is MyFloatingObject or MyInventoryBagEntity;
+        entity is MyFloatingObject or MyInventoryBagEntity || IsLoggedOffBody(entity);
 
     /// <summary>Game thread, once a pass: each floating object and bag on the node is adopted by the nearest unit
-    /// simulated here (SE-2837's decision), which saves it with its grids.</summary>
+    /// simulated here (SE-2837's decision), which saves it with its grids; so is a logged-off body standing within
+    /// <see cref="BodyReachMeters"/> of that unit's sphere (SE-2940). A body whose player came back drops out on the
+    /// next pass.</summary>
     private static void AdoptLoose()
     {
-        List<(long Unit, Vector3D Center)> units = Places
-            .Select(pair => (pair.Key, new Vector3D(pair.Value.X, pair.Value.Y, pair.Value.Z)))
+        List<(long Unit, Vector3D Center, double Radius)> units = Places
+            .Select(pair =>
+                (
+                    pair.Key,
+                    new Vector3D(pair.Value.X, pair.Value.Y, pair.Value.Z),
+                    pair.Value.Radius
+                )
+            )
             .ToList();
         HashSet<long> alive = new HashSet<long>();
         foreach (MyEntity entity in MyEntities.GetEntities())
@@ -428,8 +448,14 @@ internal static partial class GhostGrids
             if (!KeepsLoose(entity) || entity.MarkedForClose || !entity.Save || units.Count == 0)
                 continue;
             Vector3D at = entity.PositionComp.GetPosition();
-            long nearest = units.MinBy(unit => Vector3D.DistanceSquared(unit.Center, at)).Unit;
-            Adopted[entity.EntityId] = nearest;
+            var nearest = units.MinBy(unit => Vector3D.DistanceSquared(unit.Center, at));
+            // SE-2940: a logged-off body only when it stands on or near the unit.
+            if (
+                entity is MyCharacter
+                && Vector3D.Distance(nearest.Center, at) > nearest.Radius + BodyReachMeters
+            )
+                continue;
+            Adopted[entity.EntityId] = nearest.Unit;
             alive.Add(entity.EntityId);
         }
         foreach (long id in Adopted.Keys)
@@ -551,6 +577,8 @@ internal static partial class GhostGrids
         PartitionPersistence.StripPilots(
             scope,
             kept,
+            // Only a stale online pilot, whose body is live here already: a logged-off pilot has no live body and
+            // stays seated, it is the player's body (SE-2940).
             pilot => MyEntities.GetEntityById(pilot) is MyCharacter { MarkedForClose: false },
             "is already live on this node (unit resume, SE-2939)"
         );
