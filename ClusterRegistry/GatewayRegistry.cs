@@ -10082,6 +10082,9 @@ internal sealed partial class GatewayRegistry : IDisposable
         /// <summary>SE-2940: each client's character unit (CharacterUnits.cs).</summary>
         public Dictionary<ulong, CharacterUnitRow> CharacterUnits { get; set; } = [];
 
+        /// <summary>SE-2940: the save of each client's body alone, by client (CharacterUnits.cs).</summary>
+        public TrackedDictionary<ulong, CharacterSave> CharacterSaves { get; set; } = [];
+
         /// <summary>The last <see cref="CharacterHome.Version"/> handed out; never reused.</summary>
         public long HomeVersion { get; set; }
 
