@@ -147,6 +147,11 @@ internal static class GridDeleteService
                 + $" ({blocks} blocks at {position.X:F0},{position.Y:F0},{position.Z:F0})"
         );
         grid.Close();
+        // SE-2939: a unit's grid. The unit pass runs at once: it ends the unit when this was its last grid (the row
+        // and its auto-save go, so no resume brings the grid back), else re-roots or splits what is left.
+        long unit = UnitService.UnitOf(entityId);
+        if (unit != 0 || UnitService.IsUnitGrid(entityId))
+            GhostGrids.RequestUnitPass();
         string release = alone
             ? persistence.ReleaseEmptied(partition, "an admin grid delete") ?? "queued"
             : "not emptied";
@@ -158,6 +163,7 @@ internal static class GridDeleteService
             blocks,
             position = new[] { position.X, position.Y, position.Z },
             partition,
+            unit,
             emptyRelease = release,
         };
     }
