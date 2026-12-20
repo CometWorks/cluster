@@ -18,3 +18,10 @@ IntegrationLeakWindow.cfg       RegionLinkLoss.tla violates:LeakFreeRollback    
 FixedLarge.cfg                  RegionLinkLoss.tla pass                           manual
 FixedLiveCrash.cfg              RegionLinkLoss.tla pass                           manual
 FixedLiveLarge.cfg              RegionLinkLoss.tla pass                           manual
+UnitsFixed.cfg                  RegionLinkLoss.tla pass                           ci
+UnitsRestart.cfg                RegionLinkLoss.tla pass                           ci
+UnitsLeak.cfg                   RegionLinkLoss.tla pass                           ci
+UnitsLive.cfg                   RegionLinkLoss.tla pass                           ci
+UnitsLarge.cfg                  RegionLinkLoss.tla pass                           manual
+UnitsLeakLarge.cfg              RegionLinkLoss.tla pass                           manual
+UnitsLiveCrash.cfg              RegionLinkLoss.tla pass                           manual
