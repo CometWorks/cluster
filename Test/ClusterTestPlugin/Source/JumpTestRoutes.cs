@@ -23,6 +23,57 @@ internal static class JumpTestRoutes
 
     public static void Register()
     {
+        // GET /jump-obstacle-test-query?x0=&y0=&z0=&x1=&y1=&z1= - SE-2941: the jump obstacle query a departure node sends,
+        // for that box: each node's and the World Authority's answer (the World Authority answers for what no node has
+        // loaded: offline partitions, offline units)
+        TestRoutes.Add(
+            "GET",
+            "/jump-obstacle-test-query",
+            context =>
+            {
+                double[] box = new[] { "x0", "y0", "z0", "x1", "y1", "z1" }
+                    .Select(name => TestRoutes.Double(context, name))
+                    .ToArray();
+                PluginSdk.Clustering.PluginBroadcastResult result = ClusterPlugin
+                    .PluginServices.Instance.BroadcastAsync(
+                        "cluster-node",
+                        "jump-obstacles",
+                        System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(box),
+                        Guid.NewGuid(),
+                        true,
+                        TimeSpan.FromSeconds(8),
+                        default
+                    )
+                    .GetAwaiter()
+                    .GetResult();
+                TestRoutes.Json(
+                    context,
+                    200,
+                    new
+                    {
+                        code = result.Code.ToString(),
+                        nodes = (
+                            result.Nodes
+                            ?? new System.Collections.Generic.Dictionary<
+                                string,
+                                PluginSdk.Clustering.PluginResult
+                            >()
+                        ).ToDictionary(
+                            answer => answer.Key,
+                            answer => new
+                            {
+                                code = answer.Value.Code.ToString(),
+                                rows = answer.Value.Payload == null
+                                    ? null
+                                    : System.Text.Json.JsonSerializer.Deserialize<double[][]>(
+                                        answer.Value.Payload
+                                    ),
+                            }
+                        ),
+                    }
+                );
+            }
+        );
         // GET /jump-path-test?grid=&x=&y=&z= - SE-2258: the voxel maps on the line from the grid to that target, as
         // the departure node's path check sees them: each one's bounds hit and whether the line meets its triangles
         TestRoutes.Add(
