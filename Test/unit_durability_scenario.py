@@ -157,7 +157,16 @@ def run(bench, units: int) -> None:
 
     # 3. A clean stop with changes no periodic save has written.
     bench.cluster.handover_config({"unit.saveSeconds": "600"})
-    time.sleep(6)
+    # The restarted node saves each unit once at its new epoch; wait until that is over.
+    quiet = {"saves": -1, "since": time.time()}
+
+    def settled():
+        now = saves(bench, N2)
+        if now != quiet["saves"]:
+            quiet.update(saves=now, since=time.time())
+        return time.time() - quiet["since"] >= 10 or None
+
+    wait_until(settled, 180, "node-2's saves to settle")
     stopped_saves = saves(bench, N2)
     node(bench, N2, f"/shadow-test-cargo?grids={','.join(map(str, grids))}&kg={SECOND_KG}", "POST")
     time.sleep(3)
