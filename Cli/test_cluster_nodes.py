@@ -274,6 +274,13 @@ class FormatTest(unittest.TestCase):
                                                    "ageSeconds": 9, "state": "Starting", "partitions": 0, "clients": 0}),
                          "  #2 node-12 @ai pid ? age 9s    Starting  0 partitions")
 
+    def test_units_follow_the_partitions_when_the_gateway_counts_them(self):
+        # SE-2945: units=v1 Gateways add the units a node simulates.
+        self.assertEqual(cluster.format_node_line({"node": "node-3", "host": "ai", "position": 1, "pid": 7,
+                                                   "ageSeconds": 9, "state": "Serving", "partitions": 0,
+                                                   "units": 12, "clients": 3}),
+                         "  #1 node-3  @ai pid 7 age 9s    Serving   0 partitions 12 units 3 clients")
+
 
 class ActualizerTest(Fixture):
     """actualize_step against a fake plan: processes are a set, spawns and kills are recorded."""

@@ -524,7 +524,7 @@ internal sealed partial class DirectGateway
             )
         )
         {
-            WriteAdminEnvelope(context, NodeControlView());
+            WriteAdminEnvelope(context, WithUnits(NodeControlView()));
             return;
         }
         if (

@@ -718,7 +718,9 @@ public sealed record OperatorNode(
     int Clients,
     OperatorNodeStop? Stop,
     string? Replaces,
-    string? ReplacedBy
+    string? ReplacedBy,
+    // units=v1: the units the node simulates; null from a Gateway before units=v1.
+    int? Units = null
 );
 
 /// <summary>A stop request: kind remove|recycle|decrease|failed, who (admin actor + free-text requestedBy), why, and

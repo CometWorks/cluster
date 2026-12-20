@@ -41,6 +41,9 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `GET /admin/v1/nodes` | fleet view: every registered node incarnation with slot key, host, epoch, role, state, endpoints, simulation frame, and lease freshness. `node` is the id the node registered with (`CLUSTER_NODE_ID`), equal to PluginSdk `Context.Node`, and `epoch` is its `Context.Incarnation`. `slotKey` is a deployment label, the node plan slot that observes the node: it may differ from the node id, and is null without a node plan |
 | `GET /admin/v1/world-authority` | WA incarnation: node, epoch, authority generation, lease |
 | `GET /admin/v1/partitions` | read-only partition map (owner node/epoch/generation, lease, recovering, quarantined, retired, `lobby` for the partition in lobby mode) for the UI; partition mutations stay internal |
+| `GET /admin/v1/units[?node=&state=]` | `UnitSummary[]` by unit id: every unit owner row, online or offline, with owner node and unit epoch, pending flip, place, load, players aboard, newest save and pin; `lobby` for the unit in lobby mode; see [Units](#units) |
+| `GET /admin/v1/units/{unit}` | `UnitDetails`: the summary plus the owner row's protocol state and the save's hash and size; 404 `unit_not_found` |
+| `GET /admin/v1/units/at?x=&y=&z=` | `UnitAtPosition`: the unit whose sphere holds a world position, or the nearest one |
 | `GET /admin/v1/partitions/at?x=&y=&z=` | `PartitionAtPosition`: the partition (online or offline) whose envelope (D + m for a partition in the report pass, D otherwise) holds a world position, or the nearest one, with its node and the distance to the envelope; see [Partition at a position](#partition-at-a-position) |
 | `GET /admin/v1/snapshots` | snapshot manifests, newest first: kind, cluster time, partition/global/voxel coverage, dirty set |
 | `GET /admin/v1/recovery-readiness` | newest reconstructible snapshot, partition/global/voxel coverage, rollback exposure, replica-host floor, missing artifacts, Registry store durability (registry.db checkpoint time, commits, WAL bytes) |
@@ -306,7 +309,8 @@ CLUSTER_GATEWAY_URL=http://127.0.0.1:29416 \
 ```
 
 Reads: `health`, `capabilities`, `status`, `plan`, `recovery-readiness`, `nodes`,
-`world-authority`, `partitions`, `partition-at X Y Z`, `snapshots`, `config`, `clients`, `bans`,
+`world-authority`, `partitions`, `partition-at X Y Z`,
+`units [--node N] [--state Online|Flipping|Unloading|Offline]`, `unit ID`, `unit-at X Y Z`, `snapshots`, `config`, `clients`, `bans`,
 `chat-history [--cursor N] [--limit M]`, `ship-storage-takes`, `events [--cursor N] [--limit M]`,
 `operations [--limit M]`, `operation ID`,
 `diag [--depth D] [--node N] [--partition P] [--player S] [--entity E] [--limit M] [--cursor C]`.
@@ -425,6 +429,43 @@ The [lobby anchor contract](Lobby.md) defines the versioned read and write used 
 `spawn*` keys of the `PUT /lobby` result: the respawn block guests land at, how it was chosen and what to fix
 ([Lobby.md](Lobby.md#guest-landing)). Operation results and error codes are listed in
 [Lobby.md](Lobby.md#operation-results-and-errors).
+
+## Units
+
+Contract 0.21.0 adds `features.units == "v1"` (query scope). A unit is a connected grid group that one node simulates
+at a unit epoch; its id is the group's lowest grid entity id ([GhostGrids.md](../GhostGrids.md)). The partition
+routes stay beside these until partitions are removed (SE-2946).
+
+`GET /admin/v1/units` lists every owner row by unit id:
+
+```
+{ unit, state, owner?, epoch, grantTarget?, grantEpoch?, place?, loadUs?, speed?, fast, aboard, players[],
+  save?, pin?, lobby }
+```
+
+- `state`: `Online` (a node simulates it), `Flipping` (a grant to `grantTarget` at `grantEpoch` is pending),
+  `Unloading` (its owner was asked to park it) or `Offline` (parked; no node simulates it, `owner` is null).
+- `place` is `{x, y, z, radius}`: where the owner last measured the unit, if within 10 s, else for an offline unit
+  its parked sphere. `loadUs` is the owner's measured simulation cost in µs per second; `speed`, `fast` and `aboard`
+  (a player sits in it) come from the same report and are absent without one.
+- `players` are the Steam ids whose character rides the unit, from the character unit rows (SE-2940); empty on a
+  Gateway without them.
+- `save` is the newest auto-save the Registry holds: `{stamp, writtenAt, node, epoch, entities, parked}`. `entities`
+  counts every saved entity, grids and the loose entities riding with the unit; `parked` marks the final save of a
+  parked unit.
+- `pin` is the node placement holds the unit on (a test pin, a respawn summons or the lobby), else null.
+
+`node=` keeps the units a node owns or is granted, `state=` one state (400 `invalid_arguments` for another value).
+`GET /admin/v1/units/{unit}` adds `previous` (the owner before the last flip), `nextEpoch`, `probing`,
+`pendingDecisions`, `unload`, `respawnPoints`, `placeAgeSeconds`, `saveSha256`, `saveBytes` and `offlineProfiles`.
+`GET /admin/v1/units/at?x=&y=&z=` answers `{covered, unit?, state?, node?, distance?, radius?}`: the unit whose sphere
+holds the position (`covered`, the deepest one when spheres overlap), else the nearest one; `distance` is metres to the
+sphere's surface, negative inside. Coordinates as for `partitions/at`.
+
+`status.counts.units` is `{total, online, flipping, unloading, offline, pinned}`, and `/diag` carries the same object
+as `registry.units`. `GET /node-control` gives each node's simulated `units`. A client in `GET /clients` carries
+`character` and `carrierUnit` (0 alone) once the Gateway has its character unit row. CLI spellings: `units`,
+`unit ID`, `unit-at X Y Z`.
 
 ## Partition at a position
 

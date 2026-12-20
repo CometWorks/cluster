@@ -197,6 +197,15 @@ internal static partial class SelfTest
                 cluster.Counts.Units is { Total: 3, Online: 1, Flipping: 1, Offline: 1, Pinned: 1 },
                 "status counts the units"
             );
+            var (controlStatus, nodeControl) = Get<Admin.NodeControlView>("/node-control");
+            AdminUnitsAssert(
+                controlStatus == 200
+                    && nodeControl!.Nodes.All(n =>
+                        n.Units
+                        == units.Count(u => u.State != Admin.UnitState.Offline && u.Owner == n.Node)
+                    ),
+                "node control counts each node's units: " + controlStatus
+            );
             var capabilities = Get<Admin.AdminCapabilities>("/capabilities").Data!;
             AdminUnitsAssert(
                 capabilities.Features.GetValueOrDefault("units") == "v1"

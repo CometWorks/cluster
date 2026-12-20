@@ -44,7 +44,9 @@ This capability requires the coordinated Magnetar 2.4.2.1 release. Public v2.4.2
 cluster v1.0.3 do not supply these services.
 
 Runtime context reports observed WA and owned partition generations, and notifies plugins
-when those observations change. PluginStats publishes ownership changes and current
+when those observations change. A unit this node simulates counts as an owned partition under its unit id at its
+unit epoch (SE-2945), so `PartitionAcquired`/`PartitionLost` and `Partition` targets keep working for plugins built
+before PluginSdk contract 1.5. PluginStats publishes ownership changes and current
 ownership counts/generation without making those observations a substitute for Registry fences.
 
 Authenticated, correlated requests rejected by a changed ownership fence receive `Fenced`;

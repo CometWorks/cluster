@@ -201,6 +201,20 @@ internal sealed partial class DirectGateway
         return best ?? new Admin.UnitAtPosition(false, null, null, null, null, null);
     }
 
+    /// <summary>units=v1: each node of the operator view with the units it simulates.</summary>
+    private Admin.NodeControlView WithUnits(Admin.NodeControlView view)
+    {
+        var owned = _registry!
+            .Units()
+            .Where(r => !r.Offline)
+            .GroupBy(r => r.Owner.Node)
+            .ToDictionary(g => g.Key, g => g.Count());
+        return view with
+        {
+            Nodes = [.. view.Nodes.Select(n => n with { Units = owned.GetValueOrDefault(n.Node) })],
+        };
+    }
+
     internal Admin.UnitCounts AdminUnitCounts()
     {
         var rows = _registry!.Units();
