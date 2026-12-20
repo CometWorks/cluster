@@ -447,10 +447,11 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
   pilot, also in a cryo chamber or a bed, stays in its cockpit's builder. The unit id is the group's lowest grid id.
   The other entities of a save follow the runtime unit pass (SE-2939):
   - a living character, not seated, rides the unit with the nearest sphere center when it is within that sphere's
-    radius plus 50 m (`MAGNETAR_WORLD_BODY_REACH_METERS`); otherwise it becomes a unit of its own (its entity id, a
-    body of one character builder);
-  - floating objects, bags and dead bodies ride the unit with the nearest sphere center, however far it is; they are
-    dropped only when the save has no unit at all;
+    radius plus 50 m (`MAGNETAR_WORLD_BODY_REACH_METERS`). Further away it is alone: when a client's character home
+    names it, its builder is kept for that client's row (SE-2940: a body alone is no unit); otherwise it rides the
+    nearest unit like a bag, so it isn't lost;
+  - floating objects and bags ride the unit with the nearest sphere center, however far it is; they are dropped only
+    when the save has no unit at all. The game saves no dead body (death clears the character's Save flag);
   - meteors and missiles are dropped;
   - a block safe zone's entity rides the unit of its block;
   - any other type is a problem, so nothing is dropped silently.
@@ -458,25 +459,26 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
   A unit's body is gzip of the entity stream, its grids first, then what rides with it, and its `Grids` count is every
   entity of the body. A format 1 unit that gains loose entities is written again whole. An offline Final's profiles
   are split per unit by each profile's members, so the unit's first load credits the offline interval. `units.jsonl`
-  holds the units (id, sphere, body, profiles, respawn points), `characters.jsonl` every body (entity, identity, its
-  unit, and whether it is seated, aboard, lone or dead), and `result.json` the counts. A dry run writes only
-  `result.json`. The source saves are only read.
+  holds the units (id, sphere, body, profiles, respawn points), `characters.jsonl` every living body (entity,
+  identity, its unit, and whether it is seated, aboard, stray or alone, with a lone body's builder and save time), and
+  `result.json` the counts. A dry run writes only `result.json`. The source saves are only read.
 - `apply` adds the units as offline rows with their auto-saves and profiles, with the respawn points the offline
   partitions captured, and writes each grid unit's ledger (block-limit usage, safe zones, antennas, grid spheres) from
-  what the offline rows knew of its grids. Every character home becomes a character unit row: a body found in a unit
-  rides it (a lone body is its own unit), and a home whose body is in no unit, or is dead, gets a dead row, so the
-  player respawns. Then it removes every partition: the rows go, every catalogued partition save moves to the archive
-  with a stamp (as retention archives a retired partition's; the files stay), and the offline rows, the client routes
-  and the shutdown manifests' entries are cleared, so the next start is warm with no partition to load. It turns
-  `unit.placement` on and stamps the registry unit format 2. A registry in a newer format than the build knows is
-  refused at start, and a format 2 one isn't converted again.
+  what the offline rows knew of its grids. A character home whose body was found becomes a character unit row: the
+  carrier is the unit the body sits in or stands on, and a body alone gets carrier 0 and its builder in
+  `CharacterSaves`. A home whose body is in no save gets no row, so its client joins as before (the node restores a
+  parked body, or the player respawns). Then it removes every partition: the rows go, every catalogued partition save
+  moves to the archive with a stamp (as retention archives a retired partition's; the files stay), and the offline
+  rows, the client routes and the shutdown manifests' entries are cleared, so the next start is warm with no partition
+  to load. It turns `unit.placement` on and stamps the registry unit format 2. A registry in a newer format than the
+  build knows is refused at start, and a format 2 one isn't converted again.
 
-The live Octahedron backup of 2026-12-20 03:12Z (2728 partition saves) converted with 0 problems into 4785 units: all
-5491 grids in 4781 grid units and 4 lone characters. 73 bodies were seated and 4 aboard, 1012 floating objects and bags
-rode their nearest unit (809 of them more than 1 km away), and nothing was dropped. 2915 offline profiles and 4781
-ledgers were placed. Of the 437 character homes 81 kept their body; the other 356 had none in any save (the Octahedron
-plugin removes parked bodies, or the home's partition was retired) and became dead rows. Plan, to-units and apply took
-7, 22 and 14 seconds; to-units peaked at 3.6 GB and `registry.db` grew from 1.3 to 1.9 GB.
+The live Octahedron backup of 2026-12-20 03:12Z (2728 partition saves) converted with 0 problems into 4781 units
+holding all 5491 grids. 73 bodies were seated, 4 aboard and 4 alone; 1008 floating objects and bags rode their
+nearest unit (809 of them more than 1 km away), and nothing was dropped. 2915 offline profiles and 4781 ledgers were
+placed. 81 of the 437 character homes had a body and became character unit rows; the other 356 had none in any save
+(the Octahedron plugin removes parked bodies, or the home's partition was retired). Plan, to-units and apply took 6,
+20 and 11 seconds; to-units peaked at 3.7 GB and `registry.db` grew from 1.3 to 1.9 GB.
 
 ## Configuration
 
