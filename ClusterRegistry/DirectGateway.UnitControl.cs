@@ -230,6 +230,9 @@ internal sealed partial class DirectGateway
             );
             sent = true;
             (outcome, switchedMs) = await CarryBody(follow, watch, arrived);
+            // The body sat down, died or rides a flip on the source meanwhile: it stays there.
+            if (outcome == "kept")
+                return;
             Interlocked.Increment(ref _characterFollowsDone);
         }
         catch (Exception failure)

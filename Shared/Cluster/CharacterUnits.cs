@@ -71,15 +71,33 @@ internal static class CharacterUnits
 
     private static readonly ConcurrentDictionary<ulong, SentBody> Sent = new();
 
-    /// <summary>Game thread: the last save of each body alone sent with a report: body, online then, when.</summary>
+    /// <summary>Game thread: the last save of each body alone the Registry acknowledged: body, online then, when. A save
+    /// goes with every report until a heartbeat answer acknowledges it (the Registry answers after its commit).</summary>
     private static readonly Dictionary<ulong, (long Character, bool Online, long At)> Saves = new();
-    private static object[] m_reports = Array.Empty<object>();
+
+    private sealed record Sampled(
+        object[] Reports,
+        (ulong Client, long Character, bool Online, long At)[] Saves
+    );
+
+    private static Sampled m_reports = new(
+        Array.Empty<object>(),
+        Array.Empty<(ulong, long, bool, long)>()
+    );
+    private static Sampled m_posted;
+    private static readonly ConcurrentQueue<(
+        ulong Client,
+        long Character,
+        bool Online,
+        long At
+    )> Acknowledged = new();
     private static long m_sent,
         m_released,
         m_arrived,
         m_dropped,
         m_kept,
         m_saves,
+        m_hops,
         m_followFailures;
 
     /// <summary>A body stands on a unit when it is inside a grid's box grown by this much.</summary>
@@ -88,7 +106,21 @@ internal static class CharacterUnits
     internal static void Install() => ClusterRuntime.AuthorizeRegistryClient(Gateway);
 
     /// <summary>Any thread: the heartbeat's Characters field, as sampled last.</summary>
-    internal static object[] Reports() => Volatile.Read(ref m_reports);
+    /// <summary>The reports for the next heartbeat (any thread).</summary>
+    internal static object[] Reports()
+    {
+        Sampled sampled = Volatile.Read(ref m_reports);
+        Volatile.Write(ref m_posted, sampled);
+        return sampled.Reports;
+    }
+
+    /// <summary>The heartbeat with the last <see cref="Reports"/> was answered: the Registry has committed its saves.</summary>
+    internal static void Acknowledge()
+    {
+        if (Interlocked.Exchange(ref m_posted, null) is { } posted)
+            foreach (var save in posted.Saves)
+                Acknowledged.Enqueue(save);
+    }
 
     private static long WallMs => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
@@ -101,6 +133,17 @@ internal static class CharacterUnits
         if (ClusterRuntime.IsWorldAuthority || MySession.Static?.Players == null)
             return;
         KeepOrForget();
+        while (Acknowledged.TryDequeue(out var acknowledged))
+            if (
+                !Saves.TryGetValue(acknowledged.Client, out var known)
+                || known.At < acknowledged.At
+            )
+                Saves[acknowledged.Client] = (
+                    acknowledged.Character,
+                    acknowledged.Online,
+                    acknowledged.At
+                );
+        var pending = new List<(ulong, long, bool, long)>();
         long at = WallMs;
         double fastMps = ClusterConfig.GetInt("unit.fastMps");
         long saveMs = ClusterConfig.GetInt("unit.saveSeconds") * 1000L;
@@ -164,7 +207,7 @@ internal static class CharacterUnits
                 )
                 {
                     save = Serialize(body);
-                    Saves[client] = (body.EntityId, online, at);
+                    pending.Add((client, body.EntityId, online, at));
                     Interlocked.Increment(ref m_saves);
                 }
             }
@@ -217,7 +260,7 @@ internal static class CharacterUnits
             Add(sent.Client, sent.Identity, null, sent.Online, false);
         foreach (ulong gone in Saves.Keys.Where(client => !reported.Contains(client)).ToList())
             Saves.Remove(gone);
-        Volatile.Write(ref m_reports, reports.Values.ToArray());
+        Volatile.Write(ref m_reports, new Sampled(reports.Values.ToArray(), pending.ToArray()));
     }
 
     private static object Report(
@@ -285,6 +328,14 @@ internal static class CharacterUnits
     }
 
     /// <summary>The unit simulated here that the body sits in or stands on, 0 for none.</summary>
+    /// <summary>
+    /// The unit a body is aboard, or 0: seated in one of its seats, or inside one of its grids' boxes grown by
+    /// <see cref="StandMeters"/>, among the units this node simulates. The one rule for "aboard": the flip takes these
+    /// bodies along at T, the row names the unit as the carrier, and a unit that parks or unloads may keep only these in
+    /// its save. Any other body is a body alone, with a Registry save of its own (game thread).
+    /// </summary>
+    internal static long CarrierOf(MyCharacter body) => CarrierOf(body, SimulatedUnitBoxes());
+
     private static long CarrierOf(MyCharacter body, List<(long Unit, BoundingBoxD Box)> boxes)
     {
         if (body.GetTopMostParent() is MyCubeGrid seatGrid && seatGrid != (MyEntity)body)
@@ -318,7 +369,10 @@ internal static class CharacterUnits
                 body.IsDead
                 || identity == 0
                 || RealClient(players, identity) is not ulong client
-                || Sent.ContainsKey(client)
+                // The entry of a body alone (a hop or a send) the Gateway has not released gives way: the body sat
+                // down and rides the flip (the release then fails).
+                || Sent.TryGetValue(client, out SentBody prior)
+                    && (prior.Unit != 0 || prior.Released)
             )
                 return;
             bool online =
@@ -502,7 +556,8 @@ internal static class CharacterUnits
             context.Request.HttpMethod != "POST"
             || route
                 is not (
-                    "character-release"
+                    "character-hop"
+                    or "character-release"
                     or "character-arrive"
                     or "character-bind"
                     or "character-drop"
@@ -520,6 +575,55 @@ internal static class CharacterUnits
         int status = 200;
         switch (route)
         {
+            case "character-hop":
+            {
+                // The Gateway moves an online body alone to another node (its client's session goes with it): from
+                // now on this node keeps the session as sent, like a body that left with a unit at T.
+                string target = context.Request.QueryString["target"] ?? "";
+                if (context.Request.QueryString["cancel"] == "true")
+                {
+                    // The hop failed before the target got the body: it stays here (the model's HopFail).
+                    bool kept = ClusterControlServer.Invoke(() =>
+                        Sent.TryGetValue(client, out SentBody hop)
+                        && hop.Unit == 0
+                        && Sent.TryRemove(client, out _)
+                    );
+                    if (kept)
+                        Interlocked.Increment(ref m_kept);
+                    answer = "{\"kept\":" + (kept ? "true" : "false") + "}";
+                    break;
+                }
+                bool marked = ClusterControlServer.Invoke(() =>
+                {
+                    if (
+                        Sent.ContainsKey(client)
+                        || !ReplicationServerPatch.HasClient(client)
+                        || MySession.Static.Players.GetPlayerById(new MyPlayer.PlayerId(client, 0))
+                            is not MyPlayer player
+                        || player.Character is not MyCharacter body
+                        || body.IsDead
+                        || body.Parent != null
+                    )
+                        return false;
+                    Sent[client] = new SentBody
+                    {
+                        Client = client,
+                        Identity = player.Identity.IdentityId,
+                        Character = body.EntityId,
+                        Target = target,
+                        Online = true,
+                        Controlled = body.EntityId,
+                        SentMs = WallMs,
+                    };
+                    Interlocked.Increment(ref m_hops);
+                    Log("character of client " + client + " hops to " + target);
+                    return true;
+                });
+                if (!marked)
+                    status = 409;
+                answer = "{\"hop\":" + (marked ? "true" : "false") + "}";
+                break;
+            }
             case "character-release":
             {
                 bool online = context.Request.QueryString["online"] == "true";
@@ -527,6 +631,25 @@ internal static class CharacterUnits
                 {
                     if (!Sent.TryGetValue(client, out SentBody sent))
                         return null;
+                    // A body alone (a hop or a send) that rides a flip now: the flip's follow moves it.
+                    if (context.Request.QueryString["alone"] == "true" && sent.Unit != 0)
+                        return null;
+                    // A body alone, still live here, that sat down or died meanwhile: it stays here (the model's
+                    // HopFail). A logged-off body's send took it already (Builder).
+                    if (
+                        sent.Unit == 0
+                        && sent.Builder == null
+                        && (
+                            MyEntities.GetEntityById(sent.Character) is not MyCharacter hopping
+                            || hopping.IsDead
+                            || hopping.Parent != null
+                        )
+                    )
+                    {
+                        Sent.TryRemove(client, out _);
+                        Interlocked.Increment(ref m_kept);
+                        return null;
+                    }
                     sent.Released = true;
                     string state =
                         online && ReplicationServerPatch.HasClient(client)
@@ -734,6 +857,7 @@ internal static class CharacterUnits
                 dropped = Interlocked.Read(ref m_dropped),
                 kept = Interlocked.Read(ref m_kept),
                 saves = Interlocked.Read(ref m_saves),
+                hops = Interlocked.Read(ref m_hops),
                 followFailures = Interlocked.Read(ref m_followFailures),
             },
         };

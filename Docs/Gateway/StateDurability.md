@@ -524,9 +524,17 @@ What makes the rows as durable as partition saves were:
   reports a unit without a save as a missing artifact and a save that some host lacks as the risk
   `unitCopiesBehind`. After the loss of the Registry host,
   `ClusterRegistry --import-unit-copies REGISTRY_DIR COPY_DIR...` puts the newest copies that are
-  newer than the restored registry's saves back, after checking each body's SHA-256.
-- **Final saves at a clean stop.** A Closed node writes a durable save of every unit it simulates
-  and closes their grids before it reports Empty. `ShutdownDirtyState` lists a unit as `unit:N`
+  newer than the restored registry's saves back, after checking each body's SHA-256. The import
+  follows the merges and splits since the backup through the lineage SE-2939 puts on every unit
+  save (`UnitSave.Lineage`, carried on by later saves): a unit merged into another ends, since
+  its grids are in the survivor's copy, and a unit split off gets a row owned like its source's.
+  A split-off unit whose source has no copy newer than the split is left out and reported, since
+  the source's save still holds its grids. A unit whose last grid was deleted after the backup
+  comes back from its last copy.
+- **Final saves at a clean stop.** A Closed node writes a durable save of every unit it simulates,
+  with the loose entities the unit adopted, and closes their grids and those entities before it
+  reports Empty. It waits while a regroup is on its way, so a merge or split the Registry took is
+  in the units' final state, and starts no unit pass once the final saves began. `ShutdownDirtyState` lists a unit as `unit:N`
   until its owner has saved it at its current epoch after the stop began. The clean-shutdown
   marker and the CleanShutdown snapshot carry the units' epochs and stamps; a start whose unit
   rows do not match the marker is a Recovery start, not a Warm one.

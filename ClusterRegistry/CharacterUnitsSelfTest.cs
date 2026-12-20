@@ -223,4 +223,120 @@ internal static partial class SelfTest
         Report(bed, due[0].Node, Body(bed.NowMs, online: false));
         UnitAssert(RouteNode(bed) == due[0].Node, "the join goes where the body arrived");
     }
+
+    /// <summary>The model's HopStart: an online body alone near a unit another node simulates moves there after
+    /// character.hopSeconds, unless it boards, leaves or the unit flips meanwhile.</summary>
+    private static void TestCharacterHops()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        string owner = bed.Row.Owner.Node;
+        string other = bed.Nodes.Keys.First(x => x != owner);
+        // The unit is 1000 m out along x, 20 m in radius: 60 m from it is within hopMeters (50 m) of its sphere.
+        bed.Beat(
+            owner,
+            UnitReportOf(UnitReport.Sim, bed.Row.Epoch, handled: bed.Row.Epoch) with
+            {
+                Place = new UnitPlace(1000, 0, 0, 20, false),
+            }
+        );
+        long t0 = bed.NowMs;
+        Report(bed, other, Body(t0, x: 900));
+        Report(bed, other, Body(t0 + 5000, x: 900));
+        UnitAssert(bed.Registry.CharacterHopsDue().Length == 0, "a body 80 m out stays");
+        Report(bed, other, Body(t0 + 5100, x: 940));
+        UnitAssert(bed.Registry.CharacterHopsDue().Length == 0, "a body that just came near stays");
+        Report(bed, other, Body(t0 + 7100, x: 945));
+        UnitAssert(bed.Registry.CharacterHopsDue().Length == 0, "still within hopSeconds");
+        Report(bed, other, Body(t0 + 8600, x: 950));
+        var due = bed.Registry.CharacterHopsDue();
+        UnitAssert(
+            due.Length == 1
+                && due[0].Client == CharacterClient
+                && due[0].Source == other
+                && due[0].Target == owner
+                && due[0].Unit == TestUnit,
+            "after hopSeconds the body hops to the unit's node"
+        );
+        Report(bed, other, Body(t0 + 8700, online: false, x: 950));
+        UnitAssert(bed.Registry.CharacterHopsDue().Length == 0, "an offline body stays");
+        Report(bed, other, Body(t0 + 8800, x: 950));
+        UnitAssert(
+            bed.Registry.CharacterHopsDue().Length == 0,
+            "coming back online restarts the wait"
+        );
+        Report(bed, other, Body(t0 + 20000, carrier: TestUnit + 1, x: 950));
+        UnitAssert(bed.Registry.CharacterHopsDue().Length == 0, "a body aboard rides its unit");
+        Report(bed, owner, Body(t0 + 20100, x: 950));
+        Report(bed, owner, Body(t0 + 30000, x: 950));
+        UnitAssert(
+            bed.Registry.CharacterHopsDue().Length == 0,
+            "a body on the unit's own node never hops"
+        );
+    }
+
+    /// <summary>A body save is on disk before the heartbeat's answer (SE-2942's group commit): a Registry that crashes
+    /// right after the answer still has it, and so does one that crashes after a death dropped it. A crash before the
+    /// answer leaves the node without an acknowledgment, so it sends the save again and the new Registry takes it.</summary>
+    private static void TestCharacterSaveRegistryCrash()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        long before = bed.Registry.UnitGroupCommits;
+        Report(bed, "two", Body(bed.NowMs) with { Body = "body-1" });
+        UnitAssert(
+            bed.Registry.UnitGroupCommits > before,
+            "the heartbeat with a body save waited for a group commit"
+        );
+        string CrashCopyNow() =>
+            CrashCopy(
+                BedFolder(bed),
+                Path.Combine(Path.GetTempPath(), "character-save-crash-" + Guid.NewGuid())
+            );
+        string crash = CrashCopyNow();
+        try
+        {
+            using var crashed = new GatewayRegistry(crash, Admission);
+            UnitAssert(
+                crashed.CharacterSaveOf(CharacterClient)?.Body == "body-1",
+                "the answered body save survived the crash"
+            );
+            // The node never heard an answer from a Registry that crashed first: it sends the save again.
+            NodeRegistration two = bed.Nodes["two"];
+            crashed.ReportCharacters(
+                two.Node,
+                two.Epoch,
+                [Body(bed.NowMs + 1) with { Body = "body-2" }]
+            );
+        }
+        finally
+        {
+            Directory.Delete(crash, true);
+        }
+        long beforeDeath = bed.Registry.UnitGroupCommits;
+        Report(bed, "two", Body(bed.NowMs + 2, dead: true));
+        UnitAssert(
+            bed.Registry.UnitGroupCommits > beforeDeath,
+            "a death's drop of the save waited for a group commit"
+        );
+        crash = CrashCopyNow();
+        try
+        {
+            using var crashed = new GatewayRegistry(crash, Admission);
+            UnitAssert(
+                crashed.CharacterSaveOf(CharacterClient) == null,
+                "the answered drop survived the crash: no save of a dead body comes back"
+            );
+        }
+        finally
+        {
+            Directory.Delete(crash, true);
+        }
+        long beforeRow = bed.Registry.UnitGroupCommits;
+        Report(bed, "two", Body(bed.NowMs + 3, x: 5));
+        UnitAssert(
+            bed.Registry.UnitGroupCommits == beforeRow,
+            "a report without a save doesn't wait for a commit"
+        );
+    }
 }

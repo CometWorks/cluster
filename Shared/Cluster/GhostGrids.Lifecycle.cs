@@ -133,7 +133,12 @@ internal static partial class GhostGrids
     {
         if (!LifecycleOn)
             return;
-        if (nowMs < m_nextLifecycleMs || !ClusterRuntime.IsServing)
+        // SE-2942: once the final saves of a stop began, the units' grids and loose entities stay as they were taken.
+        if (
+            nowMs < m_nextLifecycleMs
+            || !ClusterRuntime.IsServing
+            || Volatile.Read(ref m_finalPass) != 0
+        )
             return;
         m_nextLifecycleMs = nowMs + Math.Max(100, ClusterConfig.GetInt("unit.lifecycleMs"));
         AdoptLoose();
@@ -443,6 +448,11 @@ internal static partial class GhostGrids
             if (!response.IsSuccessStatusCode)
                 throw new InvalidOperationException((int)response.StatusCode + " " + answer.Trim());
             Dictionary<long, long> created = UnitRegroupPlanner.CreatedOf(answer);
+            // SE-2942 test seam (unit.regroupHoldMs, default 0): the Registry took the regroup, the node applies it
+            // that much later, for the rig that stops the cluster in between.
+            int hold = ClusterConfig.GetInt("unit.regroupHoldMs");
+            if (hold > 0)
+                Thread.Sleep(hold);
             Post(() => ApplyRegroup(plan, parts, created, why));
         }
         catch (Exception exception)
@@ -552,20 +562,6 @@ internal static partial class GhostGrids
             _ => UnitRegroupPlanner.LooseKind.Transient,
         };
 
-    /// <summary>How far around a unit grid's box a body counts as standing on it: SE-2940's CharacterUnits.StandMeters.</summary>
-    private const double StandMeters = 3;
-
-    /// <summary>Review finding 3: the unit simulated here whose grid box (grown by <see cref="StandMeters"/>) the body
-    /// stands in, 0 for none. The same rule as SE-2940's <c>CharacterUnits.CarrierOf</c> for a standing body (a seated
-    /// one is in its cockpit's builder); once both are merged this can call it.</summary>
-    private static long CarrierOf(Vector3D position, List<(long Unit, BoundingBoxD Box)> boxes)
-    {
-        foreach ((long unit, BoundingBoxD box) in boxes)
-            if (box.Contains(position) == ContainmentType.Contains)
-                return unit;
-        return 0;
-    }
-
     /// <summary>The far riders each unit simulated here reported to the Registry last.</summary>
     private static readonly ConcurrentDictionary<long, string> ReportedRiders = new();
 
@@ -588,23 +584,15 @@ internal static partial class GhostGrids
         Dictionary<long, List<(double X, double Y, double Z)>> far =
             new Dictionary<long, List<(double X, double Y, double Z)>>();
         double looseMeters = ClusterConfig.GetInt("unit.looseMeters");
-        List<(long Unit, BoundingBoxD Box)> boxes = null;
         foreach (MyEntity entity in MyEntities.GetEntities())
         {
             if (!KeepsLoose(entity) || entity.MarkedForClose || !entity.Save)
                 continue;
             Vector3D at = entity.PositionComp.GetPosition();
-            if (entity is MyCharacter)
+            if (entity is MyCharacter body)
             {
-                boxes ??= Places
-                    .Keys.SelectMany(unit =>
-                        UnitGrids(unit)
-                            .Select(grid =>
-                                (unit, grid.PositionComp.WorldAABB.GetInflated(StandMeters))
-                            )
-                    )
-                    .ToList();
-                long carrier = CarrierOf(at, boxes);
+                // Review finding 3: SE-2940's one rule for aboard.
+                long carrier = CharacterUnits.CarrierOf(body);
                 if (
                     UnitRegroupPlanner.Ride(
                         carrier != 0

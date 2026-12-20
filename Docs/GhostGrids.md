@@ -298,7 +298,8 @@ The services that learned about grids from partitions and offline partitions see
   shadow got, and the old owner writes its offers back into the block and lets them go.
 - Ship storage refuses to store a ghost or shadow, and its sweep of stored ships leaves copies to the unit's owner.
 - Voxel reset and `partitionAt`. Units are occupants: an online unit at its owner's newest reported place, an offline
-  one at its parked sphere. A unit with no known place makes the occupancy incomplete, so the reset waits. `partitionAt`
+  one at its parked sphere, each grown by `unit.looseMeters` for the floating objects and bags the unit adopts, and
+  a 10 m sphere at each of its far riders (`/registry/units/riders`). A unit with no known place makes the occupancy incomplete, so the reset waits. `partitionAt`
   answers a position in an online unit with its owner node and no partition.
 - Cleaners. The wreckage cleaner, the bot ship cleaner, the unvisited NPC sweeper and the drop container removal act on
   a group only when one holder owns it here. A unit this node simulates, outside a flip, is such a holder
@@ -357,11 +358,29 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   an offline unit loads the unit for the join, on the node it was on if that node serves.
 - No partition holds a character (`PartitionManager.IsMember`). A body aboard a unit lives in the unit's save. A body
   alone has a save of its own in the Registry (`CharacterSaves`): its node sends the character's builder with its
-  report every `unit.saveSeconds`, and at once when the body steps off a unit or its player logs off or on; a death
-  drops it. When the body's node is lost, a join loads that save on a serving node (`/cluster/character-arrive`) and
+  report every `unit.saveSeconds` (120 s), online or not, and at once when the body steps off a unit or its player
+  logs off or on; a death drops it. A node loss costs a body alone at most that interval of what it did, inventory
+  included, the same as a unit's grids. The save is the character's builder XML in base64, a few KB for an empty
+  inventory and tens of KB for a full one, written to `registry.db` (`CharacterSaves`) once per interval for each
+  body alone. The Registry answers a heartbeat with a save, or with a death that drops one, only after the unit saves'
+  group commit has written it (SE-2942, `CLUSTER_UNIT_SAVE_COMMIT_MS`); the node sends the save with every heartbeat
+  until an answer comes, so a Registry crash loses no save it acknowledged. When the body's node is lost, a join loads that save on a serving node (`/cluster/character-arrive`) and
   goes there. The load waits until no unit is in a flip, none is left on the lost node, and every serving node has
   sent a heartbeat since the unit owners last changed: the body may have been aboard one of those units after all.
   Without a save the join goes to the default backend and the player gets a fresh body.
+- One rule says what is aboard a unit (`CharacterUnits.CarrierOf`): seated in one of its seats, or inside one of its
+  grids' boxes grown by 3 m. The flip takes those bodies along, the row names the unit as their carrier, and a unit
+  that parks or unloads keeps only those in its save. A logged-off body 20 m from a base is a body alone: it stays in
+  its node's world with its own save when the base unloads.
+- A body alone stays on the node it is on: nothing moves it between nodes by itself. Placement brings the units a
+  player nears to that player's node instead (see Placement). When the unit stays where it is (pinned, or another
+  player is nearer), an online body alone within `character.hopMeters` (50 m) of it for `character.hopSeconds` (3 s)
+  hops to the unit's node: the Registry measures the body's reported place against the units' places (the bounding
+  spheres their owners report for placement), the Gateway asks the source to keep the session as sent
+  (`/cluster/character-hop`), then moves the body and the session exactly as for a flip (release,
+  arrive, bind, switch, drop). A unit simulated on the body's own node within the same distance keeps the body there,
+  so it doesn't hop back and forth between two near units. Once aboard, the body rides the unit's flips. A hop gives
+  way when its body sits down (the flip takes it), dies, or the target is lost: the source keeps the body.
 - A connected session that stays on another node than its body for `SessionAwayGrace` is reconnected, which routes
   it to the body. A client without a row still goes by its partition.
 - The spawn, encounter and drop directors resolve a player's node through `GET /registry/client-routes`, so they
@@ -545,7 +564,9 @@ and readiness are the partition's. `Models/GhostFlip/UnitLifecycle.tla` checks t
    save of the old grouping at a clean stop) refuses the whole request, and the node plans again from what it holds.
    Every committed regroup records its lineage: for each unit it created, changed or ended, the regroup's stamp
    and the units whose grids the unit's save now holds, with their stamps (`GET /registry/units/lineage`). An import
-   of host save copies follows it through merges and splits. Entries are kept 30 days.
+   of host save copies follows it through merges and splits. Entries are kept 30 days. The unit's newest entry is
+   also on its save (`UnitSave.Lineage`), and every later save carries it on, so the host copies hold it: an
+   import from a restored backup reads the regroups the backup missed from the copies themselves.
 4. A pending grant on a unit the pass would change is given back first. A unit that is docked to grids it doesn't
    count, or whose root grid is gone, doesn't flip until a pass has regrouped it.
 5. An ended row leaves a tombstone (`UnitsEnded`) with the next epoch, so a later row for the same id never reuses
@@ -687,6 +708,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `unit.lifecycle` | true | every grid is a unit (see "Every grid a unit") |
 | `unit.lifecycleMs` | 1000 | the unit pass runs this often |
 | `partitions.enabled` | true | partitions on; off runs the cluster on units alone (see "Units only") |
+| `unit.regroupHoldMs` | 0 | test seam (SE-2942): the node applies a regroup the Registry took this much later, so a rig can stop the cluster in between |
 | `unit.restJoinMeters` | 1 | grids at rest whose boxes are this close are one unit, lock or no lock |
 | `unit.restLeaveMeters` | 5 | grids of one unit stay one unit until their boxes are this far apart |
 | `unit.restSpeedCms` | 50 | a grid moving slower than this (cm/s, and nearly no spin) counts as at rest |
@@ -724,8 +746,8 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `POST /registry/unit-ledgers?node=`, `GET /registry/unit-ledgers` | Registry | the owner's ledger of a unit (`{Unit, Usage, SafeZones, Antennas, Spheres}`), and the offline units' ledgers for the World Authority |
 | `POST /registry/units/respawns?node=`, `GET /registry/units/respawns` | Registry | the owner's respawn points of its units (`[{unit, points}]`, points the ClusterRespawnPoint[] JSON), and every unit's points for the World Authority |
 | `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=&box=&rest=&static=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere, its box (`box=minX,minY,minZ,maxX,maxY,maxZ`) and rest flags (`rest=1`, `static=1`), its grid boxes after the profiles (JSON `[[minX, ..., maxZ], ...]`, `boxes=` their length); 410 once the unit ended |
-| `POST /registry/units/regroup?node=&epoch=` | Registry | the unit pass (JSON: `units` with each unit's epoch (0 = new), stamp, wall time, grids and base64 save, `ends`, `why`; each unit's `from`): `{created, kept, ended}`, 409 when refused |
 | `GET /registry/unit-copies/next?node=&epoch=`, `GET /registry/unit-copies/save?unit=&stamp=`, `POST /registry/unit-copies/holders?unit=&stamp=&node=&epoch=&location=`, `GET /registry/unit-copies/stamp?unit=` | Registry | SE-2942: the copy a node should make for its host (a replica directive with `Unit`, or `null`), the save it copies (409 once the stamp moved on), its report that it holds the copy (`{kept}`), and the stamp of a unit's save (`{stamp}`), so a node loads from its own copy when that is current |
+| `POST /registry/units/regroup?node=&epoch=` | Registry | the unit pass (JSON: `units` with each unit's epoch (0 = new), stamp, wall time, grids and base64 save, `ends`, `why`; each unit's `from`): `{created, kept, ended}`, 409 when refused |
 | `POST /registry/units/riders?unit=&node=&epoch=`, `GET /registry/units/riders` | Registry | the owner's far riders of a unit (JSON `[[x, y, z], ...]`, empty clears them); every unit's: `{unit: [[x, y, z], ...]}` |
 | `GET /registry/units/lineage[?since=seq]` | Registry | what each regroup did to each unit: `[{seq, unit, stamp, wallTicks, from: [{unit, stamp}], ended}]` |
 

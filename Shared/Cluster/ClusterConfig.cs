@@ -159,6 +159,10 @@ public static class ClusterConfig
         ["unit.idleSeconds"] = "120",
         // SE-2940: how long a join waits for a body alone whose node stopped reporting before it loads the body's save.
         ["character.lostNodeSeconds"] = "120",
+        // SE-2940: an online body alone within this many meters of a unit another node simulates moves to that node,
+        // when placement doesn't bring the unit to it within character.hopSeconds.
+        ["character.hopMeters"] = "50",
+        ["character.hopSeconds"] = "3",
         // SE-2913: placement's grants in flight to one node, and its loads on one node per pass, at most.
         ["unit.maxPendingMoves"] = "8",
         // SE-2913: units beyond a player's near range (unit.nearMeters, or its speed times unit.nearSeconds) go to the
@@ -192,6 +196,8 @@ public static class ClusterConfig
         // finding and a failing self-test. A world converted to units (SE-2944) starts with it false. SE-2946 deletes
         // the partition code and this key.
         ["partitions.enabled"] = "true",
+        // SE-2942 test seam: the node applies a regroup the Registry took this much later (0: at once).
+        ["unit.regroupHoldMs"] = "0",
         // Review finding 8: a floating object rides the nearest unit only this far outside its sphere, meters; beyond it
         // the node holds it unsaved. Bags further out still ride it, as far riders.
         ["unit.looseMeters"] = "1000",

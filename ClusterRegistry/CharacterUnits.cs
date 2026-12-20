@@ -27,7 +27,9 @@ internal sealed partial class GatewayRegistry
     /// <summary>How long a living body's row holds against a dead report from another node.</summary>
     internal static TimeSpan CharacterDeadOverride = TimeSpan.FromSeconds(5);
 
-    /// <summary>Applies the character reports of a node's heartbeat. Answers the number of rows that changed.</summary>
+    /// <summary>Applies the character reports of a node's heartbeat. Answers the number of rows that changed. A body save
+    /// or the drop of one is on disk when this returns (SE-2942's group commit, <see cref="CommitUnitSave"/>): the
+    /// heartbeat's answer acknowledges it, and the node sends the save again until it gets one.</summary>
     internal int ReportCharacters(
         string node,
         long epoch,
@@ -36,6 +38,8 @@ internal sealed partial class GatewayRegistry
     {
         if (reports == null || reports.Count == 0)
             return 0;
+        long commit = 0;
+        int answer;
         lock (_lock)
         {
             if (
@@ -108,6 +112,14 @@ internal sealed partial class GatewayRegistry
                     && loading.Character == report.Character
                 )
                     _characterLoads.TryRemove(report.Client, out _);
+                long near =
+                    report.Online && !report.Dead && !report.Transit && report.Carrier == 0
+                        ? NearUnit(node, report.X, report.Y, report.Z)
+                        : 0;
+                if (near == 0)
+                    _characterNear.TryRemove(report.Client, out _);
+                else if (_characterNear.GetValueOrDefault(report.Client).Unit != near)
+                    _characterNear[report.Client] = (near, node, report.At);
                 bool durable = row == null || !row.SameBody(updated);
                 _state.CharacterUnits[report.Client] = updated;
                 // A body alone comes with its save now and then; a death drops the save of the body that died.
@@ -126,9 +138,13 @@ internal sealed partial class GatewayRegistry
                         At = report.At,
                     };
                     changed++;
+                    commit = -1;
                 }
                 else if (report.Dead && _state.CharacterSaves.Remove(report.Client))
+                {
                     changed++;
+                    commit = -1;
+                }
                 if (durable)
                 {
                     changed++;
@@ -153,8 +169,13 @@ internal sealed partial class GatewayRegistry
             }
             if (changed > 0)
                 Persist();
-            return changed;
+            if (commit != 0)
+                commit = _state.StateSequence;
+            answer = changed;
         }
+        if (commit != 0)
+            CommitUnitSave(commit);
+        return answer;
     }
 
     /// <summary>The Gateway ended the client's session (HoldStaleJoin): its next join waits for a newer body report.</summary>
@@ -175,6 +196,24 @@ internal sealed partial class GatewayRegistry
             return _state.CharacterUnits.TryGetValue(client, out CharacterUnitRow? row)
                 ? row.Copy()
                 : null;
+    }
+
+    /// <summary>The saves of bodies alone, without their builders: body, time, size.</summary>
+    internal object[] CharacterSaveSizes()
+    {
+        lock (_lock)
+            return _state
+                .CharacterSaves.Select(x =>
+                    (object)
+                        new
+                        {
+                            Client = x.Key,
+                            x.Value.Character,
+                            x.Value.At,
+                            Bytes = x.Value.Body.Length,
+                        }
+                )
+                .ToArray();
     }
 
     internal CharacterSave? CharacterSaveOf(ulong client)
@@ -339,6 +378,91 @@ internal sealed partial class GatewayRegistry
     }
 
     private readonly Dictionary<ulong, (long Owners, long Since)> _characterLoadMarks = [];
+    private readonly ConcurrentDictionary<
+        ulong,
+        (long Unit, string Node, long Since)
+    > _characterNear = new();
+
+    /// <summary>
+    /// The online bodies alone to move to another node: near a unit (<c>NearUnit</c>) that node simulates
+    /// for <c>character.hopSeconds</c>, with no flip of it under way. Placement brings a unit to its nearest player's
+    /// node, so the body moves only when the unit stays where it is (pinned, or other players nearer). The model's
+    /// <c>Hop</c>.
+    /// </summary>
+    /// <summary>The nearest unit another node simulates within <c>character.hopMeters</c> of the point (by the units'
+    /// places, as their owners measure them), or 0. A unit <paramref name="node"/> simulates within that distance keeps
+    /// the body there (no hopping back and forth between two near units).</summary>
+    private long NearUnit(string node, double x, double y, double z)
+    {
+        double hop = HandoverNumber("character.hopMeters", 50);
+        if (hop <= 0)
+            return 0;
+        long nearest = 0;
+        double best = double.MaxValue;
+        DateTime now = DateTime.UtcNow;
+        foreach ((long unit, (UnitPlace place, DateTime at)) in _unitPlaces)
+        {
+            if (
+                now - at > TimeSpan.FromSeconds(10)
+                || !_state.Units.TryGetValue(unit, out UnitRow? owner)
+                || owner.Offline
+            )
+                continue;
+            double gap =
+                Math.Sqrt(
+                    (place.X - x) * (place.X - x)
+                        + (place.Y - y) * (place.Y - y)
+                        + (place.Z - z) * (place.Z - z)
+                ) - place.Radius;
+            if (gap > hop)
+                continue;
+            if (owner.Owner.Node == node)
+                return 0;
+            if (gap < best)
+                (best, nearest) = (gap, unit);
+        }
+        return nearest;
+    }
+
+    private double HandoverNumber(string key, double fallback) =>
+        HandoverConfig().Values.TryGetValue(key, out string? text)
+        && double.TryParse(
+            text,
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out double value
+        )
+            ? value
+            : fallback;
+
+    internal (ulong Client, string Source, string Target, long Unit)[] CharacterHopsDue()
+    {
+        lock (_lock)
+        {
+            double hopMs = HandoverNumber("character.hopSeconds", 3) * 1000;
+            List<(ulong, string, string, long)> due = [];
+            foreach ((ulong client, (long unit, string node, long since)) in _characterNear)
+            {
+                if (
+                    !_state.CharacterUnits.TryGetValue(client, out CharacterUnitRow? row)
+                    || row.Dead
+                    || row.Transit
+                    || row.Carrier != 0
+                    || row.Node != node
+                    || row.At - since < hopMs
+                    || !_state.Units.TryGetValue(unit, out UnitRow? owner)
+                    || owner.Offline
+                    || owner.Grant != null
+                    || owner.Owner.Node == node
+                    || RoutableNode(client, owner.Owner.Node) == null
+                )
+                    continue;
+                due.Add((client, node, owner.Owner.Node, unit));
+            }
+            return [.. due];
+        }
+    }
+
     private readonly ConcurrentDictionary<ulong, CharacterLoad> _characterLoads = new();
 
     /// <summary>The saved bodies the Gateway is to post to their nodes (/cluster/character-arrive), each once.</summary>

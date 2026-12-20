@@ -50,8 +50,12 @@ internal sealed record VoxelResetOccupancy(
         string? Node,
         bool Offline,
         double[]? Sphere,
-        bool Fast
+        bool Fast,
+        double[][]? Riders = null
     );
+
+    /// <summary>The radius around a far rider of a unit (a bag or a logged-off body, SE-2939) that the reset keeps out.</summary>
+    internal const double RiderMeters = 10;
 
     /// <summary>partitionAt=v1: the partitions behind <see cref="Spheres"/>, one each.</summary>
     [JsonIgnore]
@@ -167,8 +171,17 @@ internal sealed record VoxelResetOccupancy(
                 unplaced.Add(unit.Unit);
                 continue;
             }
+            double[][] riders =
+            [
+                .. (unit.Riders ?? [])
+                    .Where(x => x is [_, _, _])
+                    .Select(x => (double[])[x[0], x[1], x[2], RiderMeters]),
+            ];
             spheres.Add(sphere);
-            occupants.Add(new(0, unit.Node, unit.Offline, [sphere], null, unit.Fast, unit.Unit));
+            spheres.AddRange(riders);
+            occupants.Add(
+                new(0, unit.Node, unit.Offline, [sphere, .. riders], null, unit.Fast, unit.Unit)
+            );
         }
         HashSet<string> reporters = [.. reports.Reports.Select(x => x.Node)];
         HashSet<ulong> alive = [.. known];
@@ -259,10 +272,27 @@ internal sealed partial class GatewayRegistry
 internal sealed partial class GatewayRegistry
 {
     /// <summary>SE-2941: every unit with where it is: an online one where its owner last reported it (the newest report,
-    /// however old: its grids may be there still), else its parked sphere; an offline one at its parked sphere.</summary>
+    /// however old: its grids may be there still), else its parked sphere; an offline one at its parked sphere. The
+    /// sphere grows by <c>unit.looseMeters</c> (1000 m): the floating objects and bags a unit adopts ride with it that far
+    /// outside its grids (SE-2939).</summary>
     public VoxelResetOccupancy.UnitOccupant[] UnitOccupants()
     {
         lock (_lock)
+        {
+            double loose =
+                _state.HandoverConfig.TryGetValue("unit.looseMeters", out string? value)
+                && double.TryParse(
+                    value,
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out double parsed
+                )
+                    ? parsed
+                    : 1000;
+            double[]? Grown(double[]? sphere) =>
+                sphere is { Length: >= 4 }
+                    ? [sphere[0], sphere[1], sphere[2], sphere[3] + loose]
+                    : sphere;
             return
             [
                 .. _state.Units.Values.Select(row =>
@@ -271,25 +301,34 @@ internal sealed partial class GatewayRegistry
                             row.Unit,
                             null,
                             true,
-                            row.Sphere,
-                            false
+                            Grown(row.Sphere),
+                            false,
+                            _state.UnitRiders.GetValueOrDefault(row.Unit)
                         )
                     : _unitPlaces.TryGetValue(row.Unit, out var place)
                         ? new VoxelResetOccupancy.UnitOccupant(
                             row.Unit,
                             row.Owner.Node,
                             false,
-                            [place.Place.X, place.Place.Y, place.Place.Z, place.Place.Radius],
-                            place.Place.Fast
+                            Grown([
+                                place.Place.X,
+                                place.Place.Y,
+                                place.Place.Z,
+                                place.Place.Radius,
+                            ]),
+                            place.Place.Fast,
+                            _state.UnitRiders.GetValueOrDefault(row.Unit)
                         )
                     : new VoxelResetOccupancy.UnitOccupant(
                         row.Unit,
                         row.Owner.Node,
                         false,
-                        row.Sphere,
-                        false
+                        Grown(row.Sphere),
+                        false,
+                        _state.UnitRiders.GetValueOrDefault(row.Unit)
                     )
                 ),
             ];
+        }
     }
 }
