@@ -728,7 +728,7 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                 "environment": {}, "secretEnvironment": {"CLUSTER_RELAY_TOKEN": join_ref},
                 "reservedPorts": [endpoint(a) for a in (entry["steam"], entry["direct"]) if a]}
         # Local manifests contain absolute asset paths; publish their final location before hashing.
-        # The copies keep the installation's read-only mode, so write a new file instead.
+        # The files are links or read-only copies of the installation's, so write a new file instead of through them.
         for path in (staging / "config").rglob("*.xml"):
             text = path.read_text().replace(str(staging), str(destination))
             path.unlink()

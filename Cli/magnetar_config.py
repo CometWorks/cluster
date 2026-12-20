@@ -198,10 +198,11 @@ def _profile(name: str, hub_ids: list[str], dev_ids: list[str], local_ids: list[
 
 
 def _install_local(config: Path, binaries: Path, roles: list[str], copy_function=shutil.copy2) -> list[str]:
-    """Copy the roles' compiled plugins from ``binaries`` into ``<config>/Local/`` and remove the
-    cluster plugins of other roles; returns the plugin ids read from the manifests.
+    """Copy the roles' compiled plugins from ``binaries`` into ``<config>/Local/`` with ``copy_function``
+    (a hard link for a read-only file, SE-2874) and remove the cluster plugins of other roles; returns the
+    plugin ids read from the manifests.
 
-    A copy, not a symlink: the node must keep running its build even if the archive moves, and
+    A copy or hard link, not a symlink: the node must keep running its build even if the archive moves, and
     Pulsar's local-plugin scan walks real directories. ~1 MB per plugin."""
     local_root = config / "Local"
     for role in roles:
