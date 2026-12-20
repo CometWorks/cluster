@@ -336,8 +336,8 @@ Constants in the order nodes, grids, ops (build, link, unlink), closes, crashes,
 | `UnitsSaveLaterHome` | same; `AtomicRegroup = FALSE` | U2 violated | 13,897 distinct | 1 s |
 | `UnitsResumeClosed` | same; `HeldGuard = FALSE` | U4 violated | 479 distinct | 1 s |
 | `UnitsEndUnheld` | same; `HoldToEnd = FALSE` | U3 violated | 1,399 distinct | 1 s |
-| `UnitsValidatedThreeNodes` (manual) | 3, 3, 2, 1, 2, 2 | U1 to U5 hold | THREE_NODES | |
-| `UnitsValidatedFour` (manual) | 2, 4, 3, 2, 1, 1 | U1 to U5 hold | FOUR | |
+| `UnitsValidatedThreeNodes` (manual) | 3, 3, 2, 1, 2, 2 | U1 to U5 hold | 298,090,434, 80,870,815 | 1331 s |
+| `UnitsValidatedFour` (manual) | 2, 4, 3, 2, 1, 1 | U1 to U5 hold | 233,107,951, 58,383,939 | 1190 s |
 
 ### Findings
 
