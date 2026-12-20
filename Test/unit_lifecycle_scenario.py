@@ -35,6 +35,7 @@ import json
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime, timezone
@@ -458,7 +459,8 @@ def case_lobby(bench, case: Case) -> None:
             )
             != "Running"
             and o,
-            300,
+            # The Gateway gives up on a placement after 5 minutes: wait past that for its error.
+            330,
             "lobby: the operation finished",
         )
     except ClusterError:
@@ -544,7 +546,13 @@ def case_delete(bench, case: Case) -> None:
     unit = case.units_of([grid])[grid]
     row = rows(bench)[unit]
     name = state(bench, [grid])[grid]["name"]
-    deleted = node_body(bench, N1, f"/grid-delete?entityId={grid}", {"name": name})
+    # The control body is the raw name; with no body the route reads name= from the query.
+    deleted = node(
+        bench,
+        N1,
+        f"/grid-delete?{urllib.parse.urlencode({'entityId': grid, 'name': name})}",
+        "POST",
+    )
     case.record("delete", deleted)
     case.check(
         "the admin delete removed the grid",
@@ -562,7 +570,7 @@ def case_delete(bench, case: Case) -> None:
     )
     url = (
         f"http://{bench.cluster.config.gateway_bind}/registry/units/save?unit={unit}&node={N1}"
-        f"&epoch={row['Epoch']}&stamp={int(time.time() * 1000)}&wall={datetime.now(timezone.utc).timestamp()}"
+        f"&epoch={row['Epoch']}&stamp={int(time.time() * 1000)}&wall={int(datetime.now(timezone.utc).timestamp() * 1000)}"
         f"&grids=1"
     )
     request = urllib.request.Request(url, data=b"\x1f\x8b", method="POST")
