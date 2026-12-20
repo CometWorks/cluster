@@ -222,7 +222,12 @@ internal static class TestSeams
         void Apply()
         {
             bool holding = ClusterRuntime.LocalMilliseconds < until;
-            if (state.Replicables.TryGetValue(root, out MyReplicableClientData data))
+            if (
+                state.Replicables.TryGetValue(
+                    root,
+                    out VRage.Replication.MyReplicableClientData data
+                )
+            )
                 data.IsPending = holding;
             if (holding)
                 System
