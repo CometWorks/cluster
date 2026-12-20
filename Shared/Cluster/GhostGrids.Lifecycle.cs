@@ -405,6 +405,12 @@ internal static partial class GhostGrids
     internal static bool IsLooseEntity(MyEntity entity) =>
         entity is MyFloatingObject or MyInventoryBagEntity or MyMeteor or MyMissile;
 
+    /// <summary>A loose entity no partition counts: a unit adopted it, or it is a meteor or missile, gone in seconds.
+    /// A floating object or bag far from every unit here stays in its partition until a unit adopts it.</summary>
+    internal static bool RidesUnit(MyEntity entity) =>
+        entity is MyMeteor or MyMissile
+        || (IsLooseEntity(entity) && Adopted.ContainsKey(entity.EntityId));
+
     /// <summary>Loose entities worth saving: a meteor or missile is gone in seconds.</summary>
     private static bool KeepsLoose(MyEntity entity) =>
         entity is MyFloatingObject or MyInventoryBagEntity;

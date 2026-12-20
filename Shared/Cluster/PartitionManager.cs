@@ -2042,12 +2042,13 @@ internal sealed class PartitionManager
 
     // SE-2852: a unit's grids are simulated by the unit's owner, not by a partition (UnitService.IsUnitGrid). SE-2939:
     // with the unit lifecycle a new grid waits for its unit outside the partitions too, and the loose entities ride
-    // with the nearest unit (GhostGrids.Lifecycle.cs): only characters are left to the partitions.
+    // with the nearest unit once it adopted them (GhostGrids.Lifecycle.cs): only characters, and loose entities with no
+    // unit near, are left to the partitions.
     private static bool IsMember(MyEntity entity) =>
         entity.Save
         && !entity.MarkedForClose
         && !UnitService.IsUnitGrid(entity.EntityId)
-        && !(GhostGrids.IsLooseEntity(entity) && GhostGrids.LifecycleOn)
+        && !(GhostGrids.LifecycleOn && GhostGrids.RidesUnit(entity))
         && entity
             is MyCubeGrid
                 or MyCharacter

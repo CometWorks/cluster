@@ -418,7 +418,8 @@ Rules the model found:
 
 Loose entities count in no partition either. Each pass, the nearest unit the node simulates adopts the floating
 objects and inventory bags, saves them with its grids, parks them with it and builds them back on resume and thaw.
-Meteors and missiles are gone in seconds and are not saved. Characters stay with their partitions for now
+A floating object or bag on a node without units stays in its partition. Meteors and missiles are gone in seconds
+and are not saved. Characters stay with their partitions for now
 ([SE-2940](https://tasks.cometworks.se/tasks/SE-2940)).
 
 A unit built from a copy (its auto-save, or the stopped or parked state) gets the clean-ups of a partition recovery:
