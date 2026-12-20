@@ -227,6 +227,9 @@ internal static class UnitService
                 .ToList();
     }
 
+    /// <summary>Any thread (SE-2945): how many grids this node counts in <paramref name="unit"/>.</summary>
+    internal static int GridCountOf(long unit) => UnitGridIds.Count(pair => pair.Value == unit);
+
     /// <summary>The heartbeat's Units field (the Registry's UnitReport), or null with nothing to report.</summary>
     internal static object[] Reports()
     {

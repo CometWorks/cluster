@@ -23,6 +23,9 @@ public static class AdminProtocol
         "GET /admin/v1/world-authority",
         "GET /admin/v1/partitions",
         "GET /admin/v1/partitions/at",
+        "GET /admin/v1/units",
+        "GET /admin/v1/units/at",
+        "GET /admin/v1/units/{unit}",
         "GET /admin/v1/lobby",
         "PUT /admin/v1/lobby",
         "GET /admin/v1/lobby/site",
@@ -256,7 +259,11 @@ public sealed record ClientSummary(
     string? Node,
     ulong? Partition,
     DateTimeOffset ConnectedAt,
-    DateTimeOffset LastClientActivity
+    DateTimeOffset LastClientActivity,
+    // units=v1: the player's character (its body's entity id) and the unit it rides, 0 when alone; null when the
+    // Gateway has no character unit row for the player.
+    long? Character = null,
+    long? CarrierUnit = null
 );
 
 /// <summary>Kick with cooldown, or a punitive-free forced reconnect when <c>Reconnect</c>.</summary>
@@ -440,7 +447,9 @@ public sealed record ClusterCounts(
     int VoxelJournals,
     int PendingDeletes,
     long WalRecords,
-    long WalBytes
+    long WalBytes,
+    // units=v1: the unit owner rows; null from a Gateway before units=v1.
+    UnitCounts? Units = null
 );
 
 public sealed record WorldAuthorityStatus(
@@ -496,7 +505,8 @@ public sealed record PartitionSummary(
 /// reported the partition (for one the pass does not list, its owner when that node reported), null otherwise.
 /// <c>Complete</c> false: a live partition has no known position (<c>Reason</c> names it), so an uncovered answer does not
 /// prove the space empty. <c>Partial</c>: why the newest pass was partial, while the answer comes from an older complete
-/// one; null when the newest pass was complete. See Docs/Gateway/AdminAPI.md "Partition at a position".</summary>
+/// one; null when the newest pass was complete. <c>Unit</c> (units=v1): the unit found there, once the lookup counts
+/// units as occupants; <c>Partition</c> is then null. See Docs/Gateway/AdminAPI.md "Partition at a position".</summary>
 public sealed record PartitionAtPosition(
     bool Covered,
     ulong? Partition,
@@ -507,7 +517,11 @@ public sealed record PartitionAtPosition(
     double AgeSeconds,
     bool Complete,
     string? Reason,
-    string? Partial
+    string? Partial,
+    // Left out while null, so the answer keeps its 0.19.0 shape until the lookup counts units.
+    [property: System.Text.Json.Serialization.JsonIgnore(
+        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+    )] long? Unit = null
 );
 
 public enum AdminSnapshotKind
@@ -709,7 +723,9 @@ public sealed record OperatorNode(
     int Clients,
     OperatorNodeStop? Stop,
     string? Replaces,
-    string? ReplacedBy
+    string? ReplacedBy,
+    // units=v1: the units the node simulates; null from a Gateway before units=v1.
+    int? Units = null
 );
 
 /// <summary>A stop request: kind remove|recycle|decrease|failed, who (admin actor + free-text requestedBy), why, and

@@ -12,7 +12,9 @@ internal static class Program
     private const string Usage = """
         Usage: ClusterRegistry.Cli [--url URL] [--timeout SECONDS] COMMAND
         Reads:     health | capabilities | status | plan | recovery-readiness | nodes
-                   | world-authority | partitions | partition-at X Y Z | snapshots | config | clients | bans | player-moderation
+                   | world-authority | partitions | partition-at X Y Z
+                   | units [--node N] [--state Online|Flipping|Unloading|Offline] | unit ID | unit-at X Y Z
+                   | snapshots | config | clients | bans | player-moderation
                    | lobby | lobby-site
                    | chat-history [--cursor N] [--limit M] | ship-storage-takes | artifacts | artifact ID
                    | events [--cursor N] [--limit M] | operations [--limit M] | operation ID
@@ -78,6 +80,9 @@ internal static class Program
         ("lobby-site", "GET /admin/v1/lobby/site", []),
         ("partitions", "GET /admin/v1/partitions", []),
         ("partition-at 1 -2 3", "GET /admin/v1/partitions/at", []),
+        ("units", "GET /admin/v1/units", []),
+        ("unit-at 1 -2 3", "GET /admin/v1/units/at", []),
+        ("unit {unit}", "GET /admin/v1/units/{unit}", []),
         ("offline-partitions", "GET /admin/v1/offline/partitions", []),
         ("offline-details {node} {partition}", "GET /admin/v1/offline/details", []),
         ("offline-cache", "GET /admin/v1/offline/cache", []),
@@ -282,6 +287,18 @@ internal static class Program
             "--limit",
             "5",
         ]);
+        static bool Refused(string[] args)
+        {
+            try
+            {
+                CliOptions.Parse(["--url", "http://127.0.0.1:28016", .. args]);
+                return false;
+            }
+            catch (ArgumentException)
+            {
+                return true;
+            }
+        }
         bool cursorRefused;
         try
         {
@@ -321,6 +338,24 @@ internal static class Program
                 "3e3",
             ])
                 is not { Command: "partitions/at", Query: "?x=1.5&y=-2&z=3000" }
+            // units=v1 (SE-2945): a negative unit id is a valid entity id; the filters ride the query string.
+            || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "unit-at", "1.5", "-2", "3e3"])
+                is not { Command: "units/at", Query: "?x=1.5&y=-2&z=3000" }
+            || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "unit", "-42"]).Command
+                != "units/-42"
+            || CliOptions.Parse([
+                "--url",
+                "http://127.0.0.1:28016",
+                "units",
+                "--node",
+                "node-2",
+                "--state",
+                "Offline",
+            ])
+                is not { Command: "units", Query: "?node=node-2&state=Offline" }
+            || !Refused(["units", "--partition", "7"])
+            || !Refused(["partitions", "--state", "Online"])
+            || !Refused(["unit", "abc"])
             || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "snapshots"]).Command
                 != "snapshots"
             || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "config"])
@@ -546,6 +581,7 @@ internal static class Program
             ["{node}"] = "node-1",
             ["{epoch}"] = "3",
             ["{partition}"] = "7",
+            ["{unit}"] = "-7",
             ["{hours}"] = "6",
             ["{cacheKey}"] = "cache-key",
             ["{task}"] = "save",
@@ -627,6 +663,7 @@ internal static class Program
                 reconnect = false;
             ulong? sender = null;
             string? depth = null,
+                state = null,
                 node = null,
                 partition = null,
                 player = null,
@@ -681,6 +718,8 @@ internal static class Program
                     limit = parsedLimit;
                 else if (args[i] == "--key" && i + 1 < args.Length)
                     key = args[++i];
+                else if (args[i] == "--state" && i + 1 < args.Length)
+                    state = args[++i];
                 else if (
                     args[i] == "--grace"
                     && i + 1 < args.Length
@@ -796,6 +835,9 @@ internal static class Program
                             or "world-authority"
                             or "partitions"
                             or "partition-at"
+                            or "units"
+                            or "unit"
+                            or "unit-at"
                             or "snapshots"
                             or "rotation"
                             or "rotation-set"
@@ -880,7 +922,9 @@ internal static class Program
                 || !stopVerb
                     && command != "node-control-set"
                     && (reason != null || requestedBy != null)
-                || command is not ("diag" or "trigger" or "client-diagnostics") && node != null
+                || command is not ("diag" or "trigger" or "client-diagnostics" or "units")
+                    && node != null
+                || command != "units" && state != null
                 || command is not ("diag" or "trigger") && partition != null
                 || command != "diag" && (depth != null || player != null || entity != null)
                 || command != "trigger" && unthrottled
@@ -1001,10 +1045,16 @@ internal static class Program
                     command = "lobby/site";
                     break;
                 case "partition-at":
+                case "unit-at":
                     if (positional.Count != 3)
                         throw new ArgumentException(Usage);
                     position = [.. positional.Select(Coordinate)];
-                    command = "partitions/at";
+                    command = command == "unit-at" ? "units/at" : "partitions/at";
+                    break;
+                case "unit":
+                    if (positional.Count != 1 || !long.TryParse(positional[0], out long unit))
+                        throw new ArgumentException(Usage);
+                    command = "units/" + unit.ToString(CultureInfo.InvariantCulture);
                     break;
                 case "offline-cache":
                     command = "offline/cache";
@@ -1258,6 +1308,7 @@ internal static class Program
                 .. limit is { } l ? [$"limit={l}"] : Array.Empty<string>(),
                 .. depth is { } d ? [$"depth={Uri.EscapeDataString(d)}"] : Array.Empty<string>(),
                 .. node is { } n ? [$"node={Uri.EscapeDataString(n)}"] : Array.Empty<string>(),
+                .. state is { } st ? [$"state={Uri.EscapeDataString(st)}"] : Array.Empty<string>(),
                 .. partition is { } p
                     ? [$"partition={Uri.EscapeDataString(p)}"]
                     : Array.Empty<string>(),

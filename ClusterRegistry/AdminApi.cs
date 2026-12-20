@@ -51,6 +51,8 @@ internal sealed partial class DirectGateway
         ["lobbySpawn"] = "v1",
         ["offlinePartitions"] = "v1",
         ["partitionAt"] = "v1",
+        ["units"] = "v1",
+        ["lobbyUnit"] = "v1",
         ["roll"] = "v1",
         ["regions"] = "v1",
         ["gatewaySwap"] = "v1",
@@ -81,6 +83,13 @@ internal sealed partial class DirectGateway
                     : status.Health,
         };
     }
+
+    /// <summary>units=v1: the status with the unit counts.</summary>
+    private Admin.ClusterStatus WithUnitCounts(Admin.ClusterStatus status) =>
+        status with
+        {
+            Counts = status.Counts with { Units = AdminUnitCounts() },
+        };
 
     /// <summary>
     /// Who is calling the admin contract, or null for 401. A loopback bind is the
@@ -250,11 +259,15 @@ internal sealed partial class DirectGateway
         {
             WriteAdminEnvelope(
                 context,
-                WithSteamLogon(_registry.AdminStatus(_clients.Count, _paused), SteamLogon())
+                WithUnitCounts(
+                    WithSteamLogon(_registry.AdminStatus(_clients.Count, _paused), SteamLogon())
+                )
             );
             return;
         }
         if (HandleAdminOfflineRead(context, path))
+            return;
+        if (HandleAdminUnitRead(context, path))
             return;
         if (
             path.Equals(
@@ -511,7 +524,7 @@ internal sealed partial class DirectGateway
             )
         )
         {
-            WriteAdminEnvelope(context, NodeControlView());
+            WriteAdminEnvelope(context, WithUnits(NodeControlView()));
             return;
         }
         if (

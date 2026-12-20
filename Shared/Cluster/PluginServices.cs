@@ -48,7 +48,7 @@ internal sealed class PluginServices
             ClusterId = Environment.GetEnvironmentVariable("CLUSTER_ID"),
             Node = node,
             WorldAuthorityGeneration = ClusterRuntime.AuthorityGeneration,
-            OwnedPartitions = ClusterRuntime.PluginOwnershipSnapshot(),
+            OwnedPartitions = PluginOwnership(),
             Incarnation = ClusterRuntime.RegistryNodeEpoch,
             Role = ClusterRuntime.IsWorldAuthority ? "WorldAuthority" : "Regular",
             Available =
@@ -60,6 +60,17 @@ internal sealed class PluginServices
                     || NodeProcessIdentity.Verified
                 ),
         };
+
+    /// <summary>SE-2945: the partitions this node owns and the units it simulates, a unit by its id at its epoch, so
+    /// plugins built on the partition API see units as owned partitions (PartitionAcquired/PartitionLost, fences).</summary>
+    private static Dictionary<ulong, long> PluginOwnership()
+    {
+        Dictionary<ulong, long> owned = ClusterRuntime.PluginOwnershipSnapshot();
+        foreach (var (unit, epoch) in UnitService.Owned())
+            owned[(ulong)unit] = epoch;
+        return owned;
+    }
+
     public event Action ContextChanged;
     public event Action<byte[]> MessageReceived;
     public event Action<bool> ConnectionChanged;
