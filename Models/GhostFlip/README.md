@@ -307,6 +307,7 @@ merge), else to a new unit named after its lowest grid.
 | --- | --- |
 | `world`, `Build`, `Link`, `Unlink`, `Close` | The game: `MyCubeGridGroups.Static.Physical`, grids added and closed. `GhostGrids.OnEntityAdd` marks a new grid (`UnitService.MarkNew`) |
 | `label`, `view`, `held` | `UnitService.UnitGridIds` and `GridsByUnit`, `UnitNodeState`'s epoch, `GhostGrids.Held` |
+| `rest`, `close`, `Land`, `Lift`, `Depart`, `Edge`, `Group` | `GhostGrids.RestJoin` and `UnitRegroupPlanner.RestLinked`: grids at rest within `unit.restJoinMeters`, grids of one unit within `unit.restLeaveMeters` |
 | `Regroup` | `GhostGrids.Regroup` (node, plan from `UnitRegroupPlanner.Make`) and `UnitOwnership.RegroupUnits` (Registry, `POST /registry/units/regroup`) |
 | `Holding(n)`, the `HoldToEnd` switch | The holding set in `GhostGrids.Regroup`: owned units with `Held` at the row's epoch |
 | `AutoSave` | `GhostGrids.WriteUnitSave`; a save of an ended unit is refused with 410 (`UnitEndedException`) |
@@ -323,21 +324,26 @@ merge), else to a new unit named after its lowest grid.
 | U3 | `NoLostGrid` | A grid that was saved once stays in the auto-save of a unit with a row until it is closed |
 | U4 | `NoResurrect` | A closed grid comes back only with a crash that rolls its unit back, never because its owner resumed a unit it held |
 | U5 | `LabelOwned` | A node counts a grid only in a unit it owns at the row's epoch |
+| U6 | `RestTogether` | A unit pass puts grids that rest on each other into one unit, lock or no lock |
+| U7 | `NoFlap` | A unit pass never splits grids of one unit that are still within the leave gap |
 
 ### Runs
 
-Constants in the order nodes, grids, ops (build, link, unlink), closes, crashes, flips. On a Linux test host on
-2026-12-20 with 8 workers and a 12 GB heap (manual runs 20 GB).
+Constants in the order nodes, grids, ops (build, link, unlink, land, lift, depart), closes, crashes, flips;
+`RestGroups` and `Hysteresis` on unless named. On a Linux test host on 2026-12-20 with 8 workers and a 12 GB heap
+(manual runs 12 workers, 24 GB), after the resting contact rule was added.
 
 | Configuration | Constants | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `UnitsValidated` | 2, 3, 2, 1, 1, 1 | U1 to U5 hold | 831,253, 290,616 | 4 s |
-| `UnitsSaveLater` | same; `AtomicRegroup = FALSE` | U3 violated | 2,543 distinct | 1 s |
-| `UnitsSaveLaterHome` | same; `AtomicRegroup = FALSE` | U2 violated | 13,897 distinct | 1 s |
-| `UnitsResumeClosed` | same; `HeldGuard = FALSE` | U4 violated | 479 distinct | 1 s |
-| `UnitsEndUnheld` | same; `HoldToEnd = FALSE` | U3 violated | 1,399 distinct | 1 s |
-| `UnitsValidatedThreeNodes` (manual) | 3, 3, 2, 1, 2, 2 | U1 to U5 hold | 298,090,434, 80,870,815 | 1331 s |
-| `UnitsValidatedFour` (manual) | 2, 4, 3, 2, 1, 1 | U1 to U5 hold | 233,107,951, 58,383,939 | 1190 s |
+| `UnitsValidated` | 2, 3, 2, 1, 1, 1 | U1 to U7 hold | 1,489,963, 434,770 | 19 s |
+| `UnitsSaveLater` | same; `AtomicRegroup = FALSE` | U3 violated | 6,853, 2,989 | 1 s |
+| `UnitsSaveLaterHome` | same; `AtomicRegroup = FALSE` | U2 violated | 58,803, 19,959 | 1 s |
+| `UnitsResumeClosed` | same; `HeldGuard = FALSE` | U4 violated | 1,150, 566 | 1 s |
+| `UnitsEndUnheld` | same; `HoldToEnd = FALSE` | U3 violated | 3,628, 1,664 | 1 s |
+| `UnitsRestIgnored` | same; `RestGroups = FALSE` | U6 violated | 404, 231 | 0 s |
+| `UnitsNoHysteresis` | same; `Hysteresis = FALSE` | U7 violated | 3,938, 1,766 | 1 s |
+| `UnitsValidatedThreeNodes` (manual) | 3, 3, 2, 1, 2, 2 | U1 to U7 hold | THREE | |
+| `UnitsValidatedFour` (manual) | 2, 4, 3, 2, 1, 1 | U1 to U7 hold | FOUR | |
 
 ### Findings
 
@@ -352,3 +358,9 @@ Constants in the order nodes, grids, ops (build, link, unlink), closes, crashes,
 3. **A unit whose root grid closed is resumed again (U4).** The owner closes the root grid and its unit pass has
    not run yet; the reconcile saw a unit it owns with no live root and resumed it from the auto-save, bringing the
    closed grid back. Rule: a node never resumes a unit it already holds at this epoch (`HeldGuard`).
+4. **A ship resting on a pad without a lock (Viktor's rule, U6 and U7).** With docks alone, a landed ship and its
+   pad are two units that load separately, so the ship can get physics before the pad is there and fall through
+   it. Grids at rest within the join gap form one group; `UnitsRestIgnored` shows a pass splitting them without
+   that rule. Grouping by contact alone splits the unit as soon as the contact ends for a moment, and a unit loaded
+   from its save would split on its first pass (`UnitsNoHysteresis`). Rule: grids of one unit stay together within
+   the leave gap. The rule keeps no memory on the node; it reads the labels, so it holds across restarts and flips.
