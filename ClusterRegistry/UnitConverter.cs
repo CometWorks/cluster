@@ -399,6 +399,8 @@ internal sealed partial class GatewayRegistry
 
         // A converted world's grids are all offline units: placement loads them near players.
         state.HandoverConfig["unit.placement"] = "true";
+        // SE-2943: and it runs on units alone: no partition comes back, and one that does is an error.
+        state.HandoverConfig[GatewayRegistry.PartitionsEnabledKey] = "false";
         int from = state.UnitFormat;
         state.UnitFormat = 2;
         store.Write(state);
@@ -407,7 +409,7 @@ internal sealed partial class GatewayRegistry
             $"applied (unit format {from} -> 2): {added} offline units added ({withProfiles} with offline profiles, "
                 + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, "
                 + $"{characters.Length} bodies, {rows} character rows of {clients} clients ({state.CharacterSaves.Count} bodies alone; {unclaimed} bodies no client names), {partitions} partition rows removed, "
-                + $"{archived} partition saves archived, unit.placement on"
+                + $"{archived} partition saves archived, unit.placement on, partitions.enabled false"
         );
         return 0;
     }
