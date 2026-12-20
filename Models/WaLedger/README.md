@@ -3,13 +3,14 @@
 [Maintenance](../Maintenance/README.md) models the planned pause around WA and Gateway swaps.
 It covers game-thread acknowledgments, the restart marker and the conditions for resuming play.
 
-Two modules about what the World Authority (WA) arbitrates for the nodes:
+Three modules about what the World Authority (WA) arbitrates for the nodes:
 
 - `WaLedger.tla`: money. One payer account and one payee, the WA's banking handler behind its
   command ledger and write-ahead journal, and the three ways a node debits: the blocking balance
   change of `main`, the reserve-first store saga, and the replica approval with a background
   settlement and clawback (store trades since SE-1525, every balance change with
   `wa.asyncCommands`, SE-2193).
+- `WaZones.tla` covers the ledger cost of admin safe-zone commands and retries (see [Safe-zone replies](#safe-zone-replies)).
 - `WaContracts.tla`: one contract. Its acceptance through the non-player path, its Finish or Fail,
   and the reward payment, as the blocking calls of `main` and as outbox commands (SE-2201, SE-2209).
 
@@ -476,3 +477,18 @@ the restart (it is the newer epoch's only when the report came after its legs).
 Left out: a payment none of whose legs reached the WA (nothing moved there; the trade sits in the
 dead node's partition, which goes back to its last save), and a goods move that a partition save
 kept although the WA refunded the reserve.
+
+## Safe-zone replies
+
+`WaZones.tla` models the size of the ledger separately from the zone set. Each
+`Command` adds a zone under a distinct operation ID or retries one already in
+`GlobalCommandLedger`. `Save` and `Recover` capture and restore the set and
+IDs together. `Answer` models delivery after the durability check in
+`GlobalStateChannel`. A successful reply carries a versioned view of the set.
+Only membership of the operation in the saved prefix is required for delivery.
+`Once` checks retries and `Durable` checks the reply against that prefix.
+
+`ZonesFullReplies.cfg` charges one unit per ID plus the number of zones in
+each historical reply. It violates `Fits` before the four IDs fill the table.
+`Zones.cfg` charges only the acknowledgements. The model omits eviction,
+failed commands, other subsystems and the byte size of individual zones.

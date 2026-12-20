@@ -9,6 +9,7 @@ namespace ClusterPlugin;
 
 internal static class GlobalSaveFile
 {
+    private const int MaxLedgerBytes = 16 * 1024 * 1024;
     private const uint BodyMagic = 0x32565347;
 
     public static byte[] Write(
@@ -36,6 +37,11 @@ internal static class GlobalSaveFile
         byte[] body = checkpointBody.ToArray();
         if (commandLedger != null)
         {
+            int bytes = Encoding.UTF8.GetByteCount(commandLedger);
+            if (bytes > MaxLedgerBytes)
+                throw new InvalidDataException(
+                    $"World Authority command ledger is {bytes} bytes (limit {MaxLedgerBytes})"
+                );
             byte[] ledger = Encoding.UTF8.GetBytes(commandLedger);
             using MemoryStream combined = new();
             using (BinaryWriter writer = new(combined, Encoding.UTF8, leaveOpen: true))
@@ -121,7 +127,7 @@ internal static class GlobalSaveFile
             int ledgerLength = reader.ReadInt32();
             if (
                 ledgerLength < 0
-                || ledgerLength > 16 * 1024 * 1024
+                || ledgerLength > MaxLedgerBytes
                 || ledgerLength > combined.Length - combined.Position
             )
                 throw new InvalidDataException("Invalid World Authority command ledger length");
