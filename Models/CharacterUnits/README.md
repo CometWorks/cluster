@@ -87,17 +87,19 @@ The constants switch off a rule the code has, to show it is needed:
 With 3 flips `ValidatedSafety` passed 256 million distinct states before it was stopped; the bounds came down to keep
 the manual run under half an hour.
 
-SE-2943 added the send of a body alone. On 2026-12-20, msi (Linux), TLC 2.19, 4 to 6 workers, 8 GB heap,
-`check.sh -j 2 CharacterUnits --all`: 11 of 11 as expected. With `MaxSends = 0` the runs above give the same state
-counts as the model before the change on the same host (`Validated`: 93,417,547 generated, 12,891,136 distinct);
-the counts in the table above are from an older version of the model.
+SE-2943 added the send of a body alone; the hop of SE-2940 and the send are one spec since the merge (the Send
+configurations bound hops to 0). On 2026-12-20, msi (Linux), TLC 2.19, 4 workers, 4 GB heap,
+`check.sh -j 4 CharacterUnits --all` after the merge: 11 of 11 as expected. The passing runs of the table above gave the
+same distinct state counts (`Validated` 148,765,131 generated in 231 s, `ValidatedLive` 98,359,376 in 2,119 s,
+`ValidatedSafety` 1,742,416,227 in 2,422 s); the violations: `RespawnScreenAtFlip` 275, 144; `JoinWhileMoving`
+14,227, 5,153; `JoinOnStaleRow` 49,271, 17,545; `LoadBeforeResume` 9,085, 3,548.
 
 | Configuration | Bounds | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `SendValidated` | 3 nodes, 1 send, 1 flip, no unload or death, `HoldSendJoin` | pass | 6,741,202, 1,052,954 | 16 s |
-| `SendValidatedLarge` (manual) | 3 nodes, 1 send, 1 of each fault, `HoldSendJoin` | pass | 916,849,809, 118,279,074 | 796 s |
-| `SendJoinBeforeReport` | as `SendValidatedLarge`, `HoldSendJoin` off (the code before the fix) | `NoFork` violated | 9,412, 3,799 | 1 s |
-| `SendValidatedLive` (manual) | 2 nodes, 1 send, 2 flips, no unload or death, liveness | pass | 5,019,125, 813,069 | 136 s |
+| `SendValidated` | 3 nodes, 1 send, 1 flip, no unload or death, `HoldSendJoin` | pass | 3,035,857, 456,430 | 6 s |
+| `SendValidatedLarge` (manual) | 3 nodes, 1 send, 1 of each fault, `HoldSendJoin` | pass | 402,218,153, 46,080,772 | 617 s |
+| `SendJoinBeforeReport` | as `SendValidatedLarge`, `HoldSendJoin` off (the code before the fix) | `NoFork` violated | 9,228, 3,534 | 2 s |
+| `SendValidatedLive` (manual) | 2 nodes, 1 send, 2 flips, no unload or death, liveness | pass | 3,399,789, 502,817 | 75 s |
 
 ## Findings
 
