@@ -10,7 +10,8 @@ and starts again:
   regroup  a ship docks to a station and the unit pass merges the two units. The Registry takes the merge (the ship's
            row ends), and node-1 applies it unit.regroupHoldMs later; the stop begins in between. The final pass has
            to wait for the merge, or it saves the station's unit without the ship and the ship's grid is lost (its
-           own final save is answered "ended"). After the restart the station and the ship are both there, once.
+           own final save is answered "ended"). The log shows the merge applied before the final state was taken,
+           the station's unit resumes with both grids, and each grid is simulated once.
 
 The start after the stop must be Warm. Prints a line per check and PASS or FAIL.
 """
@@ -24,6 +25,7 @@ from datetime import datetime, timezone
 
 import bench as bench_module
 from cluster import ClusterError, wait_until
+from scenarios_core import _lines
 from unit_lifecycle_scenario import (
     CONFIG,
     N1,
@@ -170,11 +172,40 @@ def run(bench) -> None:
         json.dumps(back),
     )
 
-    table = rows(bench)
-    merge_case.record("rows", {str(k): table.get(k) for k in (station, ship)})
+    # The merge is in the final save: node-1 applied it before it took the keeper's final state, took none of the
+    # ended unit, and the keeper resumed with both grids. (After the load the unit pass may split the ship off again
+    # until its connector locks; that is a new unit, not this stop's doing.)
+    ordered = _lines(
+        bench,
+        N1,
+        rf"unit pass: changed {keeper} ended {other}|final state of unit ({keeper}|{other}) taken",
+    )
+    merge_case.record("final-lines", ordered)
+    applied = [n for n, line in enumerate(ordered) if "unit pass" in line]
+    finals = [
+        n
+        for n, line in enumerate(ordered)
+        if f"final state of unit {keeper} taken" in line
+    ]
     merge_case.check(
-        f"the merge survived the stop: unit {keeper} has a row, {other} has none",
-        keeper in table and other not in table,
+        "node-1 applied the merge before it took the final state, and took none of the ended unit",
+        bool(applied and finals)
+        and applied[0] < finals[0]
+        and not any(f"unit {other} taken" in x for x in ordered),
+        json.dumps(ordered)[:400],
+    )
+    pattern = rf"unit {keeper} simulated here from .*2 of 2 grids:.*{other}"
+    try:
+        wait_until(
+            lambda: any(_lines(bench, name, pattern) for name in (N1, N2)) or None,
+            180,
+            "the keeper resumes with both grids",
+        )
+    except ClusterError:
+        pass
+    merge_case.check(
+        "after the restart the keeper's save holds the station and the ship",
+        any(_lines(bench, name, pattern) for name in (N1, N2)),
     )
     try:
         wait_until(
