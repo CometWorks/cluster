@@ -193,9 +193,10 @@ internal static class UnitLifecycleTestRoutes
                 done
             );
         else
+            // A dynamic grid needs the builder: its position (the character's, in the game) gives the spawn's offset.
             MyCubeBuilder.SpawnDynamicGrid(
                 definition,
-                null,
+                MyEntities.GetEntities().OfType<MyCubeGrid>().First(g => g.IsStatic),
                 matrix,
                 Vector3.Zero,
                 MyStringHash.NullOrEmpty,
@@ -261,10 +262,20 @@ internal static class UnitLifecycleTestRoutes
             .OfType<MyCubeGrid>()
             .Select(g => g.EntityId)
             .ToHashSet();
+        MyCubeBlockDefinition stator = MyDefinitionManager.Static.GetCubeBlockDefinition(
+            definition
+        );
         grid.BuildBlockRequestInternal(
             new MyCubeGrid.MyBlockVisuals(0, MyStringHash.NullOrEmpty),
             location,
-            null,
+            MyCubeGrid.CreateBlockObjectBuilder(
+                stator,
+                cell,
+                MyBlockOrientation.Identity,
+                location.EntityId,
+                0,
+                true
+            ),
             0,
             true,
             0,
