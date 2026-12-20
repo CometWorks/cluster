@@ -756,14 +756,15 @@ internal static partial class GhostGrids
     {
         // SE-2942: the current save from this host's copy, when it holds one.
         if (UnitCopies.LocalSave(unit) is { } local)
+        {
+            var saved = PartitionSaveFile.DeserializeEntities(Unzip(local.Body), local.Grids).ToArray();
             return (
-                PartitionSaveFile
-                    .DeserializeEntities(Unzip(local.Body), local.Grids)
-                    .OfType<MyObjectBuilder_CubeGrid>()
-                    .ToArray(),
+                saved.OfType<MyObjectBuilder_CubeGrid>().ToArray(),
                 local.Stamp,
-                local.Profiles
+                local.Profiles,
+                saved.Where(entity => entity is not MyObjectBuilder_CubeGrid).ToArray()
             );
+        }
         string gateway = Environment
             .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
             ?.TrimEnd('/');
