@@ -322,3 +322,15 @@ in which adoption, commit and discard run on the node.
 
 The `control-payload` self-test pauses each adoption upload on a loopback
 connection and checks that the listener can answer a second request.
+
+## Unregistered children during activation
+
+`FreezeChildren.tla` covers the local body state shared by staged import and
+recovery. `Defer` captures the velocities before `MyEntities.Add` in
+`DeferPhysics`. `Freeze(c)` records each child's state in `Transfer.Frozen`.
+`Thaw` restores it in `RestoreFrozen` after the last slice. A grid can have
+two different children with entity ID zero while ID allocation is suspended.
+`FreezeById.cfg` reproduces the collision at the second insertion and violates
+`CanFinish`. `FreezeChildren.cfg` gives each child its own reference key and
+checks both completion and the restored velocities. The main handover model
+still treats these local steps as part of capture and import.

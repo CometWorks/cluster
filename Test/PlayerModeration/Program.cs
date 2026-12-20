@@ -357,3 +357,66 @@ Refused(() => Set(7, 4, Entries().Single(entry => entry.SteamId == 7).Revision))
 Console.WriteLine(
     "Promotion owner, game application, revisions, reconnect, snapshot codec, ledger replay and default role checks passed."
 );
+
+// A few dozen large replies used to make the WA reject its own global save.
+// Include a legacy success, a refusal and a different subsystem in the same capture.
+GlobalCommandLedger.Restore(null);
+const string zonesSubsystem = "admin-safezones";
+string zoneSet = JsonSerializer.Serialize(
+    new { Generation = 138, Version = 259, Zones = new[] { new string('z', 600_000) } }
+);
+var zoneResult = new GlobalCommandResult(true, zoneSet, "");
+Guid first = Guid.NewGuid();
+var original = GlobalCommandLedger.Execute("legacy-safezone", first, "first", () => zoneResult);
+string legacy = GlobalCommandLedger.Snapshot().Replace("legacy-safezone", zonesSubsystem);
+GlobalCommandLedger.Restore(legacy);
+Check(!GlobalCommandLedger.Snapshot().Contains("zzzz"), "Legacy zone snapshots compact on load");
+for (int i = 0; i < 29; ++i)
+    Check(
+        GlobalCommandLedger.Execute(zonesSubsystem, Guid.NewGuid(), "edit", () => zoneResult) == original,
+        "First response includes the zone set"
+    );
+Guid refused = Guid.NewGuid();
+var denial = new GlobalCommandResult(false, "", "denied");
+GlobalCommandLedger.Execute(zonesSubsystem, refused, "no", () => denial);
+Guid other = Guid.NewGuid();
+GlobalCommandLedger.Execute("other", other, "read", () => zoneResult);
+Check(
+    GlobalCommandLedger.TryCapture(() => zoneSet, out string view, out string receipts, out long through)
+        && through == 32 && receipts.Length < 700_000,
+    "Receipt count and size"
+);
+var roundTrip = GlobalSaveFile.ReadBundle(
+    GlobalSaveFile.Write(new(), 139, 1, 0, 0, receipts, adminSafeZonesRecord: view)
+);
+Check(roundTrip.AdminSafeZonesRecord == zoneSet, "Zone state persists separately");
+GlobalCommandLedger.Restore(roundTrip.CommandLedger);
+GlobalCommandResult MustNotRun() => throw new Exception("Duplicate edit");
+var hit = GlobalCommandLedger.Execute(zonesSubsystem, first, "first", MustNotRun, out long firstOrder);
+Check(
+    hit is { Success: true, Payload: "" }
+        && GlobalCommandLedger.ZoneReply(hit, () => "newer set").Payload == "newer set"
+        && GlobalCommandLedger.ZoneReply(denial, () => throw new Exception()) == denial
+        && GlobalCommandLedger.ZoneReply(original, () => throw new Exception()) == original
+        && !GlobalCommandLedger.ZoneReply(hit, () => null).Success
+        && !GlobalCommandLedger.ZoneReply(hit, () => new string('x', 1024 * 1024 + 1)).Success,
+    "Only a successful cached zone receipt needs a valid fresh view"
+);
+Check(
+    firstOrder == 1
+        && GlobalCommandLedger.IsDurable(firstOrder)
+        && GlobalCommandLedger
+            .Execute(zonesSubsystem, first, "changed", MustNotRun)
+            .Error.Contains("reused")
+        && GlobalCommandLedger.Execute(zonesSubsystem, refused, "no", MustNotRun) == denial
+        && GlobalCommandLedger.Execute("other", other, "read", MustNotRun) == zoneResult
+        && GlobalCommandLedger.Order == through,
+    "Retries preserve identity, order, conflicts, refusals and unrelated responses"
+);
+try
+{
+    GlobalSaveFile.Write(new(), 139, 2, 0, 0, new string('é', 8 * 1024 * 1024 + 1));
+    throw new Exception("Writer accepted a ledger too large for the reader");
+}
+catch (InvalidDataException e) when (e.Message.Contains("16777218")) { }
+Console.WriteLine("Global save ledger and safe-zone replay checks passed.");

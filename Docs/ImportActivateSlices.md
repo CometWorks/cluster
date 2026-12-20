@@ -47,6 +47,15 @@ Final frame (`import_activate_final`), the once-per-import tail of the one-frame
 `Adopt` of all members, the full `FinalizeNetworkIds()` (it resolves or drops whatever is left, as
 before), and `CollectImportedState` over all entities in one frame.
 
+### Children without entity IDs
+
+Staged import and recovery can build multiple subparts with ID zero while entity ID
+allocation is suspended. Before Add, deferred physics records each body's enabled
+state and velocities by object reference. Freeze retains a reference for each
+unregistered child until thaw or cancellation. Only nonzero IDs enter the global
+freeze table and the list of descendants to close by ID. Thaw restores the parent
+before its children and skips unregistered children when they or their root are closing.
+
 ### Grouping
 
 A slice never holds part of a physically joined structure. The links are read from the builders:

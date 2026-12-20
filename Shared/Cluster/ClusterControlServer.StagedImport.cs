@@ -953,7 +953,7 @@ internal sealed partial class ClusterControlServer
             // a grid without a seated pilot is Added with physics (its children's bodies too) already off - the Add's activation then touches no
             // cluster (no HkWorld created and disposed, no neighbours' clusters reordered for nothing) and the thaw's
             // Enabled = recorded state is the one placement. Only with a freeze to follow (a handover import).
-            Dictionary<long, DeferredBody> deferred =
+            Dictionary<MyEntity, DeferredBody> deferred =
                 transfer != null && ClusterConfig.GetBool("import.deferPhysics")
                     ? DeferPhysics(entity, slot.Builder, transfer)
                     : null;
