@@ -56,8 +56,8 @@ internal sealed partial class GatewayRegistry
         string? Respawns = null
     );
 
-    /// <summary>A character body to-units found: <c>Kind</c> seated (in <c>Seat</c>), aboard (rides a grid unit) or
-    /// lone (its own unit).</summary>
+    /// <summary>A character body to-units found: <c>Kind</c> seated (in <c>Seat</c>), aboard (rides a grid unit), lone
+    /// (its own unit) or dead (rides a unit as a loose entity).</summary>
     internal sealed record ConvertedCharacter(
         long Entity,
         long Identity,
@@ -387,7 +387,7 @@ internal sealed partial class GatewayRegistry
                     ?? throw new InvalidDataException("Empty character line")
                 ),
         ];
-        int routed = KeepCharacters(state, characters);
+        (int bodies, int dead, int unclaimed) = KeepCharacters(state, characters);
         (int partitions, int archived) = RetireAllPartitions(store, state);
 
         // A converted world's grids are all offline units: placement loads them near players.
@@ -399,7 +399,7 @@ internal sealed partial class GatewayRegistry
         Console.WriteLine(
             $"applied (unit format {from} -> 2): {added} offline units added ({withProfiles} with offline profiles, "
                 + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, "
-                + $"{characters.Length} characters ({routed} homes), {partitions} partition rows removed, "
+                + $"{characters.Length} bodies, {state.CharacterHomes.Count} character rows ({bodies} with a living body, {dead} with a dead one, {state.CharacterHomes.Count - bodies - dead} with none; {unclaimed} living bodies no home names), {partitions} partition rows removed, "
                 + $"{archived} partition saves archived, unit.placement on"
         );
         return 0;
@@ -452,15 +452,66 @@ internal sealed partial class GatewayRegistry
         return (partitions, archived);
     }
 
-    /// <summary>SE-2944: the converted units' ledgers.</summary>
-    // TODO(SE-2941): into RegistryState.UnitLedgers once that table is on this branch.
-    private static void KeepLedgers(RegistryState state, List<ConvertedLedger> ledgers) { }
-
-    /// <summary>SE-2944: the character bodies found. Returns the homes that point at one.</summary>
-    // TODO(SE-2940): CharacterUnits rows once that table is on this branch.
-    private static int KeepCharacters(RegistryState state, ConvertedCharacter[] characters)
+    /// <summary>SE-2944: the converted units' ledgers, as their owner would report them (SE-2941's UnitLedgers): the World
+    /// Authority counts them while the units are offline.</summary>
+    private static void KeepLedgers(RegistryState state, List<ConvertedLedger> ledgers)
     {
-        HashSet<long> bodies = characters.Select(x => x.Entity).ToHashSet();
-        return state.CharacterHomes.Values.Count(home => bodies.Contains(home.Entity));
+        foreach (ConvertedLedger ledger in ledgers)
+            state.UnitLedgers[ledger.Unit] = new UnitLedger
+            {
+                Unit = ledger.Unit,
+                Usage = ledger.Usage,
+                SafeZones = ledger.SafeZones,
+                Antennas = ledger.Antennas,
+                Spheres = ledger.Spheres,
+            };
+    }
+
+    /// <summary>
+    /// SE-2944: a character unit row (SE-2940) for every client with a character home: its body and the unit that
+    /// carries it (the cockpit's or the grid's unit, or the body's own unit when it is alone), found by the home's
+    /// entity, else by its living body's identity. A home whose body is dead or in no save is a dead player: the join
+    /// shows the respawn screen. Returns the rows with a living body, those whose body is dead, and the living bodies
+    /// no home names.
+    /// </summary>
+    private static (int Bodies, int Dead, int Unclaimed) KeepCharacters(
+        RegistryState state,
+        ConvertedCharacter[] characters
+    )
+    {
+        Dictionary<long, ConvertedCharacter> byEntity = characters
+            .GroupBy(x => x.Entity)
+            .ToDictionary(x => x.Key, x => x.First());
+        Dictionary<long, ConvertedCharacter> byIdentity = characters
+            .Where(x => x.Identity != 0 && x.Kind != "dead")
+            .GroupBy(x => x.Identity)
+            .ToDictionary(x => x.Key, x => x.First());
+        var claimed = new HashSet<long>();
+        int dead = 0;
+        foreach ((ulong client, CharacterHome home) in state.CharacterHomes)
+        {
+            ConvertedCharacter? body =
+                byEntity.GetValueOrDefault(home.Entity)
+                ?? byIdentity.GetValueOrDefault(home.Identity);
+            if (body?.Kind == "dead")
+            {
+                dead++;
+                body = null;
+            }
+            if (body != null)
+                claimed.Add(body.Entity);
+            state.CharacterUnits[client] = new CharacterUnitRow
+            {
+                Identity = home.Identity,
+                Character = body?.Entity ?? 0,
+                Carrier = body?.Unit ?? 0,
+                Dead = body == null,
+            };
+        }
+        return (
+            claimed.Count,
+            dead,
+            characters.Count(x => x.Kind != "dead" && !claimed.Contains(x.Entity))
+        );
     }
 }

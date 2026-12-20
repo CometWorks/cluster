@@ -75,10 +75,17 @@ def spawn(bench, name: str, x: float, rotor: bool) -> int:
     return grid
 
 
-def person(bench, name: str, x: float, y: float = 0) -> int:
-    return node(bench, name, f"/hand-drill-test-spawn?x={x}&y={y}&z=0&owner=0", "POST")[
-        "id"
-    ]
+def identity(bench, name: str, steam: int) -> int:
+    return node(
+        bench, name, f"/bot-ship-test-identity?name=convert{steam}&steamId={steam}", "POST"
+    )["identityId"]
+
+
+def person(bench, name: str, x: float, y: float, steam: int) -> int:
+    owner = identity(bench, name, steam)
+    return node(
+        bench, name, f"/hand-drill-test-spawn?x={x}&y={y}&z=0&owner={owner}", "POST"
+    )["id"]
 
 
 def ore(bench, name: str, x: float, y: float = 0) -> None:
@@ -156,12 +163,13 @@ def scenario(bench) -> None:
     lounge = node(bench, N1, "/rich-test-spawn?kind=lounge&x=24000&y=0&z=0", "POST")[
         "grids"
     ][0]["grid"]
-    pilot = node(bench, N1, f"/bot-ship-test-pilot?grid={lounge}&owner=0", "POST")[
-        "pilot"
-    ]
-    aboard = person(bench, N1, 20000.0, 30.0)
-    lone = person(bench, N2, 60000.0)
-    body = person(bench, N2, 40000.0, 20.0)
+    seated = identity(bench, N1, 76561190000029441)
+    pilot = node(
+        bench, N1, f"/bot-ship-test-pilot?grid={lounge}&owner={seated}", "POST"
+    )["pilot"]
+    aboard = person(bench, N1, 20000.0, 30.0, 76561190000029442)
+    lone = person(bench, N2, 60000.0, 0.0, 76561190000029443)
+    body = person(bench, N2, 40000.0, 20.0, 76561190000029444)
     bench.check(
         "the body dies",
         node(bench, N2, f"/convert-test-kill?entity={body}", "POST").get("dead"),
@@ -251,9 +259,9 @@ def scenario(bench) -> None:
     )
     plain_members = units.get(plain, {}).get("members", [])
     bench.check(
-        "dead: the body rides the plain station's unit, and is no character",
-        body in plain_members and body not in characters,
-        json.dumps(plain_members),
+        "dead: the body rides the plain station's unit as a dead body",
+        body in plain_members and characters.get(body, {}).get("Kind") == "dead",
+        json.dumps({"members": plain_members, "body": characters.get(body)}),
     )
     bench.check(
         "loose: the bag, the near ore and the far ore ride, nothing is dropped",

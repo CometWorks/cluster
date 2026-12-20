@@ -19,8 +19,8 @@ using VRageMath;
 ///   entity id), its sphere, its auto-save body (gzip of the entity stream: the grids, then the loose entities that
 ///   ride with it), its offline profiles and its respawn points. A format 1 unit that gains loose entities is written
 ///   again whole, with <c>replace</c> set.
-/// - <c>characters.jsonl</c>: every living character body found: its entity, identity, the unit that carries it and
-///   how (seated, aboard, lone).
+/// - <c>characters.jsonl</c>: every character body found: its entity, identity, the unit that carries it and how
+///   (seated, aboard, lone, or dead: a body that rides a unit like a bag).
 /// - <c>result.json</c>: the saves read and the counts; a dry run writes only this.
 ///
 /// Loose entities follow the rule of the runtime's unit pass (SE-2939, GhostGrids.AdoptLoose): each rides the unit whose
@@ -265,7 +265,7 @@ internal static class ToUnits
                 case MyObjectBuilder_Character body
                     when body.MovementState != MyCharacterMovementEnum.Died:
                     carrier = Nearest(units, at);
-                        if (carrier != null && Gap(carrier, at) > BodyReachMeters)
+                    if (carrier != null && Gap(carrier, at) > BodyReachMeters)
                         carrier = null;
                     if (carrier == null)
                     {
@@ -299,6 +299,18 @@ internal static class ToUnits
                         continue;
                     }
                     Count(ridingGap, Band(Gap(carrier, at)));
+                    // A dead body is no character unit, but its home must know the player died there.
+                    if (entity is MyObjectBuilder_Character dead)
+                        characters.Add(
+                            new CharacterOut(
+                                dead.EntityId,
+                                dead.OwningPlayerIdentityId ?? 0,
+                                carrier.Id,
+                                "dead",
+                                0,
+                                At(at)
+                            )
+                        );
                     break;
                 default:
                     problems.Add(
@@ -398,6 +410,7 @@ internal static class ToUnits
                     .Count(),
                 charactersSeated = characters.Count(x => x.Kind == "seated"),
                 charactersAboard = characters.Count(x => x.Kind == "aboard"),
+                deadBodies = characters.Count(x => x.Kind == "dead"),
                 charactersLone = lone.Count,
                 looseRiding = riding,
                 dropped,
@@ -445,7 +458,10 @@ internal static class ToUnits
         UnitOut best = null;
         double distance = double.MaxValue;
         foreach (UnitOut unit in units)
-            if (Vector3D.DistanceSquared(unit.Sphere.Center, at) is var squared && squared < distance)
+            if (
+                Vector3D.DistanceSquared(unit.Sphere.Center, at) is var squared
+                && squared < distance
+            )
                 (best, distance) = (unit, squared);
         return best;
     }
