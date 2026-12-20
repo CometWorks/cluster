@@ -10,7 +10,8 @@ the Registry makes each one a unit owned by node-1, saved every 5 s.
    at once and started again, then node-1 is SIGKILLed. node-2 takes the units over from the Registry's saves and
    must hold the stone: an answered save the crash lost would roll a station back, and node-1 would never have sent
    it again because it believed it saved.
-2. Copies: a unit-copies file of every unit's save sits in a node's data folder.
+2. Copies: the host holds a copy of every unit's current save (no unitCopiesBehind in the readiness report). node-2
+   restarts on its data folder, takes the units over again and loads each one from that copy.
 3. Clean stop: unit.saveSeconds goes to 600, so no periodic save runs, and more stone goes into every station. The
    cluster stops cleanly. The Registry must classify the stop as Warm with every unit in the manifest, and after the
    restart every station holds both loads: only the final saves of the stop carried the second one.
@@ -31,6 +32,7 @@ from datetime import datetime, timezone
 
 import bench as bench_module
 from cluster import wait_until
+from scenarios_core import _lines
 
 N1, N2 = "node-1", "node-2"
 FIRST_KG, SECOND_KG = 1000, 700
@@ -127,18 +129,31 @@ def run(bench, units: int) -> None:
         f"{len(short)} of {units} short: {json.dumps({str(g): v for g, v in list(short.items())[:5]})}",
     )
 
-    # 2. A copy of every unit's save on a node.
-    def copied() -> set[int]:
-        found = set()
-        for name in (N1, N2):
-            folder = bench.cluster.config.root / f"{name}-data" / "cluster" / "unit-copies"
-            for path in folder.glob("U-*.json") if folder.exists() else []:
-                found.add(int(path.name.split("-")[1]))
-        return found
+    # 2. Copies: the host holds a copy of every unit's current save, and a node that takes the units over loads them
+    # from it instead of reading the saves over the network.
+    def behind() -> bool:
+        return "unitCopiesBehind" in json.dumps(bench.cluster.get("/admin/v1/recovery-readiness"))
 
-    _try(lambda: wait_until(lambda: set(grids) <= copied() or None, 120, "a copy of every unit"))
-    bench.check("a unit-copies file of every unit sits on a node", set(grids) <= copied(),
-                f"{len(set(grids) & copied())} of {units}")
+    _try(lambda: wait_until(lambda: not behind() or None, 180, "a copy of every unit's save on the host"))
+    folder = bench.cluster.config.root / f"{N2}-data" / "cluster" / "unit-copies"
+    files = sorted(folder.glob("U-*.json")) if folder.exists() else []
+    bench.record("copies", [p.name for p in files])
+    bench.check(
+        "the host holds a copy of every unit's current save",
+        not behind() and {int(p.name.split("-")[1]) for p in files} >= set(grids),
+        f"{len({int(p.name.split('-')[1]) for p in files} & set(grids))} of {units} units, {len(files)} files",
+    )
+    local_before = len(_lines(bench, N2, r"loads from this host's copy"))
+    bench.cluster.restart_node(N2)
+    bench.cluster.wait_ready(nodes=[N2])
+    after_restart = resumed(bench, grids, FIRST_KG)
+    local = len(_lines(bench, N2, r"loads from this host's copy")) - local_before
+    short = {g: v for g, v in after_restart.items() if v[1] is None or v[1] < base[g] + FIRST_KG - 0.5}
+    bench.check(
+        "a restarted node loads every unit from the host's copy, with its stone",
+        not short and local >= units,
+        f"{local} local loads, {len(short)} of {units} short",
+    )
 
     # 3. A clean stop with changes no periodic save has written.
     bench.cluster.handover_config({"unit.saveSeconds": "600"})

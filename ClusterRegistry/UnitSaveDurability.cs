@@ -11,10 +11,12 @@ namespace ClusterRegistry;
 /// <item>Group commit. A periodic save is answered only once registry.db holds it, at most one commit per
 /// <see cref="UnitCommitInterval"/> for all of them, so a Registry crash never loses a save its owner was told is
 /// kept.</item>
-/// <item>A copy on another host. A live node on a host other than the Registry's copies each unit's current save into
-/// its store through the replica channel (a third directive kind beside partition and global saves), paced by its own
-/// byte budget. <c>--import-unit-copies</c> puts copies newer than a restored registry back after the loss of the
-/// Registry host.</item>
+/// <item>A copy on every host. A node of each host that runs regular nodes copies every unit's current save into
+/// its store (GET /registry/unit-copies/next), so a unit loads from a local file on any host and the saves outlive
+/// the Registry host. Each host keeps the newest <c>UnitCopies.Keep</c> (10) copies per unit. The copies are paced
+/// per host by their own byte budget and stop while the node is in a unit flip or its simulation lags.
+/// <c>--import-unit-copies</c> puts copies newer than a restored registry back after the loss of the Registry
+/// host.</item>
 /// <item>The clean stop. A Closed node writes a final save of every unit it simulates before it reports Empty
 /// (GhostGrids.Final.cs). The stop's dirty list names a unit without one, its manifest and snapshot list every unit's
 /// save, and the next start is warm only when every unit's save is the one the manifest names.</item>
@@ -28,19 +30,23 @@ internal sealed partial class GatewayRegistry
         EnvInt("CLUSTER_UNIT_SAVE_COMMIT_MS", 500)
     );
 
-    /// <summary>Byte budget per second for all unit save copies in the cluster (CLUSTER_UNIT_COPY_BYTES_PER_SECOND,
-    /// default 2 MiB/s: the 211 MB of a converted live world's 4,763 unit saves in under two minutes, and one node's
-    /// 4 saves a second of 33 KB average with room to spare).</summary>
+    /// <summary>Byte budget per second for the unit save copies to one host (CLUSTER_UNIT_COPY_BYTES_PER_SECOND,
+    /// default 1 MiB/s, about 8 Mb/s: the 211 MB of a converted live world's 4,763 unit saves in under four minutes, and
+    /// a node's 4 saves a second of 33 KB average with room to spare).</summary>
     internal static int UnitCopyBytesPerSecond = EnvInt(
         "CLUSTER_UNIT_COPY_BYTES_PER_SECOND",
-        2 << 20
+        1 << 20
     );
 
     private readonly object _unitCommitGate = new();
     private DateTime _unitCommitAt;
-    private ByteBudget _unitCopyBudget;
-    private readonly Dictionary<long, (string Node, DateTimeOffset Until)> _unitCopyReservations =
-    [];
+    private readonly Dictionary<string, ByteBudget> _unitCopyBudgets = new(
+        StringComparer.OrdinalIgnoreCase
+    );
+    private readonly Dictionary<
+        (long Unit, string Host),
+        (string Node, DateTimeOffset Until)
+    > _unitCopyReservations = [];
 
     /// <summary>Unit save commits that waited for the group commit, for the self-test and the status.</summary>
     internal long UnitGroupCommits { get; private set; }
@@ -68,78 +74,106 @@ internal sealed partial class GatewayRegistry
 
     // ------------------------------------------------------------------ copies
 
-    /// <summary>The node is on the Registry's host (the gateway host). Unknown gateway host: every node is.</summary>
-    private bool OnRegistryHost(NodeRegistration row) =>
-        GatewayHost == null
-        || string.Equals(row.Host, GatewayHost, StringComparison.OrdinalIgnoreCase)
-        || string.Equals(HostOfRow(row), GatewayHost, StringComparison.OrdinalIgnoreCase);
+    /// <summary>The host a node's copies count for: the host its row names, else the node itself.</summary>
+    private string UnitCopyHost(NodeRegistration row) => HostOfRow(row) ?? row.Host ?? row.Node;
 
-    /// <summary>Some Active regular node runs on another host than the Registry: copies then go there.</summary>
-    private bool UnitCopiesOffHost() =>
-        _state.Nodes.Values.Any(x =>
-            x.Role == NodeRole.Regular && x.State == NodeState.Active && !OnRegistryHost(x)
+    /// <summary>Every host that runs an Active regular node: each keeps a copy of every unit's save.</summary>
+    private HashSet<string> UnitCopyHosts() =>
+        _state
+            .Nodes.Values.Where(x => x.Role == NodeRole.Regular && x.State == NodeState.Active)
+            .Select(UnitCopyHost)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The save has a counted copy at its stamp on <paramref name="host"/>. A copy counts while its node's row
+    /// is there and not Dead: an Empty node (stopped cleanly) keeps its files, a restarted one too (same id, new epoch).
+    /// A Dead node's data dir may be wiped or replaced.</summary>
+    private bool UnitCopiedOn(UnitSave save, string host) =>
+        save.Copies.Any(x =>
+            x.Stamp == save.Stamp
+            && string.Equals(x.Host, host, StringComparison.OrdinalIgnoreCase)
+            && _state.Nodes.TryGetValue(x.Node, out NodeRegistration? row)
+            && row.State != NodeState.Dead
         );
 
-    /// <summary>A copy counts while its node's row is there and not Dead: an Empty node (stopped cleanly) keeps its
-    /// files, a restarted one too (same id, new epoch). A Dead node's data dir may be wiped or replaced.</summary>
-    private bool UnitCopyCounts(UnitCopy copy, bool offHost) =>
-        (!offHost || copy.OffHost)
-        && _state.Nodes.TryGetValue(copy.Node, out NodeRegistration? row)
-        && row.State != NodeState.Dead;
-
-    /// <summary>The save has a counted copy at its stamp: on another host than the Registry's when there is one.</summary>
-    private bool UnitSaveCopied(UnitSave save, bool offHost) =>
-        save.Copies.Any(x => x.Stamp == save.Stamp && UnitCopyCounts(x, offHost));
+    /// <summary>The node takes part in a unit flip: its link carries the shadow and the final state now.</summary>
+    private bool InUnitFlip(string node) =>
+        _state.Units.Values.Any(x =>
+            x.Grant != null && (x.Owner.Node == node || x.Grant.Target.Node == node)
+        );
 
     /// <summary>
-    /// The unit copy <paramref name="requester"/> should make next, under _lock: the save kept longest ago that has no
-    /// counted copy, none reserved by another node, within the byte budget. With nodes on another host only those
-    /// copy, so a copy never shares the Registry host's disk. A node copies from the Gateway, which serves the save
-    /// from the store (GET /registry/unit-copies/save).
+    /// GET /registry/unit-copies/next: the unit copy <paramref name="node"/> should make next, under _lock. That is the
+    /// save kept longest ago without a counted copy on the node's host, none reserved by another node of that host,
+    /// within the host's byte budget. A node in a unit flip gets none, so the copies take only what the game leaves
+    /// of the link. The node reads the save from the Gateway (GET /registry/unit-copies/save).
     /// </summary>
-    private ReplicaDirective? NextUnitCopy(NodeRegistration requester, DateTimeOffset now)
+    internal ReplicaDirective? NextUnitCopy(string node, long epoch)
     {
-        if (_state.UnitSaves.Count == 0 || requester.State != NodeState.Active)
-            return null;
-        bool offHost = UnitCopiesOffHost();
-        if (offHost && OnRegistryHost(requester))
-            return null;
-        if (!_unitCopyBudget.Available(UnitCopyBytesPerSecond, now))
-            return null;
-        UnitSave? next = null;
-        foreach (UnitSave save in _state.UnitSaves.Values)
+        lock (_lock)
         {
-            if (next != null && save.Received >= next.Received)
-                continue;
-            if (UnitSaveCopied(save, offHost))
-                continue;
+            NodeRegistration requester = RequireLiveNode(node, epoch);
+            DateTimeOffset now = _clock();
             if (
-                _unitCopyReservations.TryGetValue(save.Unit, out var reserved)
-                && reserved.Node != requester.Node
-                && reserved.Until > now
+                _state.UnitSaves.Count == 0
+                || requester.State != NodeState.Active
+                || requester.Role != NodeRole.Regular
+                || InUnitFlip(node)
             )
-                continue;
-            next = save;
+                return null;
+            string host = UnitCopyHost(requester);
+            _unitCopyBudgets.TryGetValue(host, out ByteBudget budget);
+            if (!budget.Available(UnitCopyBytesPerSecond, now))
+            {
+                _unitCopyBudgets[host] = budget;
+                return null;
+            }
+            UnitSave? next = null;
+            foreach (UnitSave save in _state.UnitSaves.Values)
+            {
+                if (next != null && save.Received >= next.Received)
+                    continue;
+                if (UnitCopiedOn(save, host))
+                    continue;
+                if (
+                    _unitCopyReservations.TryGetValue((save.Unit, host), out var reserved)
+                    && reserved.Node != node
+                    && reserved.Until > now
+                )
+                    continue;
+                next = save;
+            }
+            if (next == null)
+            {
+                _unitCopyBudgets[host] = budget;
+                return null;
+            }
+            budget.Spend(next.Body.Length);
+            _unitCopyBudgets[host] = budget;
+            _unitCopyReservations[(next.Unit, host)] = (node, now + ReplicaReservation);
+            if (_unitCopyReservations.Count > 4096)
+                foreach (
+                    var stale in _unitCopyReservations
+                        .Where(x => x.Value.Until <= now)
+                        .Select(x => x.Key)
+                        .ToArray()
+                )
+                    _unitCopyReservations.Remove(stale);
+            return new ReplicaDirective(
+                new SaveId(0, 0, next.Stamp),
+                next.Body.Length,
+                next.Sha256,
+                [],
+                Unit: next.Unit
+            );
         }
-        if (next == null)
-            return null;
-        _unitCopyBudget.Spend(next.Body.Length);
-        _unitCopyReservations[next.Unit] = (requester.Node, now + ReplicaReservation);
-        if (_unitCopyReservations.Count > 4096)
-            foreach (
-                long stale in _unitCopyReservations
-                    .Where(x => x.Value.Until <= now)
-                    .Select(x => x.Key)
-                    .ToArray()
-            )
-                _unitCopyReservations.Remove(stale);
-        return new ReplicaDirective(
-            new SaveId(0, 0, next.Stamp),
-            next.Body.Length,
-            next.Sha256,
-            [],
-            Unit: next.Unit
-        );
+    }
+
+    /// <summary>GET /registry/unit-copies/stamp: the stamp of the unit's save, 0 for none. A node that holds a copy at
+    /// that stamp loads the unit from it instead of reading the save over the network.</summary>
+    internal long UnitSaveStamp(long unit)
+    {
+        lock (_lock)
+            return _state.UnitSaves.TryGetValue(unit, out UnitSave? save) ? save.Stamp : 0;
     }
 
     /// <summary>GET /registry/unit-copies/save: the unit's save as stored (without its copies), or null when its stamp is
@@ -178,19 +212,12 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
         {
             NodeRegistration row = RequireLiveNode(node, epoch);
-            _unitCopyReservations.Remove(unit);
+            string host = UnitCopyHost(row);
+            _unitCopyReservations.Remove((unit, host));
             if (!_state.UnitSaves.TryGetValue(unit, out UnitSave? save) || save.Stamp != stamp)
                 return false;
-            save.Copies.RemoveAll(x => x.Node == node);
-            save.Copies.Add(
-                new UnitCopy(
-                    node,
-                    HostOfRow(row) ?? row.Host ?? "",
-                    !OnRegistryHost(row),
-                    stamp,
-                    location
-                )
-            );
+            save.Copies.RemoveAll(x => x.Node == node || x.Stamp != stamp);
+            save.Copies.Add(new UnitCopy(node, host, stamp, location));
             _state.UnitSaves.Touch(unit);
             Persist();
             return true;
@@ -286,13 +313,13 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>Caller holds _lock. The readiness report's unit part: a unit without a save is missing; one whose save
-    /// has no counted copy is at risk (its only copy is the Registry's).</summary>
+    /// lacks a counted copy on a host that runs regular nodes is at risk (risk <c>unitCopiesBehind</c>).</summary>
     private (int Units, int Saved, int Copied) UnitReadiness(
         List<Admin.MissingArtifact> missing,
         List<string> risks
     )
     {
-        bool offHost = UnitCopiesOffHost();
+        HashSet<string> hosts = UnitCopyHosts();
         int saved = 0,
             copied = 0;
         foreach (UnitRow row in _state.Units.Values.OrderBy(x => x.Unit))
@@ -303,11 +330,11 @@ internal sealed partial class GatewayRegistry
                 continue;
             }
             saved++;
-            if (UnitSaveCopied(save, offHost))
+            if (hosts.Count > 0 && hosts.All(host => UnitCopiedOn(save, host)))
                 copied++;
         }
         if (copied < saved)
-            risks.Add("unitSingleCopy");
+            risks.Add("unitCopiesBehind");
         return (_state.Units.Count, saved, copied);
     }
 
@@ -427,13 +454,7 @@ internal sealed partial class GatewayRegistry
 
 /// <summary>SE-2942: a copy of a unit save in a node's store: the node, its host, whether that is another host than the
 /// Registry's, the stamp of the save it copied and the file.</summary>
-internal sealed record UnitCopy(
-    string Node,
-    string Host,
-    bool OffHost,
-    long Stamp,
-    string Location
-);
+internal sealed record UnitCopy(string Node, string Host, long Stamp, string Location);
 
 /// <summary>SE-2942: a unit's save in a shutdown manifest or a snapshot: the unit's epoch and the save's stamp.</summary>
 internal sealed record UnitRef(long Unit, long Epoch, long Stamp);

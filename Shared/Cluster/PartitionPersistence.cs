@@ -3672,6 +3672,14 @@ internal sealed partial class PartitionPersistence
                         && !m_exitRequested
                         && slice.ElapsedMilliseconds < 1000
                     ) { }
+                    // SE-2942: this host's copies of the unit saves (UnitCopies.cs).
+                    if (!m_closed && !m_exitRequested)
+                        UnitCopies.Work(
+                            client,
+                            m_node,
+                            m_nodeEpoch,
+                            () => m_closed || m_exitRequested
+                        );
                     // T-0399: no copy handed out - the worker is idle, so it re-reads one held global copy (PartitionPersistence.Scrub.cs).
                     if (!copied && !m_closed && !m_exitRequested)
                         ScrubGlobals(client);
@@ -5555,13 +5563,10 @@ internal sealed partial class PartitionPersistence
                 + Uri.EscapeDataString(m_node)
                 + "&epoch="
                 + m_nodeEpoch.ToString(CultureInfo.InvariantCulture)
-                + "&units=1" // SE-2942: unit save copies too
         );
         JsonElement directive = work.RootElement.EnumerateArray().FirstOrDefault();
         if (directive.ValueKind == JsonValueKind.Undefined)
             return false;
-        if (directive.TryGetProperty("Unit", out JsonElement unitCopy) && unitCopy.GetInt64() != 0)
-            return ReplicateUnit(client, directive);
         JsonElement id = directive.GetProperty("SaveId");
         ulong partition = id.GetProperty("Partition").GetUInt64();
         uint generation = checked((uint)id.GetProperty("Generation").GetInt64()),

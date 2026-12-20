@@ -5124,8 +5124,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             HolderEndpoints = new Dictionary<string, string>(save.HolderEndpoints),
         };
 
-    /// <param name="units">SE-2942: the node copies unit saves too (it asks with units=1).</param>
-    public ReplicaDirective[] ReplicaWork(string node, long epoch, bool units = false)
+    public ReplicaDirective[] ReplicaWork(string node, long epoch)
     {
         lock (_lock)
         {
@@ -5170,9 +5169,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                     ];
                 }
             }
-            // SE-2942: a unit save's copy on another host than the Registry's.
-            if (units && NextUnitCopy(requester, now) is { } unitCopy)
-                return [unitCopy];
             // Global saves replicate the same way: without a second holder the World Authority's
             // checkpoint dies with its host, and a replacement WA on a fresh root has no source.
             // T-0340: a host-held global save is judged by hosts and served by a live node of a holding host (HostStore.cs).

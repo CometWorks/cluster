@@ -287,10 +287,10 @@ internal static partial class SelfTest
     }
 
     /// <summary>
-    /// The copy on another host: with a node on another host than the Registry's only that node copies; a copy makes
-    /// the readiness report stop naming unitSingleCopy; a newer save needs a new copy; a node that does not ask with
-    /// units=1 gets none. After the Registry host is lost, an older registry backup plus the import of the copies brings
-    /// the newest saves back.
+    /// The copies on every host: one node of each host that runs regular nodes copies the save, another node of the same
+    /// host is not handed the same copy, a node in a unit flip gets none, and readiness names unitCopiesBehind until every
+    /// host holds the current save. After the Registry host is lost, an older registry backup plus the import of a
+    /// host's copies brings the newest saves back.
     /// </summary>
     private static void TestUnitSaveCopies()
     {
@@ -322,68 +322,77 @@ internal static partial class SelfTest
                         }
                     );
                 NodeRegistration m1 = On("m1", "main"),
-                    r1 = On("r1", "eu1");
+                    r1 = On("r1", "eu1"),
+                    r2 = On("r2", "eu1"),
+                    u1 = On("u1", "us1");
                 registry.ExpireLeases();
                 registry.CreateUnit(TestUnit, "m1");
                 DurabilityAssert(SaveOf(registry, TestUnit, m1, 100), "save");
-                DurabilityAssert(
-                    registry.AdminRecoveryReadiness().Risks.Contains("unitSingleCopy"),
-                    "an uncopied save is a risk"
-                );
-                DurabilityAssert(
-                    registry.ReplicaWork(m1.Node, m1.Epoch, units: true).Length == 0,
-                    "a node on the Registry host copies nothing while another host has a node"
-                );
-                DurabilityAssert(
-                    registry.ReplicaWork(r1.Node, r1.Epoch).Length == 0,
-                    "a node that does not ask for unit copies gets none"
-                );
-                string Copy(long stamp)
+                bool Behind() =>
+                    registry.AdminRecoveryReadiness().Risks.Contains("unitCopiesBehind");
+                DurabilityAssert(Behind(), "an uncopied save is a risk");
+                string Copy(NodeRegistration node, long stamp)
                 {
-                    ReplicaDirective directive = registry
-                        .ReplicaWork(r1.Node, r1.Epoch, units: true)
-                        .Single();
+                    ReplicaDirective directive = registry.NextUnitCopy(node.Node, node.Epoch)!;
                     DurabilityAssert(
-                        directive.Unit == TestUnit && directive.SaveId.Sequence == stamp,
-                        "the region node copies the unit's save " + stamp
+                        directive != null
+                            && directive.Unit == TestUnit
+                            && directive.SaveId.Sequence == stamp,
+                        node.Node + " copies the unit's save " + stamp
                     );
                     UnitSave save = registry.UnitSaveForCopy(TestUnit, stamp)!;
                     DurabilityAssert(
-                        GatewayRegistry.UnitCopyIntact(save) && save.Sha256 == directive.Checksum,
+                        GatewayRegistry.UnitCopyIntact(save) && save.Sha256 == directive!.Checksum,
                         "the served save is intact"
                     );
-                    string file = Path.Combine(copies, $"U-{TestUnit}-{stamp}.json");
+                    string file = Path.Combine(copies, node.Node, $"U-{TestUnit}-{stamp}.json");
+                    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
                     File.WriteAllText(file, JsonSerializer.Serialize(save));
                     DurabilityAssert(
-                        registry.RegisterUnitCopy(TestUnit, stamp, r1.Node, r1.Epoch, file),
+                        registry.RegisterUnitCopy(TestUnit, stamp, node.Node, node.Epoch, file),
                         "copy registered"
                     );
                     return file;
                 }
-                Copy(100);
                 DurabilityAssert(
-                    !registry.AdminRecoveryReadiness().Risks.Contains("unitSingleCopy")
-                        && registry.ReplicaWork(r1.Node, r1.Epoch, units: true).Length == 0,
-                    "a copied save is no risk and needs no other copy"
+                    registry.NextUnitCopy(r1.Node, r1.Epoch) != null
+                        && registry.NextUnitCopy(r2.Node, r2.Epoch) == null,
+                    "a second node of a host is not handed the copy its host's first node makes"
+                );
+                Copy(r1, 100);
+                Copy(m1, 100);
+                DurabilityAssert(Behind(), "a host without the copy keeps the risk");
+                Copy(u1, 100);
+                DurabilityAssert(
+                    !Behind()
+                        && registry.NextUnitCopy(r2.Node, r2.Epoch) == null
+                        && registry.NextUnitCopy(u1.Node, u1.Epoch) == null,
+                    "every host holds the save: no risk and no copy left to make"
                 );
                 Directory.CreateDirectory(backup);
                 registry.CopyStore(Path.Combine(backup, RegistryStore.FileName));
                 now += TimeSpan.FromSeconds(1);
-                registry.Heartbeat(m1.Node, m1.Epoch, []);
-                registry.Heartbeat(r1.Node, r1.Epoch, []);
+                foreach (NodeRegistration node in new[] { m1, r1, r2, u1 })
+                    registry.Heartbeat(node.Node, node.Epoch, []);
                 DurabilityAssert(SaveOf(registry, TestUnit, m1, 200), "newer save");
-                DurabilityAssert(
-                    registry.AdminRecoveryReadiness().Risks.Contains("unitSingleCopy"),
-                    "the newer save is not copied yet"
-                );
-                string older = Path.Combine(copies, $"U-{TestUnit}-100.json");
-                File.Delete(Copy(200) == older ? "" : older); // the node keeps the newest copy per unit
+                DurabilityAssert(Behind(), "the newer save is not copied yet");
+                File.Delete(Path.Combine(copies, "u1", $"U-{TestUnit}-100.json"));
+                Copy(u1, 200);
                 DurabilityAssert(
                     registry.UnitSaveForCopy(TestUnit, 100) == null,
                     "an outdated stamp is not served"
                 );
+                // A unit in flight to u1: u1 takes no copies while its link carries the flip.
+                registry.CreateUnit(TestUnit + 1, "m1");
+                DurabilityAssert(SaveOf(registry, TestUnit + 1, m1, 300), "second unit saved");
+                registry.GrantUnit(TestUnit + 1, "u1");
+                DurabilityAssert(
+                    registry.NextUnitCopy(u1.Node, u1.Epoch) == null
+                        && registry.NextUnitCopy(r1.Node, r1.Epoch) != null,
+                    "a node in a unit flip copies nothing, the other hosts go on"
+                );
             }
-            // The Registry host is lost: the backup holds stamp 100, the region host's store stamp 200.
+            // The Registry host is lost: the backup holds stamp 100, the copies stamp 200 among older ones.
             DurabilityAssert(
                 GatewayRegistry.ImportUnitCopies([backup, copies]) == 0,
                 "the import succeeds"

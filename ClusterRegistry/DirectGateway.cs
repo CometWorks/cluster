@@ -9293,8 +9293,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     200,
                     _registry.ReplicaWork(
                         Required(context, "node"),
-                        long.Parse(Required(context, "epoch")),
-                        context.Request.QueryString["units"] == "1"
+                        long.Parse(Required(context, "epoch"))
                     )
                 );
                 return;

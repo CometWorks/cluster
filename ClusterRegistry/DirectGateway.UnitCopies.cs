@@ -4,10 +4,13 @@ using System.Net;
 namespace ClusterRegistry;
 
 /// <summary>
-/// SE-2942: the unit save copies' routes (UnitSaveDurability.cs). A node that took a unit directive from
-/// <c>GET /registry/replicas?units=1</c> reads the save with <c>GET /registry/unit-copies/save?unit=&amp;stamp=</c> (the
-/// stored save as JSON, 409 once a newer save replaced it), writes it to its store and reports it with
-/// <c>POST /registry/unit-copies/holders?unit=&amp;stamp=&amp;node=&amp;epoch=&amp;location=</c>.
+/// SE-2942: the unit save copies' routes (UnitSaveDurability.cs). A node asks <c>GET
+/// /registry/unit-copies/next?node=&amp;epoch=</c> for the copy to make (a replica directive with <c>Unit</c>, or
+/// <c>null</c>), reads the save with <c>GET /registry/unit-copies/save?unit=&amp;stamp=</c> (the stored save as JSON,
+/// 409 once a newer save replaced it), writes it to its store and reports it with <c>POST
+/// /registry/unit-copies/holders?unit=&amp;stamp=&amp;node=&amp;epoch=&amp;location=</c>. <c>GET
+/// /registry/unit-copies/stamp?unit=</c> answers the stamp of the unit's save, so a node loads a unit from its own copy
+/// when that is the current save.
 /// </summary>
 internal sealed partial class DirectGateway
 {
@@ -18,6 +21,16 @@ internal sealed partial class DirectGateway
         string tail = path.Substring("/registry/unit-copies".Length).Trim('/').ToLowerInvariant();
         switch (tail, context.Request.HttpMethod)
         {
+            case ("next", "GET"):
+                WriteJson(
+                    context,
+                    200,
+                    registry.NextUnitCopy(Required(context, "node"), Number("epoch"))
+                );
+                return;
+            case ("stamp", "GET"):
+                WriteJson(context, 200, new { stamp = registry.UnitSaveStamp(Number("unit")) });
+                return;
             case ("save", "GET"):
                 if (registry.UnitSaveForCopy(Number("unit"), Number("stamp")) is { } save)
                     WriteJson(context, 200, save);
