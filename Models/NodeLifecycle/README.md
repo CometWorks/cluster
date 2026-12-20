@@ -496,3 +496,87 @@ records which uploads run on workers. The `control-payload` self-test checks
 listener responsiveness during a paused upload. The progress watchdog in
 `HttpListenerBodyRead` covers binary and text uploads. A timeout ends that
 request without changing the node lease.
+
+## Unit mode (SE-2943)
+
+With `Units = TRUE` the one thing a node owns is a unit row (`UnitRow`) instead of a partition. There
+is no claim, no partition lease, no generation race and no release: the Registry's sweep moves the row
+of a lost owner to another node (`ReconcileUnits` at the end of `ExpireLeases`), and the new owner
+resumes the unit from its save when its next heartbeat names it. `rpart` stands for the unit row
+(`gen` is the unit epoch, `age` does not count), `uprev` for its `Previous`, and `held[n]` for the unit
+epoch whose grids the node last held, so a node never resumes a unit epoch it already let go of (the
+HeldGuard in `GhostGrids.Flip`).
+
+### Switches
+
+| Switch | TRUE | FALSE |
+| --- | --- | --- |
+| `Units` | unit rows, the actions below | partition rows (every configuration above) |
+| `ReassignActive` | the sweep hands the unit only to an Active node with a live lease | the previous owner first when it is not lost, Closed included (`ReassignTarget` as built) |
+| `EmptyHolds` | proposed fix: a node that reported Empty holds its simulation until it exits | the node runs on until it exits or its lease self-fence (as built) |
+
+### Actions and code
+
+| Action | Meaning | Code |
+| --- | --- | --- |
+| `Sweep`, `StallKill` | a lost owner's row goes to a candidate in the same step (`ReconcileUnits`) | `UnitOwnership.ReconcileUnits`, `ReassignTarget`, `UnitNodeLost` (Dead, Empty, gone or another epoch) |
+| `PBeat` | the answer names the units the node owns; one it owns and does not hold starts its resume (`claim`) unless `held` is that epoch | `GhostGrids.Flip` `ReconcileUnit`, `Resume`, `TickFlips` (while `IsServing`, which a Closed node still is) |
+| `Load` | the resume completes; the node simulates the unit. Also in `Leaving`: the resume of a node that already reported Empty runs on | `GhostGrids.Flip.Resume` |
+| `FinalSaveUnit` | a Closed node final-saves the units whose grids are live and stops them | `GhostGrids.Final` `FinalPass`, `FinalSavesWritten` (a unit still resuming has no builders and is skipped) |
+| `MarkEmpty` | a Closed node with no live unit reports Empty. A pending resume does not stop it, and the Registry checks partitions only. Accepted: proc `Leaving`; refused: `Exiting` | `PartitionPersistence` drain, `GatewayRegistry.MarkEmpty` |
+| self-fence | `Leaving` holds the simulation only with `EmptyHolds`; otherwise only the lease self-fence and the exit stop it | `PartitionPersistence.SimulationHeld` (holds on `m_fenced` and the lease fence, not on `m_exitRequested`) |
+
+### Properties
+
+| | Property | Promise |
+| --- | --- | --- |
+| S6, S7 | `RegistryKnowsLive`, `OneSimulating` | as above, for the unit |
+| S2, S3 | `GrantToActive`, `GrantToLive` | the sweep hands the unit only to a current Active node whose lease has not lapsed |
+| U1 | `UnitHandedOver` | after every sweep and every death, the row names no lost owner while there is a candidate |
+| U2 | `UnitFindsOwner` | an owner that is lost is replaced (liveness) |
+| U3 | `UnitSimulated` | some node simulates the unit again and again (liveness) |
+
+### Runs
+
+2026-12-20, msi (Linux, 20 cores), TLC 2.19 (tla2tools v1.7.4), 4 to 6 workers, 8 to 10 GB heap. Two nodes, constants as in
+the table above (`TTL`, `HoldAfter`; the eight budgets), then `MaxGen`.
+
+| Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
+| --- | --- | --- | --- | --- | --- | --- |
+| `UnitsEmptyRace.cfg` (CI) | 3, 1; 1, 0, 0, 0, 0, 0, 1, 0; 4 | `ReassignActive` | S7 | violated (U-F1) | 17,266, 4,177 | 2 s |
+| `UnitsClosedPrevious.cfg` (CI) | 3, 1; 1, 0, 0, 0, 0, 0, 1, 0; 4 | `EmptyHolds` | S2 | violated (U-F2) | 2,311, 707 | 1 s |
+| `UnitsMain.cfg` (CI) | 3, 1; 1, 1, 0, 1, 0, 0, 0, 1; 4 | `ReassignActive` | S2, S3, S4, S6, S7, U1 | pass | 3,766,600, 790,844 | 15 s |
+| `UnitsFixed.cfg` (CI) | 3, 1; 1, 1, 0, 1, 0, 0, 1, 0; 4 | both | S2, S3, S4, S6, S7, U1 | pass | 8,790,826, 1,599,384 | 33 s |
+| `UnitsStallKill.cfg` (CI) | 3, 1; 0, 1, 1, 0, 0, 0, 1, 0; 4 | both | S6, S7, U1 | pass | 179,998, 34,730 | 3 s |
+| `UnitsStall.cfg` (CI) | 2, 1; 1, 0, 0, 0, 1, 0, 1, 2; 4 | both | S2, S3, S4, S9, U1 | pass | 1,153,620, 259,928 | 7 s |
+| `UnitsFixedLive.cfg` (CI) | 3, 1; 1, 0, 0, 1, 0, 0, 1, 0; 4 | both | L1 to L5, U2, U3 | pass | 1,018,744, 202,020 | 175 s |
+| `UnitsFixedLarge.cfg` | 3, 1; 1, 1, 1, 1, 1, 1, 1, 1; 5 | both | as `UnitsFixed` | pass | 1,509,371,146, 277,655,266 | 4,694 s |
+
+`UnitsMain` has no close, so it passes without `EmptyHolds`: the race of U-F1 needs a close.
+
+`check.sh -j 2 NodeLifecycle --all` on the same host: 21 of 21 as expected. The partition runs (`Units = FALSE`)
+give the state counts of the tables above, `MainLarge` and `FixedLarge` included: the unit variables stay constant
+there.
+
+### Findings
+
+**U-F1. A node that reported Empty still simulates a unit the Registry has given away (S7).** 12 steps
+in `UnitsEmptyRace`: n1 owns the unit, crashes and registers again; the sweep gives the unit to n1's
+new epoch; n1 is closed; its next heartbeat names the unit and the resume starts; the final pass
+skips the unit (no live grids yet) and n1 reports Empty, which the Registry accepts; the resume
+completes and n1 simulates; the sweep sees an Empty owner and gives the unit to n2, which resumes it.
+Both simulate until n1 exits or its lease self-fence holds it (up to `TTL - 1`). A flip into a node
+that is closed meanwhile ends the same way: `OnUnitReport` commits the grant on the target's report
+whatever its state, and `NodeScaling.ScaleInPass` counts owned units only, not grants into the node.
+Fixes, any one of which passes here: hold the simulation once Empty is posted (`EmptyHolds`, in
+`SimulationHeld`); have `FinalSavesWritten` wait for units that are still resuming or became live
+after the pass; or have `MarkEmpty` refuse while the node owns or is granted a unit.
+
+**U-F2. The sweep can give a unit to a Closed previous owner (S2).** `ReassignTarget` takes
+`Previous` when `!UnitNodeLost(Previous)`, which is true for a Closed node. That node is draining: it
+resumes the unit and final-saves it again, or (U-F1) has already reported Empty. With
+`ReassignActive` (Active nodes only, as `LiveUnitNode` checks) the run passes.
+
+MarkEmpty followed by the next sweep is no two-copy window by itself: the final pass stopped every
+live unit before the Empty report, so between the report and the sweep nobody simulates the unit
+(at most one sweep of downtime). The only two-copy window the model finds is U-F1.
