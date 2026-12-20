@@ -33,6 +33,8 @@ namespace ClusterTestPlugin;
 /// character nobody controls (a logged-off body). <c>GET /lifecycle-test-state?ids=</c> and
 /// <c>GET /lifecycle-test-loose?x=&amp;y=&amp;z=&amp;radius=</c> show the unit, the partition and the physical group
 /// of each entity, and the loose entities, bodies and grids near a point with the unit that adopted them.
+/// <c>POST /lifecycle-test-rest</c> spawns a pad with a gravity generator and a small ship that comes to rest on it
+/// unlocked; <c>POST /lifecycle-test-move?grid=&amp;dx=&amp;dy=&amp;dz=</c> teleports a grid by an offset and stops it.
 /// </summary>
 internal static class UnitLifecycleTestRoutes
 {
@@ -100,6 +102,29 @@ internal static class UnitLifecycleTestRoutes
             {
                 Vector3D at = Point(context);
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Pair(at)));
+            }
+        );
+        TestRoutes.Add(
+            "POST",
+            "/lifecycle-test-rest",
+            context =>
+            {
+                Vector3D at = Point(context);
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Rest(at)));
+            }
+        );
+        TestRoutes.Add(
+            "POST",
+            "/lifecycle-test-move",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                Vector3D by = new(
+                    TestRoutes.Double(context, "dx"),
+                    TestRoutes.Double(context, "dy"),
+                    TestRoutes.Double(context, "dz")
+                );
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Move(grid, by)));
             }
         );
         TestRoutes.Add(
@@ -357,6 +382,65 @@ internal static class UnitLifecycleTestRoutes
         };
     }
 
+    /// <summary>A static pad (7x7 large armor) with a powered gravity generator under it, its 40 m field pulling
+    /// along -Y, and a small ship (3x3 small armor, no gear, no connector) 0.3 m above the pad: it falls and rests on
+    /// the pad unlocked.</summary>
+    private static object Rest(Vector3D at)
+    {
+        var pad = new RichTestHarness.GridBuilder("se2939-pad", at, 0) { IsStatic = true };
+        for (int x = -3; x <= 3; x++)
+        for (int z = -3; z <= 3; z++)
+            pad.Armor(x, 0, z);
+        var generator = pad.Add<MyObjectBuilder_GravityGenerator>("", 0, -1, 0);
+        generator.FieldSize = new SerializableVector3(40, 40, 40);
+        pad.Add<MyObjectBuilder_BatteryBlock>(
+            "LargeBlockBatteryBlock",
+            2,
+            -1,
+            0
+        ).CurrentStoredPower = 3;
+        pad.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", -2, -1, 0);
+        // The pad's top face is 1.25 m above its origin; a small block is 0.5 m.
+        var ship = new RichTestHarness.GridBuilder(
+            "se2939-rester",
+            at + new Vector3D(0, 1.25 + 0.25 + 0.3, 0),
+            0
+        );
+        ship.Builder.GridSizeEnum = MyCubeSize.Small;
+        for (int x = -1; x <= 1; x++)
+        for (int z = -1; z <= 1; z++)
+            ship.Armor(x, 0, z, "SmallBlockArmorBlock");
+        MyCubeGrid padGrid = (MyCubeGrid)pad.Build();
+        MyCubeGrid shipGrid = (MyCubeGrid)ship.Build();
+        return new
+        {
+            pad = padGrid.EntityId,
+            ship = shipGrid.EntityId,
+            generator = padGrid
+                .GetFatBlocks<MyFunctionalBlock>()
+                .Where(b => b.BlockDefinition.Id.TypeId.ToString().EndsWith("GravityGenerator"))
+                .Select(b => new { id = b.EntityId, working = b.IsWorking })
+                .FirstOrDefault(),
+        };
+    }
+
+    /// <summary>Moves a grid by an offset and stops it, as a teleport does.</summary>
+    private static object Move(long gridId, Vector3D by)
+    {
+        if (!MyEntities.TryGetEntityById(gridId, out MyCubeGrid grid))
+            throw new InvalidOperationException("No grid " + gridId + " on this node");
+        MatrixD matrix = grid.WorldMatrix;
+        matrix.Translation += by;
+        grid.Teleport(matrix);
+        if (grid.Physics != null)
+        {
+            grid.Physics.LinearVelocity = Vector3.Zero;
+            grid.Physics.AngularVelocity = Vector3.Zero;
+        }
+        Vector3D now = grid.PositionComp.GetPosition();
+        return new { grid = gridId, position = new[] { now.X, now.Y, now.Z } };
+    }
+
     private static object Connect(long connectorId)
     {
         if (
@@ -413,6 +497,8 @@ internal static class UnitLifecycleTestRoutes
                     entity.PositionComp.GetPosition().Y,
                     entity.PositionComp.GetPosition().Z,
                 },
+            speed = entity?.Physics?.LinearVelocity.Length() ?? 0f,
+            spin = entity?.Physics?.AngularVelocity.Length() ?? 0f,
             unit,
             unitGrids = unit != 0 ? UnitService.GridIdsOf(unit) : Array.Empty<long>(),
             isNew = UnitService.NewGrids().Contains(id),

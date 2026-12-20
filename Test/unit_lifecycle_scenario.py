@@ -23,6 +23,9 @@ floating object or bag on node-1 is a partition member.
                 its partition's grid, no unit (its anchor and readiness are the partition's)
   merge         a station and a ship docked by connector: one unit, the other row ends
   delete        an admin grid delete of a unit's last grid ends the row; a later save is answered 410
+  resting       a small ship resting unlocked on a static pad in a gravity generator's field: one unit with the pad;
+                unloaded and loaded, the ship is back where it rested and stays at rest; moved 40 m away, it splits
+                into its own unit
   loose         a floating object, a bag and a logged-off body next to a unit are adopted by it and leave the
                 partitions; unloaded and loaded again, the unit brings them back
 
@@ -58,6 +61,7 @@ CASES = [
     "lobby",
     "merge",
     "delete",
+    "resting",
     "loose",
 ]
 CONFIG = {
@@ -573,6 +577,140 @@ def case_delete(bench, case: Case) -> None:
         status = error.code
     case.check(
         "a later save of the ended unit is answered 410", status == 410, str(status)
+    )
+
+
+def case_resting(bench, case: Case) -> None:
+    made = node(bench, N1, f"/lifecycle-test-rest?{case.point()}", "POST")
+    case.record("made", made)
+    pad, ship = made["pad"], made["ship"]
+    case.check(
+        "the pad's gravity generator works",
+        bool((made.get("generator") or {}).get("working")),
+        json.dumps(made),
+    )
+
+    def rested():
+        entry = state(bench, [ship])[ship]
+        return entry if entry["speed"] < 0.05 and entry["spin"] < 0.05 else None
+
+    try:
+        rest = wait_until(rested, 30, "resting: the ship comes to rest on the pad")
+    except ClusterError:
+        rest = state(bench, [ship])[ship]
+    x, y, z = case.at
+    case.check(
+        "the ship rests on the pad (fell 0.3 m, speed near 0)",
+        rest["speed"] < 0.05 and abs(rest["position"][1] - (y + 1.5)) < 0.3,
+        json.dumps({k: rest[k] for k in ("position", "speed", "spin")}),
+    )
+    case.units_of([pad, ship])
+    try:
+        wait_until(
+            lambda: (s := state(bench, [pad, ship]))[ship]["unit"]
+            and s[ship]["unit"] == s[pad]["unit"]
+            and not s[ship]["isNew"],
+            30,
+            "resting: the ship joins the pad's unit",
+        )
+    except ClusterError:
+        pass
+    seen = state(bench, [pad, ship])
+    unit = seen[pad]["unit"]
+    table = rows(bench)
+    case.record(
+        "joined", {"state": seen, "rows": {u: table.get(u) for u in (pad, ship)}}
+    )
+    case.check(
+        f"pad and ship are one unit {unit}, one Registry row",
+        unit != 0
+        and seen[ship]["unit"] == unit
+        and unit in table
+        and ({pad, ship} - {unit}).isdisjoint(table),
+        json.dumps(
+            {"units": {g: seen[g]["unit"] for g in (pad, ship)}, "rows": sorted(table)}
+        ),
+    )
+    before = state(bench, [ship])[ship]
+    time.sleep(3)  # a periodic save with the ship at rest
+    bench.cluster.post(f"/registry/units/unload?unit={unit}")
+    try:
+        wait_until(
+            lambda: rows(bench)[unit].get("Offline")
+            and not any(e["exists"] for e in state(bench, [pad, ship]).values()),
+            90,
+            "resting: the unit leaves node-1",
+        )
+        parked = True
+    except ClusterError:
+        parked = False
+    case.check(
+        "unloaded: pad and ship left node-1",
+        parked,
+        json.dumps(rows(bench).get(unit))[:300],
+    )
+    bench.cluster.post(f"/registry/units/load?unit={unit}&node={N1}")
+    try:
+        wait_until(
+            lambda: all(e["exists"] for e in state(bench, [pad, ship]).values()),
+            90,
+            "resting: the unit comes back",
+        )
+    except ClusterError:
+        pass
+    loaded = state(bench, [ship])[ship]
+    time.sleep(10)
+    after = state(bench, [pad, ship])
+    later = after[ship]
+
+    def apart(a, b):
+        if not a["position"] or not b["position"]:
+            return float("inf")
+        return sum((p - q) ** 2 for p, q in zip(a["position"], b["position"])) ** 0.5
+
+    numbers = {
+        "rested": before["position"],
+        "loaded": loaded["position"],
+        "after10s": later["position"],
+        "movedAtLoad": apart(before, loaded),
+        "moved10s": apart(before, later),
+        "speed": later["speed"],
+        "spin": later["spin"],
+        "units": {g: after[g]["unit"] for g in (pad, ship)},
+    }
+    case.record("reloaded", numbers)
+    case.check(
+        "loaded: the ship is back within 0.5 m of where it rested",
+        apart(before, loaded) < 0.5,
+        json.dumps(numbers),
+    )
+    case.check(
+        "loaded: 10 s later it is still there, at rest (no fall through the pad)",
+        apart(before, later) < 0.5 and later["speed"] < 0.05,
+        json.dumps(numbers),
+    )
+    case.check(
+        "loaded: pad and ship are still one unit",
+        after[pad]["unit"] == unit and after[ship]["unit"] == unit,
+        json.dumps(numbers["units"]),
+    )
+    # Lift off: 40 m away the ship is out of the field (20 m) and 30 m from the pad, past unit.restLeaveMeters.
+    moved = node(bench, N1, f"/lifecycle-test-move?grid={ship}&dx=40&dy=0&dz=0", "POST")
+    case.record("moved", moved)
+    try:
+        wait_until(
+            lambda: (s := state(bench, [pad, ship]))[ship]["unit"] not in (0, unit)
+            and s[ship]["unit"] in rows(bench),
+            30,
+            "resting: the ship splits off",
+        )
+    except ClusterError:
+        pass
+    split = case.units_of([pad, ship])
+    case.check(
+        "lifted 40 m away, the ship is a unit of its own and the pad keeps its unit",
+        split[pad] == unit and split[ship] not in (0, unit),
+        json.dumps(split),
     )
 
 
