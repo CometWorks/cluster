@@ -98,8 +98,6 @@ internal static class CharacterUnits
         long at = WallMs;
         double fastMps = ClusterConfig.GetInt("unit.fastMps");
         long saveMs = ClusterConfig.GetInt("unit.saveSeconds") * 1000L;
-        double hopMeters = ClusterConfig.GetInt("character.hopMeters");
-        List<(long Grid, BoundingBoxD Box)> ghosts = GhostBoxes(hopMeters);
         List<(long Unit, BoundingBoxD Box)> boxes = SimulatedUnitBoxes();
         Dictionary<long, object> reports = new Dictionary<long, object>();
         HashSet<ulong> reported = new HashSet<ulong>();
@@ -166,33 +164,6 @@ internal static class CharacterUnits
             }
             else
                 Saves.Remove(client);
-            // A body alone near a unit another node simulates: the Gateway moves it there unless placement brings the
-            // unit here first.
-            long near = 0;
-            // A unit simulated here within the same distance keeps the body (no ping-pong between two near units).
-            Vector3D at3 = body.PositionComp.GetPosition();
-            if (
-                carrier == 0
-                && online
-                && ghosts.Count > 0
-                && !boxes.Any(x =>
-                    x.Box.GetInflated(hopMeters).Contains(at3) != ContainmentType.Disjoint
-                )
-            )
-            {
-                double best = double.MaxValue;
-                foreach ((long grid, BoundingBoxD box) in ghosts)
-                {
-                    if (box.Contains(at3) == ContainmentType.Disjoint)
-                        continue;
-                    double distance = Vector3D.DistanceSquared(box.Center, at3);
-                    if (distance < best)
-                    {
-                        best = distance;
-                        near = grid;
-                    }
-                }
-            }
             reports[identity] = Report(
                 client,
                 identity,
@@ -205,8 +176,7 @@ internal static class CharacterUnits
                 body.PositionComp.GetPosition(),
                 speed,
                 speed >= fastMps,
-                save,
-                near
+                save
             );
         }
 
@@ -256,8 +226,7 @@ internal static class CharacterUnits
         Vector3D position,
         double speed,
         bool fast,
-        string body = null,
-        long near = 0
+        string body = null
     ) =>
         new
         {
@@ -275,7 +244,6 @@ internal static class CharacterUnits
             Speed = speed,
             Fast = fast,
             Body = body,
-            Near = near,
         };
 
     /// <summary>The Steam id of a real player's identity (its first serial), else null.</summary>
@@ -298,19 +266,6 @@ internal static class CharacterUnits
                     if (seat.Pilot is MyCharacter pilot)
                         yield return pilot;
         }
-    }
-
-    /// <summary>The boxes of the ghost grids here (a unit grid's ghost has the grid's entity id), grown by
-    /// <paramref name="meters"/>.</summary>
-    private static List<(long Grid, BoundingBoxD Box)> GhostBoxes(double meters)
-    {
-        List<(long, BoundingBoxD)> boxes = new List<(long, BoundingBoxD)>();
-        if (!GhostGrids.Any || meters <= 0)
-            return boxes;
-        foreach (MyEntity entity in MyEntities.GetEntities())
-            if (entity is MyCubeGrid grid && GhostGrids.IsGhost(grid))
-                boxes.Add((grid.EntityId, grid.PositionComp.WorldAABB.GetInflated(meters)));
-        return boxes;
     }
 
     /// <summary>The boxes of the unit grids this node simulates.</summary>

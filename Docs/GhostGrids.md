@@ -327,8 +327,9 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
 - A body alone stays on the node it is on: nothing moves it between nodes by itself. Placement brings the units a
   player nears to that player's node instead (see Placement). When the unit stays where it is (pinned, or another
   player is nearer), an online body alone within `character.hopMeters` (50 m) of it for `character.hopSeconds` (3 s)
-  hops to the unit's node: the node reports the unit's ghost as `Near`, the Gateway asks the source to keep the
-  session as sent (`/cluster/character-hop`), then moves the body and the session exactly as for a flip (release,
+  hops to the unit's node: the Registry measures the body's reported place against the units' places (the bounding
+  spheres their owners report for placement), the Gateway asks the source to keep the session as sent
+  (`/cluster/character-hop`), then moves the body and the session exactly as for a flip (release,
   arrive, bind, switch, drop). A unit simulated on the body's own node within the same distance keeps the body there,
   so it doesn't hop back and forth between two near units. Once aboard, the body rides the unit's flips. A hop gives
   way when its body sits down (the flip takes it), dies, or the target is lost: the source keeps the body.

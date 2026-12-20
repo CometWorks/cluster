@@ -475,7 +475,10 @@ def case_nodeloss(run: Run) -> None:
     _poll(lambda: body_row(run.bench).get("Carrier") == 0, 30)
     time.sleep(5)  # a save of the body alone reaches the Registry (unit.saveSeconds)
     run.bench.record("body-save", body_save(run.bench))
-    saves = (_try(run.bench.cluster.node, here, "/character-units") or {}).get("saves")
+    saves = (
+        (_try(run.bench.cluster.node, here, "/character-units") or {}).get("counters")
+        or {}
+    ).get("saves")
     run.check(
         "nodeloss: the node sent saves of the body alone",
         bool(saves),

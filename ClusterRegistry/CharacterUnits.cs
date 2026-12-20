@@ -108,19 +108,14 @@ internal sealed partial class GatewayRegistry
                     && loading.Character == report.Character
                 )
                     _characterLoads.TryRemove(report.Client, out _);
-                if (
-                    report.Near != 0
-                    && report.Online
-                    && !report.Dead
-                    && !report.Transit
-                    && report.Carrier == 0
-                )
-                {
-                    if (_characterNear.GetValueOrDefault(report.Client).Unit != report.Near)
-                        _characterNear[report.Client] = (report.Near, node, report.At);
-                }
-                else
+                long near =
+                    report.Online && !report.Dead && !report.Transit && report.Carrier == 0
+                        ? NearUnit(node, report.X, report.Y, report.Z)
+                        : 0;
+                if (near == 0)
                     _characterNear.TryRemove(report.Client, out _);
+                else if (_characterNear.GetValueOrDefault(report.Client).Unit != near)
+                    _characterNear[report.Client] = (near, node, report.At);
                 bool durable = row == null || !row.SameBody(updated);
                 _state.CharacterUnits[report.Client] = updated;
                 // A body alone comes with its save now and then; a death drops the save of the body that died.
@@ -364,27 +359,62 @@ internal sealed partial class GatewayRegistry
     > _characterNear = new();
 
     /// <summary>
-    /// The online bodies alone to move to another node: near a unit (<c>character.hopMeters</c>) that node simulates
+    /// The online bodies alone to move to another node: near a unit (<c>NearUnit</c>) that node simulates
     /// for <c>character.hopSeconds</c>, with no flip of it under way. Placement brings a unit to its nearest player's
     /// node, so the body moves only when the unit stays where it is (pinned, or other players nearer). The model's
     /// <c>Hop</c>.
     /// </summary>
+    /// <summary>The nearest unit another node simulates within <c>character.hopMeters</c> of the point (by the units'
+    /// places, as their owners measure them), or 0. A unit <paramref name="node"/> simulates within that distance keeps
+    /// the body there (no hopping back and forth between two near units).</summary>
+    private long NearUnit(string node, double x, double y, double z)
+    {
+        double hop = HandoverNumber("character.hopMeters", 50);
+        if (hop <= 0)
+            return 0;
+        long nearest = 0;
+        double best = double.MaxValue;
+        DateTime now = DateTime.UtcNow;
+        foreach ((long unit, (UnitPlace place, DateTime at)) in _unitPlaces)
+        {
+            if (
+                now - at > TimeSpan.FromSeconds(10)
+                || !_state.Units.TryGetValue(unit, out UnitRow? owner)
+                || owner.Offline
+            )
+                continue;
+            double gap =
+                Math.Sqrt(
+                    (place.X - x) * (place.X - x)
+                        + (place.Y - y) * (place.Y - y)
+                        + (place.Z - z) * (place.Z - z)
+                ) - place.Radius;
+            if (gap > hop)
+                continue;
+            if (owner.Owner.Node == node)
+                return 0;
+            if (gap < best)
+                (best, nearest) = (gap, unit);
+        }
+        return nearest;
+    }
+
+    private double HandoverNumber(string key, double fallback) =>
+        HandoverConfig().Values.TryGetValue(key, out string? text)
+        && double.TryParse(
+            text,
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out double value
+        )
+            ? value
+            : fallback;
+
     internal (ulong Client, string Source, string Target, long Unit)[] CharacterHopsDue()
     {
         lock (_lock)
         {
-            double hopMs =
-                (
-                    HandoverConfig().Values.TryGetValue("character.hopSeconds", out string? text)
-                    && double.TryParse(
-                        text,
-                        System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture,
-                        out double seconds
-                    )
-                        ? seconds
-                        : 3
-                ) * 1000;
+            double hopMs = HandoverNumber("character.hopSeconds", 3) * 1000;
             List<(ulong, string, string, long)> due = [];
             foreach ((ulong client, (long unit, string node, long since)) in _characterNear)
             {
@@ -500,9 +530,7 @@ internal sealed record CharacterUnitReport(
     double Speed,
     bool Fast,
     // A body alone: base64 of its MyObjectBuilder_Character XML, now and then (CharacterSave); else null.
-    string? Body = null,
-    // An online body alone within character.hopMeters of a grid another node simulates: that grid, else 0.
-    long Near = 0
+    string? Body = null
 );
 
 /// <summary>SE-2940: a client's character unit, durable (a Gateway restart still routes joins by it).</summary>

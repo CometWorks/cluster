@@ -42,7 +42,7 @@ fork: `NoFork`)? And does the session, and the Registry's row, end up where the 
 | `Grant`, `Withdraw`, `Unload`, `Load`, `Crash` | `ClusterRegistry/UnitOwnership.cs` (GhostFlip covers them) |
 | `Stop` (T, the body goes with the final state) | `Shared/Cluster/GhostGrids.Flip.cs` `StopUnitNow` → `Shared/Cluster/CharacterUnits.cs` `AtStop` |
 | `Start`, `Resume` | the flip's start and resume (GhostFlip); `ClusterRegistry/DirectGateway.CharacterUnits.cs` `FollowBody` waits for one of them |
-| `HopStart` | `CharacterUnits.Update` reports a unit ghost within `character.hopMeters` as `Near`; `GatewayRegistry.CharacterHopsDue` after `character.hopSeconds`; `FollowBody` with grant -1 posts `/cluster/character-hop`, a `SentBody` with unit 0 reported in transit |
+| `HopStart` | `ReportCharacters` marks a body alone within `character.hopMeters` of another node's unit (`NearUnit`, by the units' places); `GatewayRegistry.CharacterHopsDue` after `character.hopSeconds`; `FollowBody` with grant -1 posts `/cluster/character-hop`, a `SentBody` with unit 0 reported in transit |
 | `HopDone` | `FollowBody`: `character-release?hop=true`, `character-arrive`, `character-bind`, `MoveSessionToBody`, `character-drop` |
 | `HopFail` | `character-release` refuses a hop whose body sat down, died or rides a flip (`AtStop` replaces a hop's entry); `FollowBody` posts `character-hop?cancel=true` when the target never got the body |
 | `Board`, `LeaveCarrier` | `CharacterUnits.CarrierOf`: the seat's grid, or the unit grid whose box (3 m grown) holds the body |
