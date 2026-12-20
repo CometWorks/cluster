@@ -39,6 +39,11 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   keep-entity      SE-2916: four flips node-1 -> node-2 -> node-1 -> node-2 -> node-1 of a static and of a dynamic
                    station: neither node removes or adds the station's grid (the target adds it once, its first
                    shadow); the same flips with ghost.keepEntity off, the behavior before, for comparison
+  shadow-storm     SE-2906: six stations' shadows on node-2 turn back into ghosts at once, three times over, while
+                   node-2 runs Havok penetration queries (FindFreePlace, shape probes) and projected-block placement
+                   checks next to them. One model the checks use gets a single convex hull without vertices, as the
+                   crashed node's query had, and grids and asteroids sit at the broadphase corners. node-2 must live
+                   through it, and the hull must be left out of the checks (CLUSTER_EMPTY_HULL_FIX=0: queried)
   placement-idle   SE-2881: with unit.placement on and no player anywhere, the Gateway unloads the unit after
                    unit.idleSeconds (5 s here); run it last, it unloads every unit of the run
 
@@ -79,6 +84,7 @@ CASES = [
     "kill-parked",
     "placement-pin",
     "keep-entity",
+    "shadow-storm",
     "placement-idle",
 ]
 CONFIG = {
@@ -863,6 +869,107 @@ def refused_ghost_calls(bench) -> int:
         )
         for log in bench.run_root.glob("node-*.log")
     )
+
+
+STORM_STATIONS = 6
+STORM_CYCLES = 3
+
+
+def case_shadow_storm(bench, case: Case) -> None:
+    """SE-2906: many shadows become ghosts in one frame while penetration queries run next to them."""
+    hulls = node(bench, N2, "/model-shapes")
+    bench.record("shadow-storm-model-shapes", hulls)
+    case.check(
+        "every model-intersection block's collision hulls have vertices",
+        not hulls["empty"],
+        json.dumps(hulls["empty"][:5]) + f" of {hulls['checkedBlocks']} blocks",
+    )
+    # The crashed node's placement query held a single convex hull without vertices: give one model the placement
+    # checks use the same
+    injected = node(bench, N2, "/model-shapes-inject", "POST")
+    bench.record("shadow-storm-injected-hull", injected)
+    stations = [case] + [
+        Case(bench, f"{case.name}-{i}", case.index, offset=i * 60.0)
+        for i in range(1, STORM_STATIONS)
+    ]
+    # That hull's bounds are -inf, so the query's AABB is NaN, which Havok's broadphase turns into one of its corners
+    # (+-50 km). The crashed node's world had grids and voxels out there, clamped onto the broadphase faces; so does
+    # this one
+    for corner in (-60000.0, 60000.0):
+        node(
+            bench,
+            N2,
+            f"/shadow-test-spawn?x={corner}&y={corner}&z={corner}&owner=0&pb=0",
+            "POST",
+        )
+    for corner in (-49900.0, 49900.0):
+        node(
+            bench,
+            "wa-1",
+            f"/voxel-test-spawn-asteroid?x={corner}&y={corner}&z={corner}&radius=60",
+            "POST",
+        )
+    # A real grid of node-2 next to them, for the projected-block placement checks (the crash's caller)
+    local = node(
+        bench, N2, f"/shadow-test-spawn?x={case.x - 120.0}&y=0&z=0&owner=0&pb=0", "POST"
+    )["grid"]
+    probe = node(
+        bench,
+        N2,
+        f"/penetration-probe?x={case.x + 150.0}&y=0&z=0&radius=250&perFrame=40&freeEvery=5"
+        f"&placeGrid={local}",
+        "POST",
+    )
+    try:
+        for cycle in range(1, STORM_CYCLES + 1):
+            for station_case in stations:
+                bench.cluster.post(
+                    f"/registry/units/grant?unit={station_case.grid}&target={N2}"
+                )
+            for station_case in stations:
+                wait_until(
+                    lambda g=station_case.grid: units(bench, N2, g)["role"] == "shadow",
+                    60,
+                    f"shadow-storm: cycle {cycle}: node-2 holds the shadow of {station_case.grid}",
+                )
+            time.sleep(2.0)
+            # Every grant ends at once: node-2's next heartbeat turns all six shadows back into ghosts
+            for station_case in stations:
+                bench.cluster.post(f"/registry/units/withdraw?unit={station_case.grid}")
+            for station_case in stations:
+                wait_until(
+                    lambda g=station_case.grid: units(bench, N2, g)["role"] == "ghost",
+                    60,
+                    f"shadow-storm: cycle {cycle}: {station_case.grid} is a ghost on node-2",
+                )
+            time.sleep(3.0)
+    finally:
+        after = node(
+            bench, N2, "/penetration-probe?x=0&y=0&z=0&radius=0&perFrame=0", "POST"
+        )
+    bench.record("shadow-storm-probe", {"start": probe, "end": after})
+    case.check(
+        "node-2 ran penetration queries and placement checks through every cycle",
+        after["queries"] > probe["queries"] + 1000 and after["placements"] > 0,
+        json.dumps(after),
+    )
+    if os.environ.get("CLUSTER_EMPTY_HULL_FIX") == "0":
+        case.check(
+            "with the fix off, Havok was queried with the empty hull",
+            after["hullQueries"] > 0 and after["injectedShapes"] == 1,
+            json.dumps(after),
+        )
+    else:
+        case.check(
+            "the empty hull was left out of the model's placement checks",
+            after["injectedShapes"] == 0,
+            json.dumps(after),
+        )
+    for station_case in stations:
+        case.check(
+            f"{station_case.grid} is still simulated on node-1",
+            units(bench, N1, station_case.grid)["role"] == "sim",
+        )
 
 
 def run(bench, selected: list[str], credentials: bool = False) -> None:
