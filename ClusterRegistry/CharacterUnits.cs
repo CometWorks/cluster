@@ -322,6 +322,15 @@ internal sealed class CharacterUnitRow
     public bool Dead { get; set; }
     public bool Transit { get; set; }
 
+    /// <summary>The durable save of a body alone (<see cref="Carrier"/> 0): base64 of its
+    /// <c>MyObjectBuilder_Character</c> XML, as <c>MyObjectBuilderSerializerKeen.SerializeXML</c> writes it. A join
+    /// whose body no serving node holds loads it from here. Null for a body aboard a unit (the unit's save holds it) and
+    /// for a dead player.</summary>
+    public string? Body { get; set; }
+
+    /// <summary>The node's wall time of <see cref="Body"/>, ms; 0 without one.</summary>
+    public long BodyAt { get; set; }
+
     /// <summary>The Gateway's wall time when the client's last session ended, ms; not durable on purpose (a Gateway
     /// restart ends every session and the nodes report again within a second).</summary>
     [JsonIgnore]
