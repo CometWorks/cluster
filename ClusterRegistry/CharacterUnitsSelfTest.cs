@@ -132,6 +132,35 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>SE-2943: a place aboard a unit that flipped away is no player until the new owner reports the body;
+    /// the old node's place pulled the unit back and undid every region move of a ship with its pilot.</summary>
+    private static void TestCharacterPlaces()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, "one", Body(bed.NowMs, carrier: TestUnit, x: 500));
+        UnitAssert(
+            bed.Registry.CharacterPlaces() is [{ Node: "one", X: 500 }],
+            "a body aboard is placed on the unit's owner"
+        );
+        long grant = bed.Registry.GrantUnit(TestUnit, "two");
+        bed.Beat("two", UnitReportOf(UnitReport.Sim, grant));
+        UnitAssert(
+            bed.Row.Owner.Node == "two" && bed.Registry.CharacterPlaces().Length == 0,
+            "after the flip, the old owner's place aboard is no player"
+        );
+        Report(bed, "two", Body(bed.NowMs + 1, carrier: TestUnit, x: 600));
+        UnitAssert(
+            bed.Registry.CharacterPlaces() is [{ Node: "two", X: 600 }],
+            "the new owner's report places the player again"
+        );
+        Report(bed, "three", Body(bed.NowMs + 2, x: 700));
+        UnitAssert(
+            bed.Registry.CharacterPlaces() is [{ Node: "three", X: 700 }],
+            "a body alone is placed wherever it is reported"
+        );
+    }
+
     private static string HoldReason(UnitBed bed)
     {
         try

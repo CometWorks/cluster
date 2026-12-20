@@ -189,14 +189,26 @@ internal sealed partial class GatewayRegistry
             return _state.CharacterUnits.ToDictionary(x => x.Key, x => x.Value.Copy());
     }
 
-    /// <summary>The players for unit placement: every online, living character reported in the last 10 s.</summary>
+    /// <summary>
+    /// The players for unit placement: every online, living character reported in the last 10 s. SE-2943: a place
+    /// aboard a unit that has flipped to another node since is left out until the new owner reports the body. The old
+    /// node's place pulled the unit straight back: placement undid every region move of a ship with its pilot aboard
+    /// within 3 s ("its player is -1 m and 0 s away, node-5's none").
+    /// </summary>
     internal CharacterPlace[] CharacterPlaces()
     {
         DateTime now = DateTime.UtcNow;
-        return _characterPlaces
-            .Values.Where(x => now - x.At < TimeSpan.FromSeconds(10))
-            .Select(x => x.Place)
-            .ToArray();
+        lock (_lock)
+            return _characterPlaces
+                .Values.Where(x => now - x.At < TimeSpan.FromSeconds(10))
+                .Select(x => x.Place)
+                .Where(place =>
+                    place.Carrier == 0
+                    || !_state.Units.TryGetValue(place.Carrier, out UnitRow? carrier)
+                    || carrier.Offline
+                    || carrier.Owner.Node == place.Node
+                )
+                .ToArray();
     }
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<
