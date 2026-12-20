@@ -601,6 +601,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             _registry.LeaseHold = NetworkWindows.FromEnvironment();
             // SE-2197: link-loss windows for the region hosts (relay hosts, CLUSTER_REGION_LINK_HOSTS).
             _registry.RegionLinkHosts = GatewayRegistry.RegionLinkHostsFrom(options.RegionRelays);
+            // SE-2931: rotation keeps a node's place in its region by the region tier's own lookup.
+            _registry.NodeRegion = RegionOfNode;
             // SE-2235: a source held for an unreachable target waits at least the longest region link hold.
             if (_registry.RegionLinkHosts.Count != 0)
                 HeldSourceFloor = TimeSpan.FromSeconds(

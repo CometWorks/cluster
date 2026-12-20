@@ -121,7 +121,7 @@ internal sealed partial class GatewayRegistry
                 && x.Serving
                 && NodeLeaseLive(x, now)
                 && ManagedNodeReady(x)
-                && SameRotationRegion(HostOfNode(x.Node), host)
+                && SameRotationRegion(x.Node, oldest.Node)
             )
             .OrderBy(x =>
                 string.Equals(HostOfNode(x.Node), host, StringComparison.OrdinalIgnoreCase) ? 0 : 1
@@ -149,20 +149,20 @@ internal sealed partial class GatewayRegistry
         return true;
     }
 
-    /// <summary>SE-2931: whether two hosts are in one region. The hosts file's regions when it names both; otherwise
-    /// every host that is not a region host is in the home region, and a region host is a region of its own.</summary>
-    private bool SameRotationRegion(string? a, string? b)
+    /// <summary>SE-2931: the Gateway's region of a node, the one its region tier uses (hosts file, else the region
+    /// relays' hostRegions, else the main relay's region). Null without a Gateway (tests, tools).</summary>
+    internal Func<string, string?>? NodeRegion { get; set; }
+
+    /// <summary>SE-2931: whether two nodes are in one region: by <see cref="NodeRegion"/> when the Gateway gave it,
+    /// else by host (every host that is not a region host is in the home region, a region host is a region of its own).</summary>
+    private bool SameRotationRegion(string a, string b)
     {
-        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
-            return true;
-        if (
-            a != null
-            && b != null
-            && Control.Hosts.GetValueOrDefault(a)?.Region is { } ra
-            && Control.Hosts.GetValueOrDefault(b)?.Region is { } rb
-        )
-            return string.Equals(ra, rb, StringComparison.OrdinalIgnoreCase);
-        return !IsRegionHost(a) && !IsRegionHost(b);
+        if (NodeRegion != null)
+            return string.Equals(NodeRegion(a), NodeRegion(b), StringComparison.OrdinalIgnoreCase);
+        string? ha = HostOfNode(a),
+            hb = HostOfNode(b);
+        return string.Equals(ha, hb, StringComparison.OrdinalIgnoreCase)
+            || !IsRegionHost(ha) && !IsRegionHost(hb);
     }
 
     /// <summary>SE-2248: a partition <paramref name="node"/> owns that a client is on and that is HandoverBlocked, or null.</summary>
