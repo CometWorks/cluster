@@ -42,6 +42,9 @@ namespace ClusterPlugin;
 /// serial mode (MyParallelEntityUpdateOrchestrator.ForceSerialUpdate), which is the regime vanilla's
 /// own paste/missile/floating-object spawns run in (worker init concurrent with the serial frame),
 /// and restored in the activate frame - or in the failure path, always.
+/// SE-2835: when the Performance plugin's init gate is active (BackgroundGridInit, import.stageInitGate
+/// true), the builds run inside that gate instead and the update stays parallel: they park at a safe
+/// point between two blocks while a parallel update runs (StageInitGate).
 ///
 /// SE-1313: at most import.stageWorkers builds run at once on this node, all imports and presyncs
 /// together (BuildGate); the default is 1. Init reaches static state of the game, of mods and of
@@ -90,6 +93,12 @@ internal sealed partial class ClusterControlServer
         public int Pending;
         public readonly ManualResetEventSlim Done = new ManualResetEventSlim(false);
         public bool SerialForced;
+
+        /// <summary>SE-2835: decided at the plan's first build or serial switch (StageGate): the builds enter the
+        /// Performance plugin's init gate instead of putting the update in serial mode. GateWhyNot says why not.</summary>
+        public bool Gated;
+        public bool GateDecided;
+        public string GateWhyNot;
         public bool Activated;
         public double StageWallMs;
 
@@ -127,11 +136,23 @@ internal sealed partial class ClusterControlServer
 
     private static void ForceSerialUpdate(StagePlan plan)
     {
-        if (plan.SerialForced)
+        if (plan.SerialForced || StageGate(plan))
             return;
         plan.SerialForced = true;
         if (++m_serialForcers == 1)
             MyParallelEntityUpdateOrchestrator.ForceSerialUpdate = true;
+    }
+
+    /// <summary>SE-2835: whether the plan's builds go through the init gate (StageInitGate), decided once.</summary>
+    private static bool StageGate(StagePlan plan)
+    {
+        if (!plan.GateDecided)
+        {
+            plan.GateDecided = true;
+            plan.GateWhyNot = StageInitGate.WhyNot();
+            plan.Gated = plan.GateWhyNot == null;
+        }
+        return plan.Gated;
     }
 
     private static void ReleaseSerialUpdate(StagePlan plan)
@@ -407,6 +428,12 @@ internal sealed partial class ClusterControlServer
                                 + " stageSerialWhy=\""
                                 + (plan.SerialReasons ?? "")
                                 + "\""
+                            : ""
+                    )
+                    + (
+                        plan.GateDecided
+                            ? " stageInitGate="
+                                + (plan.Gated ? "on" : "\"" + plan.GateWhyNot + "\"")
                             : ""
                     )
                     + " activatePerFrame="
@@ -704,8 +731,10 @@ internal sealed partial class ClusterControlServer
     )
     {
         int next = -1;
+        bool gated = StageGate(plan);
         for (int builder = Math.Min(builders, slots.Count); builder > 0; builder--)
-            ParallelTasks.Parallel.Start(() =>
+        {
+            Action build = () =>
             {
                 for (int i; (i = Interlocked.Increment(ref next)) < slots.Count; )
                 {
@@ -716,7 +745,10 @@ internal sealed partial class ClusterControlServer
                         gate.Wait();
                         try
                         {
-                            StageOne(slots[i]);
+                            if (gated)
+                                StageInitGate.Build(() => StageOne(slots[i]));
+                            else
+                                StageOne(slots[i]);
                         }
                         finally
                         {
@@ -729,7 +761,12 @@ internal sealed partial class ClusterControlServer
                             plan.Done.Set();
                     }
                 }
-            });
+            };
+            if (gated)
+                StageInitGate.Start(build);
+            else
+                ParallelTasks.Parallel.Start(build);
+        }
     }
 
     private static void StageOneHere(StagedEntity slot)
