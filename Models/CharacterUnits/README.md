@@ -72,7 +72,7 @@ The constants switch off a rule the code has, to show it is needed:
 | Configuration | Bounds | Result | Distinct states | Time |
 | --- | --- | --- | --- | --- |
 | `Validated` | 3 nodes, 1 flip, 1 hop, 1 of each fault, symmetry | pass | 18,537,727 | 158 s |
-| `ValidatedLive` | 2 nodes, the same, with the liveness properties | pass | 13,360,556 | 28 min |
+| `ValidatedLive` | 2 nodes, 2 flips, 1 hop, 1 of each fault, with the liveness properties | pass | 13,360,556 | 28 min |
 | `ValidatedSafety` (manual) | 3 nodes, 2 flips | pass | 193,749,996 | 25 min |
 | `JoinWhileMoving` | `HoldMovingJoin` off | `NoFork` violated | 4,665 | 1 s |
 | `RespawnScreenAtFlip` | `MarkSent` off | `NoFork` violated | 211 | 1 s |
