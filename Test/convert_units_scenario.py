@@ -21,8 +21,8 @@ to-units`` (a dry run first, then the real one) and ``--convert-units apply``. C
 - the dry run writes only its report, and its counts equal the real run's;
 - the counts: one seated group and pilot, one character aboard, one lone body kept for its row, the stray body, the
   dead body, the bag and both ores ride, nothing is dropped, the format 1 unit is extended with its ore;
-- the character unit rows: the lone body's carries its builder, the dead body's is dead, and the home without a body
-  gets none;
+- the character unit rows: the lone body's has its builder in CharacterSaves, the dead body's is dead, and the home
+  without a body gets none;
 - the registry is in unit format 2 with no partition row, catalogued save, offline row or manifest entry left, and
   every partition save is archived;
 - a second apply is refused;
@@ -196,11 +196,15 @@ def add_homes(registry, homes: dict[int, tuple[int, int]]) -> None:
         db.close()
 
 
-def character_rows(registry) -> dict:
+def character_rows(registry) -> tuple[dict, dict]:
+    """SE-2940's character unit rows and the saves of bodies alone, by client."""
     db = sqlite3.connect(f"file:{registry / 'registry.db'}?mode=ro", uri=True)
     try:
         found = db.execute("select v from state where k='CharacterUnits'").fetchone()
-        return json.loads(found[0]) if found else {}
+        saves = dict(db.execute("select k, v from CharacterSaves").fetchall())
+        return json.loads(found[0]) if found else {}, {
+            k: json.loads(v) for k, v in saves.items()
+        }
     finally:
         db.close()
 
@@ -385,19 +389,28 @@ def scenario(bench) -> None:
         ),
         json.dumps(after),
     )
-    people = character_rows(registry)
+    people, bodies = character_rows(registry)
+    lone_row = people.get("76561190000029443", {})
+    dead_row = people.get("76561190000029444", {})
+    lone_save = bodies.get("76561190000029443", {})
     bench.check(
-        "character rows: aboard and seated have none (no home), the lone body carries its builder, the dead body is dead, a home without a body gets none",
+        "character rows: aboard and seated have none (no home), the lone body's row has its save, the dead body's is dead, a home without a body gets none",
         set(people) == {"76561190000029443", "76561190000029444"}
-        and people["76561190000029443"]["Character"] == lone
-        and people["76561190000029443"]["Carrier"] == 0
-        and not people["76561190000029443"]["Dead"]
-        and people["76561190000029443"].get("Body")
-        and people["76561190000029444"]["Dead"]
-        and people["76561190000029444"]["Character"] == 0
-        and not people["76561190000029444"].get("Body"),
+        and lone_row.get("Character") == lone
+        and lone_row.get("Carrier") == 0
+        and not lone_row.get("Dead")
+        and set(bodies) == {"76561190000029443"}
+        and lone_save.get("Character") == lone
+        and "MyObjectBuilder_Character"
+        in base64.b64decode(lone_save.get("Body") or "").decode(errors="replace")
+        and lone_save.get("At", 0) > 0
+        and dead_row.get("Dead")
+        and dead_row.get("Character") == 0,
         json.dumps(
-            {k: {f: v for f, v in r.items() if f != "Body"} for k, r in people.items()}
+            {
+                "rows": people,
+                "saves": {k: v.get("Character") for k, v in bodies.items()},
+            }
         ),
     )
     again = tool(

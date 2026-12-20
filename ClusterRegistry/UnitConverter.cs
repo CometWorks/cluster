@@ -58,8 +58,8 @@ internal sealed partial class GatewayRegistry
     );
 
     /// <summary>A character body to-units found: <c>Kind</c> seated (in <c>Seat</c>), aboard (rides a grid unit), lone
-    /// (no unit: <c>Body</c> is its builder's XML, saved at <c>BodyAt</c>), dead or stray (rides a unit as a loose
-    /// entity; a stray body is alive but no home names it).</summary>
+    /// (no unit: <c>Body</c> is its builder's XML for CharacterSaves, saved at <c>BodyAt</c>), dead or stray (rides a
+    /// unit as a loose entity; a stray body is alive but no home names it).</summary>
     internal sealed record ConvertedCharacter(
         long Entity,
         long Identity,
@@ -410,7 +410,7 @@ internal sealed partial class GatewayRegistry
         Console.WriteLine(
             $"applied (unit format {from} -> 2): {added} offline units added ({withProfiles} with offline profiles, "
                 + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, "
-                + $"{characters.Length} bodies, {bodies + dead} character rows of {state.CharacterHomes.Count} homes ({bodies} with a living body, {state.CharacterUnits.Values.Count(x => x.Body != null)} of them alone, {dead} dead; {unclaimed} living bodies no home names), {partitions} partition rows removed, "
+                + $"{characters.Length} bodies, {bodies + dead} character rows of {state.CharacterHomes.Count} homes ({bodies} with a living body, {state.CharacterSaves.Count} of them alone, {dead} dead; {unclaimed} living bodies no home names), {partitions} partition rows removed, "
                 + $"{archived} partition saves archived, unit.placement on"
         );
         return 0;
@@ -517,9 +517,15 @@ internal sealed partial class GatewayRegistry
                 Character = died ? 0 : body.Entity,
                 Carrier = died ? 0 : body.Unit,
                 Dead = died,
-                Body = died ? null : body.Body,
-                BodyAt = died ? 0 : body.BodyAt,
             };
+            // A body alone: a join with no node holding it loads it from here.
+            if (!died && body.Body != null)
+                state.CharacterSaves[client] = new CharacterSave
+                {
+                    Character = body.Entity,
+                    Body = body.Body,
+                    At = body.BodyAt,
+                };
         }
         return (
             claimed.Count,
