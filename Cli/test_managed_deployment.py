@@ -1,6 +1,7 @@
 """Inert fixtures: no Gateway, launcher, world tool or game starts."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -241,6 +242,12 @@ class ManagedPreparationTest(unittest.TestCase):
                         cfg.findtext("MessageOfTheDay"), cfg.find("MessageOfTheDayUrl")))
                     # Quasar seeds mod configs into Saves/<worldId>: the save folder must not follow the name (SE-788).
                     self.assertEqual("world-1", bundle["nodes"][0]["environment"]["CLUSTER_SAVE_FOLDER"])
+                    # SE-2874: the configuration seed links the installation's read-only plugin files. Its manifests
+                    # name the seed's own paths, so they are new files.
+                    local = manifest.parent / f"config/{node['slotKey']}/Local"
+                    installed = root / "Dependencies/payload/CommonPlugins/Linux"
+                    self.assertTrue((local / "Linux/Linux.dll").samefile(installed / "Linux.dll"))
+                    self.assertFalse((local / "Linux/Linux.xml").samefile(installed / "Linux.xml"))
                     self.assertEqual(result, managed.prepare(root, spec_path, sha, host, world, manifest.parent))
                 self.assertEqual({"WorldAuthority", "Regular"}, roles)
                 shared_spec = json.loads(json.dumps(spec))
@@ -344,6 +351,41 @@ class ManagedPreparationTest(unittest.TestCase):
                                   "reservedPorts": [28000, 27116]}, region_bundle["relay"])
                 self.assertIsNone(region_bundle["gateway"])
                 self.assertNotIn("storage", gateway_bundle)
+                # SE-2104: the Steam login token goes to the process that runs the main GameServer only: gateway-rs with
+                # the external relay, the Gateway with the in-process one, never a region relay. By reference only.
+                self.assertNotIn("secretEnvironment", gateway_bundle["relay"])
+                self.assertEqual(1, managed.read_json(
+                    Path(managed.__file__).with_name("deployment-capabilities.json"))["steamLoginToken"])
+                token_spec = json.loads(json.dumps(region_spec))
+                token_spec["steamLoginTokenEnvironmentVariable"] = "STEAM_GSLT"
+                managed.write_json(base / "token-spec.json", token_spec)
+                token_sha = managed.digest(base / "token-spec.json")
+                main_bundle, far_bundle = (managed.read_json(Path(managed.prepare(
+                    root, base / "token-spec.json", token_sha, host, world, base / (host + "-token-config"))["manifest"]))
+                    for host in ("host-1", "host-2"))
+                self.assertEqual({"CLUSTER_STEAM_LOGIN_TOKEN": "STEAM_GSLT"}, main_bundle["relay"]["secretEnvironment"])
+                self.assertNotIn("CLUSTER_STEAM_LOGIN_TOKEN", main_bundle["gateway"]["secretEnvironment"])
+                self.assertEqual({"CLUSTER_RELAY_TOKEN": "JOIN_TOKEN"}, far_bundle["relay"]["secretEnvironment"])
+                for token_bundle in (main_bundle, far_bundle):
+                    self.assertTrue(all("CLUSTER_STEAM_LOGIN_TOKEN" not in n.get("secretEnvironment", {})
+                                        and "CLUSTER_STEAM_LOGIN_TOKEN" not in n["environment"]
+                                        for n in token_bundle["nodes"]))
+                inprocess_spec = json.loads(json.dumps(spec))
+                inprocess_spec["gatewayRelay"] = "internal"
+                inprocess_spec["steamLoginTokenEnvironmentVariable"] = "STEAM_GSLT"
+                managed.write_json(base / "inprocess-token-spec.json", inprocess_spec)
+                inprocess = managed.read_json(Path(managed.prepare(
+                    root, base / "inprocess-token-spec.json", managed.digest(base / "inprocess-token-spec.json"),
+                    "host-1", world, base / "inprocess-token-config")["manifest"]))
+                self.assertNotIn("relay", inprocess)
+                self.assertEqual("STEAM_GSLT", inprocess["gateway"]["secretEnvironment"]["CLUSTER_STEAM_LOGIN_TOKEN"])
+                for name, bad in (("bad-name", "not a variable"), ("bad-type", 5)):
+                    bad_spec = json.loads(json.dumps(spec))
+                    bad_spec["steamLoginTokenEnvironmentVariable"] = bad
+                    managed.write_json(base / f"{name}.json", bad_spec)
+                    with self.subTest(bad=bad), self.assertRaises(ValueError):
+                        managed.prepare(root, base / f"{name}.json", managed.digest(base / f"{name}.json"), "host-1",
+                                        world, base / f"{name}-config")
                 # SE-2282: with storageListen the Gateway host runs the storage service on its shared directory and
                 # every node is pointed at it; the region host gets no directory of its own.
                 storage_spec = json.loads(json.dumps(region_spec))
@@ -556,6 +598,8 @@ class ManagedPreparationTest(unittest.TestCase):
                     self.assertEqual((config / "seed/world/Mods/123456789.sbm/Data.sbc").stat().st_ino,
                                      (config / f"seed/{slot}/Mods/123456789.sbm/Data.sbc").stat().st_ino)
                     self.assertFalse((config / f"seed/{slot}/premade-world/Mods").exists())
+                    # SE-2874: the mods in a (writable) world input are copied, so no write to the seeds reaches the input.
+                    self.assertFalse((config / "seed/world/Mods/123456789.sbm/Data.sbc").samefile(payload / "Data.sbc"))
                 overlay = base / "overlay"
                 shutil.copytree(modded_world / "Mods", overlay)
                 for file in overlay.rglob("*"):  # Quasar passes its read-only content-store input (#1397)
@@ -566,10 +610,24 @@ class ManagedPreparationTest(unittest.TestCase):
                 patched_spec["modFiles"] = managed.inventory(overlay)
                 patched_path = base / "patched-spec.json"
                 managed.write_json(patched_path, patched_spec)
-                patched = managed.prepare(root, patched_path, managed.digest(patched_path), "host-1",
-                                          world, base / "patched-config", overlay)
+                hashed = []
+                digest = managed.digest
+                with patch.object(managed, "digest", side_effect=lambda path: hashed.append(os.stat(path).st_ino) or digest(path)):
+                    patched = managed.prepare(root, patched_path, managed.digest(patched_path), "host-1",
+                                              world, base / "patched-config", overlay)
                 self.assertEqual(["123456789"], managed.read_json(Path(patched["manifest"]))["profileContent"]["modIds"])
                 self.assertIn(b"123456789.sbm", (Path(patched["manifest"]).parent / "seed/world/Sandbox.sbc").read_bytes())
+                # SE-2874: the seeds link the read-only payload's files and hash them once in the whole preparation.
+                config, mod_file = Path(patched["manifest"]).parent, overlay / "123456789.sbm/Data.sbc"
+                for seed in ("world", "node-1"):
+                    self.assertTrue((config / f"seed/{seed}/Mods/123456789.sbm/Data.sbc").samefile(mod_file))
+                self.assertEqual(1, hashed.count(mod_file.stat().st_ino))
+                # Every premade world links one read-only staged copy; the world input is copied, never linked.
+                premade = config / "seed/node-1/premade-world/Sandbox.sbc"
+                self.assertTrue(premade.samefile(config / "seed/world/Sandbox.sbc"))
+                self.assertFalse(premade.samefile(world / "Sandbox.sbc"))
+                self.assertEqual(0, premade.stat().st_mode & 0o222)
+                self.assertTrue(os.access(world / "Sandbox.sbc", os.W_OK))
                 with self.assertRaisesRegex(ValueError, "mod payload hash mismatch"):
                     managed.prepare(root, patched_path, managed.digest(patched_path), "host-1",
                                     world, base / "bad-patch", modded_world)

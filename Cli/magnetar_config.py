@@ -197,11 +197,12 @@ def _profile(name: str, hub_ids: list[str], dev_ids: list[str], local_ids: list[
     return root
 
 
-def _install_local(config: Path, binaries: Path, roles: list[str]) -> list[str]:
-    """Copy the roles' compiled plugins from ``binaries`` into ``<config>/Local/`` and remove the
-    cluster plugins of other roles; returns the plugin ids read from the manifests.
+def _install_local(config: Path, binaries: Path, roles: list[str], copy_function=shutil.copy2) -> list[str]:
+    """Copy the roles' compiled plugins from ``binaries`` into ``<config>/Local/`` with ``copy_function``
+    (a hard link for a read-only file, SE-2874) and remove the cluster plugins of other roles; returns the
+    plugin ids read from the manifests.
 
-    A copy, not a symlink: the node must keep running its build even if the archive moves, and
+    A copy or hard link, not a symlink: the node must keep running its build even if the archive moves, and
     Pulsar's local-plugin scan walks real directories. ~1 MB per plugin."""
     local_root = config / "Local"
     for role in roles:
@@ -222,7 +223,7 @@ def _install_local(config: Path, binaries: Path, roles: list[str]) -> list[str]:
         target = local_root / name
         if target.exists():
             shutil.rmtree(target)
-        shutil.copytree(source, target)
+        shutil.copytree(source, target, copy_function=copy_function)
         plugin_id = ET.parse(target / f"{name}.xml").getroot().findtext("Id")
         if plugin_id != PROFILES[r]:
             raise ValueError(f"{source}/{name}.xml declares id {plugin_id!r}, expected {PROFILES[r]!r}")
@@ -261,7 +262,7 @@ def _validate_transport(folder: Path) -> None:
         raise FileNotFoundError(f"missing transport dependency: {dependency}")
 
 
-def _install_extra(config: Path, folders: list[Path]) -> list[str]:
+def _install_extra(config: Path, folders: list[Path], copy_function=shutil.copy2) -> list[str]:
     """Copy extra precompiled local plugins into ``<config>/Local/``: each folder is laid out like
     the packaged ones (``<Name>/<Name>.dll`` + ``<Name>.xml`` + dependencies). Extras installed by
     an earlier write and not requested now are removed. Returns their plugin ids."""
@@ -288,7 +289,7 @@ def _install_extra(config: Path, folders: list[Path]) -> list[str]:
         target = local_root / name
         if target.exists():
             shutil.rmtree(target)
-        shutil.copytree(folder, target)
+        shutil.copytree(folder, target, copy_function=copy_function)
     record.write_text("\n".join(names) + ("\n" if names else ""))
     return ids
 
@@ -296,7 +297,8 @@ def _install_extra(config: Path, folders: list[Path]) -> list[str]:
 def write_config(config: Path, cluster: Path | None = None, transport: Path | None = None,
                  role: str = "both", debug: bool = False, binaries: Path | None = None,
                  extra_local: list[Path] | None = None,
-                 transport_binaries: Path | None = None, common_plugins: Path | None = None) -> list[str]:
+                 transport_binaries: Path | None = None, common_plugins: Path | None = None,
+                 copy_function=shutil.copy2) -> list[str]:
     """Write sources, local plugins and profiles into ``config``; returns the enabled plugin ids
     (Direct Transport first, then the role's cluster plugin ids).
 
@@ -309,7 +311,7 @@ def write_config(config: Path, cluster: Path | None = None, transport: Path | No
     Existing sources are kept; entries written here replace same-named ones and the entries of
     the mode not in use are removed. Other profiles are left alone. ``extra_local``: further
     precompiled local plugin folders (a test utility plugin) enabled next to the cluster plugins of
-    every role written.
+    every role written. ``copy_function``: copytree's, for the local plugin files.
     """
     if (binaries is None) == (cluster is None):
         raise ValueError("write_config needs exactly one of binaries= (compiled plugins) or cluster= (sources)")
@@ -378,7 +380,7 @@ def write_config(config: Path, cluster: Path | None = None, transport: Path | No
         _unregister(root, CONCEALMENT_ID)
         for r in ("node", "wa"):
             _unregister(root, PROFILES[r])
-        local_ids = _install_local(config, Path(binaries).expanduser().resolve(), roles)
+        local_ids = _install_local(config, Path(binaries).expanduser().resolve(), roles, copy_function)
     else:
         _unregister(root, CONCEALMENT_ID)
         for r in ("node", "wa"):
@@ -388,7 +390,7 @@ def write_config(config: Path, cluster: Path | None = None, transport: Path | No
             folder = cluster + ("/" if r == "wa" and role == "both" else "")  # trailing slash: module docstring
             _register(root, PROFILES[r], folder, MANIFESTS[r])
             dev_ids.append(PROFILES[r])
-    installed_extra_ids = _install_extra(config, extras)
+    installed_extra_ids = _install_extra(config, extras, copy_function)
     if frozen:
         expected_names = {BINARIES[r] for r in roles} | {folder.name for folder in extras} | {EXTRA_RECORD}
         if any(path.name not in expected_names for path in (config / "Local").iterdir()):
