@@ -514,6 +514,7 @@ HeldGuard in `GhostGrids.Flip`).
 | `Units` | unit rows, the actions below | partition rows (every configuration above) |
 | `ReassignActive` | the sweep hands the unit only to an Active node with a live lease (`ReassignTarget` since the U-F2 fix) | the previous owner first when it is not lost, Closed included (`ReassignTarget` before the fix) |
 | `EmptyHolds` | proposed fix: a node that reported Empty holds its simulation until it exits | the node runs on until it exits or its lease self-fence (as built) |
+| `EmptyWaitsResume` | the U-F1 fix as built: the final pass waits for a resume in progress, and the Registry refuses Empty (503, no fence) while the node owns the unit at the row's epoch without having held it there | Empty while a resume runs (before the fix) |
 
 ### Actions and code
 
@@ -522,8 +523,8 @@ HeldGuard in `GhostGrids.Flip`).
 | `Sweep`, `StallKill` | a lost owner's row goes to a candidate in the same step (`ReconcileUnits`) | `UnitOwnership.ReconcileUnits`, `ReassignTarget`, `UnitNodeLost` (Dead, Empty, gone or another epoch) |
 | `PBeat` | the answer names the units the node owns; one it owns and does not hold starts its resume (`claim`) unless `held` is that epoch | `GhostGrids.Flip` `ReconcileUnit`, `Resume`, `TickFlips` (while `IsServing`, which a Closed node still is) |
 | `Load` | the resume completes; the node simulates the unit. Also in `Leaving`: the resume of a node that already reported Empty runs on | `GhostGrids.Flip.Resume` |
-| `FinalSaveUnit` | a Closed node final-saves the units whose grids are live and stops them | `GhostGrids.Final` `FinalPass`, `FinalSavesWritten` (a unit still resuming has no builders and is skipped) |
-| `MarkEmpty` | a Closed node with no live unit reports Empty. A pending resume does not stop it, and the Registry checks partitions only. Accepted: proc `Leaving`; refused: `Exiting` | `PartitionPersistence` drain, `GatewayRegistry.MarkEmpty` |
+| `FinalSaveUnit` | a Closed node final-saves the units whose grids are live and stops them | `GhostGrids.Final` `FinalPass` (waits for a unit in `Resuming`), `FinalSavesWritten` (a new pass for a unit that became live after the last one) |
+| `MarkEmpty` | a Closed node with no live unit reports Empty. Without `EmptyWaitsResume` a pending resume does not stop it and the Registry checks partitions only. With it the node waits for its resumes (`claim` = 0), and the Registry answers "not yet" while the node owns the unit at the row's epoch and `held` is not that epoch. Accepted: proc `Leaving`; refused: `Exiting` | `PartitionPersistence` drain (a 503 is "not yet", no fence), `GatewayRegistry.MarkEmpty`, `UnitsHoldingEmpty` (owned at the row's epoch with a newer save by another node or epoch, or a grant into the node) |
 | self-fence | `Leaving` holds the simulation only with `EmptyHolds`; otherwise only the lease self-fence and the exit stop it | `PartitionPersistence.SimulationHeld` (holds on `m_fenced` and the lease fence, not on `m_exitRequested`) |
 
 ### Properties
@@ -543,16 +544,20 @@ the table above (`TTL`, `HoldAfter`; the eight budgets), then `MaxGen`.
 
 | Configuration | Constants | Switches | Checks | Result | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- | --- | --- |
-| `UnitsEmptyRace.cfg` (CI) | 3, 1; 1, 0, 0, 0, 0, 0, 1, 0; 4 | `ReassignActive` | S7 | violated (U-F1) | 17,266, 4,177 | 2 s |
-| `UnitsClosedPrevious.cfg` (CI) | 3, 1; 1, 0, 0, 0, 0, 0, 1, 0; 4 | `EmptyHolds` | S2 | violated (U-F2) | 2,311, 707 | 1 s |
-| `UnitsMain.cfg` (CI) | 3, 1; 1, 1, 0, 1, 0, 0, 0, 1; 4 | `ReassignActive` | S2, S3, S4, S6, S7, U1 | pass | 3,766,600, 790,844 | 15 s |
-| `UnitsFixed.cfg` (CI) | 3, 1; 1, 1, 0, 1, 0, 0, 1, 0; 4 | both | S2, S3, S4, S6, S7, U1 | pass | 8,790,826, 1,599,384 | 33 s |
-| `UnitsStallKill.cfg` (CI) | 3, 1; 0, 1, 1, 0, 0, 0, 1, 0; 4 | both | S6, S7, U1 | pass | 179,998, 34,730 | 3 s |
-| `UnitsStall.cfg` (CI) | 2, 1; 1, 0, 0, 0, 1, 0, 1, 2; 4 | both | S2, S3, S4, S9, U1 | pass | 1,153,620, 259,928 | 7 s |
-| `UnitsFixedLive.cfg` (CI) | 3, 1; 1, 0, 0, 1, 0, 0, 1, 0; 4 | both | L1 to L5, U2, U3 | pass | 1,018,744, 202,020 | 175 s |
-| `UnitsFixedLarge.cfg` | 3, 1; 1, 1, 1, 1, 1, 1, 1, 1; 5 | both | as `UnitsFixed` | pass | 1,509,371,146, 277,655,266 | 4,694 s |
+| `UnitsEmptyRace.cfg` (CI) | 3, 1; 1, 0, 0, 0, 0, 0, 1, 0; 4 | `ReassignActive` | S7 | violated (U-F1) | 17,242, 4,171 | 1 s |
+| `UnitsClosedPrevious.cfg` (CI) | 3, 1; 1, 0, 0, 0, 0, 0, 1, 0; 4 | `EmptyWaitsResume` | S2 | violated (U-F2) | 1,986, 628 | 1 s |
+| `UnitsEmptyHolds.cfg` (CI) | 3, 1; 1, 0, 0, 0, 0, 0, 1, 0; 4 | `ReassignActive`, `EmptyHolds` | S7 | pass | 29,722, 6,192 | 1 s |
+| `UnitsMain.cfg` (CI) | 3, 1; 1, 1, 0, 1, 0, 0, 0, 1; 4 | `ReassignActive`, `EmptyWaitsResume` | S2, S3, S4, S6, S7, U1 | pass | 3,766,600, 790,844 | 16 s |
+| `UnitsFixed.cfg` (CI) | 3, 1; 1, 1, 0, 1, 0, 0, 1, 0; 4 | `ReassignActive`, `EmptyWaitsResume` | S2, S3, S4, S6, S7, U1 | pass | 7,740,312, 1,438,876 | 33 s |
+| `UnitsStallKill.cfg` (CI) | 3, 1; 0, 1, 1, 0, 0, 0, 1, 0; 4 | `ReassignActive`, `EmptyWaitsResume` | S6, S7, U1 | pass | 167,330, 32,806 | 2 s |
+| `UnitsStall.cfg` (CI) | 2, 1; 1, 0, 0, 0, 1, 0, 1, 2; 4 | `ReassignActive`, `EmptyWaitsResume` | S2, S3, S4, S9, U1 | pass | 1,019,356, 235,024 | 5 s |
+| `UnitsFixedLive.cfg` (CI) | 3, 1; 1, 0, 0, 1, 0, 0, 1, 0; 4 | `ReassignActive`, `EmptyWaitsResume` | L1 to L5, U2, U3 | pass | 876,640, 178,684 | 150 s |
+| `UnitsFixedLarge.cfg` | 3, 1; 1, 1, 1, 1, 1, 1, 1, 1; 5 | `ReassignActive`, `EmptyHolds` | as `UnitsFixed` | pass | 1,509,371,146, 277,655,266 | 4,694 s |
 
-`UnitsMain` has no close, so it passes without `EmptyHolds`: the race of U-F1 needs a close.
+All rows but `UnitsFixedLarge` (the proposed `EmptyHolds`, an earlier run) are from msi on 2026-12-20 after the
+U-F1 fix, 4 workers, 4 GB heap.
+
+`UnitsMain` has no close, so the race of U-F1 can't happen there; `UnitsFixed` and the stall runs have one.
 
 `check.sh -j 2 NodeLifecycle --all` on the same host: 21 of 21 as expected. The partition runs (`Units = FALSE`)
 give the state counts of the tables above, `MainLarge` and `FixedLarge` included: the unit variables stay constant
@@ -570,7 +575,12 @@ that is closed meanwhile ends the same way: `OnUnitReport` commits the grant on 
 whatever its state, and `NodeScaling.ScaleInPass` counts owned units only, not grants into the node.
 Fixes, any one of which passes here: hold the simulation once Empty is posted (`EmptyHolds`, in
 `SimulationHeld`); have `FinalSavesWritten` wait for units that are still resuming or became live
-after the pass; or have `MarkEmpty` refuse while the node owns or is granted a unit.
+after the pass; or have `MarkEmpty` refuse while the node owns or is granted a unit. Fixed with the
+last two (`EmptyWaitsResume`): `FinalPass` waits for a unit in `Resuming` and `FinalSavesWritten` runs
+a new pass for a unit that became live after the last one; `MarkEmpty` answers 503 while
+`UnitsHoldingEmpty` finds a unit the node owns at the row's epoch without its save there (when the
+save holds grids) or a grant into the node. A unit the node never builds holds it until the drain is
+forced. Self-test `unit-empty-holds`.
 
 **U-F2. The sweep can give a unit to a Closed previous owner (S2).** `ReassignTarget` takes
 `Previous` when `!UnitNodeLost(Previous)`, which is true for a Closed node. That node is draining: it

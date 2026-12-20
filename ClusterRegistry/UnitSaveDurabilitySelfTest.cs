@@ -195,6 +195,90 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>
+    /// SE-2943 (NodeLifecycle U-F1): a Closed node reports Empty only once it has saved every unit it owns at the row's
+    /// epoch and no flip into it is pending. Before, a node given a unit (here by a reassignment) reported Empty while its
+    /// resume ran, simulated the unit after that, and the sweep gave the unit to another node too. The refusal is "not
+    /// yet" (503), so the drain asks again instead of fencing the node.
+    /// </summary>
+    private static void TestUnitEmptyHolds()
+    {
+        using var bed = new UnitBed();
+        NodeRegistration one = bed.Nodes["one"];
+        DurabilityAssert(SaveOf(bed.Registry, TestUnit, one, 100), "one saved its unit");
+        bed.Lose("one");
+        UnitRow given = bed.Registry.UnitOwner(TestUnit)!;
+        NodeRegistration owner = bed.Nodes[given.Owner.Node];
+        bed.Registry.CloseNode(owner.Node, owner.Epoch);
+        string? Refused(NodeRegistration node)
+        {
+            try
+            {
+                bed.Registry.MarkEmpty(node.Node, node.Epoch);
+                return null;
+            }
+            catch (RegistryBusyException busy)
+            {
+                return busy.Message;
+            }
+        }
+        DurabilityAssert(
+            Refused(owner)?.Contains("has not saved it") == true,
+            $"{owner.Node} can't report Empty while its resume of the unit it was given runs"
+        );
+        DurabilityAssert(
+            bed.Registry.Nodes().Single(x => x.Node == owner.Node).State == NodeState.Closed,
+            "and stays Closed, not fenced"
+        );
+        DurabilityAssert(
+            SaveOf(bed.Registry, TestUnit, owner, 200, durable: true),
+            "its final save of the unit"
+        );
+        DurabilityAssert(Refused(owner) == null, "then it reports Empty");
+        bed.Registry.ExpireLeases();
+        DurabilityAssert(
+            bed.Registry.UnitOwner(TestUnit)?.Owner.Node is { } next && next != owner.Node,
+            "and the sweep gives the unit on"
+        );
+        // A flip into a node that is closed meanwhile.
+        using var flip = new UnitBed();
+        NodeRegistration source = flip.Nodes["one"],
+            two = flip.Nodes["two"];
+        DurabilityAssert(SaveOf(flip.Registry, TestUnit, source, 100), "one saved its unit");
+        long grant = flip.Registry.GrantUnit(TestUnit, "two");
+        flip.Registry.CloseNode(two.Node, two.Epoch);
+        string? FlipRefused()
+        {
+            try
+            {
+                flip.Registry.MarkEmpty(two.Node, two.Epoch);
+                return null;
+            }
+            catch (RegistryBusyException busy)
+            {
+                return busy.Message;
+            }
+        }
+        DurabilityAssert(
+            FlipRefused()?.Contains("pending flip") == true,
+            "two can't report Empty while a flip into it is pending"
+        );
+        flip.Beat("two", new UnitReport(TestUnit, UnitReport.Sim, grant));
+        DurabilityAssert(
+            flip.Registry.UnitOwner(TestUnit)?.Owner.Node == "two",
+            "the flip commits on two"
+        );
+        DurabilityAssert(
+            FlipRefused()?.Contains("has not saved it") == true,
+            "nor before it saved the unit it started"
+        );
+        DurabilityAssert(
+            SaveOf(flip.Registry, TestUnit, two, 200, durable: true),
+            "two's final save of the unit"
+        );
+        DurabilityAssert(FlipRefused() == null, "then two reports Empty");
+    }
+
     /// <summary>CleanStopLosesNothing: a stop waits for the final save of a unit whose owner is live, names a unit whose
     /// owner died first as dirty, lists every other unit's save in the manifest and the shutdown snapshot, and the next
     /// start is warm only while every unit's save is still the one the manifest names.</summary>

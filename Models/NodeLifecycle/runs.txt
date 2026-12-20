@@ -14,6 +14,7 @@ MainLarge.cfg           NodeLifecycle.tla pass                         manual
 FixedLarge.cfg          NodeLifecycle.tla pass                         manual
 UnitsEmptyRace.cfg      NodeLifecycle.tla violates:OneSimulating       ci
 UnitsClosedPrevious.cfg NodeLifecycle.tla violates:GrantToActive       ci
+UnitsEmptyHolds.cfg     NodeLifecycle.tla pass                         ci
 UnitsMain.cfg           NodeLifecycle.tla pass                         ci
 UnitsFixed.cfg          NodeLifecycle.tla pass                         ci
 UnitsStallKill.cfg      NodeLifecycle.tla pass                         ci

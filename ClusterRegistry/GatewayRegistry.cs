@@ -1752,6 +1752,9 @@ internal sealed partial class GatewayRegistry : IDisposable
                 throw new RegistryConflictException(
                     $"Node '{node}' epoch {epoch} still owns partitions"
                 );
+            // SE-2943: not yet, rather than no (503, the drain asks again; a 409 would fence the node).
+            if (UnitsHoldingEmpty(node, epoch) is { } holding)
+                throw new RegistryBusyException($"Node '{node}' epoch {epoch}: {holding}");
             current.State = NodeState.Empty;
             Emit(
                 "node.empty",

@@ -534,7 +534,11 @@ What makes the rows as durable as partition saves were:
 - **Final saves at a clean stop.** A Closed node writes a durable save of every unit it simulates,
   with the loose entities the unit adopted, and closes their grids and those entities before it
   reports Empty. It waits while a regroup is on its way, so a merge or split the Registry took is
-  in the units' final state, and starts no unit pass once the final saves began. `ShutdownDirtyState` lists a unit as `unit:N`
+  in the units' final state, and starts no unit pass once the final saves began. A unit still
+  resuming, or one that became live after the pass (a reassignment, a flip that completed since),
+  gets its own pass once its grids are there. The Registry answers Empty with 503 ("not yet") while
+  the node owns a unit at the row's epoch that it has not saved there, or a flip into it is
+  pending (`UnitsHoldingEmpty`, NodeLifecycle U-F1); the drain asks again. `ShutdownDirtyState` lists a unit as `unit:N`
   until its owner has saved it at its current epoch after the stop began. The clean-shutdown
   marker and the CleanShutdown snapshot carry the units' epochs and stamps; a start whose unit
   rows do not match the marker is a Recovery start, not a Warm one.

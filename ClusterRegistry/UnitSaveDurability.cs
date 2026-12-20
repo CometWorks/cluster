@@ -48,6 +48,34 @@ internal sealed partial class GatewayRegistry
         (string Node, DateTimeOffset Until)
     > _unitCopyReservations = [];
 
+    /// <summary>
+    /// SE-2943 (NodeLifecycle U-F1): why a Closed node may not report Empty yet, or null. A unit flip into the node is
+    /// pending, or the node owns a unit at the row's epoch whose newest save another node or an older epoch wrote: it was
+    /// given the unit (a reassignment, a flip that committed after its final pass) and has not saved it, so its resume
+    /// or its simulation would run on after Empty while the sweep gives the unit to another node. The node's final pass
+    /// takes such a unit once it is live and writes its final save; the drain asks again. A unit it never builds (an
+    /// unreadable save) holds the node until the drain is forced (<see cref="NodeRegistration.ForceDrainAt"/>), as a
+    /// node that never reports Empty always did. Caller holds _lock.
+    /// </summary>
+    private string? UnitsHoldingEmpty(string node, long epoch)
+    {
+        var self = new UnitNode(node, epoch);
+        foreach (UnitRow row in _state.Units.Values)
+        {
+            if (row.Grant?.Target == self)
+                return $"unit {row.Unit} has a pending flip into it";
+            if (
+                !row.Offline
+                && row.Owner == self
+                && _state.UnitSaves.TryGetValue(row.Unit, out UnitSave? save)
+                && save.Grids > 0
+                && (save.Node != node || save.Epoch != row.Epoch)
+            )
+                return $"it owns unit {row.Unit} at epoch {row.Epoch} and has not saved it";
+        }
+        return null;
+    }
+
     /// <summary>Unit save commits that waited for the group commit, for the self-test and the status.</summary>
     internal long UnitGroupCommits { get; private set; }
 

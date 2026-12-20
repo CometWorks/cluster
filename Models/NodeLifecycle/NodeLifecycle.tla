@@ -29,8 +29,11 @@ CONSTANTS
                         \* false): no claim, no partition lease, no drain release
     ReassignActive,     \* SE-2943: ReassignTarget picks among Active regular nodes only. FALSE:
                         \* the owner before the last flip first if it is not lost, Closed included
-    EmptyHolds          \* Proposed (SE-2943): a node holds its simulation once it posted Empty, as a
+    EmptyHolds,         \* Proposed (SE-2943): a node holds its simulation once it posted Empty, as a
                         \* fenced one does. FALSE: only the lease and a 409 hold it
+    EmptyWaitsResume    \* SE-2943 (U-F1): the Registry refuses Empty (503, not yet) while the node owns
+                        \* the unit at the row's epoch and has not saved it, and the final pass waits
+                        \* for a resume in progress. FALSE: Empty while the resume runs
 
 ASSUME /\ TTL \in Nat /\ TTL >= 2
        /\ MaxCrashes \in Nat /\ MaxFaults \in Nat /\ MaxStallKills \in Nat /\ MaxCuts \in Nat
@@ -38,6 +41,7 @@ ASSUME /\ TTL \in Nat /\ TTL >= 2
        /\ MaxStalls \in Nat
        /\ MaxGen \in Nat
        /\ Units \in BOOLEAN /\ ReassignActive \in BOOLEAN /\ EmptyHolds \in BOOLEAN
+       /\ EmptyWaitsResume \in BOOLEAN
 
 VARIABLES
     rnode,      \* Registry: node -> its row: epoch, state and the age of its lease
@@ -422,12 +426,17 @@ DrainRelease(n) ==
 
 \* MarkEmpty, posted by the ownership heartbeat loop of a Closed node that holds nothing. A refusal
 \* (the Registry still has a row for the node) is a 409 on that loop, which fences the node.
-\* Units: the node posts it once its final pass took every simulated unit (FinalSaveUnit), whether or not
-\* a resume is still in progress, and the Registry does not ask about units: the next sweep reassigns
-\* them. An accepted report ends the ownership heartbeat loop and requests the exit, without a fence.
+\* Units: the node posts it once its final pass took every simulated unit (FinalSaveUnit), and the next
+\* sweep reassigns them. Without EmptyWaitsResume it posts whether or not a resume is still in progress,
+\* and the Registry does not ask about units. With it the pass waits for the resume (claim stands for
+\* it), and the Registry answers "not yet" (503: no change, no fence) while the node owns the unit at the
+\* row's epoch without having held its grids there: the final save of that epoch is not in. An accepted
+\* report ends the ownership heartbeat loop and requests the exit, without a fence.
 MarkEmpty(n) ==
     /\ proc[n] = "Closed" /\ mode[n] = "ok" /\ Reach(n)
-    /\ live[n] = 0 /\ (Units \/ claim[n] = 0)
+    /\ live[n] = 0 /\ ((Units /\ ~EmptyWaitsResume) \/ claim[n] = 0)
+    /\ ~(Units /\ EmptyWaitsResume /\ Accepted(n, epoch[n]) /\ OwnedBy(n, epoch[n])
+         /\ held[n] # rpart.gen)
     /\ LET ok == /\ Accepted(n, epoch[n]) /\ rnode[n].state = "Closed"
                  /\ (Units \/ ~OwnedBy(n, epoch[n]))
        IN  /\ rnode' = IF ok THEN [rnode EXCEPT ![n].state = "Empty"] ELSE rnode

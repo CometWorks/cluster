@@ -58,6 +58,22 @@ internal static partial class GhostGrids
         bool done =
             Volatile.Read(ref m_finalPass) == 2
             && FinalSaves.Values.All(x => Volatile.Read(ref x.Done) != 0);
+        // SE-2943 (NodeLifecycle U-F1): a unit that became live here after the pass (a resume that started later, a
+        // flip into this node that completed since) gets a pass of its own; the Registry refuses Empty until its
+        // final save is in.
+        if (
+            done
+            && UnitService
+                .Owned()
+                .Any(x =>
+                    !FinalSaves.ContainsKey(x.Unit) && UnitService.GridIdsOf(x.Unit).Length > 0
+                )
+            && Interlocked.CompareExchange(ref m_finalPass, 1, 2) == 2
+        )
+        {
+            Post(FinalPass);
+            return false;
+        }
         if (!done && WallMs - m_finalsSinceMs > FinalSavesPatienceMs)
         {
             Log(
@@ -81,12 +97,20 @@ internal static partial class GhostGrids
     private static void FinalPass()
     {
         bool waiting = Volatile.Read(ref m_regrouping) != 0;
+        bool resuming = false;
         foreach ((long unit, long epoch) in UnitService.Owned())
         {
             if (waiting)
                 break;
             if (FinalSaves.ContainsKey(unit))
                 continue;
+            // SE-2943 (NodeLifecycle U-F1): a unit still resuming has no grids yet; the pass waits for it. Reporting
+            // Empty meanwhile left the resumed unit simulated here while the sweep gave it to another node.
+            if (Resuming.Contains(unit))
+            {
+                resuming = true;
+                continue;
+            }
             if (!Saving.TryAdd(unit, true))
             {
                 waiting = true;
@@ -114,8 +138,8 @@ internal static partial class GhostGrids
         foreach (KeyValuePair<long, FinalSave> pair in FinalSaves)
             if (Volatile.Read(ref pair.Value.Done) == 0)
                 SendFinal(pair.Key, pair.Value);
-        Volatile.Write(ref m_finalPass, waiting ? 1 : 2);
-        if (waiting || FinalSaves.Values.Any(x => Volatile.Read(ref x.Done) == 0))
+        Volatile.Write(ref m_finalPass, waiting || resuming ? 1 : 2);
+        if (waiting || resuming || FinalSaves.Values.Any(x => Volatile.Read(ref x.Done) == 0))
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 Thread.Sleep(1000);

@@ -5014,14 +5014,28 @@ internal sealed partial class PartitionPersistence
                         empty = false;
                     if (empty)
                     {
-                        Post(
-                                client,
-                                "/registry/nodes/empty?node="
-                                    + Uri.EscapeDataString(m_node)
-                                    + "&epoch="
-                                    + m_nodeEpoch.ToString(CultureInfo.InvariantCulture)
-                            )
-                            .Dispose();
+                        try
+                        {
+                            Post(
+                                    client,
+                                    "/registry/nodes/empty?node="
+                                        + Uri.EscapeDataString(m_node)
+                                        + "&epoch="
+                                        + m_nodeEpoch.ToString(CultureInfo.InvariantCulture)
+                                )
+                                .Dispose();
+                        }
+                        catch (HttpRequestException notYet)
+                            when (notYet.StatusCode == HttpStatusCode.ServiceUnavailable)
+                        {
+                            // SE-2943: a unit given to this node is not saved here yet; the final pass takes it.
+                            MyLog.Default?.WriteLineAndConsole(
+                                "[ClusterPlugin] drain: Empty not yet: "
+                                    + SecretRedactor.Redact(notYet.Message)
+                            );
+                            Thread.Sleep(1000);
+                            continue;
+                        }
                         MyLog.Default?.WriteLineAndConsole(
                             "[ClusterPlugin] drain finals registered; node Empty"
                         );
