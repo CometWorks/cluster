@@ -17,16 +17,18 @@ internal sealed partial class GatewayRegistry
     /// it (a late report after a flip) or nothing changed.</summary>
     internal bool ReportUnitRespawns(string node, long unit, string points)
     {
+        // A unit without rooms (most of them) stores nothing.
+        string? value = points is { Length: > 2 } ? points : null;
         lock (_lock)
         {
             if (
                 !_state.Units.TryGetValue(unit, out UnitRow? row)
                 || row.Offline
                 || row.Owner.Node != node
-                || row.RespawnPoints == points
+                || row.RespawnPoints == value
             )
                 return false;
-            row.RespawnPoints = points;
+            row.RespawnPoints = value;
             _state.Units[unit] = row;
             Persist();
             return true;
