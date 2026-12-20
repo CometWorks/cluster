@@ -280,6 +280,51 @@ public void Main(string argument, UpdateType updateSource) {
                 );
             }
         );
+        // GET /entity-churn?x=&y=&z=&radius=[&reset=1] (SE-2916) -> the grids this node added and removed within radius
+        // of the point since the last reset: each removal of a grid a client sees is a re-download for it. Hooked on the
+        // first call, in the loaded session (the session's unload drops the handlers).
+        TestRoutes.Add(
+            "GET",
+            "/entity-churn",
+            context =>
+            {
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                double radius = TestRoutes.Double(context, "radius");
+                bool reset = TestRoutes.Query(context, "reset", "0") == "1";
+                TestRoutes.OnGameThread(() =>
+                {
+                    if (!m_churnHooked)
+                    {
+                        m_churnHooked = true;
+                        MyEntities.OnEntityAdd += entity => Churn("add", entity);
+                        MyEntities.OnEntityRemove += entity => Churn("remove", entity);
+                    }
+                    return true;
+                });
+                lock (ChurnEvents)
+                {
+                    var near = ChurnEvents
+                        .Where(e => Vector3D.Distance(e.At, at) <= radius)
+                        .ToArray();
+                    if (reset)
+                        ChurnEvents.Clear();
+                    TestRoutes.Json(
+                        context,
+                        200,
+                        new
+                        {
+                            adds = near.Count(e => e.Kind == "add"),
+                            removes = near.Count(e => e.Kind == "remove"),
+                            events = near.Select(e => e.Kind + " " + e.Grid).ToArray(),
+                        }
+                    );
+                }
+            }
+        );
         // GET /shadow-test-state?grid= -> the PB's run count and the containers' item amounts
         TestRoutes.Add(
             "GET",
@@ -290,6 +335,22 @@ public void Main(string argument, UpdateType updateSource) {
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => State(grid)));
             }
         );
+    }
+
+    private static bool m_churnHooked;
+    private static readonly System.Collections.Generic.List<(
+        string Kind,
+        long Grid,
+        Vector3D At
+    )> ChurnEvents = new();
+
+    private static void Churn(string kind, MyEntity entity)
+    {
+        if (entity is not MyCubeGrid grid)
+            return;
+        lock (ChurnEvents)
+            if (ChurnEvents.Count < 100_000)
+                ChurnEvents.Add((kind, grid.EntityId, grid.PositionComp.GetPosition()));
     }
 
     private static long[] GridList(HttpListenerContext context) =>

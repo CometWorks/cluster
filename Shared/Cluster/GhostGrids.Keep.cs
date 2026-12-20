@@ -1,0 +1,373 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using Sandbox.Common.ObjectBuilders;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.EntityComponents;
+using VRage;
+using VRage.Game;
+using VRage.Game.Components;
+using VRage.Game.Entity;
+using VRage.ModAPI;
+using VRageMath;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// SE-2916: a unit's grid keeps one entity on a node through ghost, shadow, sim, stopped and ghost again, so the node's
+/// clients see no removal and no new grid when the unit flips. Every replaced entity costs a client a grid download and
+/// dropped frames; a burst of flips replaced about 120 grids in 13 s.
+///
+/// - At T the owner's simulated grids become ghosts of the target in place (<see cref="ToGhosts"/>): out of the Havok
+///   world and the update lists, the scripts stopped, nothing destructible or editable, moved by the pose they had
+///   until the new owner's feed arrives. Once the target started, they follow its feed (<see cref="AdoptGhosts"/>).
+/// - A ghost of a unit keeps the source's entity ids and names, also when a detail switch rebuilds it, and remembers the
+///   builder it shows. The first state of a shadow is applied to it as a delta on that builder (ApplyShadow).
+/// - At the end marker the shadow's entities become the simulated grids (<see cref="StartInPlace"/>): back into the
+///   Havok world at the final pose and velocities and into the update lists, the scripts made again from their
+///   storage.
+///
+/// A change the appliers don't cover (a block added or removed, an armor block, damage) still builds the grid again, and
+/// so does a start the in-place path refuses (<see cref="InPlaceCause"/>): more than one grid, a locked landing gear or
+/// connector, a pilot, or mod game logic, whose state in memory the shadow doesn't follow.
+/// </summary>
+internal static partial class GhostGrids
+{
+    /// <summary><c>ghost.keepEntity</c>: off, every switch builds the grid again (the behavior before SE-2916).</summary>
+    private static bool KeepEntity => ClusterConfig.GetBool("ghost.keepEntity");
+
+    private static long m_keptStops;
+    private static long m_keptUpgrades;
+    private static long m_keptStarts;
+    private static long m_heldShells;
+    private static readonly Dictionary<string, int> RebuiltStarts = new();
+
+    private static object KeptStatus(bool reset)
+    {
+        Dictionary<string, int> causes;
+        lock (RebuiltStarts)
+        {
+            causes = new Dictionary<string, int>(RebuiltStarts);
+            if (reset)
+                RebuiltStarts.Clear();
+        }
+        object result = new
+        {
+            stops = Interlocked.Read(ref m_keptStops),
+            upgrades = Interlocked.Read(ref m_keptUpgrades),
+            starts = Interlocked.Read(ref m_keptStarts),
+            heldShells = Interlocked.Read(ref m_heldShells),
+            rebuiltStarts = causes,
+        };
+        if (reset)
+        {
+            Interlocked.Exchange(ref m_keptStops, 0);
+            Interlocked.Exchange(ref m_keptUpgrades, 0);
+            Interlocked.Exchange(ref m_keptStarts, 0);
+            Interlocked.Exchange(ref m_heldShells, 0);
+        }
+        return result;
+    }
+
+    /// <summary>The entity and everything in its hierarchy: blocks and subparts.</summary>
+    private static List<MyEntity> Tree(MyEntity root)
+    {
+        HashSet<IMyEntity> children = new HashSet<IMyEntity>();
+        root.Hierarchy?.GetChildrenRecursive(children);
+        List<MyEntity> all = new List<MyEntity> { root };
+        all.AddRange(children.OfType<MyEntity>());
+        return all;
+    }
+
+    /// <summary>
+    /// Game thread, the stop at T: the unit's simulated grids become ghosts of <paramref name="target"/> in place. Each
+    /// starts from the pose it has now, so its clients see it move on until the target's feed takes over.
+    /// </summary>
+    private static void ToGhosts(
+        string target,
+        List<MyCubeGrid> grids,
+        MyObjectBuilder_CubeGrid[] builders
+    )
+    {
+        long now = Stopwatch.GetTimestamp();
+        long wall = DateTime.UtcNow.Ticks;
+        List<(Ghost Ghost, int Revision, MyObjectBuilder_CubeGrid Builder)> encode = new();
+        foreach (MyCubeGrid grid in grids)
+        {
+            GhostPose? pose = Measure(grid.EntityId, now, wall);
+            List<MyEntity> disabled = new List<MyEntity>();
+            foreach (MyEntity entity in Tree(grid))
+            {
+                if (entity.Physics is { Enabled: true } physics)
+                {
+                    physics.Enabled = false;
+                    disabled.Add(entity);
+                }
+                MyEntities.UnregisterForUpdate(entity);
+                if (entity is MyProgrammableBlock pb)
+                    StopScript(pb);
+            }
+            grid.Save = false;
+            grid.DestructibleBlocks = false;
+            grid.Editable = false;
+            Ghost ghost = Ghosts[grid.EntityId] = new Ghost
+            {
+                Source = target,
+                SourceGrid = grid.EntityId,
+                Phase = (int)(grid.EntityId & 0xff),
+                Auto = false,
+                Built = Detail.Full,
+                Entity = grid,
+                KeepIds = true,
+                Disabled = disabled,
+                Blocks = grid.BlocksCount,
+                MaxSpeed = grid.IsStatic
+                    ? 0
+                    : MyGridPhysics.GetShipMaxLinearVelocity(grid.GridSizeEnum),
+                Revision = 1,
+            };
+            if (ByEntity.TryAdd(grid.EntityId, ghost))
+                Interlocked.Increment(ref m_count);
+            else
+                ByEntity[grid.EntityId] = ghost;
+            if (pose is GhostPose measured)
+            {
+                ghost.Pose = measured;
+                ghost.HasPose = true;
+                SetMotion(ghost, !measured.AtRest);
+            }
+            MyObjectBuilder_CubeGrid builder = builders.FirstOrDefault(b =>
+                b.EntityId == grid.EntityId
+            );
+            if (builder != null)
+                encode.Add((ghost, ghost.Revision, builder));
+            Interlocked.Increment(ref m_keptStops);
+        }
+        // What the ghosts show, for their upgrade in place: encoded off the game thread (the builders are read only).
+        Task.Run(() =>
+        {
+            foreach ((Ghost ghost, int revision, MyObjectBuilder_CubeGrid builder) in encode)
+            {
+                GridState state = Encode(builder);
+                Post(() =>
+                {
+                    if (ghost.Revision == revision && ghost.Unit == 0)
+                        ghost.State = state;
+                });
+            }
+        });
+    }
+
+    /// <summary>Game thread: the ghosts the stop made follow <paramref name="owner"/>'s feed. False when one of them is
+    /// gone, and the unit is ghosted from a new snapshot.</summary>
+    private static bool AdoptGhosts(string owner, MyObjectBuilder_CubeGrid[] builders)
+    {
+        List<Ghost> ghosts = new List<Ghost>();
+        foreach (MyObjectBuilder_CubeGrid builder in builders)
+        {
+            if (
+                !Ghosts.TryGetValue(builder.EntityId, out Ghost ghost)
+                || ghost.Entity is not { MarkedForClose: false }
+                || ghost.Unit != 0
+            )
+                return false;
+            ghosts.Add(ghost);
+        }
+        foreach (Ghost ghost in ghosts)
+        {
+            ghost.Source = owner;
+            ghost.Auto = true;
+            Watched[ghost.SourceGrid] = owner;
+        }
+        Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+        return true;
+    }
+
+    /// <summary>Game thread, the end marker: the shadow's entities become the simulated grids. False, with nothing
+    /// changed, when that can't be done in place (<see cref="InPlaceCause"/>).</summary>
+    private static bool StartInPlace(ShadowUnit shadow, MyObjectBuilder_CubeGrid[] builders)
+    {
+        if (!KeepEntity)
+            return false;
+        long started = Stopwatch.GetTimestamp();
+        List<Ghost> ghosts = new List<Ghost>();
+        string cause = InPlaceCause(shadow.Unit, builders, ghosts);
+        if (cause != null)
+        {
+            lock (RebuiltStarts)
+                RebuiltStarts[cause] = RebuiltStarts.TryGetValue(cause, out int n) ? n + 1 : 1;
+            Log("unit " + shadow.Unit + " is built again from its shadow: " + cause);
+            return false;
+        }
+        long unit = shadow.Unit;
+        List<MyEntity> entities = ghosts.Select(ghost => (MyEntity)ghost.Entity).ToList();
+        foreach (Ghost ghost in ghosts)
+        {
+            Watched.TryRemove(ghost.SourceGrid, out _);
+            Ghosts.Remove(ghost.SourceGrid);
+            if (ByEntity.TryRemove(ghost.Entity.EntityId, out _))
+                Interlocked.Decrement(ref m_count);
+        }
+        Shadows.Remove(unit);
+        // The ghosts' bodies are out of the world: only the grids already here count as neighbors.
+        List<MyCubeGrid> neighbors = SleepingNeighbors(entities);
+        for (int i = 0; i < ghosts.Count; i++)
+        {
+            MyCubeGrid grid = ghosts[i].Entity;
+            MyObjectBuilder_CubeGrid builder = builders[i];
+            if (builder.PositionAndOrientation is MyPositionAndOrientation at)
+            {
+                MatrixD matrix = at.GetMatrix();
+                grid.PositionComp.SetWorldMatrix(ref matrix);
+            }
+            grid.DestructibleBlocks = builder.DestructibleBlocks;
+            grid.Editable = builder.Editable;
+            grid.Save = true;
+            foreach (MyEntity body in ghosts[i].Disabled ?? new List<MyEntity>())
+                if (!body.Closed && body.Physics != null)
+                    body.Physics.Enabled = true;
+            if (grid.Physics != null && !grid.IsStatic)
+            {
+                grid.Physics.LinearVelocity = builder.LinearVelocity;
+                grid.Physics.AngularVelocity = builder.AngularVelocity;
+            }
+            foreach (MyEntity entity in Tree(grid))
+            {
+                if (entity is MyProgrammableBlock pb)
+                    RestartScript(pb);
+                MyEntities.RegisterForUpdate(entity);
+            }
+        }
+        KeepAsleep(unit, builders, entities, neighbors);
+        UnitService.SetUnitGrids(unit, builders.Select(builder => builder.EntityId));
+        Held[unit] = UnitService.StateOf(unit).Epoch;
+        SeenStamp(shadow.Stamp);
+        Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+        Interlocked.Add(ref m_keptStarts, ghosts.Count);
+        AddCost(ref m_startTicks, ref m_startMaxTicks, started);
+        Log(
+            "unit "
+                + unit
+                + " simulated here from its shadow at the end marker, in place (stamp "
+                + shadow.Stamp
+                + ", "
+                + ghosts.Count
+                + " grids: "
+                + string.Join(
+                    ", ",
+                    ghosts.Select(ghost =>
+                        ghost.SourceGrid + " " + ghost.Entity.BlocksCount + " blocks"
+                    )
+                )
+                + ")"
+        );
+        return true;
+    }
+
+    /// <summary>Why the unit's start builds its grids again, null when its shadow's entities can be simulated as they
+    /// are. Fills <paramref name="ghosts"/> in the order of <paramref name="builders"/>.</summary>
+    private static string InPlaceCause(
+        long unit,
+        MyObjectBuilder_CubeGrid[] builders,
+        List<Ghost> ghosts
+    )
+    {
+        // Subgrids attach in their first update after a build: a rotor, piston or wheel kept in place would not.
+        if (builders.Length != 1)
+            return "subgrids";
+        foreach (MyObjectBuilder_CubeGrid builder in builders)
+        {
+            if (
+                !Ghosts.TryGetValue(builder.EntityId, out Ghost ghost)
+                || ghost.Unit != unit
+                || ghost.Built != Detail.Full
+                || ghost.Entity is not { MarkedForClose: false } grid
+                || grid.EntityId != builder.EntityId
+            )
+                return "no shadow entity";
+            if (grid.BlocksCount != builder.CubeBlocks.Count)
+                return "block count";
+            foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
+                switch (block)
+                {
+                    case MyObjectBuilder_Cockpit { Pilot: not null }:
+                        return "pilot";
+                    case MyObjectBuilder_LandingGear { IsLocked: true }:
+                        return "landing gear locked";
+                    case MyObjectBuilder_ShipConnector { Connected: true }:
+                        return "connector connected";
+                }
+            foreach (MyEntity entity in Tree(grid))
+                if (ModLogic(entity.GameLogic))
+                    return "mod logic";
+            ghosts.Add(ghost);
+        }
+        return null;
+    }
+
+    private static readonly FieldInfo CompositeLogic =
+        typeof(MyCompositeGameLogicComponent).GetField(
+            "m_logicComponents",
+            BindingFlags.Instance | BindingFlags.NonPublic
+        );
+
+    /// <summary>A game logic component that is not the game's own: a mod's, with state in memory.</summary>
+    private static bool ModLogic(MyGameLogicComponent logic)
+    {
+        if (logic == null || logic is MyNullGameLogicComponent)
+            return false;
+        if (
+            logic is MyCompositeGameLogicComponent
+            && CompositeLogic?.GetValue(logic) is IEnumerable parts
+        )
+            return parts.OfType<MyGameLogicComponent>().Any(ModLogic);
+        string assembly = logic.GetType().Assembly.GetName().Name ?? "";
+        return !(
+            assembly.StartsWith("Sandbox", StringComparison.Ordinal)
+            || assembly.StartsWith("SpaceEngineers", StringComparison.Ordinal)
+            || assembly.StartsWith("VRage", StringComparison.Ordinal)
+        );
+    }
+
+    private static readonly FieldInfo PbInstance = HarmonyLib.AccessTools.Field(
+        typeof(MyProgrammableBlock),
+        "m_instance"
+    );
+    private static readonly HarmonyLib.AccessTools.FieldRef<
+        MyProgrammableBlock,
+        bool
+    > PbNeedsInstance = HarmonyLib.AccessTools.FieldRefAccess<MyProgrammableBlock, bool>(
+        "m_needsInstantiation"
+    );
+    private static readonly MethodInfo PbSetAssembly = HarmonyLib.AccessTools.PropertySetter(
+        typeof(MyProgrammableBlock),
+        "CurrentAssembly"
+    );
+
+    /// <summary>The ghost's script stops: its instance goes, so the block's storage is the one the stop saved and the
+    /// shadow's appliers set (they write the block's fields, which a block without an instance reports).</summary>
+    private static void StopScript(MyProgrammableBlock pb)
+    {
+        if (pb.GameLogic?.GetAs<MyIngameScriptComponent>() is { } runner)
+            runner.UpdateFrequency = Sandbox.ModAPI.Ingame.UpdateFrequency.None;
+        PbInstance.SetValue(pb, null);
+        PbNeedsInstance(pb) = false;
+    }
+
+    /// <summary>The simulated grid's script is made again in the block's next update, as a build does: compiled from
+    /// the program and constructed with the storage.</summary>
+    private static void RestartScript(MyProgrammableBlock pb)
+    {
+        StopScript(pb);
+        PbSetAssembly?.Invoke(pb, new object[] { null });
+        PbNeedsInstance(pb) = true;
+        pb.NeedsUpdate |= MyEntityUpdateEnum.EACH_FRAME;
+    }
+}

@@ -369,7 +369,11 @@ internal static partial class GhostGrids
                 }
         StopShadow(flip.Unit);
         List<MyCubeGrid> grids = UnitGrids(flip.Unit);
-        CloseNow(grids);
+        // SE-2916: the grids stay as ghosts of the target, so this node's clients see no removal.
+        if (KeepEntity)
+            ToGhosts(flip.Target, grids, builders);
+        else
+            CloseNow(grids);
         StoppedUnit stopped = new StoppedUnit
         {
             Unit = flip.Unit,
@@ -504,13 +508,16 @@ internal static partial class GhostGrids
             return;
         UnitService.SetUnitGrids(unit, Array.Empty<long>());
         Log("unit " + unit + ": the final state is dropped, " + why);
-        // The node shows the unit as the new owner simulates it.
+        // The node shows the unit as the new owner simulates it: SE-2916, with the ghosts its grids became at T.
         string owner = stopped.Target;
+        if (KeepEntity && AdoptGhosts(owner, stopped.Builders))
+            return;
+        bool keepIds = KeepEntity;
         Task.Run(() =>
         {
             try
             {
-                Watch(owner, unit, "auto");
+                Watch(owner, unit, "auto", keepIds);
             }
             catch (Exception exception)
             {
@@ -556,7 +563,9 @@ internal static partial class GhostGrids
     private static void StartFromShadow(ShadowUnit shadow)
     {
         MyObjectBuilder_CubeGrid[] builders = shadow.Grids.Values.Select(Assemble).ToArray();
-        Materialize(shadow.Unit, builders, shadow.Stamp, "its shadow at the end marker");
+        // SE-2916: the shadow's entities become the simulated grids where they can.
+        if (!StartInPlace(shadow, builders))
+            Materialize(shadow.Unit, builders, shadow.Stamp, "its shadow at the end marker");
         Interlocked.Increment(ref m_flipStarts);
     }
 
