@@ -570,7 +570,7 @@ internal static class ToUnits
         return new BoundingSphereD(center, ((max - min) * size).Length() * 0.5 + size * 2);
     }
 
-    private static byte[] Zip(byte[] data)
+    internal static byte[] Zip(byte[] data)
     {
         using MemoryStream output = new();
         using (GZipStream zip = new(output, CompressionLevel.Fastest, leaveOpen: true))
