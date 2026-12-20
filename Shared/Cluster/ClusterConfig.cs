@@ -186,6 +186,12 @@ public static class ClusterConfig
         // and /registry/units/create make them, each the physical group of its first grid.
         ["unit.lifecycle"] = "true",
         ["unit.lifecycleMs"] = "1000",
+        // SE-2943: false runs the world on units alone: no partition claim, split, merge, save, handover or offline
+        // partition, no partition balancer; the Gateway's unit loop does placement, drains and the region tier. A
+        // partition claimed, saved or handed over anyway is an error line starting "PARTITIONS OFF", an invariant audit
+        // finding and a failing self-test. A world converted to units (SE-2944) starts with it false. SE-2946 deletes
+        // the partition code and this key.
+        ["partitions.enabled"] = "true",
         ["release.closePerFrame"] = "0",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a
