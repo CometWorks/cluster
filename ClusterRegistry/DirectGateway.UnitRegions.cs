@@ -1,0 +1,351 @@
+using System.Text.Json;
+
+namespace ClusterRegistry;
+
+/// <summary>
+/// SE-2943: the region tier on units (clustering-plan Plan/MultiRegion.md §6.3, as the partition tier built it in
+/// RegionAffinity.cs). A player plays where the player's body is; the units near the player follow the body by
+/// placement. So the tier moves the body, alone or with the unit it is aboard:
+///
+/// - a group is a unit with the players aboard it (a carrier), or a player's body alone;
+/// - want(group, region) = the group's players who come in through that region's relay (bots weigh 0) +
+///   <c>RegionOwnerWeight</c> (0.5) x the PCU share of the carrier's builders whose home region it is;
+/// - the group moves when its preferred region beats its current one by <c>RegionHysteresis</c> (0.5), has done so
+///   without a break for <c>RegionConfirmSeconds</c> (120 s), and none of its players or its carrier moved between
+///   regions in the last <c>RegionMinDwellSeconds</c> (600 s);
+/// - to the node of that region with the fewest units that is serving, not retiring and not engaged in another region
+///   move of this pass; one move per region pair and pass; a carrier by a grant (the players aboard follow the flip), a
+///   body alone by a send (DirectGateway.UnitControl.cs).
+///
+/// Inside a region, units spread by placement's own rules, which never cross a region.
+/// </summary>
+internal sealed partial class DirectGateway
+{
+    private readonly RegionAffinityState _unitRegionState = new();
+
+    /// <summary>A region move candidate: a carrier unit with its players aboard, or a body alone (Carrier 0).</summary>
+    internal sealed record UnitRegionGroup(ulong Key, long Carrier, ulong[] Clients, string Node);
+
+    internal sealed record UnitRegionMove(
+        UnitRegionGroup Group,
+        string From,
+        string To,
+        string Target,
+        double[] Want,
+        double ConfirmedSeconds
+    );
+
+    /// <summary>The key a body alone keeps its region memory under; a carrier's is its unit id.</summary>
+    internal static ulong BodyKey(ulong client) => client;
+
+    private void UnitRegionPass(
+        (ServedNode Node, PartitionReport Report)[] reports,
+        CostModel model,
+        DateTime now
+    )
+    {
+        GatewayRegistry registry = _registry!;
+        if (reports.Length < 2 || model.RegionMsPerPlayer <= 0)
+            return;
+        RegionInputs inputs = RegionInputsOf([.. reports.Select(x => x.Node.Node)]);
+        if (!inputs.Active)
+            return;
+        HashSet<string> retiring = [.. registry.RetiringNodes()];
+        IReadOnlySet<string> held = registry.LapsedHeldNodes();
+        var units = registry.Units();
+        var owned = units
+            .Where(row => !row.Offline)
+            .GroupBy(row => row.Owner.Node)
+            .ToDictionary(group => group.Key, group => group.Count());
+        Dictionary<string, List<string>> byRegion = [];
+        foreach (string node in reports.Select(x => x.Node.Node))
+            if (!retiring.Contains(node) && !held.Contains(node))
+            {
+                string region = RegionOfNode(node);
+                if (!byRegion.TryGetValue(region, out List<string>? list))
+                    byRegion[region] = list = [];
+                list.Add(node);
+            }
+        foreach (List<string> list in byRegion.Values)
+            list.Sort(
+                (a, b) =>
+                    owned.GetValueOrDefault(a).CompareTo(owned.GetValueOrDefault(b))
+                        is var c
+                            and not 0
+                        ? c
+                        : string.CompareOrdinal(a, b)
+            );
+        UnitRegionGroup[] groups = UnitRegionGroups(
+            registry.CharacterUnits(),
+            units.ToDictionary(row => row.Unit),
+            client =>
+                _clients.TryGetValue(client, out ClientSession? session) && session.Client != null,
+            held
+        );
+        Dictionary<long, ulong> clientOf = registry
+            .CharacterUnits()
+            .Where(x => x.Value.Identity != 0)
+            .GroupBy(x => x.Value.Identity)
+            .ToDictionary(group => group.Key, group => group.First().Key);
+        UnitRegionMove[] moves = ChooseUnitRegionMoves(
+            groups,
+            inputs,
+            RegionOfNode,
+            carrier =>
+                registry
+                    .UnitBuilderPcu(carrier)
+                    .Where(x => clientOf.ContainsKey(x.Builder))
+                    .Select(x => (clientOf[x.Builder], x.Pcu))
+                    .ToArray(),
+            region => byRegion.GetValueOrDefault(region) ?? [],
+            model,
+            _unitRegionState,
+            now
+        );
+        foreach (UnitRegionMove move in moves)
+        {
+            string wants = string.Join(
+                "/",
+                inputs.Regions.Select((r, i) => $"{r} {move.Want[i]:0.##}")
+            );
+            string what =
+                move.Group.Carrier != 0
+                    ? $"unit {move.Group.Carrier} with client(s) {string.Join(" ", move.Group.Clients)}"
+                    : $"client {move.Group.Clients[0]}'s body alone";
+            try
+            {
+                if (move.Group.Carrier != 0)
+                    registry.GrantUnit(move.Group.Carrier, move.Target);
+                else if (
+                    !SendBodyAlone(
+                        move.Group.Clients[0],
+                        move.Group.Node,
+                        move.Target,
+                        $"region move to {move.To}"
+                    )
+                )
+                    continue;
+            }
+            catch (RegistryConflictException conflict)
+            {
+                Console.WriteLine(
+                    $"Region move: {what} {move.From} -> {move.To} skipped: {conflict.Message}"
+                );
+                continue;
+            }
+            List<ulong> keys = [move.Group.Key, .. move.Group.Clients.Select(BodyKey)];
+            if (move.Group.Carrier != 0)
+                keys.Add((ulong)move.Group.Carrier);
+            _unitRegionState.Moved(keys, move.From, move.To, move.Group.Clients.Length != 0, now);
+            _regionState.Moves.Add((now, move.From, move.To, move.Group.Clients.Length != 0));
+            _regionState.Moves.RemoveAll(x => (now - x.At).TotalHours > 1);
+            _regionState.RegionMoves++;
+            if (move.Group.Clients.Length != 0)
+                _regionState.RegionMovesWithPlayers++;
+            Console.WriteLine(
+                $"Region move: {what} {move.To}<-{move.From}, {move.Group.Node}->{move.Target}, want {wants}, "
+                    + $"confirmed {move.ConfirmedSeconds:F0} s"
+            );
+        }
+    }
+
+    /// <summary>
+    /// The groups of this pass: each carrier unit with the connected players aboard it, and each connected player's body
+    /// alone. A dead player, a body on its way, one on a node cut off by a link-loss window or aboard a unit in a flip
+    /// takes no part.
+    /// </summary>
+    internal static UnitRegionGroup[] UnitRegionGroups(
+        IReadOnlyDictionary<ulong, CharacterUnitRow> rows,
+        IReadOnlyDictionary<long, UnitRow> units,
+        Func<ulong, bool> connected,
+        IReadOnlySet<string> held
+    )
+    {
+        List<UnitRegionGroup> groups = [];
+        Dictionary<long, List<ulong>> aboard = [];
+        foreach ((ulong client, CharacterUnitRow row) in rows.OrderBy(x => x.Key))
+        {
+            if (row.Dead || row.Transit || row.Character == 0 || !connected(client))
+                continue;
+            if (row.Carrier == 0)
+            {
+                if (!held.Contains(row.Node))
+                    groups.Add(new UnitRegionGroup(BodyKey(client), 0, [client], row.Node));
+                continue;
+            }
+            if (!aboard.TryGetValue(row.Carrier, out List<ulong>? list))
+                aboard[row.Carrier] = list = [];
+            list.Add(client);
+        }
+        foreach ((long carrier, List<ulong> clients) in aboard.OrderBy(x => x.Key))
+            if (
+                units.TryGetValue(carrier, out UnitRow? unit)
+                && !unit.Offline
+                && unit.Grant == null
+                && unit.Unload == 0
+                && !held.Contains(unit.Owner.Node)
+            )
+                groups.Add(
+                    new UnitRegionGroup((ulong)carrier, carrier, [.. clients], unit.Owner.Node)
+                );
+        return [.. groups];
+    }
+
+    /// <summary>
+    /// The region tier's decision for one pass, without side effects but on <paramref name="state"/>'s memory of
+    /// preferences (updated here) and moves (the caller records the moves it makes). <paramref name="owners"/> gives a
+    /// carrier's builders as (client, PCU); <paramref name="nodesOf"/> a region's candidate nodes, best first.
+    /// </summary>
+    internal static UnitRegionMove[] ChooseUnitRegionMoves(
+        UnitRegionGroup[] groups,
+        RegionInputs inputs,
+        Func<string, string> regionOf,
+        Func<long, (ulong Client, int Pcu)[]> owners,
+        Func<string, IReadOnlyList<string>> nodesOf,
+        CostModel model,
+        RegionAffinityState state,
+        DateTime now
+    )
+    {
+        List<UnitRegionMove> moves = [];
+        HashSet<ulong> seen = [];
+        if (!inputs.Active || model.RegionMsPerPlayer <= 0)
+            return [];
+        HashSet<string> engaged = [];
+        HashSet<(string, string)> pairs = [];
+        foreach (UnitRegionGroup group in groups)
+        {
+            seen.Add(group.Key);
+            foreach (ulong client in group.Clients)
+                seen.Add(BodyKey(client));
+            double[] want = new double[inputs.Regions.Length];
+            void Add(string region, double amount)
+            {
+                int index = inputs.RegionIndex(region);
+                if (index >= 0)
+                    want[index] += amount;
+            }
+            foreach (ulong client in group.Clients)
+                if (!IgnoredForRegion(client, model))
+                    Add(inputs.ClientRegion(client) ?? inputs.HomeRegion, 1);
+            if (group.Carrier != 0 && model.RegionOwnerWeight > 0)
+            {
+                var builders = owners(group.Carrier)
+                    .Where(x => x.Pcu > 0 && !IgnoredForRegion(x.Client, model))
+                    .ToArray();
+                double total = builders.Sum(x => (double)x.Pcu);
+                foreach ((ulong client, int pcu) in builders)
+                    Add(inputs.PlayerHome(client), model.RegionOwnerWeight * pcu / total);
+            }
+            string current = regionOf(group.Node);
+            int currentIndex = inputs.RegionIndex(current);
+            if (currentIndex < 0)
+                continue;
+            int best = currentIndex;
+            for (int r = 0; r < want.Length; r++)
+                if (want[r] > want[best])
+                    best = r;
+            if (
+                best == currentIndex
+                || want[best] - want[currentIndex] < Math.Max(model.RegionHysteresis, 1e-9)
+            )
+            {
+                state.Preferred.Remove(group.Key);
+                continue;
+            }
+            string preferred = inputs.Regions[best];
+            DateTime since =
+                state.Preferred.TryGetValue(group.Key, out var known) && known.Region == preferred
+                    ? known.Since
+                    : now;
+            state.Preferred[group.Key] = (preferred, since);
+            double confirmed = (now - since).TotalSeconds;
+            if (confirmed < model.RegionConfirmSeconds)
+                continue;
+            IEnumerable<ulong> dwellKeys = group.Clients.Select(BodyKey).Append(group.Key);
+            if (
+                dwellKeys.Any(key =>
+                    state.LastMove.TryGetValue(key, out DateTime at)
+                    && (now - at).TotalSeconds < model.RegionMinDwellSeconds
+                )
+            )
+                continue;
+            if (engaged.Contains(group.Node) || pairs.Contains((current, preferred)))
+                continue;
+            string? target = nodesOf(preferred).FirstOrDefault(node => !engaged.Contains(node));
+            if (target == null)
+                continue;
+            engaged.Add(group.Node);
+            engaged.Add(target);
+            pairs.Add((current, preferred));
+            moves.Add(new UnitRegionMove(group, current, preferred, target, want, confirmed));
+        }
+        // The memory keeps the keys of this pass and every move of the last dwell, so a player who logs off for a minute
+        // comes back with its dwell.
+        foreach (
+            ulong key in state
+                .LastMove.Where(x => (now - x.Value).TotalSeconds < model.RegionMinDwellSeconds)
+                .Select(x => x.Key)
+        )
+            seen.Add(key);
+        state.Retain(seen);
+        return [.. moves];
+    }
+
+    /// <summary>SE-2943: the cross-region chat notice (SE-2196 §12.2) by the character rows: a connected player whose
+    /// body is on a node of another region than its relay's hears it.</summary>
+    private void UnitRegionNoticePass(CostModel model, DateTime now)
+    {
+        RegionPolicy policy = Policy;
+        if (!policy.Notice.Enabled || _registry is not { } registry)
+            return;
+        ServedNode[] served = ServedNodes();
+        RegionNoticeOnce(
+            registry
+                .CharacterUnits()
+                .Where(x => !x.Value.Dead && !x.Value.Transit && x.Value.Character != 0)
+                .Select(x =>
+                    (
+                        Client: x.Key,
+                        Node: x.Value.Carrier != 0
+                        && registry.UnitOwner(x.Value.Carrier) is { Offline: false } carrier
+                            ? carrier.Owner.Node
+                            : x.Value.Node
+                    )
+                )
+                .Select(x => (x.Client, Node: served.FirstOrDefault(n => n.Node == x.Node)))
+                .Where(x => x.Node != null)
+                .Select(x => (x.Client, x.Node!)),
+            model,
+            now
+        );
+    }
+}
+
+internal sealed partial class GatewayRegistry
+{
+    /// <summary>SE-2943: a unit's builders and their PCU, from its ledger (SE-2941); empty without one.</summary>
+    internal (long Builder, int Pcu)[] UnitBuilderPcu(long unit)
+    {
+        string? usage;
+        lock (_lock)
+            usage = _state.UnitLedgers.GetValueOrDefault(unit)?.Usage;
+        if (string.IsNullOrEmpty(usage))
+            return [];
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(usage);
+            return
+            [
+                .. document
+                    .RootElement.EnumerateArray()
+                    .Where(x => x.TryGetProperty("i", out _) && x.TryGetProperty("p", out _))
+                    .Select(x => (x.GetProperty("i").GetInt64(), x.GetProperty("p").GetInt32())),
+            ];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+}

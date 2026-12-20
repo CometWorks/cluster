@@ -37,6 +37,27 @@ internal sealed class UnitNodeState
 
     public UnitNodeState(long unit) => Unit = unit;
 
+    /// <summary>
+    /// SE-2943: the reconcile the game thread runs for <paramref name="unit"/> once it gets to it. It reads the node's
+    /// role through <paramref name="stateOf"/> when it runs, not when it is queued: a flip target queues one as the
+    /// shadow, its end marker can start the unit before the game thread runs it, and a stale "shadow" would close the
+    /// grids the node has just started.
+    /// </summary>
+    public static Action ReconcileLater(
+        long unit,
+        Func<long, (string Role, long Epoch)> stateOf,
+        Action<long, string, long> reconcile
+    ) =>
+        () =>
+        {
+            (string role, long epoch) = stateOf(unit);
+            reconcile(unit, role, epoch);
+        };
+
+    /// <summary>SE-2852: whether a node in <paramref name="role"/> closes the unit's live grids here: another node owns
+    /// the unit. The owner (sim), a stopped source and a parked owner keep them.</summary>
+    public static bool ClosesGrids(string role) => role is not (Sim or Stopped or Parked);
+
     public long Unit { get; }
 
     /// <summary><see cref="Ghost"/>, <see cref="Shadow"/>, <see cref="Sim"/>, <see cref="Stopped"/> or

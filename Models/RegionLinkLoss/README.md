@@ -490,3 +490,58 @@ are gone (see Runs).
   for a node that lives on.
 - SE-2337, SE-2222 and SE-2310 are outside this model: a slow answer on a healthy link, the tee
   transfer, and the player lists of the relays.
+
+## Unit mode (SE-2943)
+
+With `Units = TRUE` r owns a unit row instead of the partition, and the client's character row is on
+r too. The timers, the window, the relays and the handover machinery are unchanged; what changes is
+what the Registry does with r's row and how r holds.
+
+| Model | Meaning | Code |
+| --- | --- | --- |
+| `rquiet`, `RFenced` | ticks since r's ownership heartbeat was last answered; r holds its simulation at `TTL`. The answer's lease leaves the region window out, so r holds after one TTL behind any cut and runs on when the link is back | `LeaseSelfFence`, `MultiHost.LeaseGuarantee` |
+| `Dead(r)` | a Dead r keeps the row; nothing is released | `UnitOwnership.UnitNodeLost` (Dead, Empty, gone, another epoch) |
+| `Reassign` | the sweep moves a lost owner's unit to r's new epoch if it runs Active, else to m, from the Registry's save | `UnitOwnership.ReconcileUnits`, `ReassignTarget` (the region's own nodes first, else the rest of the cluster) |
+| `Restart` | a restarted r is a new epoch; its old row stays until the next sweep moves it | `UnitNodeLost` (epoch) |
+| `RecoverR` | r's new epoch resumes the unit from the Registry's save; what r simulated since that save is lost | `GhostGrids.Flip.Resume` |
+| `chr`, `bodyR`, `LoadSavedBody` | the character row and r's copy of the body. Once r is lost, a join loads the body alone from the Registry's save on m (or on r's new epoch) | `CharacterUnits.ResolveCharacterRoute`, `LoadSavedBody` |
+
+Properties added (the partition ones that still apply are checked as well; `OwnerNotDead` is left
+out, since between r's restart and the next sweep the row names r's old epoch by design):
+
+| | Property | Promise |
+| --- | --- | --- |
+| U1 | `UnitOneSimulating` | m and r never simulate the unit at the same time |
+| U2 | `UnitRollbackBound` | a takeover loses at most `SaveEvery + TTL`, plus one `TTL` per heartbeat that leaks through the cut. Smaller than S8: r holds after one TTL, so what the window keeps is not simulated and not lost |
+| U3 | `UnitReturnKeeps` | while r's first epoch is Active (a return inside the window), nothing is lost and the unit was never moved |
+| U4 | `OneLiveBody` | the body is never live on r and loaded from the save on m at the same time |
+| U5 | `BodyWaitsInWindow` | the body is loaded on m only after r is Dead or restarted, never inside the window |
+
+The takeover itself is reached: invariants that say "m never simulates a moved unit", "nothing is
+ever lost", "the body never moves to m" and "r's new epoch never gets the unit" each fail within 13
+steps of `UnitsRestart` with a crash added.
+
+### Runs
+
+2026-12-20, msi (Linux, 20 cores), TLC 2.19, 4 to 8 workers, 8 to 10 GB heap. Every fix on, `RelayReturn`,
+`MaxTransfers = 0`, ticks as above.
+
+| Configuration | TTL, Hold; cuts, crashes, restarts, leaks | Other | Checks | Result | States (generated, distinct) | Time |
+| --- | --- | --- | --- | --- | --- | --- |
+| `UnitsFixed.cfg` (CI) | 2, 4; 2, 1, 0, 0 | | safety, U1 to U5 | pass | 16,125,120, 2,414,874 | 29 s |
+| `UnitsRestart.cfg` (CI) | 2, 4; 2, 0, 1, 0 | `StorageGrace = 1` | safety, U1 to U5 | pass | 57,384,463, 6,210,060 | 48 s |
+| `UnitsLeak.cfg` (CI) | 2, 4; 1, 0, 0, 2 | | safety, U1 to U5 | pass | 274,643, 43,624 | 2 s |
+| `UnitsLive.cfg` (CI) | 2, 4; 1, 0, 0, 0 | `FairSpec` | L1 to L6 | pass | 44,660, 7,003 | 5 s |
+| `UnitsLarge.cfg` | 2, 4; 2, 1, 1, 0 | `StorageGrace = 1` | safety, U1 to U5 | not finished: stopped at 55,280,594 distinct, no violation | | 25 min |
+| `UnitsLeakLarge.cfg` | 3, 6; 1, 1, 1, 2 | stall kills 4, skew 3, frame lag 1 | as above, S14 | not finished: stopped at 61,052,393 distinct, no violation | | 25 min |
+| `UnitsLiveCrash.cfg` | 2, 4; 1, 1, 0, 0 | `FairSpec` | L1 to L6 | pass | 2,046,910, 349,096 | 354 s |
+
+No violation in unit mode. `UnitsLiveCrash` first failed `Settles`: r restarts, the sweep gives it the
+unit, and r never resumes it because heartbeats and ticks keep interrupting the model's `RecoverR`
+step. That is the model's atomicity, not the code's, so `RecoverR` has strong fairness in unit mode.
+The partition runs give the same state counts as the model before the change. `check.sh RegionLinkLoss --all` ran
+through `IntegrationLeakWindow` (16 runs as expected, `Fixed.cfg` with the counts in the table above) and was
+stopped in `FixedLarge` after 54 min (165,575,276 distinct, no violation); `FixedLiveCrash` and `FixedLiveLarge`
+did not run. What a region player sees during a cut in unit mode: the relay holds the
+session, r stops simulating one TTL after its last answered heartbeat and resumes on the return with
+nothing lost; a window that runs out costs at most the save age plus one TTL.

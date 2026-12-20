@@ -132,6 +132,75 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>SE-2943 (CharacterUnits SendJoinBeforeReport): a join waits while the Gateway moves the body alone and,
+    /// once the body arrived, until the target reports it. The row named the source until then, and a join went to a
+    /// node without the body: the respawn screen there while the body sat on the target.</summary>
+    private static void TestCharacterSendJoinHold()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, "two", Body(bed.NowMs, online: false));
+        UnitAssert(RouteNode(bed) == "two", "the logged-off body is on two");
+
+        bed.Registry.CharacterMoveStarted(CharacterClient);
+        UnitAssert(Holds(bed), "a join waits while the body is being sent");
+        bed.Pass(TimeSpan.FromSeconds(1));
+        bed.Registry.CharacterMoveEnded(CharacterClient, "three");
+        UnitAssert(Holds(bed), "and after the send until the target reports the body");
+        Report(bed, "two", Body(bed.NowMs, online: false));
+        UnitAssert(Holds(bed), "a report from the source doesn't release it");
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, "three", Body(bed.NowMs, online: false));
+        UnitAssert(
+            RouteNode(bed) == "three",
+            "the target's report does: the join goes to the body"
+        );
+
+        bed.Registry.CharacterMoveStarted(CharacterClient);
+        bed.Registry.CharacterMoveEnded(CharacterClient, null);
+        UnitAssert(
+            RouteNode(bed) == "three",
+            "a send the source refused leaves the body and the route where they were"
+        );
+
+        bed.Registry.CharacterMoveStarted(CharacterClient);
+        bed.Registry.CharacterMoveEnded(CharacterClient, "one");
+        bed.Pass(GatewayRegistry.CharacterLeftHold);
+        UnitAssert(
+            RouteNode(bed) == "three",
+            "a target that never reports the body lets the join go by the row after the hold"
+        );
+    }
+
+    /// <summary>SE-2943: a place aboard a unit that flipped away is no player until the new owner reports the body;
+    /// the old node's place pulled the unit back and undid every region move of a ship with its pilot.</summary>
+    private static void TestCharacterPlaces()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, "one", Body(bed.NowMs, carrier: TestUnit, x: 500));
+        UnitAssert(
+            bed.Registry.CharacterPlaces() is [{ Node: "one", X: 500 }],
+            "a body aboard is placed on the unit's owner"
+        );
+        long grant = bed.Registry.GrantUnit(TestUnit, "two");
+        bed.Beat("two", UnitReportOf(UnitReport.Sim, grant));
+        UnitAssert(
+            bed.Row.Owner.Node == "two" && bed.Registry.CharacterPlaces().Length == 0,
+            "after the flip, the old owner's place aboard is no player"
+        );
+        Report(bed, "two", Body(bed.NowMs + 1, carrier: TestUnit, x: 600));
+        UnitAssert(
+            bed.Registry.CharacterPlaces() is [{ Node: "two", X: 600 }],
+            "the new owner's report places the player again"
+        );
+        Report(bed, "three", Body(bed.NowMs + 2, x: 700));
+        UnitAssert(
+            bed.Registry.CharacterPlaces() is [{ Node: "three", X: 700 }],
+            "a body alone is placed wherever it is reported"
+        );
+    }
+
     private static string HoldReason(UnitBed bed)
     {
         try
@@ -193,6 +262,44 @@ internal static partial class SelfTest
         UnitAssert(bed.Registry.CharacterLoadsDue().Length == 0, "and only once");
         Report(bed, due[0].Node, Body(bed.NowMs, online: false));
         UnitAssert(RouteNode(bed) == due[0].Node, "the join goes where the body arrived");
+    }
+
+    /// <summary>SE-2943: a saved body alone of a lost node loads on a serving node in its player's region, else on any
+    /// serving node. It loaded on the node with the fewest units, wherever that was.</summary>
+    private static void TestCharacterLoadRegion()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, "one", Body(bed.NowMs) with { Body = "body-1" });
+        bed.Lose("one");
+        bed.Pass(GatewayRegistry.CharacterLostNodeHold);
+        // The player's region is the node the old order passes over: the one with the unit, or the second by name.
+        string home = !bed.Row.Offline ? bed.Row.Owner.Node : "two";
+        bed.Registry.NodeRegion = node => node == home ? "us" : "eu";
+        bed.Registry.ClientRegion = _ => "us";
+        HoldReason(bed);
+        bed.Pass(TimeSpan.FromSeconds(1));
+        HoldReason(bed);
+        CharacterLoad[] due = bed.Registry.CharacterLoadsDue();
+        UnitAssert(
+            due is [{ } load] && load.Node == home,
+            $"the body loads in its player's region, on {home}: {string.Join(",", due.Select(x => x.Node))}"
+        );
+        Report(bed, home, Body(bed.NowMs, online: false));
+
+        // No serving node in the player's region: any serving node will do.
+        Report(bed, home, Body(bed.NowMs + 1) with { Body = "body-2" });
+        bed.Registry.ClientRegion = _ => "au";
+        bed.Lose(home);
+        bed.Pass(GatewayRegistry.CharacterLostNodeHold);
+        HoldReason(bed);
+        bed.Pass(TimeSpan.FromSeconds(1));
+        HoldReason(bed);
+        due = bed.Registry.CharacterLoadsDue();
+        UnitAssert(
+            due is [{ } other] && other.Node != home && other.Node != "one",
+            $"without a node in its region the body loads on a serving one: {string.Join(",", due.Select(x => x.Node))}"
+        );
     }
 
     /// <summary>The model's HopStart: an online body alone near a unit another node simulates moves there after

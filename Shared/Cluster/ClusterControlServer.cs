@@ -372,6 +372,19 @@ internal sealed partial class ClusterControlServer
         }
     }
 
+    /// <summary>SE-2943: the routes of a partition's handover, presync, save, restore and repair.</summary>
+    private static readonly string[] PartitionRoutes =
+    [
+        "/capture",
+        "/snapshot",
+        "/presync",
+        "/import",
+        "/commit",
+        "/save-capture",
+        "/restore-partition",
+        "/quarantine-repair",
+    ];
+
     private static void Handle(HttpListenerContext context)
     {
         // T-0411: a request the listener already answered with 411 runs nothing - its caller was told it failed (the gateway's
@@ -409,6 +422,18 @@ internal sealed partial class ClusterControlServer
             {
                 if (extension(context, path))
                     return;
+            }
+            // SE-2943: no partition handover, presync or save while partitions are off.
+            if (
+                !PartitionManager.On
+                && PartitionRoutes.Any(route =>
+                    path.EndsWith(route, StringComparison.OrdinalIgnoreCase)
+                )
+            )
+            {
+                PartitionManager.Refused(context.Request.Url.PathAndQuery);
+                WriteText(context, 409, "PARTITIONS OFF\n");
+                return;
             }
             // Orchestration §4.2: the node's lifecycle, readable without the game thread - the probe
             // P3-REC-01 sends while registration is failing, and the last thing a Failed node reports.
@@ -4443,7 +4468,10 @@ internal sealed partial class ClusterControlServer
                 HashSet<VRage.ModAPI.IMyEntity> children = new HashSet<VRage.ModAPI.IMyEntity>();
                 foreach (MyEntity entity in entities)
                     entity.Hierarchy?.GetChildrenRecursive(children);
-                transfer.Descendants = children.Select(child => child.EntityId).ToHashSet();
+                transfer.Descendants = children
+                    .Select(child => child.EntityId)
+                    .Where(id => id != 0)
+                    .ToHashSet();
             }
             // Export every view before pruning any of them: a prune empties one client's view on this
             // node, and doing it between two exports would let the second client's export observe a
@@ -4486,7 +4514,7 @@ internal sealed partial class ClusterControlServer
                     ClampInventoryAmounts(entity, builder);
                     if (
                         transfer != null
-                        && transfer.Frozen.TryGetValue(entity.EntityId, out FrozenState frozen)
+                        && transfer.Frozen.TryGetValue(new FreezeKey(entity), out FrozenState frozen)
                     )
                         ApplyVelocity(builder, frozen);
                     return builder;
@@ -5467,7 +5495,7 @@ internal sealed partial class ClusterControlServer
                     );
                 entity.BeforeSave();
                 MyObjectBuilder_EntityBase builder = entity.GetObjectBuilder();
-                if (transfer.Frozen.TryGetValue(entity.EntityId, out FrozenState frozen))
+                if (transfer.Frozen.TryGetValue(new FreezeKey(entity), out FrozenState frozen))
                     ApplyVelocity(builder, frozen);
                 return builder;
             })
@@ -6733,14 +6761,14 @@ internal sealed partial class ClusterControlServer
     /// T-0401 fix (import.deferPhysics): disables the physics of <paramref name="entity"/> and of every hierarchy child
     /// with a body (a connector's detector, a block subpart) BEFORE its MyEntities.Add, so the Add's activation
     /// (MyEntity.OnAddedToScene -> Physics.Activate, gated on Enabled) places nothing in the Havok cluster tree; returns
-    /// {entityId: Enabled as it was} for Freeze to record, or null when the entity is left as before: not a grid, no
+    /// the state by object reference for Freeze, or null when the entity is left as before: not a grid, no
     /// physics, already in the scene, or a seated pilot (in the builder or as a hierarchy child: a pilot activates into
     /// its grid's HavokWorld - the 2026-08-10 signal 11 class Freeze's comment describes - so such a grid keeps the
     /// vanilla order). Children are disabled before the parent, as Freeze does; the thaw (RestoreFrozen, parents first)
     /// then enables exactly what Freeze would have recorded, so the thawed state is the same as without the knob - only
     /// the activation inside the Add and its teardown by the freeze are skipped.
     /// </summary>
-    private static Dictionary<long, DeferredBody> DeferPhysics(
+    private static Dictionary<MyEntity, DeferredBody> DeferPhysics(
         MyEntity entity,
         MyObjectBuilder_EntityBase builder,
         Transfer transfer
@@ -6754,21 +6782,27 @@ internal sealed partial class ClusterControlServer
             transfer.PhysicsNotDeferred[reason] = count + 1;
             return null;
         }
+        var states = DeferBodies(bodies);
+        transfer.PhysicsDeferred++;
+        transfer.PhysicsDeferredChildren += bodies.Count - 1;
+        return states;
+    }
+
+    private static Dictionary<MyEntity, DeferredBody> DeferBodies(List<MyEntity> bodies)
+    {
         // Read before disabling: MyPhysicsBody's LinearVelocity/AngularVelocity getters return zero while Enabled is false,
         // so a body disabled here would make Freeze record a moving grid at rest (r121h 2026-10-08 00:51: the builder
         // validation aborted 7 handovers on 'LinearVelocity present on the source side, absent on the target side', and
         // a thaw would have stopped the ship). MyCubeGrid.Init has already applied the builder's velocities to the body.
-        Dictionary<long, DeferredBody> states = new Dictionary<long, DeferredBody>();
+        var states = new Dictionary<MyEntity, DeferredBody>(ReferenceEqualityComparer.Instance);
         foreach (MyEntity body in bodies)
-            states[body.EntityId] = new DeferredBody(
+            states[body] = new DeferredBody(
                 body.Physics.Enabled,
                 body.Physics.LinearVelocity,
                 body.Physics.AngularVelocity
             );
         for (int index = bodies.Count - 1; index >= 0; index--)
             bodies[index].Physics.Enabled = false;
-        transfer.PhysicsDeferred++;
-        transfer.PhysicsDeferredChildren += bodies.Count - 1;
         return states;
     }
 
@@ -6821,13 +6855,13 @@ internal sealed partial class ClusterControlServer
     private static void Freeze(
         Transfer transfer,
         IEnumerable<MyEntity> entities,
-        IReadOnlyDictionary<long, DeferredBody> deferred = null
+        IReadOnlyDictionary<MyEntity, DeferredBody> deferred = null
     )
     {
         OfflineCompensation.CancelScope(transfer.Partition);
         foreach (MyEntity entity in entities)
         {
-            if (entity == null || transfer.Frozen.ContainsKey(entity.EntityId))
+            if (entity == null || transfer.Frozen.ContainsKey(new FreezeKey(entity)))
                 continue;
             // A pilot seated in a cockpit is a hierarchy child with its own physics body in the same
             // Havok world as its grid. Freezing only the grid pulls that world out from under the
@@ -6844,15 +6878,20 @@ internal sealed partial class ClusterControlServer
                 HashSet<VRage.ModAPI.IMyEntity> children = new HashSet<VRage.ModAPI.IMyEntity>();
                 entity.Hierarchy.GetChildrenRecursive(children);
                 foreach (VRage.ModAPI.IMyEntity child in children)
-                    if (child is MyEntity member && !transfer.Frozen.ContainsKey(member.EntityId))
+                    if (
+                        child is MyEntity member
+                        && !transfer.Frozen.ContainsKey(new FreezeKey(member))
+                    )
                         hierarchy.Add(member);
             }
             AddHandItems(transfer, hierarchy);
             foreach (MyEntity member in hierarchy)
             {
-                ClusterRuntime.MarkFrozen(member.EntityId, transfer.Id);
+                var key = new FreezeKey(member);
+                if (key.Id != 0)
+                    ClusterRuntime.MarkFrozen(key.Id, transfer.Id);
                 FrozenState frozen =
-                    deferred != null && deferred.TryGetValue(member.EntityId, out DeferredBody was)
+                    deferred != null && deferred.TryGetValue(member, out DeferredBody was)
                         ? new FrozenState(
                             member.NeedsUpdate,
                             member.Physics != null,
@@ -6867,7 +6906,7 @@ internal sealed partial class ClusterControlServer
                             member.Physics?.LinearVelocity ?? Vector3.Zero,
                             member.Physics?.AngularVelocity ?? Vector3.Zero
                         );
-                transfer.Frozen.Add(member.EntityId, frozen);
+                transfer.Frozen.Add(key, frozen);
             }
             for (int index = hierarchy.Count - 1; index >= 0; index--)
             {
@@ -6899,7 +6938,7 @@ internal sealed partial class ClusterControlServer
                 if (
                     item is MyEntity tool
                     && tool.EntityId != 0
-                    && !transfer.Frozen.ContainsKey(tool.EntityId)
+                    && !transfer.Frozen.ContainsKey(new FreezeKey(tool))
                     && !hierarchy.Contains(tool)
                 )
                     hierarchy.Add(tool);
@@ -6915,16 +6954,15 @@ internal sealed partial class ClusterControlServer
         // order only by accident; sort explicitly (OrderBy is stable, so the recorded order is kept
         // within each group).
         foreach (
-            (long id, FrozenState state) in transfer.Frozen.OrderBy(pair =>
-                MyEntities.TryGetEntityById(pair.Key, out MyEntity frozen) && frozen.Parent != null
-                    ? 1
-                    : 0
+            (FreezeKey key, FrozenState state) in transfer.Frozen.OrderBy(pair =>
+                pair.Key.Resolve()?.Parent != null
             )
         )
         {
-            if (clearOnly == null || !clearOnly.Contains(id))
+            if (clearOnly == null || !clearOnly.Contains(key.Id))
             {
-                if (MyEntities.TryGetEntityById(id, out MyEntity entity) && !entity.MarkedForClose)
+                MyEntity entity = key.Resolve();
+                if (entity != null && !entity.MarkedForClose)
                 {
                     entity.NeedsUpdate = state.NeedsUpdate;
                     if (state.HadPhysics && entity.Physics != null)
@@ -6942,7 +6980,8 @@ internal sealed partial class ClusterControlServer
                     count++;
                 }
             }
-            ClusterRuntime.ClearFrozen(id, transfer.Id);
+            if (key.Id != 0)
+                ClusterRuntime.ClearFrozen(key.Id, transfer.Id);
         }
         transfer.Frozen.Clear();
         // SE-2432: every body is enabled, so a gear's saved partner is in the world: lock it again now, before the first
@@ -6997,8 +7036,9 @@ internal sealed partial class ClusterControlServer
 
     private static void ClearFrozen(Transfer transfer)
     {
-        foreach (long id in transfer.Frozen.Keys)
-            ClusterRuntime.ClearFrozen(id, transfer.Id);
+        foreach (FreezeKey key in transfer.Frozen.Keys)
+            if (key.Id != 0)
+                ClusterRuntime.ClearFrozen(key.Id, transfer.Id);
         transfer.Frozen.Clear();
     }
 
@@ -7797,7 +7837,7 @@ internal sealed partial class ClusterControlServer
         /// A discard hands them back; left in the discarded, unowned layout they are closed by the fenced-orphan purge.
         /// </summary>
         public Dictionary<long, ulong> KeptLive = new Dictionary<long, ulong>();
-        public Dictionary<long, FrozenState> Frozen = new Dictionary<long, FrozenState>();
+        public readonly Dictionary<FreezeKey, FrozenState> Frozen = new();
 
         /// <summary>SE-2432: the last thaw's landing gears locked from their saved state, and those left to vanilla.</summary>
         public int GearsRelocked;

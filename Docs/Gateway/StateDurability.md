@@ -218,6 +218,22 @@ disagreeing for good. So the WA answers a command only when it is recoverable wi
   `CLUSTER_GLOBAL_JOURNAL=0` on the WA turns it off. A faction founded after the last save is not replayed (#1335):
   vanilla allocates the faction id at random.
 
+### Admin safe-zone retries
+
+The command ledger holds up to 4,096 results keyed by subsystem and operation ID.
+A retry with the same payload reuses its order. A different payload under that ID
+is refused. Edits to the same zone have separate IDs, so forgetting the first ID
+could let a late retry of a Set recreate a zone after its Remove.
+
+The global save has a 16 MiB ledger limit. Older builds kept a copy of the
+entire zone set in every successful reply and could exceed that limit with
+just a few dozen edits. The WA now keeps the success, order and fingerprint
+for each edit. It also compacts those replies when loading an older save.
+The zone set has its own global save section. The first reply carries the set
+from the edit, and a retry gets the current versioned set without reapplying
+the edit. Both wait for the same durability check. Failed commands and other
+subsystems keep their original results.
+
 ## NPC factions a regular node loads: the World Authority's (#1365)
 
 Vanilla founds every `IsDefault` faction of the definitions (mods such as MES and its packs) that the world lacks, at
@@ -518,7 +534,11 @@ What makes the rows as durable as partition saves were:
 - **Final saves at a clean stop.** A Closed node writes a durable save of every unit it simulates,
   with the loose entities the unit adopted, and closes their grids and those entities before it
   reports Empty. It waits while a regroup is on its way, so a merge or split the Registry took is
-  in the units' final state, and starts no unit pass once the final saves began. `ShutdownDirtyState` lists a unit as `unit:N`
+  in the units' final state, and starts no unit pass once the final saves began. A unit still
+  resuming, or one that became live after the pass (a reassignment, a flip that completed since),
+  gets its own pass once its grids are there. The Registry answers Empty with 503 ("not yet") while
+  the node owns a unit at the row's epoch that it has not saved there, or a flip into it is
+  pending (`UnitsHoldingEmpty`, NodeLifecycle U-F1); the drain asks again. `ShutdownDirtyState` lists a unit as `unit:N`
   until its owner has saved it at its current epoch after the stop began. The clean-shutdown
   marker and the CleanShutdown snapshot carry the units' epochs and stamps; a start whose unit
   rows do not match the marker is a Recovery start, not a Warm one.

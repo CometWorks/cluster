@@ -792,6 +792,8 @@ def format_node_line(node: dict, now: float | None = None) -> str:
     state = node.get("state") or "?"
     line = (f"  {position:<2} {node.get('node', '?'):<7} @{node.get('host', '?')} pid {pid if pid else '?'}"
             f" age {fmt_age(node.get('ageSeconds')):<5} {state:<8} {node.get('partitions') or 0:>2} partitions")
+    if node.get("units") is not None:  # units=v1 (SE-2945)
+        line += f" {node['units']} units"
     if state not in ("Spare", "Starting") and node.get("clients") is not None:
         line += f" {node['clients']} clients"
     stop = node.get("stop")

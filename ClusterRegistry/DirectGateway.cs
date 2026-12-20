@@ -605,6 +605,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             _registry.RegionLinkHosts = GatewayRegistry.RegionLinkHostsFrom(options.RegionRelays);
             // SE-2931: rotation keeps a node's place in its region by the region tier's own lookup.
             _registry.NodeRegion = RegionOfNode;
+            // SE-2943: a saved body loads in its player's region.
+            _registry.ClientRegion = id =>
+                IngressRegionOf(id) ?? PlayerRegionsStore.HomeOf(id, _options.Region);
             // SE-2235: a source held for an unreachable target waits at least the longest region link hold.
             if (_registry.RegionLinkHosts.Count != 0)
                 HeldSourceFloor = TimeSpan.FromSeconds(
@@ -948,6 +951,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             IsBackground = true,
         };
         _automaticThread.Start();
+        StartUnitControl();
     }
 
     /// <summary>SE-2237: how long the target holds an adopt-ready request for a client that is not ready yet.</summary>
@@ -1081,7 +1085,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     ReconcileHandovers().GetAwaiter().GetResult();
                 CollectSaveCatalog();
                 _registry?.SweepHandoverBlocks();
-                if (!_automaticSuspended && _registry?.MaintenanceId == null)
+                // SE-2943: with partitions off the unit loop does this pass's work (DirectGateway.UnitControl.cs).
+                if (!_automaticSuspended && _registry?.MaintenanceId == null && PartitionsOnNow)
                 {
                     ServedNode[] served = ServedNodes();
                     // T-0296 r4: a node that does not answer no longer ends the pass for every other node (CollectReports).
@@ -1862,7 +1867,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     else
                         DrainClosedNodes(reports);
                 }
-                else if (_registry?.HasOffline == true)
+                else if (_registry?.HasOffline == true && PartitionsOnNow)
                 {
                     // Automatic handovers are suspended, but offline partitions still have to come back
                     // when somebody approaches them: gather the reports for the wake pass alone.
@@ -14426,6 +14431,21 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 using var memory = new System.IO.MemoryStream();
                 context.Request.InputStream.CopyTo(memory);
                 byte[] all = memory.ToArray();
+                // SE-2943: a parked unit's grid boxes come last, JSON, their length in boxes=.
+                double[][]? gridBoxes = null;
+                if (
+                    int.TryParse(
+                        context.Request.QueryString["boxes"],
+                        CultureInfo.InvariantCulture,
+                        out int boxBytes
+                    )
+                    && boxBytes > 0
+                    && boxBytes <= all.Length
+                )
+                {
+                    gridBoxes = UnitRestPlacement.ParseGridBoxes(all[^boxBytes..]);
+                    all = all[..^boxBytes];
+                }
                 // SE-2880: a parked unit's offline profiles follow the body, their length in profiles=.
                 int profileBytes = int.TryParse(
                     context.Request.QueryString["profiles"],
@@ -14458,7 +14478,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         profileBytes > 0 ? all[(all.Length - profileBytes)..] : null,
                         sphere,
                         // SE-2893: a periodic save says durable=0 and is committed with the next flush.
-                        context.Request.QueryString["durable"] != "0"
+                        context.Request.QueryString["durable"] != "0",
+                        // SE-2943: a parked unit's box and rest flags.
+                        context.Request.QueryString["box"]
+                            is { } box
+                            ? new UnitRestFacts(
+                                [
+                                    .. box.Split(',')
+                                        .Select(v => double.Parse(v, CultureInfo.InvariantCulture)),
+                                ],
+                                context.Request.QueryString["rest"] == "1",
+                                context.Request.QueryString["static"] == "1",
+                                gridBoxes
+                            )
+                            : null
                     );
                 }
                 catch (UnitEndedException ended)
@@ -14980,6 +15013,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     // a handful of rows; IsRetired is an O(1) index lookup since 3bac425.
                     partitions = _registry.PartitionsReport(summary),
                     partitionCounts = summary ? _registry.PartitionCounts() : null,
+                    units = AdminUnitCounts(),
                     handovers = _registry.Incomplete(),
                     handoverBlocked = _registry.HandoverBlocks(),
                     // T-0296: runtime invariant audit (duplicate copies, abandoned partitions), Docs/ConcurrencyReview.md 8.

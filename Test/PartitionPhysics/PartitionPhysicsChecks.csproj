@@ -8,6 +8,8 @@
   <ItemGroup>
     <ProjectReference Include="../../ClusterNodePlugin/ClusterNodePlugin.csproj" AdditionalProperties="RunPostBuildEvent=Never" />
     <Reference Include="Sandbox.Game" HintPath="$(Dedicated64Dir)Sandbox.Game.dll" Private="False" />
+    <Reference Include="VRage.Game" HintPath="$(Dedicated64Dir)VRage.Game.dll" Private="False" />
+    <Reference Include="VRage" HintPath="$(Dedicated64Dir)VRage.dll" Private="False" />
     <Reference Include="VRage.Math" HintPath="$(Dedicated64Dir)VRage.Math.dll" Private="False" />
     <Reference Include="VRage.Library" HintPath="$(Dedicated64Dir)VRage.Library.dll" Private="False" />
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">

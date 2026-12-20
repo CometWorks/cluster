@@ -4,7 +4,9 @@
 (* node process each see it: registration and epochs, the two heartbeats,  *)
 (* the node lease and the partition lease, lease expiry, fencing of a node *)
 (* the Registry gave up on, close and drain, and the slot's respawn.       *)
-(* One partition stands for everything a node owns.                        *)
+(* One partition stands for everything a node owns. With Units the one    *)
+(* thing is a unit row instead (SE-2943): it lives on its owner node's     *)
+(* lease, the sweep reassigns it, and a Closed node final-saves it.        *)
 (*                                                                         *)
 (* README.md in this folder maps every variable and action to the design   *)
 (* documents and to the code, and lists what is left out.                  *)
@@ -22,13 +24,24 @@ CONSTANTS
     MaxSpawnFails,      \* spawns that fail before the node registers
     MaxCloses,          \* nodes closed by a rotation, a drain or an operator
     MaxStalls,          \* long passes that hold the Registry's lock (SE-2298)
-    MaxGen              \* state constraint: the partition's generation stays at or below this
+    MaxGen,             \* state constraint: the partition's generation stays at or below this
+    Units,              \* SE-2943: the node owns a unit row, not a partition (partitions.enabled
+                        \* false): no claim, no partition lease, no drain release
+    ReassignActive,     \* SE-2943: ReassignTarget picks among Active regular nodes only. FALSE:
+                        \* the owner before the last flip first if it is not lost, Closed included
+    EmptyHolds,         \* Proposed (SE-2943): a node holds its simulation once it posted Empty, as a
+                        \* fenced one does. FALSE: only the lease and a 409 hold it
+    EmptyWaitsResume    \* SE-2943 (U-F1): the Registry refuses Empty (503, not yet) while the node owns
+                        \* the unit at the row's epoch and has not saved it, and the final pass waits
+                        \* for a resume in progress. FALSE: Empty while the resume runs
 
 ASSUME /\ TTL \in Nat /\ TTL >= 2
        /\ MaxCrashes \in Nat /\ MaxFaults \in Nat /\ MaxStallKills \in Nat /\ MaxCuts \in Nat
        /\ MaxGatewayCrashes \in Nat /\ MaxSpawnFails \in Nat /\ MaxCloses \in Nat
        /\ MaxStalls \in Nat
        /\ MaxGen \in Nat
+       /\ Units \in BOOLEAN /\ ReassignActive \in BOOLEAN /\ EmptyHolds \in BOOLEAN
+       /\ EmptyWaitsResume \in BOOLEAN
 
 VARIABLES
     rnode,      \* Registry: node -> its row: epoch, state and the age of its lease
@@ -46,16 +59,21 @@ VARIABLES
                 \* or "stalled" (game thread)
     recheck,    \* node -> its game thread ran on after a long stall and no heartbeat answered since
     link,       \* node -> its link to the Gateway is up
+    uprev,      \* Units: the unit row's Previous (node, epoch); NoNode without Units, which keeps the node
+                \* symmetry of the partition runs
+    held,       \* Units: node -> the unit epoch at which it last held the unit's grids, 0 if none
     crashes, faults, stallKills, cuts, gwCrashes, spawnFails, closes, stalls  \* budgets used
 
 vars == <<rnode, rpart, gwUp, stall, backoff, proc, epoch, live, claim, hold, quiet, mode, recheck,
-          link, crashes, faults, stallKills, cuts, gwCrashes, spawnFails, closes, stalls>>
+          link, uprev, held, crashes, faults, stallKills, cuts, gwCrashes, spawnFails, closes, stalls>>
 
 NoNode == "no node"
 Unowned(g) == [node |-> NoNode, epoch |-> 0, gen |-> g, age |-> 0]
 
 RegStates == {"None", "Active", "Closed", "Empty", "Dead"}
-ProcStates == {"Down", "Starting", "Up", "Closed", "Exiting"}
+\* Exiting: fenced (a 409), exit requested. Leaving (Units): reported Empty, exit requested, not fenced.
+ProcStates == {"Down", "Starting", "Up", "Closed", "Exiting", "Leaving"}
+Quitting == {"Exiting", "Leaving"}
 Registered == {"Up", "Closed"}      \* the process runs its loops
 Alive(n) == proc[n] # "Down"
 
@@ -99,13 +117,37 @@ Serving == gwUp /\ stall = 0
 \* The node can reach the Registry.
 Reach(n) == link[n] /\ Serving
 
+\* Units (SE-2943). UnitNodeLost: the node's row is at another epoch, Dead or Empty. rn is a map of
+\* node rows, so that the sweep can ask after its own verdicts.
+UnitLostIn(rn, n, e) == rn[n].epoch # e \/ rn[n].state \in {"None", "Dead", "Empty"}
+UnitOwnerLostIn(rn) == Units /\ rpart.node # NoNode /\ UnitLostIn(rn, rpart.node, rpart.epoch)
+UnitOwnerLost == UnitOwnerLostIn(rnode)
+\* ReassignTarget, asked inside the sweep after it declared the lapsed nodes Dead. With
+\* ReassignActive the candidates are the Active nodes; which of them comes first (the previous owner,
+\* the region, a host with a save copy, the fewest units) is a choice here. Without it the owner before
+\* the last flip comes first whenever it is not lost, Closed included.
+ActiveIn(rn) == {n \in Nodes : rn[n].state = "Active" /\ rn[n].age < TTL}
+PrevOkIn(rn) == /\ rn[uprev.node].epoch = uprev.epoch /\ rn[uprev.node].age < TTL
+                /\ rn[uprev.node].state \in {"Active", "Closed"}
+CandidatesIn(rn) == IF ~ReassignActive /\ PrevOkIn(rn) THEN {uprev.node} ELSE ActiveIn(rn)
+\* ReconcileUnits: a lost owner's unit goes to a candidate at the next unit epoch, in the same pass.
+\* Without a candidate the row stays until a sweep finds one.
+ReconcileUnits(rn) ==
+    IF UnitOwnerLostIn(rn) /\ CandidatesIn(rn) # {}
+       THEN \E t \in CandidatesIn(rn) :
+                rpart' = [node |-> t, epoch |-> rn[t].epoch, gen |-> rpart.gen + 1, age |-> 0]
+       ELSE rpart' = rpart
+
 -----------------------------------------------------------------------------
 (* Node reads *)
 
 \* SE-2340 (F1): the node holds its simulation once its ownership heartbeat went unanswered for one
 \* tick less than the lease the answer named (LeaseSelfFence), after a game-thread stall until a
 \* heartbeat sent after it is answered, and from a 409 until it exits. Checked on every frame.
-SelfFenced(n) == quiet[n] >= TTL - 1 \/ recheck[n] \/ proc[n] = "Exiting"
+\* SE-2943: a node that reported Empty (Leaving) holds only with EmptyHolds; in the code its lease does,
+\* TTL - 1 after its last answered heartbeat, since its ownership heartbeat loop has ended.
+SelfFenced(n) == \/ quiet[n] >= TTL - 1 \/ recheck[n] \/ proc[n] = "Exiting"
+                 \/ proc[n] = "Leaving" /\ EmptyHolds
 
 \* The node advances a live copy of the partition.
 Simulating(n) == Alive(n) /\ mode[n] \notin {"frozen", "stalled"} /\ live[n] > 0 /\ ~SelfFenced(n)
@@ -120,6 +162,7 @@ Stopped(n) ==
     /\ quiet' = [quiet EXCEPT ![n] = 0]
     /\ mode' = [mode EXCEPT ![n] = "ok"]
     /\ recheck' = [recheck EXCEPT ![n] = FALSE]
+    /\ held' = [held EXCEPT ![n] = 0]
 
 Budgets == <<crashes, faults, stallKills, cuts, gwCrashes, spawnFails, closes, stalls>>
 
@@ -142,13 +185,14 @@ Punctual(n) ==
 \* shields every lease for one TTL (GatewayStart). They age while a long pass holds the lock, too.
 Tick ==
     /\ \A n \in Nodes : Punctual(n)
-    /\ quiet' = [n \in Nodes |-> IF proc[n] \in Registered \cup {"Exiting"}
+    /\ quiet' = [n \in Nodes |-> IF proc[n] \in Registered \cup Quitting
                                     THEN Min(TTL, quiet[n] + 1) ELSE quiet[n]]
     /\ IF gwUp
           THEN /\ rnode' = [n \in Nodes |->
                               IF Leased(n) THEN [rnode[n] EXCEPT !.age = Min(TTL, @ + 1)]
                               ELSE rnode[n]]
-               /\ rpart' = IF rpart.node # NoNode
+               \* A unit has no lease of its own: it lives on its owner node's lease.
+               /\ rpart' = IF rpart.node # NoNode /\ ~Units
                               THEN [rpart EXCEPT !.age = Min(TTL, @ + 1)] ELSE rpart
           ELSE UNCHANGED <<rnode, rpart>>
     /\ stall' = IF stall > 0 THEN Min(TTL + 1, stall + 1) ELSE 0
@@ -194,7 +238,7 @@ Register(n) ==
 \* The process leaves by itself: a fenced node discards what it owns without saving, an Empty node
 \* has nothing left. The exit watchdog bounds both.
 Exit(n) ==
-    /\ proc[n] = "Exiting" /\ mode[n] # "frozen"
+    /\ proc[n] \in Quitting /\ mode[n] # "frozen"
     /\ Stopped(n)
     /\ UNCHANGED <<rnode, rpart, gwUp, stall, backoff, link>>
     /\ UNCHANGED Budgets
@@ -228,11 +272,17 @@ PBeat(n) ==
                    reported == {live[n], claim[n]} \ {0}
                    keepLive == mine
                    keepClaim == mine /\ rpart.gen = claim[n]
+                   \* Units: the answer's unit decision names the owner at the unit epoch. The owner
+                   \* resumes a unit it does not hold (claim stands for the resume in progress); a node
+                   \* that is not the owner closes its copy (GhostGrids.ReconcileUnit).
+                   \* SE-2939's HeldGuard: never again at an epoch whose grids it held (Held).
+                   resume == mine /\ live[n] # rpart.gen /\ held[n] # rpart.gen
                IN  /\ rnode' = [rnode EXCEPT ![n].age = 0]
-                   /\ rpart' = IF mine /\ rpart.gen \in reported
+                   /\ rpart' = IF mine /\ rpart.gen \in reported /\ ~Units
                                   THEN [rpart EXCEPT !.age = 0] ELSE rpart
                    /\ live' = [live EXCEPT ![n] = IF keepLive THEN @ ELSE 0]
-                   /\ claim' = [claim EXCEPT ![n] = IF keepClaim THEN @ ELSE 0]
+                   /\ claim' = [claim EXCEPT ![n] = IF Units /\ resume THEN rpart.gen
+                                                    ELSE IF keepClaim THEN @ ELSE 0]
                    /\ hold' = [hold EXCEPT ![n] = FALSE]
                    /\ quiet' = [quiet EXCEPT ![n] = 0]
                    /\ recheck' = [recheck EXCEPT ![n] = FALSE]
@@ -266,16 +316,20 @@ BeatTimeout(n) ==
 
 \* ExpireLeases, one pass under the lock: every node whose lease lapsed is Dead, and the row is
 \* released at the next generation when its owner is one of them or its own lease lapsed.
+\* Units: ReconcileUnits runs at the end of the same pass and reassigns a lost owner's unit, a Dead
+\* owner's as well as an Empty one's; it runs in every pass, so the sweep is enabled when it would act.
 Sweep ==
     LET dead == {n \in Nodes : Lapsed(n)}
-        release == /\ rpart.node # NoNode
+        rn == [n \in Nodes |-> IF n \in dead THEN [rnode[n] EXCEPT !.state = "Dead"] ELSE rnode[n]]
+        release == /\ ~Units /\ rpart.node # NoNode
                    /\ \/ rpart.node \in dead /\ rnode[rpart.node].epoch = rpart.epoch
                       \/ rpart.age >= TTL
+        reassign == UnitOwnerLostIn(rn) /\ CandidatesIn(rn) # {}
     IN  /\ Serving
-        /\ dead # {} \/ release
-        /\ rnode' = [n \in Nodes |-> IF n \in dead THEN [rnode[n] EXCEPT !.state = "Dead"]
-                                     ELSE rnode[n]]
-        /\ rpart' = IF release THEN Released(rpart) ELSE rpart
+        /\ dead # {} \/ release \/ reassign
+        /\ rnode' = rn
+        /\ IF Units THEN ReconcileUnits(rn)
+                    ELSE rpart' = IF release THEN Released(rpart) ELSE rpart
         /\ UNCHANGED <<gwUp, stall, backoff, proc, epoch, live, claim, hold, quiet, mode, recheck, link>>
         /\ UNCHANGED Budgets
 
@@ -291,7 +345,8 @@ StallKill(n) ==
     /\ stallKills < MaxStallKills
     /\ stallKills' = stallKills + 1
     /\ rnode' = [rnode EXCEPT ![n].state = "Dead"]
-    /\ rpart' = IF OwnedBy(n, rnode[n].epoch) THEN Released(rpart) ELSE rpart
+    /\ IF Units THEN ReconcileUnits(rnode')
+                ELSE rpart' = IF OwnedBy(n, rnode[n].epoch) THEN Released(rpart) ELSE rpart
     /\ UNCHANGED <<gwUp, stall, backoff, proc, epoch, live, claim, hold, quiet, mode, recheck, link>>
     /\ UNCHANGED <<crashes, faults, cuts, gwCrashes, spawnFails, closes, stalls>>
 
@@ -313,6 +368,7 @@ CloseNode(n) ==
 \* A node may hold its recovery claims back (at capacity; its voxel replica behind the World
 \* Authority, SE-2326, for a bounded time). Claim carries no fairness, so that is a behavior here.
 Claim(n) ==
+    /\ ~Units
     /\ proc[n] = "Up" /\ mode[n] # "frozen" /\ Reach(n)
     /\ claim[n] = 0
     /\ ActiveAt(n, epoch[n])
@@ -326,11 +382,15 @@ Claim(n) ==
 \* The game thread loads the claimed partition from its newest save. Entities it still has from
 \* an older copy are kept and adopted (create-if-absent). Until the load completes the node saves
 \* nothing of the partition, refuses its capture and reports the claim without members (SE-2311).
+\* Units: the resume (GhostGrids.Resume) runs on its own and builds the grids when its save arrives,
+\* also on a node that has reported Empty meanwhile: the final pass skips a unit with no grids yet.
 Load(n) ==
-    /\ proc[n] \in Registered /\ mode[n] = "ok"
+    /\ proc[n] \in Registered \/ (Units /\ proc[n] = "Leaving")
+    /\ mode[n] = "ok"
     /\ claim[n] > 0
     /\ live' = [live EXCEPT ![n] = claim[n]]
     /\ claim' = [claim EXCEPT ![n] = 0]
+    /\ held' = IF Units THEN [held EXCEPT ![n] = claim[n]] ELSE held
     /\ UNCHANGED <<rnode, rpart, gwUp, stall, backoff, proc, epoch, hold, quiet, mode, recheck, link>>
     /\ UNCHANGED Budgets
 
@@ -344,6 +404,7 @@ SaveAccepted(n) ==
 \* the fenced-orphan purge closes it. Only a refusal for ownership counts: a SaveId that is
 \* catalogued with other content is refused too, and the node moves on to a free number (SE-2345).
 SaveRefused(n) ==
+    /\ ~Units
     /\ proc[n] \in Registered /\ mode[n] = "ok" /\ Reach(n)
     /\ live[n] > 0
     /\ ~SaveAccepted(n)
@@ -353,6 +414,7 @@ SaveRefused(n) ==
 
 \* A Closed node saves its partition a last time and releases it unowned (ReleasePartition).
 DrainRelease(n) ==
+    /\ ~Units
     /\ proc[n] = "Closed" /\ mode[n] = "ok" /\ Reach(n)
     /\ live[n] > 0
     /\ Accepted(n, epoch[n]) /\ rnode[n].state # "Dead"
@@ -364,13 +426,31 @@ DrainRelease(n) ==
 
 \* MarkEmpty, posted by the ownership heartbeat loop of a Closed node that holds nothing. A refusal
 \* (the Registry still has a row for the node) is a 409 on that loop, which fences the node.
+\* Units: the node posts it once its final pass took every simulated unit (FinalSaveUnit), and the next
+\* sweep reassigns them. Without EmptyWaitsResume it posts whether or not a resume is still in progress,
+\* and the Registry does not ask about units. With it the pass waits for the resume (claim stands for
+\* it), and the Registry answers "not yet" (503: no change, no fence) while the node owns the unit at the
+\* row's epoch without having held its grids there: the final save of that epoch is not in. An accepted
+\* report ends the ownership heartbeat loop and requests the exit, without a fence.
 MarkEmpty(n) ==
     /\ proc[n] = "Closed" /\ mode[n] = "ok" /\ Reach(n)
-    /\ live[n] = 0 /\ claim[n] = 0
-    /\ rnode' = IF Accepted(n, epoch[n]) /\ rnode[n].state = "Closed" /\ ~OwnedBy(n, epoch[n])
-                   THEN [rnode EXCEPT ![n].state = "Empty"] ELSE rnode
-    /\ proc' = [proc EXCEPT ![n] = "Exiting"]
+    /\ live[n] = 0 /\ ((Units /\ ~EmptyWaitsResume) \/ claim[n] = 0)
+    /\ ~(Units /\ EmptyWaitsResume /\ Accepted(n, epoch[n]) /\ OwnedBy(n, epoch[n])
+         /\ held[n] # rpart.gen)
+    /\ LET ok == /\ Accepted(n, epoch[n]) /\ rnode[n].state = "Closed"
+                 /\ (Units \/ ~OwnedBy(n, epoch[n]))
+       IN  /\ rnode' = IF ok THEN [rnode EXCEPT ![n].state = "Empty"] ELSE rnode
+           /\ proc' = [proc EXCEPT ![n] = IF Units /\ ok THEN "Leaving" ELSE "Exiting"]
     /\ UNCHANGED <<rpart, gwUp, stall, backoff, epoch, live, claim, hold, quiet, mode, recheck, link>>
+    /\ UNCHANGED Budgets
+
+\* Units (GhostGrids.FinalPass): a Closed node takes the final state of a unit it simulates, closes its
+\* grids and writes the save. The pass repeats while a save is out, so it may come at any time.
+FinalSaveUnit(n) ==
+    /\ Units /\ proc[n] = "Closed" /\ mode[n] = "ok"
+    /\ live[n] > 0
+    /\ live' = [live EXCEPT ![n] = 0]
+    /\ UNCHANGED <<rnode, rpart, gwUp, stall, backoff, proc, epoch, claim, hold, quiet, mode, recheck, link>>
     /\ UNCHANGED Budgets
 
 -----------------------------------------------------------------------------
@@ -490,9 +570,10 @@ RegistryStallEnd ==
 
 -----------------------------------------------------------------------------
 
-\* A serving cluster: every node registered at epoch 1, one of them owns the partition.
+\* A serving cluster: every node registered at epoch 1, one of them owns the partition. Units: the unit
+\* may have come to its owner by a flip from any node (its Previous), at epoch 1 too.
 Init ==
-    \E o \in Nodes :
+    \E o \in Nodes : \E p \in IF Units THEN Nodes ELSE {NoNode} :
         /\ rnode = [n \in Nodes |-> [epoch |-> 1, state |-> "Active", age |-> 0]]
         /\ rpart = [node |-> o, epoch |-> 1, gen |-> 1, age |-> 0]
         /\ live = [n \in Nodes |-> IF n = o THEN 1 ELSE 0]
@@ -507,18 +588,26 @@ Init ==
         /\ mode = [n \in Nodes |-> "ok"]
         /\ recheck = [n \in Nodes |-> FALSE]
         /\ link = [n \in Nodes |-> TRUE]
+        /\ uprev = [node |-> p, epoch |-> IF Units THEN 1 ELSE 0]
+        /\ held = [n \in Nodes |-> IF Units /\ n = o THEN 1 ELSE 0]
         /\ crashes = 0 /\ faults = 0 /\ stallKills = 0 /\ cuts = 0 /\ gwCrashes = 0
         /\ spawnFails = 0 /\ closes = 0
 
+\* The node steps that change what it holds (held); every other step keeps it.
+NodeHolds(n) == Load(n) \/ Exit(n) \/ Kill(n) \/ Crash(n)
+
 NodeNext(n) ==
-    \/ Spawn(n) \/ SpawnFail(n) \/ BackoffElapsed(n) \/ Register(n) \/ Exit(n) \/ Kill(n)
+    \/ Spawn(n) \/ SpawnFail(n) \/ BackoffElapsed(n) \/ Register(n)
     \/ PBeat(n) \/ LBeat(n) \/ BeatTimeout(n)
     \/ StallKill(n) \/ CloseNode(n)
-    \/ Claim(n) \/ Load(n) \/ SaveRefused(n) \/ DrainRelease(n) \/ MarkEmpty(n)
-    \/ Crash(n) \/ Freeze(n) \/ BeatStick(n) \/ GameStall(n) \/ Resume(n) \/ LinkCut(n) \/ LinkRestore(n)
+    \/ Claim(n) \/ SaveRefused(n) \/ DrainRelease(n) \/ MarkEmpty(n) \/ FinalSaveUnit(n)
+    \/ Freeze(n) \/ BeatStick(n) \/ GameStall(n) \/ Resume(n) \/ LinkCut(n) \/ LinkRestore(n)
 
-Next == Tick \/ Sweep \/ GatewayCrash \/ GatewayStart \/ RegistryStall \/ RegistryStallEnd
-        \/ \E n \in Nodes : NodeNext(n)
+Next == /\ \/ /\ \/ Tick \/ Sweep \/ GatewayCrash \/ GatewayStart \/ RegistryStall
+                 \/ RegistryStallEnd \/ \E n \in Nodes : NodeNext(n)
+              /\ UNCHANGED held
+           \/ \E n \in Nodes : NodeHolds(n)
+        /\ UNCHANGED uprev
 
 Spec == Init /\ [][Next]_vars
 
@@ -531,15 +620,19 @@ GenBound == rpart.gen <= MaxGen
 \* Liveness: time passes, the loops of the nodes, the Registry and the executor keep running, and
 \* an outage ends (a link comes back, a frozen process resumes, the Gateway is restarted). Crashes,
 \* cuts, freezes, kills and closes carry no fairness and are bounded by their constants.
+\* K: a step of an action that keeps what the node holds (Next adds the same).
+K(A) == A /\ UNCHANGED <<uprev, held>>
+H(A) == A /\ UNCHANGED uprev
 Fairness ==
-    /\ WF_vars(Tick) /\ WF_vars(Sweep) /\ WF_vars(GatewayStart) /\ WF_vars(RegistryStallEnd)
+    /\ WF_vars(K(Tick)) /\ WF_vars(K(Sweep)) /\ WF_vars(K(GatewayStart))
+    /\ WF_vars(K(RegistryStallEnd))
     /\ \A n \in Nodes :
-          /\ WF_vars(Spawn(n)) /\ WF_vars(BackoffElapsed(n)) /\ WF_vars(Register(n))
-          /\ WF_vars(Exit(n)) /\ WF_vars(Kill(n))
-          /\ WF_vars(PBeat(n)) /\ WF_vars(LBeat(n)) /\ WF_vars(BeatTimeout(n))
-          /\ WF_vars(Load(n)) /\ WF_vars(SaveRefused(n)) /\ WF_vars(DrainRelease(n))
-          /\ WF_vars(MarkEmpty(n))
-          /\ WF_vars(Resume(n)) /\ WF_vars(LinkRestore(n))
+          /\ WF_vars(K(Spawn(n))) /\ WF_vars(K(BackoffElapsed(n))) /\ WF_vars(K(Register(n)))
+          /\ WF_vars(H(Exit(n))) /\ WF_vars(H(Kill(n)))
+          /\ WF_vars(K(PBeat(n))) /\ WF_vars(K(LBeat(n))) /\ WF_vars(K(BeatTimeout(n)))
+          /\ WF_vars(H(Load(n))) /\ WF_vars(K(SaveRefused(n))) /\ WF_vars(K(DrainRelease(n)))
+          /\ WF_vars(K(MarkEmpty(n))) /\ WF_vars(K(FinalSaveUnit(n)))
+          /\ WF_vars(K(Resume(n))) /\ WF_vars(K(LinkRestore(n)))
 
 FairSpec == Spec /\ Fairness
 
@@ -561,6 +654,7 @@ TypeOK ==
     /\ mode \in [Nodes -> {"ok", "frozen", "stuck", "stalled"}]
     /\ recheck \in [Nodes -> BOOLEAN]
     /\ link \in [Nodes -> BOOLEAN]
+    /\ uprev.node \in Nodes \cup {NoNode} /\ held \in [Nodes -> Nat]
 
 \* S1. The row never names an incarnation the Registry has as Dead or Empty: every way to Dead
 \* releases the row in the same step, so nothing can be written under a dead epoch.
@@ -610,6 +704,18 @@ OneSimulating == Cardinality({n \in Nodes : Simulating(n)}) <= 1
 \* it. For configurations without cuts, faults and stall kills (README, "Properties").
 ReachableNotDead ==
     \A n \in Nodes : (proc[n] \in Registered /\ Current(n, epoch[n])) => rnode[n].state # "Dead"
+
+\* S1u (Units). OwnerNotDead's counterpart: a step that declares a node Dead (the sweep, a stall kill)
+\* never leaves the unit with a lost owner while a candidate could take it, and neither does any
+\* sweep (an Empty owner, a restarted one). Without a candidate the row waits for one.
+UnitHandedOver ==
+    [][(Sweep \/ \E n \in Nodes : rnode'[n].state = "Dead" /\ rnode[n].state # "Dead")
+          => ~(Units /\ UnitLostIn(rnode', rpart'.node, rpart'.epoch)
+                /\ CandidatesIn(rnode') # {})]_vars
+
+\* L6u (Units). A unit whose owner is lost gets an owner that is not, and the unit is simulated again.
+UnitFindsOwner == UnitOwnerLost ~> ~UnitOwnerLost
+UnitSimulated == []<>(\E n \in Nodes : Simulating(n))
 
 \* L1. A node whose lease lapsed (Suspect) heartbeats again or is declared Dead.
 SuspectResolves == \A n \in Nodes : Lapsed(n) ~> ~Lapsed(n)

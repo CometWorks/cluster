@@ -441,9 +441,13 @@ internal sealed partial class DirectGateway
         // SE-2913: a retiring node that still simulates units waits for them to move or unload (placement unloads its
         // idle ones and grants none to it), up to UnitDrainPatience. Closed earlier, the units froze until their lease
         // ran out: octahedron-ghosts 2026-12-19 22:56Z, local-node-0 closed with units it still owned.
+        // SE-2943: and for the bodies alone on it, which DrainBodiesAlone sends to the node's receiver.
+        DrainBodiesAlone(registry, reports, retiring);
         foreach (string node in retiring)
         {
-            int units = registry.Units().Count(row => !row.Offline && row.Owner.Node == node);
+            int units =
+                registry.Units().Count(row => !row.Offline && row.Owner.Node == node)
+                + BodiesAloneOn(registry, node).Length;
             if (units == 0)
             {
                 _retiringUnitsSince.Remove(node);
@@ -457,7 +461,7 @@ internal sealed partial class DirectGateway
             owning.Add(node);
             if (PassLogDue(_passFailureLogged, "units|" + node, DateTime.UtcNow))
                 Console.WriteLine(
-                    $"Scale: retiring node {node} owns nothing but still simulates {units} unit(s); it closes once they moved or unloaded"
+                    $"Scale: retiring node {node} owns nothing but still simulates {units} unit(s) or body(ies) alone; it closes once they moved or unloaded"
                 );
         }
         foreach (string node in registry.SettleRetiring(owning))
@@ -503,7 +507,9 @@ internal sealed partial class DirectGateway
             retiring.Count == 0
                 ? null
                 : CapacityWarning(
-                    reports.Sum(x => (double)x.Report.Partitions.Sum(p => p.SimLoadUs)),
+                    reports.Sum(x =>
+                        (double)x.Report.Partitions.Sum(p => p.SimLoadUs) + x.Report.UnitsLoadUs
+                    ),
                     reports.Count(x => !retiring.Contains(x.Node.Node)),
                     reports.All(x => x.Report.SimLoadSupported),
                     ScaleInMaxThreadShare

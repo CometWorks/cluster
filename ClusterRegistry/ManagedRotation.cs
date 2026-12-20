@@ -144,7 +144,7 @@ internal sealed partial class GatewayRegistry
         StartManagedRecycle(oldest, spare!, host, now, "rotation");
         Console.WriteLine(
             $"Rotation: recycling {oldest.Node} epoch={oldest.Epoch} after {Duration(age)} of serving "
-                + $"({OwnedPartitions(oldest.Node)} partition(s)); hot spare {spare!.Node} takes its place, its slot restarts as the spare"
+                + $"({OwnedText(oldest.Node)}); hot spare {spare!.Node} takes its place, its slot restarts as the spare"
         );
         return true;
     }
@@ -336,7 +336,7 @@ internal sealed partial class GatewayRegistry
                 }
             );
             Console.WriteLine(
-                $"Rotation: {recycle.Node} still owns {OwnedPartitions(recycle.Node)} partition(s) after "
+                $"Rotation: {recycle.Node} still owns {OwnedText(recycle.Node)} after "
                     + $"{Duration(now - recycle.StartedAt)}; closed, its own drain hands out the rest"
             );
             changed = true;

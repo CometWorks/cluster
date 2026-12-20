@@ -44,6 +44,10 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    checks next to them. One model the checks use gets a single convex hull without vertices, as the
                    crashed node's query had, and grids and asteroids sit at the broadphase corners. node-2 must live
                    through it, and the hull must be left out of the checks (CLUSTER_EMPTY_HULL_FIX=0: queried)
+  lobby-move       SE-2945: an operator makes the station (a medical room on it) the lobby: lobby-set moves it to the
+                   previewed site alone in its unit, confirmed by the unit's next save; the lobby reads unit, owner
+                   node-1 and the landing at the medical room. Unloaded by hand, the lobby unit is loaded again within
+                   seconds; node-1 killed, the lobby goes to node-2 and stays there
   placement-idle   SE-2881: with unit.placement on and no player anywhere, the Gateway unloads the unit after
                    unit.idleSeconds (5 s here); run it last, it unloads every unit of the run
 
@@ -59,8 +63,10 @@ import argparse
 import base64
 import json
 import os
+import re
 import sys
 import time
+import uuid
 from datetime import datetime, timezone
 
 import bench as bench_module
@@ -83,6 +89,7 @@ CASES = [
     "offline-refused",
     "kill-parked",
     "placement-pin",
+    "lobby-move",
     "keep-entity",
     "shadow-storm",
     "placement-idle",
@@ -159,6 +166,7 @@ class Case:
         rotor: bool = False,
         static: bool = True,
         offset: float = 0.0,
+        medbay: bool = False,
     ):
         self.bench = bench
         self.name = name
@@ -169,10 +177,11 @@ class Case:
             bench,
             N1,
             f"/shadow-test-spawn?x={self.x}&y=0&z=0&owner=0&rotor={int(rotor)}"
-            f"&static={int(static)}",
+            f"&static={int(static)}&medbay={int(medbay)}",
             "POST",
         )
         self.grid = spawned["grid"]
+        self.medbay = spawned.get("medbay", 0)
         if rotor:
             wait_until(
                 lambda: station(bench, N1, self.grid).get("groupGrids") == 2,
@@ -333,6 +342,247 @@ def last_runs(bench, name: str, grid: int) -> int:
 
 
 # ---------------------------------------------------------------------------- cases
+
+
+def admin(bench, path: str, method: str = "GET", body=None):
+    """The Gateway admin contract (/admin/v1); the answer's data."""
+    headers = {"Idempotency-Key": str(uuid.uuid4())} if method != "GET" else None
+    answer = bench.cluster._request(
+        method,
+        "/admin/v1" + path,
+        bench.cluster.config.gateway_control,
+        60,
+        body=body,
+        headers=headers,
+    )
+    return answer.get("data", answer) if isinstance(answer, dict) else answer
+
+
+def admin_unit(bench, unit: int) -> dict:
+    return next((u for u in admin(bench, "/units") if int(u["unit"]) == unit), {})
+
+
+def saved_after(save: dict | None, wall: float) -> bool:
+    """The unit's newest save was written after ``wall`` (epoch seconds)."""
+    written = (save or {}).get("writtenAt")
+    if not written:
+        return False
+    # .NET writes seven fraction digits; fromisoformat takes six
+    written = re.sub(r"(\.\d{6})\d+", r"\1", written.replace("Z", "+00:00"))
+    return datetime.fromisoformat(written).timestamp() > wall
+
+
+# SE-2945 lobby-move: placement on (it pins the lobby unit), no idle unload during the case, a unit save every 5 s (the
+# Gateway confirms a moved lobby station once its unit's save is newer than the move).
+LOBBY_CONFIG = {
+    "unit.placement": "true",
+    "unit.idleSeconds": "600",
+    "unit.saveSeconds": "5",
+    "unit.saveMaxSeconds": "5",
+}
+# The lobby worker looks every 3 s; the load itself takes a few more.
+LOBBY_AWAKE_SECONDS = 15
+
+
+def case_lobby_move(bench, case: Case) -> None:
+    bench.cluster.handover_config(LOBBY_CONFIG)
+    try:
+        lobby_move(bench, case)
+    finally:
+        bench.cluster.handover_config({key: CONFIG.get(key) for key in LOBBY_CONFIG})
+
+
+def lobby_move(bench, case: Case) -> None:
+    """SE-2945: an operator moves the lobby: the station of a unit of node-1, with a medical room, becomes the lobby."""
+    unit = case.grid
+    # The site search wants a place measured within 10 s of every online unit; the owners report them once placement is on
+    site = wait_until(
+        lambda: (s := admin(bench, "/lobby/site")).get("position") and s,
+        60,
+        "lobby-move: GET /lobby/site previews a site",
+    )
+    before = admin(bench, "/lobby")
+    moved_at = time.time()
+    started = admin(
+        bench, "/lobby", "PUT", {"expectedRevision": before["revision"], "gridId": unit}
+    )
+    operation = wait_until(
+        lambda: (o := admin(bench, "/operations/" + started["operationId"]))["state"]
+        != "Running"
+        and o,
+        180,
+        "lobby-move: the lobby-set operation ends",
+    )
+    took = time.time() - moved_at
+    lobby = admin(bench, "/lobby")
+    summary = admin_unit(bench, unit)
+    bench.record(
+        "lobby-move-set",
+        {
+            "site": site,
+            "before": before,
+            "operation": operation,
+            "seconds": round(took, 1),
+            "lobby": lobby,
+            "unit": summary,
+        },
+    )
+    result = operation.get("result") or {}
+    case.check(
+        f"lobby-set succeeded in {took:.1f} s",
+        operation["state"] == "Succeeded",
+        json.dumps(operation),
+    )
+    case.check(
+        "the result names the unit and partition 0",
+        result.get("unit") == str(unit) and result.get("partition") == "0",
+        json.dumps(result),
+    )
+    position = site["position"]
+    case.check(
+        "the station stands at the previewed site",
+        all(
+            abs(float(result.get(axis, "nan")) - position[axis]) <= 1 for axis in "xyz"
+        ),
+        json.dumps({"site": position, "result": result}),
+    )
+    case.check(
+        "the guest landing is the station's medical room",
+        result.get("spawnSelection") == "only"
+        and result.get("spawnBlockId") == str(case.medbay),
+        json.dumps({"medbay": case.medbay, "result": result}),
+    )
+    anchor = lobby.get("anchor") or {}
+    case.check(
+        "GET /lobby: the dedicated station in the unit, partition 0, owner node-1, assigned",
+        anchor.get("gridId") == unit
+        and anchor.get("unit") == unit
+        and anchor.get("partition") == 0
+        and anchor.get("dedicated") is True
+        and lobby.get("owner") == N1
+        and lobby.get("state") == "assigned",
+        json.dumps(lobby),
+    )
+    case.check(
+        "GET /units: the unit is the lobby",
+        summary.get("lobby") is True,
+        json.dumps(summary),
+    )
+    try:
+        spawn = wait_until(
+            lambda: admin(bench, "/lobby").get("spawn"),
+            30,
+            "lobby-move: GET /lobby reports the landing",
+        )
+    except Exception:  # noqa: BLE001 - recorded and checked below
+        spawn = None
+    bench.record(
+        "lobby-move-safezones",
+        {name: node(bench, name, "/block-test-safezones") for name in ("wa-1", N1, N2)},
+    )
+    case.check(
+        "GET /lobby: the owner reports the landing at the medical room (spawn)",
+        (spawn or {}).get("selection") == "only"
+        and ((spawn or {}).get("block") or {}).get("entityId") == case.medbay,
+        json.dumps(spawn),
+    )
+    case.check(
+        "GET /units: its newest save was written after the move",
+        saved_after(summary.get("save"), moved_at),
+        json.dumps({"movedAt": moved_at, "save": summary.get("save")}),
+    )
+    case.check(
+        "GET /units: placement pins the lobby unit to node-1",
+        summary.get("pin") == N1,
+        json.dumps(summary),
+    )
+
+    # An administrator unloads the lobby unit by hand: the lobby worker loads it again on its pin node
+    unload_at = time.time()
+    number = bench.cluster.post(f"/registry/units/unload?unit={unit}")["unload"]
+    states = []
+
+    def back():
+        r = row(bench, unit)
+        state = "offline" if r["Offline"] else "unloading" if r["Unload"] else "online"
+        if not states or states[-1][0] != state:
+            states.append((state, round(time.time() - unload_at, 1)))
+        return (
+            state == "online"
+            and any(s == "offline" for s, _ in states)
+            and units(bench, r["Owner"]["Node"], unit)["role"] == "sim"
+            and r
+        )
+
+    reloaded = wait_until(
+        back, 120, "lobby-move: the lobby unit is online again after the unload", 0.25
+    )
+    reloaded_at = time.time()
+    owner = reloaded["Owner"]["Node"]
+    case.owner_is(owner, timeout=60)
+    offline_at = next(t for s, t in states if s == "offline")
+    online_at = states[-1][1]
+    bench.record("lobby-move-unload", {"unload": number, "states": states})
+    case.check(
+        f"unloaded by hand ({number}), the lobby unit is loaded again within {LOBBY_AWAKE_SECONDS} s",
+        online_at - offline_at <= LOBBY_AWAKE_SECONDS,
+        f"offline at {offline_at} s, online on {owner} at {online_at} s: {json.dumps(states)}",
+    )
+    # A place measured after the reload, not the one from before the unload
+    placed = wait_until(
+        lambda: (d := admin(bench, f"/units/{unit}"))["summary"].get("place")
+        and d.get("placeAgeSeconds") is not None
+        and d["placeAgeSeconds"] < time.time() - reloaded_at
+        and d,
+        30,
+        "lobby-move: the reloaded unit reports its place",
+    )["summary"]["place"]
+    case.check(
+        "the reloaded station stands at the new site (its unit's save holds the move)",
+        sum((placed[axis] - position[axis]) ** 2 for axis in "xyz") ** 0.5 < 100,
+        json.dumps({"site": position, "place": placed}),
+    )
+    lobby = wait_until(
+        lambda: (l := admin(bench, "/lobby"))["state"] == "assigned" and l,
+        30,
+        "lobby-move: the lobby is assigned again",
+    )
+    case.check(
+        "GET /lobby after the reload: assigned, on node-1",
+        lobby.get("owner") == N1 and (lobby.get("anchor") or {}).get("unit") == unit,
+        json.dumps(lobby),
+    )
+
+    # node-1 dies and stays down until the lobby unit is on node-2 (restarted at once, it is back within the 6 s lease
+    # and takes the lost unit again); node-1 back, the lobby stays on node-2
+    killed_at = time.time()
+    bench.cluster.kill(slot=N1)
+    lobby = wait_until(
+        lambda: (l := admin(bench, "/lobby"))["owner"] == N2
+        and l["state"] == "assigned"
+        and l,
+        180,
+        "lobby-move: the lobby is assigned on node-2",
+    )
+    moved = time.time() - killed_at
+    case.owner_is(N2, timeout=60)
+    case.check(
+        f"node-1 killed, the lobby is assigned on node-2 after {moved:.1f} s",
+        (lobby.get("anchor") or {}).get("unit") == unit,
+        json.dumps(lobby),
+    )
+    bench.cluster.restart_node(N1)
+    wait_up(bench, N1)
+    time.sleep(10)
+    lobby, summary = admin(bench, "/lobby"), admin_unit(bench, unit)
+    bench.record(
+        "lobby-move-kill", {"seconds": round(moved, 1), "lobby": lobby, "unit": summary}
+    )
+    case.check(
+        "node-1 back, the lobby stays on node-2 (pinned there)",
+        lobby.get("owner") == N2 and summary.get("pin") == N2,
+        json.dumps({"lobby": lobby, "unit": summary}),
+    )
 
 
 def case_clean(bench, case: Case) -> None:
@@ -523,7 +773,10 @@ def case_two_flips(bench, case: Case) -> None:
 
 def restart(bench, name: str) -> None:
     bench.cluster.restart_node(name)
+    wait_up(bench, name)
 
+
+def wait_up(bench, name: str) -> None:
     # wait_node_log can match "Game ready" in the killed process's game log: the test routes answer only in the new one.
     def up():
         try:
@@ -983,7 +1236,13 @@ def run(bench, selected: list[str], credentials: bool = False) -> None:
     for index, name in enumerate(selected, start=1):
         print(f"--- case {name}", flush=True)
         try:
-            case = Case(bench, name, index, rotor=name == "offline")
+            case = Case(
+                bench,
+                name,
+                index,
+                rotor=name == "offline",
+                medbay=name == "lobby-move",
+            )
             globals()["case_" + name.replace("-", "_")](bench, case)
         except (
             Exception

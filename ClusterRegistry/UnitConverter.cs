@@ -55,7 +55,20 @@ internal sealed partial class GatewayRegistry
         bool Replace = false,
         string? Profiles = null,
         string? Respawns = null,
-        double[][]? Riders = null
+        double[][]? Riders = null,
+        double[]? Box = null,
+        double[][]? GridBoxes = null,
+        bool? AtRest = null,
+        bool Static = false
+    );
+
+    /// <summary>SE-2943's row fields of a format 1 unit to-units left as it was (boxes.jsonl).</summary>
+    private sealed record ConvertedBoxes(
+        long Unit,
+        double[] Box,
+        double[][] GridBoxes,
+        bool? AtRest,
+        bool Static
     );
 
     /// <summary>A character body to-units found: <c>Kind</c> seated (in <c>Seat</c>), aboard (rides a grid unit), lone
@@ -360,8 +373,17 @@ internal sealed partial class GatewayRegistry
                     Profiles = old.Profiles,
                     // A unit owned at the stop may have no sphere yet: to-units measured its grids.
                     Sphere = old.Sphere ?? unit.Sphere,
+                    Box = unit.Box,
+                    GridBoxes = unit.GridBoxes,
+                    AtRest = unit.AtRest,
+                    Static = unit.Static,
                 };
                 row.Sphere ??= unit.Sphere;
+                // SE-2943: the extended unit's boxes cover the grids it took.
+                row.Box = unit.Box;
+                row.GridBoxes = unit.GridBoxes;
+                row.AtRest = unit.AtRest;
+                row.Static = unit.Static;
                 replaced++;
                 continue;
             }
@@ -376,6 +398,12 @@ internal sealed partial class GatewayRegistry
                 Next = 2,
                 Offline = true,
                 Sphere = unit.Sphere,
+                // SE-2943: placement pairs units resting on each other by these; a row without grid boxes pairs with
+                // nothing.
+                Box = unit.Box,
+                GridBoxes = unit.GridBoxes,
+                AtRest = unit.AtRest,
+                Static = unit.Static,
                 RespawnPoints = UnitPoints(unit.Respawns, captured),
             };
             // A unit's resume credits the offline interval from the profiles of an offline save (SE-2880).
@@ -391,6 +419,10 @@ internal sealed partial class GatewayRegistry
                 Sha256 = sha256,
                 Profiles = unit.Profiles,
                 Sphere = unit.Sphere,
+                Box = unit.Box,
+                GridBoxes = unit.GridBoxes,
+                AtRest = unit.AtRest,
+                Static = unit.Static,
             };
             if (unit.Profiles != null)
                 withProfiles++;
@@ -403,6 +435,29 @@ internal sealed partial class GatewayRegistry
             }
             added++;
         }
+        // SE-2943: the format 1 units to-units kept as they were get their boxes on the row and on the newest save.
+        string boxesFile = Path.Combine(output, "boxes.jsonl");
+        foreach (string line in File.Exists(boxesFile) ? File.ReadLines(boxesFile) : [])
+        {
+            ConvertedBoxes boxes =
+                JsonSerializer.Deserialize<ConvertedBoxes>(line, ConvertJson)
+                ?? throw new InvalidDataException("Empty boxes line");
+            if (!state.Units.TryGetValue(boxes.Unit, out UnitRow? row))
+                throw new InvalidOperationException($"Unit {boxes.Unit} to box has no row");
+            row.Box = boxes.Box;
+            row.GridBoxes = boxes.GridBoxes;
+            row.AtRest = boxes.AtRest;
+            row.Static = boxes.Static;
+            if (state.UnitSaves.TryGetValue(boxes.Unit, out UnitSave? save))
+            {
+                save.Box = boxes.Box;
+                save.GridBoxes = boxes.GridBoxes;
+                save.AtRest = boxes.AtRest;
+                save.Static = boxes.Static;
+                state.UnitSaves.Touch(boxes.Unit);
+            }
+            state.Units.Touch(boxes.Unit);
+        }
         KeepLedgers(state, ledgers);
         ConvertedCharacter[] characters =
         [
@@ -414,19 +469,22 @@ internal sealed partial class GatewayRegistry
         ];
         (int rows, int clients, int unclaimed) = KeepCharacters(state, characters);
         int parked = ParkOwnedUnits(state);
+        int boxed = state.Units.Values.Count(row => row.GridBoxes is { Length: > 0 });
         (int partitions, int archived) = RetireAllPartitions(store, state);
 
         // A converted world's grids are all offline units: placement loads them near players.
         state.HandoverConfig["unit.placement"] = "true";
+        // SE-2943: and it runs on units alone: no partition comes back, and one that does is an error.
+        state.HandoverConfig[GatewayRegistry.PartitionsEnabledKey] = "false";
         int from = state.UnitFormat;
         state.UnitFormat = 2;
         store.Write(state);
         store.Checkpoint();
         Console.WriteLine(
             $"applied (unit format {from} -> 2): {added} offline units added ({withProfiles} with offline profiles, "
-                + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, {parked} owned units parked, "
+                + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, {parked} owned units parked, {boxed}/{state.Units.Count} units with grid boxes, "
                 + $"{characters.Length} bodies, {rows} character rows of {clients} clients ({state.CharacterSaves.Count} bodies alone; {unclaimed} bodies no client names), {partitions} partition rows removed, "
-                + $"{archived} partition saves archived, unit.placement on"
+                + $"{archived} partition saves archived, unit.placement on, partitions.enabled false"
         );
         return 0;
     }

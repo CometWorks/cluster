@@ -138,7 +138,7 @@ internal sealed partial class ClusterControlServer
                 bool insertIntoScene =
                     (slot.Builder.PersistentFlags & MyPersistentEntityFlags2.InScene) != 0;
                 // As a handover import Adds: physics off before the Add, frozen after it (SE-2432).
-                Dictionary<long, DeferredBody> deferred =
+                Dictionary<MyEntity, DeferredBody> deferred =
                     stage.Freeze && ClusterConfig.GetBool("import.deferPhysics")
                         ? DeferPhysics(entity, slot.Builder, Hold(stage))
                         : null;

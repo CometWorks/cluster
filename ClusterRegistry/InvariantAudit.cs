@@ -194,6 +194,7 @@ internal sealed partial class GatewayRegistry
             partition =>
                 $"unowned, not recovering and not offline, with {SavesOf(partition).Count(Reachable)} reachable save(s), while serving nodes are up"
         );
+        AuditPartitionsOff(now);
     }
 
     /// <summary>

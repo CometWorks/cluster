@@ -1275,8 +1275,24 @@ internal sealed partial class PartitionPersistence
         bool fromCatalogSeed = string.IsNullOrWhiteSpace(
             Environment.GetEnvironmentVariable(SavesEnvironmentVariable)
         );
+        // SE-2943: a world on units alone has no partition seed. The world folder of a converted world still holds the
+        // catalog seed it was created with (the converter archives the partition saves the Registry knows, the seed
+        // lists the world's first ones), so every node start "refused" its entries as if something asked for them.
+        if (!PartitionManager.On && fromCatalogSeed)
+        {
+            MyLog.Default?.WriteLineAndConsole(
+                "[ClusterPlugin] catalog seed skipped: partitions are off, the world is on units (SE-2943)"
+            );
+            return;
+        }
         foreach (string path in AssignedPaths())
         {
+            // SE-2943: a partition save the launcher assigns is not loaded with partitions off.
+            if (!PartitionManager.On)
+            {
+                PartitionManager.Refused("loading the assigned partition save " + path);
+                continue;
+            }
             PartitionSaveFile.Parsed save;
             try
             {
@@ -2906,6 +2922,11 @@ internal sealed partial class PartitionPersistence
         }
         foreach ((ulong id, State state) in m_state.ToArray())
         {
+            if (!PartitionManager.On)
+            {
+                PartitionManager.Refused("the startup claim of partition " + id);
+                continue;
+            }
             long expectedGeneration = state.Generation - 1L;
             bool retriedAtRegistryGeneration = false;
             while (true)
@@ -3695,6 +3716,8 @@ internal sealed partial class PartitionPersistence
                         )
                         && BelowRecoveryCapacity()
                         && !m_closed
+                        // SE-2943: no recovery claim, directed offline loads included.
+                        && PartitionManager.On
                     )
                     {
                         try
@@ -4432,6 +4455,17 @@ internal sealed partial class PartitionPersistence
                         );
                         continue;
                     }
+                    if (!PartitionManager.On)
+                    {
+                        PartitionManager.Refused(
+                            "reporting the unregistered Final of partition "
+                                + entry.Partition
+                                + " at "
+                                + entry.Location
+                                + " (journal kept)"
+                        );
+                        continue;
+                    }
                     reports.Add(
                         new
                         {
@@ -4488,7 +4522,7 @@ internal sealed partial class PartitionPersistence
                             )
                             + verdict.GetProperty("Reason").GetString()
                     );
-                foreach (string journal in journals)
+                foreach (string journal in PartitionManager.On ? journals : [])
                     ClusterProtocol.UnregisteredFinals.MarkReported(journal);
                 return;
             }
@@ -4980,14 +5014,28 @@ internal sealed partial class PartitionPersistence
                         empty = false;
                     if (empty)
                     {
-                        Post(
-                                client,
-                                "/registry/nodes/empty?node="
-                                    + Uri.EscapeDataString(m_node)
-                                    + "&epoch="
-                                    + m_nodeEpoch.ToString(CultureInfo.InvariantCulture)
-                            )
-                            .Dispose();
+                        try
+                        {
+                            Post(
+                                    client,
+                                    "/registry/nodes/empty?node="
+                                        + Uri.EscapeDataString(m_node)
+                                        + "&epoch="
+                                        + m_nodeEpoch.ToString(CultureInfo.InvariantCulture)
+                                )
+                                .Dispose();
+                        }
+                        catch (HttpRequestException notYet)
+                            when (notYet.StatusCode == HttpStatusCode.ServiceUnavailable)
+                        {
+                            // SE-2943: a unit given to this node is not saved here yet; the final pass takes it.
+                            MyLog.Default?.WriteLineAndConsole(
+                                "[ClusterPlugin] drain: Empty not yet: "
+                                    + SecretRedactor.Redact(notYet.Message)
+                            );
+                            Thread.Sleep(1000);
+                            continue;
+                        }
                         MyLog.Default?.WriteLineAndConsole(
                             "[ClusterPlugin] drain finals registered; node Empty"
                         );
@@ -7998,6 +8046,14 @@ internal sealed partial class PartitionPersistence
         byte[] profiles = null
     )
     {
+        // SE-2943: no partition save. Refused as a full queue is: null, or an exception when the caller waits for a slot.
+        if (!PartitionManager.On)
+        {
+            PartitionManager.Refused(kind + " save of partition " + partition.Id);
+            if (waitForSlot)
+                throw new InvalidOperationException("PARTITIONS OFF: no partition save");
+            return null;
+        }
         State state = GetState(partition.Id);
         PendingSave pending;
         // The async tee queues from a worker while the periodic saver queues from the game thread;

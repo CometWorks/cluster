@@ -703,7 +703,7 @@ internal sealed partial class GatewayRegistry
         );
         Console.WriteLine(
             $"Node control: {record.Node} @{record.Host} forced ({(stop.Now ? "--now" : "drain deadline passed")}): "
-                + $"{OwnedPartitions(record.Node)} partition(s) go offline through its own drain"
+                + $"{OwnedText(record.Node)} go offline through its own drain"
         );
     }
 
