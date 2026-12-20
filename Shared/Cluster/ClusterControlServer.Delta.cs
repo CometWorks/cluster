@@ -1147,6 +1147,19 @@ internal static class DeltaAppliers
                         out VRage.Game.Components.MyComponentBase component
                     )
                     : container.TryGet(keyType, out component);
+            // SE-2916: a block's first custom data or mod storage adds the component; a new one takes the builder.
+            if (
+                !found
+                && data.Component is MyObjectBuilder_ModStorageComponent
+                && container
+                    is VRage.Game.Components.MyEntityComponentContainer { Entity: MyEntity holder }
+            )
+            {
+                Sandbox.Game.EntityComponents.MyModStorageComponent storage = new();
+                holder.Storage = storage;
+                storage.Deserialize(data.Component);
+                continue;
+            }
             if (!found)
                 throw new InvalidOperationException(
                     what + ": component " + data.TypeId + " is not on the live entity"

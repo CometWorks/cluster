@@ -48,11 +48,15 @@ flip (SE-2852) starts from.
   without blocks) and each block, and sends `POST /cluster/ghost-shadow` with what changed since the state the target
   acknowledged last: changed headers, changed and removed blocks, grids that left the unit. The first state, and any
   state after a refused or lost one, is a snapshot of everything.
-- **Apply.** The target upgrades its ghost of each grid in place to a shadow: it is built again once, from the
-  snapshot, with the source's entity ids and names, and from then on a state is applied to it with the handover
-  delta's appliers (`DeltaAppliers.Apply`): inventories, timers, mod storage and custom data, programmable block
-  storage, program and argument, battery charge, tank fill, text panel screens, names and switches. A change no applier covers (a block
-  added or removed, damage, an armor block) builds that grid again. The pose stays with the ghost feed.
+- **Apply.** The target upgrades its ghost of each grid in place to a shadow, and from then on a state is applied to
+  it with the handover delta's appliers (`DeltaAppliers.Apply`): inventories, timers, mod storage and custom data,
+  programmable block storage, program and argument, battery charge, tank fill, text panel screens, names and switches.
+  A full ghost of a unit already has the source's entity ids and names and remembers the builder it shows (SE-2916),
+  so the first state is applied to it as a delta on that builder. Any other ghost is built again once, from the
+  snapshot, with the source's ids and names. A block's first custom data or mod storage adds the storage component to
+  the live block. A change no applier covers (a block added or removed, damage, a changed armor block) builds that grid
+  again; an armor block whose bytes differ but whose fields don't counts as unchanged. The pose stays with the ghost
+  feed.
 - **Guard.** A state is taken only as the model's `OnDelta` allows (`UnitNodeState.OnDelta`): for a grant newer than
   any it refused or saw decided, and newer than the state it holds. The target answers 409 to anything else, and the
   owner's next state is a snapshot.
@@ -61,8 +65,8 @@ flip (SE-2852) starts from.
   and still tells when a state was taken. Shadows and auto-saves keep their stamps, so a node can start from the newest
   of its own copy, its shadow and the auto-save.
 - **End.** When the grant ends without a flip (the owner keeps the unit at a new epoch, and the Registry tells the
-  target), the target's shadow goes back to a plain ghost: it keeps its entity and the next detail pass may build it
-  again as a shell with fresh ids.
+  target), the target's shadow goes back to a plain ghost: it keeps its entity and the source's ids, and remembers the
+  shadow's last state for its next upgrade.
 
 Placement can withdraw a pending grant (`POST /registry/units/withdraw`, the model's `RegWithdraw`): the Registry
 probes the target as for a frozen unit, and the answer decides. "Not started" binds the target, the owner keeps the
@@ -101,16 +105,16 @@ the way the GhostFlip model validated it (`Models/GhostFlip`, README "Findings")
    unit: the relay doesn't move a player's input to another node yet.
 2. The owner announces "I release at wall time T", `flip.leadMs` ahead, and simulates on. The target's shadow acks
    that T (`POST /cluster/ghost-announce`).
-3. At T the owner stops only with the ack for that T. It takes the final state (the scripts' `Save()` runs), closes its
-   grids, sends the final state with the end marker on the shadow stream, and writes it as the unit's auto-save. The
+3. At T the owner stops only with the ack for that T. It takes the final state (the scripts' `Save()` runs), turns its
+   grids into ghosts of the target (see "Keeping the entity" below), sends the final state with the end marker on the shadow stream, and writes it as the unit's auto-save. The
    final state is a delta on the last state the target acknowledged, or a snapshot while a state is still on its way
    (or when the target answers that it holds another one). Without
    the ack it keeps the unit and announces again; after `flip.attempts` announcements it gives the grant back.
-4. The target starts on the end marker: it applies the final state to its shadow and builds the simulated grids from
-   it with the same ids. It tells the owner in its answer, and the Registry by reporting the role `sim` at the grant's
+4. The target starts on the end marker: it applies the final state to its shadow, and the shadow's entities become
+   the simulated grids. It tells the owner in its answer, and the Registry by reporting the role `sim` at the grant's
    epoch, which commits the grant.
-5. The owner drops its final state once the target started and the state is saved (decision 2), then shows the unit as
-   a ghost of the new owner.
+5. The owner drops its final state once the target started and the state is saved (decision 2). The ghosts it made at
+   T follow the new owner's feed from then on.
 
 **Frozen units.** A stopped owner that hasn't heard "started" within `flip.queryMs`, and a shadow with no state or end
 marker for that long (after an acked T, or since its last state), ask the Registry who owns the unit. While the grant is
@@ -127,6 +131,39 @@ closes the grids it simulates.
 saves, handover captures and offline unloads don't hold them. A partition whose last member became a unit grid is
 released like one whose last member was destroyed: an empty Final, then the Registry reaps the row. A recovery
 therefore can't load the grid again next to the unit.
+
+### Keeping the entity
+
+A client sees every grid entity its node replaces as a removal and a new grid, which it downloads again. Before SE-2916
+a round trip of a unit replaced the grid's entity three times on a node: the ghost became a shadow, the shadow became
+the simulated grid, and the simulated grid closed at T for a new ghost. A burst of flips near a player replaced about
+120 grids in 13 s. With `ghost.keepEntity` on (the default) a unit's grid keeps one entity on each node
+(`Shared/Cluster/GhostGrids.Keep.cs`):
+
+- **Sim to ghost.** At T the owner's grids become ghosts of the target in place: their bodies leave the Havok world,
+  the grids and blocks leave the update lists, the scripts stop (their storage is the one `Save()` just wrote), and
+  nothing is destructible or editable any more. Each ghost moves on from the pose and velocities it had at T until the
+  new owner's feed takes over.
+- **Ghost to shadow.** The first state is applied to the ghost as a delta (see "Apply" above).
+- **Shadow to sim.** The shadow's entity goes back into the Havok world at the final state's pose and velocities and
+  into the update lists. Its scripts are compiled and made again from their storage, as a build does, and resting
+  grids are kept asleep as for a build (`unit.keepAsleep`).
+- **Detail.** A ghost of a unit keeps the source's ids when a detail switch builds it again. A switch from the full grid
+  to the shell is held back while a player on the node is within sync range of the ghost.
+
+The grid is still built again where its entity can't be kept:
+
+- a change no applier covers, at the upgrade to a shadow or in a later state;
+- a ghost that is a shell, or whose blocks a hit changed, when it becomes a shadow;
+- a start from a unit of more than one grid (rotor, piston and wheel subgrids attach in their first update after a
+  build), a locked landing gear or connected connector, a pilot, or game logic that isn't the game's own, whose state
+  in memory the shadow doesn't follow. `GET /cluster/ghosts` counts these under `kept.rebuiltStarts`, by cause;
+- the switch from a shell to the full grid when a player comes within `ghost.weaponRangeMeters`;
+- a resume from the auto-save or from a stopped copy (frozen units, a reassigned unit).
+
+`GET /cluster/ghosts` counts what was kept under `kept`: stops, upgrades and starts in place, and held shell switches.
+The flip rig's `keep-entity` case counts the grid adds and removes on both nodes over four flips (`/entity-churn` of the
+test plugin).
 
 ## Hits on ghosts
 
@@ -177,9 +214,10 @@ Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record 
 
 1. **Watch.** The viewer fetches `GET /cluster/ghost-snapshot?grid=&detail=` from the source: the grid's builder
    (with its subgrids), gzip'd. Shell detail keeps only the blocks that touch open space outside the grid.
-2. **Install.** The viewer builds the grid with fresh entity ids, no names, nothing destructible or editable and no
-   pilot, disables the physics of the grid and its children before `MyEntities.Add`, and marks it `Save = false`. The
-   orchestrator patches keep the grid and its blocks out of every update list. The body still exists, so the client sees
+2. **Install.** The viewer builds the grid with fresh entity ids and no names (a unit's grid keeps the source's,
+   SE-2916), nothing destructible or editable and no pilot, disables the physics of the grid and its children before
+   `MyEntities.Add`, and marks it `Save = false`. The orchestrator patches keep the grid and its blocks out of every
+   update list. The body still exists, so the client sees
    the same pivot (centre of mass) a real grid has.
 3. **Subscribe.** Every 3 s the viewer posts the grids it ghosts to each source (`POST /cluster/ghost-subscribe`). A
    subscription lapses after `ghost.leaseSeconds`.
@@ -198,7 +236,7 @@ Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record 
    `ghost.maxExtrapolationMs` is held where it ends. A ghost at rest is placed once and left alone.
 6. **Detail.** With `detail=auto` (the default) the viewer builds the shell, and the full grid once an online player on
    this node comes within `ghost.weaponRangeMeters` (10 % hysteresis going back). The switch rebuilds the ghost from a
-   new snapshot without a gap.
+   new snapshot without a gap. The switch back to the shell waits while a player is within sync range (SE-2916).
 
 The ghost routes travel the peer channel `N12` (`ClusterNet.ChannelOf`), on the same node control endpoints
 cross-node IGC uses.
@@ -327,7 +365,9 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `ghost.shellPoseFrames` | 30 | the same for a shell ghost |
 | `ghost.childrenEvery` | 6 | a moving ghost's blocks that keep their own world matrix are moved every Nth pose move (each move when it comes to rest) |
 | `ghost.weaponRangeMeters` | 2000 | `auto` detail builds the full grid within this range of a player |
+| `ghost.keepEntity` | true | a unit's grid keeps its entity through ghost, shadow, sim and stop, and a full ghost within a player's sync range stays full (see "Keeping the entity") |
 | `ghost.testDelayMs`, `ghost.testJitterMs` | 0 | tests: hold each received feed batch back this long, normally distributed |
+| `ghost.testViewerAt` | (empty) | tests: `x,y,z` counts as a player at that point on every node, for the detail switches |
 | `ghost.sampleGrid` | 0 | tests: record the true (source) and ghost (viewer) position of this source grid every frame |
 | `shadow.intervalMs` | 1000 | the owner of a granted unit sends the target a state this often |
 | `unit.saveSeconds` | 120 | the owner looks at each unit this often and saves it when it changed (see above); 0 = no periodic saves |
@@ -358,7 +398,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | --- | --- | --- |
 | `POST /cluster/ghost-watch?source=node&grid=id[&detail=auto\|full\|shell]` | viewer, operator | ghost a grid of another node: `{grid, ghost, detail, blocks, snapshotBytes}` |
 | `DELETE /cluster/ghost-watch[?grid=id]` | viewer, operator | drop one ghost, or all of them |
-| `GET /cluster/ghosts[?reset=true][&samples=true]` | both | the ghosts, the subscribers, the shadow streams and shadows (`shadow`: `captureUs` and `encodeUs` of the owner, `bytesOut`/`bytesIn`, `applyUs`, `patched`, `rebuilt` with `rebuildCauses`, `unitSaves`), and counters since the last reset: `receiverUs`, `sourceUs` (game-thread time of each side), feed bytes, posts and records in and out, snapshot bytes, placements, rebuilds; `samples` adds `ghostSamples`/`truthSamples` of `ghost.sampleGrid` |
+| `GET /cluster/ghosts[?reset=true][&samples=true]` | both | the ghosts, the subscribers, the shadow streams and shadows (`shadow`: `captureUs` and `encodeUs` of the owner, `bytesOut`/`bytesIn`, `applyUs`, `patched`, `rebuilt` with `rebuildCauses`, `unitSaves`), and counters since the last reset: `receiverUs`, `sourceUs` (game-thread time of each side), feed bytes, posts and records in and out, snapshot bytes, placements, rebuilds, and `kept` (SE-2916: `stops`, `upgrades` and `starts` that kept the entity, `heldShells`, `rebuiltStarts` by cause); `samples` adds `ghostSamples`/`truthSamples` of `ghost.sampleGrid` |
 | `GET /cluster/ghost-snapshot?grid=&detail=` | source, peer | the grid's gzip'd builder |
 | `POST /cluster/ghost-subscribe?node=` | source, peer | body: comma-separated grid ids this node ghosts |
 | `POST /cluster/ghost-feed?source=` | viewer, peer | a batch of movement records |
