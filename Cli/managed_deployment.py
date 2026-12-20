@@ -70,6 +70,15 @@ def link_or_copy(source, destination):
         shutil.copy2(source, destination)
 
 
+def link_read_only(source, destination):
+    """copytree's copy_function for an input the staging tree must not share writable: a hard link of a file that
+    nobody may write, like Quasar's content store objects, else a copy (SE-2874)."""
+    if os.stat(source, follow_symlinks=False).st_mode & 0o222:
+        shutil.copy2(source, destination)
+    else:
+        link_or_copy(source, destination)
+
+
 def plain_path(path: Path) -> Path:
     path = path.absolute()
     if any(p.is_symlink() for p in (path, *path.parents)):
@@ -77,18 +86,33 @@ def plain_path(path: Path) -> Path:
     return path
 
 
-def inventory(root: Path) -> dict[str, str]:
+def inventory(root: Path, hashes: dict | None = None) -> dict[str, str]:
+    """The SHA-256 of every file under root by relative path, in path order. Refuses links and special files.
+
+    hashes: digests by file identity, shared by the inventories of one preparation, so the links of a file hash once
+    (SE-2874). A write changes the identity's modification time."""
     plain_path(root)
+    hashes = {} if hashes is None else hashes
     files = {}
-    for path in sorted(root.rglob("*")):
-        plain_path(path)
-        if path.is_file():
-            files[path.relative_to(root).as_posix()] = digest(path)
-        elif not path.is_dir():
-            raise ValueError(f"unsupported file: {path}")
-        if len(files) > 200_000:
-            raise ValueError("deployment exceeds 200000 files")
-    return files
+    pending = [root]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    raise ValueError(f"symbolic link is not allowed: {entry.path}")
+                if entry.is_dir():
+                    pending.append(entry.path)
+                    continue
+                if not entry.is_file():
+                    raise ValueError(f"unsupported file: {entry.path}")
+                stat = entry.stat()
+                key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                if key not in hashes:
+                    hashes[key] = digest(Path(entry.path))
+                files[Path(entry.path).relative_to(root).as_posix()] = hashes[key]
+                if len(files) > 200_000:
+                    raise ValueError("deployment exceeds 200000 files")
+    return dict(sorted(files.items(), key=lambda item: item[0].split("/")))
 
 
 def read_json(path: Path, limit: int = 64 * 1024 * 1024):
@@ -246,6 +270,7 @@ def write_checkpoint(root: ET.Element, target: Path, declared: dict[str, str]) -
     end -= text[end - 1] == "/"
     missing = "".join(f" xmlns:{prefix}={quoteattr(uri)}" for prefix, uri in declared.items()
                       if prefix and f"xmlns:{prefix}=" not in text[:end])
+    target.unlink()  # a new file: never a write through a link, and a new identity for inventory's digests
     target.write_text("<?xml version='1.0' encoding='utf-8'?>\n" + text[:end] + missing + text[end:],
                       encoding="utf-8")
 
@@ -387,6 +412,7 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
         raise ValueError("deployment specification hash mismatch")
     spec = read_json(spec_path)
     pins = installation(root)
+    hashes = {}
     checked = subprocess.run(["dotnet", str(root / "Package/registry/ClusterRegistry.dll"),
         "--check-plugin-sdk", str(root / "Dependencies/payload/Magnetar/Libraries/MagnetarInterim/PluginSdk.dll")],
         capture_output=True, text=True, timeout=60)
@@ -451,7 +477,7 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
             (("MessageOfTheDay", "messageOfTheDay"), ("MessageOfTheDayUrl", "messageOfTheDayUrl"))}
     if not isinstance(world_name, str) or not all(isinstance(value, str) for value in motd.values()):
         raise ValueError("worldName, messageOfTheDay and messageOfTheDayUrl must be strings")
-    if inventory(world) != spec["worldFiles"] or "Sandbox.sbc" not in spec["worldFiles"]:
+    if inventory(world, hashes) != spec["worldFiles"] or "Sandbox.sbc" not in spec["worldFiles"]:
         raise ValueError("world seed hash mismatch")
     run = Path(hosts[host_id]["runRoot"])
     if not run.is_absolute() or run == root or run.is_relative_to(root) or destination.is_relative_to(run) or run.is_relative_to(destination):
@@ -459,7 +485,7 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
     plain_path(run)
     if mod_payload is not None:
         mod_payload = plain_path(mod_payload)
-        if inventory(mod_payload) != spec.get("modFiles"):
+        if inventory(mod_payload, hashes) != spec.get("modFiles"):
             raise ValueError("mod payload hash mismatch")
     elif spec.get("modFiles") is not None:
         raise ValueError("mod payload is missing")
@@ -481,7 +507,7 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
     staging = Path(tempfile.mkdtemp(prefix=".deployment-", dir=destination.parent))
     try:
         shutil.copytree(world, staging / "seed/world")
-        if inventory(staging / "seed/world") != spec["worldFiles"]:
+        if inventory(staging / "seed/world", hashes) != spec["worldFiles"]:
             raise ValueError("world seed changed during copy")
         if "profileSettingsXml" in spec:
             apply_profile_patch(staging / "seed/world", spec["profileSettingsXml"])
@@ -490,8 +516,18 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
         if mod_payload is not None:
             if (staging / "seed/world/Mods").exists():
                 shutil.rmtree(staging / "seed/world/Mods")
-            shutil.copytree(mod_payload, staging / "seed/world/Mods")
+            # SE-2874: Quasar's mod payload is links of its read-only content store objects. Linking them saves a
+            # 1.7 GB copy here, and Quasar adopts the node seeds' links of its own objects without hashing each.
+            shutil.copytree(mod_payload, staging / "seed/world/Mods", copy_function=link_read_only)
+            if inventory(staging / "seed/world/Mods", hashes) != spec["modFiles"]:
+                raise ValueError("mod payload changed during copy")
         mods = staged_world_mods(staging / "seed/world")
+        # SE-2874: every node's premade world below links these files. Read-only, so a write cannot reach the other
+        # nodes' seeds; Quasar.Host copies them into each node's data folder anyway, and only links the mods.
+        for path in (staging / "seed/world").rglob("*"):
+            mode = path.lstat().st_mode
+            if path.is_file() and mode & 0o222:
+                path.chmod(mode & 0o7555)
         checkpoint = ET.parse(staging / "seed/world/Sandbox.sbc")
         sync_distance = next(float(element.text) for element in checkpoint.iter()
                              if element.tag.rsplit("}", 1)[-1] == "SyncDistance")
@@ -558,9 +594,11 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
             config_relative = f"config/{key}"
             config = staging / config_relative
             role = "wa" if node["role"] == "WA" else "node"
+            # SE-2874: the plugins link the installation's read-only files instead of 140 MB of copies per node.
+            # Quasar.Host copies a node's configuration seed into its own folder.
             magnetar_config.write_config(config, role=role, binaries=root / "Package/plugins",
                 transport_binaries=root / "Dependencies/payload/DirectTransport",
-                common_plugins=root / "Dependencies/payload/CommonPlugins")
+                common_plugins=root / "Dependencies/payload/CommonPlugins", copy_function=link_read_only)
             entries = []
             for folder in sorted((config / "Local").iterdir()):
                 if not folder.is_dir():
@@ -574,13 +612,14 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                 values = plugin_configuration(values or {})
                 if plugin_id == PERFORMANCE_ID:
                     values = node_havok(values)
-                entries.append({"id": plugin_id, "assemblySha256": digest(folder / (folder.name + ".dll")), **values})
+                assembly = folder / (folder.name + ".dll")
+                entries.append({"id": plugin_id, "assemblySha256": inventory(folder, hashes)[assembly.name], **values})
             canonical = config / "canonical.json"
             write_json(canonical, {"schemaVersion": 2 if any("configurations" in entry for entry in entries) else 1,
                 "revision": revision, "plugins": entries})
             seed = staging / "seed" / key
             # The local loader reads data/Mods, not the checkpoint folder's.
-            shutil.copytree(staging / "seed/world", seed / "premade-world",
+            shutil.copytree(staging / "seed/world", seed / "premade-world", copy_function=link_read_only,
                             ignore=lambda folder, names: ["Mods"] if Path(folder) == staging / "seed/world" else [])
             if mods:
                 # #1397: one inode per mod file across the node seeds of this private staging tree; Quasar
@@ -689,7 +728,7 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                 "environment": {}, "secretEnvironment": {"CLUSTER_RELAY_TOKEN": join_ref},
                 "reservedPorts": [endpoint(a) for a in (entry["steam"], entry["direct"]) if a]}
         # Local manifests contain absolute asset paths; publish their final location before hashing.
-        # The copies keep the installation's read-only mode, so write a new file instead.
+        # The files are links or read-only copies of the installation's, so write a new file instead of through them.
         for path in (staging / "config").rglob("*.xml"):
             text = path.read_text().replace(str(staging), str(destination))
             path.unlink()
@@ -702,12 +741,12 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
                                                 for node in nodes if node["host"] == host_id}},
             "storageFormats": read_json(Path(__file__).with_name("deployment-capabilities.json"))["storageFormats"],
             "files": [{"path": file, "sha256": pin["sha256"]} for file, pin in pins["files"].items()],
-            "configFiles": [{"path": file, "sha256": sha} for file, sha in inventory(staging).items()],
+            "configFiles": [{"path": file, "sha256": sha} for file, sha in inventory(staging, hashes).items()],
             "nodes": descriptions, "gateway": gateway, "requiredHosts": sorted(hosts),
             **({"relay": relay} if relay else {}), **({"storage": storage} if storage else {})}
         write_json(staging / "bundle.json", bundle)
         if destination.exists():
-            if inventory(staging) != inventory(destination):
+            if inventory(staging, hashes) != inventory(destination, hashes):
                 raise ValueError("prepared deployment differs from approved inputs")
         else:
             staging.rename(destination)
