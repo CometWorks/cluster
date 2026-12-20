@@ -53,3 +53,9 @@ Package `0.19.0` adds capability `partitionAt=v1`: `PartitionAtPosition` for `GE
 the partition (online or offline) whose envelope holds a world position, or the nearest one, with its
 node, the distance to the envelope, whether the occupancy it searched is complete, and why the newest report pass was
 partial. See `Docs/Gateway/AdminAPI.md` "Partition at a position".
+
+Package `0.20.0` adds capability `steamLogon=v1`: `SteamLogonStatus`, `SteamLogonMode` and `SteamLogonState`, and the
+optional `ClusterStatus.SteamLogon`, the Gateway's Steam GameServer logon (token or anonymous, connecting, connected or
+failed with the last EResult, whether Steam retries, the server SteamID and when the state changed). The login token is
+never part of it. `GET /admin/v1/status` adds the reason code `steamLogonFailed`. See `Docs/Gateway/AdminAPI.md`
+"Steam logon".
