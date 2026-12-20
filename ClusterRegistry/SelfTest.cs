@@ -496,6 +496,7 @@ internal static partial class SelfTest
         ("unit-placement", TestUnitPlacement),
         ("unit-control-switch", TestUnitControlSwitch),
         ("unit-control-reassign", TestUnitControlReassign),
+        ("unit-control-closed-previous", TestUnitControlClosedPrevious),
         ("unit-control-link-hold", TestUnitControlLinkHold),
         ("unit-control-drain", TestUnitControlDrain),
         ("unit-control-region", TestUnitControlRegion),

@@ -209,6 +209,26 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>NodeLifecycle U-F2: the owner before the last flip takes a lost owner's unit back only while it is
+    /// Active. A Closed one is draining (it may have reported Empty already): the unit goes to an Active node.</summary>
+    private static void TestUnitControlClosedPrevious()
+    {
+        using var bed = new UnitBed();
+        const long Unit = 7201;
+        bed.Registry.CreateUnit(Unit, "one");
+        long grant = bed.Registry.GrantUnit(Unit, "two");
+        bed.Beat("two", new UnitReport(Unit, UnitReport.Sim, grant));
+        UnitControlAssert(bed.Registry.UnitOwner(Unit)?.Owner.Node == "two", "flipped to two");
+        NodeRegistration one = bed.Nodes["one"];
+        bed.Registry.CloseNode(one.Node, one.Epoch);
+        bed.Lose("two");
+        UnitControlAssert(
+            bed.Registry.UnitOwner(Unit)?.Owner.Node == "three",
+            "the unit goes to the Active node, not back to the Closed one: "
+                + bed.Registry.UnitOwner(Unit)?.Owner.Node
+        );
+    }
+
     /// <summary>Inside a link-loss window the region node keeps its unit and nothing moves into or out of it; after the
     /// window the main host takes the unit over (unit-save-link-loss has the save side).</summary>
     private static void TestUnitControlLinkHold()

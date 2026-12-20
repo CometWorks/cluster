@@ -512,7 +512,7 @@ HeldGuard in `GhostGrids.Flip`).
 | Switch | TRUE | FALSE |
 | --- | --- | --- |
 | `Units` | unit rows, the actions below | partition rows (every configuration above) |
-| `ReassignActive` | the sweep hands the unit only to an Active node with a live lease | the previous owner first when it is not lost, Closed included (`ReassignTarget` as built) |
+| `ReassignActive` | the sweep hands the unit only to an Active node with a live lease (`ReassignTarget` since the U-F2 fix) | the previous owner first when it is not lost, Closed included (`ReassignTarget` before the fix) |
 | `EmptyHolds` | proposed fix: a node that reported Empty holds its simulation until it exits | the node runs on until it exits or its lease self-fence (as built) |
 
 ### Actions and code
@@ -575,7 +575,9 @@ after the pass; or have `MarkEmpty` refuse while the node owns or is granted a u
 **U-F2. The sweep can give a unit to a Closed previous owner (S2).** `ReassignTarget` takes
 `Previous` when `!UnitNodeLost(Previous)`, which is true for a Closed node. That node is draining: it
 resumes the unit and final-saves it again, or (U-F1) has already reported Empty. With
-`ReassignActive` (Active nodes only, as `LiveUnitNode` checks) the run passes.
+`ReassignActive` (Active nodes only, as `LiveUnitNode` checks) the run passes. Fixed: `ReassignTarget` takes
+`Previous` only when `LiveUnitNode` names it at the same epoch and it is not retiring (self-test
+`unit-control-closed-previous`).
 
 MarkEmpty followed by the next sweep is no two-copy window by itself: the final pass stopped every
 live unit before the Empty report, so between the report and the sweep nobody simulates the unit

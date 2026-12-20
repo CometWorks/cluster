@@ -869,16 +869,22 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>
     /// SE-2943: the node a lost owner's unit goes to. The unit stays in its region while the region has a live node, so
-    /// its players stay near it: the owner before the last flip first (decision 2), then the region's other nodes. Among
-    /// those, a node on a host that holds a copy of the unit's current save (it loads from a local file), then one on the
-    /// lost owner's host, then the fewest units. A region with no live node left (its host was lost) hands its units to
+    /// its players stay near it: the owner before the last flip first (decision 2), then the region's other nodes. The
+    /// owner before the flip qualifies only as a regular Active node at the same epoch that is not retiring (NodeLifecycle
+    /// U-F2: a Closed one is draining, and may have reported Empty already). Among the others, a node on a host that
+    /// holds a copy of the unit's current save (it loads from a local file), then one on the lost owner's host, then the
+    /// fewest units. A region with no live node left (its host was lost) hands its units to
     /// the rest of the cluster by the same order. Hot spares and retiring nodes are passed over while another node will
     /// do. Caller holds _lock.
     /// </summary>
     private UnitNode? ReassignTarget(UnitRow row)
     {
         string? region = UnitNodeRegion(row.Owner.Node);
-        if (!UnitNodeLost(row.Previous) && UnitNodeRegion(row.Previous.Node) == region)
+        if (
+            LiveUnitNode(row.Previous.Node) == row.Previous
+            && !_state.Scale.Retiring.Contains(row.Previous.Node)
+            && UnitNodeRegion(row.Previous.Node) == region
+        )
             return row.Previous;
         UnitSave? save = _state.UnitSaves.GetValueOrDefault(row.Unit);
         string? ownerHost = HostOfNode(row.Owner.Node);
