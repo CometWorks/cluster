@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import signal
 import time
 from datetime import datetime, timezone
 
@@ -42,7 +44,7 @@ from scenarios_wa import _session as _session_of
 from scenarios_wa_ops import _medical_click, _poll, _points, _try
 
 N1, N2, WA = "node-1", "node-2", "wa-1"
-CASES = ["seated", "standing", "alone", "logoff", "respawn"]
+CASES = ["seated", "standing", "alone", "logoff", "respawn", "nodeloss"]
 CONFIG = {
     "shadow.intervalMs": "500",
     "unit.saveSeconds": "2",
@@ -52,6 +54,7 @@ CONFIG = {
     # The station of the respawn case has no player near: keep placement from unloading it while the run goes on.
     "unit.idleSeconds": "3600",
     "unit.summonSeconds": "60",
+    "character.lostNodeSeconds": "10",
 }
 FOLLOW_SECONDS = 30
 
@@ -373,6 +376,83 @@ def case_respawn(run: Run) -> None:
     run.check(
         "respawn: the client never reconnected", connected_at(run.bench) == before
     )
+
+
+def case_nodeloss(run: Run) -> None:
+    """A body alone whose node dies comes back from its save on the other node, the same body (SE-2940)."""
+    here = node_of(run.bench)
+    other = N2 if here == N1 else N1
+    player = (
+        _try(run.bench.cluster.node, here, f"/respawn-test-player?userId={CLIENT_ID}")
+        or {}
+    )
+    character = player.get("character") or 0
+    if (_character(run.api) or {}).get("state") == "sitting":
+        run.api.character_use()
+        time.sleep(2)
+    run.bench.cluster.node(
+        here,
+        f"/test-position?entity={character}&relativeTo={character}&x=2000",
+        "POST",
+    )
+    _poll(lambda: body_row(run.bench).get("Carrier") == 0, 30)
+    time.sleep(5)  # a save of the body alone reaches the Registry (unit.saveSeconds)
+    saves = (_try(run.bench.cluster.node, here, "/cluster/character-units") or {}).get(
+        "saves"
+    )
+    run.check(
+        "nodeloss: the node sent saves of the body alone",
+        bool(saves),
+        f"saves={saves}",
+    )
+    pid = node_pid(run.bench, here)
+    run.check(f"nodeloss: {here} has a process", pid is not None)
+    if pid is None:
+        return
+    os.kill(pid, signal.SIGKILL)
+    run.bench.kill_client(CLIENT_ID)
+    started = time.time()
+    run.api = run.bench.start_client(CLIENT_ID)
+    run.bench.wait_spawned(CLIENT_ID)
+    took = time.time() - started
+    run.snapshot("nodeloss")
+    back = _try(
+        run.bench.cluster.node, other, f"/respawn-test-player?userId={CLIENT_ID}"
+    )
+    run.check(
+        f"nodeloss: the join went to {other}",
+        node_of(run.bench) == other,
+        f"session on {node_of(run.bench)} after {took:.1f} s",
+    )
+    run.check(
+        "nodeloss: the client got the same body back from its save",
+        isinstance(back, dict)
+        and back.get("character") == character
+        and not back.get("dead"),
+        json.dumps(back)[:300],
+    )
+    run.check(
+        "nodeloss: the Gateway loaded the save",
+        bool(_lines(run.bench, "gateway", r"loaded from its save")),
+        json.dumps(_lines(run.bench, "gateway", r"character .*(lost node|save)")[-6:])[
+            :600
+        ],
+    )
+
+
+def node_pid(bench, name: str) -> int | None:
+    marker = str(bench.run_root / f"{name}-magnetar")
+    for proc in os.listdir("/proc"):
+        if not proc.isdigit():
+            continue
+        try:
+            with open(f"/proc/{proc}/cmdline", "rb") as handle:
+                cmdline = handle.read().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            continue
+        if "MagnetarInterim.bin" in cmdline.split(" ")[0] and marker in cmdline:
+            return int(proc)
+    return None
 
 
 def run(bench, selected: list[str]) -> None:

@@ -476,6 +476,7 @@ internal static partial class SelfTest
         ("unit-respawn-moved-points", TestUnitRespawnMovedPoints),
         ("unit-placement", TestUnitPlacement),
         ("character-units", TestCharacterUnits),
+        ("character-saves", TestCharacterSaves),
         ("unit-offline-refused", TestUnitOfflineRefused),
         ("unit-offline-stale-offer", TestUnitOfflineStaleOffer),
         ("unit-offline-lost-owner", TestUnitOfflineLostOwner),

@@ -1977,13 +1977,13 @@ internal sealed class PartitionManager
         entity is MyFloatingObject or MyMeteor or MyMissile;
 
     // SE-2852: a unit's grids are simulated by the unit's owner, not by a partition (UnitService.IsUnitGrid).
+    // SE-2940: nor is a character: it is a character unit of its own (CharacterUnits).
     private static bool IsMember(MyEntity entity) =>
         entity.Save
         && !entity.MarkedForClose
         && !UnitService.IsUnitGrid(entity.EntityId)
         && entity
             is MyCubeGrid
-                or MyCharacter
                 or MyFloatingObject
                 or MyInventoryBagEntity
                 or MyMeteor

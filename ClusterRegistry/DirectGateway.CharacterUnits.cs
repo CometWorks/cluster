@@ -299,6 +299,8 @@ internal sealed partial class DirectGateway
     {
         if (_registry == null)
             return;
+        foreach (CharacterLoad load in _registry.CharacterLoadsDue())
+            _ = LoadSavedBody(load);
         DateTimeOffset now = DateTimeOffset.UtcNow;
         foreach (ClientSession session in _clients.Values)
         {
@@ -331,4 +333,27 @@ internal sealed partial class DirectGateway
     }
 
     private readonly ConcurrentDictionary<ulong, DateTimeOffset> _characterAwaySince = new();
+
+    /// <summary>Brings a body alone whose node was lost back from its save (GatewayRegistry.LoadSavedBody).</summary>
+    private async Task LoadSavedBody(CharacterLoad load)
+    {
+        try
+        {
+            JsonElement arrived = await PostNode(
+                ControlNode(_registry!, load.Node),
+                $"character-arrive?client={load.Client}",
+                load.Body
+            );
+            Console.WriteLine(
+                $"Character of client {load.Client} loaded from its save on {load.Node}: {arrived}"
+            );
+        }
+        catch (Exception error)
+        {
+            Console.WriteLine(
+                $"Character of client {load.Client} failed to load on {load.Node}: {error.Message}"
+            );
+            _registry!.CharacterLoadFailed(load.Client);
+        }
+    }
 }

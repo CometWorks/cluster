@@ -28,19 +28,22 @@ CONSTANTS
     HoldMovingJoin, \* TRUE: a join waits while the body is in a flip's final state
     MarkSent,       \* TRUE: a node that sent the body away at T keeps the session until the Gateway moves it,
                     \* instead of treating the player as bodyless (vanilla's respawn screen)
-    HoldStaleJoin   \* TRUE: a join waits until the Registry has heard of the body since the client's last session
+    HoldStaleJoin,  \* TRUE: a join waits until the Registry has heard of the body since the client's last session
                     \* ended (the node reports a leaving client's body at once)
+    WaitResumed     \* TRUE: a join loads a body alone from its save only once the units of the lost node it was on
+                    \* run elsewhere (one of them may have taken the body along)
 
 ASSUME /\ First \in Nodes
        /\ {MaxFlips, MaxUnloads, MaxCrashes, MaxDeaths, MaxLogoffs, MaxLosses} \subseteq Nat
-       /\ {HoldMovingJoin, MarkSent, HoldStaleJoin} \subseteq BOOLEAN
+       /\ {HoldMovingJoin, MarkSent, HoldStaleJoin, WaitResumed} \subseteq BOOLEAN
 
 None == "none"
 Offline == "offline"
 Transit == "transit"   \* the body is in the carrier's final state, between the source's stop and the target's start
 Saved == "saved"       \* the body is in the carrier's auto-save (an offline carrier)
 Gone == "gone"         \* dead: no body (a corpse is not the player's body)
-NoReport == [node |-> "none", moves |-> 0, dead |-> FALSE]
+Kept == "kept"         \* only in the Registry's save of the body alone: its node was lost
+NoReport == [node |-> "none", moves |-> 0, dead |-> FALSE, alone |-> FALSE]
 
 VARIABLES
     alive,      \* node -> process is up
@@ -52,12 +55,15 @@ VARIABLES
     session,    \* the node the client's session is attached to, None while offline
     left,       \* the move count when the client's last session ended (HoldStaleJoin)
     sent,       \* node -> it stopped the carrier with this body aboard and still has the session (MarkSent)
-    row,        \* the Registry's character unit row: node, the move count of the report it took, dead
-    reports,    \* node -> its latest body report on the wire ([node, moves, dead]), or NoReport; a newer one replaces it
+    row,        \* the Registry's character unit row: node, the move count of the report it took, dead, alone
+    saved,      \* the Registry holds a save of the body alone (CharacterSaves); a death report drops it
+    heard,      \* the nodes whose heartbeat (all the bodies it holds) the Registry took since the last node loss
+    reports,    \* node -> its latest body report on the wire ([node, moves, dead, alone]), or NoReport; a newer one
+                \* replaces it; a report of a body alone carries its save
     forked,     \* a node gave the client a fresh body while its body was elsewhere: the bug this model hunts
     budget      \* what the environment has left: flips, unloads, crashes, deaths, logoffs, losses
 
-vars == <<alive, carrier, body, mode, moves, online, session, left, sent, row, reports, forked, budget>>
+vars == <<alive, carrier, body, mode, moves, online, session, left, sent, row, saved, heard, reports, forked, budget>>
 
 Alive == {n \in Nodes : alive[n]}
 Aboard == mode \in {"seated", "standing"}
@@ -72,7 +78,9 @@ Init ==
     /\ session = First
     /\ left = 0
     /\ sent = [n \in Nodes |-> FALSE]
-    /\ row = [node |-> First, moves |-> 0, dead |-> FALSE]
+    /\ row = [node |-> First, moves |-> 0, dead |-> FALSE, alone |-> mode = "alone"]
+    /\ saved = (mode = "alone")
+    /\ heard = Nodes
     /\ reports = [n \in Nodes |-> NoReport]
     /\ forked = FALSE
     /\ budget = [flips |-> MaxFlips, unloads |-> MaxUnloads, crashes |-> MaxCrashes,
@@ -90,7 +98,7 @@ Grant(t) ==
     /\ t \in Alive /\ t # carrier.owner
     /\ carrier' = [carrier EXCEPT !.grant = t]
     /\ Spend("flips")
-    /\ UNCHANGED <<alive, body, mode, moves, online, session, left, sent, row, reports, forked>>
+    /\ UNCHANGED <<alive, body, mode, moves, online, session, left, sent, row, saved, heard, reports, forked>>
 
 \* T: the source stops; a body aboard leaves with the final state. The source captured the client's state.
 Stop ==
@@ -101,7 +109,7 @@ Stop ==
             /\ moves' = moves + 1
             /\ sent' = [sent EXCEPT ![carrier.owner] = MarkSent /\ session = carrier.owner]
        ELSE UNCHANGED <<body, moves, sent>>
-    /\ UNCHANGED <<alive, mode, online, session, left, row, reports, forked, budget>>
+    /\ UNCHANGED <<alive, mode, online, session, left, row, saved, heard, reports, forked, budget>>
 
 \* The target starts on the end marker: the body is a real entity there.
 Start ==
@@ -111,7 +119,8 @@ Start ==
        THEN /\ body' = carrier.grant
             /\ moves' = moves + 1
        ELSE UNCHANGED <<body, moves>>
-    /\ UNCHANGED <<alive, mode, online, session, left, sent, row, reports, forked, budget>>
+    /\ heard' = {}
+    /\ UNCHANGED <<alive, mode, online, session, left, sent, row, saved, reports, forked, budget>>
 
 \* The probe found the target never started (it was lost): the source resumes from its stopped copy, body included.
 Resume ==
@@ -123,25 +132,28 @@ Resume ==
             /\ moves' = moves + 1
        ELSE UNCHANGED <<body, moves>>
     /\ sent' = [sent EXCEPT ![carrier.owner] = FALSE]
-    /\ UNCHANGED <<alive, mode, online, session, left, row, reports, forked, budget>>
+    /\ heard' = {}
+    /\ UNCHANGED <<alive, mode, online, session, left, row, saved, reports, forked, budget>>
 
 Withdraw ==
     /\ carrier.grant # None /\ ~carrier.stopped
     /\ carrier' = [carrier EXCEPT !.grant = None]
-    /\ UNCHANGED <<alive, body, mode, moves, online, session, left, sent, row, reports, forked, budget>>
+    /\ UNCHANGED <<alive, body, mode, moves, online, session, left, sent, row, saved, heard, reports, forked, budget>>
 
-\* Placement unloads a carrier nobody online is near: an online player aboard keeps it loaded.
+\* Placement unloads a carrier nobody online is near: an online player aboard keeps it loaded. An unload comes after
+\* the unit's idle time (minutes), so the Registry has had the heartbeats that name a body aboard.
 Unload ==
     /\ budget.unloads > 0
     /\ carrier.owner \in Alive /\ carrier.grant = None
     /\ ~(online /\ Aboard /\ body = carrier.owner)
+    /\ Aboard /\ body = carrier.owner => row.node = body /\ ~row.alone
     /\ carrier' = [carrier EXCEPT !.owner = Offline]
     /\ IF Aboard /\ body = carrier.owner
        THEN /\ body' = Saved
             /\ moves' = moves + 1
        ELSE UNCHANGED <<body, moves>>
     /\ Spend("unloads")
-    /\ UNCHANGED <<alive, mode, online, session, left, sent, row, reports, forked>>
+    /\ UNCHANGED <<alive, mode, online, session, left, sent, row, saved, heard, reports, forked>>
 
 \* A load on demand: placement, a join of a player whose body is in the carrier's save, or a respawn's summons.
 Load(n) ==
@@ -151,10 +163,12 @@ Load(n) ==
        THEN /\ body' = n
             /\ moves' = moves + 1
        ELSE UNCHANGED <<body, moves>>
-    /\ UNCHANGED <<alive, mode, online, session, left, sent, row, reports, forked, budget>>
+    /\ heard' = {}
+    /\ UNCHANGED <<alive, mode, online, session, left, sent, row, saved, reports, forked, budget>>
 
-\* A node is lost. Its units resume on a live node from their saves: the carrier, with a body aboard, and a body
-\* alone (its own unit). A body in transit resumes with the carrier on whichever side is left (GhostFlip).
+\* A node is lost. Its units resume on a live node from their saves: the carrier, with a body aboard. A body in
+\* transit resumes with the carrier on whichever side is left (GhostFlip). A body alone is left in the Registry's
+\* save of it (a join loads it), or is lost without one: the player respawns, which is no fork.
 Crash(n) ==
     /\ budget.crashes > 0 /\ alive[n] /\ Cardinality(Alive) > 1
     /\ \E m \in Alive \ {n} :
@@ -163,7 +177,10 @@ Crash(n) ==
               IF carrier.owner = n THEN [owner |-> m, grant |-> None, stopped |-> FALSE]
               ELSE IF carrier.grant = n THEN [carrier EXCEPT !.grant = None, !.stopped = FALSE]
               ELSE carrier
-        /\ IF body = n \/ (body = Transit /\ (carrier.owner = n \/ carrier.grant = n))
+        /\ IF body = n /\ ~Aboard
+           THEN /\ body' = IF saved THEN Kept ELSE Gone
+                /\ moves' = moves + 1
+           ELSE IF body = n \/ (body = Transit /\ (carrier.owner = n \/ carrier.grant = n))
            THEN /\ body' = IF body = Transit /\ carrier.owner # n THEN carrier.owner ELSE m
                 /\ moves' = moves + 1
            ELSE UNCHANGED <<body, moves>>
@@ -173,8 +190,9 @@ Crash(n) ==
         /\ sent' = IF carrier.grant = n /\ carrier.owner \in Nodes
                    THEN [sent EXCEPT ![n] = FALSE, ![carrier.owner] = FALSE]
                    ELSE [sent EXCEPT ![n] = FALSE]
+    /\ heard' = {}
     /\ Spend("crashes")
-    /\ UNCHANGED <<mode, row, reports, forked>>
+    /\ UNCHANGED <<mode, row, saved, reports, forked>>
 
 --------------------------------------------------------------------------
 (* The body: board, sit, leave the carrier, die, respawn.                 *)
@@ -184,19 +202,19 @@ Crash(n) ==
 Board ==
     /\ online /\ session = body /\ body \in Alive /\ carrier.owner = body /\ ~carrier.stopped
     /\ mode' \in {"seated", "standing"} \ {mode}
-    /\ UNCHANGED <<alive, carrier, body, moves, online, session, left, sent, row, reports, forked, budget>>
+    /\ UNCHANGED <<alive, carrier, body, moves, online, session, left, sent, row, saved, heard, reports, forked, budget>>
 
 LeaveCarrier ==
     /\ online /\ session = body /\ body \in Alive /\ Aboard /\ ~carrier.stopped
     /\ mode' = "alone"
-    /\ UNCHANGED <<alive, carrier, body, moves, online, session, left, sent, row, reports, forked, budget>>
+    /\ UNCHANGED <<alive, carrier, body, moves, online, session, left, sent, row, saved, heard, reports, forked, budget>>
 
 Die ==
     /\ budget.deaths > 0 /\ online /\ body \in Alive /\ session = body
     /\ body' = Gone
     /\ moves' = moves + 1
     /\ Spend("deaths")
-    /\ UNCHANGED <<alive, carrier, mode, online, session, left, sent, row, reports, forked>>
+    /\ UNCHANGED <<alive, carrier, mode, online, session, left, sent, row, saved, heard, reports, forked>>
 
 \* A respawn at the carrier's medical room is local on the node simulating it (the unit was summoned there, or
 \* the spawn point preview moved the session to the carrier's owner, SE-2936); a pod or a suit respawn makes a
@@ -208,7 +226,7 @@ Respawn ==
        \/ mode' = "alone"
     /\ body' = session
     /\ moves' = moves + 1
-    /\ UNCHANGED <<alive, carrier, online, session, left, sent, row, reports, forked, budget>>
+    /\ UNCHANGED <<alive, carrier, online, session, left, sent, row, saved, heard, reports, forked, budget>>
 
 \* SE-2936: the spawn point preview of a carrier simulated elsewhere moves the dead client to the carrier's owner.
 PreviewSwitch ==
@@ -216,13 +234,13 @@ PreviewSwitch ==
     /\ carrier.owner \in Alive /\ carrier.owner # session /\ ~carrier.stopped
     /\ session' = carrier.owner
     /\ sent' = [n \in Nodes |-> FALSE]
-    /\ UNCHANGED <<alive, carrier, body, mode, moves, online, left, row, reports, forked, budget>>
+    /\ UNCHANGED <<alive, carrier, body, mode, moves, online, left, row, saved, heard, reports, forked, budget>>
 
 \* A respawn at the medical room of an offline carrier summons it to the player's node.
 Summon ==
     /\ online /\ body = Gone /\ session \in Alive /\ carrier.owner = Offline
     /\ carrier' = [carrier EXCEPT !.owner = session]
-    /\ UNCHANGED <<alive, body, mode, moves, online, session, left, sent, row, reports, forked, budget>>
+    /\ UNCHANGED <<alive, body, mode, moves, online, session, left, sent, row, saved, heard, reports, forked, budget>>
 
 --------------------------------------------------------------------------
 (* Reports and the Registry's row.                                        *)
@@ -232,23 +250,35 @@ Report(n) ==
     /\ alive[n]
     /\ \/ body = n
        \/ body = Gone /\ session = n
-    /\ reports[n] # [node |-> n, moves |-> moves, dead |-> body = Gone]
-    /\ reports' = [reports EXCEPT ![n] = [node |-> n, moves |-> moves, dead |-> body = Gone]]
-    /\ UNCHANGED <<alive, carrier, body, mode, moves, online, session, left, sent, row, forked, budget>>
+    /\ reports[n] # [node |-> n, moves |-> moves, dead |-> body = Gone, alone |-> ~Aboard]
+    /\ reports' = [reports EXCEPT ![n] = [node |-> n, moves |-> moves, dead |-> body = Gone, alone |-> ~Aboard]]
+    /\ UNCHANGED <<alive, carrier, body, mode, moves, online, session, left, sent, row, saved, heard, forked, budget>>
 
 RegOnReport ==
     \E n \in Nodes :
         LET r == reports[n] IN
         /\ r # NoReport
         /\ reports' = [reports EXCEPT ![n] = NoReport]
-        /\ row' = [node |-> r.node, moves |-> r.moves, dead |-> r.dead]
-        /\ UNCHANGED <<alive, carrier, body, mode, moves, online, session, left, sent, forked, budget>>
+        /\ row' = [node |-> r.node, moves |-> r.moves, dead |-> r.dead, alone |-> r.alone]
+        /\ saved' = IF r.dead THEN FALSE ELSE IF r.alone THEN TRUE ELSE saved
+        /\ UNCHANGED <<alive, carrier, body, mode, moves, online, session, left, sent, heard, forked, budget>>
+
+\* A whole heartbeat: the node's list of every body it holds (or its dead player's, or one it sent away at T, as
+\* in transit), in one message.
+Hear(n) ==
+    /\ alive[n] /\ n \notin heard
+    /\ heard' = heard \cup {n}
+    /\ IF body = n \/ (body = Gone /\ session = n) \/ (body = Transit /\ carrier.owner = n)
+       THEN /\ row' = [node |-> n, moves |-> moves, dead |-> body = Gone, alone |-> ~Aboard]
+            /\ saved' = IF body = Gone THEN FALSE ELSE IF ~Aboard THEN TRUE ELSE saved
+       ELSE UNCHANGED <<row, saved>>
+    /\ UNCHANGED <<alive, carrier, body, mode, moves, online, session, left, sent, reports, forked, budget>>
 
 LoseReport ==
     /\ budget.losses > 0
     /\ \E n \in Nodes : reports[n] # NoReport /\ reports' = [reports EXCEPT ![n] = NoReport]
     /\ Spend("losses")
-    /\ UNCHANGED <<alive, carrier, body, mode, moves, online, session, left, sent, row, forked>>
+    /\ UNCHANGED <<alive, carrier, body, mode, moves, online, session, left, sent, row, saved, heard, forked>>
 
 --------------------------------------------------------------------------
 (* The client and the Gateway.                                            *)
@@ -269,7 +299,7 @@ JoinRouted ==
     /\ ~online /\ Route \in Alive
     /\ online' = TRUE
     /\ session' = Route
-    /\ UNCHANGED <<alive, carrier, body, mode, moves, left, sent, row, reports, forked, budget>>
+    /\ UNCHANGED <<alive, carrier, body, mode, moves, left, sent, row, saved, heard, reports, forked, budget>>
 
 \* A join of a player whose body is in an offline carrier loads it, and waits.
 JoinLoads ==
@@ -281,9 +311,29 @@ JoinDeadAnywhere ==
     /\ ~online /\ row.dead /\ row.node \notin Alive /\ ~(HoldStaleJoin /\ row.moves < left)
     /\ \E n \in Alive : session' = n
     /\ online' = TRUE
-    /\ UNCHANGED <<alive, carrier, body, mode, moves, left, sent, row, reports, forked, budget>>
+    /\ UNCHANGED <<alive, carrier, body, mode, moves, left, sent, row, saved, heard, reports, forked, budget>>
 
-Join == JoinRouted \/ JoinLoads \/ JoinDeadAnywhere
+\* A join whose body alone was on a lost node: the Registry loads the save on a live node and routes the client
+\* there. A body that was really aboard a carrier of that node resumed with it elsewhere; WaitResumed waits for
+\* that, and HoldStaleJoin for that node's report of it. Without a save, the client joins anywhere (vanilla gives
+\* it a fresh body: its old one is lost).
+JoinFromSave ==
+    /\ ~online /\ ~row.dead /\ row.alone /\ row.node \notin Alive
+    /\ ~(HoldStaleJoin /\ row.moves < left)
+    /\ WaitResumed => carrier.grant = None /\ carrier.owner # row.node /\ Alive \subseteq heard
+    /\ \E n \in Alive :
+        /\ session' = n
+        /\ IF saved
+           \* A body that died on the lost node before its death reached the Registry comes back from the save: an
+           \* accepted loss of one death (its corpse was lost with the node), not a second body.
+           THEN /\ forked' = (forked \/ body \notin {Kept, Gone})
+                /\ body' = n
+                /\ moves' = moves + 1
+           ELSE UNCHANGED <<body, moves, forked>>
+    /\ online' = TRUE
+    /\ UNCHANGED <<alive, carrier, mode, left, sent, row, saved, heard, reports, budget>>
+
+Join == JoinRouted \/ JoinLoads \/ JoinDeadAnywhere \/ JoinFromSave
 
 \* Logging off: the body stays where it is. With HoldStaleJoin the node reports it as the client leaves.
 Logoff ==
@@ -292,11 +342,12 @@ Logoff ==
     /\ session' = None
     /\ left' = moves
     /\ reports' = IF HoldStaleJoin /\ (body = session \/ body = Gone)
-                  THEN [reports EXCEPT ![session] = [node |-> session, moves |-> moves, dead |-> body = Gone]]
+                  THEN [reports EXCEPT ![session] =
+                           [node |-> session, moves |-> moves, dead |-> body = Gone, alone |-> ~Aboard]]
                   ELSE reports
     /\ sent' = [n \in Nodes |-> FALSE]
     /\ Spend("logoffs")
-    /\ UNCHANGED <<alive, carrier, body, mode, moves, row, forked>>
+    /\ UNCHANGED <<alive, carrier, body, mode, moves, row, saved, heard, forked>>
 
 \* The Gateway moves a session to the node its row names once that node holds the body: the target adopts the
 \* client only when the character exists there (adopt-ready), so a switch never lands where there is no body.
@@ -307,7 +358,7 @@ Switch ==
     /\ body = row.node
     /\ session' = row.node
     /\ sent' = [n \in Nodes |-> FALSE]
-    /\ UNCHANGED <<alive, carrier, body, mode, moves, online, left, row, reports, forked, budget>>
+    /\ UNCHANGED <<alive, carrier, body, mode, moves, online, left, row, saved, heard, reports, forked, budget>>
 
 \* Vanilla on the session's node: a player without a character there gets a fresh one (the respawn screen, or a
 \* first spawn). That is a fork when the body is somewhere else, unless the node knows it sent the body away.
@@ -317,19 +368,19 @@ Bodyless ==
     /\ ~sent[session]
     /\ ~forked
     /\ forked' = TRUE
-    /\ UNCHANGED <<alive, carrier, body, mode, moves, online, session, left, sent, row, reports, budget>>
+    /\ UNCHANGED <<alive, carrier, body, mode, moves, online, session, left, sent, row, saved, heard, reports, budget>>
 
 Next ==
     \/ \E t \in Nodes : Grant(t)
     \/ Stop \/ Start \/ Resume \/ Withdraw \/ Unload
-    \/ \E n \in Nodes : Load(n) \/ Crash(n) \/ Report(n)
+    \/ \E n \in Nodes : Load(n) \/ Crash(n) \/ Report(n) \/ Hear(n)
     \/ Board \/ LeaveCarrier \/ Die \/ Respawn \/ PreviewSwitch \/ Summon
     \/ RegOnReport \/ LoseReport
     \/ Join \/ Logoff \/ Switch \/ Bodyless
 
 Fairness ==
     /\ WF_vars(Start) /\ WF_vars(Resume)
-    /\ \A n \in Nodes : SF_vars(Report(n))
+    /\ \A n \in Nodes : SF_vars(Report(n)) /\ WF_vars(Hear(n))
     /\ SF_vars(RegOnReport)
     /\ SF_vars(Switch)
 
@@ -341,7 +392,7 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 TypeOK ==
     /\ carrier.owner \in Nodes \cup {Offline}
     /\ carrier.grant \in Nodes \cup {None}
-    /\ body \in Nodes \cup {Transit, Saved, Gone}
+    /\ body \in Nodes \cup {Transit, Saved, Gone, Kept}
     /\ mode \in {"seated", "standing", "alone"}
     /\ session \in Nodes \cup {None}
     /\ row.node \in Nodes
@@ -358,6 +409,9 @@ SessionFollowsBody == <>[](online /\ body \in Nodes => session = body)
 
 \* Once things settle, the Registry's row names the node that holds the body.
 RowFollowsBody == <>[](body \in Nodes => row.node = body)
+
+\* Once things settle, a player whose body was kept in a save has it back after joining.
+KeptBodyReturns == [](body = Kept => <>(body \in Nodes \/ online = FALSE))
 
 Symmetry == Permutations(Nodes \ {First})
 =============================================================================

@@ -312,8 +312,15 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   reported in the last 5 s: that is a session that hasn't followed its body yet.
 - A join goes to the carrier's owner for a body aboard a unit, else to the row's node, else (dead) to the node the
   player died on. It waits while the body moves with its carrier, until a report newer than the client's last log-off
-  has come in (10 s at most), and while the body's node is lost (120 s; then the default backend). A body aboard an
-  offline unit loads the unit for the join, on the node it was on if that node serves.
+  has come in (10 s at most), and while the body's node is lost (`character.lostNodeSeconds`, 120 s). A body aboard
+  an offline unit loads the unit for the join, on the node it was on if that node serves.
+- No partition holds a character (`PartitionManager.IsMember`). A body aboard a unit lives in the unit's save. A body
+  alone has a save of its own in the Registry (`CharacterSaves`): its node sends the character's builder with its
+  report every `unit.saveSeconds`, and at once when the body steps off a unit or its player logs off or on; a death
+  drops it. When the body's node is lost, a join loads that save on a serving node (`/cluster/character-arrive`) and
+  goes there. The load waits until no unit is in a flip, none is left on the lost node, and every serving node has
+  sent a heartbeat since the unit owners last changed: the body may have been aboard one of those units after all.
+  Without a save the join goes to the default backend and the player gets a fresh body.
 - A connected session that stays on another node than its body for `SessionAwayGrace` is reconnected, which routes
   it to the body. A client without a row still goes by its partition.
 - The spawn, encounter and drop directors resolve a player's node through `GET /registry/client-routes`, so they
@@ -553,8 +560,8 @@ The last three have no option yet: they belong to the placement that asks for fl
   Large units will need the apply spread over frames.
 - A unit grid leaves its partition when the unit is made; until the partition's next save (or its release, when the
   grid was its last member), a crash of the owner could let a recovery load the grid from the old partition save.
-- The partitions' census still counts characters, so a body is also a member of its node's partition until the
-  census leaves them out.
+- A logged-off body alone is not in the world of a node that restarts: it comes back from its save when its player
+  joins.
 - Characters, floating objects and voxels are never ghosted.
 - A resumed or loaded unit is materialized from its builders as they are: the clean-ups of a partition recovery
   (pilots stripped, stale members, fence-tainted copies) don't run on it yet.

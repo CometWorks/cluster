@@ -131,4 +131,67 @@ internal static partial class SelfTest
             "a node that stays lost lets the join go to the default backend"
         );
     }
+
+    private static string HoldReason(UnitBed bed)
+    {
+        try
+        {
+            bed.Registry.ResolveClientRoute(CharacterClient);
+            return "";
+        }
+        catch (RegistryBusyException busy)
+        {
+            return busy.Message;
+        }
+    }
+
+    /// <summary>A body alone keeps a save in the Registry; when its node is lost, a join loads the save on a serving
+    /// node once no unit is left on the lost node and every node has sent a heartbeat (WaitResumed).</summary>
+    private static void TestCharacterSaves()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, "one", Body(bed.NowMs) with { Body = "body-1" });
+        UnitAssert(
+            bed.Registry.CharacterSaveOf(CharacterClient)?.Body == "body-1",
+            "a report of a body alone keeps its save"
+        );
+        Report(bed, "one", Body(bed.NowMs + 1, carrier: TestUnit));
+        UnitAssert(
+            bed.Registry.CharacterSaveOf(CharacterClient) != null,
+            "a body aboard keeps its last save (the unit's save holds the body now)"
+        );
+        Report(bed, "one", Body(bed.NowMs + 2, dead: true));
+        UnitAssert(
+            bed.Registry.CharacterSaveOf(CharacterClient) == null,
+            "a death drops the save of the body that died"
+        );
+        Report(bed, "one", Body(bed.NowMs + 3) with { Body = "body-2" });
+
+        bed.Lose("one");
+        bed.Pass(GatewayRegistry.CharacterLostNodeHold);
+        UnitAssert(
+            bed.Row.Offline || bed.Row.Owner.Node != "one",
+            "the lost node's unit runs elsewhere"
+        );
+        UnitAssert(
+            HoldReason(bed).Contains("heartbeats"),
+            "then waits for a heartbeat of every node: " + HoldReason(bed)
+        );
+        UnitAssert(
+            bed.Registry.CharacterLoadsDue().Length == 0,
+            "nothing is loaded before the heartbeats"
+        );
+        bed.Pass(TimeSpan.FromSeconds(1));
+        string reason = HoldReason(bed);
+        UnitAssert(reason.Contains("loading its saved body"), "then loads the save: " + reason);
+        CharacterLoad[] due = bed.Registry.CharacterLoadsDue();
+        UnitAssert(
+            due.Length == 1 && due[0].Body == "body-2" && due[0].Node != "one",
+            "the Gateway posts the save to a serving node once"
+        );
+        UnitAssert(bed.Registry.CharacterLoadsDue().Length == 0, "and only once");
+        Report(bed, due[0].Node, Body(bed.NowMs, online: false));
+        UnitAssert(RouteNode(bed) == due[0].Node, "the join goes where the body arrived");
+    }
 }

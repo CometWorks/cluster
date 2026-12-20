@@ -63,12 +63,16 @@ internal static class CharacterUnits
     }
 
     private static readonly ConcurrentDictionary<ulong, SentBody> Sent = new();
+
+    /// <summary>Game thread: the last save of each body alone sent with a report: body, online then, when.</summary>
+    private static readonly Dictionary<ulong, (long Character, bool Online, long At)> Saves = new();
     private static object[] m_reports = Array.Empty<object>();
     private static long m_sent,
         m_released,
         m_arrived,
         m_dropped,
         m_kept,
+        m_saves,
         m_followFailures;
 
     /// <summary>A body stands on a unit when it is inside a grid's box grown by this much.</summary>
@@ -92,6 +96,7 @@ internal static class CharacterUnits
         KeepOrForget();
         long at = WallMs;
         double fastMps = ClusterConfig.GetInt("unit.fastMps");
+        long saveMs = ClusterConfig.GetInt("unit.saveSeconds") * 1000L;
         List<(long Unit, BoundingBoxD Box)> boxes = SimulatedUnitBoxes();
         Dictionary<long, object> reports = new Dictionary<long, object>();
         HashSet<ulong> reported = new HashSet<ulong>();
@@ -139,6 +144,25 @@ internal static class CharacterUnits
             long carrier = CarrierOf(body, boxes);
             MyEntity moving = body.GetTopMostParent() ?? body;
             double speed = moving.Physics?.LinearVelocity.Length() ?? 0;
+            // A body alone has no unit save to live in: the Registry keeps one of its own, refreshed as often as a
+            // unit's, and at once when the body steps off a unit or its player logs off or on.
+            string save = null;
+            if (carrier == 0)
+            {
+                if (
+                    !Saves.TryGetValue(client, out var last)
+                    || last.Character != body.EntityId
+                    || last.Online != online
+                    || at - last.At >= saveMs
+                )
+                {
+                    save = Serialize(body);
+                    Saves[client] = (body.EntityId, online, at);
+                    Interlocked.Increment(ref m_saves);
+                }
+            }
+            else
+                Saves.Remove(client);
             reports[identity] = Report(
                 client,
                 identity,
@@ -150,7 +174,8 @@ internal static class CharacterUnits
                 at,
                 body.PositionComp.GetPosition(),
                 speed,
-                speed >= fastMps
+                speed >= fastMps,
+                save
             );
         }
 
@@ -183,6 +208,8 @@ internal static class CharacterUnits
         }
         foreach (SentBody sent in Sent.Values)
             Add(sent.Client, sent.Identity, null, sent.Online, false);
+        foreach (ulong gone in Saves.Keys.Where(client => !reported.Contains(client)).ToList())
+            Saves.Remove(gone);
         Volatile.Write(ref m_reports, reports.Values.ToArray());
     }
 
@@ -197,7 +224,8 @@ internal static class CharacterUnits
         long at,
         Vector3D position,
         double speed,
-        bool fast
+        bool fast,
+        string body = null
     ) =>
         new
         {
@@ -214,6 +242,7 @@ internal static class CharacterUnits
             Z = position.Z,
             Speed = speed,
             Fast = fast,
+            Body = body,
         };
 
     /// <summary>The Steam id of a real player's identity (its first serial), else null.</summary>
@@ -594,6 +623,7 @@ internal static class CharacterUnits
                 arrived = Interlocked.Read(ref m_arrived),
                 dropped = Interlocked.Read(ref m_dropped),
                 kept = Interlocked.Read(ref m_kept),
+                saves = Interlocked.Read(ref m_saves),
                 followFailures = Interlocked.Read(ref m_followFailures),
             },
         };
