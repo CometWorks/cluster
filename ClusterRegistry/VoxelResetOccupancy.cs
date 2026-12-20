@@ -50,8 +50,12 @@ internal sealed record VoxelResetOccupancy(
         string? Node,
         bool Offline,
         double[]? Sphere,
-        bool Fast
+        bool Fast,
+        double[][]? Riders = null
     );
+
+    /// <summary>The radius around a far rider of a unit (a bag or a logged-off body, SE-2939) that the reset keeps out.</summary>
+    internal const double RiderMeters = 10;
 
     /// <summary>partitionAt=v1: the partitions behind <see cref="Spheres"/>, one each.</summary>
     [JsonIgnore]
