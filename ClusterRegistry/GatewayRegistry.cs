@@ -10039,6 +10039,17 @@ internal sealed partial class GatewayRegistry : IDisposable
 
         /// <summary>SE-2941: the ledger facts of each unit as its owner last reported them (UnitLedgers.cs).</summary>
         public TrackedDictionary<long, UnitLedger> UnitLedgers { get; set; } = [];
+
+        /// <summary>SE-2939: units whose row ended (merged into another, or their last grid gone), with the next epoch
+        /// the id would have had: a new row of that id starts there (UnitOwnership.cs).</summary>
+        public TrackedDictionary<long, long> UnitsEnded { get; set; } = [];
+
+        /// <summary>SE-2939: what each regroup did to each unit, for an import of host copies (UnitOwnership.cs).</summary>
+        public TrackedDictionary<long, UnitLineage> UnitLineage { get; set; } = [];
+
+        /// <summary>SE-2939: the positions of each unit's far riders, bags and logged-off bodies saved with it beyond its
+        /// sphere plus unit.looseMeters (UnitOwnership.cs).</summary>
+        public TrackedDictionary<long, double[][]> UnitRiders { get; set; } = [];
         public Dictionary<ulong, HandoverBlockRecord> HandoverBlocks { get; set; } = [];
         public TrackedList<LineageRecord> Lineage { get; set; } = [];
         public List<SnapshotRegistration> Snapshots { get; set; } = [];
