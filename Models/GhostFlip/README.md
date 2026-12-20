@@ -286,3 +286,69 @@ grant is given back) and `kill-presync`; finding 5 is `two-flips` with the Regis
    decision 2 applies (`RegOnAnswer`, `RegReassign`).
 
 Findings 5 and 6 refine decisions 1 to 3 and were not asked separately.
+
+## UnitLifecycle
+
+`UnitLifecycle.tla` checks how the set of units follows the grids once every grid is a unit
+([SE-2939](https://tasks.cometworks.se/tasks/SE-2939)). `GhostFlip.tla` checks who simulates one unit; this module
+checks which unit each grid belongs to. A node creates a unit for a new grid, merges the units whose grids dock
+(connector, merge block, landing gear, rotor or piston: in the model, a link between two components), splits off
+a unit when a group comes apart, and ends the row of a unit whose last grid is gone. Flip, node loss with the
+reassignment of the node's units, and resume from the auto-save are single steps, because the regroup has to stay
+safe against them.
+
+A unit's id is its root grid's id. A node keeps a label per grid it simulates: the unit the grid belongs to, 0 for a
+new grid. A connected component belongs to the unit whose root is in it, the lowest one when there are several (a
+merge), else to a new unit named after its lowest grid.
+
+### Code
+
+| Model | Code |
+| --- | --- |
+| `world`, `Build`, `Link`, `Unlink`, `Close` | The game: `MyCubeGridGroups.Static.Physical`, grids added and closed. `GhostGrids.OnEntityAdd` marks a new grid (`UnitService.MarkNew`) |
+| `label`, `view`, `held` | `UnitService.UnitGridIds` and `GridsByUnit`, `UnitNodeState`'s epoch, `GhostGrids.Held` |
+| `Regroup` | `GhostGrids.Regroup` (node, plan from `UnitRegroupPlanner.Make`) and `UnitOwnership.RegroupUnits` (Registry, `POST /registry/units/regroup`) |
+| `Holding(n)`, the `HoldToEnd` switch | The holding set in `GhostGrids.Regroup`: owned units with `Held` at the row's epoch |
+| `AutoSave` | `GhostGrids.WriteUnitSave`; a save of an ended unit is refused with 410 (`UnitEndedException`) |
+| `Resume` and the `HeldGuard` switch | `GhostGrids.ReconcileUnit` returns when `Held[unit]` is the row's epoch |
+| `next` (the epoch after an end) | `RegistryState.UnitsEnded`, used by `NewUnitRow` |
+| `Grant`, `Flip`, `GiveBack`, `Crash`, `Restart`, `RegReassign` | `GhostFlip.tla` has them in full |
+
+### Properties
+
+| Id | Property | Meaning |
+| --- | --- | --- |
+| U1 | `OneSim` | No grid is simulated by two live nodes |
+| U2 | `OneHome` | No grid is in the auto-saves of two units, so a resume of either can't duplicate it |
+| U3 | `NoLostGrid` | A grid that was saved once stays in the auto-save of a unit with a row until it is closed |
+| U4 | `NoResurrect` | A closed grid comes back only with a crash that rolls its unit back, never because its owner resumed a unit it held |
+| U5 | `LabelOwned` | A node counts a grid only in a unit it owns at the row's epoch |
+
+### Runs
+
+Constants in the order nodes, grids, ops (build, link, unlink), closes, crashes, flips. On a Linux test host on
+2026-12-20 with 8 workers and a 12 GB heap (manual runs 20 GB).
+
+| Configuration | Constants | Expectation | States (generated, distinct) | Time |
+| --- | --- | --- | --- | --- |
+| `UnitsValidated` | 2, 3, 2, 1, 1, 1 | U1 to U5 hold | 831,253, 290,616 | 4 s |
+| `UnitsSaveLater` | same; `AtomicRegroup = FALSE` | U3 violated | 2,543 distinct | 1 s |
+| `UnitsSaveLaterHome` | same; `AtomicRegroup = FALSE` | U2 violated | 13,897 distinct | 1 s |
+| `UnitsResumeClosed` | same; `HeldGuard = FALSE` | U4 violated | 479 distinct | 1 s |
+| `UnitsEndUnheld` | same; `HoldToEnd = FALSE` | U3 violated | 1,399 distinct | 1 s |
+| `UnitsValidatedThreeNodes` (manual) | 3, 3, 2, 1, 2, 2 | U1 to U5 hold | THREE_NODES | |
+| `UnitsValidatedFour` (manual) | 2, 4, 3, 2, 1, 1 | U1 to U5 hold | FOUR | |
+
+### Findings
+
+1. **A regroup saved part by part loses or duplicates grids (U2, U3).** When a node splits a unit and saves the
+   new unit's auto-save after the Registry made its row, a crash in between leaves a grid in no save, or in the
+   old unit's save and the new one's. Rule: the Registry applies a regroup as one request that carries the save
+   of every unit it creates or changes, and ends rows in the same step.
+2. **A node ends a unit that was just given to it (U3, found on the first run of `UnitsValidated`).** The
+   Registry reassigns a lost node's unit; the new owner has not resumed it yet, so none of its grids are local,
+   and the unit pass took it for a unit whose grids are all gone and ended its row with the saved grids. Rule: a
+   node ends only units it holds at the row's epoch (`HoldToEnd`).
+3. **A unit whose root grid closed is resumed again (U4).** The owner closes the root grid and its unit pass has
+   not run yet; the reconcile saw a unit it owns with no live root and resumed it from the auto-save, bringing the
+   closed grid back. Rule: a node never resumes a unit it already holds at this epoch (`HeldGuard`).

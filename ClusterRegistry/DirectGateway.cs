@@ -14404,15 +14404,21 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             case ("regroup", "POST"):
                 // SE-2939: a node's new, changed and ended units in one request (UnitLifecycle's Regroup).
-                WriteJson(
-                    context,
-                    200,
-                    registry.RegroupUnits(
+                UnitRegroupResult regrouped;
+                try
+                {
+                    regrouped = registry.RegroupUnits(
                         Required(context, "node"),
                         long.Parse(Required(context, "epoch"), CultureInfo.InvariantCulture),
                         ReadJson<UnitRegroup>(context)
-                    )
-                );
+                    );
+                }
+                catch (RegistryConflictException refused)
+                {
+                    WriteJson(context, 409, new { error = refused.Message });
+                    return;
+                }
+                WriteJson(context, 200, regrouped);
                 return;
             case ("save", "GET"):
             {
