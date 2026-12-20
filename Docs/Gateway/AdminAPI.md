@@ -476,7 +476,7 @@ belongs to its creating node first; when it lands inside another node's envelope
 seconds later.
 
 ```
-{ covered, partition?, offline, node?, distance?, envelope?, ageSeconds, complete, reason?, partial? }
+{ covered, partition?, offline, node?, distance?, envelope?, ageSeconds, complete, reason?, partial?, unit? }
 ```
 
 The space it searches is the voxel reset's occupancy (`VoxelResetOccupancy`): the Gateway's last complete partition
@@ -509,6 +509,11 @@ draining, a handover or recovery since the pass), the member spheres the Gateway
 `distance` is metres from the position to the envelope's edge (negative inside) and `envelope` the D + m or D applied.
 Errors: `invalid_arguments` 400 for a missing, non-finite or out-of-range coordinate, `partition_reports_unavailable`
 503 before the first complete pass. CLI spelling: `partition-at X Y Z`.
+
+Contract 0.21.0 adds the optional `unit` for units, which hold no partition: when the occupant found is a unit, `unit`
+is its id, `partition` is null and `node` is its owner (null while it is offline). The field stays absent until the
+lookup counts units as occupants ([SE-2941](https://tasks.cometworks.se/tasks/SE-2941)). `GET /admin/v1/units/at`
+answers for units alone, by their reported spheres.
 
 ## Steam logon
 

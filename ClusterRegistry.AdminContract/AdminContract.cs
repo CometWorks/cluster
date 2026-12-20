@@ -505,7 +505,8 @@ public sealed record PartitionSummary(
 /// reported the partition (for one the pass does not list, its owner when that node reported), null otherwise.
 /// <c>Complete</c> false: a live partition has no known position (<c>Reason</c> names it), so an uncovered answer does not
 /// prove the space empty. <c>Partial</c>: why the newest pass was partial, while the answer comes from an older complete
-/// one; null when the newest pass was complete. See Docs/Gateway/AdminAPI.md "Partition at a position".</summary>
+/// one; null when the newest pass was complete. <c>Unit</c> (units=v1): the unit found there, once the lookup counts
+/// units as occupants; <c>Partition</c> is then null. See Docs/Gateway/AdminAPI.md "Partition at a position".</summary>
 public sealed record PartitionAtPosition(
     bool Covered,
     ulong? Partition,
@@ -516,7 +517,11 @@ public sealed record PartitionAtPosition(
     double AgeSeconds,
     bool Complete,
     string? Reason,
-    string? Partial
+    string? Partial,
+    // Left out while null, so the answer keeps its 0.19.0 shape until the lookup counts units.
+    [property: System.Text.Json.Serialization.JsonIgnore(
+        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+    )] long? Unit = null
 );
 
 public enum AdminSnapshotKind

@@ -62,6 +62,6 @@ never part of it. `GET /admin/v1/status` adds the reason code `steamLogonFailed`
 
 Package `0.21.0` adds capability `units=v1`: `UnitSummary`, `UnitDetails`, `UnitAtPosition`, `UnitCounts`,
 `UnitState`, `UnitPlaceView` and `UnitSaveStamp` for `GET /admin/v1/units`, `/units/{unit}` and `/units/at`, the
-optional `ClusterCounts.Units`, `OperatorNode.Units`, and `ClientSummary.Character`/`CarrierUnit`. Capability
+optional `ClusterCounts.Units`, `OperatorNode.Units`, `PartitionAtPosition.Unit`, and `ClientSummary.Character`/`CarrierUnit`. Capability
 `lobbyUnit=v1` adds `LobbyAnchor.Unit`, the unit that holds a dedicated lobby station. See `Docs/Gateway/AdminAPI.md`
 "Units" and `Docs/Gateway/Lobby.md`.
