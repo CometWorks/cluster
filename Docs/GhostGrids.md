@@ -268,6 +268,37 @@ its staging folder and passes it to `MagnetarWorld to-vanilla --units` (SE-2941)
 first, so they win over a stale copy in a partition save. That includes units that are online: the export takes the
 Registry's newest auto-save, not the owner's live state.
 
+## Units in the cluster services
+
+The services that learned about grids from partitions and offline partitions see units too (SE-2941):
+
+- Ledgers of offline units. Every 5 s the owner captures, per unit it simulates, the block-limit usage per builder,
+  the safe zones that are on, the antenna proxies and the grid spheres (`OfflineUnitService`), and reports them to the
+  Registry (`POST /registry/unit-ledgers?node=`) when they change: at once for a new shape, at most once a minute for
+  a move. The Registry keeps the ledger of a unit with its row and drops it with the row. The World Authority polls
+  `GET /registry/unit-ledgers`, which lists the offline units only, and adds them where it adds offline partitions:
+  the PCU and block limits, the safe zone ledger, the antenna graph (origin `unit:ID`) and the jump obstacles. A laser
+  call-up or a remote pull that reaches an offline unit loads it on the caller's node
+  (`POST /registry/units/load`).
+- Copies and the PCU. A ghost or shadow is added with the vanilla calls, so the node counted its blocks for their
+  builders a second time. A node now takes the usage of its copies (ghosts, and unit grids it doesn't simulate) off its
+  report and off the remote usage of its verdicts.
+- Contract offers. A ghost or shadow of a unit's contract block doesn't adopt the offers in its builder; only the
+  simulating node runs them. When a flip keeps the entity, the new owner adopts the offers from the newest state the
+  shadow got, and the old owner writes its offers back into the block and lets them go.
+- Ship storage refuses to store a ghost or shadow, and its sweep of stored ships leaves copies to the unit's owner.
+- Voxel reset and `partitionAt`. Units are occupants: an online unit at its owner's newest reported place, an offline
+  one at its parked sphere. A unit with no known place makes the occupancy incomplete, so the reset waits. `partitionAt`
+  answers a position in an online unit with its owner node and no partition.
+- Cleaners. The wreckage cleaner, the bot ship cleaner, the unvisited NPC sweeper and the drop container removal act on
+  a group only when one holder owns it here. A unit this node simulates, outside a flip, is such a holder
+  (`UnitHolders`), so wrecks, idle bot ships, unvisited NPC grids and expired drops that are units get removed by their
+  owner node.
+- Remote pull and remote use. A pull of a unit grid summons the unit to the puller's node
+  (`POST /registry/units/summon`) instead of a partition handover. While a client uses a unit from afar (a remote
+  control, a pinned terminal or camera, its body elsewhere), the node summons the unit to itself again, so placement
+  doesn't unload or move it, as a partition in use is kept online by its report.
+
 ## Respawning in a unit
 
 A unit's grids are in no partition, so the partitions' respawn lists never had their medical rooms and survival kits
@@ -463,6 +494,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=`, `/load?unit=&node=` | Registry | the unit rows, for placement and tests |
 | `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
 | `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room: placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}` |
+| `POST /registry/unit-ledgers?node=`, `GET /registry/unit-ledgers` | Registry | the owner's ledger of a unit (`{Unit, Usage, SafeZones, Antennas, Spheres}`), and the offline units' ledgers for the World Authority |
 | `POST /registry/units/respawns?node=`, `GET /registry/units/respawns` | Registry | the owner's respawn points of its units (`[{unit, points}]`, points the ClusterRespawnPoint[] JSON), and every unit's points for the World Authority |
 | `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere |
 
