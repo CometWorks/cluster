@@ -886,7 +886,8 @@ internal static partial class GhostGrids
         byte[] profiles = null,
         VRageMath.BoundingSphereD? sphere = null,
         long periodicEpoch = 0,
-        MyObjectBuilder_EntityBase[] loose = null
+        MyObjectBuilder_EntityBase[] loose = null,
+        UnitRest? rest = null
     )
     {
         bool periodic = periodicEpoch != 0;
@@ -918,6 +919,18 @@ internal static partial class GhostGrids
                         + s.Center.Z.ToString("R", CultureInfo.InvariantCulture)
                         + "&r="
                         + s.Radius.ToString("R", CultureInfo.InvariantCulture);
+                // SE-2943: a parked unit's box and rest flags, for placement's rest neighbors of the offline row.
+                if (rest is { Box: { } box } r)
+                    offline +=
+                        "&box="
+                        + string.Join(
+                            ",",
+                            box.Select(v => v.ToString("R", CultureInfo.InvariantCulture))
+                        )
+                        + "&rest="
+                        + (r.AtRest ? "1" : "0")
+                        + "&static="
+                        + (r.Static ? "1" : "0");
                 if (profiles is { Length: > 0 })
                 {
                     offline +=

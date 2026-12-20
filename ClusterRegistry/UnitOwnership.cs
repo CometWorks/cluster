@@ -407,7 +407,8 @@ internal sealed partial class GatewayRegistry
         byte[] body,
         byte[]? profiles = null,
         double[]? sphere = null,
-        bool durable = true
+        bool durable = true,
+        UnitRestFacts? rest = null
     )
     {
         // SE-2893: the encoding stays out of the lock.
@@ -443,6 +444,9 @@ internal sealed partial class GatewayRegistry
                 Sha256 = sha256,
                 Profiles = encodedProfiles,
                 Sphere = sphere,
+                Box = rest?.Box,
+                AtRest = rest?.AtRest,
+                Static = rest?.Static ?? false,
                 Received = _clock(),
             };
             if (durable)
@@ -631,6 +635,9 @@ internal sealed partial class GatewayRegistry
             row.Unload = 0;
             row.Probing = false;
             row.Sphere = save.Sphere;
+            row.Box = save.Box;
+            row.AtRest = save.AtRest;
+            row.Static = save.Static;
             row.Tell.Add(new UnitTell(from, UnitMessage.NoOwner, row.Epoch));
             Console.WriteLine(
                 $"Unit {row.Unit}: offline at epoch {row.Epoch} (unload {offer.Unload} from {from.Node}, stamp {save.Stamp})"
@@ -1029,6 +1036,12 @@ internal sealed class UnitSave
     /// <summary>SE-2880: the unit's bounding sphere [x, y, z, r] when it was parked; null on any other save.</summary>
     public double[]? Sphere { get; set; }
 
+    /// <summary>SE-2943: the parked unit's world box [minX, minY, minZ, maxX, maxY, maxZ], whether it was at rest and
+    /// whether it holds a static grid; null and false on any other save.</summary>
+    public double[]? Box { get; set; }
+    public bool? AtRest { get; set; }
+    public bool Static { get; set; }
+
     /// <summary>SE-2942: when the Registry kept it; a save kept after a clean stop began is the unit's final save.</summary>
     public DateTimeOffset Received { get; set; }
 
@@ -1075,6 +1088,17 @@ internal sealed class UnitRow
     /// <summary>SE-2880: where an offline unit is, [x, y, z, r], from its parked save; for placement's wake pass.</summary>
     public double[]? Sphere { get; set; }
 
+    /// <summary>SE-2943: where an offline unit is, its world box [minX, minY, minZ, maxX, maxY, maxZ] from its parked save
+    /// (or the converter); placement loads the offline units it rests on, and those resting on it, with it. Null on an
+    /// older row: it pulls in nothing and nothing pulls it in.</summary>
+    public double[]? Box { get; set; }
+
+    /// <summary>SE-2943: whether every grid was at rest when parked; null when unknown (then the box alone counts).</summary>
+    public bool? AtRest { get; set; }
+
+    /// <summary>SE-2943: whether the unit holds a static grid: a static unit is the support of a pair.</summary>
+    public bool Static { get; set; }
+
     /// <summary>SE-2911: the unit's respawn points, ClusterRespawnPoint[] JSON as its owner last reported them (or the
     /// converter seeded them); null when none were reported.</summary>
     public string? RespawnPoints { get; set; }
@@ -1094,6 +1118,9 @@ internal sealed class UnitRow
             Unload = Unload,
             Unloads = Unloads,
             Sphere = Sphere,
+            Box = Box,
+            AtRest = AtRest,
+            Static = Static,
             RespawnPoints = RespawnPoints,
         };
 }
@@ -1137,8 +1164,14 @@ internal sealed record UnitPlace(
     bool Aboard,
     bool Fast = false,
     double Speed = 0,
-    double LoadUs = 0
+    double LoadUs = 0,
+    double[]? Box = null,
+    bool AtRest = false,
+    bool Static = false
 );
+
+/// <summary>SE-2943: a parked unit's box [minX, minY, minZ, maxX, maxY, maxZ] and rest flags, sent with its save.</summary>
+internal sealed record UnitRestFacts(double[] Box, bool AtRest, bool Static);
 
 /// <summary>SE-2880: a parked owner's offer: the unload it parked for and the stamp of its saved final state.</summary>
 internal sealed record UnitOffer(long Unload, long Stamp);

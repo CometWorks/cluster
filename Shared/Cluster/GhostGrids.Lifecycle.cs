@@ -296,12 +296,7 @@ internal static partial class GhostGrids
             atRest.TryGetValue(component, out bool known)
                 ? known
                 : atRest[component] = components[component]
-                    .All(id =>
-                        byId[id].Physics is not { } physics
-                        || byId[id].IsStatic
-                        || physics.LinearVelocity.Length() < restSpeed
-                            && physics.AngularVelocity.Length() < 0.05
-                    );
+                    .All(id => GridAtRest(byId[id], restSpeed));
         HashSet<long> isNew = UnitService.NewGrids().ToHashSet();
         Queue<long> todo = new Queue<long>(componentOf.Keys);
         List<(long, long)> links = new List<(long, long)>();

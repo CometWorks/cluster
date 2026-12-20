@@ -23,8 +23,39 @@ internal static partial class GhostGrids
         bool Aboard,
         bool Fast,
         double Speed,
-        double LoadUs
+        double LoadUs,
+        double[] Box,
+        bool AtRest,
+        bool Static
     );
+
+    /// <summary>SE-2943: what placement needs to keep units that rest on each other on one node: the unit's world box
+    /// [minX, minY, minZ, maxX, maxY, maxZ] (the union of its grids' WorldAABB), whether every grid is at rest
+    /// (<see cref="GridAtRest"/>, RestJoin's test) and whether any grid is static.</summary>
+    internal readonly record struct UnitRest(double[] Box, bool AtRest, bool Static);
+
+    /// <summary>Game thread: <see cref="UnitRest"/> of <paramref name="grids"/>, none of them closed; null for none.</summary>
+    internal static UnitRest? RestOf(List<MyCubeGrid> grids)
+    {
+        if (grids.Count == 0)
+            return null;
+        double restSpeed = ClusterConfig.GetInt("unit.restSpeedCms") / 100.0;
+        BoundingBoxD box = grids[0].PositionComp.WorldAABB;
+        for (int i = 1; i < grids.Count; i++)
+            box.Include(grids[i].PositionComp.WorldAABB);
+        return new UnitRest(
+            new[] { box.Min.X, box.Min.Y, box.Min.Z, box.Max.X, box.Max.Y, box.Max.Z },
+            grids.All(grid => GridAtRest(grid, restSpeed)),
+            grids.Any(grid => grid.IsStatic)
+        );
+    }
+
+    /// <summary>SE-2939: a grid at rest for <see cref="RestJoin"/> and placement: static, without physics, or moving
+    /// slower than <paramref name="restSpeed"/> m/s with nearly no spin.</summary>
+    internal static bool GridAtRest(MyCubeGrid grid, double restSpeed) =>
+        grid.Physics is not { } physics
+        || grid.IsStatic
+        || physics.LinearVelocity.Length() < restSpeed && physics.AngularVelocity.Length() < 0.05;
 
     private static readonly ConcurrentDictionary<long, UnitPlace> Places = new();
     private static long m_nextPlaceMs;
@@ -77,6 +108,7 @@ internal static partial class GhostGrids
         );
         foreach ((long unit, BoundingSphereD sphere) in spheres)
         {
+            UnitRest rest = RestOf(UnitGrids(unit)) ?? default;
             Places[unit] = new UnitPlace(
                 sphere.Center.X,
                 sphere.Center.Y,
@@ -85,7 +117,10 @@ internal static partial class GhostGrids
                 Aboard(unit),
                 UnitMotion.IsFast(unit),
                 UnitMotion.SpeedOf(unit),
-                UnitLoadUs(unit)
+                UnitLoadUs(unit),
+                rest.Box,
+                rest.AtRest,
+                rest.Static
             );
             simulated.Add(unit);
         }

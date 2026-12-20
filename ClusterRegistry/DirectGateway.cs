@@ -14460,7 +14460,19 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         profileBytes > 0 ? all[(all.Length - profileBytes)..] : null,
                         sphere,
                         // SE-2893: a periodic save says durable=0 and is committed with the next flush.
-                        context.Request.QueryString["durable"] != "0"
+                        context.Request.QueryString["durable"] != "0",
+                        // SE-2943: a parked unit's box and rest flags.
+                        context.Request.QueryString["box"]
+                            is { } box
+                            ? new UnitRestFacts(
+                                [
+                                    .. box.Split(',')
+                                        .Select(v => double.Parse(v, CultureInfo.InvariantCulture)),
+                                ],
+                                context.Request.QueryString["rest"] == "1",
+                                context.Request.QueryString["static"] == "1"
+                            )
+                            : null
                     );
                 }
                 catch (UnitEndedException ended)
