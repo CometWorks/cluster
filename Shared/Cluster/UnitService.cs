@@ -16,6 +16,116 @@ internal static class UnitService
     private static readonly Dictionary<long, UnitNodeState> States = new();
     private static readonly object Lock = new();
 
+    /// <summary>SE-2852: the role changes of each unit with their wall time, for the rig's "one simulating node".</summary>
+    private static readonly Dictionary<long, List<(long WallMs, string Role, long Epoch)>> History =
+        new();
+
+    /// <summary>SE-2852: the grids of the units this node simulates or holds stopped, by grid id. Partitions leave
+    /// them out of their membership, saves, captures and offline unloads (<see cref="IsUnitGrid"/>).</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<
+        long,
+        long
+    > UnitGridIds = new();
+
+    /// <summary>Any thread: this node has heard of a unit (a plain field read, for the ghost tick's early out).</summary>
+    internal static bool HasUnits => States.Count > 0;
+
+    /// <summary>Any thread: <paramref name="entity"/> is a grid of a unit, not a partition member.</summary>
+    internal static bool IsUnitGrid(long entity) =>
+        !UnitGridIds.IsEmpty && UnitGridIds.ContainsKey(entity);
+
+    /// <summary>Game thread: the grids of <paramref name="unit"/> now, replacing what it had.</summary>
+    internal static void SetUnitGrids(long unit, IEnumerable<long> grids)
+    {
+        HashSet<long> now = grids.ToHashSet();
+        foreach (KeyValuePair<long, long> pair in UnitGridIds)
+            if (pair.Value == unit && !now.Contains(pair.Key))
+                UnitGridIds.TryRemove(pair.Key, out _);
+        foreach (long grid in now)
+            UnitGridIds[grid] = unit;
+    }
+
+    /// <summary>Runs <paramref name="change"/> on the unit's state under the lock, and records a role change.</summary>
+    private static T Change<T>(long unit, Func<UnitNodeState, T> change)
+    {
+        lock (Lock)
+        {
+            UnitNodeState state = Get(unit);
+            (string role, long epoch) = (state.Role, state.Epoch);
+            T result = change(state);
+            Record(state, role, epoch);
+            return result;
+        }
+    }
+
+    private static void Record(UnitNodeState state, string role, long epoch)
+    {
+        if (state.Role == role && state.Epoch == epoch)
+            return;
+        if (!History.TryGetValue(state.Unit, out var list))
+            History[state.Unit] = list = new();
+        list.Add((DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), state.Role, state.Epoch));
+        if (list.Count > 64)
+            list.RemoveAt(0);
+        GhostGrids.Log(
+            "unit " + state.Unit + " " + role + " -> " + state.Role + " at epoch " + state.Epoch
+        );
+    }
+
+    internal static bool MayAck(long unit, long grant)
+    {
+        lock (Lock)
+            return States.TryGetValue(unit, out UnitNodeState state) && state.MayAck(grant);
+    }
+
+    internal static bool Stop(long unit, long grant) => Change(unit, state => state.Stop(grant));
+
+    internal static bool OnEnd(long unit, long grant) => Change(unit, state => state.OnEnd(grant));
+
+    internal static bool OnStarted(long unit, long grant, bool saved) =>
+        Change(unit, state => state.OnStarted(grant, saved));
+
+    internal static void Abandon(long unit) =>
+        Change(
+            unit,
+            state =>
+            {
+                state.Abandon();
+                return true;
+            }
+        );
+
+    /// <summary>A stopped source or a shadow without an end marker asks the Registry who owns the unit.</summary>
+    internal static void SetQuery(long unit)
+    {
+        lock (Lock)
+            if (States.TryGetValue(unit, out UnitNodeState state) && !state.Query)
+            {
+                state.Query = true;
+                GhostGrids.Log(
+                    "unit " + unit + " asks the Registry who owns it (" + state.Role + ")"
+                );
+            }
+    }
+
+    /// <summary>The grant this node took as the unit's owner and its target; (0, null) without one.</summary>
+    internal static (long Grant, string Target) FlipOf(long unit)
+    {
+        lock (Lock)
+            return States.TryGetValue(unit, out UnitNodeState state)
+                ? (state.FlipGrant, state.FlipTarget)
+                : (0, null);
+    }
+
+    /// <summary>The role and its epoch; ghost and 0 when the node never heard of the unit.</summary>
+    internal static (string Role, long Epoch) StateOf(long unit)
+    {
+        lock (Lock)
+            return States.TryGetValue(unit, out UnitNodeState state)
+                ? (state.Role, state.Epoch)
+                : (UnitNodeState.Ghost, 0);
+    }
+
     private static string Self => Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? "node";
 
     private static UnitNodeState Get(long unit)
@@ -26,11 +136,8 @@ internal static class UnitService
     }
 
     /// <summary>Game thread: a shadow state of <paramref name="grant"/> arrived; true when this node may hold it.</summary>
-    internal static bool OnShadowState(long unit, long grant, long stamp, long held)
-    {
-        lock (Lock)
-            return Get(unit).OnDelta(grant, stamp, held);
-    }
+    internal static bool OnShadowState(long unit, long grant, long stamp, long held) =>
+        Change(unit, state => state.OnDelta(grant, stamp, held));
 
     /// <summary>The units this node simulates (role sim), with their epochs.</summary>
     internal static List<(long Unit, long Epoch)> Owned()
@@ -88,6 +195,13 @@ internal static class UnitService
                         Prop(message, "Node").GetString()
                     )
                 );
+        // Tests (SE-2852, finding 5): the Registry's answers reach the node late, and out of order.
+        int delay = System.Threading.Volatile.Read(ref UnitFaults.MessageDelayMs);
+        if (delay > 0 && messages.Count > 0)
+        {
+            System.Threading.Tasks.Task.Delay(delay).ContinueWith(_ => Apply(messages));
+            return;
+        }
         Apply(messages);
     }
 
@@ -108,11 +222,15 @@ internal static class UnitService
             {
                 UnitNodeState state = Get(unit.Key);
                 heard.Add(unit.Key);
+                (string role, long epoch) = (state.Role, state.Epoch);
+                // Decision 2: a stopped source drops its copy only once its final state is saved.
                 state.Apply(
                     unit.Select(m => (m.Type, m.Epoch, m.Node)),
                     Self,
                     mayDrop: state.Role != UnitNodeState.Stopped
+                        || GhostGrids.StoppedSaved(unit.Key)
                 );
+                Record(state, role, epoch);
             }
             // A unit the Registry sent nothing for ends its repeated probe answer.
             foreach (UnitNodeState state in States.Values)
@@ -129,11 +247,12 @@ internal static class UnitService
             GhostGrids.StartShadow(state.Unit, state.FlipGrant, state.FlipTarget);
         else if (GhostGrids.Streaming(state.Unit))
             GhostGrids.StopShadow(state.Unit);
-        if (state.Role != UnitNodeState.Shadow)
-        {
-            long unit = state.Unit;
-            GhostGrids.Post(() => GhostGrids.DowngradeUnit(unit));
-        }
+        long unit = state.Unit;
+        string role = state.Role;
+        long epoch = state.Epoch;
+        // SE-2852: the node's grids follow its role: a node named owner resumes the unit from the newest copy it can
+        // reach, a node that lost it closes what it simulates and drops its stopped copy.
+        GhostGrids.Post(() => GhostGrids.ReconcileUnit(unit, role, epoch));
     }
 
     internal static object Status()
@@ -150,6 +269,16 @@ internal static class UnitService
                     handled = state.Handled,
                     flipGrant = state.FlipGrant,
                     flipTarget = state.FlipTarget,
+                    query = state.Query,
+                    history = History.TryGetValue(state.Unit, out var list)
+                        ? list.Select(x => new
+                            {
+                                wallMs = x.WallMs,
+                                role = x.Role,
+                                epoch = x.Epoch,
+                            })
+                            .ToArray()
+                        : null,
                 })
                 .ToArray();
     }

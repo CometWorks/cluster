@@ -136,6 +136,46 @@ internal sealed class UnitNodeState
     public bool MayStart(long grant) =>
         Role == Shadow && Epoch == grant && grant > Refused && grant > Seen;
 
+    /// <summary>OnAnnounce's guard (SE-2852): the shadow of <paramref name="grant"/> acks an announced T.</summary>
+    public bool MayAck(long grant) => Role == Shadow && Epoch == grant && grant > Refused;
+
+    /// <summary>AtT with the ack (SE-2852): the source stops and holds the final state. True when it may.</summary>
+    public bool Stop(long grant)
+    {
+        if (Role != Sim || FlipGrant != grant || grant == 0)
+            return false;
+        Role = Stopped;
+        return true;
+    }
+
+    /// <summary>OnEnd (SE-2852): the end marker of <paramref name="grant"/> starts this node. True when it started.</summary>
+    public bool OnEnd(long grant)
+    {
+        if (!MayStart(grant))
+            return false;
+        Role = Sim;
+        Epoch = grant;
+        Seen = grant;
+        Query = false;
+        return true;
+    }
+
+    /// <summary>
+    /// OnStarted (SE-2852): the grant's target started; a stopped source whose final state is saved drops its copy.
+    /// True when it did.
+    /// </summary>
+    public bool OnStarted(long grant, bool saved)
+    {
+        if (Role != Stopped || FlipGrant != grant || !saved)
+            return false;
+        Role = Ghost;
+        Seen = Math.Max(Seen, grant);
+        FlipGrant = 0;
+        FlipTarget = null;
+        Query = false;
+        return true;
+    }
+
     /// <summary>Abandon: out of announcements, the source keeps the unit and gives the grant back.</summary>
     public void Abandon()
     {

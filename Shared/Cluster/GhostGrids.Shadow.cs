@@ -158,7 +158,8 @@ internal static partial class GhostGrids
         long wallTicks,
         long baseStamp,
         Dictionary<long, GridState> grids,
-        Dictionary<long, GridState> baseline
+        Dictionary<long, GridState> baseline,
+        bool end = false
     )
     {
         using MemoryStream memory = new MemoryStream();
@@ -170,6 +171,7 @@ internal static partial class GhostGrids
             writer.Write(stamp);
             writer.Write(wallTicks);
             writer.Write(baseline == null ? 0L : baseStamp);
+            writer.Write(end);
             writer.Write(grids.Count);
             foreach (KeyValuePair<long, GridState> pair in grids)
             {
@@ -233,6 +235,9 @@ internal static partial class GhostGrids
             List<long> Removed
         )> Grids = new();
         public List<long> Gone = new();
+
+        /// <summary>SE-2852: the source's final state, the end marker: the target starts on it.</summary>
+        public bool End;
         public bool Snapshot => BaseStamp == 0;
     }
 
@@ -248,6 +253,7 @@ internal static partial class GhostGrids
             Stamp = reader.ReadInt64(),
             WallTicks = reader.ReadInt64(),
             BaseStamp = reader.ReadInt64(),
+            End = reader.ReadBoolean(),
         };
         int grids = reader.ReadInt32();
         for (int g = 0; g < grids; g++)
@@ -405,6 +411,7 @@ internal static partial class GhostGrids
             }
         long nowMs = Environment.TickCount64;
         TickUnitSaves(nowMs);
+        TickFlips(nowMs);
         if (Streams.IsEmpty)
             return;
         int interval = Math.Max(50, ClusterConfig.GetInt("shadow.intervalMs"));
@@ -462,7 +469,20 @@ internal static partial class GhostGrids
             return 0;
         }
         long stamp = NextStamp();
-        long wall = DateTime.UtcNow.Ticks;
+        WriteUnitSave(unit, builders, stamp, DateTime.UtcNow.Ticks, done);
+        return stamp;
+    }
+
+    /// <summary>Any thread: writes <paramref name="builders"/> as the unit's auto-save off the game thread. The caller
+    /// holds the unit's <see cref="Saving"/> entry, released when the write ends.</summary>
+    private static void WriteUnitSave(
+        long unit,
+        MyObjectBuilder_CubeGrid[] builders,
+        long stamp,
+        long wall,
+        Action<bool> done
+    )
+    {
         Task.Run(() =>
         {
             bool kept = false;
@@ -515,7 +535,6 @@ internal static partial class GhostGrids
                 done?.Invoke(kept);
             }
         });
-        return stamp;
     }
 
     private static void SendShadow(
@@ -631,6 +650,10 @@ internal static partial class GhostGrids
         public long States;
         public long Patched;
         public long Rebuilt;
+
+        /// <summary>SE-2852: when the last state arrived, and the announced T this node acked (local ms).</summary>
+        public long LastStateMs;
+        public long AckedTMs;
     }
 
     /// <summary>Game thread.</summary>
@@ -640,14 +663,33 @@ internal static partial class GhostGrids
     /// it (<see cref="UnitNodeState.OnDelta"/>) or a delta does not follow the state this node holds.</summary>
     internal static (int Status, object Answer) OnShadow(string source, byte[] body)
     {
+        if (Volatile.Read(ref UnitFaults.Cut) == 1)
+            return (503, new { applied = false, reason = "test: cut" });
         ShadowMessage message = ReadShadow(body);
         Interlocked.Add(ref m_shadowBytesIn, body.Length);
-        return MySandboxGameInvoke(() => ApplyShadow(source, message));
+        (int status, object answer) = MySandboxGameInvoke(() => ApplyShadow(source, message));
+        if (message.End && status == 200 && UnitFaults.Take(ref UnitFaults.DropStarted))
+            return (
+                503,
+                new { applied = true, reason = "test: the answer to the end marker is dropped" }
+            );
+        return (status, answer);
     }
 
     private static (int, object) ApplyShadow(string source, ShadowMessage message)
     {
         long started = Stopwatch.GetTimestamp();
+        // SE-2852: an end marker repeated after this node started at its grant is answered again.
+        if (message.End && UnitService.StateOf(message.Unit) == (UnitNodeState.Sim, message.Grant))
+            return (
+                200,
+                new
+                {
+                    applied = true,
+                    started = true,
+                    repeated = true,
+                }
+            );
         Shadows.TryGetValue(message.Unit, out ShadowUnit shadow);
         if (
             !message.Snapshot
@@ -744,6 +786,7 @@ internal static partial class GhostGrids
         }
         shadow.Stamp = message.Stamp;
         shadow.WallTicks = message.WallTicks;
+        shadow.LastStateMs = Environment.TickCount64;
         shadow.States++;
         shadow.Patched += patched;
         shadow.Rebuilt += rebuilt;
@@ -753,6 +796,10 @@ internal static partial class GhostGrids
         Interlocked.Add(ref m_shadowRebuilt, rebuilt);
         Interlocked.Add(ref m_shadowApplyTicks, Stopwatch.GetTimestamp() - started);
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+        // SE-2852 OnEnd: the end marker starts this node from the shadow it just completed.
+        bool startedHere = message.End && UnitService.OnEnd(message.Unit, message.Grant);
+        if (startedHere)
+            StartFromShadow(shadow);
         return (
             200,
             new
@@ -762,6 +809,7 @@ internal static partial class GhostGrids
                 snapshot = message.Snapshot,
                 patched,
                 rebuilt,
+                started = startedHere,
             }
         );
     }
