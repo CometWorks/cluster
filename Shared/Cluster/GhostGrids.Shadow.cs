@@ -1,0 +1,1564 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Sandbox.Definitions;
+using Sandbox.Game;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Cube;
+using VRage.Game;
+using VRage.Game.Entity;
+using VRage.Library.Collections;
+using VRage.ObjectBuilders;
+using VRage.ObjectBuilders.Private;
+using VRage.Serialization;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// SE-2851: the full-state shadow of a unit on the grant's target. Once the Registry has granted a unit to another node,
+/// the owner streams the unit's grids to it: a snapshot first, then every <c>shadow.intervalMs</c> the grid headers
+/// and the blocks whose state changed. The target upgrades its ghosts of those grids in place to shadows (built with the
+/// source's entity ids) and applies each delta to them with the handover delta's appliers
+/// (<see cref="DeltaAppliers.Apply"/>); a change no applier covers rebuilds that grid. A shadow is never
+/// simulated: the ghost patches keep it out of every update, and its pose still comes from the ghost feed.
+///
+/// Every state carries a stamp (<see cref="NextStamp"/>): the source's wall time in ticks, raised by at least one per
+/// state, so it orders the states of a unit like a sequence and still says when a state was taken.
+/// </summary>
+internal static partial class GhostGrids
+{
+    // ------------------------------------------------------------------ stamps
+
+    private static long m_lastStamp;
+
+    /// <summary>The stamp of a new state: wall time in ticks, at least one above every stamp this node has seen.</summary>
+    internal static long NextStamp()
+    {
+        while (true)
+        {
+            long last = Interlocked.Read(ref m_lastStamp);
+            long next = Math.Max(last + 1, DateTime.UtcNow.Ticks);
+            if (Interlocked.CompareExchange(ref m_lastStamp, next, last) == last)
+                return next;
+        }
+    }
+
+    /// <summary>A state this node took over (a shadow, a save it resumed from) raises its next stamp above it.</summary>
+    internal static void SeenStamp(long stamp)
+    {
+        while (true)
+        {
+            long last = Interlocked.Read(ref m_lastStamp);
+            if (stamp <= last || Interlocked.CompareExchange(ref m_lastStamp, stamp, last) == last)
+                return;
+        }
+    }
+
+    // ------------------------------------------------------------------ wire
+
+    private const int ShadowMagic = 0x31485355; // "USH1"
+
+    /// <summary>One grid of a state: its header (the grid's builder without blocks) and its blocks by key.</summary>
+    private sealed class GridState
+    {
+        public byte[] Header;
+        public Dictionary<long, byte[]> Blocks = new();
+    }
+
+    /// <summary>A block's key: its entity id, or for a block without one (armor) its position, marked by the sign bit.</summary>
+    internal static long BlockKey(MyObjectBuilder_CubeBlock block) =>
+        block.EntityId != 0
+            ? block.EntityId
+            : long.MinValue
+                | ((long)(ushort)block.Min.X << 32)
+                | ((long)(ushort)block.Min.Y << 16)
+                | (ushort)block.Min.Z;
+
+    private static byte[] Bytes(BitStream stream)
+    {
+        byte[] body = new byte[stream.BytePosition];
+        Marshal.Copy(stream.DataPointer, body, 0, body.Length);
+        return body;
+    }
+
+    private static readonly Func<object, object> ShallowCopy =
+        (Func<object, object>)
+            Delegate.CreateDelegate(
+                typeof(Func<object, object>),
+                typeof(object).GetMethod(
+                    "MemberwiseClone",
+                    System.Reflection.BindingFlags.Instance
+                        | System.Reflection.BindingFlags.NonPublic
+                )!
+            );
+
+    /// <summary>Off the game thread: the grid's header and block bytes. Never changes <paramref name="grid"/>: other
+    /// threads read the same builders (a unit save serializing them while the header was written without its blocks
+    /// stored an empty grid).</summary>
+    private static GridState Encode(MyObjectBuilder_CubeGrid grid)
+    {
+        GridState state = new GridState();
+        using BitStream stream = new BitStream();
+        List<MyObjectBuilder_CubeBlock> blocks = grid.CubeBlocks;
+        var copy = (MyObjectBuilder_CubeGrid)ShallowCopy(grid);
+        copy.CubeBlocks = new List<MyObjectBuilder_CubeBlock>();
+        MyObjectBuilder_EntityBase header = copy;
+        stream.ResetWrite();
+        MySerializer.Write(stream, ref header, MyObjectBuilderSerializerKeen.Dynamic);
+        state.Header = Bytes(stream);
+        foreach (MyObjectBuilder_CubeBlock each in blocks)
+        {
+            MyObjectBuilder_CubeBlock block = each;
+            stream.ResetWrite();
+            MySerializer.Write(stream, ref block, MyObjectBuilderSerializerKeen.Dynamic);
+            state.Blocks[BlockKey(block)] = Bytes(stream);
+        }
+        return state;
+    }
+
+    private static MyObjectBuilder_CubeGrid ReadHeader(byte[] bytes)
+    {
+        using BitStream stream = new BitStream();
+        stream.ResetRead(bytes, 0, (long)bytes.Length * 8);
+        return MySerializer.CreateAndRead<MyObjectBuilder_EntityBase>(
+                stream,
+                MyObjectBuilderSerializerKeen.Dynamic
+            ) as MyObjectBuilder_CubeGrid
+            ?? throw new InvalidDataException("a shadow header holds no grid");
+    }
+
+    private static MyObjectBuilder_CubeBlock ReadBlock(byte[] bytes)
+    {
+        using BitStream stream = new BitStream();
+        stream.ResetRead(bytes, 0, (long)bytes.Length * 8);
+        return MySerializer.CreateAndRead<MyObjectBuilder_CubeBlock>(
+            stream,
+            MyObjectBuilderSerializerKeen.Dynamic
+        );
+    }
+
+    /// <summary>The grid's builder from its state: a fresh header with every block.</summary>
+    private static MyObjectBuilder_CubeGrid Assemble(GridState state)
+    {
+        MyObjectBuilder_CubeGrid grid = ReadHeader(state.Header);
+        grid.CubeBlocks = state.Blocks.Values.Select(ReadBlock).ToList();
+        return grid;
+    }
+
+    private static bool Same(byte[] a, byte[] b) =>
+        a != null && b != null && a.AsSpan().SequenceEqual(b);
+
+    /// <summary>
+    /// The body of POST /cluster/ghost-shadow. <paramref name="baseline"/> null: a snapshot of every grid; otherwise
+    /// what changed since it (a header only when it changed, changed and removed blocks, grids that left the unit).
+    /// </summary>
+    private static byte[] WriteShadow(
+        long unit,
+        long grant,
+        long stamp,
+        long wallTicks,
+        long baseStamp,
+        Dictionary<long, GridState> grids,
+        Dictionary<long, GridState> baseline,
+        bool end = false
+    )
+    {
+        using MemoryStream memory = new MemoryStream();
+        using (BinaryWriter writer = new BinaryWriter(memory, Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(ShadowMagic);
+            writer.Write(unit);
+            writer.Write(grant);
+            writer.Write(stamp);
+            writer.Write(wallTicks);
+            writer.Write(baseline == null ? 0L : baseStamp);
+            writer.Write(end);
+            writer.Write(grids.Count);
+            foreach (KeyValuePair<long, GridState> pair in grids)
+            {
+                GridState old = null;
+                baseline?.TryGetValue(pair.Key, out old);
+                writer.Write(pair.Key);
+                if (old != null && Same(old.Header, pair.Value.Header))
+                    writer.Write(-1);
+                else
+                {
+                    writer.Write(pair.Value.Header.Length);
+                    writer.Write(pair.Value.Header);
+                }
+                List<KeyValuePair<long, byte[]>> changed = pair
+                    .Value.Blocks.Where(block =>
+                        old == null
+                        || !old.Blocks.TryGetValue(block.Key, out byte[] was)
+                        || !Same(was, block.Value)
+                    )
+                    .ToList();
+                writer.Write(changed.Count);
+                foreach (KeyValuePair<long, byte[]> block in changed)
+                {
+                    writer.Write(block.Key);
+                    writer.Write(block.Value.Length);
+                    writer.Write(block.Value);
+                }
+                List<long> removed =
+                    old == null
+                        ? new List<long>()
+                        : old
+                            .Blocks.Keys.Where(key => !pair.Value.Blocks.ContainsKey(key))
+                            .ToList();
+                writer.Write(removed.Count);
+                foreach (long key in removed)
+                    writer.Write(key);
+            }
+            List<long> gone =
+                baseline == null
+                    ? new List<long>()
+                    : baseline.Keys.Where(grid => !grids.ContainsKey(grid)).ToList();
+            writer.Write(gone.Count);
+            foreach (long grid in gone)
+                writer.Write(grid);
+        }
+        return Zip(memory.ToArray());
+    }
+
+    /// <summary>A parsed shadow body. A grid's header is null when it did not change.</summary>
+    private sealed class ShadowMessage
+    {
+        public long Unit;
+        public long Grant;
+        public long Stamp;
+        public long WallTicks;
+        public long BaseStamp;
+        public List<(
+            long Grid,
+            byte[] Header,
+            List<(long Key, byte[] Bytes)> Changed,
+            List<long> Removed
+        )> Grids = new();
+        public List<long> Gone = new();
+
+        /// <summary>SE-2852: the source's final state, the end marker: the target starts on it.</summary>
+        public bool End;
+        public bool Snapshot => BaseStamp == 0;
+    }
+
+    private static ShadowMessage ReadShadow(byte[] body)
+    {
+        using BinaryReader reader = new BinaryReader(new MemoryStream(Unzip(body)));
+        if (reader.ReadInt32() != ShadowMagic)
+            throw new InvalidDataException("not a shadow body");
+        ShadowMessage message = new ShadowMessage
+        {
+            Unit = reader.ReadInt64(),
+            Grant = reader.ReadInt64(),
+            Stamp = reader.ReadInt64(),
+            WallTicks = reader.ReadInt64(),
+            BaseStamp = reader.ReadInt64(),
+            End = reader.ReadBoolean(),
+        };
+        int grids = reader.ReadInt32();
+        for (int g = 0; g < grids; g++)
+        {
+            long grid = reader.ReadInt64();
+            int headerLength = reader.ReadInt32();
+            byte[] header = headerLength < 0 ? null : reader.ReadBytes(headerLength);
+            int changedCount = reader.ReadInt32();
+            List<(long, byte[])> changed = new(changedCount);
+            for (int i = 0; i < changedCount; i++)
+            {
+                long key = reader.ReadInt64();
+                changed.Add((key, reader.ReadBytes(reader.ReadInt32())));
+            }
+            int removedCount = reader.ReadInt32();
+            List<long> removed = new(removedCount);
+            for (int i = 0; i < removedCount; i++)
+                removed.Add(reader.ReadInt64());
+            message.Grids.Add((grid, header, changed, removed));
+        }
+        int gone = reader.ReadInt32();
+        for (int i = 0; i < gone; i++)
+            message.Gone.Add(reader.ReadInt64());
+        return message;
+    }
+
+    // ------------------------------------------------------------------ source
+
+    /// <summary>The stream of one unit's states to the grant's target.</summary>
+    private sealed class ShadowStream
+    {
+        public long Unit;
+        public long Grant;
+        public string Target;
+        public long DueMs;
+        public int Sending;
+
+        /// <summary>What the target holds, as it acknowledged it; null until a snapshot got through.</summary>
+        public Dictionary<long, GridState> Acked;
+        public long AckedStamp;
+
+        /// <summary>The builders of the acknowledged state, for the gate check (GET /cluster/ghost-shadow-sent).</summary>
+        public MyObjectBuilder_CubeGrid[] AckedBuilders = Array.Empty<MyObjectBuilder_CubeGrid>();
+        public long States;
+        public long Refusals;
+        public string LastError;
+    }
+
+    private static readonly ConcurrentDictionary<long, ShadowStream> Streams = new();
+
+    /// <summary>Work for the game thread queued from other threads (the heartbeat's unit messages).</summary>
+    private static readonly ConcurrentQueue<Action> Pending = new();
+
+    private static long m_shadowCaptureTicks;
+    private static long m_shadowCaptures;
+    private static long m_shadowEncodeTicks;
+    private static long m_shadowBytesOut;
+    private static long m_shadowBytesIn;
+    private static long m_shadowStatesIn;
+    private static long m_shadowPatched;
+    private static long m_shadowRebuilt;
+    private static long m_shadowApplyTicks;
+    private static readonly Dictionary<string, int> RebuildCauses = new();
+
+    /// <summary>Any thread: the owner streams <paramref name="unit"/> to <paramref name="target"/> for this grant.</summary>
+    internal static void StartShadow(long unit, long grant, string target)
+    {
+        bool added = false;
+        ShadowStream stream = Streams.GetOrAdd(
+            unit,
+            _ =>
+            {
+                added = true;
+                return new ShadowStream
+                {
+                    Unit = unit,
+                    Grant = grant,
+                    Target = target,
+                };
+            }
+        );
+        lock (stream)
+            if (stream.Grant != grant || stream.Target != target)
+            {
+                stream.Grant = grant;
+                stream.Target = target;
+                stream.Acked = null;
+                stream.AckedStamp = 0;
+                added = true;
+            }
+        if (added)
+            Log("shadow stream of unit " + unit + " to " + target + " for grant " + grant);
+    }
+
+    /// <summary>Any thread: the grant ended or the flip is done.</summary>
+    internal static void StopShadow(long unit)
+    {
+        if (Streams.TryRemove(unit, out ShadowStream stream))
+            Log("shadow stream of unit " + unit + " to " + stream.Target + " ended");
+    }
+
+    internal static bool Streaming(long unit) => Streams.ContainsKey(unit);
+
+    /// <summary>Any thread: run <paramref name="action"/> on the game thread at the next ghost tick.</summary>
+    internal static void Post(Action action) => Pending.Enqueue(action);
+
+    /// <summary>The grids of a unit on its owner: the physical group of the unit's grid (mechanical links, connectors and
+    /// landing gear), its grid first.</summary>
+    internal static List<MyCubeGrid> UnitGrids(long unit)
+    {
+        if (
+            MyEntities.GetEntityById(unit) is not MyCubeGrid root
+            || root.MarkedForClose
+            || IsGhost(root)
+        )
+            return new List<MyCubeGrid>();
+        List<MyCubeGrid> grids = new List<MyCubeGrid> { root };
+        foreach (MyCubeGrid grid in MyCubeGridGroups.Static.Physical.GetGroupNodes(root))
+            if (grid != root && !grid.MarkedForClose)
+                grids.Add(grid);
+        return grids;
+    }
+
+    /// <summary>
+    /// Game thread: the builders of a unit's grids. <paramref name="save"/> false is a shadow state: the programmable
+    /// blocks' Save() is not run (<see cref="ShadowCapture"/>), as vanilla runs it only when the world is saved.
+    /// </summary>
+    internal static MyObjectBuilder_CubeGrid[] CaptureUnit(long unit, bool save)
+    {
+        List<MyCubeGrid> grids = UnitGrids(unit);
+        MyObjectBuilder_CubeGrid[] builders = new MyObjectBuilder_CubeGrid[grids.Count];
+        ShadowCapture.Active = !save;
+        try
+        {
+            for (int i = 0; i < grids.Count; i++)
+                builders[i] = (MyObjectBuilder_CubeGrid)grids[i].GetObjectBuilder();
+        }
+        finally
+        {
+            ShadowCapture.Active = false;
+        }
+        return builders;
+    }
+
+    private static void TickShadows()
+    {
+        while (Pending.TryDequeue(out Action action))
+            try
+            {
+                action();
+            }
+            catch (Exception exception)
+            {
+                Log("unit action failed: " + exception);
+            }
+        long nowMs = Environment.TickCount64;
+        TickUnitSaves(nowMs);
+        TickFlips(nowMs);
+        if (Streams.IsEmpty)
+            return;
+        int interval = Math.Max(50, ClusterConfig.GetInt("shadow.intervalMs"));
+        foreach (ShadowStream stream in Streams.Values)
+        {
+            if (nowMs < stream.DueMs || Volatile.Read(ref stream.Sending) == 1)
+                continue;
+            stream.DueMs = nowMs + interval;
+            long started = Stopwatch.GetTimestamp();
+            MyObjectBuilder_CubeGrid[] builders = CaptureUnit(stream.Unit, save: false);
+            Interlocked.Add(ref m_shadowCaptureTicks, Stopwatch.GetTimestamp() - started);
+            Interlocked.Increment(ref m_shadowCaptures);
+            if (builders.Length == 0)
+            {
+                Log("unit " + stream.Unit + " is not here: its shadow stream stops");
+                StopShadow(stream.Unit);
+                continue;
+            }
+            long stamp = NextStamp();
+            long wall = DateTime.UtcNow.Ticks;
+            Interlocked.Exchange(ref stream.Sending, 1);
+            Task.Run(() => SendShadow(stream, builders, stamp, wall));
+        }
+    }
+
+    // ------------------------------------------------------------------ unit auto-saves
+
+    private static long m_nextUnitSaveMs;
+    private static readonly ConcurrentDictionary<long, bool> Saving = new();
+    private static long m_unitSaves;
+    private static long m_unitSaveBytes;
+    private static long m_unitSaveErrors;
+    private static long m_unitSavesUnchanged;
+    private static long m_unitSavesDeferred;
+
+    /// <summary>SE-2893: game thread only. The periodic save state of each owned unit.</summary>
+    private sealed class UnitSaveState
+    {
+        public long DueMs;
+        public long SinceMs;
+        public long Epoch;
+        public UnitSnapshot Saved;
+    }
+
+    private static readonly Dictionary<long, UnitSaveState> UnitSaveStates = new();
+
+    /// <summary>SE-2893: when each unit's last kept save (periodic, stop or park) was written, any thread.</summary>
+    private static readonly ConcurrentDictionary<long, long> LastSavedMs = new();
+
+    /// <summary>SE-2893: the periodic auto-saves being written, at most <see cref="UnitSaveConcurrency"/>.</summary>
+    private static int m_periodicSaves;
+
+    /// <summary>SE-2893: one POST per owned unit at once tied up a thread pool thread each and flooded the Registry's
+    /// lock, so its heartbeats took seconds and leases lapsed. A few at a time keep up with hundreds of units.</summary>
+    private const int UnitSaveConcurrency = 4;
+
+    private static double m_saveTokens;
+    private static long m_saveByteTokens;
+    private static long m_lastSaveTickMs;
+    private static long m_nextSaveReportMs;
+    private static double m_oldestSaveAgeS;
+    private static double m_p95SaveAgeS;
+    private static int m_ownedUnits;
+
+    /// <summary>Game thread: SE-2893 periodic auto-saves. Each owned unit is looked at once per <c>unit.saveSeconds</c>
+    /// (its shortest save period). It is saved when it changed (<see cref="Changed"/>) since its last save at this
+    /// epoch, or that save is <c>unit.saveMaxSeconds</c> old, within the node's budget of
+    /// <c>unit.savesPerSecond</c> and <c>unit.saveBytesPerSecond</c>, a few at a time. A unit the budget defers is
+    /// looked at again on the next pass.</summary>
+    // SE-2893: the delay of a new owner's first periodic save of a unit.
+    private const long FirstSaveDelayMs = 5000;
+
+    private static void TickUnitSaves(long nowMs)
+    {
+        int seconds = ClusterConfig.GetInt("unit.saveSeconds");
+        if (seconds <= 0 || nowMs < m_nextUnitSaveMs)
+            return;
+        m_nextUnitSaveMs = nowMs + 100;
+        double rate = Math.Max(0.1, ClusterConfig.GetInt("unit.savesPerSecond"));
+        long byteRate = Math.Max(1, ClusterConfig.GetLong("unit.saveBytesPerSecond"));
+        double elapsed = m_lastSaveTickMs == 0 ? 1 : (nowMs - m_lastSaveTickMs) / 1000.0;
+        m_lastSaveTickMs = nowMs;
+        m_saveTokens = Math.Min(Math.Max(1, rate), m_saveTokens + elapsed * rate);
+        long bytes = Interlocked.Read(ref m_saveByteTokens);
+        Interlocked.Add(
+            ref m_saveByteTokens,
+            Math.Min(byteRate, bytes + (long)(elapsed * byteRate)) - bytes
+        );
+        long maxMs = Math.Max(seconds, ClusterConfig.GetInt("unit.saveMaxSeconds")) * 1000L;
+        double moveMeters = Math.Max(0.1, ClusterConfig.GetInt("unit.saveMoveMeters"));
+
+        List<(long Unit, long Epoch)> owned = UnitService.Owned();
+        foreach ((long unit, long epoch) in owned)
+        {
+            if (!UnitSaveStates.TryGetValue(unit, out UnitSaveState state))
+                UnitSaveStates[unit] = state = new UnitSaveState { SinceMs = nowMs };
+            if (state.Epoch != epoch)
+            {
+                state.Epoch = epoch;
+                state.Saved = null;
+                // A new owner just loaded the state it would save, and the Registry may not have recorded it as the
+                // owner yet: a save sent at once was refused (409) after many flips on the test cluster.
+                state.DueMs = nowMs + Math.Min(seconds * 1000L, FirstSaveDelayMs);
+            }
+            if (nowMs < state.DueMs)
+                continue;
+            long since = LastSavedMs.TryGetValue(unit, out long saved) ? saved : state.SinceMs;
+            UnitSnapshot snapshot = TakeSnapshot(unit);
+            if (
+                state.Saved != null
+                && !snapshot.Dirty
+                && !Changed(state.Saved, snapshot, moveMeters)
+                && nowMs - since < maxMs
+            )
+            {
+                state.DueMs = nowMs + seconds * 1000L;
+                Interlocked.Increment(ref m_unitSavesUnchanged);
+                continue;
+            }
+            if (
+                m_saveTokens < 1
+                || Interlocked.Read(ref m_saveByteTokens) <= 0
+                || Volatile.Read(ref m_periodicSaves) >= UnitSaveConcurrency
+            )
+            {
+                Interlocked.Increment(ref m_unitSavesDeferred);
+                break;
+            }
+            if (SaveUnitNow(unit, snapshot, state) == 0)
+                continue;
+            m_saveTokens -= 1;
+            state.DueMs = nowMs + seconds * 1000L;
+        }
+        if (UnitSaveStates.Count > owned.Count + 64)
+        {
+            HashSet<long> kept = owned.Select(x => x.Unit).ToHashSet();
+            foreach (long gone in UnitSaveStates.Keys.Where(x => !kept.Contains(x)).ToList())
+            {
+                UnitSaveStates.Remove(gone);
+                LastSavedMs.TryRemove(gone, out _);
+            }
+        }
+        if (nowMs >= m_nextSaveReportMs)
+        {
+            m_nextSaveReportMs = nowMs + 60_000;
+            ReportSaveAges(owned, nowMs);
+        }
+    }
+
+    /// <summary>Game thread: SE-2893 how long ago each owned unit was last saved, oldest and 95th percentile.</summary>
+    private static void ReportSaveAges(List<(long Unit, long Epoch)> owned, long nowMs)
+    {
+        double[] ages = owned
+            .Select(x =>
+                (
+                    nowMs
+                    - (
+                        LastSavedMs.TryGetValue(x.Unit, out long saved) ? saved
+                        : UnitSaveStates.TryGetValue(x.Unit, out UnitSaveState state)
+                            ? state.SinceMs
+                        : nowMs
+                    )
+                ) / 1000.0
+            )
+            .OrderBy(x => x)
+            .ToArray();
+        m_ownedUnits = ages.Length;
+        m_oldestSaveAgeS = ages.Length == 0 ? 0 : ages[^1];
+        m_p95SaveAgeS = ages.Length == 0 ? 0 : ages[(int)Math.Ceiling(ages.Length * 0.95) - 1];
+        if (ages.Length > 0)
+            Log(
+                "unit_saves owned="
+                    + ages.Length
+                    + " saves="
+                    + Interlocked.Read(ref m_unitSaves)
+                    + " unchanged="
+                    + Interlocked.Read(ref m_unitSavesUnchanged)
+                    + " deferred="
+                    + Interlocked.Read(ref m_unitSavesDeferred)
+                    + " errors="
+                    + Interlocked.Read(ref m_unitSaveErrors)
+                    + " oldestS="
+                    + m_oldestSaveAgeS.ToString("F0", CultureInfo.InvariantCulture)
+                    + " p95S="
+                    + m_p95SaveAgeS.ToString("F0", CultureInfo.InvariantCulture)
+            );
+    }
+
+    /// <summary>SE-2893: what a periodic save must not miss, as the unit was at its last save.</summary>
+    private sealed class UnitSnapshot
+    {
+        public readonly Dictionary<
+            long,
+            (int Blocks, long Integrity, VRageMath.Vector3D At)
+        > Grids = new();
+        public readonly Dictionary<MyDefinitionId, double> Items = new();
+        public double Power,
+            PowerCapacity,
+            Gas,
+            GasCapacity,
+            Volume;
+        public bool Dirty;
+    }
+
+    /// <summary>SE-2893: grids with a block whose settings changed since the unit's last periodic save.</summary>
+    private static readonly ConcurrentDictionary<long, bool> DirtyGrids = new();
+
+    /// <summary>SE-2893: game thread only. Grids whose blocks report setting changes to <see cref="DirtyGrids"/>.</summary>
+    private static readonly HashSet<long> WatchedGrids = new();
+
+    /// <summary>SE-2893: synced fields that carry a block's running state, not a setting: a change of only these is not
+    /// worth a save. Energy and gas count through <see cref="Changed"/> instead. Others the list misses only make a unit
+    /// save once per <c>unit.saveSeconds</c>.</summary>
+    private static readonly HashSet<string> StateSyncs = new()
+    {
+        "m_storedPower",
+        "m_isFull",
+        "m_isRecharging",
+        "m_currentProgress",
+        "m_currentItemIndex",
+        "m_currentState",
+        "m_rotationAndElevationSync",
+        "m_rotationVelocitySync",
+        "m_targetSync",
+        "m_viewRotation",
+        "m_focusedTarget",
+        "m_focusedTargetBy",
+        "m_cachedAmmunitionAmount",
+        "m_lateStartRandom",
+        "m_initedOnServer",
+        "m_cameraPosition",
+        "m_cameraRotation",
+        "m_oxygenFillLevel",
+        "TimeOfConnection",
+        "m_connectionState",
+        "m_approaching",
+        "m_connecting",
+        "m_attachedState",
+        "m_isLockActive",
+        "m_active",
+        "m_forceShoot",
+    };
+
+    private static readonly ConcurrentDictionary<
+        Type,
+        System.Reflection.FieldInfo[]
+    > StateSyncFields = new();
+
+    /// <summary>Game thread: SE-2893 a grid's blocks, now and added later, mark it dirty when a setting changes: a synced
+    /// field other than <see cref="StateSyncs"/> (on/off and terminal settings), the name, custom data, owner or
+    /// show on HUD. A timer's countdown is not synced, so it alone marks nothing.</summary>
+    private static void WatchGrid(MyCubeGrid grid)
+    {
+        if (!WatchedGrids.Add(grid.EntityId))
+            return;
+        long id = grid.EntityId;
+        ((VRage.ModAPI.IMyEntity)grid).OnClose += _ => WatchedGrids.Remove(id);
+        ((VRage.Game.ModAPI.IMyCubeGrid)grid).OnBlockAdded += slim =>
+        {
+            if (slim.FatBlock is MyCubeBlock fat)
+                WatchBlock(fat, id);
+        };
+        foreach (MyCubeBlock block in grid.GetFatBlocks())
+            WatchBlock(block, id);
+    }
+
+    private static void WatchBlock(MyCubeBlock block, long grid)
+    {
+        void Mark() => DirtyGrids[grid] = true;
+        if (block is Sandbox.ModAPI.IMyTerminalBlock terminal)
+        {
+            terminal.CustomNameChanged += _ => Mark();
+            terminal.CustomDataChanged += _ => Mark();
+            terminal.OwnershipChanged += _ => Mark();
+            terminal.ShowOnHUDChanged += _ => Mark();
+        }
+        if (block is MySyncedBlock synced && synced.SyncType != null)
+        {
+            HashSet<object> state = StateSyncFields
+                .GetOrAdd(
+                    block.GetType(),
+                    type =>
+                    {
+                        var fields = new List<System.Reflection.FieldInfo>();
+                        for (Type t = type; t != null; t = t.BaseType)
+                            fields.AddRange(
+                                t.GetFields(
+                                        System.Reflection.BindingFlags.Instance
+                                            | System.Reflection.BindingFlags.Public
+                                            | System.Reflection.BindingFlags.NonPublic
+                                            | System.Reflection.BindingFlags.DeclaredOnly
+                                    )
+                                    .Where(f =>
+                                        StateSyncs.Contains(f.Name)
+                                        && typeof(VRage.Sync.SyncBase).IsAssignableFrom(f.FieldType)
+                                    )
+                            );
+                        return fields.ToArray();
+                    }
+                )
+                .Select(f => f.GetValue(block))
+                .Where(x => x != null)
+                .ToHashSet(ReferenceEqualityComparer.Instance);
+            synced.SyncType.PropertyChanged += sync =>
+            {
+                if (!state.Contains(sync))
+                    Mark();
+            };
+        }
+    }
+
+    /// <summary>Game thread: SE-2893 the unit's grids (blocks, integrity, position), stored energy and gas, and cargo
+    /// per item type.</summary>
+    private static UnitSnapshot TakeSnapshot(long unit)
+    {
+        var snapshot = new UnitSnapshot();
+        foreach (MyCubeGrid grid in UnitGrids(unit))
+        {
+            WatchGrid(grid);
+            snapshot.Dirty |= DirtyGrids.ContainsKey(grid.EntityId);
+            double integrity = 0;
+            foreach (MySlimBlock block in grid.GetBlocks())
+                integrity += block.Integrity;
+            snapshot.Grids[grid.EntityId] = (
+                grid.BlocksCount,
+                (long)integrity,
+                grid.PositionComp.GetPosition()
+            );
+            foreach (MyCubeBlock block in grid.GetFatBlocks())
+            {
+                for (int i = 0; i < block.InventoryCount; i++)
+                {
+                    MyInventory inventory = block.GetInventory(i);
+                    snapshot.Volume += (double)inventory.MaxVolume;
+                    foreach (MyPhysicalInventoryItem item in inventory.GetItems())
+                    {
+                        MyDefinitionId id = item.Content.GetId();
+                        snapshot.Items[id] =
+                            snapshot.Items.GetValueOrDefault(id) + (double)item.Amount;
+                    }
+                }
+                if (block is MyBatteryBlock battery)
+                {
+                    snapshot.Power += battery.CurrentStoredPower;
+                    snapshot.PowerCapacity += battery.MaxStoredPower;
+                }
+                else if (block is MyGasTank tank)
+                {
+                    snapshot.Gas += tank.FilledRatio * tank.Capacity;
+                    snapshot.GasCapacity += tank.Capacity;
+                }
+            }
+        }
+        return snapshot;
+    }
+
+    /// <summary>SE-2893: a change worth a save: a grid came or went, its block count or integrity (damage, building)
+    /// changed or it moved more than <paramref name="moveMeters"/>; stored energy or gas changed by more than 5 % of
+    /// capacity; an item type's amount changed by more than 5 % of itself or by more than 5 % of the cargo
+    /// capacity.</summary>
+    private static bool Changed(UnitSnapshot old, UnitSnapshot now, double moveMeters)
+    {
+        if (old.Grids.Count != now.Grids.Count)
+            return true;
+        foreach ((long id, var grid) in now.Grids)
+            if (
+                !old.Grids.TryGetValue(id, out var was)
+                || was.Blocks != grid.Blocks
+                || was.Integrity != grid.Integrity
+                || VRageMath.Vector3D.DistanceSquared(was.At, grid.At) > moveMeters * moveMeters
+            )
+                return true;
+        if (
+            Math.Abs(now.Power - old.Power) > 0.05 * Math.Max(old.PowerCapacity, now.PowerCapacity)
+            || Math.Abs(now.Gas - old.Gas) > 0.05 * Math.Max(old.GasCapacity, now.GasCapacity)
+        )
+            return true;
+        foreach (MyDefinitionId id in old.Items.Keys.Union(now.Items.Keys))
+        {
+            double was = old.Items.GetValueOrDefault(id),
+                amount = now.Items.GetValueOrDefault(id),
+                delta = Math.Abs(amount - was);
+            if (delta == 0)
+                continue;
+            float volume = MyDefinitionManager.Static.TryGetPhysicalItemDefinition(id)?.Volume ?? 0;
+            if (delta > 0.05 * was || delta * volume > 0.05 * Math.Max(old.Volume, now.Volume))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Game thread: captures <paramref name="unit"/> as a save (the scripts' Save() runs) and writes it to the
+    /// Registry off the game thread as a periodic save. Returns the stamp, 0 when the unit is not here or a save of it
+    /// is still out.</summary>
+    private static long SaveUnitNow(long unit, UnitSnapshot snapshot, UnitSaveState state)
+    {
+        if (!Saving.TryAdd(unit, true))
+            return 0;
+        MyObjectBuilder_CubeGrid[] builders = CaptureUnit(unit, save: true);
+        if (builders.Length == 0)
+        {
+            Saving.TryRemove(unit, out _);
+            return 0;
+        }
+        foreach (long grid in snapshot.Grids.Keys)
+            DirtyGrids.TryRemove(grid, out _);
+        long stamp = NextStamp();
+        long epoch = state.Epoch;
+        Interlocked.Increment(ref m_periodicSaves);
+        WriteUnitSave(
+            unit,
+            builders,
+            stamp,
+            DateTime.UtcNow.Ticks,
+            kept =>
+            {
+                // A failed save is written again on the next pass: its setting changes were taken off DirtyGrids.
+                Pending.Enqueue(() =>
+                {
+                    if (
+                        UnitSaveStates.TryGetValue(unit, out UnitSaveState now)
+                        && now.Epoch == epoch
+                    )
+                        now.Saved = kept ? snapshot : null;
+                });
+            },
+            periodicEpoch: epoch
+        );
+        return stamp;
+    }
+
+    /// <summary>Any thread: writes <paramref name="builders"/> as the unit's auto-save off the game thread. The caller
+    /// holds the unit's <see cref="Saving"/> entry, released when the write ends. SE-2880: a parked unit's save also
+    /// carries its offline profiles (appended to the body, their length in <c>profiles</c>) and its bounding sphere, for
+    /// the offline row. SE-2893: a periodic save (<paramref name="periodicEpoch"/> set, the epoch the node simulates the
+    /// unit at) is dropped once the node no longer simulates the unit at that epoch, the Registry commits it with its
+    /// next flush instead of before answering, and its bytes count against <c>unit.saveBytesPerSecond</c>. The stop
+    /// and park saves, which the node acts on, stay durable on return.</summary>
+    private static void WriteUnitSave(
+        long unit,
+        MyObjectBuilder_CubeGrid[] builders,
+        long stamp,
+        long wall,
+        Action<bool> done,
+        byte[] profiles = null,
+        VRageMath.BoundingSphereD? sphere = null,
+        long periodicEpoch = 0
+    )
+    {
+        bool periodic = periodicEpoch != 0;
+        Task.Run(() =>
+        {
+            bool kept = false;
+            try
+            {
+                byte[] body = Zip(
+                    PartitionSaveFile.SerializeEntities(
+                        builders.Cast<MyObjectBuilder_EntityBase>().ToList()
+                    )
+                );
+                if (periodic)
+                    Interlocked.Add(ref m_saveByteTokens, -body.Length);
+                string offline = "";
+                if (sphere is { } s)
+                    offline =
+                        "&x="
+                        + s.Center.X.ToString("R", CultureInfo.InvariantCulture)
+                        + "&y="
+                        + s.Center.Y.ToString("R", CultureInfo.InvariantCulture)
+                        + "&z="
+                        + s.Center.Z.ToString("R", CultureInfo.InvariantCulture)
+                        + "&r="
+                        + s.Radius.ToString("R", CultureInfo.InvariantCulture);
+                if (profiles is { Length: > 0 })
+                {
+                    offline +=
+                        "&profiles=" + profiles.Length.ToString(CultureInfo.InvariantCulture);
+                    body = body.Concat(profiles).ToArray();
+                }
+                // SE-2893: a periodic save of a unit that flipped away meanwhile is not sent; the Registry would refuse it.
+                if (periodic && !UnitService.Simulates(unit, periodicEpoch))
+                    return;
+                string gateway = Environment
+                    .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
+                    ?.TrimEnd('/');
+                using HttpResponseMessage response = ClusterRuntime
+                    .RegistryClient.PostAsync(
+                        gateway
+                            + "/registry/units/save?unit="
+                            + unit.ToString(CultureInfo.InvariantCulture)
+                            + "&node="
+                            + Uri.EscapeDataString(NodeId)
+                            + "&epoch="
+                            + Interlocked
+                                .Read(ref ClusterRuntime.RegistryNodeEpoch)
+                                .ToString(CultureInfo.InvariantCulture)
+                            + "&stamp="
+                            + stamp.ToString(CultureInfo.InvariantCulture)
+                            + "&wall="
+                            + wall.ToString(CultureInfo.InvariantCulture)
+                            + "&grids="
+                            + builders.Length.ToString(CultureInfo.InvariantCulture)
+                            + (periodic ? "&durable=0" : "")
+                            + offline,
+                        new ByteArrayContent(body)
+                    )
+                    .GetAwaiter()
+                    .GetResult();
+                string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                if (!response.IsSuccessStatusCode)
+                    throw new InvalidOperationException((int)response.StatusCode + " " + answer);
+                kept = true;
+                LastSavedMs[unit] = Environment.TickCount64;
+                Interlocked.Increment(ref m_unitSaves);
+                Interlocked.Add(ref m_unitSaveBytes, body.Length);
+            }
+            catch (Exception exception)
+            {
+                Interlocked.Increment(ref m_unitSaveErrors);
+                Log("auto-save of unit " + unit + " failed: " + exception.Message);
+            }
+            finally
+            {
+                Saving.TryRemove(unit, out _);
+                if (periodic)
+                    Interlocked.Decrement(ref m_periodicSaves);
+                done?.Invoke(kept);
+            }
+        });
+    }
+
+    private static void SendShadow(
+        ShadowStream stream,
+        MyObjectBuilder_CubeGrid[] builders,
+        long stamp,
+        long wall
+    )
+    {
+        try
+        {
+            long started = Stopwatch.GetTimestamp();
+            Dictionary<long, GridState> grids = builders.ToDictionary(
+                grid => grid.EntityId,
+                Encode
+            );
+            Dictionary<long, GridState> baseline;
+            long baseStamp,
+                grant;
+            string target;
+            lock (stream)
+            {
+                baseline = stream.Acked;
+                baseStamp = stream.AckedStamp;
+                grant = stream.Grant;
+                target = stream.Target;
+            }
+            byte[] body = WriteShadow(stream.Unit, grant, stamp, wall, baseStamp, grids, baseline);
+            Interlocked.Add(ref m_shadowEncodeTicks, Stopwatch.GetTimestamp() - started);
+            UnitFaults.LinkDelay();
+            string control = SpawnDirectorService.ResolveNodeControl(target).Control;
+            using HttpResponseMessage response = Http.PostAsync(
+                    control.TrimEnd('/')
+                        + "/cluster/ghost-shadow?source="
+                        + Uri.EscapeDataString(NodeId),
+                    new ByteArrayContent(body)
+                )
+                .GetAwaiter()
+                .GetResult();
+            UnitFaults.LinkDelay();
+            Interlocked.Add(ref m_shadowBytesOut, body.Length);
+            string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            lock (stream)
+            {
+                if (stream.Grant != grant || stream.Target != target)
+                    return;
+                if (response.IsSuccessStatusCode)
+                {
+                    stream.Acked = grids;
+                    stream.AckedStamp = stamp;
+                    stream.AckedBuilders = builders;
+                    stream.States++;
+                    stream.LastError = null;
+                }
+                else
+                {
+                    // The target holds another baseline or refuses this grant: the next state is a snapshot.
+                    stream.Acked = null;
+                    stream.AckedStamp = 0;
+                    stream.Refusals++;
+                    stream.LastError = (int)response.StatusCode + " " + answer;
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            lock (stream)
+            {
+                stream.Acked = null;
+                stream.AckedStamp = 0;
+                stream.LastError = exception.Message;
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref stream.Sending, 0);
+        }
+    }
+
+    /// <summary>Handler thread: GET /cluster/ghost-shadow-sent?unit= -> the builders the target acknowledged last, for
+    /// the gate check, as a partition-save entity body (gzip) with the stamp in <c>X-Shadow-Stamp</c>.</summary>
+    internal static (byte[] Body, long Stamp, int Grids) ShadowSent(long unit)
+    {
+        if (!Streams.TryGetValue(unit, out ShadowStream stream))
+            throw new InvalidOperationException("no shadow stream of unit " + unit);
+        MyObjectBuilder_CubeGrid[] builders;
+        long stamp;
+        lock (stream)
+        {
+            builders = stream.AckedBuilders;
+            stamp = stream.AckedStamp;
+        }
+        return (
+            Zip(
+                PartitionSaveFile.SerializeEntities(
+                    builders.Cast<MyObjectBuilder_EntityBase>().ToList()
+                )
+            ),
+            stamp,
+            builders.Length
+        );
+    }
+
+    // ------------------------------------------------------------------ target
+
+    /// <summary>The shadow of one unit on the target: the source's state as last applied.</summary>
+    private sealed class ShadowUnit
+    {
+        public long Unit;
+        public string Source;
+        public long Grant;
+        public long Stamp;
+        public long WallTicks;
+        public Dictionary<long, GridState> Grids = new();
+        public long States;
+        public long Patched;
+        public long Rebuilt;
+
+        /// <summary>SE-2852: when the last state arrived, and the announced T this node acked (local ms).</summary>
+        public long LastStateMs;
+        public long AckedTMs;
+    }
+
+    /// <summary>Game thread.</summary>
+    private static readonly Dictionary<long, ShadowUnit> Shadows = new();
+
+    /// <summary>Handler thread: POST /cluster/ghost-shadow?source= with a shadow body. 409 when the unit's state refuses
+    /// it (<see cref="UnitNodeState.OnDelta"/>) or a delta does not follow the state this node holds.</summary>
+    internal static (int Status, object Answer) OnShadow(string source, byte[] body)
+    {
+        if (Volatile.Read(ref UnitFaults.Cut) == 1)
+            return (503, new { applied = false, reason = "test: cut" });
+        ShadowMessage message = ReadShadow(body);
+        Interlocked.Add(ref m_shadowBytesIn, body.Length);
+        (int status, object answer) = MySandboxGameInvoke(() => ApplyShadow(source, message));
+        if (message.End && status == 200 && UnitFaults.Take(ref UnitFaults.DropStarted))
+            return (
+                503,
+                new { applied = true, reason = "test: the answer to the end marker is dropped" }
+            );
+        return (status, answer);
+    }
+
+    private static (int, object) ApplyShadow(string source, ShadowMessage message)
+    {
+        long started = Stopwatch.GetTimestamp();
+        // SE-2852: an end marker repeated after this node started at its grant is answered again.
+        if (message.End && UnitService.StateOf(message.Unit) == (UnitNodeState.Sim, message.Grant))
+            return (
+                200,
+                new
+                {
+                    applied = true,
+                    started = true,
+                    repeated = true,
+                }
+            );
+        Shadows.TryGetValue(message.Unit, out ShadowUnit shadow);
+        if (
+            !message.Snapshot
+            && (
+                shadow == null || shadow.Stamp != message.BaseStamp || shadow.Grant != message.Grant
+            )
+        )
+            return (
+                409,
+                new
+                {
+                    applied = false,
+                    reason = "base",
+                    held = shadow?.Stamp ?? 0,
+                }
+            );
+        if (
+            !UnitService.OnShadowState(
+                message.Unit,
+                message.Grant,
+                message.Stamp,
+                shadow?.Stamp ?? 0
+            )
+        )
+            return (409, new { applied = false, reason = "refused" });
+        // A snapshot after a lost or refused state still patches what this node holds of the same grant.
+        Dictionary<long, GridState> previous =
+            message.Snapshot && shadow != null && shadow.Grant == message.Grant
+                ? shadow.Grids
+                : null;
+        if (shadow == null || message.Snapshot || shadow.Grant != message.Grant)
+            shadow = Shadows[message.Unit] = new ShadowUnit
+            {
+                Unit = message.Unit,
+                Source = source,
+                Grant = message.Grant,
+            };
+        int patched = 0,
+            rebuilt = 0;
+        foreach (
+            (
+                long grid,
+                byte[] header,
+                List<(long Key, byte[] Bytes)> sentChanged,
+                List<long> sentRemoved
+            ) in message.Grids
+        )
+        {
+            List<(long Key, byte[] Bytes)> changed = sentChanged;
+            List<long> removed = sentRemoved;
+            if (!shadow.Grids.TryGetValue(grid, out GridState old))
+                previous?.TryGetValue(grid, out old);
+            // SE-2916: a full ghost of the unit that knows what it shows takes the first state in place.
+            bool fromGhost = false;
+            if (
+                old == null
+                && message.Snapshot
+                && Ghosts.TryGetValue(grid, out Ghost plain)
+                && plain.Unit == 0
+                && plain.State != null
+                && plain.Built == Detail.Full
+                && plain.Entity is { MarkedForClose: false }
+            )
+            {
+                old = plain.State;
+                plain.Unit = message.Unit;
+                fromGhost = true;
+            }
+            bool headerChanged = header != null;
+            if (message.Snapshot && old != null)
+            {
+                // A snapshot on a state this node holds: only what differs is a change, and what it lacks is removed.
+                headerChanged = header != null && !Same(old.Header, header);
+                HashSet<long> keys = changed.Select(block => block.Key).ToHashSet();
+                removed = old.Blocks.Keys.Where(key => !keys.Contains(key)).ToList();
+                changed = changed
+                    .Where(block =>
+                        !old.Blocks.TryGetValue(block.Key, out byte[] was)
+                        || !Same(was, block.Bytes)
+                    )
+                    .ToList();
+            }
+            GridState next = new GridState
+            {
+                Header = header ?? old?.Header,
+                Blocks = old == null || message.Snapshot ? new() : new(old.Blocks),
+            };
+            if (next.Header == null)
+                return (
+                    409,
+                    new
+                    {
+                        applied = false,
+                        reason = "header",
+                        grid,
+                    }
+                );
+            // The state takes what was sent; the diff of a snapshot only decides how the entity follows.
+            foreach ((long key, byte[] bytes) in sentChanged)
+                next.Blocks[key] = bytes;
+            foreach (long key in sentRemoved)
+                next.Blocks.Remove(key);
+            shadow.Grids[grid] = next;
+            string cause =
+                old == null ? null : PatchCause(grid, old, next, headerChanged, changed, removed);
+            if (old != null && cause == null)
+            {
+                patched++;
+                if (fromGhost)
+                {
+                    Watched[grid] = source;
+                    Interlocked.Increment(ref m_keptUpgrades);
+                }
+                continue;
+            }
+            if (fromGhost)
+                Log("ghost of grid " + grid + " is built again as a shadow: " + cause);
+            else if (old == null && Ghosts.TryGetValue(grid, out Ghost held) && held.Unit == 0)
+                Log(
+                    "ghost of grid "
+                        + grid
+                        + " is built again as a shadow: "
+                        + (held.State == null ? "its builder is unknown" : held.Built + " detail")
+                );
+            if (cause != null)
+                lock (RebuildCauses)
+                    RebuildCauses[cause] = RebuildCauses.TryGetValue(cause, out int n) ? n + 1 : 1;
+            Install(source, grid, auto: true, Detail.Full, Assemble(next), 0, message.Unit);
+            Watched[grid] = source;
+            if (old != null)
+                rebuilt++;
+        }
+        foreach (
+            long grid in message.Gone.Concat(
+                previous?.Keys.Where(key => !shadow.Grids.ContainsKey(key)) ?? []
+            )
+        )
+        {
+            shadow.Grids.Remove(grid);
+            Downgrade(grid);
+        }
+        shadow.Stamp = message.Stamp;
+        shadow.WallTicks = message.WallTicks;
+        shadow.LastStateMs = Environment.TickCount64;
+        shadow.States++;
+        shadow.Patched += patched;
+        shadow.Rebuilt += rebuilt;
+        SeenStamp(message.Stamp);
+        Interlocked.Increment(ref m_shadowStatesIn);
+        Interlocked.Add(ref m_shadowPatched, patched);
+        Interlocked.Add(ref m_shadowRebuilt, rebuilt);
+        Interlocked.Add(ref m_shadowApplyTicks, Stopwatch.GetTimestamp() - started);
+        Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+        // SE-2852 OnEnd: the end marker starts this node from the shadow it just completed.
+        bool startedHere = message.End && UnitService.OnEnd(message.Unit, message.Grant);
+        if (startedHere)
+            StartFromShadow(shadow);
+        return (
+            200,
+            new
+            {
+                applied = true,
+                stamp = message.Stamp,
+                snapshot = message.Snapshot,
+                patched,
+                rebuilt,
+                started = startedHere,
+            }
+        );
+    }
+
+    /// <summary>
+    /// Game thread: applies the change of one grid to its shadow in place. Null when it was applied, else why the grid
+    /// has to be rebuilt. The pose is left to the ghost feed: a shadow is placed where the source's movement predicts.
+    /// </summary>
+    private static string PatchCause(
+        long grid,
+        GridState old,
+        GridState next,
+        bool headerChanged,
+        List<(long Key, byte[] Bytes)> changed,
+        List<long> removed
+    )
+    {
+        if (!Ghosts.TryGetValue(grid, out Ghost ghost) || ghost.Entity == null || ghost.Unit == 0)
+            return "no shadow";
+        if (removed.Count > 0)
+            return "block removed";
+        List<MyObjectBuilder_CubeBlock> before = new(),
+            after = new(),
+            armorBefore = new(),
+            armorAfter = new();
+        foreach ((long key, byte[] bytes) in changed)
+        {
+            if (!old.Blocks.TryGetValue(key, out byte[] was))
+                return "block added";
+            (key < 0 ? armorBefore : before).Add(ReadBlock(was));
+            (key < 0 ? armorAfter : after).Add(ReadBlock(bytes));
+        }
+        MyObjectBuilder_CubeGrid left = ReadHeader(old.Header),
+            right = ReadHeader(next.Header);
+        // SE-2916: an armor block's bytes can differ with nothing changed (a grid built from its builder writes some
+        // defaults the loaded one left out); only a real difference needs the rebuild.
+        if (armorBefore.Count > 0)
+        {
+            MyObjectBuilder_CubeGrid armorLeft = ReadHeader(old.Header),
+                armorRight = ReadHeader(old.Header);
+            armorLeft.CubeBlocks = armorBefore;
+            armorRight.CubeBlocks = armorAfter;
+            if (ImportRoundTrip.DiffPaths(armorLeft, armorRight).Count > 0)
+                return "armor block";
+        }
+        if (!headerChanged && before.Count == 0)
+            return null;
+        left.CubeBlocks = before;
+        right.CubeBlocks = after;
+        List<string> paths = ImportRoundTrip
+            .DiffPaths(left, right)
+            .Where(path => DeltaClassifier.Classify(path) != DeltaClassifier.Tier.Pose)
+            .ToList();
+        if (paths.Count == 0)
+            return null;
+        foreach (string path in paths)
+            if (DeltaClassifier.Classify(path) == DeltaClassifier.Tier.Rebuild)
+                return DeltaClassifier.Leaf(path);
+        try
+        {
+            DeltaAppliers.Apply(ghost.Entity, left, right, paths, null);
+            return null;
+        }
+        catch (Exception exception)
+        {
+            return "applier: " + Shorten(exception.Message);
+        }
+    }
+
+    private static string Shorten(string text) => text.Length <= 80 ? text : text.Substring(0, 80);
+
+    /// <summary>Game thread: the grid's shadow becomes a plain ghost again: it keeps its entity and the source's ids and
+    /// stops following the unit's state.</summary>
+    private static void Downgrade(long grid)
+    {
+        if (Ghosts.TryGetValue(grid, out Ghost ghost))
+            ghost.Unit = 0;
+    }
+
+    /// <summary>Game thread: the unit's shadow ends (the grant ended): every grid of it goes back to a plain ghost.</summary>
+    internal static void DowngradeUnit(long unit)
+    {
+        if (!Shadows.Remove(unit, out ShadowUnit shadow))
+            return;
+        foreach (long grid in shadow.Grids.Keys)
+        {
+            Downgrade(grid);
+            // SE-2916: the ghost shows the shadow's last state, the base of its next upgrade in place.
+            if (
+                KeepEntity
+                && Ghosts.TryGetValue(grid, out Ghost ghost)
+                && ghost.Built == Detail.Full
+            )
+            {
+                ghost.State = shadow.Grids[grid];
+                ghost.Revision++;
+            }
+        }
+        Log("shadow of unit " + unit + " is a ghost again (stamp " + shadow.Stamp + ")");
+    }
+
+    /// <summary>
+    /// Handler thread: GET /cluster/ghost-shadow-check?unit= - the handover gate between this node's shadow and the
+    /// state the source last had acknowledged. Both sides are compared as ghosts (not editable, nothing destructible,
+    /// no pilot), the only way they are meant to differ.
+    /// </summary>
+    internal static object ShadowCheck(long unit)
+    {
+        string source = MySandboxGameInvoke(() =>
+            Shadows.TryGetValue(unit, out ShadowUnit shadow)
+                ? shadow.Source
+                : throw new InvalidOperationException("no shadow of unit " + unit)
+        );
+        for (int attempt = 0; ; attempt++)
+        {
+            string control = SpawnDirectorService.ResolveNodeControl(source).Control;
+            using HttpResponseMessage response = Http.GetAsync(
+                    control.TrimEnd('/')
+                        + "/cluster/ghost-shadow-sent?unit="
+                        + unit.ToString(CultureInfo.InvariantCulture)
+                )
+                .GetAwaiter()
+                .GetResult();
+            byte[] body = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException(
+                    source
+                        + " has no sent state of unit "
+                        + unit
+                        + ": "
+                        + Encoding.UTF8.GetString(body)
+                );
+            long stamp = long.Parse(
+                response.Headers.GetValues("X-Shadow-Stamp").First(),
+                CultureInfo.InvariantCulture
+            );
+            int count = int.Parse(
+                response.Headers.GetValues("X-Shadow-Grids").First(),
+                CultureInfo.InvariantCulture
+            );
+            MyObjectBuilder_EntityBase[] sourceBuilders = PartitionSaveFile.DeserializeEntities(
+                Unzip(body),
+                count
+            );
+            object result = MySandboxGameInvoke<object>(() =>
+            {
+                ShadowUnit shadow = Shadows[unit];
+                if (shadow.Stamp != stamp)
+                    return null;
+                List<MyObjectBuilder_EntityBase> mine = new();
+                foreach (MyObjectBuilder_EntityBase builder in sourceBuilders)
+                {
+                    Prepare((MyObjectBuilder_CubeGrid)builder, keepIds: true);
+                    if (
+                        Ghosts.TryGetValue(builder.EntityId, out Ghost ghost)
+                        && ghost.Entity != null
+                    )
+                        mine.Add(ghost.Entity.GetObjectBuilder());
+                }
+                List<string> residuals = ImportRoundTrip.Residuals(
+                    sourceBuilders.OrderBy(b => b.EntityId).ToArray(),
+                    mine.OrderBy(b => b.EntityId).ToArray()
+                );
+                return new
+                {
+                    unit,
+                    stamp,
+                    grids = sourceBuilders.Length,
+                    shadowGrids = mine.Count,
+                    blocks = mine.OfType<MyObjectBuilder_CubeGrid>().Sum(g => g.CubeBlocks.Count),
+                    equal = residuals.Count == 0 && mine.Count == sourceBuilders.Length,
+                    residuals = residuals.Take(20).ToArray(),
+                    states = shadow.States,
+                    patched = shadow.Patched,
+                    rebuilt = shadow.Rebuilt,
+                };
+            });
+            if (result != null)
+                return result;
+            if (attempt >= 20)
+                throw new TimeoutException(
+                    "the shadow of unit " + unit + " never matched the sent stamp"
+                );
+            Thread.Sleep(100);
+        }
+    }
+
+    /// <summary>The shadow part of GET /cluster/ghosts.</summary>
+    private static object ShadowStatus(bool reset)
+    {
+        object result = new
+        {
+            streams = Streams
+                .Values.Select(stream =>
+                {
+                    lock (stream)
+                        return (object)
+                            new
+                            {
+                                unit = stream.Unit,
+                                grant = stream.Grant,
+                                target = stream.Target,
+                                stamp = stream.AckedStamp,
+                                states = stream.States,
+                                refusals = stream.Refusals,
+                                error = stream.LastError,
+                            };
+                })
+                .ToArray(),
+            shadows = Shadows
+                .Values.Select(shadow =>
+                    (object)
+                        new
+                        {
+                            unit = shadow.Unit,
+                            source = shadow.Source,
+                            grant = shadow.Grant,
+                            stamp = shadow.Stamp,
+                            ageMs = (DateTime.UtcNow.Ticks - shadow.WallTicks)
+                                / TimeSpan.TicksPerMillisecond,
+                            grids = shadow.Grids.Count,
+                            states = shadow.States,
+                            patched = shadow.Patched,
+                            rebuilt = shadow.Rebuilt,
+                        }
+                )
+                .ToArray(),
+            captureUs = Ticks(Interlocked.Read(ref m_shadowCaptureTicks)),
+            captures = Interlocked.Read(ref m_shadowCaptures),
+            encodeUs = Ticks(Interlocked.Read(ref m_shadowEncodeTicks)),
+            bytesOut = Interlocked.Read(ref m_shadowBytesOut),
+            bytesIn = Interlocked.Read(ref m_shadowBytesIn),
+            statesIn = Interlocked.Read(ref m_shadowStatesIn),
+            patched = Interlocked.Read(ref m_shadowPatched),
+            rebuilt = Interlocked.Read(ref m_shadowRebuilt),
+            applyUs = Ticks(Interlocked.Read(ref m_shadowApplyTicks)),
+            rebuildCauses = RebuildCausesCopy(),
+            unitSaves = Interlocked.Read(ref m_unitSaves),
+            unitSaveBytes = Interlocked.Read(ref m_unitSaveBytes),
+            unitSaveErrors = Interlocked.Read(ref m_unitSaveErrors),
+            unitSavesUnchanged = Interlocked.Read(ref m_unitSavesUnchanged),
+            unitSavesDeferred = Interlocked.Read(ref m_unitSavesDeferred),
+            unitNeighborsWoken = Interlocked.Read(ref m_neighborsWoken),
+            physicsWorldsStepped = Interlocked.Read(
+                ref Shared.Patches.MyPhysicsIdleWorldsPatch.SteppedWorlds
+            ),
+            physicsWorldsSkipped = Interlocked.Read(
+                ref Shared.Patches.MyPhysicsIdleWorldsPatch.SkippedWorlds
+            ),
+            physicsStepUs = Ticks(MyPhysicsSeams.StepWallTicks),
+            unitSavesInFlight = Volatile.Read(ref m_periodicSaves),
+            ownedUnits = m_ownedUnits,
+            oldestUnitSaveAgeS = m_oldestSaveAgeS,
+            p95UnitSaveAgeS = m_p95SaveAgeS,
+        };
+        if (reset)
+        {
+            Interlocked.Exchange(ref m_shadowCaptureTicks, 0);
+            Interlocked.Exchange(ref m_shadowCaptures, 0);
+            Interlocked.Exchange(ref m_shadowEncodeTicks, 0);
+            Interlocked.Exchange(ref m_shadowBytesOut, 0);
+            Interlocked.Exchange(ref m_shadowBytesIn, 0);
+            Interlocked.Exchange(ref m_shadowStatesIn, 0);
+            Interlocked.Exchange(ref m_shadowPatched, 0);
+            Interlocked.Exchange(ref m_shadowRebuilt, 0);
+            Interlocked.Exchange(ref m_shadowApplyTicks, 0);
+            lock (RebuildCauses)
+                RebuildCauses.Clear();
+        }
+        return result;
+    }
+
+    private static Dictionary<string, int> RebuildCausesCopy()
+    {
+        lock (RebuildCauses)
+            return new Dictionary<string, int>(RebuildCauses);
+    }
+}
+
+/// <summary>SE-2851: set on the game thread while a shadow state is captured. The programmable block patch then leaves
+/// the script's Save() out of GetObjectBuilder.</summary>
+internal static class ShadowCapture
+{
+    [ThreadStatic]
+    internal static bool Active;
+}

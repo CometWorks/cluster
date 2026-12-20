@@ -49,7 +49,7 @@ internal static class Tool
                             or "mps-to-sector"
                             or "global-to-checkpoint"
                 )
-                || (args.Length >= 3 && args[0] is "to-vanilla" or "catalog-scan")
+                || (args.Length >= 3 && args[0] is "to-vanilla" or "catalog-scan" or "to-units")
                 || (args.Length == 5 && args[0] is "to-bulk")
                 || (
                     args.Length == 4
@@ -64,7 +64,7 @@ internal static class Tool
         )
         {
             Console.Error.WriteLine(
-                "usage: MagnetarWorld patch-b5-poses B5 EDIT_XML NEW_B5 | patch-mps-poses MPS EDIT_XML NEW_MPS | b5-to-sector B5 NEW_XML | sector-to-b5 XML NEW_B5 | verify-mps FILE | verify-fidelity XML | mps-to-sector FILE OUTPUT_XML | sector-to-mps XML OUTPUT_MPS PARTITION GENERATION SEQUENCE | global-to-checkpoint FILE OUTPUT_XML | semantic-diff BEFORE_XML AFTER_XML ENTITY_IDS | to-fidelity VANILLA OUTPUT | to-handover VANILLA SPLIT | to-split VANILLA SPLIT | to-proximity VANILLA SPLIT | to-clientless VANILLA SPLIT | to-counters VANILLA SPLIT | materialize SPLIT SLOT OUTPUT | to-vanilla SPLIT VANILLA [DATA_ROOT...] | to-bulk SPLIT GRIDS GRIDS_PER_PARTITION BLOCKS | catalog-scan OUTPUT_JSON NODE=DATA_ROOT [NODE=DATA_ROOT...] [--prefer-newest] | subtypes NEW_SBC"
+                "usage: MagnetarWorld patch-b5-poses B5 EDIT_XML NEW_B5 | patch-mps-poses MPS EDIT_XML NEW_MPS | b5-to-sector B5 NEW_XML | sector-to-b5 XML NEW_B5 | verify-mps FILE | verify-fidelity XML | mps-to-sector FILE OUTPUT_XML | sector-to-mps XML OUTPUT_MPS PARTITION GENERATION SEQUENCE | global-to-checkpoint FILE OUTPUT_XML | semantic-diff BEFORE_XML AFTER_XML ENTITY_IDS | to-fidelity VANILLA OUTPUT | to-handover VANILLA SPLIT | to-split VANILLA SPLIT | to-proximity VANILLA SPLIT | to-clientless VANILLA SPLIT | to-counters VANILLA SPLIT | materialize SPLIT SLOT OUTPUT | to-vanilla SPLIT VANILLA [DATA_ROOT...] | to-bulk SPLIT GRIDS GRIDS_PER_PARTITION BLOCKS | catalog-scan OUTPUT_JSON NODE=DATA_ROOT [NODE=DATA_ROOT...] [--prefer-newest] | to-units PLAN_JSON OUTPUT_DIR [--dry-run] | subtypes NEW_SBC"
             );
             return 2;
         }
@@ -249,6 +249,9 @@ internal static class Tool
                 break;
             case "to-bulk":
                 ToBulk(args[1], int.Parse(args[2]), int.Parse(args[3]), int.Parse(args[4]));
+                break;
+            case "to-units":
+                exitCode = ToUnits.Run(args[1], args[2], args.Contains("--dry-run"));
                 break;
             case "to-vanilla":
                 exitCode = ToVanilla(args[1], args[2], args.Skip(3).ToArray());
@@ -1365,9 +1368,51 @@ internal static class Tool
                 return false;
             }
             foreach (string file in definitions)
+                AddSubtypes(File.ReadAllText(file)); // SE-2882: a modded world's saves hold the mods' subtypes too. MAGNETAR_WORLD_MODS lists mod folders,
+            // .sbm files or folders of them (a node's data/Mods), separated like PATH.
+            foreach (
+                string mods in (
+                    Environment.GetEnvironmentVariable("MAGNETAR_WORLD_MODS") ?? ""
+                ).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            )
+            {
+                IEnumerable<string> archives = File.Exists(mods)
+                    ? [mods]
+                    : Directory.GetFiles(mods, "*.sbm", SearchOption.AllDirectories);
+                foreach (string archive in archives)
+                {
+                    using var zip = System.IO.Compression.ZipFile.OpenRead(archive);
+                    foreach (
+                        var entry in zip.Entries.Where(x =>
+                            x.FullName.EndsWith(".sbc", StringComparison.OrdinalIgnoreCase)
+                        )
+                    )
+                    {
+                        using var reader = new StreamReader(entry.Open());
+                        AddSubtypes(reader.ReadToEnd());
+                    }
+                }
+                if (Directory.Exists(mods))
+                    foreach (
+                        string file in Directory.GetFiles(
+                            mods,
+                            "*.sbc",
+                            SearchOption.AllDirectories
+                        )
+                    )
+                        AddSubtypes(File.ReadAllText(file));
+            }
+            foreach (string subtype in Subtypes)
+                MyStringHash.GetOrCompute(subtype);
+            return true;
+        }
+
+        static void AddSubtypes(string definitions)
+        {
+            RespawnRooms.AddDefinitions(definitions);
             foreach (
                 System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
-                    File.ReadAllText(file),
+                    definitions,
                     // Both forms: <SubtypeId>Welder2</SubtypeId> and <Id Type="..." Subtype="Welder2" />
                     "<Subtype(?:Id|Name)>([^<]+)</Subtype(?:Id|Name)>|\\bSubtype(?:Id|Name)?=\"([^\"]+)\""
                 )
@@ -1375,9 +1420,6 @@ internal static class Tool
                 Subtypes.Add(
                     (match.Groups[1].Success ? match.Groups[1] : match.Groups[2]).Value.Trim()
                 );
-            foreach (string subtype in Subtypes)
-                MyStringHash.GetOrCompute(subtype);
-            return true;
         }
 
         static void ToSplit(string source, string output)

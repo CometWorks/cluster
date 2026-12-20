@@ -97,6 +97,87 @@ public static class ClusterConfig
         ["presync.enabled"] = "false",
         ["presync.ttlSeconds"] = "120",
         ["delta.appliers"] = "pose,component,scalar",
+        // SE-2849, ghost grids (GhostGrids.cs). The source sends a movement record when the receiver's prediction is off by
+        // feedErrorCm or feedErrorMilliradians, when the thrust (or gyro) acceleration changed by feedAccelDeltaCm per s^2
+        // (a tenth of it in rad/s^2), never more often than feedMinMs and at least every feedMaxMs. A subscription lasts
+        // leaseSeconds unless renewed (the receiver renews every 3 s). The receiver predicts at most maxExtrapolationMs past
+        // the last record and then holds the ghost. Its clients get the pose predicted for each snapshot, while the entity on
+        // the node moves every poseFrames frames (shellPoseFrames for a shell), its blocks that keep their own world matrix
+        // every childrenEvery-th move (each move when it comes to rest). A ghost gets its full block list within
+        // weaponRangeMeters of a player on this node (10 % hysteresis), the shell beyond.
+        // testDelayMs/testJitterMs (one way, a normal sample, 0 in production) hold each received batch back, in order;
+        // sampleGrid records the true and the ghost's position of that source grid id every frame for the bench.
+        ["ghost.feedErrorCm"] = "20",
+        ["ghost.feedErrorMilliradians"] = "5",
+        ["ghost.feedAccelDeltaCm"] = "50",
+        ["ghost.feedMinMs"] = "50",
+        ["ghost.feedMaxMs"] = "2000",
+        ["ghost.leaseSeconds"] = "10",
+        ["ghost.maxExtrapolationMs"] = "3000",
+        ["ghost.poseFrames"] = "10",
+        ["ghost.shellPoseFrames"] = "30",
+        ["ghost.childrenEvery"] = "6",
+        ["ghost.weaponRangeMeters"] = "2000",
+        // SE-2916: a unit's grid keeps its entity through ghost, shadow, sim and stop on a node (GhostGrids.Keep.cs), and a
+        // full ghost a player is within sync range of is not switched to the shell. False builds it again at each switch.
+        ["ghost.keepEntity"] = "true",
+        ["ghost.testDelayMs"] = "0",
+        ["ghost.testJitterMs"] = "0",
+        ["ghost.sampleGrid"] = "0",
+        // SE-2916, tests: "x,y,z" puts a viewer there on every node, as a player would be for the detail switches.
+        ["ghost.testViewerAt"] = "",
+        // SE-2853: a hit on a ghost counts as the shooter saw it while the displayed pose was within this distance of the
+        // truth at the hit point; the simulating node keeps this much pose history for the rewind.
+        ["ghost.hitToleranceCm"] = "300",
+        ["ghost.hitHistoryMs"] = "2000",
+        // SE-2851, unit shadows (GhostGrids.Shadow.cs): the owner of a granted unit sends the grant's target a state of
+        // the unit every intervalMs (the headers and changed blocks of its grids). SE-2893: the owner of a unit looks at it
+        // once per unit.saveSeconds (its shortest save period, 0 = no periodic saves) and writes its auto-save to the
+        // Registry when it changed (blocks, integrity, a move of unit.saveMoveMeters, cargo mass, 5 % of stored energy)
+        // or its last save is unit.saveMaxSeconds old, at most unit.savesPerSecond saves and unit.saveBytesPerSecond
+        // bytes per second per node.
+        ["shadow.intervalMs"] = "1000",
+        ["unit.saveSeconds"] = "120",
+        ["unit.saveMaxSeconds"] = "600",
+        ["unit.saveMoveMeters"] = "10",
+        ["unit.savesPerSecond"] = "4",
+        ["unit.saveBytesPerSecond"] = "2097152",
+        // SE-2852, the flip of a unit (Docs/GhostGrids.md "The flip"): the owner announces a release this far ahead of
+        // the wall time T it stops at (at least the ack's round trip plus jitter), tries this many announcements before
+        // it gives the grant back, and a node holding a unit frozen (stopped without "started", a shadow without states
+        // or an end marker) asks the Registry after flip.queryMs. flip.auto flips every granted unit once its shadow holds a state
+        // (benches); placement asks for each flip otherwise.
+        // 500 covers a cross-region link (SE-2854: 110 ms one way, 35 ms jitter); inside a region 300 is enough.
+        ["flip.leadMs"] = "500",
+        ["flip.attempts"] = "3",
+        ["flip.queryMs"] = "5000",
+        ["flip.auto"] = "false",
+        // SE-2881: the Gateway places units (load near players, follow the nearest player's node, unload when nobody
+        // is near; unit.wakeMeters, unit.idleSeconds); the owners flip what it grants.
+        ["unit.placement"] = "false",
+        ["unit.wakeMeters"] = "3000",
+        ["unit.idleSeconds"] = "120",
+        // SE-2913: placement's grants in flight to one node, and its loads on one node per pass, at most.
+        ["unit.maxPendingMoves"] = "8",
+        // SE-2913: units beyond a player's near range (unit.nearMeters, or its speed times unit.nearSeconds) go to the
+        // node on the player's host with the fewest units; the player's node keeps their ghosts.
+        ["unit.spread"] = "true",
+        ["unit.nearMeters"] = "500",
+        ["unit.nearSeconds"] = "10",
+        // SE-2913: a unit is spread away once it has stayed beyond its player's near range this long.
+        ["unit.spreadSeconds"] = "60",
+        // SE-2913: a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit (SE-2899).
+        ["unit.fastMps"] = "500",
+        // SE-2917: a player's node sends units away only while its measured sim load is over unit.nodeLoadUs, to a
+        // node that stays at 85% of it, and only when a unit's load over unit.moveHorizonSeconds pays for the move's
+        // cost on the receiving node (unit.moveCostUs, times unit.moveCostOtherHost to another host; never to another
+        // region).
+        ["unit.nodeLoadUs"] = "600000",
+        ["unit.moveCostUs"] = "150000",
+        ["unit.moveHorizonSeconds"] = "120",
+        ["unit.moveCostOtherHost"] = "4",
+        // SE-2898: a unit loads without waking resting physics, its own or its neighbors' (GhostGrids.KeepAsleep).
+        ["unit.keepAsleep"] = "true",
         ["release.closePerFrame"] = "0",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a
@@ -284,6 +365,10 @@ public static class ClusterConfig
         // With physics.partitionWorlds, also split ordinary partitions that share a Havok world. Off: same-partition
         // grids could end up in overlapping worlds that never merge, and member churn re-adds whole worlds.
         ["physics.partitionOrdinaryWorlds"] = "false",
+        // SE-2913: step a Havok world with no awake island and no character only every physics.idleWorldStepFrames
+        // frames. The game steps and waits for every world each frame; idle worlds cost a node ~2 ms a frame.
+        ["physics.skipIdleWorlds"] = "true",
+        ["physics.idleWorldStepFrames"] = "10",
         // T-0339 (design C2): widen that transfer to a band. A piece may also go to a partition whose nearest member is
         // D <= gap < min(split distance, D + piece speed x transferBandSeconds, its gap to the rest of its source - D/3)
         // (speed = the largest member speed of the piece, physics, no direction). Needs partition.transfer (and a registry
@@ -425,6 +510,11 @@ public static class ClusterConfig
         // WA only (SE-1865): a respawn point change of only positions and oxygen levels (medbays on moving ships) is
         // published to the nodes at most every motionPublishSeconds; other changes go out at once. 0 = every change.
         ["respawns.motionPublishSeconds"] = "10",
+        // Regular nodes (SE-2911): a pending respawn the World Authority keeps refusing ("Respawn point is unavailable",
+        // "not working", ...) is given up after refusalGraceSeconds, one waiting for its unit to come to the node after
+        // unitWaitSeconds; the player is shown the respawn screen again.
+        ["respawns.refusalGraceSeconds"] = "20",
+        ["respawns.unitWaitSeconds"] = "60",
         // WA only (SE-1870): a player's camera settings (per controlled entity) are dropped once no node has reported
         // their entity for cameraRetentionSeconds (0 = never by age), and a player keeps the maxCameras most recently
         // seen. Without this every respawn's character added one, up to 256 per player, all broadcast and saved.
@@ -706,6 +796,8 @@ public static class ClusterConfig
         string.Equals(Get(key), "true", StringComparison.OrdinalIgnoreCase);
 
     public static int GetInt(string key) => int.Parse(Get(key), CultureInfo.InvariantCulture);
+
+    public static long GetLong(string key) => long.Parse(Get(key), CultureInfo.InvariantCulture);
 
     /// <summary>
     /// Applies the gateway's document as the desired state: the given keys win, every knob the
@@ -998,6 +1090,36 @@ public static class ClusterConfig
                 ? (b ? "true" : "false")
                 : throw new ArgumentException(
                     "Config key " + key + " expects true/false, got " + value
+                );
+        // SE-2916, tests: a point "x,y,z", or empty for none.
+        if (key == "ghost.testViewerAt")
+        {
+            string point = (value ?? string.Empty).Trim();
+            string[] parts = point.Split(',');
+            return
+                point.Length == 0
+                || parts.Length == 3
+                    && parts.All(part =>
+                        double.TryParse(
+                            part,
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out _
+                        )
+                    )
+                ? point
+                : throw new ArgumentException(
+                    "Config key " + key + " expects a point x,y,z, got " + value
+                );
+        }
+        // SE-2849: an entity id does not fit an int.
+        if (key == "ghost.sampleGrid")
+            return
+                long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long l)
+                && l >= 0
+                ? l.ToString(CultureInfo.InvariantCulture)
+                : throw new ArgumentException(
+                    "Config key " + key + " expects an entity id, got " + value
                 );
         return
             int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int i)

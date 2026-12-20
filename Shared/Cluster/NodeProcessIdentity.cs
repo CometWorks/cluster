@@ -40,7 +40,10 @@ internal static class NodeProcessIdentity
     {
         if (!registered || Stopwatch.GetTimestamp() < nextCheck)
             return;
-        nextCheck = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
+        // SE-2913: Observe() re-serializes and re-parses the whole plugin config envelope (two 347 KB strings on
+        // Octahedron, 0.76 MB/s of large-object-heap garbage and a 13 ms burst a second). Once ready, drift is
+        // checked every 30 s; until then every second.
+        nextCheck = Stopwatch.GetTimestamp() + Stopwatch.Frequency * (ready ? 30 : 1);
         if (string.IsNullOrEmpty(Revision))
             return;
         bool valid =

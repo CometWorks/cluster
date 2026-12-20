@@ -1,0 +1,380 @@
+// SE-2849: checks of the ghost movement record and the shell filter; SE-2850: the node side of unit ownership.
+// Prints a line per check and PASS or FAIL.
+using ClusterPlugin;
+using VRageMath;
+
+int failed = 0;
+void Check(string name, bool ok, string detail = "")
+{
+    Console.WriteLine($"{(ok ? "ok    " : "FAILED")} {name} {detail}");
+    if (!ok)
+        failed++;
+}
+
+GhostPose Pose(
+    Vector3 v = default,
+    Vector3 w = default,
+    Vector3 a = default,
+    Vector3 alpha = default,
+    Quaternion? q = null,
+    Vector3 comLocal = default
+) => new(42, 1000, new Vector3D(100, 200, 300), q ?? Quaternion.Identity, comLocal, v, w, a, alpha);
+
+// Codec
+{
+    GhostPose pose = Pose(
+        new Vector3(1, 2, 3),
+        new Vector3(0.1f, 0.2f, 0.3f),
+        new Vector3(4, 5, 6),
+        new Vector3(0.4f, 0.5f, 0.6f),
+        Quaternion.CreateFromYawPitchRoll(0.3f, 0.2f, 0.1f),
+        new Vector3(7, 8, 9)
+    );
+    var stream = new MemoryStream();
+    using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, true))
+        pose.Write(writer);
+    stream.Position = 0;
+    GhostPose back = GhostPose.Read(new BinaryReader(stream));
+    Check("codec size", stream.Length == GhostPose.Size, $"{stream.Length} bytes");
+    Check("codec round trip", back == pose);
+}
+
+// Constant velocity and acceleration
+{
+    MatrixD m = Pose(v: new Vector3(10, 0, 0)).Predict(2, 100, out Vector3 v, out _);
+    Check(
+        "coast",
+        Vector3D.Distance(m.Translation, new Vector3D(120, 200, 300)) < 1e-6
+            && v == new Vector3(10, 0, 0)
+    );
+    m = Pose(v: new Vector3(0, 0, 0), a: new Vector3(0, 0, -2)).Predict(3, 100, out v, out _);
+    Check(
+        "thrust",
+        Vector3D.Distance(m.Translation, new Vector3D(100, 200, 291)) < 1e-4
+            && Math.Abs(v.Z + 6) < 1e-5,
+        $"{m.Translation} {v}"
+    );
+    // From 90 m/s at 5 m/s^2 the cap of 100 is reached after 2 s (190 m), then 1 s at 100: 290 m.
+    m = Pose(v: new Vector3(90, 0, 0), a: new Vector3(5, 0, 0)).Predict(3, 100, out v, out _);
+    Check(
+        "speed cap",
+        Math.Abs(m.Translation.X - 390) < 1e-3 && Math.Abs(v.X - 100) < 1e-4,
+        $"{m.Translation.X} {v.X}"
+    );
+    m = Pose(v: new Vector3(100, 0, 0), a: new Vector3(5, 0, 0)).Predict(1, 100, out v, out _);
+    Check("at the cap", Math.Abs(m.Translation.X - 200) < 1e-3, $"{m.Translation.X}");
+    m = Pose(v: new Vector3(100, 0, 0), a: new Vector3(-10, 0, 0)).Predict(2, 100, out v, out _);
+    Check(
+        "braking at the cap",
+        Math.Abs(m.Translation.X - 280) < 1e-3 && Math.Abs(v.X - 80) < 1e-4,
+        $"{m.Translation.X} {v.X}"
+    );
+}
+
+// Rotation: the world-frame angular velocity, integrated in small steps, against one prediction step. Without angular
+// acceleration the closed form is exact, so this checks the multiplication order; with it, the turn is taken about one
+// axis, which is off by a second-order term (about 10 mrad for these values over 1.5 s).
+foreach (
+    (Vector3 alpha, double tolerance) in new[]
+    {
+        (Vector3.Zero, 1e-4),
+        (new Vector3(0.05f, 0.02f, -0.04f), 0.02),
+    }
+)
+{
+    Quaternion q0 = Quaternion.CreateFromYawPitchRoll(0.7f, -0.4f, 0.2f);
+    Vector3 w = new Vector3(0.3f, -0.5f, 0.2f);
+    MatrixD predicted = Pose(w: w, alpha: alpha, q: q0).Predict(1.5, 100, out _, out Vector3 wEnd);
+    MatrixD r = MatrixD.CreateFromQuaternion(q0);
+    int steps = 15000;
+    double dt = 1.5 / steps;
+    for (int i = 0; i < steps; i++)
+    {
+        Vector3 wi = w + alpha * (float)((i + 0.5) * dt);
+        r = r * MatrixD.CreateFromAxisAngle(Vector3D.Normalize(wi), wi.Length() * dt);
+    }
+    double angle = GhostPose
+        .Difference(predicted, new MatrixD(r) { Translation = predicted.Translation })
+        .Radians;
+    Check($"rotation, alpha {alpha.Length():F2}", angle < tolerance, $"{angle * 1000:F2} mrad");
+    Check("angular velocity", (wEnd - (w + alpha * 1.5f)).Length() < 1e-5);
+}
+
+// The center of mass stays put while the grid turns about it; the origin swings around it.
+{
+    Vector3 comLocal = new Vector3(0, 0, -10);
+    MatrixD m = Pose(w: new Vector3(0, MathHelper.Pi / 2, 0), comLocal: comLocal)
+        .Predict(1, 100, out _, out _);
+    Vector3D com = Vector3D.Transform((Vector3D)comLocal, m);
+    Check(
+        "turn about the center of mass",
+        Vector3D.Distance(com, new Vector3D(100, 200, 300)) < 1e-3,
+        $"{com}"
+    );
+    Check("origin swings", Vector3D.Distance(m.Translation, new Vector3D(100, 200, 300)) > 9.99);
+}
+
+// Shell
+{
+    List<(Vector3I, Vector3I)> cells = new();
+    for (int x = 0; x < 5; x++)
+    for (int y = 0; y < 5; y++)
+    for (int z = 0; z < 5; z++)
+        cells.Add((new Vector3I(x, y, z), new Vector3I(x, y, z)));
+    List<int> ids = Enumerable.Range(0, cells.Count).ToList();
+    Check(
+        "solid cube shell",
+        GhostShell.Filter(ids, cells).Count == 98,
+        $"{GhostShell.Filter(ids, cells).Count} of 125"
+    );
+
+    // A closed 7x7x7 hull of 1-thick walls around a 5x5x5 room with a pillar in it: only the hull is shell.
+    cells.Clear();
+    for (int x = 0; x < 7; x++)
+    for (int y = 0; y < 7; y++)
+    for (int z = 0; z < 7; z++)
+        if (x == 0 || y == 0 || z == 0 || x == 6 || y == 6 || z == 6)
+            cells.Add((new Vector3I(x, y, z), new Vector3I(x, y, z)));
+    int hull = cells.Count;
+    cells.Add((new Vector3I(3, 1, 3), new Vector3I(3, 5, 3))); // a 5-cell pillar block inside
+    ids = Enumerable.Range(0, cells.Count).ToList();
+    List<int> shell = GhostShell.Filter(ids, cells);
+    Check(
+        "closed room is inside",
+        shell.Count == hull && !shell.Contains(hull),
+        $"{shell.Count} of {cells.Count}"
+    );
+
+    // A hole in the hull opens the room: the pillar is reached from outside.
+    cells.RemoveAll(c => c.Item1 == new Vector3I(3, 3, 0));
+    ids = Enumerable.Range(0, cells.Count).ToList();
+    shell = GhostShell.Filter(ids, cells);
+    Check(
+        "open room is outside",
+        shell.Contains(cells.Count - 1),
+        $"{shell.Count} of {cells.Count}"
+    );
+}
+
+// Unit ownership, the node side (SE-2850, Models/GhostFlip OnDecision, OnGrant, OnProbe, OnDelta and OnEnd guards)
+{
+    var unit = new UnitNodeState(7);
+    Check("ghost reports nothing", unit.Report() == null);
+    Check("named owner", unit.OnDecision(1, "one", "one", true) == UnitNodeState.Decision.Owner);
+    Check("owner role", unit.Role == UnitNodeState.Sim && unit.Epoch == 1 && unit.Seen == 1);
+    Check(
+        "started repeated",
+        unit.Report() is { Role: UnitNodeState.Sim, Epoch: 1 } && unit.Report() != null
+    );
+    Check(
+        "same decision again is ignored",
+        unit.OnDecision(1, "one", "one", true) == UnitNodeState.Decision.Ignored
+    );
+    Check("grant taken", unit.OnGrant(2, "two") && unit.FlipGrant == 2 && unit.FlipTarget == "two");
+    Check("grant taken once", !unit.OnGrant(2, "two"));
+    // Finding 5: a decision naming this node from before the grant it has taken is outdated by it, and reported handled.
+    unit.Role = UnitNodeState.Stopped;
+    Check(
+        "stale decision naming me",
+        unit.OnDecision(2, "one", "one", true) == UnitNodeState.Decision.Ignored
+    );
+    Check("stale decision handled", unit.Handled == 2 && unit.Role == UnitNodeState.Stopped);
+    // Decision 2: a stopped source drops its copy only once its final state is saved.
+    Check(
+        "wait for the save",
+        unit.OnDecision(3, "two", "one", mayDrop: false) == UnitNodeState.Decision.Wait
+    );
+    Check("not handled while waiting", unit.Handled == 2);
+    Check(
+        "drop once saved",
+        unit.OnDecision(3, "two", "one", mayDrop: true) == UnitNodeState.Decision.Dropped
+    );
+    Check(
+        "dropped to a ghost",
+        unit.Role == UnitNodeState.Ghost && unit.FlipGrant == 0 && unit.Seen == 3
+    );
+    Check(
+        "older decision ignored",
+        unit.OnDecision(2, "one", "one", true) == UnitNodeState.Decision.Ignored
+    );
+
+    // The target: a shadow, probed. Not started is a promise (finding 1); the answer carries the shadow (finding 6).
+    var target = new UnitNodeState(7);
+    Check("may shadow grant 4", target.MayShadow(4));
+    target.Role = UnitNodeState.Shadow;
+    target.Epoch = 4;
+    var answer = target.OnProbe(4);
+    Check("answer not started, shadow", answer == (4, false, true) && target.Refused == 4);
+    Check("no start after the promise", !target.MayStart(4));
+    Check("no shadow of that grant", !target.MayShadow(4) && target.MayShadow(5));
+    target.Apply([("probe", 4, null, 0)], "two", true);
+    Check("answer repeated while probed", target.Report()?.Answer == (4, false, true));
+    target.Apply([], "two", true);
+    Check("answer ends with the probe", target.Report()?.Answer == null);
+    var started = new UnitNodeState(7) { Role = UnitNodeState.Shadow, Epoch = 6 };
+    Check("may start on the end marker", started.MayStart(6));
+    started.Role = UnitNodeState.Sim;
+    Check("answer started", started.OnProbe(6) == (6, true, false) && started.Refused == 0);
+
+    // Abandon: the grant is given back and the source keeps the unit.
+    var source = new UnitNodeState(7);
+    source.OnDecision(1, "one", "one", true);
+    source.OnGrant(2, "two");
+    source.Abandon();
+    Check(
+        "abandoned",
+        source.Abandoned == 2
+            && source.FlipGrant == 0
+            && source.Seen == 2
+            && source.Role == UnitNodeState.Sim
+    );
+    Check("abandoned grant not taken again", !source.OnGrant(2, "two"));
+    string took = null;
+    source.Apply([("decision", 1, "one", 0), ("grant", 3, "three", 0)], "one", true, x => took = x);
+    Check(
+        "apply takes a newer grant",
+        took == "three" && source.FlipGrant == 3 && source.Abandoned == 0
+    );
+}
+
+// SE-2880: offline units, the owner's side (Models/GhostFlip OnUnload, ParkSave, Offer, OnRefuse, OnDecision).
+{
+    var unit = new UnitNodeState(7);
+    unit.OnDecision(3, "one", "one", true);
+    Check(
+        "an unload of another epoch is ignored",
+        !unit.Park(2, 1) && unit.Role == UnitNodeState.Sim
+    );
+    long parked = 0;
+    unit.Apply(
+        [("unload", 3, null, 1)],
+        "one",
+        true,
+        onUnload: n => parked = n,
+        mayPark: _ => false
+    );
+    Check(
+        "an owner still profiling holds the park back",
+        parked == 0 && unit.Role == UnitNodeState.Sim && unit.UnloadSeen == 0
+    );
+    unit.Apply([("unload", 3, null, 1)], "one", true, onUnload: n => parked = n);
+    Check("parked", parked == 1 && unit.Role == UnitNodeState.Parked && unit.Unload == 1);
+    Check("no offer before the save", unit.Report() is { Role: UnitNodeState.Parked, Offer: null });
+    Check("a parked owner takes no grant", !unit.OnGrant(4, "two"));
+    Check("save of another unload ignored", !unit.OnParkSaved(2, 50));
+    Check("saved", unit.OnParkSaved(1, 50));
+    Check("offer repeated", unit.Report()?.Offer == (1, 50) && unit.Report()?.Offer == (1, 50));
+    Check(
+        "refusal of another unload ignored",
+        !unit.OnRefuse(3, 2) && unit.Role == UnitNodeState.Parked
+    );
+    bool thawed = false;
+    unit.Apply([("refuse", 3, null, 1)], "one", true, onRefuse: () => thawed = true);
+    Check(
+        "refusal thaws",
+        thawed && unit.Role == UnitNodeState.Sim && unit.Unload == 0 && unit.Report()?.Offer == null
+    );
+    Check("a late refusal changes nothing", !unit.OnRefuse(3, 1));
+    // The model's ValidatedOfflineLive: the refused unload's message arrives again; parking for it would loop.
+    Check(
+        "a refused unload is not acted on again",
+        !unit.Park(3, 1) && unit.Role == UnitNodeState.Sim && unit.UnloadSeen == 1
+    );
+    Check("parked again", unit.Park(3, 2) && unit.OnParkSaved(2, 60));
+    Check(
+        "a parked copy not saved waits",
+        new Func<bool>(() =>
+        {
+            var other = new UnitNodeState(8);
+            other.OnDecision(1, "one", "one", true);
+            other.Park(1, 1);
+            return other.OnDecision(2, "", "one", false) == UnitNodeState.Decision.Wait
+                && other.Role == UnitNodeState.Parked;
+        })()
+    );
+    Check(
+        "offline drops the parked copy",
+        unit.OnDecision(4, "", "one", true) == UnitNodeState.Decision.Dropped
+            && unit.Role == UnitNodeState.Ghost
+            && unit.Unload == 0
+            && unit.Report()?.Offer == null
+    );
+    Check(
+        "a load names it owner again",
+        unit.OnDecision(5, "one", "one", true) == UnitNodeState.Decision.Owner
+            && unit.Role == UnitNodeState.Sim
+            && unit.Epoch == 5
+    );
+    Check("an unload in a flip is ignored", unit.OnGrant(6, "two") && !unit.Park(5, 3));
+}
+
+// SE-2851: the shadow states (Models/GhostFlip OnDelta).
+{
+    var shadow = new UnitNodeState(7);
+    Check(
+        "ghost takes a snapshot",
+        shadow.OnDelta(4, 100, 0) && shadow.Role == UnitNodeState.Shadow && shadow.Epoch == 4
+    );
+    Check("newer state of the grant", shadow.OnDelta(4, 101, 100));
+    Check(
+        "older or same state refused",
+        !shadow.OnDelta(4, 101, 101) && !shadow.OnDelta(4, 99, 101)
+    );
+    Check("a later grant replaces it", shadow.OnDelta(5, 50, 101) && shadow.Epoch == 5);
+    Check("an earlier grant is refused", !shadow.OnDelta(4, 200, 50));
+    shadow.OnProbe(5);
+    Check("refused grant takes no state", !shadow.OnDelta(5, 300, 50));
+    var owner = new UnitNodeState(7);
+    owner.OnDecision(1, "one", "one", true);
+    Check(
+        "a simulating node takes no shadow",
+        !owner.OnDelta(2, 100, 0) && owner.Role == UnitNodeState.Sim
+    );
+    var seen = new UnitNodeState(7);
+    seen.OnDecision(6, "one", "two", true);
+    Check(
+        "a grant not newer than a decision is refused",
+        !seen.OnDelta(6, 100, 0) && seen.OnDelta(7, 100, 0)
+    );
+}
+
+// SE-2852: the flip (Models/GhostFlip AtT, OnEnd, OnStarted).
+{
+    var source = new UnitNodeState(9);
+    source.OnDecision(1, "one", "one", true);
+    Check("no stop without a grant", !source.Stop(2) && source.Role == UnitNodeState.Sim);
+    source.OnGrant(2, "two");
+    Check("stop with the grant", source.Stop(2) && source.Role == UnitNodeState.Stopped);
+    Check("an unsaved copy stays", !source.OnStarted(2, saved: false));
+    Check(
+        "a stopped source waits for its save before a drop",
+        source.OnDecision(3, "two", "one", mayDrop: false) == UnitNodeState.Decision.Wait
+    );
+    Check(
+        "the saved copy goes",
+        source.OnStarted(2, saved: true) && source.Role == UnitNodeState.Ghost && source.Seen == 2
+    );
+    Check(
+        "finding 5: an old decision naming it does not restart it",
+        source.OnDecision(2, "one", "one", true) == UnitNodeState.Decision.Ignored
+    );
+
+    var target = new UnitNodeState(9);
+    Check("no ack without a shadow", !target.MayAck(2));
+    target.OnDelta(2, 100, 0);
+    Check("the shadow acks its grant", target.MayAck(2) && !target.MayAck(3));
+    Check("no start at another grant", !target.OnEnd(3));
+    Check(
+        "the end marker starts it",
+        target.OnEnd(2) && target.Role == UnitNodeState.Sim && target.Epoch == 2 && target.Seen == 2
+    );
+    Check("a repeated end marker starts nothing", !target.OnEnd(2));
+
+    var refused = new UnitNodeState(9);
+    refused.OnDelta(4, 100, 0);
+    refused.OnProbe(4);
+    Check("decision 1: a late end marker is dropped", !refused.MayAck(4) && !refused.OnEnd(4));
+}
+
+Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");
+return failed == 0 ? 0 : 1;

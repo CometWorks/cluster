@@ -32,6 +32,9 @@ internal static class CleanupGroup
     {
         if (!ClusterRuntime.IsClustered)
             return true;
+        // A ghost is another node's grid shown here (SE-2849): only its source may trash it.
+        if (GhostGrids.IsGhost(grid))
+            return false;
         if (grid is not { InScene: true, Closed: false, MarkedForClose: false })
             return false;
         if (outside ?? !MySession.IsInsideWorld(grid.PositionComp.GetPosition()))

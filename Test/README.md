@@ -78,6 +78,54 @@ as a client mod. Set `SE2534_MOD_DIR` to the `octahedron/octahedron-mod` folder 
 The client must receive every edited 16 m region of a 64 m pit, including the empty interior
 that the octree stores in parent nodes.
 
+Ghost grids (SE-2849, `Docs/GhostGrids.md`): `dotnet run -c Release --project Test/GhostGrids/GhostGridsChecks.csproj`
+checks the movement record's codec and prediction (thrust, the speed cap, braking, rotation about the centre of mass)
+the shell filter, and the node side of unit ownership (`UnitNodeState`). `python Test/ghost_cost_scenario.py` (P2-GHOST-COST, a benchmark: run it alone) measures what a
+ghost costs the node that shows it against the same grid simulated there, for a small ship, a large ship and a
+station, at rest and moving, and the ghost's position error at 0, 25 and 110 ms one-way link delay; `--quick` checks
+the rig with short windows, `--skip-error` runs the cost phases only. `python Test/ghost_profile.py [--class large]` (P2-GHOST-PROFILE) writes CPU traces of the viewing node with
+no grids, with resting ghosts and with the real grids (`.nettrace`, speedscope and top-N reports in the results
+folder), to find what an idle ghost's frame time is spent on. `python Test/shadow_scenario.py` (P2-GHOST-SHADOW, SE-2851) grants a
+station with a running programmable block to node-2 and checks that node-2's shadow equals node-1's state after a
+minute of patches, that the unit's auto-save reaches the Registry, and that a withdrawn grant turns the shadow back into
+a ghost; it prints the stream's bytes per second and both sides' game-thread cost. `python Test/flip_scenario.py [--cases ...]` (P2-UNIT-FLIP,
+SE-2852) flips such a station from node-1 to node-2 once per GhostFlip scenario: lost announcement and ack, an ack after
+T, the link cut before T, after the stop and before "started", each node killed, and two flips with the Registry's
+answers delayed. Its SE-2880 cases unload the station (offline, nobody simulates it, then loaded on node-2 with the
+offline interval credited), have the offer refused by a grant, and kill node-1 while it is parked. Its SE-2881 case
+turns placement on with no player connected and checks that the Gateway unloads the idle station. Each case checks that the nodes' role histories never overlap in
+`sim`, that one simulated copy is left, that the run count never falls below the newest surviving state, and that the station runs again.
+With `--credentials` (SE-2891) the nodes run the way Quasar runs them, control on the host's LAN address with a join
+and an admin token, and the rig also checks that no node refused a ghost call for a missing credential.
+`python Test/unit_respawn_scenario.py [--cases ...]` (P2-UNIT-RESPAWN, SE-2911) has a player with no client respawn at
+the medical room of a unit: offline, simulated on the other node, switched off, and pinned to the other node. The
+first two check that the player is alive on its own node within 10 s; the last two that the node gives the request up
+and shows the respawn screen again.
+`python Test/convert_units_scenario.py` (P2-UNIT-CONVERT, SE-2882) stops a cluster with two such stations, one with a
+rotor, converts it (plan, a dry run, `to-units`, apply) and starts it again: both stations are offline units that no
+node holds, a second conversion is refused, and a load builds both grids of the rotor station on node-2, which runs on
+from the count it stopped with. `python Test/ghost_hits_scenario.py`
+(P2-GHOST-HITS, SE-2853) shoots at a ghost: node-2 shows node-1's armor wall as a ghost and fires a fixed gatling gun and
+a gatling turret at it, then fires again after node-1 moved the wall out of the line while node-2's pose feed was held
+back. It checks that node-1 applies the hits, that the block damage is equal on both nodes, and that the shots beyond
+`ghost.hitToleranceCm` are rejected. `python Test/near_field_bench.py [--parts area,flip,course,combat] [--quick]`
+(P2-NEAR-FIELD, SE-2854) is a benchmark, run alone: one area of ships on one node against the same area split over two
+nodes with mutual ghosts, flips of a drifting ship at three link delays, a ship closing on the other node's station at
+several speeds and trigger distances, and a turret shooting at a moving ghost. It prints a table per part and the
+proposed option defaults. `python Test/upgrade_rollback_scenario.py --main BUILD --ghosts BUILD` (P2-GHOST-UPGRADE, SE-2854)
+takes a world made on a build without ghost grids through a warm restart on the ghosts build, makes a unit, flips it and
+ghosts a ship there, then warm restarts on the first build again. Each BUILD folder holds that build's three cluster
+DLLs and its test plugin, which the rig swaps into the package (give it a package copy of its own). It checks that
+nothing is lost or doubled on the way up and that the rollback loads, serves and saved no ghost; it reports whether the
+unit's ship survives the rollback. `--world` starts it from another world instead of the package's example, such as a
+fresh Octahedron world from the worlds repo's `octahedron/build_world.py`, with `--workshop` (the world's Workshop mods, a `Tools/round-trip-sweep/fetch_backup.py --mods`
+mirror), `--plugins` (plugin folders the nodes also run) and `--at` (where the ships go). The world's own entities may
+come and go between the legs then (MES encounters), so only the rig's ships are checked strictly and the rest is
+recorded. `python Test/registry_upgrade_check.py --db registry.db --main BUILD --ghosts BUILD` takes a Registry database, such as
+a live backup's, through main, the ghosts build, main and the ghosts build again with the Gateway alone, and checks that
+no table is lost or changed beyond what a start on main changes by itself. Run it inside `unshare -rn` so the Gateway
+cannot reach the hosts the database names.
+
 The partition report's per-grid cost and bridges (SE-2483) have three checks without a game process:
 `dotnet run -c Release --project Test/PartitionBridges/PartitionBridgesChecks.csproj` runs the bridge search on
 the SE-2456 Moon partition (`moon-153666.csv`, 224 members from a live report: the cut is the two parked drones

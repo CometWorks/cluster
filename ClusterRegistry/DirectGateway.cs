@@ -465,6 +465,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>Self-test: the first step of the graceful shutdown, alone.</summary>
     internal void CloseJoiningForSelfTest() => _joiningClosed = true;
 
+    internal GatewayRegistry? RegistryForSelfTest => _registry;
+
     private volatile bool _automaticSuspended;
     private long? _forceOnlyDrainEpoch;
     private long _clientPackets,
@@ -1199,6 +1201,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     {
                         Console.Error.WriteLine("Offline wake pass failed: " + exception.Message);
                     }
+                    try
+                    {
+                        PlaceUnits(reports, routed);
+                    }
+                    catch (Exception exception)
+                    {
+                        Console.Error.WriteLine("Unit placement pass failed: " + exception.Message);
+                    }
                     // Partitioning.md 7.1: co-locate everything inside the D + m envelope. Which is not a
                     // pairwise property, and treating it as one is why three partitions could thrash a node
                     // pair indefinitely: with A and B on this node and C on the other, and B within envelope
@@ -1878,6 +1888,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             reports.Select(x => (x.Node.Node, x.Report)).ToArray()
                         );
                     WakeOfflinePartitions(reports, routed);
+                    PlaceUnits(reports, routed);
                 }
             }
             catch (Exception e)
@@ -8261,6 +8272,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
+                && path.StartsWith("/registry/units", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                HandleUnits(context, path);
+                return;
+            }
+            if (
+                _registry != null
                 && context.Request.HttpMethod == "GET"
                 && path.Equals("/registry/handover-config", StringComparison.OrdinalIgnoreCase)
             )
@@ -8405,6 +8424,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             _authorityClockMilliseconds
                             + gatewayMilliseconds
                             - _authorityClockObservedMilliseconds;
+                UnitMessage[] units = _registry.UnitHeartbeat(node.Node, node.Epoch, request.Units);
                 PartitionVersion[] accepted = _registry
                     .PartitionsOwnedBy(node.Node, node.Epoch)
                     .Select(x => new PartitionVersion(x.Partition, x.Generation))
@@ -8450,7 +8470,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             node.Host
                         ),
                         LeaseMilliseconds: (long)
-                            _registry.LeaseGuarantee(node.Node).TotalMilliseconds
+                            _registry.LeaseGuarantee(node.Node).TotalMilliseconds,
+                        Units: units.Length == 0 ? null : units
                     )
                 );
                 if (beat.ElapsedMilliseconds >= 1000)
@@ -14233,6 +14254,186 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         return stamps;
     }
 
+    /// <summary>
+    /// SE-2850/SE-2851 unit ownership: GET /registry/units (the rows), POST /registry/units/create?unit=&amp;node=,
+    /// POST /registry/units/grant?unit=&amp;target=, POST /registry/units/withdraw?unit=, and the auto-saves:
+    /// POST /registry/units/save?unit=&amp;node=&amp;epoch=&amp;stamp=&amp;wall=&amp;grids= with the body, GET
+    /// /registry/units/save?unit= (the body, its stamp in X-Unit-Stamp). SE-2880 offline units: POST
+    /// /registry/units/unload?unit= and /load?unit=&amp;node=; a parked unit's save carries its offline profiles after the
+    /// body (profiles= their length, X-Unit-Profiles on the GET) and its sphere (x, y, z, r). Create, grant, withdraw,
+    /// unload and load are placement's and the tests'. SE-2911 respawns: POST /registry/units/summon?unit=&amp;node=
+    /// (a respawn at the unit's medical room), POST /registry/units/respawns?node= (the owner's points of its units) and
+    /// GET /registry/units/respawns (every unit's points, for the World Authority).
+    /// </summary>
+    private void HandleUnits(HttpListenerContext context, string path)
+    {
+        GatewayRegistry registry = _registry!;
+        long Unit() => long.Parse(Required(context, "unit"), CultureInfo.InvariantCulture);
+        string method = context.Request.HttpMethod;
+        string tail = path.Substring("/registry/units".Length).Trim('/').ToLowerInvariant();
+        switch (tail, method)
+        {
+            case ("", "GET"):
+                WriteJson(context, 200, registry.Units());
+                return;
+            case ("create", "POST"):
+                WriteJson(context, 200, registry.CreateUnit(Unit(), Required(context, "node")));
+                return;
+            case ("grant", "POST"):
+                WriteJson(
+                    context,
+                    200,
+                    new { grant = registry.GrantUnit(Unit(), Required(context, "target")) }
+                );
+                return;
+            case ("withdraw", "POST"):
+                WriteJson(context, 200, new { withdrawn = registry.WithdrawUnit(Unit()) });
+                return;
+            case ("pins", "GET"):
+                WriteJson(context, 200, UnitPins);
+                return;
+            case ("pin", "POST"):
+            {
+                // SE-2913: unit= or the unit nearest to x=,y=,z= (a GPS of the target); node= empty unpins.
+                long unit = context.Request.QueryString["unit"] is { Length: > 0 }
+                    ? Unit()
+                    : NearestUnit(
+                        registry,
+                        double.Parse(Required(context, "x"), CultureInfo.InvariantCulture),
+                        double.Parse(Required(context, "y"), CultureInfo.InvariantCulture),
+                        double.Parse(Required(context, "z"), CultureInfo.InvariantCulture)
+                    );
+                string? node = context.Request.QueryString["node"];
+                PinUnit(unit, node);
+                WriteJson(
+                    context,
+                    200,
+                    new { unit, node = string.IsNullOrEmpty(node) ? null : node }
+                );
+                return;
+            }
+            case ("unload", "POST"):
+                WriteJson(context, 200, new { unload = registry.UnloadUnit(Unit()) });
+                return;
+            case ("summon", "POST"):
+            {
+                // SE-2911: a respawn at a medical room of the unit; placement brings it to node=.
+                string node = Required(context, "node");
+                WriteJson(
+                    context,
+                    200,
+                    new
+                    {
+                        unit = Unit(),
+                        node,
+                        until = SummonUnit(Unit(), node),
+                    }
+                );
+                return;
+            }
+            case ("respawns", "GET"):
+                WriteJson(context, 200, registry.UnitRespawns());
+                return;
+            case ("respawns", "POST"):
+            {
+                // SE-2911: the owner's points of each unit it simulates, [{"unit":..,"points":"[...]"}].
+                string node = Required(context, "node");
+                GatewayRegistry.UnitRespawnReport[] reports =
+                    ReadJson<GatewayRegistry.UnitRespawnReport[]>(context) ?? [];
+                int kept = reports.Count(report =>
+                    registry.ReportUnitRespawns(node, report.Unit, report.Points)
+                );
+                WriteJson(context, 200, new { kept });
+                return;
+            }
+            case ("load", "POST"):
+                WriteJson(context, 200, registry.LoadUnit(Unit(), Required(context, "node")));
+                return;
+            case ("save", "POST"):
+            {
+                using var memory = new System.IO.MemoryStream();
+                context.Request.InputStream.CopyTo(memory);
+                byte[] all = memory.ToArray();
+                // SE-2880: a parked unit's offline profiles follow the body, their length in profiles=.
+                int profileBytes = int.TryParse(
+                    context.Request.QueryString["profiles"],
+                    CultureInfo.InvariantCulture,
+                    out int p
+                )
+                    ? p
+                    : 0;
+                if (profileBytes < 0 || profileBytes > all.Length)
+                    throw new ArgumentException("profiles= is longer than the body");
+                double[]? sphere = context.Request.QueryString["r"] is { } r
+                    ? new[] { "x", "y", "z" }
+                        .Select(k =>
+                            double.Parse(Required(context, k), CultureInfo.InvariantCulture)
+                        )
+                        .Append(double.Parse(r, CultureInfo.InvariantCulture))
+                        .ToArray()
+                    : null;
+                bool kept = registry.SaveUnit(
+                    Unit(),
+                    Required(context, "node"),
+                    long.Parse(Required(context, "epoch"), CultureInfo.InvariantCulture),
+                    long.Parse(Required(context, "stamp"), CultureInfo.InvariantCulture),
+                    long.Parse(Required(context, "wall"), CultureInfo.InvariantCulture),
+                    int.Parse(Required(context, "grids"), CultureInfo.InvariantCulture),
+                    all[..(all.Length - profileBytes)],
+                    profileBytes > 0 ? all[(all.Length - profileBytes)..] : null,
+                    sphere,
+                    // SE-2893: a periodic save says durable=0 and is committed with the next flush.
+                    context.Request.QueryString["durable"] != "0"
+                );
+                WriteJson(context, 200, new { kept });
+                return;
+            }
+            case ("save", "GET"):
+            {
+                UnitSave? save = registry.UnitSaveOf(Unit());
+                if (save == null)
+                {
+                    WriteText(context, 404, "no auto-save of unit " + Unit());
+                    return;
+                }
+                byte[] body = Convert.FromBase64String(save.Body);
+                if (save.Profiles != null)
+                {
+                    byte[] profiles = Convert.FromBase64String(save.Profiles);
+                    context.Response.AddHeader(
+                        "X-Unit-Profiles",
+                        profiles.Length.ToString(CultureInfo.InvariantCulture)
+                    );
+                    body = [.. body, .. profiles];
+                }
+                context.Response.StatusCode = 200;
+                context.Response.ContentType = "application/octet-stream";
+                context.Response.AddHeader(
+                    "X-Unit-Stamp",
+                    save.Stamp.ToString(CultureInfo.InvariantCulture)
+                );
+                context.Response.AddHeader(
+                    "X-Unit-Wall",
+                    save.WallTicks.ToString(CultureInfo.InvariantCulture)
+                );
+                context.Response.AddHeader(
+                    "X-Unit-Epoch",
+                    save.Epoch.ToString(CultureInfo.InvariantCulture)
+                );
+                context.Response.AddHeader(
+                    "X-Unit-Grids",
+                    save.Grids.ToString(CultureInfo.InvariantCulture)
+                );
+                context.Response.AddHeader("X-Unit-Node", save.Node);
+                context.Response.ContentLength64 = body.Length;
+                context.Response.OutputStream.Write(body, 0, body.Length);
+                context.Response.Close();
+                return;
+            }
+        }
+        WriteText(context, 404, "no unit route " + method + " " + path);
+    }
+
     private static string Required(HttpListenerContext context, string key) =>
         context.Request.QueryString[key]
         ?? throw new ArgumentException("Missing query parameter '" + key + "'");
@@ -16134,7 +16335,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // SE-2326: the node's voxel replica is behind the World Authority (VoxelJournalService.Behind).
         bool? VoxelBehind = null,
         string? MaintenanceId = null,
-        long MaintenancePulse = 0
+        long MaintenancePulse = 0,
+        // SE-2850: the units the node holds anything of (UnitOwnership.cs).
+        UnitReport[]? Units = null
     );
 
     /// <summary>A game-thread frame over the node's hitch threshold, with the handover phase that held it (§3).</summary>
@@ -16193,7 +16396,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // SE-2340: the lease the node holds from this answer on (GatewayRegistry.LeaseGuarantee); it holds its
         // simulation shortly before that runs out without another answer. A node never sees it from an older Gateway.
         long? LeaseMilliseconds = null,
-        string? MaintenanceId = null
+        string? MaintenanceId = null,
+        // SE-2850: decisions, grants and probes for the node's units; null when there are none.
+        UnitMessage[]? Units = null
     );
 
     /// <summary>SE-2326: the last voxel replica state each node reported (VoxelBehind in its heartbeat).</summary>

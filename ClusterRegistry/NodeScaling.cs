@@ -388,6 +388,11 @@ internal sealed partial class DirectGateway
     /// path carries it over member by member with the usual one-transfer-per-pass budget, clients last and
     /// every join/settle deferral; then closes a retiring node that owns nothing. Returns the retiring set.
     /// </summary>
+    /// <summary>SE-2913: how long a retiring node waits for its units before it closes anyway.</summary>
+    private static readonly TimeSpan UnitDrainPatience = TimeSpan.FromMinutes(5);
+
+    private readonly Dictionary<string, DateTime> _retiringUnitsSince = [];
+
     private HashSet<string> ScaleInPass(
         (ServedNode Node, PartitionReport Report)[] reports,
         IReadOnlyDictionary<string, double> passLoad,
@@ -431,6 +436,28 @@ internal sealed partial class DirectGateway
             )
                 Console.WriteLine(
                     $"Scale: retiring node {node} owns nothing but client(s) {string.Join(", ", clients)} are still loading the world on it; it closes once they are world-ready and settled"
+                );
+        }
+        // SE-2913: a retiring node that still simulates units waits for them to move or unload (placement unloads its
+        // idle ones and grants none to it), up to UnitDrainPatience. Closed earlier, the units froze until their lease
+        // ran out: octahedron-ghosts 2026-12-19 22:56Z, local-node-0 closed with units it still owned.
+        foreach (string node in retiring)
+        {
+            int units = registry.Units().Count(row => !row.Offline && row.Owner.Node == node);
+            if (units == 0)
+            {
+                _retiringUnitsSince.Remove(node);
+                continue;
+            }
+            DateTime since = _retiringUnitsSince.TryGetValue(node, out DateTime first)
+                ? first
+                : _retiringUnitsSince[node] = DateTime.UtcNow;
+            if (DateTime.UtcNow - since > UnitDrainPatience)
+                continue;
+            owning.Add(node);
+            if (PassLogDue(_passFailureLogged, "units|" + node, DateTime.UtcNow))
+                Console.WriteLine(
+                    $"Scale: retiring node {node} owns nothing but still simulates {units} unit(s); it closes once they moved or unloaded"
                 );
         }
         foreach (string node in registry.SettleRetiring(owning))

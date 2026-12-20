@@ -649,7 +649,10 @@ public static class ClusterRuntime
             PluginSdk.Clustering.PluginTargetKind.WorldAuthority => IsWorldAuthority
                 && fence.Generation == AuthorityGeneration,
             PluginSdk.Clustering.PluginTargetKind.Partition => m_persistence != null
-                && m_persistence.OwnedGeneration(fence.Target.Partition) == fence.Generation,
+                && m_persistence.OwnedGeneration(fence.Target.Partition) == fence.Generation
+                // SE-2891: a unit this node simulates at the fence's generation (its epoch)
+                || UnitService.StateOf((long)fence.Target.Partition)
+                    == (UnitNodeState.Sim, fence.Generation),
             _ => false,
         };
     }
@@ -1196,6 +1199,8 @@ public static class ClusterRuntime
                             && MySession.Static?.Ready == true
                                 ? AuthorityClockMilliseconds
                                 : (double?)null,
+                            // SE-2851: the node's unit states (the Registry's UnitReport); its answer's Units below.
+                            Units = IsWorldAuthority ? null : UnitService.Reports(),
                         }
                     ),
                     System.Text.Encoding.UTF8,
@@ -1209,6 +1214,12 @@ public static class ClusterRuntime
                 posted = beat.ElapsedMilliseconds;
                 double clockReceive = LocalMilliseconds;
                 using JsonDocument heartbeat = JsonDocument.Parse(response.Content.ReadAsStream());
+                if (!IsWorldAuthority)
+                    UnitService.OnMessages(
+                        heartbeat.RootElement.TryGetProperty("Units", out JsonElement unitMessages)
+                            ? unitMessages
+                            : default
+                    );
                 long worldGeneration = heartbeat
                     .RootElement.GetProperty("WorldAuthorityGeneration")
                     .GetInt64();
@@ -1829,6 +1840,7 @@ public static class ClusterRuntime
             if (m_partitions.Tick())
                 RequestGatewayPass();
             PartitionPhysics.Update(m_partitions);
+            GhostGrids.Tick(); // SE-2849
         }
         catch (Exception exception)
         {

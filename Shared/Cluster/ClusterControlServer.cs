@@ -1536,6 +1536,257 @@ internal sealed partial class ClusterControlServer
                 Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
                 return;
             }
+            // SE-2849 ghost grids: ghost-feed, ghost-snapshot and ghost-subscribe are peer routes (N12); ghost-watch and
+            // ghosts are the operator's.
+            if (
+                path.EndsWith("/ghost-feed", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                int records = GhostGrids.OnFeed(
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes("{\"records\":" + records + "}")
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/ghost-snapshot", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                byte[] ghostSnapshot = GhostGrids.Snapshot(
+                    long.Parse(context.Request.QueryString["grid"], CultureInfo.InvariantCulture),
+                    context.Request.QueryString["detail"] == "full"
+                );
+                Write(context, 200, "application/octet-stream", ghostSnapshot);
+                return;
+            }
+            if (
+                path.EndsWith("/ghost-subscribe", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                string subscribeBody = Encoding.UTF8.GetString(
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
+                );
+                object subscribed = GhostGrids.OnSubscribe(
+                    context.Request.QueryString["node"],
+                    subscribeBody
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(subscribed))
+                );
+                return;
+            }
+            // SE-2851: ghost-shadow and ghost-shadow-sent are peer routes (N12) too; ghost-shadow-check and units are the
+            // operator's.
+            if (
+                path.EndsWith("/ghost-shadow", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                (int shadowStatus, object shadowAnswer) = GhostGrids.OnShadow(
+                    context.Request.QueryString["source"],
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
+                );
+                Write(
+                    context,
+                    shadowStatus,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(shadowAnswer))
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/ghost-shadow-sent", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                (byte[] sentBody, long sentStamp, int sentGrids) = GhostGrids.ShadowSent(
+                    long.Parse(context.Request.QueryString["unit"], CultureInfo.InvariantCulture)
+                );
+                context.Response.AddHeader(
+                    "X-Shadow-Stamp",
+                    sentStamp.ToString(CultureInfo.InvariantCulture)
+                );
+                context.Response.AddHeader(
+                    "X-Shadow-Grids",
+                    sentGrids.ToString(CultureInfo.InvariantCulture)
+                );
+                Write(context, 200, "application/octet-stream", sentBody);
+                return;
+            }
+            if (
+                path.EndsWith("/ghost-shadow-check", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                object check = GhostGrids.ShadowCheck(
+                    long.Parse(context.Request.QueryString["unit"], CultureInfo.InvariantCulture)
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(check))
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/units", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(UnitService.Status()))
+                );
+                return;
+            }
+            // SE-2853: hits on ghosts. ghost-hit is a peer route (N12); ghost-hits is the operator's.
+            if (
+                path.EndsWith("/ghost-hit", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                string hitBody = Encoding.UTF8.GetString(
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(GhostGrids.OnHit(hitBody)))
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/ghost-hits", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                bool resetHits = string.Equals(
+                    context.Request.QueryString["reset"],
+                    "true",
+                    StringComparison.OrdinalIgnoreCase
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(
+                        JsonSerializer.Serialize(GhostGrids.HitStatus(resetHits))
+                    )
+                );
+                return;
+            }
+            // SE-2852: the flip. ghost-announce is a peer route (N12); unit-flip and unit-flips are the operator's.
+            if (
+                path.EndsWith("/ghost-announce", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                (int announceStatus, object announceAnswer) = GhostGrids.OnAnnounce(
+                    long.Parse(context.Request.QueryString["unit"], CultureInfo.InvariantCulture),
+                    long.Parse(context.Request.QueryString["grant"], CultureInfo.InvariantCulture),
+                    int.Parse(context.Request.QueryString["attempt"], CultureInfo.InvariantCulture),
+                    long.Parse(context.Request.QueryString["t"], CultureInfo.InvariantCulture)
+                );
+                Write(
+                    context,
+                    announceStatus,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(announceAnswer))
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/unit-flip", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                long flipUnit = long.Parse(
+                    context.Request.QueryString["unit"],
+                    CultureInfo.InvariantCulture
+                );
+                object flip = Invoke(() => GhostGrids.RequestFlip(flipUnit));
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(flip))
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/unit-flips", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                bool flipReset = context.Request.QueryString["reset"] == "true";
+                object flips = Invoke(() => GhostGrids.FlipStatus(flipReset));
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(flips))
+                );
+                return;
+            }
+            if (path.EndsWith("/ghost-watch", StringComparison.OrdinalIgnoreCase))
+            {
+                object watched = context.Request.HttpMethod switch
+                {
+                    "POST" => GhostGrids.Watch(
+                        context.Request.QueryString["source"],
+                        long.Parse(
+                            context.Request.QueryString["grid"],
+                            CultureInfo.InvariantCulture
+                        ),
+                        context.Request.QueryString["detail"]
+                    ),
+                    "DELETE" => GhostGrids.Unwatch(
+                        context.Request.QueryString["grid"] is string unwatched
+                            ? long.Parse(unwatched, CultureInfo.InvariantCulture)
+                            : null
+                    ),
+                    _ => throw new ArgumentException("POST or DELETE"),
+                };
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(watched))
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/ghosts", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                object ghostStatus = GhostGrids.Status(
+                    context.Request.QueryString["reset"] == "true",
+                    context.Request.QueryString["samples"] == "true"
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(ghostStatus))
+                );
+                return;
+            }
             if (
                 context.Request.HttpMethod == "POST"
                 && path.EndsWith("/igc-deliver", StringComparison.OrdinalIgnoreCase)
@@ -6415,7 +6666,7 @@ internal sealed partial class ClusterControlServer
         return on ? asleep.Count : 0;
     }
 
-    private static void SleepIsland(MyCubeGrid grid)
+    internal static void SleepIsland(MyCubeGrid grid)
     {
         Havok.HkWorld world = grid.Physics.HavokWorld;
         if (world != null)
@@ -6424,7 +6675,7 @@ internal sealed partial class ClusterControlServer
             grid.Physics.RigidBody.Deactivate();
     }
 
-    private static IEnumerable<MyCubeGrid> LiveGrids(List<MyCubeGrid> grids) =>
+    internal static IEnumerable<MyCubeGrid> LiveGrids(List<MyCubeGrid> grids) =>
         grids.Where(grid =>
             !grid.MarkedForClose && grid.Physics?.RigidBody != null && grid.Physics.Enabled
         );
@@ -6433,12 +6684,12 @@ internal sealed partial class ClusterControlServer
         LiveGrids(grids).Count(grid => grid.Physics.RigidBody.IsActive);
 
     /// <summary>SE-1272: the speeds a resting grid keeps (solver jitter), well under anything that moves on its own.</summary>
-    private static bool AtRest(MyCubeGrid grid) =>
+    internal static bool AtRest(MyCubeGrid grid) =>
         grid.Physics.LinearVelocity.LengthSquared() < 0.01f
         && grid.Physics.AngularVelocity.LengthSquared() < 0.0001f;
 
     /// <summary>Runs <paramref name="action"/> on the game thread <paramref name="frames"/> frames from now.</summary>
-    private static void AfterFrames(int frames, Action action) =>
+    internal static void AfterFrames(int frames, Action action) =>
         MySandboxGame.Static.Invoke(
             () =>
             {
@@ -7661,7 +7912,7 @@ internal sealed partial class ClusterControlServer
         VoxelJournalService.Instance?.AwaitRecoveryFence(wait);
     }
 
-    private static T Invoke<T>(Func<T> action)
+    internal static T Invoke<T>(Func<T> action)
     {
         if (MySandboxGame.Static == null)
         {
