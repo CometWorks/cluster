@@ -492,6 +492,23 @@ foreach (
         10
     );
     Check("a unit docked to one in a flip waits", frozen == null, Show(frozen));
+    // The Registry writes its answer with the default (PascalCase) names; the node read camelCase ones and threw on
+    // every answer, after the Registry had committed the pass (unit_lifecycle_scenario, SE-2939).
+    var answer = UnitRegroupPlanner.CreatedOf(
+        System.Text.Json.JsonSerializer.Serialize(
+            new
+            {
+                Created = new[] { new { Unit = 12L, Epoch = 3L } },
+                Kept = new[] { new { Unit = 10L, Epoch = 2L } },
+                Ended = new[] { 11L },
+            }
+        )
+    );
+    Check(
+        "the node reads the Registry's regroup answer",
+        answer.Count == 1 && answer[12] == 3,
+        string.Join(",", answer)
+    );
 }
 
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");

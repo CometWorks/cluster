@@ -320,13 +320,7 @@ internal static partial class GhostGrids
             string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
             if (!response.IsSuccessStatusCode)
                 throw new InvalidOperationException((int)response.StatusCode + " " + answer.Trim());
-            Dictionary<long, long> created = new Dictionary<long, long>();
-            using (JsonDocument document = JsonDocument.Parse(answer))
-                foreach (
-                    JsonElement row in document.RootElement.GetProperty("created").EnumerateArray()
-                )
-                    created[row.GetProperty("unit").GetInt64()] = row.GetProperty("epoch")
-                        .GetInt64();
+            Dictionary<long, long> created = UnitRegroupPlanner.CreatedOf(answer);
             Post(() => ApplyRegroup(plan, parts, created, why));
         }
         catch (Exception exception)

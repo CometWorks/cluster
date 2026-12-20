@@ -104,4 +104,21 @@ internal static class UnitRegroupPlanner
             ended
         );
     }
+
+    private sealed record Answer(Row[] Created);
+
+    private sealed record Row(long Unit, long Epoch);
+
+    private static readonly System.Text.Json.JsonSerializerOptions AnswerJson = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
+
+    /// <summary>The units a regroup created, with their epochs, from the Registry's answer
+    /// (<c>{"Created":[{"Unit":..,"Epoch":..}],..}</c>, its property names as the Registry writes them).</summary>
+    internal static Dictionary<long, long> CreatedOf(string answer) =>
+        (
+            System.Text.Json.JsonSerializer.Deserialize<Answer>(answer, AnswerJson)?.Created
+            ?? Array.Empty<Row>()
+        ).ToDictionary(row => row.Unit, row => row.Epoch);
 }
