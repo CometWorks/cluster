@@ -8272,6 +8272,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
+                && path.Equals("/registry/unit-ledgers", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                HandleUnitLedgers(context);
+                return;
+            }
+            if (
+                _registry != null
                 && path.StartsWith("/registry/unit-copies", StringComparison.OrdinalIgnoreCase)
             )
             {
@@ -8672,7 +8680,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         _lastPartitionReports,
                         _registry.OfflinePartitions(0).Partitions,
                         _registry.LivePartitions(),
-                        _voxelResetMemory
+                        _voxelResetMemory,
+                        _registry.UnitOccupants()
                     ),
                     redact: false
                 );
@@ -14300,6 +14309,44 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 return;
             case ("withdraw", "POST"):
                 WriteJson(context, 200, new { withdrawn = registry.WithdrawUnit(Unit()) });
+                return;
+            case ("riders", "POST"):
+                // SE-2939: the owner's far riders of a unit (review finding 8).
+                try
+                {
+                    registry.SetUnitRiders(
+                        Unit(),
+                        Required(context, "node"),
+                        long.Parse(Required(context, "epoch"), CultureInfo.InvariantCulture),
+                        ReadJson<double[][]>(context) ?? []
+                    );
+                }
+                catch (RegistryConflictException refused)
+                {
+                    WriteJson(context, 409, new { error = refused.Message });
+                    return;
+                }
+                WriteJson(context, 200, new { ok = true });
+                return;
+            case ("riders", "GET"):
+                WriteJson(context, 200, registry.UnitRiders());
+                return;
+            case ("lineage", "GET"):
+                // SE-2939: what the regroups did, for an import of host copies (review finding 5).
+                WriteJson(
+                    context,
+                    200,
+                    registry.UnitLineageSince(
+                        long.TryParse(
+                            context.Request.QueryString["since"],
+                            NumberStyles.Integer,
+                            CultureInfo.InvariantCulture,
+                            out long since
+                        )
+                            ? since
+                            : 0
+                    )
+                );
                 return;
             case ("pins", "GET"):
                 WriteJson(context, 200, UnitPins);

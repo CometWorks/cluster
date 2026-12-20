@@ -276,7 +276,7 @@ public static class RemotePullService
                         nextLoad = Environment.TickCount64 + 15000;
                     }
                 }
-                else if (entry != null && OfflinePartitionService.IsOfflineOrigin(entry.Origin))
+                else if (entry != null && OfflineUnitService.IsOffline(entry.Origin))
                 {
                     if (!demand.Offline)
                     {
@@ -305,11 +305,15 @@ public static class RemotePullService
                             demand,
                             () =>
                             {
-                                OfflinePartitionService.RequestLoad(
-                                    OfflinePartitionService.PartitionOfOrigin(entry.Origin),
-                                    Node,
-                                    "remote"
-                                );
+                                // SE-2941: an offline unit's antenna loads the unit here.
+                                if (OfflineUnitService.IsUnitOrigin(entry.Origin))
+                                    OfflineUnitService.RequestLoad(entry.Origin, Node, "remote");
+                                else
+                                    OfflinePartitionService.RequestLoad(
+                                        OfflinePartitionService.PartitionOfOrigin(entry.Origin),
+                                        Node,
+                                        "remote"
+                                    );
                                 return true;
                             }
                         );
@@ -475,7 +479,19 @@ public static class RemotePullService
         string payload = await Gateway.GetStringAsync(
             control.TrimEnd('/') + "/cluster/partition-of?entity=" + demand.Entity
         );
-        ulong partition = JsonSerializer.Deserialize<PartitionOf>(payload)?.partition ?? 0;
+        PartitionOf of = JsonSerializer.Deserialize<PartitionOf>(payload);
+        ulong partition = of?.partition ?? 0;
+        // SE-2941: a unit grid comes by its unit: placement grants the unit to this node and flips it, and the demand's
+        // replay succeeds once it is simulated here. The demand waits for that like for an offline load.
+        if (partition == 0 && of?.unit is > 0 and var unit)
+        {
+            await OnGame(demand, () => true);
+            OfflineUnitService.Summon(unit, Node, "remote");
+            Console.WriteLine(
+                $"[ClusterPlugin] remote pull grid={demand.Entity} origin={origin} via=antenna unit={unit} client={demand.Sender.Id.Value} summoned"
+            );
+            return null;
+        }
         if (partition == 0)
             return "partition-unknown";
         // Cancellation can stop before dispatch. A handover already accepted by the gateway completes normally.
@@ -529,5 +545,5 @@ public static class RemotePullService
                 .IsFriendly();
     }
 
-    private sealed record PartitionOf(ulong partition);
+    private sealed record PartitionOf(ulong partition, long unit = 0);
 }

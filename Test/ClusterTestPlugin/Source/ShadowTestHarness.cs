@@ -42,7 +42,8 @@ public void Main(string argument, UpdateType updateSource) {
 
     public static void Register()
     {
-        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1] -> {grid[, medbay]}
+        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1][&antenna=1][&contract=1][&terminal=1][&safezone=1]
+        //   -> {grid, blocks, pcu, medbay, antenna, contract, terminal}
         TestRoutes.Add(
             "POST",
             "/shadow-test-spawn",
@@ -58,10 +59,18 @@ public void Main(string argument, UpdateType updateSource) {
                 bool pb = TestRoutes.Query(context, "pb", "1") == "1";
                 bool isStatic = TestRoutes.Query(context, "static", "1") == "1";
                 bool medbay = TestRoutes.Query(context, "medbay", "0") == "1";
+                var extras = new Extras(
+                    TestRoutes.Query(context, "antenna", "0") == "1",
+                    TestRoutes.Query(context, "contract", "0") == "1",
+                    TestRoutes.Query(context, "terminal", "0") == "1",
+                    TestRoutes.Query(context, "safezone", "0") == "1"
+                );
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Spawn(at, owner, rotor, pb, isStatic, medbay))
+                    TestRoutes.OnGameThread(() =>
+                        Spawn(at, owner, rotor, pb, isStatic, medbay, extras)
+                    )
                 );
             }
         );
@@ -407,6 +416,10 @@ public void Main(string argument, UpdateType updateSource) {
         return block;
     }
 
+    /// <summary>SE-2941: blocks for the unit ledger rig (unit_services_scenario.py): a radio antenna that broadcasts,
+    /// a contract block, a Services terminal (ship storage), a safe zone block (off: /block-test-safezone-on).</summary>
+    private sealed record Extras(bool Antenna, bool Contract, bool Terminal, bool SafeZone = false);
+
     /// <summary>SE-2880: rotor=1 adds a rotor with its top, so the station is a unit of two grids. SE-2893: pb=0 leaves
     /// out the programmable block. SE-2898: static=0 spawns it as a ship. SE-2911: medbay=1 adds a medical room.</summary>
     private static object Spawn(
@@ -415,9 +428,11 @@ public void Main(string argument, UpdateType updateSource) {
         bool rotor = false,
         bool withPb = true,
         bool isStatic = true,
-        bool medbay = false
+        bool medbay = false,
+        Extras extras = null
     )
     {
+        extras ??= new Extras(false, false, false);
         var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
         builder.GridSizeEnum = MyCubeSize.Large;
         builder.IsStatic = isStatic;
@@ -490,6 +505,44 @@ public void Main(string argument, UpdateType updateSource) {
                     "shadow-rotor"
                 )
             );
+        if (extras.Antenna)
+        {
+            var antenna = Block<MyObjectBuilder_RadioAntenna>(
+                "LargeBlockRadioAntenna",
+                3,
+                1,
+                owner,
+                "shadow-antenna"
+            );
+            antenna.BroadcastRadius = 5000f;
+            antenna.EnableBroadcasting = true;
+            builder.CubeBlocks.Add(antenna);
+        }
+        if (extras.Contract)
+            builder.CubeBlocks.Add(
+                Block<MyObjectBuilder_ContractBlock>("ContractBlock", 8, 1, owner)
+            );
+        if (extras.Terminal)
+            builder.CubeBlocks.Add(
+                Block<MyObjectBuilder_FunctionalBlock>(
+                    "ServicesTerminal",
+                    9,
+                    1,
+                    owner,
+                    "shadow-terminal"
+                )
+            );
+        if (extras.SafeZone)
+            // 2x2x3, under the armor row.
+            builder.CubeBlocks.Add(
+                Block<ObjectBuilders.SafeZone.MyObjectBuilder_SafeZoneBlock>(
+                    "SafeZoneBlock",
+                    4,
+                    -2,
+                    owner,
+                    "shadow-safezone"
+                )
+            );
         MyCubeGrid grid =
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false) as MyCubeGrid
             ?? throw new InvalidOperationException("Could not spawn the shadow station");
@@ -520,7 +573,18 @@ public void Main(string argument, UpdateType updateSource) {
         {
             grid = grid.EntityId,
             blocks = grid.BlocksCount,
+            pcu = grid.GetBlocks().Sum(block => block.BlockDefinition.PCU),
             medbay = grid.GetFatBlocks<SpaceEngineers.Game.Entities.Blocks.MyMedicalRoom>()
+                .FirstOrDefault()
+                ?.EntityId
+                ?? 0,
+            antenna = grid.GetFatBlocks<MyRadioAntenna>().FirstOrDefault()?.EntityId ?? 0,
+            contract = grid.GetFatBlocks<MyContractBlock>().FirstOrDefault()?.EntityId ?? 0,
+            terminal = grid.GetFatBlocks<MyFunctionalBlock>()
+                .FirstOrDefault(block => block.CustomName.ToString() == "shadow-terminal")
+                ?.EntityId
+                ?? 0,
+            safezone = grid.GetFatBlocks<SpaceEngineers.Game.Entities.Blocks.SafeZone.MySafeZoneBlock>()
                 .FirstOrDefault()
                 ?.EntityId
                 ?? 0,

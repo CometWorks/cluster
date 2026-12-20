@@ -316,7 +316,7 @@ Set by the `cli/cluster` wrapper; usable directly for custom setups:
 
 `dotnet tools/MagnetarWorld/MagnetarWorld.dll` — world conversion and verification (used by `fresh`,
 also usable standalone): `to-split VANILLA SPLIT` (vanilla → cluster form),
-`to-vanilla SPLIT VANILLA [DATA_ROOT...]` (cluster → vanilla), `verify-mps FILE`,
+`to-vanilla SPLIT VANILLA [--units UNIT_SAVES] [DATA_ROOT...]` (cluster → vanilla), `verify-mps FILE`,
 `semantic-diff BEFORE AFTER ENTITY_IDS`, `catalog-scan`, and fixture builders used by the
 test bench. Needs `SPACE_ENGINEERS_BIN64` (game assemblies) and `SPACE_ENGINEERS_ROOT`
 pointing at the game install when content lookups are involved.
@@ -328,6 +328,13 @@ failed validation (torn, bad checksum, wrong envelope), so older copies stood in
 their partitions are missing. The run prints how many and which; 3 on any other error, out of
 memory included, and then no world is left in the output folder (SE-2278). Like every command,
 it exits 2 on bad arguments and 4 when it finds no game content.
+
+Units keep their state in the Registry, not in a save store (SE-2941). `--units` names a folder of unit
+auto-saves, one `U-<unit>-s<stamp>-g<grids>.gz` file per unit holding the save's body; the Gateway's world
+export writes it from the Registry. Unit grids are written first, so a copy of the same grid that an older
+partition save still holds is left out as stale. The run prints how many entities came from how many units
+and how many partition copies it left out. A damaged unit save counts as an unreadable save (exit 5), and the
+partition copy, if any, stands in for it.
 
 ## SDK and authenticated loopback requirements
 

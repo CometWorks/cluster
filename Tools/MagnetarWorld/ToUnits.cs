@@ -302,7 +302,7 @@ internal static class ToUnits
         return [at.X, at.Y, at.Z, 2];
     }
 
-    private static byte[] Zip(byte[] data)
+    internal static byte[] Zip(byte[] data)
     {
         using MemoryStream output = new();
         using (GZipStream zip = new(output, CompressionLevel.Fastest, leaveOpen: true))

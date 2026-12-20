@@ -73,7 +73,7 @@ internal static class LaserCallUpService
             if (
                 source.State == MyLaserAntenna.StateEnum.connected
                 && peer != null
-                && !OfflinePartitionService.IsOfflineOrigin(peer.Origin)
+                && !OfflineUnitService.IsOffline(peer.Origin)
             )
             {
                 Requests.Remove(pair.Key);
@@ -81,7 +81,7 @@ internal static class LaserCallUpService
             }
             if (
                 peer != null
-                && OfflinePartitionService.IsOfflineOrigin(peer.Origin)
+                && OfflineUnitService.IsOffline(peer.Origin)
                 && now >= request.NextLoad
             )
             {
@@ -105,11 +105,14 @@ internal static class LaserCallUpService
                     }
                     Last[source.EntityId] = now;
                 }
-                OfflinePartitionService.RequestLoad(
-                    OfflinePartitionService.PartitionOfOrigin(peer.Origin),
-                    Node,
-                    "laser"
-                );
+                if (OfflineUnitService.IsUnitOrigin(peer.Origin))
+                    OfflineUnitService.RequestLoad(peer.Origin, Node, "laser"); // SE-2941
+                else
+                    OfflinePartitionService.RequestLoad(
+                        OfflinePartitionService.PartitionOfOrigin(peer.Origin),
+                        Node,
+                        "laser"
+                    );
                 request.NextLoad = now + 15000;
             }
         }
