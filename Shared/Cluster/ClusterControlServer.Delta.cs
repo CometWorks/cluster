@@ -1147,6 +1147,19 @@ internal static class DeltaAppliers
                         out VRage.Game.Components.MyComponentBase component
                     )
                     : container.TryGet(keyType, out component);
+            // SE-2916: a block's first custom data or mod storage adds the component; a new one takes the builder.
+            if (
+                !found
+                && data.Component is MyObjectBuilder_ModStorageComponent
+                && container
+                    is VRage.Game.Components.MyEntityComponentContainer { Entity: MyEntity holder }
+            )
+            {
+                Sandbox.Game.EntityComponents.MyModStorageComponent storage = new();
+                holder.Storage = storage;
+                storage.Deserialize(data.Component);
+                continue;
+            }
             if (!found)
                 throw new InvalidOperationException(
                     what + ": component " + data.TypeId + " is not on the live entity"
@@ -1212,6 +1225,36 @@ internal static class DeltaAppliers
                         what + ": use-objects builder is " + builder.GetType().Name
                     );
                 useObjects.Deserialize(builder);
+                return;
+            case Sandbox.Game.EntityComponents.MyModStorageComponent modStorage:
+                // SE-2851: a terminal block's custom data and the mods' storage; Deserialize replaces the dictionary.
+                if (builder is not MyObjectBuilder_ModStorageComponent)
+                    throw new InvalidOperationException(
+                        what + ": mod storage builder is " + builder.GetType().Name
+                    );
+                modStorage.Deserialize(builder);
+                return;
+            case Sandbox.Game.EntityComponents.MyMultiTextPanelComponent panels:
+                // SE-2851: the screens of a block (text, images, script); SetPanelData is the load path of each.
+                if (builder is not MyObjectBuilder_MultiTextPanelComponent panelsBuilder)
+                    throw new InvalidOperationException(
+                        what + ": text panel builder is " + builder.GetType().Name
+                    );
+                int screens = panelsBuilder.TextPanelsContents?.Count ?? 0;
+                if (screens != panels.SurfaceCount)
+                    throw new InvalidOperationException(
+                        what
+                            + ": "
+                            + panels.SurfaceCount
+                            + " screens live, "
+                            + screens
+                            + " in the builder"
+                    );
+                for (int i = 0; i < screens; i++)
+                {
+                    panels.GetPanelComponent(i)?.SelectedTexturesToDraw.Clear();
+                    panels.SetPanelData(panelsBuilder.TextPanelsContents[i], i);
+                }
                 return;
             case Sandbox.Game.Components.MyTimerComponent timer:
                 if (builder is not MyObjectBuilder_TimerComponent)
@@ -1340,6 +1383,35 @@ internal static class DeltaAppliers
         );
     }
 
+    private static readonly HarmonyLib.AccessTools.FieldRef<
+        Sandbox.Game.Entities.Blocks.MyProgrammableBlock,
+        string
+    > PbStorage = HarmonyLib.AccessTools.FieldRefAccess<
+        Sandbox.Game.Entities.Blocks.MyProgrammableBlock,
+        string
+    >("m_storageData");
+    private static readonly HarmonyLib.AccessTools.FieldRef<
+        Sandbox.Game.Entities.Blocks.MyProgrammableBlock,
+        string
+    > PbProgram = HarmonyLib.AccessTools.FieldRefAccess<
+        Sandbox.Game.Entities.Blocks.MyProgrammableBlock,
+        string
+    >("m_programData");
+    private static readonly HarmonyLib.AccessTools.FieldRef<
+        Sandbox.Game.Entities.Blocks.MyProgrammableBlock,
+        string
+    > PbEditor = HarmonyLib.AccessTools.FieldRefAccess<
+        Sandbox.Game.Entities.Blocks.MyProgrammableBlock,
+        string
+    >("m_editorData");
+    private static readonly HarmonyLib.AccessTools.FieldRef<
+        Sandbox.Game.Entities.Blocks.MyProgrammableBlock,
+        string
+    > PbArgument = HarmonyLib.AccessTools.FieldRefAccess<
+        Sandbox.Game.Entities.Blocks.MyProgrammableBlock,
+        string
+    >("m_terminalRunArgument");
+
     private static void ApplyBlockScalar(
         MyCubeBlock block,
         MyObjectBuilder_CubeBlock builder,
@@ -1375,6 +1447,30 @@ internal static class DeltaAppliers
                 return;
             case (MyFunctionalBlock functional, MyObjectBuilder_FunctionalBlock fb, "Enabled"):
                 functional.Enabled = fb.Enabled;
+                return;
+            // SE-2851: the script fields as Init sets them. The block holds no script instance yet (it is made in its
+            // first update, which a dormant import or a shadow does not get), so GetObjectBuilder reads them back.
+            case (
+                Sandbox.Game.Entities.Blocks.MyProgrammableBlock pb,
+                MyObjectBuilder_MyProgrammableBlock pbb,
+                "Storage"
+            ):
+                PbStorage(pb) = pbb.Storage;
+                return;
+            case (
+                Sandbox.Game.Entities.Blocks.MyProgrammableBlock pb,
+                MyObjectBuilder_MyProgrammableBlock pbb,
+                "Program"
+            ):
+                PbProgram(pb) = pbb.Program;
+                PbEditor(pb) = pbb.Program;
+                return;
+            case (
+                Sandbox.Game.Entities.Blocks.MyProgrammableBlock pb,
+                MyObjectBuilder_MyProgrammableBlock pbb,
+                "DefaultRunArgument"
+            ):
+                PbArgument(pb) = pbb.DefaultRunArgument;
                 return;
         }
         throw new InvalidOperationException(

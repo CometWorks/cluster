@@ -1,0 +1,740 @@
+namespace ClusterRegistry;
+
+/// <summary>
+/// SE-2850: which node simulates a unit, a connected grid group (SE-2837). The Registry's part of the GhostFlip model
+/// (Models/GhostFlip): an owner row per unit with its unit epoch and the owner before the last flip, a single-use grant
+/// to a target, the probe of that target while a frozen group waits, and the reassignment of a lost owner's unit.
+///
+/// Everything travels in the node heartbeat. A node reports the units it holds anything of (<see cref="UnitReport"/>);
+/// the answer carries the messages for it (<see cref="UnitMessage"/>): the decisions the Registry owes it, the pending
+/// grant to its owner and the probe to the grant's target. Each is repeated on every heartbeat until the node has
+/// handled it or the row has moved, which is the model's resend of a lost message. Units live next to the partition
+/// rows for now; nothing creates a unit row outside the self-tests yet (SE-2852 brings the flip that uses them).
+/// </summary>
+internal sealed partial class GatewayRegistry
+{
+    /// <summary>Creates the owner row of a unit that has none (the model's Init): <paramref name="node"/> owns it at epoch 1.</summary>
+    internal UnitRow CreateUnit(long unit, string node)
+    {
+        lock (_lock)
+        {
+            if (_state.Units.ContainsKey(unit))
+                throw new RegistryConflictException($"unit {unit} already has an owner row");
+            UnitNode owner =
+                LiveUnitNode(node)
+                ?? throw new RegistryConflictException($"node {node} is not live");
+            var row = new UnitRow
+            {
+                Unit = unit,
+                Owner = owner,
+                Epoch = 1,
+                Next = 2,
+                Previous = owner,
+            };
+            _state.Units[unit] = row;
+            PersistOwnership();
+            return row.Copy();
+        }
+    }
+
+    /// <summary>
+    /// RegGrant: placement grants the unit's next epoch to <paramref name="target"/>. The grant is only a permission; the
+    /// owner takes it once (its heartbeat answer repeats it until it does or gives it back). Returns the grant's epoch.
+    /// </summary>
+    internal long GrantUnit(long unit, string target)
+    {
+        lock (_lock)
+        {
+            UnitRow row = UnitRowOf(unit);
+            if (row.Offline)
+                throw new RegistryConflictException($"unit {unit} is offline");
+            if (row.Grant != null)
+                throw new RegistryConflictException(
+                    $"unit {unit} has a pending grant at {row.Grant.Epoch}"
+                );
+            UnitNode to =
+                LiveUnitNode(target)
+                ?? throw new RegistryConflictException($"node {target} is not live");
+            if (to.Node == row.Owner.Node)
+                throw new RegistryConflictException($"node {target} already owns unit {unit}");
+            if (UnitNodeLost(row.Owner))
+                throw new RegistryConflictException($"the owner of unit {unit} is lost");
+            row.Grant = new UnitGrant(to, row.Next);
+            _unitGrantedAt[unit] = DateTime.UtcNow;
+            row.Next++;
+            // Placement changed its mind: an unload not acted on yet is dropped (the owner refuses to park in a flip).
+            row.Unload = 0;
+            TouchUnit(row);
+            PersistOwnership();
+            return row.Grant.Epoch;
+        }
+    }
+
+    /// <summary>
+    /// RegWithdraw (SE-2851): placement no longer wants the handover. The Registry probes the grant's target as for a
+    /// frozen unit: "started" commits the flip all the same, "not started" returns the unit to its owner at a new epoch,
+    /// which ends the target's shadow. False when no grant is pending or a probe is already out.
+    /// </summary>
+    internal bool WithdrawUnit(long unit)
+    {
+        lock (_lock)
+        {
+            UnitRow row = UnitRowOf(unit);
+            if (row.Grant == null || row.Probing)
+                return false;
+            row.Probing = true;
+            TouchUnit(row);
+            PersistOwnership();
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// SE-2851: the unit's auto-save, written by its owner (or by the owner before the last flip, which saves its final
+    /// state after the flip). Kept when its stamp is newer than the stored one. The write is durable on return, except a
+    /// periodic save (<paramref name="durable"/> false), which the next flush commits (SE-2893): no node acts on it, and
+    /// a commit per save held the lock for most of each heartbeat's wait once hundreds of units were owned.
+    /// </summary>
+    internal bool SaveUnit(
+        long unit,
+        string node,
+        long nodeEpoch,
+        long stamp,
+        long wallTicks,
+        int grids,
+        byte[] body,
+        byte[]? profiles = null,
+        double[]? sphere = null,
+        bool durable = true
+    )
+    {
+        // SE-2893: the encoding stays out of the lock.
+        string encoded = Convert.ToBase64String(body);
+        string sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(body));
+        string? encodedProfiles = profiles is { Length: > 0 }
+            ? Convert.ToBase64String(profiles)
+            : null;
+        lock (_lock)
+        {
+            UnitRow row = UnitRowOf(unit);
+            var from = new UnitNode(node, nodeEpoch);
+            if (UnitNodeLost(from) || (from != row.Owner && from != row.Previous))
+                throw new RegistryConflictException(
+                    $"node {node} at epoch {nodeEpoch} neither owns unit {unit} nor owned it before the last flip"
+                );
+            if (_state.UnitSaves.TryGetValue(unit, out UnitSave? stored) && stored.Stamp >= stamp)
+                return false;
+            _state.UnitSaves[unit] = new UnitSave
+            {
+                Unit = unit,
+                Node = node,
+                Epoch = row.Epoch,
+                Stamp = stamp,
+                WallTicks = wallTicks,
+                Grids = grids,
+                Body = encoded,
+                Sha256 = sha256,
+                Profiles = encodedProfiles,
+                Sphere = sphere,
+            };
+            if (durable)
+                PersistOwnership();
+            else
+                Persist();
+            return true;
+        }
+    }
+
+    /// <summary>SE-2851: the unit's newest auto-save, or null.</summary>
+    internal UnitSave? UnitSaveOf(long unit)
+    {
+        lock (_lock)
+            return _state.UnitSaves.TryGetValue(unit, out UnitSave? save) ? save : null;
+    }
+
+    internal UnitRow? UnitOwner(long unit)
+    {
+        lock (_lock)
+            return _state.Units.TryGetValue(unit, out UnitRow? row) ? row.Copy() : null;
+    }
+
+    internal UnitRow[] Units()
+    {
+        lock (_lock)
+            return _state.Units.Values.Select(x => x.Copy()).ToArray();
+    }
+
+    /// <summary>
+    /// The heartbeat's unit part: applies the node's reports (RegOnAbandon, RegOnStarted, RegOnAnswer, RegOnQuery and the
+    /// acknowledgement of decisions it handled) and returns the messages for it (RegResend, RegResendGrant, RegReprobe and
+    /// the decisions owed to it).
+    /// </summary>
+    internal UnitMessage[] UnitHeartbeat(
+        string node,
+        long epoch,
+        IReadOnlyList<UnitReport>? reports
+    )
+    {
+        lock (_lock)
+        {
+            if (_state.Units.Count == 0)
+                return [];
+            var from = new UnitNode(node, epoch);
+            bool changed = false;
+            var replies = new List<UnitMessage>();
+            foreach (UnitReport report in reports ?? [])
+                if (_state.Units.TryGetValue(report.Unit, out UnitRow? row))
+                    changed |= OnUnitReport(row, from, report, replies);
+            if (changed)
+                PersistOwnership();
+            return [.. UnitMessagesFor(from), .. replies];
+        }
+    }
+
+    private bool OnUnitReport(
+        UnitRow row,
+        UnitNode from,
+        UnitReport report,
+        List<UnitMessage> replies
+    )
+    {
+        bool changed = false;
+        // A decision the node handled (acted on, or ignored as outdated) is not repeated.
+        if (
+            report.Handled > 0
+            && row.Tell.RemoveAll(x => x.To == from && x.Epoch <= report.Handled) > 0
+        )
+            changed = true;
+        // RegOnAbandon: out of announcements, the owner keeps the unit and gives the grant back.
+        if (report.Abandoned != 0 && row.Grant?.Epoch == report.Abandoned)
+        {
+            row.Grant = null;
+            row.Probing = false;
+            changed = true;
+        }
+        // RegOnStarted: the target simulates at the grant's epoch; its report repeats that until the row has moved.
+        if (
+            report.Role == UnitReport.Sim
+            && row.Grant is { } started
+            && started.Target == from
+            && report.Epoch == started.Epoch
+        )
+        {
+            Commit(row, [row.Owner]);
+            changed = true;
+        }
+        // RegOnAnswer: the target's answer to the probe binds it.
+        if (
+            report.Answer is { } answer
+            && row.Grant is { } probed
+            && probed.Target == from
+            && answer.Grant == probed.Epoch
+        )
+        {
+            if (answer.Started)
+                Commit(row, [row.Owner]);
+            else if (!UnitNodeLost(row.Owner))
+                // A promise never to start at this grant: the owner resumes at a new epoch, which outdates the grant.
+                SetUnitOwner(row, row.Owner, row.Next, [probed.Target]);
+            else if (answer.Shadow)
+                // Without the owner, the target takes the unit from its shadow (finding 6: only with one).
+                SetUnitOwner(row, probed.Target, row.Next, []);
+            else
+            {
+                // No shadow to resume from: the grant ends and the lost-owner rule decides (ReconcileUnits).
+                row.Grant = null;
+                row.Probing = false;
+            }
+            changed = true;
+        }
+        // RegOnQuery: a stopped source or a shadow without an end marker asks who owns the unit.
+        if (report.Query)
+        {
+            if (row.Grant != null)
+            {
+                // Decision 1: while a grant is pending, the target is asked first.
+                if (!row.Probing)
+                {
+                    row.Probing = true;
+                    changed = true;
+                }
+            }
+            else if (
+                !row.Tell.Any(x =>
+                    x.To == from && x.Owner == row.Owner.Node && x.Epoch == row.Epoch
+                )
+            )
+            {
+                row.Tell.Add(new UnitTell(from, row.Owner.Node, row.Epoch));
+                changed = true;
+            }
+        }
+        // SE-2881: placement's view of the unit, from its owner only; kept in memory, not in the store.
+        if (report.Place is { } place && row.Owner == from && row.Epoch == report.Epoch)
+            _unitPlaces[row.Unit] = (place, DateTime.UtcNow);
+        // RegOnOffer (SE-2880): a parked owner whose final state is saved offers the unit.
+        if (report.Offer is { } offer)
+            changed |= OnOffer(row, from, report, offer, replies);
+        if (changed)
+            TouchUnit(row);
+        return changed;
+    }
+
+    /// <summary>
+    /// RegOnOffer (SE-2880): the unit goes offline only from its owner at the row's epoch, for the pending unload, with no
+    /// grant pending and its newest auto-save at least as new as the offered state. The owner is refused otherwise (it simulates on); any other
+    /// node hears who owns the unit now.
+    /// </summary>
+    private bool OnOffer(
+        UnitRow row,
+        UnitNode from,
+        UnitReport report,
+        UnitOffer offer,
+        List<UnitMessage> replies
+    )
+    {
+        if (row.Offline || row.Owner != from || row.Epoch != report.Epoch || UnitNodeLost(from))
+        {
+            string owner = row.Offline ? UnitMessage.NoOwner : row.Owner.Node;
+            if (!row.Tell.Any(x => x.To == from && x.Owner == owner && x.Epoch == row.Epoch))
+            {
+                row.Tell.Add(new UnitTell(from, owner, row.Epoch));
+                return true;
+            }
+            return false;
+        }
+        // Only for the pending unload: an offer of one that was refused may arrive late, from an owner simulating again.
+        if (
+            row.Grant == null
+            && row.Unload != 0
+            && row.Unload == offer.Unload
+            && _state.UnitSaves.TryGetValue(row.Unit, out UnitSave? save)
+            && save.Stamp >= offer.Stamp
+        )
+        {
+            row.Offline = true;
+            row.Owner = OfflineOwner;
+            row.Epoch = row.Next;
+            row.Next++;
+            row.Unload = 0;
+            row.Probing = false;
+            row.Sphere = save.Sphere;
+            row.Tell.Add(new UnitTell(from, UnitMessage.NoOwner, row.Epoch));
+            Console.WriteLine(
+                $"Unit {row.Unit}: offline at epoch {row.Epoch} (unload {offer.Unload} from {from.Node}, stamp {save.Stamp})"
+            );
+            return true;
+        }
+        replies.Add(
+            new UnitMessage(row.Unit, UnitMessage.Refuse, report.Epoch, Number: offer.Unload)
+        );
+        if (row.Unload == offer.Unload)
+        {
+            row.Unload = 0;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// RegUnload (SE-2880): placement unloads the unit, as nobody is near it. The owner hears it in every heartbeat until
+    /// it offers the unit or the row moves; it parks the unit unless it is in a flip. Returns the unload's number.
+    /// </summary>
+    internal long UnloadUnit(long unit)
+    {
+        lock (_lock)
+        {
+            UnitRow row = UnitRowOf(unit);
+            if (row.Offline)
+                throw new RegistryConflictException($"unit {unit} is offline");
+            if (row.Grant != null)
+                throw new RegistryConflictException(
+                    $"unit {unit} has a pending grant at {row.Grant.Epoch}"
+                );
+            if (UnitNodeLost(row.Owner))
+                throw new RegistryConflictException($"the owner of unit {unit} is lost");
+            if (row.Unload == 0)
+                row.Unload = ++row.Unloads;
+            TouchUnit(row);
+            PersistOwnership();
+            return row.Unload;
+        }
+    }
+
+    /// <summary>
+    /// RegLoad (SE-2880): demand loads an offline unit on <paramref name="node"/> at a new epoch; the node resumes it from
+    /// its auto-save and credits the offline interval.
+    /// </summary>
+    internal UnitRow LoadUnit(long unit, string node)
+    {
+        lock (_lock)
+        {
+            UnitRow row = UnitRowOf(unit);
+            if (!row.Offline)
+                throw new RegistryConflictException($"unit {unit} is not offline");
+            UnitNode owner =
+                LiveUnitNode(node)
+                ?? throw new RegistryConflictException($"node {node} is not live");
+            row.Offline = false;
+            SetUnitOwner(row, owner, row.Next, []);
+            TouchUnit(row);
+            PersistOwnership();
+            Console.WriteLine($"Unit {unit}: loaded on {node} at epoch {row.Epoch}");
+            return row.Copy();
+        }
+    }
+
+    private UnitMessage[] UnitMessagesFor(UnitNode node)
+    {
+        var messages = new List<UnitMessage>();
+        foreach (UnitRow row in _state.Units.Values)
+        {
+            bool owner = row.Owner == node;
+            foreach (UnitTell tell in row.Tell)
+                if (
+                    tell.To == node
+                    && !(owner && tell.Owner == node.Node && tell.Epoch == row.Epoch)
+                )
+                    messages.Add(
+                        new UnitMessage(row.Unit, UnitMessage.Decision, tell.Epoch, tell.Owner)
+                    );
+            if (owner)
+            {
+                // RegResend: the owner hears its row again on every heartbeat.
+                messages.Add(
+                    new UnitMessage(row.Unit, UnitMessage.Decision, row.Epoch, row.Owner.Node)
+                );
+                // SE-2880: the pending unload until the owner offers the unit or the row moves.
+                if (row.Unload > 0 && row.Grant == null)
+                    messages.Add(
+                        new UnitMessage(
+                            row.Unit,
+                            UnitMessage.UnloadType,
+                            row.Epoch,
+                            Number: row.Unload
+                        )
+                    );
+                // RegResendGrant: the pending grant until the owner takes it or gives it back.
+                if (row.Grant != null && !row.Probing)
+                    messages.Add(
+                        new UnitMessage(
+                            row.Unit,
+                            UnitMessage.GrantType,
+                            row.Grant.Epoch,
+                            row.Grant.Target.Node
+                        )
+                    );
+            }
+            // RegReprobe: the target is asked until it answers.
+            if (row.Probing && row.Grant?.Target == node)
+                messages.Add(new UnitMessage(row.Unit, UnitMessage.Probe, row.Grant.Epoch));
+        }
+        return messages.ToArray();
+    }
+
+    /// <summary>
+    /// RegLost and RegReassign, from the lease sweep: a lost grant target returns the unit to its owner at a new epoch; a
+    /// lost owner with a pending grant has its target probed; a lost owner without one gives the unit to the owner before
+    /// the last flip if that node is live (decision 2), otherwise to the live regular node that owns the fewest units.
+    /// </summary>
+    private bool ReconcileUnits()
+    {
+        bool changed = false;
+        foreach (UnitRow row in _state.Units.Values)
+        {
+            // SE-2880: an offline unit has no owner to lose; only a load gives it one.
+            if (row.Offline)
+                continue;
+            bool rowChanged = false;
+            if (row.Grant is { } grant && UnitNodeLost(grant.Target))
+            {
+                if (!UnitNodeLost(row.Owner))
+                    SetUnitOwner(row, row.Owner, row.Next, []);
+                else
+                {
+                    row.Grant = null;
+                    row.Probing = false;
+                }
+                rowChanged = true;
+            }
+            else if (row.Grant != null && !row.Probing && UnitNodeLost(row.Owner))
+            {
+                row.Probing = true;
+                rowChanged = true;
+            }
+            if (row.Grant == null && UnitNodeLost(row.Owner) && ReassignTarget(row) is { } next)
+            {
+                SetUnitOwner(row, next, row.Next, []);
+                rowChanged = true;
+            }
+            if (rowChanged)
+                TouchUnit(row);
+            changed |= rowChanged;
+        }
+        return changed;
+    }
+
+    private UnitNode? ReassignTarget(UnitRow row)
+    {
+        if (!UnitNodeLost(row.Previous))
+            return row.Previous;
+        return _state
+            .Nodes.Values.Where(x => x.Role == NodeRole.Regular && x.State == NodeState.Active)
+            .OrderBy(x => _state.Units.Values.Count(u => u.Owner.Node == x.Node))
+            .ThenBy(x => x.Node, StringComparer.Ordinal)
+            .Select(x => new UnitNode(x.Node, x.Epoch))
+            .FirstOrDefault();
+    }
+
+    /// <summary>The grant's target becomes the owner at the grant's epoch (the model's Commit).</summary>
+    private void Commit(UnitRow row, IEnumerable<UnitNode> tell)
+    {
+        UnitGrant grant = row.Grant!;
+        UnitNode previous = row.Owner;
+        SetUnitOwner(row, grant.Target, grant.Epoch, tell);
+        row.Previous = previous;
+    }
+
+    /// <summary>The model's SetOwner: writes the row and owes the decision to the nodes in tell and the new owner.</summary>
+    private static void SetUnitOwner(
+        UnitRow row,
+        UnitNode owner,
+        long epoch,
+        IEnumerable<UnitNode> tell
+    )
+    {
+        row.Owner = owner;
+        row.Epoch = epoch;
+        row.Grant = null;
+        row.Probing = false;
+        row.Unload = 0;
+        row.Next = Math.Max(row.Next, epoch + 1);
+        foreach (UnitNode to in tell.Append(owner).Distinct())
+            if (!row.Tell.Any(x => x.To == to && x.Owner == owner.Node && x.Epoch == epoch))
+                row.Tell.Add(new UnitTell(to, owner.Node, epoch));
+    }
+
+    /// <summary>A node the Registry has declared lost: Dead, retired (Empty: the launcher stops it), gone, or
+    /// registered again under a new epoch (a restarted process knows nothing of the unit). SE-2913: a node retired with
+    /// units still on it (the drain's patience ran out) left them owned by an Empty node, and nobody simulated them.</summary>
+    private bool UnitNodeLost(UnitNode node) =>
+        !_state.Nodes.TryGetValue(node.Node, out NodeRegistration? row)
+        || row.Epoch != node.Epoch
+        || row.State is NodeState.Dead or NodeState.Empty;
+
+    private UnitNode? LiveUnitNode(string node) =>
+        _state.Nodes.TryGetValue(node, out NodeRegistration? row)
+        && row.Role == NodeRole.Regular
+        && row.State == NodeState.Active
+            ? new UnitNode(row.Node, row.Epoch)
+            : null;
+
+    private UnitRow UnitRowOf(long unit) =>
+        _state.Units.TryGetValue(unit, out UnitRow? row)
+            ? row
+            : throw new RegistryConflictException($"unit {unit} has no owner row");
+
+    private void TouchUnit(UnitRow row) => _state.Units.Touch(row.Unit);
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<
+        long,
+        (UnitPlace Place, DateTime At)
+    > _unitPlaces = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<
+        long,
+        DateTime
+    > _unitGrantedAt = new();
+
+    /// <summary>SE-2881: the unit's place as its current owner last reported it, if within 10 s.</summary>
+    internal UnitPlace? UnitPlaceOf(long unit)
+    {
+        lock (_lock)
+            return
+                _unitPlaces.TryGetValue(unit, out var place)
+                && DateTime.UtcNow - place.At < TimeSpan.FromSeconds(10)
+                && _state.Units.TryGetValue(unit, out UnitRow? row)
+                && !row.Offline
+                ? place.Place
+                : null;
+    }
+
+    /// <summary>SE-2881: how long the unit's pending grant has been pending (since this Gateway process granted it).</summary>
+    internal TimeSpan? UnitGrantAge(long unit)
+    {
+        lock (_lock)
+        {
+            if (!_state.Units.TryGetValue(unit, out UnitRow? row) || row.Grant == null)
+                return null;
+            DateTime at = _unitGrantedAt.GetOrAdd(unit, DateTime.UtcNow);
+            return DateTime.UtcNow - at;
+        }
+    }
+
+    /// <summary>SE-2880: the owner of an offline unit: no node.</summary>
+    internal static readonly UnitNode OfflineOwner = new("", 0);
+}
+
+/// <summary>A node process: a restarted one comes back under a new epoch.</summary>
+internal sealed record UnitNode(string Node, long Epoch);
+
+/// <summary>SE-2851: a unit's auto-save: its grids' builders (a partition-save entity body, gzip) with the stamp of the
+/// state, so a node the Registry names can resume from the newest of its own copy, its shadow and this.</summary>
+internal sealed class UnitSave
+{
+    public long Unit { get; set; }
+    public string Node { get; set; } = "";
+
+    /// <summary>The unit's epoch when it was written.</summary>
+    public long Epoch { get; set; }
+    public long Stamp { get; set; }
+    public long WallTicks { get; set; }
+    public int Grids { get; set; }
+
+    /// <summary>Base64 of the body.</summary>
+    public string Body { get; set; } = "";
+    public string Sha256 { get; set; } = "";
+
+    /// <summary>SE-2880: base64 of the offline profiles of a parked unit's final state; null on any other save.</summary>
+    public string? Profiles { get; set; }
+
+    /// <summary>SE-2880: the unit's bounding sphere [x, y, z, r] when it was parked; null on any other save.</summary>
+    public double[]? Sphere { get; set; }
+}
+
+/// <summary>A pending grant: the target and the unit epoch it will own the unit at.</summary>
+internal sealed record UnitGrant(UnitNode Target, long Epoch);
+
+/// <summary>A decision the Registry owes a node: <paramref name="Owner"/> owns the unit at <paramref name="Epoch"/>.</summary>
+internal sealed record UnitTell(UnitNode To, string Owner, long Epoch);
+
+/// <summary>The owner row of a unit (GhostFlip's <c>reg</c>, one per unit; durable in the Registry store).</summary>
+internal sealed class UnitRow
+{
+    public long Unit { get; set; }
+    public UnitNode Owner { get; set; } = new("", 0);
+
+    /// <summary>The unit epoch the owner holds the unit at.</summary>
+    public long Epoch { get; set; }
+
+    /// <summary>The owner before the last flip: the first choice when the owner is lost (decision 2).</summary>
+    public UnitNode Previous { get; set; } = new("", 0);
+
+    public UnitGrant? Grant { get; set; }
+
+    /// <summary>The next unit epoch; epochs are never reused.</summary>
+    public long Next { get; set; }
+
+    /// <summary>A recovery of the pending grant is in progress: its target is probed (the model's <c>rec</c>).</summary>
+    public bool Probing { get; set; }
+
+    /// <summary>Decisions owed to nodes, repeated in their heartbeat answers until they report them handled.</summary>
+    public List<UnitTell> Tell { get; set; } = [];
+
+    /// <summary>SE-2880: offline, simulated by no node (<see cref="Owner"/> is <see cref="GatewayRegistry.OfflineOwner"/>).</summary>
+    public bool Offline { get; set; }
+
+    /// <summary>SE-2880: the pending unload's number, 0 without one, and the numbers handed out so far.</summary>
+    public long Unload { get; set; }
+    public long Unloads { get; set; }
+
+    /// <summary>SE-2880: where an offline unit is, [x, y, z, r], from its parked save; for placement's wake pass.</summary>
+    public double[]? Sphere { get; set; }
+
+    /// <summary>SE-2911: the unit's respawn points, ClusterRespawnPoint[] JSON as its owner last reported them (or the
+    /// converter seeded them); null when none were reported.</summary>
+    public string? RespawnPoints { get; set; }
+
+    public UnitRow Copy() =>
+        new()
+        {
+            Unit = Unit,
+            Owner = Owner,
+            Epoch = Epoch,
+            Previous = Previous,
+            Grant = Grant,
+            Next = Next,
+            Probing = Probing,
+            Tell = [.. Tell],
+            Offline = Offline,
+            Unload = Unload,
+            Unloads = Unloads,
+            Sphere = Sphere,
+            RespawnPoints = RespawnPoints,
+        };
+}
+
+/// <summary>
+/// A node's report of one unit in its heartbeat. <paramref name="Role"/> is what it holds: <see cref="Sim"/>,
+/// <see cref="Shadow"/> or <see cref="Stopped"/>, at unit epoch <paramref name="Epoch"/>. <paramref name="Handled"/> is the
+/// newest decision epoch it has acted on or ignored as outdated; <paramref name="Query"/> asks who owns the unit (a
+/// stopped source or a shadow without an end marker); <paramref name="Abandoned"/> gives a grant back;
+/// <paramref name="Answer"/> answers the probe.
+/// </summary>
+internal sealed record UnitReport(
+    long Unit,
+    string Role,
+    long Epoch,
+    long Handled = 0,
+    bool Query = false,
+    long Abandoned = 0,
+    UnitAnswer? Answer = null,
+    UnitOffer? Offer = null,
+    UnitPlace? Place = null
+)
+{
+    public const string Sim = "sim";
+    public const string Shadow = "shadow";
+    public const string Stopped = "stopped";
+
+    /// <summary>SE-2880: an owner unloading the unit.</summary>
+    public const string Parked = "parked";
+}
+
+/// <summary>SE-2881: where a simulated unit is (its grids' bounding sphere) and whether a player sits in it, as its owner
+/// measured it.</summary>
+/// <summary>SE-2881: where a simulated unit is and whether a player sits in it. SE-2899: Fast while the owner measures
+/// it over fast.enterMps (T-0292's rule for partition members).</summary>
+internal sealed record UnitPlace(
+    double X,
+    double Y,
+    double Z,
+    double Radius,
+    bool Aboard,
+    bool Fast = false,
+    double Speed = 0,
+    double LoadUs = 0
+);
+
+/// <summary>SE-2880: a parked owner's offer: the unload it parked for and the stamp of its saved final state.</summary>
+internal sealed record UnitOffer(long Unload, long Stamp);
+
+/// <summary>The target's answer to a probe at grant epoch <paramref name="Grant"/>: started, or a promise never to start at
+/// it; and whether it holds a shadow of that grant (finding 6).</summary>
+internal sealed record UnitAnswer(long Grant, bool Started, bool Shadow);
+
+/// <summary>
+/// A message for a node in its heartbeat answer: <see cref="Decision"/> (<paramref name="Node"/> owns the unit at
+/// <paramref name="Epoch"/>), <see cref="GrantType"/> (to the owner: hand the unit to <paramref name="Node"/> at
+/// <paramref name="Epoch"/>) or <see cref="Probe"/> (to a grant's target: started at <paramref name="Epoch"/>?).
+/// </summary>
+internal sealed record UnitMessage(
+    long Unit,
+    string Type,
+    long Epoch,
+    string? Node = null,
+    long Number = 0
+)
+{
+    public const string Decision = "decision";
+    public const string GrantType = "grant";
+    public const string Probe = "probe";
+
+    /// <summary>SE-2880: to the owner: park the unit for unload <see cref="Number"/>.</summary>
+    public const string UnloadType = "unload";
+
+    /// <summary>SE-2880: to a parked owner: the offer of unload <see cref="Number"/> is refused, simulate on.</summary>
+    public const string Refuse = "refuse";
+
+    /// <summary>SE-2880: the owner a decision names for an offline unit.</summary>
+    public const string NoOwner = "";
+}

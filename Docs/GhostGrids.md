@@ -1,0 +1,529 @@
+# Ghost grids
+
+SE-2849, the prototype of SE-2837's unit ownership. A ghost is a copy of a grid that another node simulates. The node
+that shows the ghost never simulates it: it builds the grid from the source's builder, keeps its physics out of Havok,
+gives neither the grid nor its blocks any updates, never saves it and never counts it as a partition member. Each frame
+it puts the ghost where the source's last movement record says the grid is now, and the game's replication shows the
+ghost to that node's clients like any other grid.
+
+Which grids a node ghosts is still asked for by hand (`POST /cluster/ghost-watch`). Unit ownership, shadows and the
+flip are below; the GhostFlip model (`Models/GhostFlip`) holds their requirements.
+
+## Unit ownership
+
+A unit is a connected grid group, the thing one node simulates once units take the place of partitions. The Registry
+keeps an owner row per unit (`ClusterRegistry/UnitOwnership.cs`, SE-2850): the owner and its unit epoch, the owner
+before the last flip, and at most one pending grant to a target node. It talks to the nodes only in the heartbeat. A
+node reports each unit it holds anything of (its role and epoch, the decisions it has handled, a query, a grant it
+gives back, a probe answer), and the answer carries what the Registry owes it: who owns a unit at which epoch, the
+pending grant to its owner, and the probe to the grant's target. Each is repeated until it is handled, so a lost
+heartbeat loses nothing.
+
+- A grant is a permission for one handover. The owner takes it once and gives it back after its announcements went
+  unanswered; the target's report of simulating at the grant's epoch commits it.
+- While a grant is pending and a node asks who owns the unit, the Registry probes the target, and its answer binds it:
+  started commits the grant, not started is a promise never to start at it and the owner resumes at a new epoch.
+- A lost owner's unit goes to the owner before the last flip, which still holds or has saved the final state, else to
+  the live node with the fewest units. A grant target takes a lost owner's unit only if it holds a shadow.
+- `Shared/Cluster/UnitNodeState.cs` is the node's side: it ignores a decision that is not newer than one it acted on,
+  or that names it from before a grant it has taken.
+
+Placement creates unit rows, grants them and asks for the flip (`/registry/units/create`, `/registry/units/grant`,
+`/cluster/unit-flip`); the tests and operators call those by hand, and "Placement" below moves existing units. The Registry stays the only decider: unlike the region delegation of SE-2300, a flip needs no
+round trip to it at the moment of the handover, because the grant is prepared during pre-sync and the target's start
+commits it afterwards.
+
+## Shadows
+
+Once the Registry has granted a unit to another node, the grant's target keeps a full-state shadow of it (SE-2851,
+`Shared/Cluster/GhostGrids.Shadow.cs`): a copy that applies the owner's states and is never simulated. It is what the
+flip (SE-2852) starts from.
+
+- **Start.** The owner learns of the grant in its heartbeat answer (`UnitService`, the node side of the unit rows) and
+  starts a stream to the target. Each heartbeat brings the stream in line with the unit's state: it runs while the
+  owner simulates the unit and holds the grant, and stops when a decision ends the grant.
+- **States.** Every `shadow.intervalMs` the owner takes the builders of the unit's grids (the physical group of the
+  unit's grid: mechanical links, connectors, landing gear) on the game thread, without running the scripts' `Save()`
+  (vanilla runs it only when the world is saved). Off the game thread it serializes each grid's header (the builder
+  without blocks) and each block, and sends `POST /cluster/ghost-shadow` with what changed since the state the target
+  acknowledged last: changed headers, changed and removed blocks, grids that left the unit. The first state, and any
+  state after a refused or lost one, is a snapshot of everything.
+- **Apply.** The target upgrades its ghost of each grid in place to a shadow, and from then on a state is applied to
+  it with the handover delta's appliers (`DeltaAppliers.Apply`): inventories, timers, mod storage and custom data,
+  programmable block storage, program and argument, battery charge, tank fill, text panel screens, names and switches.
+  A full ghost of a unit already has the source's entity ids and names and remembers the builder it shows (SE-2916),
+  so the first state is applied to it as a delta on that builder. Any other ghost is built again once, from the
+  snapshot, with the source's ids and names. A block's first custom data or mod storage adds the storage component to
+  the live block. A change no applier covers (a block added or removed, damage, a changed armor block) builds that grid
+  again; an armor block whose bytes differ but whose fields don't counts as unchanged. The pose stays with the ghost
+  feed.
+- **Guard.** A state is taken only as the model's `OnDelta` allows (`UnitNodeState.OnDelta`): for a grant newer than
+  any it refused or saw decided, and newer than the state it holds. The target answers 409 to anything else, and the
+  owner's next state is a snapshot.
+- **Stamps.** Every state carries a stamp: the source's wall time in ticks, raised by at least one above every stamp
+  the node has seen. It orders the states of a unit like a sequence number (the recovery rule of `StateDurability.md`)
+  and still tells when a state was taken. Shadows and auto-saves keep their stamps, so a node can start from the newest
+  of its own copy, its shadow and the auto-save.
+- **End.** When the grant ends without a flip (the owner keeps the unit at a new epoch, and the Registry tells the
+  target), the target's shadow goes back to a plain ghost: it keeps its entity and the source's ids, and remembers the
+  shadow's last state for its next upgrade.
+
+Placement can withdraw a pending grant (`POST /registry/units/withdraw`, the model's `RegWithdraw`): the Registry
+probes the target as for a frozen unit, and the answer decides. "Not started" binds the target, the owner keeps the
+unit at a new epoch and the target's shadow ends.
+
+The owner of a unit also writes the unit's auto-save to the Registry (`POST /registry/units/save`, the scripts'
+`Save()` runs as for a world save). The Registry keeps the newest per unit, written by the owner or the owner before
+the last flip.
+
+Periodic saves (SE-2893) are paced so that hundreds of owned units don't flood the Registry's lock:
+
+- The owner looks at each unit once per `unit.saveSeconds`, which is also the shortest period between two of its
+  periodic saves.
+- It saves the unit only when it changed since its last save at this epoch, or that save is `unit.saveMaxSeconds` old.
+  A change is a grid that came or went, a changed block count or integrity (damage, building), a move of more than
+  `unit.saveMoveMeters`, stored energy or gas off by more than 5 % of capacity, an item type whose amount moved by
+  more than 5 % of itself or of the unit's cargo capacity, or a block setting: a synced field (on/off and terminal
+  settings), the name, custom data, owner or show on HUD. Synced fields that carry running state (stored power,
+  production progress, turret aim, connector and landing gear state and the like, `StateSyncs` in
+  `GhostGrids.Shadow.cs`) don't count, and a timer's countdown isn't synced. Text and programs that are not synced
+  fields (LCD text, programmable block code and storage) are saved by the age limit.
+- A node writes at most `unit.savesPerSecond` saves and `unit.saveBytesPerSecond` bytes per second, four at a time.
+  A unit over the budget waits for the next pass.
+- The Registry commits a periodic save with its next flush. The final save after a flip and the park save, which the
+  node acts on, are stored before the Registry answers.
+- Every minute the node logs `unit_saves` with its owned units, saves, skipped and deferred ones, errors, and the age
+  of the oldest and 95th percentile last save; `GET /cluster/ghosts` has the same numbers under `shadow`.
+
+## The flip
+
+A flip hands a unit from its owner to the grant's target in one tick (SE-2852, `Shared/Cluster/GhostGrids.Flip.cs`),
+the way the GhostFlip model validated it (`Models/GhostFlip`, README "Findings").
+
+1. Placement asks the owner to flip a granted unit (`POST /cluster/unit-flip?unit=`; `flip.auto` flips every granted unit
+   once its shadow holds a state). The owner waits until the target has acknowledged a state and no player sits in the
+   unit: the relay doesn't move a player's input to another node yet.
+2. The owner announces "I release at wall time T", `flip.leadMs` ahead, and simulates on. The target's shadow acks
+   that T (`POST /cluster/ghost-announce`).
+3. At T the owner stops only with the ack for that T. It takes the final state (the scripts' `Save()` runs), turns its
+   grids into ghosts of the target (see "Keeping the entity" below), sends the final state with the end marker on the shadow stream, and writes it as the unit's auto-save. The
+   final state is a delta on the last state the target acknowledged, or a snapshot while a state is still on its way
+   (or when the target answers that it holds another one). Without
+   the ack it keeps the unit and announces again; after `flip.attempts` announcements it gives the grant back.
+4. The target starts on the end marker: it applies the final state to its shadow, and the shadow's entities become
+   the simulated grids. It tells the owner in its answer, and the Registry by reporting the role `sim` at the grant's
+   epoch, which commits the grant.
+5. The owner drops its final state once the target started and the state is saved (decision 2). The ghosts it made at
+   T follow the new owner's feed from then on.
+
+**Frozen units.** A stopped owner that hasn't heard "started" within `flip.queryMs`, and a shadow with no state or end
+marker for that long (after an acked T, or since its last state), ask the Registry who owns the unit. While the grant is
+pending the Registry probes the target, and the answer binds it. "Started" commits the grant. "Not started" is a promise
+never to start at that grant, after which the owner resumes at a new epoch and a late end marker is dropped. A node that
+can't reach the Registry keeps the unit frozen.
+
+**Resume.** A node the Registry names owner starts from the newest of its stopped copy, its shadow and the Registry's
+auto-save, by their stamps (decision 3), once it serves: a restarted node's startup clean-up would drop grids built
+before that. A unit whose grids were deleted after this node held them is not brought back. A node that loses a unit
+closes the grids it simulates.
+
+**Partitions.** A unit's grids leave the partitions: the census skips them (`UnitService.IsUnitGrid`), so partition
+saves, handover captures and offline unloads don't hold them. A partition whose last member became a unit grid is
+released like one whose last member was destroyed: an empty Final, then the Registry reaps the row. A recovery
+therefore can't load the grid again next to the unit.
+
+### Keeping the entity
+
+A client sees every grid entity its node replaces as a removal and a new grid, which it downloads again. Before SE-2916
+a round trip of a unit replaced the grid's entity three times on a node: the ghost became a shadow, the shadow became
+the simulated grid, and the simulated grid closed at T for a new ghost. A burst of flips near a player replaced about
+120 grids in 13 s. With `ghost.keepEntity` on (the default) a unit's grid keeps one entity on each node
+(`Shared/Cluster/GhostGrids.Keep.cs`):
+
+- **Sim to ghost.** At T the owner's grids become ghosts of the target in place: their bodies leave the Havok world,
+  the grids and blocks leave the update lists, the scripts stop (their storage is the one `Save()` just wrote), and
+  nothing is destructible or editable any more. Each ghost moves on from the pose and velocities it had at T until the
+  new owner's feed takes over.
+- **Ghost to shadow.** The first state is applied to the ghost as a delta (see "Apply" above).
+- **Shadow to sim.** The shadow's entity goes back into the Havok world at the final state's pose and velocities and
+  into the update lists. Its scripts are compiled and made again from their storage, as a build does, and resting
+  grids are kept asleep as for a build (`unit.keepAsleep`).
+- **Detail.** A ghost of a unit keeps the source's ids when a detail switch builds it again. A switch from the full grid
+  to the shell is held back while a player on the node is within sync range of the ghost.
+
+The grid is still built again where its entity can't be kept:
+
+- a change no applier covers, at the upgrade to a shadow or in a later state;
+- a ghost that is a shell, or whose blocks a hit changed, when it becomes a shadow;
+- a start from a unit of more than one grid (rotor, piston and wheel subgrids attach in their first update after a
+  build), a locked landing gear or connected connector, a pilot, or game logic that isn't the game's own, whose state
+  in memory the shadow doesn't follow. `GET /cluster/ghosts` counts these under `kept.rebuiltStarts`, by cause;
+- the switch from a shell to the full grid when a player comes within `ghost.weaponRangeMeters`;
+- a resume from the auto-save or from a stopped copy (frozen units, a reassigned unit).
+
+`GET /cluster/ghosts` counts what was kept under `kept`: stops, upgrades and starts in place, and held shell switches.
+The flip rig's `keep-entity` case counts the grid adds and removes on both nodes over four flips (`/entity-churn` of the
+test plugin).
+
+## Hits on ghosts
+
+A ghost has no body in the Havok world, so weapons would fly through it. SE-2853 (`Shared/Cluster/GhostGrids.Hits.cs`,
+`Shared/Patches/GhostHitPatches.cs`) makes them hit it, and the node that simulates the grid applies the damage.
+
+1. The projectile ray test of the shooter's node also walks the cells of every ghost whose box the segment crosses
+   (`MyCubeGrid.RayCastBlocks`). The nearest ghost block wins when it is nearer than what the physics ray found.
+2. The hit is not applied to the ghost. A projectile hit interceptor takes its damage, after the vanilla safe zone
+   check: a shot the zone stopped has no damage and sends nothing. The shot's line, the hit point, the pose the node
+   displayed and the wall time of that pose (the ghost entity moves every `ghost.poseFrames` frames, so it shows the
+   grid as it was at its last move), the damage, the ammunition and the attacker's identity go to the simulating node
+   (`POST /cluster/ghost-hit`). Decals and particles stay on the shooter's node.
+3. The simulating node rewinds the grid to the wall time from its pose history (`ghost.hitHistoryMs` of the poses it
+   measures for its ghosts' viewers, interpolated, and between the newest of them and the grid now). If the displayed pose was within `ghost.hitToleranceCm` of the true
+   past pose at the hit point, the shot counts as the shooter saw it; otherwise the true past pose decides. The line is
+   then cast on the grid as it is now; a miss is rejected. A hit is applied as a bullet hit on the block, with the
+   grid's damage modifiers and the attacker's reputation loss. The target's node does no safe zone check of its own
+   (SE-2837 accepts the window of one link delay).
+4. The answer, sent a frame later, lists every block within two cells of the hit whose integrity changed or that is
+   gone: a destroyed block deforms and damages its neighbors after the simulation step. The shooter's node copies the
+   integrities to its ghost and razes the gone blocks (a destroyed block would deform the ghost's neighbors a second
+   time), and the game replicates that to its clients.
+
+Turrets target ghosts: the grid's target scan and the turrets' target checks read a ghost's disabled body as enabled
+(`GhostTurretTargetPatch`), and they lead it by the velocity its pose feed gives (`GhostTurretLeadPatch`). The
+visibility ray passes through the ghost, so it sees nothing in the way. P2-GHOST-HITS tests turrets on a ghost at rest
+only.
+
+**What is not covered yet.** Missiles (rockets, artillery, assault cannons) collide by Havok contact, not by a ray, and
+explode through the explosion system. They pass through a ghost, and a blast next to a ghost damages only the
+shooter's own grids. Ammunition with an explosion on impact explodes on the shooter's node without hurting the ghost.
+The bullet's armor deformation of the hit block and the hit impulse are not carried over. A ghost still not handed over at contact range doesn't get
+a kinematic body yet, so grids pass through each other ([SE-2859](https://tasks.cometworks.se/tasks/SE-2859)). Missiles
+and explosions are [SE-2860](https://tasks.cometworks.se/tasks/SE-2860).
+
+**WeaponCore.** WeaponCore runs its own projectiles and hit tests (its own ray casts against Havok and its own grid
+cell walk) and applies damage itself, so none of the vanilla hooks above see its shots. It would need: its target
+acquisition to accept ghosts (it filters grids without an enabled body as well), its hit test to include ghost cells,
+and its damage application to send hits on ghosts to the simulating node and apply the answer, for both its direct
+damage and its area effects. WeaponCore's API offers damage handler callbacks but no hook into its hit test, so this
+means patching WeaponCore or a WeaponCore change.
+
+## How it works
+
+Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record and prediction), `GhostShell.cs`
+(outer shell), `Shared/Patches/GhostGridPatches.cs`.
+
+1. **Watch.** The viewer fetches `GET /cluster/ghost-snapshot?grid=&detail=` from the source: the grid's builder
+   (with its subgrids), gzip'd. Shell detail keeps only the blocks that touch open space outside the grid.
+2. **Install.** The viewer builds the grid with fresh entity ids and no names (a unit's grid keeps the source's,
+   SE-2916), nothing destructible or editable and no pilot, disables the physics of the grid and its children before
+   `MyEntities.Add`, and marks it `Save = false`. The orchestrator patches keep the grid and its blocks out of every
+   update list. The body still exists, so the client sees
+   the same pivot (centre of mass) a real grid has.
+3. **Subscribe.** Every 3 s the viewer posts the grids it ghosts to each source (`POST /cluster/ghost-subscribe`). A
+   subscription lapses after `ghost.leaseSeconds`.
+4. **Feed.** Each frame the source measures every subscribed grid: centre of mass, rotation, linear and angular
+   velocity, the linear acceleration that its thrust and gravity give (thrust over the physical group's mass), and the
+   angular acceleration (measured, smoothed). It sends a 116-byte record when the viewer's prediction from the last
+   record would be more than `ghost.feedErrorCm` or `ghost.feedErrorMilliradians` off, when the acceleration changed
+   by more than `ghost.feedAccelDeltaCm` per s², when the grid came to rest or started to move, or after
+   `ghost.feedMaxMs`. Records for one viewer go out in one `POST /cluster/ghost-feed` a frame.
+5. **Predict.** The viewer extrapolates the last record: constant acceleration up to the world's speed cap, then
+   coasting, and the rotation turned by ω t + ½ α t². Every replication snapshot of a moving ghost carries the pose and
+   velocities predicted for the moment it is written, so clients see the prediction itself and extrapolate between
+   snapshots as they do for a real grid. The ghost entity on the node only has to be near that pose for what happens on
+   the node, so it is moved every `ghost.poseFrames` frames (`ghost.shellPoseFrames` for a shell): moving a grid
+   cascades through all its blocks and is most of a moving ghost's cost. A record older than
+   `ghost.maxExtrapolationMs` is held where it ends. A ghost at rest is placed once and left alone.
+6. **Detail.** With `detail=auto` (the default) the viewer builds the shell, and the full grid once an online player on
+   this node comes within `ghost.weaponRangeMeters` (10 % hysteresis going back). The switch rebuilds the ghost from a
+   new snapshot without a gap. The switch back to the shell waits while a player is within sync range (SE-2916).
+
+The ghost routes travel the peer channel `N12` (`ClusterNet.ChannelOf`), on the same node control endpoints
+cross-node IGC uses.
+
+## Offline units
+
+A unit nobody is near goes offline (SE-2880): no node simulates it, and its state is the auto-save in the Registry.
+Placement unloads it (`POST /registry/units/unload?unit=`) and loads it again on demand
+(`POST /registry/units/load?unit=&node=`).
+
+1. The unload is repeated to the owner in its heartbeat answers. The owner parks the unit unless it is in a flip: it
+   captures the unit's final state and its offline profiles (the Concealment compensation's, scope = the unit id), and
+   closes the grids.
+2. It writes that state as the unit's auto-save, with the profiles and the unit's bounding sphere, and then offers
+   the unit in its heartbeat report: the unload's number and the saved stamp.
+3. The Registry takes the unit offline only from its owner at the row's epoch, with no grant pending and an auto-save
+   at least as new as the offer. The row gets a new epoch and no owner, and keeps the sphere for placement's wake
+   pass. Any other offer is refused, and the owner thaws the parked state and simulates on; an unload not acted on
+   yet is dropped by a grant.
+4. The parked owner drops its copy once it hears that no node owns the unit. A lost parked owner's unit is reassigned
+   like any other (it never went offline), and resumes from the parked save.
+5. A load names a node at a new epoch. The node resumes the unit from the auto-save and credits the offline interval
+   with the saved profiles, as an offline partition's wake does.
+
+A later save of the unit carries no profiles, so the credit applies only to the interval since the park.
+
+## Respawning in a unit
+
+A unit's grids are in no partition, so the partitions' respawn lists never had their medical rooms and survival kits
+(SE-2911). A respawn at one of them waited on the respawn screen until the node gave up after 5 minutes, silently. A
+converted world was worse: its offline partitions still listed the rooms that had moved into units, and a respawn there
+loaded a partition that no longer held the room.
+
+- The node that simulates a unit reports the unit's respawn points to the Registry
+  (`POST /registry/units/respawns?node=`) when they change, and a change of only positions and oxygen levels at most
+  once a minute. The Registry keeps them on the unit row, from the owner only, and an offline unit keeps the points
+  its owner last reported. The converter seeds them: the points the offline partition captured, else one per medical
+  room or survival kit in the save, counted as working.
+- The World Authority reads every unit's points (`GET /registry/units/respawns`) every 5 s and lists them with the
+  offline partitions' points, origin `unit:ID`. A registry in unit format 1 drops an offline partition's points whose
+  grid is no longer a member, so an already converted world stops listing moved rooms.
+- A node leaves a room on a ghost, a shadow or a unit stopped there out of its own list; the World Authority's list has
+  it.
+- A respawn the World Authority places in `unit:ID` respawns at once when the player's node simulates the unit.
+  Otherwise the node summons it (`POST /registry/units/summon?unit=&node=`): placement holds the unit on that node
+  like a pin for `unit.summonSeconds`, loading it there if it is offline or granting it there if another node has it.
+  The request stays pending and is retried every second until the unit is simulated here.
+- A pending respawn ends with the respawn screen shown again and a chat line, so the player can pick another point,
+  when the unit hasn't come for `respawns.unitWaitSeconds`, or when the World Authority has refused it ("Respawn point
+  is unavailable", "is not working", "has no oxygen", "access denied") for `respawns.refusalGraceSeconds`. A manual
+  pin wins over a summons.
+
+## Placement
+
+With `unit.placement` on, the Gateway places units on every automatic balance pass (SE-2881,
+`ClusterRegistry/UnitPlacement.cs`). Players are the partitions with a client; each unit's owner reports where the unit
+is and whether a player sits in it, once a second in its heartbeat.
+
+- Of the players within `unit.wakeMeters`, a unit belongs to the one with the shortest time to contact: the gap over
+  the player's speed (the partition's fastest member, at least 10 m/s). Reports carry no headings, so it is the time if
+  the player heads straight for the unit. A ship racing in at 300 m/s from 2 km (7 s) beats a player parked 500 m
+  away (50 s).
+- An offline unit loads on that player's node.
+- A simulated unit is granted to that player's node unless a player of the owner's node may reach it within 20 s (or
+  10%) of that. The owner flips it as soon as the shadow holds a state, the way `flip.auto` does. A grant not flipped
+  within 60 s is withdrawn.
+- A simulated unit with no player within 1.5 x `unit.wakeMeters` for `unit.idleSeconds` is unloaded.
+- A unit with a seated player is neither granted nor unloaded: the flip doesn't move a client yet (SE-2861).
+- A fast player counts for none of these until it slows down (SE-2899): one whose partition moves at `unit.fastMps`
+  (500 m/s) or more, or one inside a unit that fast with a player aboard. The unit's owner measures that speed the way
+  it does for partition members (`FastMotionTracker`) and reports it with the unit's place. Until SE-2913 this used the
+  partitions' `fast.enterMps`, so a ship at 360 m/s past a station pulled none of the units it could hit. A ship in a trade lane so wakes no
+  unit along its way and pulls none to its node.
+
+Placement sends units away from an overloaded player's node (SE-2913, SE-2917, `unit.spread`). Only a unit the
+player may reach soon has to be on the player's node: one within the player's near range, `unit.nearMeters` or the
+player's speed times `unit.nearSeconds`, whichever is larger. The rest may go elsewhere, and the player's node keeps
+their ghosts, so the player still sees them and can shoot them. But a move costs: a shadow stream, a flip and a load on
+the receiving node. On the test cluster a shadow state took 25 to 46 ms of the receiving node's game thread and a
+start 9 to 24 ms (0.3.97, `/cluster/unit-flips` and `/cluster/ghosts`), about 150 ms per move. So a unit moves away
+only when all of these hold:
+
+- the player's node is over its load budget, `unit.nodeLoadUs` (600 000 us/s): the sum of its partitions' measured sim
+  load, units included. On the test cluster the player's node held sim speed 1.0 up to about 600 000 us/s, and below
+  0.9 a fifth of the time above it;
+- the unit has stayed beyond the near range for `unit.spreadSeconds`;
+- a node takes it and stays at 85% of the budget or under;
+- the unit's own load (each node reports it with the unit's place, its grids' per-member cost) over
+  `unit.moveHorizonSeconds` pays for the move: `unit.moveCostUs` within a host, times `unit.moveCostOtherHost` to
+  another host of the region (its ghosts answer over the network). A unit never moves to another region this way.
+
+The cheapest route wins, then the least loaded node. Within a pass, each move counts against both nodes' loads, so the
+spread stops once the player's node is back under its budget. A unit off the player's node stays where it is until the
+player comes within the near range, then flips to the player's node, whatever the load: what a player may touch has to
+be simulated there.
+
+Placement is paced (SE-2913). Each node has at most `unit.maxPendingMoves` grants in flight and takes as many loads
+per pass, the units nearest to a player first. A rotation that moved a player's partition once granted all 214 units
+around it in one pass; the shadow streams and flips starved both nodes, the old node missed its lease and the world
+froze for the player. No unit goes to a retiring node. A retiring node's unit goes to the node of a player within
+`unit.wakeMeters` and unloads otherwise; one near a player of the retiring node itself waits for that player's partition
+to move. The node closes once its units are gone, or after 5 minutes; units left on it then count as lost and the
+Registry reassigns them.
+
+A unit loads without waking resting physics (SE-2898, `unit.keepAsleep`). Havok adds every body awake, and an awake
+body wakes every sleeping body it touches, so each load near a field of resting grids woke the whole field. Now the
+node puts the unit's grids that were saved at rest to sleep right after the add, and once more two frames later if they
+are still at rest. It does the same for neighbors within 100 m that slept before the add and are awake but at rest two
+frames after it. A body that moves by then was woken by something real and stays awake. Each load logs
+`unit_keep_asleep` ten frames later, with the knob off too. `GET /cluster/ghosts` counts the neighbors still awake then
+as `unitNeighborsWoken`. Rig: `Test/keep_asleep_scenario.py`.
+
+A test can pin a unit to a node (SE-2913): `POST /registry/units/pin?unit=&node=`, or `?x=&y=&z=&node=` for the unit
+nearest to a point (a GPS of the target). Placement then loads or grants the unit to that node and never moves or
+unloads it, so a player can shoot at a ghost of a grid another node simulates. An empty `node=` unpins it. Pins live in
+the Gateway's memory only and are gone after its restart. Rig: `Test/flip_scenario.py --cases placement-pin`.
+
+Each decision is a placement action of the GhostFlip model (RegLoad, RegGrant, RegWithdraw, RegUnload), which the
+model lets placement take at any time; the Registry's guards keep the unit safe whatever placement decides. The rule
+itself is `DirectGateway.DecideUnit`, checked by the Registry self-test section `unit-placement`.
+
+## Converting a world
+
+A world partitioned before units converts once, on a stopped cluster (SE-2882): every grid group becomes an offline
+unit, and placement loads them near players. Back up the run root first; the conversion changes `registry.db` and the
+partition saves in place.
+
+```
+dotnet registry/ClusterRegistry.dll --convert-units plan RUN_ROOT/gateway-registry plan.json
+dotnet tools/MagnetarWorld/MagnetarWorld.dll to-units plan.json out --dry-run   # counts only
+dotnet tools/MagnetarWorld/MagnetarWorld.dll to-units plan.json out
+dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-registry out
+```
+
+- `plan` needs a clean shutdown and lists the current save of every partition: the shutdown's manifest and the
+  offline partitions' Finals.
+- `to-units` reads each save (checking its checksum against the catalogue), splits it into physical groups
+  (mechanical, connector and landing gear links) and writes each all-grid group as a unit: `units.jsonl` holds the
+  unit id (the group's lowest grid id), its sphere and its auto-save body. Characters, floating objects and groups with
+  a seated pilot stay in the partition. The saves are written again without the units' grids, under the same ids.
+  `result.json` has the counts; a dry run writes only that.
+- `apply` puts the rewritten saves at every location the catalogue names that this host can reach (and drops the
+  others from the catalogue), updates the saves' checksums and the offline partitions' members, adds the units as
+  offline rows with their auto-saves, turns `unit.placement` on and stamps the registry unit format 1. A registry in a
+  newer format than the build knows is refused at start, and a converted one isn't converted again.
+
+The partitions' offline profiles are dropped with the grids: the first load of a converted unit credits nothing.
+
+## Configuration
+
+Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `ghost.feedErrorCm` | 20 | a record goes out once the viewer's prediction is this far off |
+| `ghost.feedErrorMilliradians` | 5 | the same for the rotation |
+| `ghost.feedAccelDeltaCm` | 50 | a record goes out when the acceleration changes by this much (cm/s²) |
+| `ghost.feedMinMs` | 50 | at most one record per grid this often, except for the rest/moving switch |
+| `ghost.feedMaxMs` | 2000 | at least one record per grid this often |
+| `ghost.leaseSeconds` | 10 | a subscription without a renewal lapses after this |
+| `ghost.maxExtrapolationMs` | 3000 | the viewer stops extrapolating a record this old |
+| `ghost.poseFrames` | 10 | a full ghost entity is moved every N frames (its clients get every snapshot's predicted pose) |
+| `ghost.shellPoseFrames` | 30 | the same for a shell ghost |
+| `ghost.childrenEvery` | 6 | a moving ghost's blocks that keep their own world matrix are moved every Nth pose move (each move when it comes to rest) |
+| `ghost.weaponRangeMeters` | 2000 | `auto` detail builds the full grid within this range of a player |
+| `ghost.keepEntity` | true | a unit's grid keeps its entity through ghost, shadow, sim and stop, and a full ghost within a player's sync range stays full (see "Keeping the entity") |
+| `ghost.testDelayMs`, `ghost.testJitterMs` | 0 | tests: hold each received feed batch back this long, normally distributed |
+| `ghost.testViewerAt` | (empty) | tests: `x,y,z` counts as a player at that point on every node, for the detail switches |
+| `ghost.sampleGrid` | 0 | tests: record the true (source) and ghost (viewer) position of this source grid every frame |
+| `shadow.intervalMs` | 1000 | the owner of a granted unit sends the target a state this often |
+| `unit.saveSeconds` | 120 | the owner looks at each unit this often and saves it when it changed (see above); 0 = no periodic saves |
+| `unit.saveMaxSeconds` | 600 | an unchanged unit is saved anyway once its last save is this old |
+| `unit.saveMoveMeters` | 10 | a move of more than this counts as a change |
+| `unit.savesPerSecond` | 4 | periodic saves per second per node |
+| `unit.saveBytesPerSecond` | 2097152 | periodic save bytes per second per node |
+| `flip.leadMs` | 500 | the owner announces T this far ahead; at least the ack's round trip with jitter (see "Near-field bench") |
+| `flip.attempts` | 3 | announcements before the owner gives the grant back |
+| `flip.queryMs` | 5000 | a frozen unit's nodes ask the Registry after this long |
+| `flip.auto` | false | flip every granted unit once its shadow holds a state (benches) |
+| `unit.placement` | false | the Gateway places units (see "Placement"); the owners flip what it grants |
+| `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
+| `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
+| `unit.maxPendingMoves` | 8 | placement's grants in flight to one node, and loads on one node per pass, at most |
+| `unit.spread` | true | send units beyond a player's near range away from an overloaded player's node (SE-2917) |
+| `unit.nearMeters` | 500 | the smallest near range of a player |
+| `unit.nearSeconds` | 10 | the near range grows to the player's speed times this |
+| `unit.spreadSeconds` | 60 | how long a unit stays beyond its player's near range before it is spread away |
+| `unit.fastMps` | 500 | a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit |
+| `unit.nodeLoadUs` | 600000 | a player's node sends units away only while its measured sim load is over this, us/s |
+| `unit.moveCostUs` | 150000 | a move's cost on the receiving node, us |
+| `unit.moveHorizonSeconds` | 120 | a unit moves only when its load over this many seconds pays for the move |
+| `unit.moveCostOtherHost` | 4 | the move cost's factor to another host of the region |
+| `unit.summonSeconds` | 90 | a unit summoned for a respawn stays on the player's node this long, like a pin (Registry) |
+| `respawns.unitWaitSeconds` | 60 | a respawn waiting for its unit to come to the node is given up after this |
+| `respawns.refusalGraceSeconds` | 20 | a respawn the World Authority keeps refusing is given up after this |
+| `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
+| `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
+| `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
+
+## Routes
+
+| Route | Side | |
+| --- | --- | --- |
+| `POST /cluster/ghost-watch?source=node&grid=id[&detail=auto\|full\|shell]` | viewer, operator | ghost a grid of another node: `{grid, ghost, detail, blocks, snapshotBytes}` |
+| `DELETE /cluster/ghost-watch[?grid=id]` | viewer, operator | drop one ghost, or all of them |
+| `GET /cluster/ghosts[?reset=true][&samples=true]` | both | the ghosts, the subscribers, the shadow streams and shadows (`shadow`: `captureUs` and `encodeUs` of the owner, `bytesOut`/`bytesIn`, `applyUs`, `patched`, `rebuilt` with `rebuildCauses`, `unitSaves`), and counters since the last reset: `receiverUs`, `sourceUs` (game-thread time of each side), feed bytes, posts and records in and out, snapshot bytes, placements, rebuilds, and `kept` (SE-2916: `stops`, `upgrades` and `starts` that kept the entity, `heldShells`, `rebuiltStarts` by cause); `samples` adds `ghostSamples`/`truthSamples` of `ghost.sampleGrid` |
+| `GET /cluster/ghost-snapshot?grid=&detail=` | source, peer | the grid's gzip'd builder |
+| `POST /cluster/ghost-subscribe?node=` | source, peer | body: comma-separated grid ids this node ghosts |
+| `POST /cluster/ghost-feed?source=` | viewer, peer | a batch of movement records |
+| `POST /cluster/ghost-shadow?source=` | target, peer | a state of a unit (gzip'd binary: unit, grant, stamp, base stamp, per grid the header and changed blocks): `{applied, stamp, patched, rebuilt}`, 409 when refused |
+| `GET /cluster/ghost-shadow-sent?unit=` | owner, peer | the builders of the state the target acknowledged last, stamp in `X-Shadow-Stamp` |
+| `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
+| `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken, query) with their role changes and wall times |
+| `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
+| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes; `offline`: parked units and the parks, thaws, offline drops and credited resumes; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
+| `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant |
+| `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
+| `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
+| `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=`, `/load?unit=&node=` | Registry | the unit rows, for placement and tests |
+| `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
+| `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room: placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}` |
+| `POST /registry/units/respawns?node=`, `GET /registry/units/respawns` | Registry | the owner's respawn points of its units (`[{unit, points}]`, points the ClusterRespawnPoint[] JSON), and every unit's points for the World Authority |
+| `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere |
+
+## Cost bench
+
+`Test/ghost_cost_scenario.py` (P2-GHOST-COST) measures what a ghost costs the node that shows it against the same grid
+simulated there for real, for a small ship, a large ship and a station, at rest and moving, and the ghost's position
+error at EU and cross-region link delays. The results are in note
+[SE-2856](https://tasks.cometworks.se/tasks/SE-2856).
+
+`Test/ghost_profile.py` (P2-GHOST-PROFILE) answers where that time goes: it takes CPU traces (dotnet-trace) of the
+node with no grids, with resting ghosts and with the same grids simulated there. The first traces found that most of
+an idle ghost's frame time went to once-a-second scans of every grid that took the ghosts for local grids: the
+character registry's seat walk, the trash component and the IGC endpoint and antenna graph captures. Ghosts are
+skipped there now. What remains is mostly replication, which the clients need, and the T-0266 Havok body audit, which
+walks every Havok handle once a second, real or ghost.
+
+## Near-field bench
+
+`Test/near_field_bench.py` (P2-NEAR-FIELD) runs one area on two nodes end to end, at no delay, EU (25 ms one way, 14
+ms jitter) and cross-region (110 ms, 35 ms) link delays. It has four parts (`--parts`), each printing a table:
+
+- area: 16 drifting ships on one node against 8 on each node, each half ghosted on the other node;
+- flip: a ship at 50 m/s flipped back and forth: the sim time it skips, the jump a client sees, the announcements and
+  the game-thread time of the stop and the start;
+- course: a ship closing on the other node's station at 25 to 100 m/s, granted at 250 to 1000 m: how long the
+  handover took, how far from the station it ended and whether it ended inside contact range (50 m);
+- combat: a turret on one node shooting the other node's ship through its ghost, the ship steady or jinking: hits
+  accepted, the hit's round trip and the error of the pose the shooter saw.
+
+The results and the proposed defaults are in note [SE-2864](https://tasks.cometworks.se/tasks/SE-2864). In short:
+two nodes split the grids' frame cost (236 µs on one node, at most 161 µs per node on two), ghosts add 4 to 5 µs a
+frame and 2 to 3 KB/s per 8 ships; a flip skips 12 ms of sim time with no delay, 34 ms in a region and 118 ms across
+regions; no closing course ended inside contact range; a hit is judged on the pose the shooter saw within 0.5 m
+inside a region. The defaults:
+
+| Value | Default | From |
+|---|---|---|
+| `flip.leadMs` | 500 | twice (one-way delay + 3 jitter) + 2 frames, cross-region, rounded up |
+| `flip.attempts` | 3 | every flip took one announcement |
+| `ghost.hitToleranceCm` | 300 | 1.5 times the p95 pose error of a jinking target in a region (0.5 m), at least 3 m |
+| collision horizon | 4 s | twice the p95 handover time (1.6 s), rounded up |
+| pre-sync trigger distance | 900 m | contact range + two ships at full speed (2 x 104.4 m/s) over the horizon |
+| quiet time | 40 s | ten horizons |
+
+The last three have no option yet: they belong to the placement that asks for flips, which is a later ticket.
+
+## Limits of the prototype
+
+- Nothing decides which grids to ghost; the bench and operators ask for each one.
+- Between moves the ghost entity on its node lags the predicted pose by up to `ghost.poseFrames` frames of motion
+  (5 m at 100 m/s with the defaults), which matters for whatever touches it on the node, not for the clients.
+- A ghost can't be docked to, boarded or ground, and grids pass through it. Projectiles hit it; missiles don't
+  yet (see "Hits on ghosts").
+- Block changes on the source after the snapshot don't reach a plain ghost until a detail switch rebuilds it; only a
+  shadow follows them.
+- A shadow's state is applied on the game thread in one piece: 1.8 ms for the 22-block test station (P2-GHOST-SHADOW).
+  Large units will need the apply spread over frames.
+- A unit grid leaves its partition when the unit is made; until the partition's next save (or its release, when the
+  grid was its last member), a crash of the owner could let a recovery load the grid from the old partition save.
+- A player seated in a unit holds its flip back; moving the client with the flip is
+  [SE-2861](https://tasks.cometworks.se/tasks/SE-2861).
+- Characters, floating objects and voxels are never ghosted.
+- A resumed or loaded unit is materialized from its builders as they are: the clean-ups of a partition recovery
+  (pilots stripped, stale members, fence-tainted copies) don't run on it yet.
+- Offline units keep their whole state in the Registry's store as base64; the converter's dry run
+  ([SE-2883](https://tasks.cometworks.se/tasks/SE-2883)) measures what that costs for a live world.
+- The converter keeps a seated pilot's group in its partition, so that group never becomes a unit, and it doesn't
+  carry the World Authority's per-grid ledgers over to the units.

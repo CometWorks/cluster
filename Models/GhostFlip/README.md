@@ -6,8 +6,13 @@ row with its unit epoch, the handover grant, pre-sync into the target's full-sta
 flip announced for wall time T with its ack and end marker, the recovery of a group that a link
 drop left frozen, and node loss with the reload of the group's auto-save. Three nodes, one group.
 
-The design has no code yet. The model was written to check the plan in the ticket before any code
-exists. It found that the plan's recovery rule allows two owners and that a node loss right after
+The model was written to check the plan in the ticket before any code existed. The ghost copies
+themselves (`role` = `ghost`) came first, with [SE-2849](https://tasks.cometworks.se/tasks/SE-2849)
+(`Shared/Cluster/GhostGrids.cs`, `Docs/GhostGrids.md`); they show a grid another node simulates and
+change no owner. The Registry's actions and the node's guards on its messages came with
+[SE-2850](https://tasks.cometworks.se/tasks/SE-2850); see [Code](#code). Pre-sync came with
+[SE-2851](https://tasks.cometworks.se/tasks/SE-2851); the flip and recovery on the nodes with
+[SE-2852](https://tasks.cometworks.se/tasks/SE-2852). The model found that the plan's recovery rule allows two owners and that a node loss right after
 a flip can roll the group back past it. The design decisions that close these gaps are under
 [Findings](#findings). Ghost visuals, hit relay, safe zones, voxels, characters and placement are
 out of scope; they do not change who owns a unit.
@@ -20,8 +25,9 @@ out of scope; they do not change who owns a unit.
 - The partition handover the unit flip replaces: `Models/Handover` and its README.
 - Node leases and fencing: `Models/NodeLifecycle`, `Models/RegionLinkLoss`.
 
-There is no code to differ from. Where the ticket leaves a step open, the model takes the reading
-named in the table below; the variant constants keep the other readings checkable.
+Where the ticket leaves a step open, the model takes the reading named in the table below; the
+variant constants keep the other readings checkable. The code follows the decided readings
+(`Arbiter = "probe"`, `ResumeNewest`, `SaveAtStop`, `PreferPrevious`).
 
 | Ticket | Model |
 | --- | --- |
@@ -51,6 +57,8 @@ named in the table below; the variant constants keep the other readings checkabl
 | `msgs` | Messages on the wire. A handler may take one late, more than once, or never | |
 | `save` | Version of the group's newest auto-save (shared storage) | "Grid group auto-saves" |
 | `hi` | History: the newest version that still exists somewhere it can be resumed from | |
+| `reg.owner` = `Offline`, `reg.unl` | An offline unit (no node simulates it, its state is the auto-save) and the unloads placement asked for | SE-2880 |
+| `role` = `parked`, `flip` = [`att` unload, `phase` "parked"] | An owner that parked the unit for an unload, with the grids closed, until the Registry decides | SE-2880 |
 
 ## Actions
 
@@ -58,6 +66,7 @@ named in the table below; the variant constants keep the other readings checkabl
 | --- | --- | --- |
 | `Tick`, `AutoSave` | The owner simulates (and streams deltas when it holds a grant), and saves | |
 | `RegGrant` | Placement grants the next epoch to a target; the grant is only a permission | "Prepared flip and link loss" |
+| `RegWithdraw` | Placement withdraws a pending grant: the Registry probes the target as in a recovery (`Withdraw` switch) | (SE-2851) |
 | `RegResendGrant` | The Registry repeats the grant until the source takes it or gives it back | Decision 4 |
 | `OnGrant` | The source takes the grant once and sends the snapshot | "Pre-sync" |
 | `OnDelta` | The target's shadow applies the snapshot and the deltas | "The flip", step 1 |
@@ -73,6 +82,93 @@ named in the table below; the variant constants keep the other readings checkabl
 | `OnDecision`, `RegResend` | A node acts on a newer owner decision; the Registry repeats a lost one to the owner | |
 | `Lose` | A link drop loses a message | "Lost announcement, lost ack, link drop at each step" |
 | `Crash`, `RegLost`, `RegReassign` | A node is lost; the Registry declares it once its lease lapsed and gives its group to another node | "Node loss", decision 2 |
+| `RegUnload`, `OnUnload` | Placement unloads the unit; the owner parks it unless it is in a flip | SE-2880 |
+| `ParkSave`, `Offer` | The parked owner saves its final state, then offers the unit with the saved version | SE-2880 |
+| `RegOnOffer`, `OnRefuse` | The Registry takes the unit offline from its owner with no grant pending and a save at least as new, else refuses; a refused owner simulates on | SE-2880 |
+| `RegLoad` | Demand loads an offline unit on a node at a new epoch; it resumes from the save | SE-2880 |
+
+## Code
+
+The Registry's side is `ClusterRegistry/UnitOwnership.cs` (`GatewayRegistry`, one owner row per unit in
+`RegistryState.Units`, written through like the partition rows), with a self-test section per action in
+`ClusterRegistry/UnitOwnershipSelfTest.cs` (`dotnet run --project ClusterRegistry -- --self-test unit-...`). The
+node's side is `Shared/Cluster/UnitNodeState.cs`, checked by `Test/GhostGrids/GhostGridsChecks.csproj`. Messages travel
+in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `ClusterRegistry/DirectGateway.cs`).
+
+| Model | Code |
+| --- | --- |
+| `reg.owner`, `reg.ep`, `reg.prev`, `reg.next` | `UnitRow.Owner`, `Epoch`, `Previous`, `Next`. A node is a `UnitNode` (name and node epoch) |
+| `reg.grant` | `UnitRow.Grant` (`UnitGrant`: target and epoch) |
+| `reg.rec` | `UnitRow.Probing` |
+| `reg.lost` | `UnitNodeLost`: the node's registration is Dead, retired (Empty, which the launcher stops), gone, or under a newer node epoch |
+| `Dec` messages in `msgs` | `UnitRow.Tell` (`UnitTell`), repeated in the node's heartbeat answers until its report says `Handled` |
+| `grant`, `probe` messages | `UnitMessage` `grant` to the owner and `probe` to the target, in every heartbeat answer while pending |
+| `started`, `query`, `abandon`, `answer` messages | `UnitReport.Role` = `sim` at the grant's epoch, `Query`, `Abandoned`, `Answer` |
+| Init (`First` owns at epoch 1) | `GatewayRegistry.CreateUnit` |
+| `RegGrant` | `GatewayRegistry.GrantUnit` |
+| `RegResendGrant`, `RegReprobe`, `RegResend` | `UnitMessagesFor`, called by `UnitHeartbeat` |
+| `RegOnAbandon`, `RegOnStarted`, `RegOnAnswer`, `RegOnQuery` | `OnUnitReport` |
+| `Commit`, `SetOwner` | `Commit`, `SetUnitOwner` |
+| `RegLost`, `RegReassign` | `ReconcileUnits`, from the lease sweep (`ExpireLeases`); `ReassignTarget` picks the owner before the last flip, else the live node with the fewest units |
+| `seen`, `refused`, `uep`, `role`, `flip` | `UnitNodeState.Seen`, `Refused`, `Epoch`, `Role`, `FlipGrant` and `FlipTarget` |
+| `OnDecision`, `OnGrant`, `OnProbe`, `Abandon` | `UnitNodeState.OnDecision`, `OnGrant`, `OnProbe`, `Abandon`; `Apply` takes a heartbeat answer |
+| The guards of `OnDelta` and `OnEnd` | `UnitNodeState.MayShadow`, `MayStart` |
+| `Report` | `UnitNodeState.Report`: a simulating node reports its role on every heartbeat |
+| `RegWithdraw` | `GatewayRegistry.WithdrawUnit` (`POST /registry/units/withdraw`): placement withdraws a pending grant by probing its target |
+| `Tick` with a grant (the deltas) | `GhostGrids.TickShadows` and `SendShadow` (SE-2851): the owner streams the unit's states to the grant's target, started and stopped by `UnitService.Reconcile` |
+| `OnDelta` | `GhostGrids.ApplyShadow`, guarded by `UnitNodeState.OnDelta` (through `UnitService.OnShadowState`) |
+| `AutoSave`, `save` | `GhostGrids.TickUnitSaves` writes `POST /registry/units/save`; `GatewayRegistry.SaveUnit` keeps the newest stamp, from the owner or the owner before the last flip. SE-2893: the owner skips or defers periodic saves (unchanged unit, budget); `AutoSave` has no fairness, so the model already allows any save to be left out |
+| `ver` | The state's stamp: wall-time ticks, raised above every stamp the node has seen (`GhostGrids.NextStamp`, `SeenStamp`) |
+| `Announce` | `GhostGrids.TickFlips` and `SendAnnounce` (SE-2852, `Shared/Cluster/GhostGrids.Flip.cs`): T is `flip.leadMs` ahead in wall time |
+| `OnAnnounce` | `GhostGrids.OnAnnounce` (`POST /cluster/ghost-announce`), guarded by `UnitNodeState.MayAck` |
+| `OnAck` | The announcement's answer, kept only for its own attempt (`FlipState.Acked`) |
+| `AtT` | `TickFlips` at T: `StopUnit` with the ack (`UnitNodeState.Stop`), else the next attempt |
+| `Abandon` | `TickFlips` after `flip.attempts` announcements: `UnitNodeState.Abandon` |
+| `end` message | `SendEnd`: the final state on the shadow stream with the end marker, repeated until the target answers |
+| `OnEnd` | `GhostGrids.ApplyShadow` with the end marker: `UnitNodeState.OnEnd`, then `StartFromShadow` |
+| `StopSave`, `MayDrop` | `StopUnit` writes the final state as the auto-save; `GhostGrids.StoppedSaved` is the `mayDrop` of `OnDecision` |
+| `OnStarted` | The end marker's answer (`started`), then `UnitNodeState.OnStarted` in `TickFlips` |
+| `Query` | `UnitService.SetQuery`: a stopped owner without "started", a shadow without a state or end marker, after `flip.queryMs` |
+| `Resume` | `GhostGrids.ReconcileUnit` and `Resume`: the newest of the stopped copy, the shadow and the Registry's auto-save, by stamp; once the node serves (`TickFlips` retries a unit it owns but holds no grids of) |
+| `role` = `sim` | The unit's grids are simulated entities on the node (`GhostGrids.Materialize`, or SE-2916 `StartInPlace` from the shadow's entities); every other role closes them or, at T, turns them into ghosts that are not simulated (`ToGhosts`) |
+| `reg.owner` = `Offline`, `reg.unl` | `UnitRow.Offline` (`Owner` is `GatewayRegistry.OfflineOwner`), `Unload` (pending, 0 without) and `Unloads` |
+| `RegUnload`, `RegLoad` | `GatewayRegistry.UnloadUnit`, `LoadUnit` (`POST /registry/units/unload`, `/load`) |
+| `unload`, `refuse` messages | `UnitMessage` `unload` (repeated while pending) and `refuse`, with the unload's `Number` |
+| `offer` message | `UnitReport.Offer` (`UnitOffer`: the unload and the saved stamp), on every heartbeat while parked and saved |
+| `RegOnOffer` | `GatewayRegistry.OnOffer`, from `OnUnitReport` |
+| `OnUnload`, `OnRefuse`, `ParkSave` | `UnitNodeState.Park`, `OnRefuse`, `OnParkSaved`; `GhostGrids.ParkUnit`, `ThawUnit`, `SaveParked` (`Shared/Cluster/GhostGrids.Offline.cs`) |
+| `MayDrop` while parked | `GhostGrids.ParkedSaved` |
+
+Where the code differs from the model:
+
+- A decision is repeated only until the node reports it handled, acted on or ignored as outdated. The model keeps
+  every message on the wire for good, so a handled decision could still arrive again; a node ignores it then (it is
+  not newer than `seen`, or it names the node from before its grant), so dropping it removes only steps that change
+  nothing.
+- The Registry learns of a lost node from its lease sweep, once a second, instead of once per node: `ReconcileUnits`
+  applies `RegLost` to every row whose grant target or owner is lost, and `RegReassign` in the same pass. Both are
+  idempotent: a cleared grant or a set probe is not changed again.
+- A node's role changes the grids it holds: `sim` simulates them, `stopped` holds the final state with the grids closed,
+  `shadow` and `ghost` hold copies that are never simulated. A unit's grids leave the partitions (`UnitService.IsUnitGrid`
+  in the partition census), so no partition save or recovery holds a second copy; the model has no partitions.
+- A node resumes a unit it owns only while it serves: the node's startup clean-up drops grids built before that, and
+  `TickFlips` resumes the unit afterwards. A unit whose grids this node held live at its epoch and that are gone since
+  (a player deleted them) is not brought back from a copy; the model has no deletion.
+- The owner announces only while no player sits in the unit (the relay doesn't move a player's input yet). The model's
+  `Announce` may happen at any time, so a delayed one is one of its traces.
+- `RegWithdraw` is not in the plan: placement may take back a grant it no longer wants, for example when the target
+  is gone from the area. It probes the target like a recovery, so the target's answer decides as in `RegOnAnswer`;
+  the model has it in the validated configurations (`Withdraw = TRUE`). It has no fairness: placement may never
+  withdraw.
+- An offline unit's save also holds its offline profiles, and a load credits the interval offline (Concealment's
+  compensation). The model has no simulated time while offline: `ver` does not move.
+- Placement (SE-2881, `ClusterRegistry/UnitPlacement.cs`) only takes the model's placement actions: `RegLoad`,
+  `RegGrant`, `RegWithdraw` and `RegUnload`, which the model lets happen at any time, so its rule needs no model of
+  its own.
+- `RegUnload` is placement's and has no fairness, like `RegWithdraw`. A grant drops a pending unload, so the owner
+  never meets both; the model lets both exist and has the owner refuse to park in a flip.
+- A restarted node process registers under a new node epoch and counts as lost for the rows that name its old one,
+  as the model's lost node that never comes back. It gets a unit again only by a new decision.
 
 ## Simplifications and assumptions
 
@@ -88,8 +184,8 @@ named in the table below; the variant constants keep the other readings checkabl
   Registry's answer when the owner does not report the unit).
 - Clients, the relay's input switch and the skipped link delay of sim time are left out; they do
   not change who simulates.
-- A grant is revoked only by the source (`Abandon`) or by a recovery. Placement does not take a grant
-  back by itself.
+- A grant is revoked by the source (`Abandon`), by a recovery, or by placement (`RegWithdraw`), which
+  goes through the same probe as a recovery.
 
 ## Properties
 
@@ -102,25 +198,36 @@ named in the table below; the variant constants keep the other readings checkabl
 | L1 | `KeepsSimulating` | Once failures stop, the group is simulated again: no lost group, no group frozen for good |
 | L2 | `StopResolves` | A stopped source does not hold the final state for good |
 | L3 | `GrantSettles` | Every grant is used or given back |
+| S5 | `OfflineNone` | No node simulates an offline unit |
+| L4 | `ParkResolves` | A parked owner does not stay parked for good: the unit goes offline or is simulated again |
 
 ## Runs
 
 Three nodes in every run. Constants in the order ticks, grants, attempts, losses, crashes; the
-switches are `probe`, `ResumeNewest`, `SaveAtStop` and `PreferPrevious` on unless named. On sirius
-(Linux, 2026-12-18), 6 workers and 8 GB heap for the `ci` runs.
+switches are `probe`, `ResumeNewest`, `SaveAtStop`, `PreferPrevious` and `Withdraw` on unless named
+(`Withdraw` is off in the five plan configurations that are expected to fail). On sirius
+(Linux, 2026-12-19), `check.sh GhostFlip --all` with 8 workers and a 16 GB heap. The `OfflineUnits` rows ran
+on other Linux hosts the same day: the CI ones with CI's 4 workers and 6 GB heap, `ValidatedOfflineFull` with 14
+workers.
 
 | Configuration | Constants | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `Validated` | 2, 1, 2, 1, 1 | S1 to S4 hold | 45,391,439, 10,693,200 | 123 s |
-| `ValidatedLive` | 0, 1, 1, 1, 1 | L1 to L3 hold | 926,049, 257,400 | 43 s |
-| `PlanGrantee` | 2, 1, 2, 2, 1; `Arbiter = "grantee"`, the other switches off | S1 violated | 6,498, 2,465 | 1 s |
-| `PlanRow` | same; `Arbiter = "row"` | S1 violated | 620,408, 153,116 | 5 s |
-| `ResumeOwnCopy` | 2, 1, 2, 2, 1; `ResumeNewest = FALSE` | S4 violated | 2,569,809, 560,085 | 5 s |
-| `DropAtStart` | 2, 1, 2, 2, 1; `SaveAtStop = FALSE` | S4 violated | 1,487,159, 331,864 | 4 s |
-| `AnyNodeOnLoss` | 2, 1, 2, 2, 1; `PreferPrevious = FALSE` | S4 violated | 3,306,970, 715,774 | 6 s |
-| `ValidatedTwoLosses` (manual) | 2, 1, 2, 2, 1 | S1 to S4 hold | 310,078,663, 57,236,392 | 919 s (4 workers, 10 GB) |
-| `ValidatedTwoGrantsNoLoss` (manual) | 1, 2, 1, 0, 1 | S1 to S4 hold | 401,531,453, 105,446,744 | 686 s (10 workers, 16 GB) |
-| `ValidatedLiveTwoAttempts` (manual) | 1, 1, 2, 1, 1 | L1 to L3 hold | 21,369,393, 5,304,760 | 1891 s (4 workers, 10 GB) |
+| `Validated` | 2, 1, 2, 1, 1 | S1 to S4 hold | 60,633,705, 13,974,304 | 76 s |
+| `ValidatedLive` | 0, 1, 1, 1, 1 | L1 to L3 hold | 1,316,069, 359,184 | 30 s |
+| `PlanGrantee` | 2, 1, 2, 2, 1; `Arbiter = "grantee"`, the other switches off | S1 violated | 8,930, 3,343 | 1 s |
+| `PlanRow` | same; `Arbiter = "row"` | S1 violated | 574,609, 144,807 | 1 s |
+| `ResumeOwnCopy` | 2, 1, 2, 2, 1; `ResumeNewest = FALSE` | S4 violated | 2,785,086, 608,804 | 4 s |
+| `DropAtStart` | 2, 1, 2, 2, 1; `SaveAtStop = FALSE` | S4 violated | 1,802,408, 405,319 | 2 s |
+| `AnyNodeOnLoss` | 2, 1, 2, 2, 1; `PreferPrevious = FALSE` | S4 violated | 3,947,773, 847,961 | 4 s |
+| `ValidatedTwoLosses` (manual) | 2, 1, 2, 2, 1 | S1 to S4 hold | 392,337,049, 71,159,632 | 434 s |
+| `ValidatedTwoGrantsNoLoss` (manual) | 1, 2, 1, 0, 1 | S1 to S4 hold | 551,365,347, 146,367,016 | 1140 s |
+| `ValidatedLiveTwoAttempts` (manual) | 1, 1, 2, 1, 1 | L1 to L3 hold | 28,796,649, 6,982,408 | 911 s |
+| `ValidatedOffline` | 1, 1, 1, 1, 0; `OfflineUnits`, 1 unload | S1 to S5 hold | 45,610,273, 9,087,152 | 134 s |
+| `ValidatedOfflineCrash` | 1, 1, 1, 0, 1; `OfflineUnits`, 1 unload | S1 to S5 hold | 43,345,149, 12,409,560 | 164 s |
+| `ValidatedOfflineLive` | 0, 1, 1, 0, 0; `OfflineUnits`, 1 unload | L1 to L4 hold | 771,309, 222,376 | 83 s |
+| `ValidatedOfflineFull` (manual) | 1, 1, 1, 1, 1; `OfflineUnits`, 1 unload | S1 to S5 hold | 819,690,075, 172,635,472 | 1249 s |
+| `ValidatedOfflineLiveCrash` (manual) | 0, 1, 1, 0, 1; `OfflineUnits`, 1 unload | L1 to L4 hold | 12,103,091, 3,612,056 | 1029 s (8 workers) |
+| `ValidatedOfflineTwoUnloads` (manual) | 2, 1, 1, 1, 1; `OfflineUnits`, 2 unloads | not finished: over 326M distinct states after 42 min on 8 workers | | |
 
 Two grants with a lost message do not finish in an hour and have no configuration. Stopped by
 their time limit without a violation: 2, 2, 2, 1, 1 after 444 million distinct states (depth 26,
@@ -131,8 +238,15 @@ switch carries.
 
 ## Findings
 
-All found on 2026-12-18. The design has no code, so there are no tickets; the
-decisions are logged on [SE-2837](https://tasks.cometworks.se/tasks/SE-2837).
+All found on 2026-12-18, before the code; the decisions are logged on
+[SE-2837](https://tasks.cometworks.se/tasks/SE-2837). The Registry's half of each is a self-test section of
+[SE-2850](https://tasks.cometworks.se/tasks/SE-2850) (findings 1 and 6: `unit-query-probes`, `unit-answer-*`; 2:
+`unit-reassign`; 4: the repeated grant, probe, decision and start in `unit-grant`, `unit-query-probes`,
+`unit-decision-handled`, `unit-started`) and the node's guards are in `GhostGridsChecks` (finding 5). The rig cases
+are `Test/flip_scenario.py` (P2-UNIT-FLIP, [SE-2852](https://tasks.cometworks.se/tasks/SE-2852)): finding 1 is
+`cut-after-stop` (the probe's "not started" binds the target, the owner resumes) and `cut-before-started`; findings 2
+and 3 are `kill-target` and `kill-after-t` (resume from the newest copy); finding 4 is `late-ack` and `cut-before-t` (the
+grant is given back) and `kill-presync`; finding 5 is `two-flips` with the Registry's answers delayed.
 
 1. **Two owners after a recovery (S1), either reading of the plan.**
    - The Registry names the grant's target (`PlanGrantee`): the ack is late, so the source keeps the
@@ -172,5 +286,3 @@ decisions are logged on [SE-2837](https://tasks.cometworks.se/tasks/SE-2837).
    decision 2 applies (`RegOnAnswer`, `RegReassign`).
 
 Findings 5 and 6 refine decisions 1 to 3 and were not asked separately.
-
-A model finding still needs a rig test once the code exists (workspace `AGENTS.md`).

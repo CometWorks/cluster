@@ -618,6 +618,9 @@ internal sealed class PartitionManager
                 !emptied.Members.Any(member =>
                     m_movedOut.Contains(member)
                     || MyEntities.TryGetEntityById(member, out MyEntity alive)
+                        // SE-2852: a member that became a unit's grid left the partition as if destroyed: the
+                        // partition's save must stop holding it.
+                        && !UnitService.IsUnitGrid(member)
                         && alive.Save
                         && !alive.MarkedForClose
                         && !alive.Closed
@@ -822,7 +825,7 @@ internal sealed class PartitionManager
             .GetEntities()
             .Where(IsMember)
             .ToDictionary(entity => entity.EntityId);
-        long[] all = members.Distinct().ToArray();
+        long[] all = members.Distinct().Where(member => !UnitService.IsUnitGrid(member)).ToArray();
         HashSet<long> set = all.Where(entities.ContainsKey).ToHashSet();
         // Members the loader says belong here but the census cannot see yet are PINNED, not
         // dropped: a big grid from a partition save spends over a minute in the parallel entity
@@ -1973,9 +1976,11 @@ internal sealed class PartitionManager
     internal static bool IsLoose(MyEntity entity) =>
         entity is MyFloatingObject or MyMeteor or MyMissile;
 
+    // SE-2852: a unit's grids are simulated by the unit's owner, not by a partition (UnitService.IsUnitGrid).
     private static bool IsMember(MyEntity entity) =>
         entity.Save
         && !entity.MarkedForClose
+        && !UnitService.IsUnitGrid(entity.EntityId)
         && entity
             is MyCubeGrid
                 or MyCharacter

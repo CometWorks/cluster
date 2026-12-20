@@ -95,6 +95,10 @@ internal static class DeltaClassifier
         "PilotJetpackEnabled",
         "OxygenLevel",
         "IsMaster",
+        // SE-2851: a programmable block's script state, which the shadow stream sees change on a grid that runs scripts.
+        "Storage",
+        "Program",
+        "DefaultRunArgument",
     };
     private static readonly HashSet<string> EntityScalars = new HashSet<string>
     {

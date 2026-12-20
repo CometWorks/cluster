@@ -62,11 +62,15 @@ internal static class TestRoutes
                 )
         );
         TrashRoutes.Register();
+        GhostBenchRoutes.Register();
         LooseRoutes.Register();
         ShipAntennaTestRoutes.Register();
         MovedRoutes.Register();
         CommandFloodRoutes.Register();
         PbTestHarness.Register();
+        ShadowTestHarness.Register();
+        PenetrationProbeRoutes.Register(); // SE-2906 penetration queries and empty model hulls
+        GhostHitTestHarness.Register();
         GpsTestRoutes.Register(); // #1405 GPS requests and table digests per node
         DuplicateTestHarness.Register();
         PluginStorageRoutes.Register();
@@ -92,6 +96,7 @@ internal static class TestRoutes
         PanelTestRoutes.Register(); // SE-1133 maintenance panels open across a handover
         DriftTestRoutes.Register(); // SE-1152..1155 benign drift the round-trip gate rejected
         BotShipTestRoutes.Register(); // SE-1316 bot identities and a seated pilot for the bot ship cleanup
+        UnitRespawnTestRoutes.Register(); // SE-2911 a respawn at a unit's medical room
         BlueprintTestRoutes.Register(); // T-0401 parked ship pastes (Visitor Ion) for the Add bench
         BlockCoverageHarness.Register(); // SE1-0163 one fixture per vanilla functional block type
         ContractConfirmHoldRoutes.Register();

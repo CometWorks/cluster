@@ -76,6 +76,10 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   (never seen and unowned, recovering, owned by a node that did not report, or new since the pass). The World
   Authority's `VoxelResetService` polls it every `voxelReset.scanSeconds`, resets nothing while it is incomplete or
   the pass is over 120 s old, and logs a `voxel_reset status` line every `voxelReset.statusSeconds`.
+- **Units** (SE-2850, SE-2851): `GET /registry/units` answers the unit owner rows; `POST /registry/units/create?unit=&node=`,
+  `/grant?unit=&target=` and `/withdraw?unit=` are placement's and the tests'. `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=`
+  stores a unit's auto-save, `GET /registry/units/save?unit=` answers its body with the stamp in `X-Unit-Stamp`. See
+  `Docs/GhostGrids.md`.
 - **Voxel resets** (SE-1706): `GET /registry/voxel-resets` answers `{storage: unixSeconds}`, the newest reset of any
   cube of each voxel storage (an asteroid resets whole, a planet by 64 m cubes). The World Authority posts the same
   shape from its ledger (`POST`, merged by the newest value) after its resets and every `voxelReset.statusSeconds`, so

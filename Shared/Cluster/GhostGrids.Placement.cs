@@ -1,0 +1,96 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using Sandbox.Game.Entities;
+using VRageMath;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// SE-2881: what placement needs to know of a unit this node simulates: where it is and whether a player sits in it.
+/// Measured on the game thread once a second; the heartbeat reports it (<see cref="UnitService.Reports"/>). SE-2899:
+/// and whether it is fast, by the same rule as a fast partition member (T-0292, <see cref="FastMotionTracker"/>:
+/// displacement between the once-a-second samples, over fast.enterMps): a player in a fast unit wakes no other unit.
+/// </summary>
+internal static partial class GhostGrids
+{
+    internal readonly record struct UnitPlace(
+        double X,
+        double Y,
+        double Z,
+        double Radius,
+        bool Aboard,
+        bool Fast,
+        double Speed,
+        double LoadUs
+    );
+
+    private static readonly ConcurrentDictionary<long, UnitPlace> Places = new();
+    private static long m_nextPlaceMs;
+    private static readonly FastMotionTracker UnitMotion = new FastMotionTracker();
+
+    /// <summary>SE-2917: a unit's measured sim load, us/s: the partition report's per-member cost (game-thread update
+    /// time and physics share, ~10 s EMA) summed over its grids. 0 before the first sample.</summary>
+    private static double UnitLoadUs(long unit)
+    {
+        if (
+            AppDomain.CurrentDomain.GetData(PartitionManager.GridCostSlot)
+            is not Func<long, double> cost
+        )
+            return 0;
+        double sum = 0;
+        foreach (MyCubeGrid grid in UnitGrids(unit))
+            sum += Math.Max(0, cost(grid.EntityId));
+        return sum;
+    }
+
+    /// <summary>Any thread: the last measured place of a unit simulated here.</summary>
+    internal static UnitPlace? PlaceOf(long unit) =>
+        Places.TryGetValue(unit, out UnitPlace place) ? place : null;
+
+    /// <summary>Game thread, from <see cref="TickFlips"/>.</summary>
+    private static void TickPlaces(long nowMs)
+    {
+        if (nowMs < m_nextPlaceMs)
+            return;
+        m_nextPlaceMs = nowMs + 1000;
+        HashSet<long> simulated = new HashSet<long>();
+        Dictionary<long, BoundingSphereD> spheres = new Dictionary<long, BoundingSphereD>();
+        foreach ((long unit, long _) in UnitService.Owned())
+        {
+            List<MyCubeGrid> grids = UnitGrids(unit);
+            if (grids.Count == 0)
+                continue;
+            BoundingSphereD sphere = grids[0].PositionComp.WorldVolume;
+            for (int i = 1; i < grids.Count; i++)
+                sphere = sphere.Include(grids[i].PositionComp.WorldVolume);
+            spheres[unit] = sphere;
+        }
+        // The unit's first grid, not the sphere's center: a grid joining or leaving moves the center, not the grid.
+        UnitMotion.Sample(
+            spheres.Keys.Select(unit => new KeyValuePair<long, Vector3D>(
+                unit,
+                UnitGrids(unit)[0].PositionComp.GetPosition()
+            )),
+            nowMs / 1000.0
+        );
+        foreach ((long unit, BoundingSphereD sphere) in spheres)
+        {
+            Places[unit] = new UnitPlace(
+                sphere.Center.X,
+                sphere.Center.Y,
+                sphere.Center.Z,
+                sphere.Radius,
+                Aboard(unit),
+                UnitMotion.IsFast(unit),
+                UnitMotion.SpeedOf(unit),
+                UnitLoadUs(unit)
+            );
+            simulated.Add(unit);
+        }
+        foreach (long unit in Places.Keys)
+            if (!simulated.Contains(unit))
+                Places.TryRemove(unit, out _);
+    }
+}

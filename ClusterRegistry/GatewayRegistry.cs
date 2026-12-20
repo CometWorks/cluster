@@ -710,7 +710,13 @@ internal sealed partial class GatewayRegistry : IDisposable
         try
         {
             if (_store.HasState())
+            {
                 _state = _store.Load<RegistryState>();
+                if (_state.UnitFormat > UnitFormatKnown)
+                    throw new InvalidOperationException(
+                        $"The registry is in unit format {_state.UnitFormat}; this build knows up to {UnitFormatKnown}"
+                    );
+            }
             else
             {
                 // First start on this build over an old-format registry (or a fresh one): the legacy
@@ -2612,6 +2618,9 @@ internal sealed partial class GatewayRegistry : IDisposable
             long offlineRevision = _state.OfflineRevision;
             SettleOfflineRows(now);
             AuditInvariants(now);
+            bool units = ReconcileUnits();
+            if (units)
+                PersistOwnership();
             if (
                 dead.Count != 0
                 || expired.Length != 0
@@ -9300,6 +9309,7 @@ internal sealed partial class GatewayRegistry : IDisposable
     private void NormalizeState()
     {
         _state.PluginStore.Validate();
+        DropMovedRespawnPoints();
         _state.NodeControl ??= new();
         _state.NodeHistory ??= [];
         // SE-2367: absent in older states; a loaded dictionary has the default comparer.
@@ -10002,6 +10012,12 @@ internal sealed partial class GatewayRegistry : IDisposable
         public Dictionary<string, VoxelJournalRegistration> VoxelJournals { get; set; } = [];
         public Dictionary<string, VoxelReplicaRegistration> VoxelReplicas { get; set; } = [];
         public TrackedDictionary<string, HandoverRecord> Handovers { get; set; } = [];
+
+        /// <summary>SE-2850: the owner row of each unit, by unit id (UnitOwnership.cs).</summary>
+        public TrackedDictionary<long, UnitRow> Units { get; set; } = [];
+
+        /// <summary>SE-2851: the newest auto-save of each unit (UnitOwnership.cs).</summary>
+        public TrackedDictionary<long, UnitSave> UnitSaves { get; set; } = [];
         public Dictionary<ulong, HandoverBlockRecord> HandoverBlocks { get; set; } = [];
         public TrackedList<LineageRecord> Lineage { get; set; } = [];
         public List<SnapshotRegistration> Snapshots { get; set; } = [];
@@ -10022,6 +10038,10 @@ internal sealed partial class GatewayRegistry : IDisposable
         public DateTimeOffset? ShutdownStarted { get; set; }
         public ShutdownMarker? CleanShutdown { get; set; }
         public ShutdownMarker? LastShutdown { get; set; }
+
+        /// <summary>SE-2882: the world's storage format; 1 once its grids were converted into offline units
+        /// (<see cref="UnitFormatKnown"/>). A build that knows a lower format refuses to open the registry.</summary>
+        public int UnitFormat { get; set; }
         public Dictionary<string, NodeSlotPlan> NodePlan { get; set; } = [];
         public Dictionary<string, AdminOperationRecord> AdminOperations { get; set; } = [];
 

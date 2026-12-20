@@ -1,0 +1,554 @@
+using System;
+using System.Linq;
+using System.Net;
+using ClusterPlugin;
+using Sandbox.Common.ObjectBuilders;
+using Sandbox.Game;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Cube;
+using VRage;
+using VRage.Game;
+using VRage.Game.Entity;
+using VRage.ObjectBuilders;
+using VRage.ObjectBuilders.Private;
+using VRageMath;
+
+namespace ClusterTestPlugin;
+
+/// <summary>
+/// SE-2851 test seam (shadow_scenario.py): a station whose state changes all the time. Its programmable block runs every
+/// 10 ticks: it moves a few items from one cargo container to the other through a conveyor junction, writes its run
+/// count to Storage and to its custom data. Batteries power it.
+/// </summary>
+internal static class ShadowTestHarness
+{
+    private const string Script =
+        @"int n;
+public Program() { int.TryParse(Storage, out n); Runtime.UpdateFrequency = UpdateFrequency.Update10; }
+public void Main(string argument, UpdateType updateSource) {
+    n++;
+    var a = GridTerminalSystem.GetBlockWithName(""shadow-a"") as IMyCargoContainer;
+    var b = GridTerminalSystem.GetBlockWithName(""shadow-b"") as IMyCargoContainer;
+    if (a != null && b != null) {
+        var from = (n / 30) % 2 == 0 ? a : b;
+        var to = from == a ? b : a;
+        var inv = from.GetInventory(0);
+        if (inv.ItemCount > 0) inv.TransferItemTo(to.GetInventory(0), 0, null, true, 1 + n % 5);
+    }
+    Storage = n.ToString();
+    Me.CustomData = ""n="" + n;
+}";
+
+    public static void Register()
+    {
+        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1] -> {grid[, medbay]}
+        TestRoutes.Add(
+            "POST",
+            "/shadow-test-spawn",
+            context =>
+            {
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                long owner = long.Parse(TestRoutes.Query(context, "owner", "0"));
+                bool rotor = TestRoutes.Query(context, "rotor", "0") == "1";
+                bool pb = TestRoutes.Query(context, "pb", "1") == "1";
+                bool isStatic = TestRoutes.Query(context, "static", "1") == "1";
+                bool medbay = TestRoutes.Query(context, "medbay", "0") == "1";
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Spawn(at, owner, rotor, pb, isStatic, medbay))
+                );
+            }
+        );
+        // POST /shadow-test-cargo?grids=1,2,3&kg= (SE-2893): adds stone to each station's shadow-a container, a change
+        // the unit's save fingerprint sees.
+        TestRoutes.Add(
+            "POST",
+            "/shadow-test-cargo",
+            context =>
+            {
+                long[] grids = TestRoutes
+                    .Query(context, "grids", "")
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(long.Parse)
+                    .ToArray();
+                int kg = int.Parse(TestRoutes.Query(context, "kg", "10"));
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        int added = 0;
+                        foreach (long id in grids)
+                            if (MyEntities.GetEntityById(id) is MyCubeGrid grid)
+                            {
+                                grid.GetFatBlocks<MyCargoContainer>()
+                                    .First(block => block.CustomName.ToString() == "shadow-a")
+                                    .GetInventory(0)
+                                    .AddItems(
+                                        kg,
+                                        new MyObjectBuilder_Ore { SubtypeName = "Stone" }
+                                    );
+                                added++;
+                            }
+                        return new { added };
+                    })
+                );
+            }
+        );
+        // POST /unit-fault?announce=&ack=&end=&started=&ackDelayMs=&cut=&messageDelayMs=&peerDelayMs=&holdOffer= (SE-2852, SE-2854, SE-2880): drops to make on this node, a held
+        // ack and a cut link to the other nodes; each one given replaces what it was.
+        TestRoutes.Add(
+            "POST",
+            "/unit-fault",
+            context =>
+            {
+                static void Set(HttpListenerContext c, string name, ref int field)
+                {
+                    if (c.Request.QueryString[name] is { } value)
+                        System.Threading.Volatile.Write(ref field, int.Parse(value));
+                }
+                Set(context, "announce", ref UnitFaults.DropAnnounce);
+                Set(context, "ack", ref UnitFaults.DropAck);
+                Set(context, "end", ref UnitFaults.DropEnd);
+                Set(context, "started", ref UnitFaults.DropStarted);
+                Set(context, "ackDelayMs", ref UnitFaults.AckDelayMs);
+                Set(context, "cut", ref UnitFaults.Cut);
+                Set(context, "messageDelayMs", ref UnitFaults.MessageDelayMs);
+                Set(context, "peerDelayMs", ref UnitFaults.PeerDelayMs);
+                Set(context, "holdOffer", ref UnitFaults.HoldOffer);
+                TestRoutes.Json(
+                    context,
+                    200,
+                    new
+                    {
+                        announce = UnitFaults.DropAnnounce,
+                        ack = UnitFaults.DropAck,
+                        end = UnitFaults.DropEnd,
+                        started = UnitFaults.DropStarted,
+                        ackDelayMs = UnitFaults.AckDelayMs,
+                        cut = UnitFaults.Cut,
+                        messageDelayMs = UnitFaults.MessageDelayMs,
+                        peerDelayMs = UnitFaults.PeerDelayMs,
+                        holdOffer = UnitFaults.HoldOffer,
+                    }
+                );
+            }
+        );
+        // POST /shadow-test-toggle?grids=1,2,3 (SE-2893): turns each station's shadow-battery-0 off or back on, a setting
+        // change the unit's save watch sees.
+        TestRoutes.Add(
+            "POST",
+            "/shadow-test-toggle",
+            context =>
+            {
+                long[] grids = TestRoutes
+                    .Query(context, "grids", "")
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(long.Parse)
+                    .ToArray();
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        int toggled = 0;
+                        foreach (long id in grids)
+                            if (MyEntities.GetEntityById(id) is MyCubeGrid grid)
+                            {
+                                MyFunctionalBlock battery = grid.GetFatBlocks<MyFunctionalBlock>()
+                                    .First(block =>
+                                        block.CustomName.ToString() == "shadow-battery-0"
+                                    );
+                                battery.Enabled = !battery.Enabled;
+                                toggled++;
+                            }
+                        return new { toggled };
+                    })
+                );
+            }
+        );
+        // POST /shadow-test-pile?x=&y=&z=&count= -> {grids} (SE-2898): a row of one-block ships along +x, each touching the
+        // next, a resting pile once /shadow-test-sleep put it to sleep.
+        TestRoutes.Add(
+            "POST",
+            "/shadow-test-pile",
+            context =>
+            {
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                int count = int.Parse(TestRoutes.Query(context, "count", "10"));
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        new
+                        {
+                            grids = Enumerable
+                                .Range(0, count)
+                                .Select(i => PileBlock(at + new Vector3D(i * 2.5, 0, 0)))
+                                .ToArray(),
+                        }
+                    )
+                );
+            }
+        );
+        // POST /shadow-test-sleep?grids= (SE-2898): puts the grids' bodies to sleep now.
+        TestRoutes.Add(
+            "POST",
+            "/shadow-test-sleep",
+            context =>
+            {
+                long[] grids = GridList(context);
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        int slept = 0;
+                        foreach (MyCubeGrid grid in Bodies(grids))
+                        {
+                            grid.Physics.HavokWorld?.DeactivateSimulationIslandRigidBodies(
+                                grid.Physics.RigidBody
+                            );
+                            slept++;
+                        }
+                        return new { slept };
+                    })
+                );
+            }
+        );
+        // POST /shadow-test-push?grids=&mps= (SE-2913): gives the grids a velocity along +x, which wakes them.
+        TestRoutes.Add(
+            "POST",
+            "/shadow-test-push",
+            context =>
+            {
+                long[] grids = GridList(context);
+                float mps = (float)TestRoutes.Double(context, "mps");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        int pushed = 0;
+                        foreach (MyCubeGrid grid in Bodies(grids))
+                        {
+                            grid.Physics.LinearVelocity = new Vector3(mps, 0, 0);
+                            pushed++;
+                        }
+                        return new { pushed };
+                    })
+                );
+            }
+        );
+        // GET /shadow-test-awake?grids= -> {live, awake, positions} (SE-2898): how many of the grids have an awake body.
+        TestRoutes.Add(
+            "GET",
+            "/shadow-test-awake",
+            context =>
+            {
+                long[] grids = GridList(context);
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        MyCubeGrid[] live = Bodies(grids).ToArray();
+                        return new
+                        {
+                            live = live.Length,
+                            awake = live.Count(grid => grid.Physics.RigidBody.IsActive),
+                            positions = live.Select(grid =>
+                                    new[]
+                                    {
+                                        grid.PositionComp.GetPosition().X,
+                                        grid.PositionComp.GetPosition().Y,
+                                        grid.PositionComp.GetPosition().Z,
+                                    }
+                                )
+                                .ToArray(),
+                        };
+                    })
+                );
+            }
+        );
+        // GET /entity-churn?x=&y=&z=&radius=[&reset=1] (SE-2916) -> the grids this node added and removed within radius
+        // of the point since the last reset: each removal of a grid a client sees is a re-download for it. Hooked on the
+        // first call, in the loaded session (the session's unload drops the handlers).
+        TestRoutes.Add(
+            "GET",
+            "/entity-churn",
+            context =>
+            {
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                double radius = TestRoutes.Double(context, "radius");
+                bool reset = TestRoutes.Query(context, "reset", "0") == "1";
+                TestRoutes.OnGameThread(() =>
+                {
+                    if (!m_churnHooked)
+                    {
+                        m_churnHooked = true;
+                        MyEntities.OnEntityAdd += entity => Churn("add", entity);
+                        MyEntities.OnEntityRemove += entity => Churn("remove", entity);
+                    }
+                    return true;
+                });
+                lock (ChurnEvents)
+                {
+                    var near = ChurnEvents
+                        .Where(e => Vector3D.Distance(e.At, at) <= radius)
+                        .ToArray();
+                    if (reset)
+                        ChurnEvents.Clear();
+                    TestRoutes.Json(
+                        context,
+                        200,
+                        new
+                        {
+                            adds = near.Count(e => e.Kind == "add"),
+                            removes = near.Count(e => e.Kind == "remove"),
+                            events = near.Select(e => e.Kind + " " + e.Grid).ToArray(),
+                        }
+                    );
+                }
+            }
+        );
+        // GET /shadow-test-state?grid= -> the PB's run count and the containers' item amounts
+        TestRoutes.Add(
+            "GET",
+            "/shadow-test-state",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => State(grid)));
+            }
+        );
+    }
+
+    private static bool m_churnHooked;
+    private static readonly System.Collections.Generic.List<(
+        string Kind,
+        long Grid,
+        Vector3D At
+    )> ChurnEvents = new();
+
+    private static void Churn(string kind, MyEntity entity)
+    {
+        if (entity is not MyCubeGrid grid)
+            return;
+        lock (ChurnEvents)
+            if (ChurnEvents.Count < 100_000)
+                ChurnEvents.Add((kind, grid.EntityId, grid.PositionComp.GetPosition()));
+    }
+
+    private static long[] GridList(HttpListenerContext context) =>
+        TestRoutes
+            .Query(context, "grids", "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(long.Parse)
+            .ToArray();
+
+    private static System.Collections.Generic.IEnumerable<MyCubeGrid> Bodies(long[] grids) =>
+        grids
+            .Select(id => MyEntities.GetEntityById(id) as MyCubeGrid)
+            .Where(grid =>
+                grid != null
+                && !grid.MarkedForClose
+                && grid.Physics?.RigidBody != null
+                && grid.Physics.Enabled
+            );
+
+    private static long PileBlock(Vector3D at)
+    {
+        var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
+        builder.GridSizeEnum = MyCubeSize.Large;
+        builder.IsStatic = false;
+        builder.CreatePhysics = true;
+        builder.PersistentFlags =
+            MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows;
+        builder.PositionAndOrientation = new MyPositionAndOrientation(
+            at,
+            Vector3D.Forward,
+            Vector3D.Up
+        );
+        builder.DisplayName = "shadow-pile";
+        builder.CubeBlocks.Add(Block<MyObjectBuilder_CubeBlock>("LargeBlockArmorBlock", 0, 0, 0));
+        return (
+            MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false)
+            ?? throw new InvalidOperationException("Could not spawn a pile block")
+        ).EntityId;
+    }
+
+    private static T Block<T>(string subtype, int x, int y, long owner, string name = null)
+        where T : MyObjectBuilder_CubeBlock, new()
+    {
+        T block = MyObjectBuilderSerializerKeen.CreateNewObject<T>(subtype);
+        block.Min = new SerializableVector3I(x, y, 0);
+        block.Owner = owner;
+        block.BuiltBy = owner;
+        block.ShareMode = MyOwnershipShareModeEnum.All;
+        if (block is MyObjectBuilder_TerminalBlock terminal && name != null)
+            terminal.CustomName = name;
+        if (block is MyObjectBuilder_FunctionalBlock functional)
+            functional.Enabled = true;
+        return block;
+    }
+
+    /// <summary>SE-2880: rotor=1 adds a rotor with its top, so the station is a unit of two grids. SE-2893: pb=0 leaves
+    /// out the programmable block. SE-2898: static=0 spawns it as a ship. SE-2911: medbay=1 adds a medical room.</summary>
+    private static object Spawn(
+        Vector3D at,
+        long owner,
+        bool rotor = false,
+        bool withPb = true,
+        bool isStatic = true,
+        bool medbay = false
+    )
+    {
+        var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
+        builder.GridSizeEnum = MyCubeSize.Large;
+        builder.IsStatic = isStatic;
+        builder.CreatePhysics = true;
+        builder.PersistentFlags =
+            MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows;
+        builder.PositionAndOrientation = new MyPositionAndOrientation(
+            at,
+            Vector3D.Forward,
+            Vector3D.Up
+        );
+        builder.DisplayName = "shadow-station";
+        for (int x = 0; x < 16; x++)
+            builder.CubeBlocks.Add(
+                Block<MyObjectBuilder_CubeBlock>("LargeBlockArmorBlock", x, 0, owner)
+            );
+        foreach (int x in new[] { 0, 15 })
+        {
+            var battery = Block<MyObjectBuilder_BatteryBlock>(
+                "LargeBlockBatteryBlock",
+                x,
+                1,
+                owner,
+                "shadow-battery-" + x
+            );
+            battery.CurrentStoredPower = 3f;
+            builder.CubeBlocks.Add(battery);
+        }
+        builder.CubeBlocks.Add(
+            Block<MyObjectBuilder_CargoContainer>(
+                "LargeBlockSmallContainer",
+                5,
+                1,
+                owner,
+                "shadow-a"
+            )
+        );
+        builder.CubeBlocks.Add(Block<MyObjectBuilder_Conveyor>("LargeBlockConveyor", 6, 1, owner));
+        builder.CubeBlocks.Add(
+            Block<MyObjectBuilder_CargoContainer>(
+                "LargeBlockSmallContainer",
+                7,
+                1,
+                owner,
+                "shadow-b"
+            )
+        );
+        var pb = Block<MyObjectBuilder_MyProgrammableBlock>(
+            "LargeProgrammableBlock",
+            10,
+            1,
+            owner,
+            "shadow-pb"
+        );
+        pb.Program = Script;
+        pb.Storage = "";
+        if (withPb)
+            builder.CubeBlocks.Add(pb);
+        if (medbay)
+            builder.CubeBlocks.Add(
+                Block<MyObjectBuilder_MedicalRoom>("LargeMedicalRoom", 1, 1, owner, "shadow-medbay")
+            );
+        if (rotor)
+            builder.CubeBlocks.Add(
+                Block<MyObjectBuilder_MotorAdvancedStator>(
+                    "LargeAdvancedStator",
+                    12,
+                    1,
+                    owner,
+                    "shadow-rotor"
+                )
+            );
+        MyCubeGrid grid =
+            MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false) as MyCubeGrid
+            ?? throw new InvalidOperationException("Could not spawn the shadow station");
+        MyCargoContainer a = grid.GetFatBlocks<MyCargoContainer>()
+            .First(block => block.CustomName.ToString() == "shadow-a");
+        MyInventory inventory = a.GetInventory(0);
+        inventory.AddItems(400, new MyObjectBuilder_Ingot { SubtypeName = "Iron" });
+        inventory.AddItems(200, new MyObjectBuilder_Ore { SubtypeName = "Stone" });
+        inventory.AddItems(50, new MyObjectBuilder_Component { SubtypeName = "SteelPlate" });
+        if (rotor)
+            typeof(Sandbox.Game.Entities.Blocks.MyMechanicalConnectionBlockBase)
+                .GetMethod(
+                    "CreateTopPartAndAttach",
+                    System.Reflection.BindingFlags.Instance
+                        | System.Reflection.BindingFlags.NonPublic
+                )
+                .Invoke(
+                    grid.GetFatBlocks<Sandbox.Game.Entities.Blocks.MyMechanicalConnectionBlockBase>()
+                        .First(),
+                    new object[]
+                    {
+                        owner,
+                        MyMechanicalConnectionBlockBase.MyTopBlockSize.Normal,
+                        true,
+                    }
+                );
+        return new
+        {
+            grid = grid.EntityId,
+            blocks = grid.BlocksCount,
+            medbay = grid.GetFatBlocks<SpaceEngineers.Game.Entities.Blocks.MyMedicalRoom>()
+                .FirstOrDefault()
+                ?.EntityId
+                ?? 0,
+        };
+    }
+
+    private static object State(long gridId)
+    {
+        if (MyEntities.GetEntityById(gridId) is not MyCubeGrid grid || grid.MarkedForClose)
+            return new { present = false };
+        MyProgrammableBlock pb = grid.GetFatBlocks<MyProgrammableBlock>().FirstOrDefault();
+        return new
+        {
+            present = true,
+            ghost = GhostGrids.IsGhost(grid),
+            groupGrids = MyCubeGridGroups.Static.Physical.GetGroupNodes(grid).Count,
+            blocks = grid.BlocksCount,
+            closed = grid.MarkedForClose,
+            runs = ((Sandbox.ModAPI.Ingame.IMyProgrammableBlock)pb)?.CustomData,
+            storage = pb == null ? null : ((Sandbox.ModAPI.IMyProgrammableBlock)pb).StorageData,
+            containers = grid.GetFatBlocks<MyCargoContainer>()
+                .Select(block => new
+                {
+                    name = block.CustomName.ToString(),
+                    amount = (double)block.GetInventory(0).CurrentMass,
+                    items = block.GetInventory(0).ItemCount,
+                })
+                .ToArray(),
+        };
+    }
+}

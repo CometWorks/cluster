@@ -128,7 +128,7 @@ public static class ClusterNet
         || path.EndsWith("/import", StringComparison.OrdinalIgnoreCase)
         || path.EndsWith("/save-file", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The node-to-node routes (CHANNELS.md N2-N11, and the gateway's C5 forward): the join token opens them.</summary>
+    /// <summary>The node-to-node routes (CHANNELS.md N2-N12, and the gateway's C5 forward): the join token opens them.</summary>
     public static bool IsPeerRoute(string path, string method)
     {
         string route = Route(path);
@@ -141,6 +141,13 @@ public static class ClusterNet
                     or "mod-deliver"
                     or "mod-locate"
                     or "partition-of"
+                    or "ghost-feed"
+                    or "ghost-snapshot"
+                    or "ghost-subscribe"
+                    or "ghost-shadow"
+                    or "ghost-shadow-sent"
+                    or "ghost-announce"
+                    or "ghost-hit"
             || route == "partitions"
                 && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             || route.EndsWith("-execute", StringComparison.Ordinal)
@@ -334,6 +341,8 @@ public static class ClusterNet
                 return "N10";
             if (route == "partition-of")
                 return "N11";
+            if (route.StartsWith("ghost-", StringComparison.Ordinal))
+                return "N12";
         }
         if (route == "partitions")
             return "C1";
