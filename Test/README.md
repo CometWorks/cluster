@@ -136,6 +136,7 @@ Nothing here names a host, a user or a path outside the repository: everything h
 | File | What it is |
 | --- | --- |
 | `run_suite.py` | runner: doctor first, guards, one directory of evidence per scenario, `Summary.md` |
+| `prepare_bench.py`, `prepare_bench_quasar.py` | SE-2874: time `managed_deployment.py prepare` alone, and a whole Quasar.Host `deployment configure` |
 | `doctor.py` | host contract check (installs, versions, caches, ports, RAM, GPU); `--json` |
 | `hostenv.py`, `host.env.example` | the host contract; `host.env` is gitignored |
 | `bench.py` | one scenario's cluster, clients, checks and evidence (imports the package's `cli/cluster.py`) |

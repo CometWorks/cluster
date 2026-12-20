@@ -33,6 +33,8 @@ struct State {
     inventory_definitions: HashMap<i32, (String, String)>,
     inventory_destroyed: Vec<i32>,
     inventory_refused: bool,
+    /// SE-2104: the fake GameServer logged on with a login token.
+    token: bool,
 }
 
 #[derive(Clone, Default)]
@@ -121,6 +123,9 @@ impl SteamApi for Fake {
     fn identity(&self) -> Identity {
         Identity { server_id: 90_000_000_000_000_001, logged_on: true, secure: true, public_ip: None }
     }
+    fn token_logon(&self) -> bool {
+        self.with(|s| s.token)
+    }
 }
 
 /// ClusterRegistry's end of the relay socket.
@@ -179,6 +184,10 @@ fn setup(name: &str) -> (Registry, SteamWorker<Fake>, Mailbox<WorkerCmd>, Fake, 
 }
 
 fn setup_with_hold(name: &str, join_hold: Duration) -> (Registry, SteamWorker<Fake>, Mailbox<WorkerCmd>, Fake, Arc<Shared>) {
+    setup_with_fake(name, join_hold, Fake::default())
+}
+
+fn setup_with_fake(name: &str, join_hold: Duration, fake: Fake) -> (Registry, SteamWorker<Fake>, Mailbox<WorkerCmd>, Fake, Arc<Shared>) {
     let dir = std::env::temp_dir().join(format!("steam-test-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("gateway-relay.sock");
@@ -198,7 +207,6 @@ fn setup_with_hold(name: &str, join_hold: Duration) -> (Registry, SteamWorker<Fa
         std::thread::sleep(Duration::from_millis(5));
     }
     let shared = Arc::new(Shared::new(sender));
-    let fake = Fake::default();
     let (worker, mailbox) =
         SteamWorker::new(3, fake.clone(), shared.clone(), relay::Limits::default(), join_hold, "0.0.0.0:27016".into()).unwrap();
     let _ = shared.workers.set(vec![mailbox.clone(), mailbox.clone(), mailbox.clone(), mailbox.clone()]);
@@ -884,4 +892,53 @@ fn downlink_credit_belongs_to_the_attachment_that_sent_the_packet() {
     owner(2);
     assert!(expire(old).is_none());
     assert!(inbox.rx.is_empty(), "the new attachment receives its own window on AttachAck");
+}
+
+/// SE-2104 (steamLogon=v1): the logon state in the status and, on every change, a `logon` SteamEvent to C#.
+#[test]
+fn logon_state_reaches_cluster_registry() {
+    let fake = Fake::default();
+    fake.with(|s| s.token = true);
+    let (registry, mut worker, _mailbox, fake, _shared) = setup_with_fake("logon", Duration::from_secs(5), fake);
+    let now = Instant::now();
+    let logon = worker.status()["logon"].clone();
+    assert_eq!(logon["mode"], "token");
+    assert_eq!(logon["state"], "connecting");
+    assert_eq!(logon["retrying"], true);
+    assert!(logon["lastResult"].is_null() && logon["serverSteamId"].is_null(), "{logon}");
+    assert!(logon["changedAtUnixMs"].as_u64().unwrap() > 0);
+
+    let event = |fake: &Fake, worker: &mut SteamWorker<Fake>, callback: SteamCallback| {
+        fake.with(|s| s.callbacks.push(callback));
+        worker.step(now);
+        let (_, event) = registry.expect(types::STEAM_EVENT).expect("a logon SteamEvent");
+        assert_eq!(event["kind"], "logon");
+        assert_eq!(event["clientId"], 0, "older ClusterRegistry builds read clientId first");
+        assert_eq!(event["logon"], worker.status()["logon"]);
+        event["logon"].clone()
+    };
+    let failed = event(&fake, &mut worker, SteamCallback::LogonFailed { result: 102, retrying: false });
+    assert_eq!((failed["state"].as_str(), failed["lastResult"].as_i64(), failed["lastResultName"].as_str()), (Some("failed"), Some(102), Some("GSLTDenied")));
+    assert_eq!(failed["retrying"], false);
+    assert!(failed["serverSteamId"].is_null());
+
+    let connected = event(&fake, &mut worker, SteamCallback::LogonConnected);
+    assert_eq!(connected["state"], "connected");
+    assert_eq!(connected["serverSteamId"], 90_000_000_000_000_001u64, "the SteamID is known with the connect");
+    assert_eq!(connected["lastResult"], 102, "the last failure stays after a connect");
+    assert_eq!(connected["retrying"], false);
+
+    let lost = event(&fake, &mut worker, SteamCallback::LogonLost { result: 34 });
+    assert_eq!((lost["state"].as_str(), lost["lastResultName"].as_str()), (Some("connecting"), Some("LogonSessionReplaced")));
+    assert_eq!(lost["retrying"], true);
+    assert!(lost["serverSteamId"].is_null());
+
+    // Steam retrying again and again keeps the time the state changed.
+    let retry = event(&fake, &mut worker, SteamCallback::LogonFailed { result: 3, retrying: true });
+    let again = event(&fake, &mut worker, SteamCallback::LogonFailed { result: 16, retrying: true });
+    assert_eq!(again["changedAtUnixMs"], retry["changedAtUnixMs"]);
+    assert_eq!(again["lastResultName"], "Timeout");
+    assert_eq!(eresult_name(9999), "EResult9999");
+
+    assert_eq!(Logon::new(false).json(0)["mode"], "anonymous");
 }
