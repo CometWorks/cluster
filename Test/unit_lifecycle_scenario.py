@@ -592,6 +592,11 @@ def case_loose(bench, case: Case) -> None:
     lone = node(bench, N1, f"/lifecycle-test-body?{case.point(dz=25)}", "POST")
     case.record("body", {"carried": body, "lone": lone})
     lone_id = int(lone.get("body") or 0)
+    # Review finding 8: a bag past unit.looseMeters (1000 m) rides the nearest unit as a far rider, which the owner
+    # reports to the Registry by position.
+    far = node(bench, N1, f"/bag-test-spawn?{case.point(dy=1500)}&count=1", "POST")[
+        "bags"
+    ][0]
 
     def adopted():
         found = [
@@ -624,6 +629,33 @@ def case_loose(bench, case: Case) -> None:
         "a body 25 m from the unit is not adopted",
         lone_id != 0 and lone_state.get("exists") and lone_state.get("adoptedBy") == 0,
         json.dumps(lone_state)[:300],
+    )
+
+    def far_rider():
+        entry = state(bench, [far])[far]
+        riders = bench.cluster.get("/registry/units/riders") or {}
+        x, y, z = case.at
+        listed = any(
+            abs(r[0] - x) < 10 and abs(r[1] - (y + 1500)) < 10 and abs(r[2] - z) < 10
+            for r in riders.get(str(unit)) or []
+        )
+        return (entry, riders) if entry["adoptedBy"] == unit and listed else None
+
+    try:
+        far_entry, riders = wait_until(
+            far_rider, 30, "loose: the far bag rides the unit as a far rider"
+        )
+        far_ok = True
+    except ClusterError:
+        far_entry, riders = state(bench, [far])[far], bench.cluster.get(
+            "/registry/units/riders"
+        )
+        far_ok = False
+    case.record("far-bag", {"entry": far_entry, "riders": riders})
+    case.check(
+        f"a bag 1.5 km away is adopted by unit {unit} and listed in /registry/units/riders",
+        far_ok and far_entry["partition"] == 0,
+        json.dumps({"entry": far_entry, "riders": riders})[:400],
     )
     listed = members(bench)
     for kind in ("MyFloatingObject", "MyInventoryBagEntity", "MyCharacter"):
