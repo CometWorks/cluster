@@ -34,8 +34,8 @@ internal static partial class SelfTest
         );
         VoxelResetOccupancy online = Occupancy();
         UnitAssert(
-            online.Complete && Holds(online, 5000, 0, 0, 40),
-            "an online unit blocks the reset where its owner reports it"
+            online.Complete && Holds(online, 5000, 0, 0, 1040),
+            "an online unit blocks the reset where its owner reports it, with unit.looseMeters (1000) around it for the floating objects and bags it adopts"
         );
         UnitAssert(
             PartitionAt.Locate(5100, 0, 0, online, 3000, null)
@@ -50,8 +50,8 @@ internal static partial class SelfTest
         UnitAssert(bed.Row.Offline, "the unit is offline");
         VoxelResetOccupancy offline = Occupancy();
         UnitAssert(
-            offline.Complete && Holds(offline, 10, 20, 30, 40),
-            "an offline unit blocks the reset at its parked sphere"
+            offline.Complete && Holds(offline, 10, 20, 30, 1040),
+            "an offline unit blocks the reset at its parked sphere, with unit.looseMeters around it"
         );
         UnitAssert(
             PartitionAt.Locate(100, 20, 30, offline, 3000, null)
