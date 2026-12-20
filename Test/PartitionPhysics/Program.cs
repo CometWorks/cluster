@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -6,6 +7,8 @@ using System.Runtime.CompilerServices;
 using ClusterPlugin;
 using HarmonyLib;
 using Sandbox.Engine.Physics;
+using VRage.Game.Entity;
+using VRage.ModAPI;
 using VRageMath;
 using VRageMath.Spatial;
 
@@ -24,10 +27,96 @@ static class PartitionPhysicsChecks
 {
     private const int CrowdSize = 120;
 
+    // A disabled body loses its velocities, as in Havok.
+    private sealed class TestBody : MyPhysicsBody
+    {
+        public override Vector3 LinearVelocity { get; set; }
+        public override Vector3 AngularVelocity { get; set; }
+        public override bool Enabled
+        {
+            get;
+            set
+            {
+                field = value;
+                if (!value)
+                    LinearVelocity = AngularVelocity = Vector3.Zero;
+            }
+        }
+    }
+
+    // Activation suspends ID allocation. Two children of one registered
+    // parent can both have ID zero, but still need separate freeze records.
+    private static void FreezeChildren(Assembly assembly)
+    {
+        var control = assembly.GetType("ClusterPlugin.ClusterControlServer", throwOnError: true);
+        var transfer = Activator.CreateInstance(
+            AccessTools.Inner(control, "Transfer"), Guid.NewGuid(), 0UL, 0U
+        );
+        var parent = new MyEntity(true) { EntityId = 603 };
+        var first = new MyEntity(true) { NeedsUpdate = MyEntityUpdateEnum.EACH_FRAME };
+        var second = new MyEntity(true) { NeedsUpdate = MyEntityUpdateEnum.EACH_10TH_FRAME };
+        parent.Hierarchy.AddChild(first);
+        parent.Hierarchy.AddChild(second);
+        Require(first.EntityId == 0 && second.EntityId == 0, "two unregistered subparts");
+        first.Physics = new TestBody { Enabled = true, LinearVelocity = Vector3.Right };
+        second.Physics = new TestBody { Enabled = true, AngularVelocity = Vector3.Up };
+        var deferred = AccessTools.Method(control, "DeferBodies")
+            .Invoke(null, [new List<MyEntity> { first, second }]);
+        Require(!first.Physics.Enabled && !second.Physics.Enabled, "both children are deferred");
+        var freeze = AccessTools.Method(control, "Freeze");
+        freeze.Invoke(null, [transfer, new[] { parent }, deferred]);
+        Require(ClusterRuntime.IsFrozen(603) && !ClusterRuntime.IsFrozen(0), "only the root is fenced");
+        Require(first.NeedsUpdate == 0 && second.NeedsUpdate == 0, "both children are frozen");
+        freeze.Invoke(null, [transfer, new[] { parent }, null]);
+        var restore = AccessTools.Method(control, "RestoreFrozen");
+        restore.Invoke(null, [transfer, null]);
+        Require(!ClusterRuntime.IsFrozen(603), "thaw releases the root");
+        Require(
+            first.NeedsUpdate == MyEntityUpdateEnum.EACH_FRAME
+                && second.NeedsUpdate == MyEntityUpdateEnum.EACH_10TH_FRAME,
+            "each unregistered child regains its own update flags"
+        );
+        Require(
+            first.Physics.Enabled && first.Physics.LinearVelocity == Vector3.Right
+                && second.Physics.Enabled && second.Physics.AngularVelocity == Vector3.Up,
+            "each unregistered child regains its own deferred velocity"
+        );
+
+        // A cancelled recovery drops every reference without reactivating the bodies.
+        freeze.Invoke(null, [transfer, new[] { parent }, null]);
+        AccessTools.Method(control, "ClearFrozen").Invoke(null, [transfer]);
+        Require(
+            !ClusterRuntime.IsFrozen(603) && !ClusterRuntime.IsFrozen(0)
+                && (int)restore.Invoke(null, [transfer, null]) == 0
+                && !first.Physics.Enabled && !second.Physics.Enabled,
+            "cancelling recovery clears the fence and drops both frozen children"
+        );
+
+        // Mimic Close without running the game's scene deletion queue.
+        first.Physics.Enabled = second.Physics.Enabled = true;
+        freeze.Invoke(null, [transfer, new[] { parent }, null]);
+        var closing = AccessTools.PropertySetter(typeof(MyEntity), nameof(MyEntity.MarkedForClose));
+        closing.Invoke(first, [true]);
+        restore.Invoke(null, [transfer, null]);
+        Require(
+            !first.Physics.Enabled && second.Physics.Enabled,
+            "thaw skips a closing child and restores its live sibling"
+        );
+        freeze.Invoke(null, [transfer, new[] { parent }, null]);
+        closing.Invoke(parent, [true]);
+        restore.Invoke(null, [transfer, new HashSet<long> { 603 }]);
+        Require(
+            !second.Physics.Enabled && !ClusterRuntime.IsFrozen(603),
+            "discard releases the fence without waking children of a closing root"
+        );
+        parent.EntityId = 0;
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static int Run()
     {
         var assembly = typeof(ClusterRuntime).Assembly;
+        FreezeChildren(assembly);
         var physics = assembly.GetType("ClusterPlugin.PartitionPhysics", throwOnError: true);
         var harmony = new Harmony("CometWorks.Cluster.PartitionPhysicsChecks");
         foreach (

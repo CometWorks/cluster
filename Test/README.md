@@ -4,6 +4,9 @@
 checks predictive placement on overlapping native VRage worlds with stub activation handlers and
 no terrain. An unscoped prediction rebuilds the residents' world and reactivates all 120 bodies.
 With the shuttle's partition available to the prediction, both worlds keep their identity.
+The same fixture freezes two children with entity ID zero under a registered parent.
+It checks their individual velocities and update flags after thaw, cancellation cleanup,
+and that closing entities stay inactive.
 
 Steam skin ownership can be checked without a game process or Steam login:
 `dotnet run -c Release --project Test/PlayerSkins/PlayerSkins.csproj` patches a stand-in game

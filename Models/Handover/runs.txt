@@ -9,3 +9,5 @@ FixedTwoTransfers.cfg      Handover.tla pass                      manual
 FixedLiveLarge.cfg         Handover.tla pass                      manual
 FixedLiveTwoTransfers.cfg  Handover.tla pass                      manual
 ControlBody.cfg            ControlBody.tla pass                   ci
+FreezeChildren.cfg         FreezeChildren.tla pass                  ci
+FreezeById.cfg             FreezeChildren.tla violates:CanFinish    ci
