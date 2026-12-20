@@ -1,0 +1,447 @@
+"""SE-2940: a player's character is a unit of its own, and the client follows its body.
+
+    python Test/character_units_scenario.py [--cases seated,standing,alone,logoff,respawn]   (Test/'s venv, host.env)
+
+WA + node-1 + node-2 and one client, which joins on node-1 next to the fixture's ship. The ship becomes a unit of
+node-1, and the cases move it between the nodes with a placement pin (a flip at T, Docs/GhostGrids.md):
+
+  seated    the client sits in the ship's cockpit; the ship flips to node-2. The client's session must follow to
+            node-2 without a reconnect, still seated (SE-2861: the flip used to wait for the pilot to leave, and the
+            seated player stayed in partition 0, invisible to placement)
+  standing  the client stands up in the ship; the ship flips back to node-1 and the session follows again
+  alone     the client stands 500 m away from the ship; the ship flips to node-2 and the session stays on node-1
+  logoff    the client quits while its body stands alone on node-1, and joins again: the Gateway routes the join to
+            node-1 by the body's row and the client gets the same body back
+  respawn   a station with a medical room is a unit of node-2; the client dies on node-1 and picks the room on the
+            respawn screen. The preview summons the unit to node-1 and the client respawns there without a reconnect
+            (SE-2936: the preview switched by the unit id as a partition, and the Gateway answered "Partition N has
+            no registered owner")
+
+Prints a line per check and PASS or FAIL; the Registry's character rows go to the evidence folder at each step.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from datetime import datetime, timezone
+
+import bench as bench_module
+from cluster import ClusterError, wait_until
+from scenarios_core import (
+    CLIENT_ID,
+    HANDOVER_TIMEOUT,
+    _character,
+    _enter_nearest_cockpit,
+    _join,
+    _lines,
+    _nodes,
+)
+from scenarios_wa import _session as _session_of
+from scenarios_wa_ops import _medical_click, _poll, _points, _try
+
+N1, N2, WA = "node-1", "node-2", "wa-1"
+CASES = ["seated", "standing", "alone", "logoff", "respawn"]
+CONFIG = {
+    "shadow.intervalMs": "500",
+    "unit.saveSeconds": "2",
+    "unit.saveMaxSeconds": "2",
+    "flip.leadMs": "300",
+    "unit.placement": "true",
+    # The station of the respawn case has no player near: keep placement from unloading it while the run goes on.
+    "unit.idleSeconds": "3600",
+    "unit.summonSeconds": "60",
+}
+FOLLOW_SECONDS = 30
+
+
+def node_of(bench) -> str | None:
+    backend = (_session_of(bench, CLIENT_ID) or {}).get("backend")
+    return next(
+        (node_id for node_id, node in _nodes(bench).items() if node.backend == backend),
+        None,
+    )
+
+
+def character_units(bench) -> dict:
+    status = _try(bench.cluster.get, "/registry/character-units")
+    return status if isinstance(status, dict) else {}
+
+
+def body_row(bench) -> dict:
+    return (character_units(bench).get("rows") or {}).get(str(CLIENT_ID)) or {}
+
+
+def unit_owner(bench, grid: int) -> str | None:
+    row = next(
+        (
+            r
+            for r in _try(bench.cluster.get, "/registry/units") or []
+            if isinstance(r, dict) and r.get("Unit") == grid
+        ),
+        None,
+    )
+    return (row or {}).get("Owner", {}).get("Node")
+
+
+def connected_at(bench):
+    return (_session_of(bench, CLIENT_ID) or {}).get("connectedAt")
+
+
+class Run:
+    def __init__(self, bench):
+        self.bench = bench
+        self.api = None
+        self.grid = 0
+        self.cockpit: dict = {}
+
+    def check(self, label: str, ok: bool, detail: str = "") -> bool:
+        return self.bench.check(label, bool(ok), detail)
+
+    def snapshot(self, name: str) -> None:
+        self.bench.record(
+            f"{name}-character-units",
+            {
+                "units": character_units(self.bench),
+                "node": node_of(self.bench),
+                "session": _session_of(self.bench, CLIENT_ID),
+            },
+        )
+
+    def flip(self, label: str, target: str) -> float:
+        """Pin the ship to TARGET and wait for the flip; returns when it was asked."""
+        asked = time.monotonic()
+        self.bench.cluster.post(f"/registry/units/pin?unit={self.grid}&node={target}")
+        try:
+            wait_until(
+                lambda: unit_owner(self.bench, self.grid) == target,
+                60,
+                f"{label}: the ship flips to {target}",
+            )
+        finally:
+            self.bench.cluster.post(f"/registry/units/pin?unit={self.grid}&node=")
+        return asked
+
+    def follows(self, label: str, target: str, asked: float, before) -> None:
+        moved = _poll(
+            lambda: node_of(self.bench) == target, FOLLOW_SECONDS, interval=0.2
+        )
+        seconds = time.monotonic() - asked
+        self.snapshot(label)
+        self.check(
+            f"{label}: the client's session followed its body to {target}",
+            moved,
+            f"{seconds:.1f} s after the pin, session on {node_of(self.bench)}",
+        )
+        self.check(
+            f"{label}: the client never reconnected",
+            connected_at(self.bench) == before,
+            json.dumps([before, connected_at(self.bench)]),
+        )
+        # The source reports the body in transit until the Gateway lets it drop it, right after the switch.
+        _poll(
+            lambda: (r := body_row(self.bench)).get("Node") == target
+            and not r.get("Transit"),
+            5,
+            interval=0.2,
+        )
+        row = body_row(self.bench)
+        self.check(
+            f"{label}: the Registry's row puts the body on {target}",
+            row.get("Node") == target and not row.get("Transit"),
+            json.dumps(row),
+        )
+        recent = [
+            r
+            for r in character_units(self.bench).get("recent") or []
+            if r.get("Client") == CLIENT_ID
+        ]
+        self.bench.record(f"{label}-follow", recent[-1:] or {})
+        # The client's view alone can't tell: it keeps showing its seat even when the node lost the binding.
+        player = _poll(
+            lambda: (
+                p := _try(
+                    self.bench.cluster.node,
+                    target,
+                    f"/respawn-test-player?userId={CLIENT_ID}",
+                )
+            )
+            and isinstance(p, dict)
+            and p.get("character")
+            and p.get("character") == body_row(self.bench).get("Character")
+            and p,
+            10,
+        )
+        self.check(
+            f"{label}: {target} binds the player to its body",
+            player is not None,
+            json.dumps(
+                _try(
+                    self.bench.cluster.node,
+                    target,
+                    f"/respawn-test-player?userId={CLIENT_ID}",
+                )
+            )[:300],
+        )
+
+
+def case_seated(run: Run) -> None:
+    run.cockpit = _enter_nearest_cockpit(run.bench, run.api)
+    run.grid = run.cockpit["gridId"]
+    run.bench.cluster.post(f"/registry/units/create?unit={run.grid}&node={N1}")
+    wait_until(
+        lambda: unit_owner(run.bench, run.grid) == N1,
+        30,
+        "the ship is a unit of node-1",
+    )
+    _poll(lambda: body_row(run.bench).get("Carrier") == run.grid, 30)
+    run.snapshot("seated-before")
+    before = connected_at(run.bench)
+    run.follows("seated", N2, run.flip("seated", N2), before)
+    run.check(
+        "seated: the client still sits in the cockpit",
+        (_character(run.api) or {}).get("state") == "sitting",
+        json.dumps(_character(run.api) or {})[:300],
+    )
+
+
+def case_standing(run: Run) -> None:
+    if not run.grid:
+        case_seated(run)
+    run.api.character_use()
+    wait_until(
+        lambda: (_character(run.api) or {}).get("state") not in (None, "sitting"),
+        15,
+        "the character stands up",
+    )
+    time.sleep(3)
+    here = node_of(run.bench)
+    target = N1 if here == N2 else N2
+    _poll(lambda: body_row(run.bench).get("Carrier") == run.grid, 30)
+    before = connected_at(run.bench)
+    run.follows("standing", target, run.flip("standing", target), before)
+    run.check("standing: the client is alive", _character(run.api) is not None)
+
+
+def case_alone(run: Run) -> None:
+    if not run.grid:
+        case_seated(run)
+    if (_character(run.api) or {}).get("state") == "sitting":
+        run.api.character_use()
+        time.sleep(2)
+    here = node_of(run.bench)
+    character = (
+        _try(run.bench.cluster.node, here, f"/respawn-test-player?userId={CLIENT_ID}")
+        or {}
+    ).get("character") or 0
+    run.bench.cluster.node(
+        here, f"/test-position?entity={character}&relativeTo={run.grid}&x=500", "POST"
+    )
+    _poll(lambda: body_row(run.bench).get("Carrier") == 0, 30)
+    target = N2 if unit_owner(run.bench, run.grid) == N1 else N1
+    before = connected_at(run.bench)
+    run.flip("alone", target)
+    time.sleep(5)
+    run.snapshot("alone")
+    run.check(
+        "alone: the client's session stayed with its body",
+        node_of(run.bench) == here,
+        f"session on {node_of(run.bench)}, body on {here}, ship on {target}",
+    )
+    run.check("alone: the client never reconnected", connected_at(run.bench) == before)
+
+
+def case_logoff(run: Run) -> None:
+    here = node_of(run.bench)
+    character = (
+        _try(run.bench.cluster.node, here, f"/respawn-test-player?userId={CLIENT_ID}")
+        or {}
+    ).get("character") or 0
+    run.bench.kill_client(CLIENT_ID)
+    wait_until(
+        lambda: _session_of(run.bench, CLIENT_ID) is None,
+        60,
+        "the Gateway ends the session",
+    )
+    time.sleep(5)
+    run.snapshot("logoff-away")
+    run.check(
+        "logoff: the body stays on its node",
+        body_row(run.bench).get("Node") == here
+        and body_row(run.bench).get("Character") == character,
+        json.dumps(body_row(run.bench)),
+    )
+    run.api = run.bench.start_client(CLIENT_ID)
+    run.bench.wait_spawned(CLIENT_ID)
+    run.snapshot("logoff-back")
+    run.check(
+        "logoff: the join went to the body's node",
+        node_of(run.bench) == here,
+        f"{node_of(run.bench)} vs {here}",
+    )
+    player = _try(
+        run.bench.cluster.node, here, f"/respawn-test-player?userId={CLIENT_ID}"
+    )
+    run.check(
+        "logoff: the client got the same body back",
+        isinstance(player, dict) and player.get("character") == character,
+        json.dumps(player)[:300],
+    )
+
+
+def case_respawn(run: Run) -> None:
+    spawned = run.bench.cluster.node(
+        N2, "/shadow-test-spawn?x=0&y=0&z=60000&owner=0&medbay=1", "POST"
+    )
+    station, room = spawned["grid"], spawned["medbay"]
+    run.bench.cluster.post(f"/registry/units/create?unit={station}&node={N2}")
+    wait_until(
+        lambda: unit_owner(run.bench, station) == N2,
+        30,
+        "the station is a unit of node-2",
+    )
+    point = wait_until(
+        lambda: next(
+            (
+                p
+                for p in _points(run.bench, WA).get("points") or []
+                if p.get("RespawnEntityId") == room and p.get("Working")
+            ),
+            None,
+        ),
+        60,
+        "the World Authority lists the station's room",
+    )
+    run.bench.record("respawn-point", point)
+    here = node_of(run.bench)
+    run.bench.cluster.node(here, f"/respawn-test-kill?userId={CLIENT_ID}", "POST")
+    _poll(lambda: body_row(run.bench).get("Dead") is True, 30)
+    before = connected_at(run.bench)
+    asked = time.monotonic()
+    screen = _medical_click(run.bench, run.api, point["Name"])
+    state: dict = {"streak": 0}
+
+    def previewed():
+        state["respawn"] = _try(run.api.get_respawn_state)
+        grids = _try(run.api.list_grids)
+        state["grid"] = isinstance(grids, list) and any(
+            g.get("entityId") == station for g in grids
+        )
+        enabled = (
+            isinstance(state["respawn"], dict)
+            and state["respawn"].get("respawnButtonEnabled") is True
+            and state["grid"]
+        )
+        state["streak"] = state["streak"] + 1 if enabled else 0
+        return state["streak"] >= 3
+
+    ok = _poll(previewed, 120)
+    seconds = time.monotonic() - asked
+    run.bench.record(
+        "respawn-preview",
+        {**state, "seconds": seconds, "owner": unit_owner(run.bench, station)},
+    )
+    run.check(
+        "respawn: the station's room previews on the respawn screen",
+        ok,
+        f"{seconds:.1f} s, {json.dumps(state)[:300]}",
+    )
+    run.check(
+        "respawn: no switch by the unit id as a partition (SE-2936)",
+        not _lines(run.bench, "gateway", r"has no registered owner"),
+    )
+    if not ok:
+        return
+    run.api.control_click(text="Respawn", screen=screen)
+    alive = _poll(
+        lambda: run.bench.living_character(CLIENT_ID) is not None
+        and body_row(run.bench).get("Dead") is False,
+        HANDOVER_TIMEOUT,
+    )
+    run.snapshot("respawn")
+    run.check(
+        "respawn: the client respawned at the room",
+        alive,
+        json.dumps(body_row(run.bench)),
+    )
+    run.check(
+        "respawn: the station came to the client's node",
+        unit_owner(run.bench, station) == node_of(run.bench),
+        f"station on {unit_owner(run.bench, station)}, session on {node_of(run.bench)}",
+    )
+    run.check(
+        "respawn: the client never reconnected", connected_at(run.bench) == before
+    )
+
+
+def run(bench, selected: list[str]) -> None:
+    state = Run(bench)
+    state.api = _join(bench)
+    bench.record("config", bench.cluster.handover_config(CONFIG))
+    _poll(lambda: body_row(bench).get("Node") == N1, 30)
+    state.snapshot("joined")
+    route = _try(bench.cluster.get, f"/registry/client-routes?client={CLIENT_ID}")
+    bench.check(
+        "the client's route is its body's node",
+        isinstance(route, dict) and route.get("Node") == N1,
+        json.dumps(route),
+    )
+    for name in selected:
+        print(f"--- case {name}", flush=True)
+        try:
+            globals()["case_" + name](state)
+        except (
+            Exception
+        ) as exception:  # noqa: BLE001 - one case failing must not hide the others
+            state.snapshot(f"{name}-failed")
+            bench.check(
+                f"{name}: ran to the end",
+                False,
+                f"{type(exception).__name__}: {exception}"[:400],
+            )
+    bench.record("gateway-follows", _lines(bench, "gateway", r"character_follow")[-20:])
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cases", default=",".join(CASES))
+    args = parser.parse_args()
+    selected = [name for name in args.cases.split(",") if name]
+    unknown = [name for name in selected if name not in CASES]
+    if unknown:
+        parser.error(f"unknown cases {unknown}")
+    label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-character-units")
+    results = bench_module.HOST.results / label
+    results.mkdir(parents=True, exist_ok=True)
+
+    def scenario(bench):
+        run(bench, selected)
+
+    scenario.regular_nodes = 2
+    outcome = bench_module.run_scenario(
+        scenario,
+        "P2-CHAR-UNITS",
+        "SE-2940: characters as units, the client follows its body",
+        "2",
+        results,
+    )
+    print(
+        json.dumps(
+            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
+        )
+    )
+    print(
+        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
+    )
+    for c in outcome.checks:
+        print(
+            ("PASS " if c.passed else "FAIL ")
+            + c.label
+            + (f"  [{c.detail[:200]}]" if c.detail else "")
+        )
+    return 0 if outcome.passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

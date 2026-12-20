@@ -1,0 +1,334 @@
+using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Globalization;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using ClusterProtocol;
+
+namespace ClusterRegistry;
+
+/// <summary>
+/// SE-2940, SE-2861: the client follows its body when a unit it sits in or stands on flips to another node.
+///
+/// At T the unit's owner sends every body aboard with the final state (a pilot rides in its seat's builder, a standing
+/// body is taken over separately) and posts a follow per body here. Once the Registry's row names the flip's target
+/// as the unit's owner (the target started), the Gateway takes the client's view from the source
+/// (<c>/cluster/character-release</c>), brings a standing body over (<c>/cluster/character-arrive</c>), takes the
+/// target's network ids of the body (<c>/cluster/character-bind</c>), switches the session and has the target adopt
+/// the client, and lets the source drop what it kept of the body
+/// (<c>/cluster/character-drop</c>). A body whose player is offline moves the same way, without the switch. If the
+/// source resumes the unit instead (the target never started), the follow ends and the source keeps the body. The
+/// CharacterUnits model checks the rules (Models/CharacterUnits: Stop, Start, Resume, Switch, MarkSent).
+/// </summary>
+internal sealed partial class DirectGateway
+{
+    private sealed record CharacterFollow(
+        ulong Client,
+        string Source,
+        string Target,
+        long Unit,
+        long Grant,
+        DateTime Since
+    );
+
+    private readonly ConcurrentDictionary<ulong, CharacterFollow> _characterFollows = new();
+    private long _characterFollowsDone,
+        _characterFollowsResumed,
+        _characterFollowsFailed;
+    private readonly ConcurrentQueue<object> _characterFollowLog = new();
+
+    /// <summary>How long a follow waits for the flip's target to start before it gives up (the source resumes the unit
+    /// by then, or the reconnect path picks the client up).</summary>
+    internal static TimeSpan CharacterFollowWait = TimeSpan.FromSeconds(30);
+
+    private void HandleCharacterUnits(HttpListenerContext context, string path)
+    {
+        GatewayRegistry registry = _registry!;
+        string tail = path.Substring("/registry/character-units".Length)
+            .Trim('/')
+            .ToLowerInvariant();
+        switch (tail, context.Request.HttpMethod)
+        {
+            case ("", "GET"):
+                WriteJson(
+                    context,
+                    200,
+                    new
+                    {
+                        rows = registry
+                            .CharacterUnits()
+                            .ToDictionary(
+                                x => x.Key.ToString(CultureInfo.InvariantCulture),
+                                x => x.Value
+                            ),
+                        places = registry.CharacterPlaces(),
+                        follows = _characterFollows.Values.ToArray(),
+                        done = Interlocked.Read(ref _characterFollowsDone),
+                        resumed = Interlocked.Read(ref _characterFollowsResumed),
+                        failed = Interlocked.Read(ref _characterFollowsFailed),
+                        recent = _characterFollowLog.ToArray(),
+                    }
+                );
+                return;
+            case ("follow", "POST"):
+            {
+                var follow = new CharacterFollow(
+                    ulong.Parse(Required(context, "client"), CultureInfo.InvariantCulture),
+                    Required(context, "source"),
+                    Required(context, "target"),
+                    long.Parse(Required(context, "unit"), CultureInfo.InvariantCulture),
+                    long.Parse(Required(context, "grant"), CultureInfo.InvariantCulture),
+                    DateTime.UtcNow
+                );
+                bool started = _characterFollows.TryAdd(follow.Client, follow);
+                if (started)
+                    _ = Task.Run(() => FollowBody(follow));
+                WriteJson(context, 202, new { started });
+                return;
+            }
+            default:
+                WriteJson(context, 404, new { error = "unknown character-units route" });
+                return;
+        }
+    }
+
+    private async Task FollowBody(CharacterFollow follow)
+    {
+        GatewayRegistry registry = _registry!;
+        var watch = Stopwatch.StartNew();
+        string outcome = "failed";
+        long startedMs = -1,
+            switchedMs = -1;
+        try
+        {
+            // Start: the target reports the unit in role sim at the grant's epoch, which commits the grant.
+            while (true)
+            {
+                UnitRow? row = registry.UnitOwner(follow.Unit);
+                if (row != null && row.Owner.Node == follow.Target && row.Epoch >= follow.Grant)
+                    break;
+                // Resume: the target never started, and the source keeps the unit and the body.
+                if (
+                    row == null
+                    || row.Owner.Node == follow.Source
+                        && row.Epoch > follow.Grant
+                        && row.Grant == null
+                )
+                {
+                    outcome = "resumed";
+                    Interlocked.Increment(ref _characterFollowsResumed);
+                    return;
+                }
+                if (watch.Elapsed > CharacterFollowWait)
+                    throw new TimeoutException(
+                        $"unit {follow.Unit} did not start on {follow.Target} within {CharacterFollowWait.TotalSeconds:F0} s"
+                    );
+                await Task.Delay(50);
+            }
+            startedMs = watch.ElapsedMilliseconds;
+            NodeRegistration source = ControlNode(registry, follow.Source);
+            NodeRegistration target = ControlNode(registry, follow.Target);
+            _clients.TryGetValue(follow.Client, out ClientSession? session);
+            if (session?.Client == null)
+                session = null;
+            JsonElement released = await PostNode(
+                source,
+                $"character-release?client={follow.Client}&online={(session != null ? "true" : "false")}",
+                null
+            );
+            string? state =
+                released.TryGetProperty("state", out JsonElement s)
+                && s.ValueKind == JsonValueKind.String
+                    ? s.GetString()
+                    : null;
+            if (
+                released.TryGetProperty("body", out JsonElement body)
+                && body.ValueKind == JsonValueKind.String
+            )
+                await PostNode(
+                    target,
+                    $"character-arrive?client={follow.Client}",
+                    body.GetString()
+                );
+            if (session != null && state != null)
+            {
+                state = (await PostNode(target, $"character-bind?client={follow.Client}", state))
+                    .GetProperty("state")
+                    .GetString()!;
+                await MoveSessionToBody(session, target, state);
+                switchedMs = watch.ElapsedMilliseconds;
+            }
+            await PostNode(source, $"character-drop?client={follow.Client}", null);
+            outcome = session != null && state != null ? "switched" : "moved";
+            Interlocked.Increment(ref _characterFollowsDone);
+        }
+        catch (Exception failure)
+        {
+            Interlocked.Increment(ref _characterFollowsFailed);
+            Console.Error.WriteLine(
+                $"Character follow of client {follow.Client} with unit {follow.Unit} {follow.Source} -> {follow.Target} failed: {failure.Message}"
+            );
+            // The client's route is its row, which the node holding the body reports: a reconnect lands there.
+            if (_clients.TryGetValue(follow.Client, out ClientSession? stranded))
+                ForceReconnect(
+                    stranded,
+                    $"its body followed unit {follow.Unit} to {follow.Target}"
+                );
+        }
+        finally
+        {
+            _characterFollows.TryRemove(follow.Client, out _);
+            _characterFollowLog.Enqueue(
+                new
+                {
+                    follow.Client,
+                    follow.Unit,
+                    follow.Source,
+                    follow.Target,
+                    outcome,
+                    startedMs,
+                    switchedMs,
+                    totalMs = watch.ElapsedMilliseconds,
+                }
+            );
+            while (_characterFollowLog.Count > 50)
+                _characterFollowLog.TryDequeue(out _);
+            Console.WriteLine(
+                $"character_follow client={follow.Client} unit={follow.Unit} {follow.Source}->{follow.Target} outcome={outcome} startedMs={startedMs} switchedMs={switchedMs} totalMs={watch.ElapsedMilliseconds}"
+            );
+        }
+    }
+
+    /// <summary>Switches the session to the node that holds its body now and has that node adopt the client with the
+    /// state the source took when it let the client go.</summary>
+    private async Task MoveSessionToBody(
+        ClientSession session,
+        NodeRegistration target,
+        string state
+    )
+    {
+        IPEndPoint backend = EndpointParser.Parse(
+            target.Endpoint,
+            DirectTransportConstants.DefaultPort
+        );
+        await session.SwitchLock.WaitAsync();
+        bool healthy = false;
+        try
+        {
+            lock (session.RelayLock)
+            {
+                session.SwitchingBackend = true;
+                session.BufferServerPackets = true;
+                session.SuppressJoinMessages = true;
+                session.RegistryRoute = null;
+                session.RegistryRouteValidated = false;
+            }
+            SwitchBackend(session, backend);
+            AttachBackend(session);
+            await PostNode(
+                target,
+                $"adopt-ready?client={session.ClientId}&adopt=true&waitMs={(long)AdoptReadyWait.TotalMilliseconds}",
+                state
+            );
+        }
+        finally
+        {
+            try
+            {
+                healthy = FinishSwitching(
+                    session,
+                    () =>
+                    {
+                        if (RouteHealthy(session))
+                        {
+                            FlushClientBacklog(session);
+                            FlushServerBacklog(session);
+                        }
+                        session.BufferServerPackets = false;
+                    }
+                );
+            }
+            finally
+            {
+                session.SwitchLock.Release();
+            }
+            if (!healthy)
+                session.Client?.Disconnect();
+        }
+    }
+
+    private static NodeRegistration ControlNode(GatewayRegistry registry, string node) =>
+        registry.Nodes().FirstOrDefault(x => x.Node == node && x.State == NodeState.Active)
+            is { ControlEndpoint: { Length: > 0 } } found
+            ? found
+            : throw new InvalidOperationException($"node {node} is not active");
+
+    private async Task<JsonElement> PostNode(NodeRegistration node, string route, string? body)
+    {
+        using HttpResponseMessage response = await _http.PostAsync(
+            node.ControlEndpoint!.TrimEnd('/') + "/cluster/" + route,
+            new StringContent(body ?? string.Empty)
+        );
+        string payload = await response.Content.ReadAsStringAsync();
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException(
+                $"{node.Node} /cluster/{route.Split('?')[0]} answered {(int)response.StatusCode}: {payload.Trim()}"
+            );
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(payload);
+            return document.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return default;
+        }
+    }
+
+    /// <summary>
+    /// The automatic loop's check of character units: a connected client whose session is on another node than the
+    /// one its row names (its body), with no follow under way, is reconnected after the grace, and the join routes it
+    /// to its body. The character unit counterpart of <see cref="ReconnectSessionsAwayFromBody"/>.
+    /// </summary>
+    private void ReconnectSessionsAwayFromCharacter(ServedNode[] served)
+    {
+        if (_registry == null)
+            return;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        foreach (ClientSession session in _clients.Values)
+        {
+            if (session.Client == null || session.SwitchingBackend)
+                continue;
+            if (_characterFollows.ContainsKey(session.ClientId))
+            {
+                _characterAwaySince.TryRemove(session.ClientId, out _);
+                continue;
+            }
+            string? bodyNode = _registry.CharacterSessionNode(session.ClientId);
+            string backend = session.BackendEndpoint.ToString();
+            string? sessionNode = served
+                .FirstOrDefault(node => node.Backend.ToString() == backend)
+                ?.Node;
+            if (bodyNode == null || sessionNode == null || bodyNode == sessionNode)
+            {
+                _characterAwaySince.TryRemove(session.ClientId, out _);
+                continue;
+            }
+            DateTimeOffset since = _characterAwaySince.GetOrAdd(session.ClientId, now);
+            if (now - since < SessionAwayGrace)
+                continue;
+            _characterAwaySince.TryRemove(session.ClientId, out _);
+            ForceReconnect(
+                session,
+                $"session on {sessionNode} but its character unit is on {bodyNode} for {(now - since).TotalSeconds:F0}s"
+            );
+        }
+    }
+
+    private readonly ConcurrentDictionary<ulong, DateTimeOffset> _characterAwaySince = new();
+}

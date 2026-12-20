@@ -3334,7 +3334,11 @@ internal sealed partial class GatewayRegistry : IDisposable
     {
         lock (_lock)
         {
-            if (_state.ClientPartitions.ContainsKey(client))
+            // SE-2940: a character unit's join is held by its route (ResolveCharacterRoute).
+            if (
+                _state.ClientPartitions.ContainsKey(client)
+                || _state.CharacterUnits.ContainsKey(client)
+            )
                 return false;
             if (!_state.CharacterHomes.TryGetValue(client, out CharacterHome? home))
                 return false;
@@ -3366,6 +3370,8 @@ internal sealed partial class GatewayRegistry : IDisposable
     {
         lock (_lock)
         {
+            if (ResolveCharacterRoute(client, out ClientRoute? characterRoute))
+                return characterRoute;
             if (_state.ClientPartitions.TryGetValue(client, out ClientPartition? location))
             {
                 // A live placement that will not resolve is deliberately fatal (§6.3, and the
@@ -10075,6 +10081,9 @@ internal sealed partial class GatewayRegistry : IDisposable
         // was, so the derivation had nothing to read and every join fell back to the default backend.
         // A player whose body was on another node then spawned a second one beside it.
         public Dictionary<ulong, CharacterHome> CharacterHomes { get; set; } = [];
+
+        /// <summary>SE-2940: each client's character unit (CharacterUnits.cs).</summary>
+        public Dictionary<ulong, CharacterUnitRow> CharacterUnits { get; set; } = [];
 
         /// <summary>The last <see cref="CharacterHome.Version"/> handed out; never reused.</summary>
         public long HomeVersion { get; set; }

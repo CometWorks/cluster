@@ -1183,6 +1183,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         )
                             _routePinLogged.Remove(partition);
                         ReconnectSessionsAwayFromBody(served);
+                        ReconnectSessionsAwayFromCharacter(served);
                     }
                     // T-0193: the offline admission check reads these, and the wake pass runs on them
                     // BEFORE anything below can throw or pick a move - demand for an offline partition
@@ -1203,7 +1204,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     }
                     try
                     {
-                        PlaceUnits(reports, routed);
+                        PlaceUnits(reports);
                     }
                     catch (Exception exception)
                     {
@@ -1888,7 +1889,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             reports.Select(x => (x.Node.Node, x.Report)).ToArray()
                         );
                     WakeOfflinePartitions(reports, routed);
-                    PlaceUnits(reports, routed);
+                    PlaceUnits(reports);
                 }
             }
             catch (Exception e)
@@ -2473,6 +2474,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             if (session.Client == null)
                 continue;
             if (_registry.GetClientPartition(session.ClientId) is not { } location)
+                continue;
+            // SE-2940: a client with a character unit follows its body (ReconnectSessionsAwayFromCharacter).
+            if (_registry.CharacterUnitOf(session.ClientId) != null)
                 continue;
             PartitionOwnership? owner;
             try
@@ -8288,6 +8292,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
+                && path.StartsWith("/registry/character-units", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                HandleCharacterUnits(context, path);
+                return;
+            }
+            if (
+                _registry != null
                 && context.Request.HttpMethod == "GET"
                 && path.Equals("/registry/handover-config", StringComparison.OrdinalIgnoreCase)
             )
@@ -8435,6 +8447,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             + gatewayMilliseconds
                             - _authorityClockObservedMilliseconds;
                 UnitMessage[] units = _registry.UnitHeartbeat(node.Node, node.Epoch, request.Units);
+                _registry.ReportCharacters(node.Node, node.Epoch, request.Characters);
                 PartitionVersion[] accepted = _registry
                     .PartitionsOwnedBy(node.Node, node.Epoch)
                     .Select(x => new PartitionVersion(x.Partition, x.Generation))
@@ -15578,6 +15591,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         if (!_clients.TryRemove(new KeyValuePair<ulong, ClientSession>(session.ClientId, session)))
             return false;
         RecordLeft(session);
+        _registry?.CharacterSessionEnded(session.ClientId);
         // SE-2310: a leave reaches every relay's browser row as fast as a join, not at the next 5 s refresh.
         if (session.Credential != null)
             SteamPublishDirty();
@@ -16348,7 +16362,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         string? MaintenanceId = null,
         long MaintenancePulse = 0,
         // SE-2850: the units the node holds anything of (UnitOwnership.cs).
-        UnitReport[]? Units = null
+        UnitReport[]? Units = null,
+        // SE-2940: the bodies the node holds, and its online players without one (CharacterUnits.cs).
+        CharacterUnitReport[]? Characters = null
     );
 
     /// <summary>A game-thread frame over the node's hitch threshold, with the handover phase that held it (§3).</summary>

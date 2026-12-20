@@ -1,0 +1,134 @@
+namespace ClusterRegistry;
+
+/// <summary>SE-2940: a client's route by its character unit (CharacterUnits.cs, Models/CharacterUnits).</summary>
+internal static partial class SelfTest
+{
+    private const ulong CharacterClient = 76561190000000001;
+
+    private static CharacterUnitReport Body(
+        long at,
+        long carrier = 0,
+        bool dead = false,
+        bool transit = false,
+        bool online = true,
+        double x = 0
+    ) =>
+        new(
+            CharacterClient,
+            31,
+            dead ? 0 : 41,
+            carrier,
+            online,
+            dead,
+            transit,
+            at,
+            x,
+            0,
+            0,
+            0,
+            false
+        );
+
+    private static void Report(UnitBed bed, string node, CharacterUnitReport report)
+    {
+        NodeRegistration row = bed.Nodes[node];
+        bed.Registry.ReportCharacters(row.Node, row.Epoch, [report]);
+    }
+
+    private static string? RouteNode(UnitBed bed) =>
+        bed.Registry.ResolveClientRoute(CharacterClient)?.Node;
+
+    private static bool Holds(UnitBed bed)
+    {
+        try
+        {
+            bed.Registry.ResolveClientRoute(CharacterClient);
+            return false;
+        }
+        catch (RegistryBusyException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>The route follows the body's reports: stale and foreign reports don't move it, a join waits while the
+    /// body moves or a fresh report is due, an offline carrier is loaded for the join, and a lost node lets go late.</summary>
+    private static void TestCharacterUnits()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1)); // the nodes serve
+        UnitAssert(
+            RouteNode(bed) == null,
+            "a client without a row goes by its partition (none: default)"
+        );
+
+        Report(bed, "two", Body(bed.NowMs));
+        UnitAssert(RouteNode(bed) == "two", "a body alone routes to the node that reported it");
+        Report(bed, "three", Body(bed.NowMs - 1));
+        UnitAssert(RouteNode(bed) == "two", "an older report doesn't move the row");
+
+        Report(bed, "two", Body(bed.NowMs, carrier: TestUnit));
+        UnitAssert(
+            RouteNode(bed) == "two",
+            "a stale copy aboard a unit owned elsewhere doesn't move the row"
+        );
+        Report(bed, "one", Body(bed.NowMs, carrier: TestUnit, x: 500));
+        UnitAssert(RouteNode(bed) == "one", "a body aboard a unit routes to the unit's owner");
+
+        Report(bed, "one", Body(bed.NowMs, carrier: TestUnit, transit: true));
+        UnitAssert(Holds(bed), "a join waits while the body moves with its unit (HoldMovingJoin)");
+        UnitAssert(
+            bed.Registry.CharacterPlaces() is [{ X: 500 }],
+            "a body in transit keeps the place it had: placement saw a player at the origin and moved its unit back"
+        );
+        Report(bed, "one", Body(bed.NowMs + 1, carrier: TestUnit));
+
+        Report(bed, "three", Body(bed.NowMs + 2, dead: true));
+        UnitAssert(
+            RouteNode(bed) == "one",
+            "a dead report of a node without the body doesn't override the living body"
+        );
+        bed.Pass(TimeSpan.FromSeconds(6));
+        Report(bed, "three", Body(bed.NowMs, dead: true));
+        UnitAssert(RouteNode(bed) == "three", "a dead player rejoins where it died");
+        Report(bed, "one", Body(bed.NowMs + 1, carrier: TestUnit));
+        UnitAssert(RouteNode(bed) == "one", "a respawned body routes again");
+
+        bed.Pass(TimeSpan.FromSeconds(1));
+        bed.Registry.CharacterSessionEnded(CharacterClient);
+        UnitAssert(
+            Holds(bed),
+            "a join waits for the body's report after the session ended (HoldStaleJoin)"
+        );
+        Report(bed, "one", Body(bed.NowMs + 1, carrier: TestUnit, online: false));
+        UnitAssert(RouteNode(bed) == "one", "a newer report releases the join");
+
+        bed.Reopen();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        UnitAssert(RouteNode(bed) == "one", "the row outlasts a Gateway restart");
+
+        bed.Registry.UnloadUnit(TestUnit);
+        bed.Beat("one", UnitReportOf(UnitReport.Sim, 1, handled: 1));
+        SaveTestUnit(bed, "one", 100);
+        bed.Beat("one", Offer(1, 1, 100));
+        UnitAssert(bed.Row.Offline, "the carrier is offline");
+        UnitAssert(Holds(bed), "a join to a body aboard an offline unit waits");
+        UnitAssert(
+            !bed.Row.Offline && bed.Row.Owner.Node == "one",
+            "and loads the unit where it was"
+        );
+        UnitAssert(RouteNode(bed) == "one", "then routes to the unit's new owner");
+
+        Report(bed, "two", Body(bed.NowMs + 2));
+        bed.Lose("two");
+        UnitAssert(
+            Holds(bed),
+            "a body alone on a lost node holds the join while a replacement may come"
+        );
+        bed.Pass(GatewayRegistry.CharacterLostNodeHold);
+        UnitAssert(
+            RouteNode(bed) == null,
+            "a node that stays lost lets the join go to the default backend"
+        );
+    }
+}

@@ -1,0 +1,600 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Character;
+using Sandbox.Game.Multiplayer;
+using Sandbox.Game.World;
+using VRage.Game;
+using VRage.Game.Entity;
+using VRage.ObjectBuilders;
+using VRage.ObjectBuilders.Private;
+using VRageMath;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// SE-2940: a player's character is a unit of its own (SE-2837): the node that holds the body reports it to the Registry
+/// in its heartbeat (<see cref="Reports"/>), with the unit it sits in or stands on (its carrier), and the client is
+/// routed by that. A body aboard a unit goes with the unit when it flips (SE-2861): at T the owner sends every body
+/// aboard with the final state (<see cref="AtStop"/>; a pilot rides in its seat's builder) and asks the Gateway to
+/// follow, which takes the client's view from here (<c>/cluster/character-release</c>), brings a standing body to the
+/// target (<c>/cluster/character-arrive</c>), switches the session and lets this node drop its copy
+/// (<c>/cluster/character-drop</c>). Until then this node keeps the body and the session, so vanilla doesn't take the
+/// player for bodyless (the model's MarkSent). Models/CharacterUnits holds the rules.
+/// </summary>
+internal static class CharacterUnits
+{
+    private static readonly HttpClient Gateway = ClusterHttp.Client(TimeSpan.FromSeconds(15));
+    private static readonly string GatewayRoot = Environment
+        .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
+        ?.TrimEnd('/');
+    private static readonly string Node =
+        Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? string.Empty;
+
+    /// <summary>A body this node sent with a unit's final state at T, kept until the Gateway's follow drops it.</summary>
+    private sealed class SentBody
+    {
+        public ulong Client;
+        public long Identity;
+        public long Character;
+        public long Unit;
+        public long Grant;
+        public string Target;
+        public bool Seated;
+        public bool Online;
+
+        // What the client controls: the seat's grid for a pilot (the replication layer's controlled entity), else the
+        // body.
+        public long Controlled;
+
+        // A standing body of a player who is offline: taken at T and closed then (nobody keeps it on its feet here).
+        public string Builder;
+        public long SentMs;
+    }
+
+    private static readonly ConcurrentDictionary<ulong, SentBody> Sent = new();
+    private static object[] m_reports = Array.Empty<object>();
+    private static long m_sent,
+        m_released,
+        m_arrived,
+        m_dropped,
+        m_kept,
+        m_followFailures;
+
+    /// <summary>A body stands on a unit when it is inside a grid's box grown by this much.</summary>
+    private const double StandMeters = 3;
+
+    internal static void Install() => ClusterRuntime.AuthorizeRegistryClient(Gateway);
+
+    /// <summary>Any thread: the heartbeat's Characters field, as sampled last.</summary>
+    internal static object[] Reports() => Volatile.Read(ref m_reports);
+
+    private static long WallMs => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    private static void Log(string message) =>
+        VRage.Utils.MyLog.Default?.WriteLineAndConsole("[ClusterPlugin] character: " + message);
+
+    /// <summary>Game thread, once a second (<see cref="RespawnRegistryService.Update"/>): samples the bodies here.</summary>
+    internal static void Update()
+    {
+        if (ClusterRuntime.IsWorldAuthority || MySession.Static?.Players == null)
+            return;
+        KeepOrForget();
+        long at = WallMs;
+        double fastMps = ClusterConfig.GetInt("unit.fastMps");
+        List<(long Unit, BoundingBoxD Box)> boxes = SimulatedUnitBoxes();
+        Dictionary<long, object> reports = new Dictionary<long, object>();
+        HashSet<ulong> reported = new HashSet<ulong>();
+        MyPlayerCollection players = MySession.Static.Players;
+
+        void Add(ulong client, long identity, MyCharacter body, bool online, bool dead)
+        {
+            if (client == 0 || !reported.Add(client))
+                return;
+            if (Sent.TryGetValue(client, out SentBody sent))
+            {
+                reports[identity] = Report(
+                    client,
+                    identity,
+                    sent.Character,
+                    sent.Unit,
+                    online,
+                    false,
+                    true,
+                    at,
+                    default,
+                    0,
+                    false
+                );
+                return;
+            }
+            if (dead || body == null)
+            {
+                if (online)
+                    reports[identity] = Report(
+                        client,
+                        identity,
+                        0,
+                        0,
+                        true,
+                        true,
+                        false,
+                        at,
+                        default,
+                        0,
+                        false
+                    );
+                return;
+            }
+            long carrier = CarrierOf(body, boxes);
+            MyEntity moving = body.GetTopMostParent() ?? body;
+            double speed = moving.Physics?.LinearVelocity.Length() ?? 0;
+            reports[identity] = Report(
+                client,
+                identity,
+                body.EntityId,
+                carrier,
+                online,
+                false,
+                false,
+                at,
+                body.PositionComp.GetPosition(),
+                speed,
+                speed >= fastMps
+            );
+        }
+
+        foreach (MyPlayer player in players.GetOnlinePlayers())
+        {
+            // A player whose client is attached to another node is only mirrored here: its body, if this node holds
+            // it, is reported below like a logged-off one, and nothing is said of its death.
+            if (
+                !player.IsRealPlayer
+                || player.Identity == null
+                || !ReplicationServerPatch.HasClient(player.Id.SteamId)
+            )
+                continue;
+            MyCharacter body = player.Character;
+            Add(
+                player.Id.SteamId,
+                player.Identity.IdentityId,
+                body,
+                true,
+                body == null || body.IsDead
+            );
+        }
+        // The bodies of players who are not online here: logged off, or online on another node.
+        foreach (MyCharacter body in Bodies())
+        {
+            long identity = body.GetPlayerIdentityId();
+            if (identity == 0 || body.IsDead || RealClient(players, identity) is not ulong client)
+                continue;
+            Add(client, identity, body, false, false);
+        }
+        foreach (SentBody sent in Sent.Values)
+            Add(sent.Client, sent.Identity, null, sent.Online, false);
+        Volatile.Write(ref m_reports, reports.Values.ToArray());
+    }
+
+    private static object Report(
+        ulong client,
+        long identity,
+        long character,
+        long carrier,
+        bool online,
+        bool dead,
+        bool transit,
+        long at,
+        Vector3D position,
+        double speed,
+        bool fast
+    ) =>
+        new
+        {
+            Client = client,
+            Identity = identity,
+            Character = character,
+            Carrier = carrier,
+            Online = online,
+            Dead = dead,
+            Transit = transit,
+            At = at,
+            X = position.X,
+            Y = position.Y,
+            Z = position.Z,
+            Speed = speed,
+            Fast = fast,
+        };
+
+    /// <summary>The Steam id of a real player's identity (its first serial), else null.</summary>
+    private static ulong? RealClient(MyPlayerCollection players, long identity)
+    {
+        if (!players.TryGetPlayerId(identity, out MyPlayer.PlayerId id))
+            return null;
+        return id.SteamId != 0 && id.SerialId == 0 ? id.SteamId : null;
+    }
+
+    /// <summary>Every living character on this node: standing ones (top-level entities) and pilots of seats.</summary>
+    private static IEnumerable<MyCharacter> Bodies()
+    {
+        foreach (MyEntity entity in MyEntities.GetEntities())
+        {
+            if (entity is MyCharacter standing)
+                yield return standing;
+            else if (entity is MyCubeGrid grid && !GhostGrids.IsGhost(grid))
+                foreach (MyShipController seat in grid.GetFatBlocks<MyShipController>())
+                    if (seat.Pilot is MyCharacter pilot)
+                        yield return pilot;
+        }
+    }
+
+    /// <summary>The boxes of the unit grids this node simulates.</summary>
+    private static List<(long Unit, BoundingBoxD Box)> SimulatedUnitBoxes()
+    {
+        List<(long, BoundingBoxD)> boxes = new List<(long, BoundingBoxD)>();
+        foreach ((long unit, long _) in UnitService.Owned())
+        foreach (MyCubeGrid grid in GhostGrids.UnitGrids(unit))
+            boxes.Add((unit, grid.PositionComp.WorldAABB.GetInflated(StandMeters)));
+        return boxes;
+    }
+
+    /// <summary>The unit simulated here that the body sits in or stands on, 0 for none.</summary>
+    private static long CarrierOf(MyCharacter body, List<(long Unit, BoundingBoxD Box)> boxes)
+    {
+        if (body.GetTopMostParent() is MyCubeGrid seatGrid && seatGrid != (MyEntity)body)
+        {
+            long unit = UnitService.UnitOf(seatGrid.EntityId);
+            return unit != 0 && UnitService.StateOf(unit).Role == UnitNodeState.Sim ? unit : 0;
+        }
+        Vector3D position = body.PositionComp.GetPosition();
+        foreach ((long unit, BoundingBoxD box) in boxes)
+            if (box.Contains(position) == ContainmentType.Contains)
+                return unit;
+        return 0;
+    }
+
+    /// <summary>
+    /// Game thread, at T, before the unit's grids turn into ghosts (<see cref="GhostGrids"/> StopUnitNow): every body
+    /// aboard goes with the final state. A pilot is in its seat's builder; a standing body of an online player stays here
+    /// until the Gateway takes it over, one of an offline player is taken now and closed.
+    /// </summary>
+    internal static void AtStop(long unit, string target, long grant, List<MyCubeGrid> grids)
+    {
+        if (grids.Count == 0 || MySession.Static?.Players == null)
+            return;
+        MyPlayerCollection players = MySession.Static.Players;
+        List<SentBody> sent = new List<SentBody>();
+
+        void Take(MyCharacter body, bool seated)
+        {
+            long identity = body.GetPlayerIdentityId();
+            if (
+                body.IsDead
+                || identity == 0
+                || RealClient(players, identity) is not ulong client
+                || Sent.ContainsKey(client)
+            )
+                return;
+            bool online =
+                players.GetPlayerById(new MyPlayer.PlayerId(client, 0)) is MyPlayer player
+                && player.Character == body;
+            SentBody entry = new SentBody
+            {
+                Client = client,
+                Identity = identity,
+                Character = body.EntityId,
+                Unit = unit,
+                Grant = grant,
+                Target = target,
+                Seated = seated,
+                Online = online,
+                Controlled = seated ? body.GetTopMostParent().EntityId : body.EntityId,
+                SentMs = WallMs,
+            };
+            if (!seated && !online)
+            {
+                entry.Builder = Serialize(body);
+                body.Close();
+            }
+            Sent[client] = entry;
+            sent.Add(entry);
+        }
+
+        foreach (MyCubeGrid grid in grids)
+        foreach (MyShipController seat in grid.GetFatBlocks<MyShipController>())
+            if (seat.Pilot is MyCharacter pilot)
+                Take(pilot, seated: true);
+        List<BoundingBoxD> boxes = grids
+            .Select(grid => grid.PositionComp.WorldAABB.GetInflated(StandMeters))
+            .ToList();
+        foreach (MyEntity entity in MyEntities.GetEntities().ToArray())
+            if (
+                entity is MyCharacter standing
+                && !standing.MarkedForClose
+                && boxes.Any(box =>
+                    box.Contains(standing.PositionComp.GetPosition()) == ContainmentType.Contains
+                )
+            )
+                Take(standing, seated: false);
+        foreach (SentBody body in sent)
+        {
+            Interlocked.Increment(ref m_sent);
+            Log(
+                "character of client "
+                    + body.Client
+                    + (body.Seated ? " seated in" : " standing on")
+                    + " unit "
+                    + unit
+                    + " sent to "
+                    + target
+                    + " at T (grant "
+                    + grant
+                    + (body.Online ? ")" : ", player offline)")
+            );
+            PostFollow(body);
+        }
+    }
+
+    private static void PostFollow(SentBody body)
+    {
+        if (string.IsNullOrEmpty(GatewayRoot))
+            return;
+        Task.Run(() =>
+        {
+            for (int attempt = 0; attempt < 5; attempt++)
+                try
+                {
+                    using HttpResponseMessage response = Gateway
+                        .PostAsync(
+                            GatewayRoot
+                                + "/registry/character-units/follow?client="
+                                + body.Client
+                                + "&source="
+                                + Uri.EscapeDataString(Node)
+                                + "&target="
+                                + Uri.EscapeDataString(body.Target)
+                                + "&unit="
+                                + body.Unit
+                                + "&grant="
+                                + body.Grant,
+                            new StringContent(string.Empty)
+                        )
+                        .GetAwaiter()
+                        .GetResult();
+                    if (response.IsSuccessStatusCode)
+                        return;
+                }
+                catch (Exception exception)
+                {
+                    Log(
+                        "character follow of client "
+                            + body.Client
+                            + " not posted: "
+                            + SecretRedactor.Redact(exception.Message)
+                    );
+                    Thread.Sleep(200);
+                }
+            Interlocked.Increment(ref m_followFailures);
+        });
+    }
+
+    /// <summary>
+    /// Game thread: a body sent with a unit that this node simulates again stays here: the target never started and
+    /// this node resumed the unit (the model's Resume). A standing body of an offline player taken at T comes back.
+    /// </summary>
+    private static void KeepOrForget()
+    {
+        foreach (SentBody sent in Sent.Values)
+        {
+            if (UnitService.StateOf(sent.Unit).Role != UnitNodeState.Sim)
+                continue;
+            if (!Sent.TryRemove(sent.Client, out _))
+                continue;
+            if (sent.Builder != null)
+                Arrive(sent.Builder);
+            Interlocked.Increment(ref m_kept);
+            Log(
+                "character of client " + sent.Client + " stays: unit " + sent.Unit + " resumed here"
+            );
+        }
+    }
+
+    private static string Serialize(MyCharacter body)
+    {
+        MyObjectBuilder_EntityBase builder = body.GetObjectBuilder(true);
+        using MemoryStream stream = new MemoryStream();
+        if (!MyObjectBuilderSerializerKeen.SerializeXML(stream, builder))
+            throw new InvalidDataException("the character did not serialize");
+        return Convert.ToBase64String(stream.ToArray());
+    }
+
+    private static long Arrive(string encoded)
+    {
+        using MemoryStream stream = new MemoryStream(
+            Convert.FromBase64String(encoded),
+            writable: false
+        );
+        if (
+            !MyObjectBuilderSerializerKeen.DeserializeXML(
+                stream,
+                out MyObjectBuilder_Character builder
+            )
+        )
+            throw new InvalidDataException("unreadable character");
+        if (
+            MyEntities.GetEntityById(builder.EntityId) is MyEntity existing
+            && !existing.MarkedForClose
+        )
+            return existing.EntityId;
+        MyEntity created =
+            MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false)
+            ?? throw new InvalidOperationException("the character was not created");
+        return created.EntityId;
+    }
+
+    /// <summary>Control routes the Gateway's follow calls. True when <paramref name="path"/> was one of them.</summary>
+    internal static bool TryHandle(HttpListenerContext context, string path)
+    {
+        string route = path.TrimEnd('/');
+        route = route.Substring(route.LastIndexOf('/') + 1).ToLowerInvariant();
+        if (route == "character-units" && context.Request.HttpMethod == "GET")
+        {
+            Write(context, 200, JsonSerializer.Serialize(Status()));
+            return true;
+        }
+        if (
+            context.Request.HttpMethod != "POST"
+            || route
+                is not (
+                    "character-release"
+                    or "character-arrive"
+                    or "character-bind"
+                    or "character-drop"
+                )
+        )
+            return false;
+        ulong client = ulong.Parse(
+            context.Request.QueryString["client"]
+                ?? throw new ArgumentException("Missing client query parameter"),
+            CultureInfo.InvariantCulture
+        );
+        string answer;
+        int status = 200;
+        switch (route)
+        {
+            case "character-release":
+            {
+                bool online = context.Request.QueryString["online"] == "true";
+                answer = ClusterControlServer.Invoke(() =>
+                {
+                    if (!Sent.TryGetValue(client, out SentBody sent))
+                        return null;
+                    string state =
+                        online && ReplicationServerPatch.HasClient(client)
+                            ? WithBody(ClusterControlServer.DetachClientView(client), sent)
+                            : null;
+                    string body = sent.Builder;
+                    if (
+                        !sent.Seated
+                        && body == null
+                        && MyEntities.GetEntityById(sent.Character) is MyCharacter standing
+                    )
+                        body = Serialize(standing);
+                    Interlocked.Increment(ref m_released);
+                    return JsonSerializer.Serialize(new { state, body });
+                });
+                if (answer == null)
+                {
+                    status = 409;
+                    answer = "{\"error\":\"no body of this client was sent from here\"}";
+                }
+                break;
+            }
+            case "character-arrive":
+            {
+                string encoded = new StreamReader(context.Request.InputStream).ReadToEnd();
+                long entity = ClusterControlServer.Invoke(() => Arrive(encoded));
+                Interlocked.Increment(ref m_arrived);
+                Log("character of client " + client + " arrived: entity " + entity);
+                answer = "{\"entity\":" + entity + "}";
+                break;
+            }
+            case "character-bind":
+            {
+                // The target's own network ids of the body and what the client controls: the adopt checks the
+                // client's bindings against them.
+                string state = new StreamReader(context.Request.InputStream).ReadToEnd();
+                answer = ClusterControlServer.Invoke(() =>
+                {
+                    ClientHandoverState snapshot = ClientHandoverCodec.Read(state);
+                    snapshot.ControlledReplicableId = ReplicationServerPatch.NetworkIdOf(
+                        snapshot.ControlledEntityId
+                    );
+                    snapshot.CharacterReplicableId = ReplicationServerPatch.NetworkIdOf(
+                        snapshot.CharacterEntityId
+                    );
+                    return JsonSerializer.Serialize(
+                        new { state = ClientHandoverCodec.Write(snapshot) }
+                    );
+                });
+                break;
+            }
+            default:
+            {
+                bool dropped = ClusterControlServer.Invoke(() =>
+                {
+                    if (!Sent.TryRemove(client, out SentBody sent))
+                        return false;
+                    if (
+                        MyEntities.GetEntityById(sent.Character) is MyCharacter left
+                        && !left.MarkedForClose
+                    )
+                        left.Close();
+                    Interlocked.Increment(ref m_dropped);
+                    return true;
+                });
+                answer = "{\"dropped\":" + (dropped ? "true" : "false") + "}";
+                break;
+            }
+        }
+        Write(context, status, answer);
+        return true;
+    }
+
+    /// <summary>The client's view as the target adopts it. The body was closed here at T, so the view taken now names
+    /// no character and no controlled entity: the target would leave the player without its body.</summary>
+    private static string WithBody(string state, SentBody sent)
+    {
+        ClientHandoverState snapshot = ClientHandoverCodec.Read(state);
+        snapshot.CharacterEntityId = sent.Character;
+        snapshot.ControlledEntityId = sent.Controlled;
+        return ClientHandoverCodec.Write(snapshot);
+    }
+
+    private static void Write(HttpListenerContext context, int status, string json)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(json);
+        context.Response.StatusCode = status;
+        context.Response.ContentType = "application/json";
+        context.Response.ContentLength64 = bytes.Length;
+        context.Response.OutputStream.Write(bytes, 0, bytes.Length);
+        context.Response.Close();
+    }
+
+    /// <summary>For <c>GET /cluster/ghosts</c>-style status: the bodies sent and the counters.</summary>
+    internal static object Status() =>
+        new
+        {
+            sent = Sent.Values.Select(x => new
+            {
+                x.Client,
+                x.Character,
+                x.Unit,
+                x.Grant,
+                x.Target,
+                x.Seated,
+                x.Online,
+                x.SentMs,
+            }),
+            reports = Reports(),
+            counters = new
+            {
+                sent = Interlocked.Read(ref m_sent),
+                released = Interlocked.Read(ref m_released),
+                arrived = Interlocked.Read(ref m_arrived),
+                dropped = Interlocked.Read(ref m_dropped),
+                kept = Interlocked.Read(ref m_kept),
+                followFailures = Interlocked.Read(ref m_followFailures),
+            },
+        };
+}

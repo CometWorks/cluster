@@ -116,6 +116,7 @@ public static class RespawnRegistryService
         m_persistence = persistence ?? throw new ArgumentNullException(nameof(persistence));
         ClusterRuntime.AuthorizeRegistryClient(Gateway);
         UnitRespawns.Install();
+        CharacterUnits.Install();
         MyGuiScreenMedicalsSeams.ClusterAppendRespawnPoints = AppendRemoteRespawnPoints;
         GlobalStateChannel.RegisterAuthorityHandler(Subsystem, ReceiveReport);
         GlobalStateChannel.RegisterCommandHandler(Subsystem, HandleCommand);
@@ -1551,6 +1552,7 @@ public static class RespawnRegistryService
             return;
         m_nextReport = ClusterRuntime.LocalMilliseconds + 1000;
         UnitRespawns.Update();
+        CharacterUnits.Update();
         ClusterRespawnPoint[] local = CaptureLocal();
         if (ClusterRuntime.IsWorldAuthority)
         {
