@@ -184,6 +184,8 @@ public static class ClusterConfig
         // and /registry/units/create make them, each the physical group of its first grid.
         ["unit.lifecycle"] = "true",
         ["unit.lifecycleMs"] = "1000",
+        // SE-2942 test seam: the node applies a regroup the Registry took this much later (0: at once).
+        ["unit.regroupHoldMs"] = "0",
         ["release.closePerFrame"] = "0",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a

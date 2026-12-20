@@ -475,6 +475,7 @@ internal static partial class SelfTest
         ("unit-save-link-loss", TestUnitSaveLinkLoss),
         ("unit-save-clean-stop", TestUnitSaveCleanStop),
         ("unit-save-copies", TestUnitSaveCopies),
+        ("unit-save-import-regroup", TestUnitSaveImportRegroup),
         ("unit-save-backup-restore", TestUnitSaveBackupRestore),
         ("unit-owner-row", TestUnitOwnerRow),
         ("unit-regroup-create", TestUnitRegroupCreate),

@@ -1,0 +1,225 @@
+"""SE-2942 review findings 1 and 2: a clean stop's final unit saves keep what SE-2939's units hold (P2-UNIT-FINAL).
+
+    python Test/unit_final_scenario.py   (Test/'s virtualenv, host.env done)
+
+WA + node-1 + node-2, no client, unit.lifecycle on. Two things are set up on node-1, then the cluster stops cleanly
+and starts again:
+
+  loose    a station unit adopts a floating object and a bag. Only the unit's save carries them, so the stop's final
+           save of the unit has to carry them too: after the restart both are back next to the station.
+  regroup  a ship docks to a station and the unit pass merges the two units. The Registry takes the merge (the ship's
+           row ends), and node-1 applies it unit.regroupHoldMs later; the stop begins in between. The final pass has
+           to wait for the merge, or it saves the station's unit without the ship and the ship's grid is lost (its
+           own final save is answered "ended"). After the restart the station and the ship are both there, once.
+
+The start after the stop must be Warm. Prints a line per check and PASS or FAIL.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from datetime import datetime, timezone
+
+import bench as bench_module
+from cluster import ClusterError, wait_until
+from unit_lifecycle_scenario import (
+    CONFIG,
+    N1,
+    N2,
+    Case,
+    near,
+    node,
+    result,
+    rows,
+    state,
+)
+
+HOLD_MS = 45000
+
+
+def owner_of(bench, unit: int) -> str:
+    return wait_until(
+        lambda: (rows(bench).get(unit) or {}).get("Owner", {}).get("Node") or None,
+        120,
+        f"unit {unit} has an owner",
+    )
+
+
+def present(bench, grid: int) -> list[str]:
+    """The nodes that simulate the grid."""
+    found = []
+    for name in (N1, N2):
+        try:
+            entry = state(bench, [grid], name)[grid]
+        except (
+            Exception
+        ):  # noqa: BLE001 - a node that has not started its routes yet holds nothing
+            continue
+        if entry.get("exists"):
+            found.append(name)
+    return found
+
+
+def run(bench) -> None:
+    bench.start_cluster()
+    bench.record("config", bench.cluster.handover_config(CONFIG))
+
+    # loose: a unit with adopted loose entities
+    loose_case = Case(bench, "loose", 1)
+    token = node(
+        bench, N1, f"/lifecycle-test-build?{loose_case.point()}&static=true", "POST"
+    )["token"]
+    (grid,) = result(bench, token)
+    unit = loose_case.units_of([grid])[grid]
+    node(bench, N1, f"/test-spawn-floating?{loose_case.point(dx=6)}", "POST")
+    bag = node(bench, N1, f"/bag-test-spawn?{loose_case.point(dy=6)}&count=1", "POST")[
+        "bags"
+    ][0]
+
+    def adopted():
+        found = [
+            e
+            for e in near(bench, loose_case.at, 40)
+            if e["type"] in ("MyFloatingObject", "MyInventoryBagEntity")
+        ]
+        kinds = {e["type"] for e in found if e["adoptedBy"] == unit}
+        return found if kinds == {"MyFloatingObject", "MyInventoryBagEntity"} else None
+
+    loose = wait_until(adopted, 30, "the unit adopts the floating object and the bag")
+    ids = {e["id"] for e in loose}
+    loose_case.record("adopted", loose)
+    loose_case.check(
+        "the floating object and the bag are adopted",
+        bag in ids and len(ids) >= 2,
+        json.dumps(loose)[:300],
+    )
+
+    # regroup: a merge the Registry took and node-1 has not applied yet when the stop begins
+    merge_case = Case(bench, "regroup", 2)
+    pair = node(bench, N1, f"/lifecycle-test-pair?{merge_case.point()}", "POST")
+    station, ship = pair["station"], pair["ship"]
+    units = merge_case.units_of([station, ship])
+    merge_case.check(
+        "station and ship start as two units",
+        units[station] == station and units[ship] == ship,
+        json.dumps(units),
+    )
+    bench.cluster.handover_config({"unit.regroupHoldMs": str(HOLD_MS)})
+    time.sleep(3)
+    keeper, other = min(station, ship), max(station, ship)
+
+    def committed():
+        node(
+            bench,
+            N1,
+            f"/lifecycle-test-connect?connector={pair['shipConnector']}",
+            "POST",
+        )
+        return other not in rows(bench) or None
+
+    wait_until(committed, 60, "the Registry takes the merge")
+    pending = (
+        node(bench, N1, "/unit-flips").get("lifecycle", {}).get("regrouping") or []
+    )
+    merge_case.check(
+        "node-1 has not applied the merge when the stop begins",
+        bool(set(pending) & {station, ship}),
+        json.dumps(pending),
+    )
+
+    began = time.time()
+    bench.check(
+        "the cluster stops cleanly",
+        bench.cluster.stop(grace=240),
+        f"graceful stop in {time.time() - began:.0f} s",
+    )
+    bench.cluster.start()
+    bench.cluster.wait_ready(serving=True)
+    lifecycle = bench.cluster.get("/registry/status").get("lifecycle") or {}
+    last = lifecycle.get("LastShutdown") or {}
+    bench.record("lifecycle", lifecycle)
+    bench.check(
+        "the start after the stop is Warm",
+        lifecycle.get("Startup") == 0,
+        f"Startup {lifecycle.get('Startup')}, dirty {last.get('Dirty')}",
+    )
+
+    owner = owner_of(bench, unit)
+    try:
+        wait_until(
+            lambda: ids <= {e["id"] for e in near(bench, loose_case.at, 40, owner)}
+            or None,
+            180,
+            "the loose entities are back",
+        )
+    except ClusterError:
+        pass
+    back = near(bench, loose_case.at, 40, owner)
+    loose_case.record("back", back)
+    loose_case.check(
+        "after the restart the floating object and the bag are back with their unit",
+        ids <= {e["id"] for e in back},
+        json.dumps({"owner": owner, "missing": sorted(ids - {e["id"] for e in back})}),
+    )
+
+    table = rows(bench)
+    merge_case.record("rows", {str(k): table.get(k) for k in (station, ship)})
+    merge_case.check(
+        f"the merge survived the stop: unit {keeper} has a row, {other} has none",
+        keeper in table and other not in table,
+    )
+    try:
+        wait_until(
+            lambda: (present(bench, station) and present(bench, ship)) or None,
+            180,
+            "the station and the ship are simulated",
+        )
+    except ClusterError:
+        pass
+    where = {"station": present(bench, station), "ship": present(bench, ship)}
+    merge_case.record("where", where)
+    merge_case.check(
+        "after the restart the station and the ship are each simulated once",
+        len(where["station"]) == 1 and len(where["ship"]) == 1,
+        json.dumps(where),
+    )
+
+
+def main() -> int:
+    label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-unit-final")
+    results = bench_module.HOST.results / label
+    results.mkdir(parents=True, exist_ok=True)
+
+    def scenario(bench):
+        run(bench)
+
+    scenario.regular_nodes = 2
+    outcome = bench_module.run_scenario(
+        scenario,
+        "P2-UNIT-FINAL",
+        "SE-2942: a clean stop's final unit saves keep adopted loose entities and wait for a regroup",
+        "2",
+        results,
+    )
+    print(
+        json.dumps(
+            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
+        )
+    )
+    print(
+        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
+    )
+    for item in outcome.checks:
+        print(
+            ("ok     " if item.passed else "FAILED ")
+            + item.label
+            + (f" - {item.detail}" if item.detail else "")
+        )
+    print("PASS" if outcome.passed else "FAIL")
+    return 0 if outcome.passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

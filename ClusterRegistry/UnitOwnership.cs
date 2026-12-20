@@ -72,6 +72,8 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
         {
             var from = new UnitNode(node, nodeEpoch);
+            // SE-2942: the saves this regroup writes share its id, which later saves of the units carry on.
+            long regrouped = NextRegroupId();
             if (LiveUnitNode(node) != from)
                 throw new RegistryConflictException(
                     $"node {node} at epoch {nodeEpoch} is not live"
@@ -113,7 +115,7 @@ internal sealed partial class GatewayRegistry
                         UnitRow made = NewUnitRow(part.Unit, from);
                         _state.Units[part.Unit] = made;
                         _state.UnitsEnded.Remove(part.Unit);
-                        StoreRegroupSave(made, part, body, sha256);
+                        StoreRegroupSave(made, part, body, sha256, regrouped);
                         created.Add(new UnitRegroupRow(part.Unit, made.Epoch));
                         Console.WriteLine(
                             $"Unit {part.Unit}: created on {node} at epoch {made.Epoch} ({part.Grids} grids)"
@@ -132,7 +134,7 @@ internal sealed partial class GatewayRegistry
                 }
                 todo.Add(() =>
                 {
-                    StoreRegroupSave(row!, part, body, sha256);
+                    StoreRegroupSave(row!, part, body, sha256, regrouped);
                     TouchUnit(row!);
                     kept.Add(new UnitRegroupRow(part.Unit, row!.Epoch));
                 });
@@ -179,7 +181,13 @@ internal sealed partial class GatewayRegistry
             throw new RegistryConflictException($"unit {unit} has a probe out");
     }
 
-    private void StoreRegroupSave(UnitRow row, UnitRegroupPart part, string body, string sha256) =>
+    private void StoreRegroupSave(
+        UnitRow row,
+        UnitRegroupPart part,
+        string body,
+        string sha256,
+        long regrouped
+    ) =>
         _state.UnitSaves[row.Unit] = new UnitSave
         {
             Unit = row.Unit,
@@ -190,6 +198,8 @@ internal sealed partial class GatewayRegistry
             Grids = part.Grids,
             Body = body,
             Sha256 = sha256,
+            Received = _clock(),
+            Regrouped = regrouped,
         };
 
     /// <summary>SE-2939: the unit's row and its auto-save go; the id remembers its next epoch (<see cref="NewUnitRow"/>).
@@ -318,6 +328,7 @@ internal sealed partial class GatewayRegistry
                 Profiles = encodedProfiles,
                 Sphere = sphere,
                 Received = _clock(),
+                Regrouped = stored?.Regrouped ?? 0,
             };
             if (durable)
             {
@@ -827,6 +838,11 @@ internal sealed class UnitSave
 
     /// <summary>SE-2942: the copies of this save in the nodes' host stores (UnitSaveCopies.cs), one per node.</summary>
     public List<UnitCopy> Copies { get; set; } = [];
+
+    /// <summary>SE-2942: the id of the last regroup (merge, split, new unit) that wrote the unit's save, carried on by
+    /// its later saves; 0 before any. The import of host copies keeps the backup's save of a unit whose copy names
+    /// another regroup.</summary>
+    public long Regrouped { get; set; }
 }
 
 /// <summary>A pending grant: the target and the unit epoch it will own the unit at.</summary>

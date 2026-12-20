@@ -411,6 +411,96 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>Review finding 5: a merge or split after the backup leaves copies that don't fit the backup's other units.
+    /// The import keeps the backup's save of every unit a regroup wrote after it (the merged unit's copy would hold the
+    /// ended unit's grids twice, the split one's would miss the grids of a unit the backup has no row for), and still
+    /// takes the newer copies of the others.</summary>
+    private static void TestUnitSaveImportRegroup()
+    {
+        using var bed = new UnitBed();
+        string root = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
+        try
+        {
+            string backup = Path.Combine(root, "backup"),
+                copies = Path.Combine(root, "copies");
+            Directory.CreateDirectory(backup);
+            Directory.CreateDirectory(copies);
+            NodeRegistration one = bed.Nodes["one"];
+            const long A = 9101,
+                B = 9102,
+                C = 9103,
+                D = 9104,
+                E = 9105;
+            Regroup(
+                bed,
+                "one",
+                [
+                    RegroupPart(A, 0, 100, 1),
+                    RegroupPart(B, 0, 100, 1),
+                    RegroupPart(C, 0, 100, 2),
+                    RegroupPart(E, 0, 100, 1),
+                ]
+            );
+            UnitSave made = bed.Registry.UnitSaveOf(A)!;
+            DurabilityAssert(
+                made.Regrouped > 0 && made.Received != default,
+                "a regroup's save names the regroup and when it was kept"
+            );
+            DurabilityAssert(SaveOf(bed.Registry, A, one, 150), "A saved");
+            DurabilityAssert(
+                bed.Registry.UnitSaveOf(A)!.Regrouped == made.Regrouped,
+                "a periodic save carries the regroup on"
+            );
+            bed.Registry.CopyStore(Path.Combine(backup, RegistryStore.FileName));
+            void Copy(long unit, long stamp)
+            {
+                UnitSave save = bed.Registry.UnitSaveForCopy(unit, stamp)!;
+                File.WriteAllText(
+                    Path.Combine(copies, $"U-{unit}-{stamp}.json"),
+                    JsonSerializer.Serialize(save)
+                );
+            }
+            // After the backup: B and E move on, then B merges into A and C splits into C and D.
+            DurabilityAssert(SaveOf(bed.Registry, B, one, 180), "B saved");
+            Copy(B, 180);
+            DurabilityAssert(SaveOf(bed.Registry, E, one, 220), "E saved");
+            Copy(E, 220);
+            Regroup(bed, "one", [RegroupPart(A, 1, 200, 2)], [new UnitRegroupEnd(B, 1)]);
+            Copy(A, 200);
+            DurabilityAssert(SaveOf(bed.Registry, A, one, 250), "A saved after the merge");
+            Copy(A, 250);
+            Regroup(bed, "one", [RegroupPart(C, 1, 210, 1), RegroupPart(D, 0, 210, 1)]);
+            Copy(C, 210);
+            Copy(D, 210);
+            DurabilityAssert(
+                GatewayRegistry.ImportUnitCopies([backup, copies]) == 1,
+                "the import reports the regrouped and unknown units"
+            );
+            using var restored = new GatewayRegistry(backup, Admission);
+            DurabilityAssert(
+                restored.UnitSaveOf(A)?.Stamp == 150,
+                "the merged unit keeps the backup's save"
+            );
+            DurabilityAssert(
+                restored.UnitSaveOf(B)?.Stamp == 180,
+                "the unit merged away takes its last copy before the merge"
+            );
+            DurabilityAssert(
+                restored.UnitSaveOf(C)?.Stamp == 100,
+                "the split unit keeps the backup's save, with the grids that split off"
+            );
+            DurabilityAssert(restored.UnitSaveOf(D) == null, "the split-off unit has no row");
+            DurabilityAssert(
+                restored.UnitSaveOf(E)?.Stamp == 220,
+                "an untouched unit takes its copy"
+            );
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
     /// <summary>A registry backup taken from a running cluster and opened as a fresh cluster's registry brings every unit
     /// back: each row with its newest save, and the nodes of the fresh cluster take them over.</summary>
     private static void TestUnitSaveBackupRestore()
