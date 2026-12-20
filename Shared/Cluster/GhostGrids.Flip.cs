@@ -755,7 +755,9 @@ internal static partial class GhostGrids
         // SE-2942: the current save from this host's copy, when it holds one.
         if (UnitCopies.LocalSave(unit) is { } local)
         {
-            var saved = PartitionSaveFile.DeserializeEntities(Unzip(local.Body), local.Grids).ToArray();
+            var saved = PartitionSaveFile
+                .DeserializeEntities(Unzip(local.Body), local.Grids)
+                .ToArray();
             return (
                 saved.OfType<MyObjectBuilder_CubeGrid>().ToArray(),
                 local.Stamp,
