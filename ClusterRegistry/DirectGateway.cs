@@ -8276,6 +8276,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             )
             {
                 HandleUnitLedgers(context);
+                && path.StartsWith("/registry/unit-copies", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                HandleUnitCopies(context, path); // SE-2942
                 return;
             }
             if (

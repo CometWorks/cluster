@@ -752,6 +752,16 @@ internal static partial class GhostGrids
         VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose
     ) FetchUnitSave(long unit)
     {
+        // SE-2942: the current save from this host's copy, when it holds one.
+        if (UnitCopies.LocalSave(unit) is { } local)
+            return (
+                PartitionSaveFile
+                    .DeserializeEntities(Unzip(local.Body), local.Grids)
+                    .OfType<MyObjectBuilder_CubeGrid>()
+                    .ToArray(),
+                local.Stamp,
+                local.Profiles
+            );
         string gateway = Environment
             .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
             ?.TrimEnd('/');

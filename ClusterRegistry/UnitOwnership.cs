@@ -265,9 +265,11 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>
     /// SE-2851: the unit's auto-save, written by its owner (or by the owner before the last flip, which saves its final
-    /// state after the flip). Kept when its stamp is newer than the stored one. The write is durable on return, except a
-    /// periodic save (<paramref name="durable"/> false), which the next flush commits (SE-2893): no node acts on it, and
-    /// a commit per save held the lock for most of each heartbeat's wait once hundreds of units were owned.
+    /// state after the flip). Kept when its stamp is newer than the stored one. The write is durable on return. A
+    /// periodic save (<paramref name="durable"/> false) is committed by a group commit outside the lock (SE-2942,
+    /// <see cref="CommitUnitSave"/>): a commit per save held the lock for most of each heartbeat's wait once hundreds of
+    /// units were owned (SE-2893), and an answer before the commit let a Registry crash lose a save its owner then never
+    /// wrote again.
     /// </summary>
     internal bool SaveUnit(
         long unit,
@@ -288,6 +290,7 @@ internal sealed partial class GatewayRegistry
         string? encodedProfiles = profiles is { Length: > 0 }
             ? Convert.ToBase64String(profiles)
             : null;
+        long sequence;
         lock (_lock)
         {
             // SE-2939: a save of a unit whose row ended (merged, or its last grid gone) has nothing to keep; the owner
@@ -314,13 +317,18 @@ internal sealed partial class GatewayRegistry
                 Sha256 = sha256,
                 Profiles = encodedProfiles,
                 Sphere = sphere,
+                Received = _clock(),
             };
             if (durable)
+            {
                 PersistOwnership();
-            else
-                Persist();
-            return true;
+                return true;
+            }
+            Persist();
+            sequence = _state.StateSequence;
         }
+        CommitUnitSave(sequence);
+        return true;
     }
 
     /// <summary>SE-2851: the unit's newest auto-save, or null.</summary>
@@ -813,6 +821,12 @@ internal sealed class UnitSave
 
     /// <summary>SE-2880: the unit's bounding sphere [x, y, z, r] when it was parked; null on any other save.</summary>
     public double[]? Sphere { get; set; }
+
+    /// <summary>SE-2942: when the Registry kept it; a save kept after a clean stop began is the unit's final save.</summary>
+    public DateTimeOffset Received { get; set; }
+
+    /// <summary>SE-2942: the copies of this save in the nodes' host stores (UnitSaveCopies.cs), one per node.</summary>
+    public List<UnitCopy> Copies { get; set; } = [];
 }
 
 /// <summary>A pending grant: the target and the unit epoch it will own the unit at.</summary>
