@@ -77,6 +77,29 @@ Every client drops back to the main menu and joins again by itself:
 Behind gateway-rs (`--relay external`) the clients' connections and the GameServer live in gateway-rs, which a
 swap of ClusterRegistry alone does not restart.
 
+### One logon per login token
+
+A Steam game server login token allows one logon at a time: when a second GameServer logs on with it, Steam ends the
+first one's session. A swap never has two Gateways logged on with the token at once:
+
+- **In-process Steam frontend.** The old process logs its GameServer off (`SteamFrontend.Dispose`:
+  `SetAdvertiseServerActive(false)`, `LogOff`) in its `Stop` before it exits, and the supervisor starts the new build
+  only once it has exited (Quasar.Host as soon as it exits, step 5). The swap back, and the restart of the old build
+  when the new one does not come up, follow the same order.
+- **External relay (gateway-rs).** The GameServer belongs to gateway-rs, which a swap of ClusterRegistry leaves
+  running: there is no second logon at all, and the SteamID stays the same even with an anonymous logon. gateway-rs
+  itself is only ever restarted after its process ended (`gateway_supervisor.py`, Quasar.Host).
+- **A process that died without logging off** (a crash, SIGKILL, `ExitOnSigterm`): Steam may still count its session
+  until the connection times out. The next process's logon with the same token ends that session, which belongs to a
+  process that no longer exists. That is harmless and needs no handling.
+
+Two live processes on one token do not happen in a swap, but would by misconfiguration: two clusters, or a region
+relay, given the same token. The region relay case is closed (it ignores the token, [EnvVars.md](EnvVars.md#steam-login-token));
+another cluster needs its own token. Each logon would end the other's session and Steam logs on again by itself, so
+the two take turns. The admin status shows it as `steamLogon` alternating between `Connected` and `Connecting` with
+`lastResultName` `LogonSessionReplaced` or `LoggedInElsewhere`, or as `Failed` with the reason code `steamLogonFailed`
+([AdminAPI.md](AdminAPI.md#steam-logon)).
+
 The [maintenance countdown](Maintenance.md) explains the reconnect and its expected duration.
 
 ## Test
