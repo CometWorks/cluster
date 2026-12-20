@@ -148,7 +148,17 @@ internal static partial class GhostGrids
         (Vector3 Angular, Vector3 Linear, long Ts, Vector3 Alpha, Vector3 Accel)
     > Rates = new();
 
-    private static readonly HttpClient Http = ClusterHttp.Client(TimeSpan.FromSeconds(10));
+    /// <summary>The peer and gateway client. SE-2891: it presents the join token, which the node-to-node ghost routes
+    /// require once a cluster has control credentials (every Quasar-managed one).</summary>
+    private static readonly HttpClient Http = PeerClient();
+
+    private static HttpClient PeerClient()
+    {
+        HttpClient client = ClusterHttp.Client(TimeSpan.FromSeconds(10));
+        ClusterRuntime.AuthorizeRegistryClient(client);
+        return client;
+    }
+
     private static int m_subscribing;
     private static long m_nextSubscribeMs;
 

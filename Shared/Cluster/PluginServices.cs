@@ -328,6 +328,25 @@ internal sealed class PluginServices
                 Residence = PluginEntityResidence.Absent,
             };
         long top = entity.GetTopMostParent()?.EntityId ?? entity.EntityId;
+        long unit = UnitService.UnitOf(top);
+        if (unit != 0)
+        {
+            // SE-2891: a unit's grid is no partition member. It is local while this node simulates the unit; a
+            // stopped or parked unit holds its final state, so plugins must not write it. The unit id is its scope.
+            string role = UnitService.StateOf(unit).Role;
+            return new PluginEntityPlacement
+            {
+                EntityId = top,
+                Residence =
+                    role is UnitNodeState.Stopped or UnitNodeState.Parked
+                    || ImportActivationGuard.IsOpen(top)
+                        ? PluginEntityResidence.Frozen
+                    : role == UnitNodeState.Sim ? PluginEntityResidence.Local
+                    : PluginEntityResidence.Unowned,
+                Partition = (ulong)unit,
+                Node = node,
+            };
+        }
         var (partition, owned) = ClusterRuntime.PluginEntityPartition(top);
         // SE-1155: an import whose sliced activation is still open counts as frozen too. A plugin that writes an
         // entity it holds as Local between the slices changes what the round-trip gate collects (T-0392).
