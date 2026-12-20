@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using LiteNetLib;
 using LiteNetLib.Utils;
+using Admin = CometWorks.ClusterGateway.AdminContract.V1;
 
 namespace ClusterRegistry;
 
@@ -308,6 +309,8 @@ internal sealed partial class DirectGateway
         RelayIpcServer relay = _relay!;
         // A new gateway-rs process logs on to Steam again, possibly as another GameServer.
         Volatile.Write(ref _steamServerId, 0UL);
+        Volatile.Write(ref _externalSteamLogon, null);
+        Volatile.Write(ref _externalSteamLogonUnknown, false);
         Interlocked.Exchange(ref _nextSteamIdentityPoll, 0);
         relay.Send(
             RelayIpcType.Config,
@@ -426,6 +429,13 @@ internal sealed partial class DirectGateway
                 }
                 return;
             case RelayIpcType.SteamEvent:
+                // SE-2104: a logon change is small and ordered: kept here, from the main relay only.
+                if (IsLogonEvent(message.Json))
+                {
+                    if (relay.IsMain)
+                        NoteSteamLogon(message.Json);
+                    return;
+                }
                 // Verdicts run admission, which reads the registry: never on the IPC receive thread.
                 ThreadPool.QueueUserWorkItem(_ =>
                 {
@@ -803,7 +813,41 @@ internal sealed partial class DirectGateway
     private long _nextSteamIdentityPoll;
     private int _steamIdentityPolling;
 
-    /// <summary>Asks gateway-rs's Status for the GameServer id until it has one (every 5 s, one in flight).</summary>
+    /// <summary>steamLogon=v1: the main gateway-rs's Steam logon, from its <c>logon</c> SteamEvents and Status; null
+    /// until it reported one (a gateway-rs before steamLogon=v1 never does).</summary>
+    private Admin.SteamLogonStatus? _externalSteamLogon;
+
+    /// <summary>The main gateway-rs's Status has a Steam section without <c>logon</c>: a build before steamLogon=v1,
+    /// so the identity poll stops once it has the GameServer id.</summary>
+    private bool _externalSteamLogonUnknown;
+
+    private static bool IsLogonEvent(JsonElement body) =>
+        body.ValueKind == JsonValueKind.Object
+        && body.TryGetProperty("kind", out JsonElement kind)
+        && kind.ValueKind == JsonValueKind.String
+        && kind.GetString() == "logon";
+
+    private void NoteSteamLogon(JsonElement holder)
+    {
+        if (
+            holder.TryGetProperty("logon", out JsonElement logon)
+            && SteamLogonTracker.Parse(logon) is { } status
+        )
+            Volatile.Write(ref _externalSteamLogon, status);
+    }
+
+    /// <summary>steamLogon=v1: the Steam GameServer's logon, in process or in gateway-rs; null without a Steam
+    /// frontend or while it is unknown.</summary>
+    internal Admin.SteamLogonStatus? SteamLogon() =>
+        _steam?.Logon
+        ?? (
+            _relay != null && _options.SteamListen != null
+                ? Volatile.Read(ref _externalSteamLogon)
+                : null
+        );
+
+    /// <summary>Asks gateway-rs's Status for the GameServer id until it has one, and for its logon until that is
+    /// known (every 5 s, one in flight); later logon changes arrive as SteamEvents.</summary>
     private void PollSteamServerId()
     {
         RelayIpcServer? relay = _relay;
@@ -811,7 +855,13 @@ internal sealed partial class DirectGateway
             relay == null
             || _options.SteamListen == null
             || !relay.Connected
-            || Volatile.Read(ref _steamServerId) != 0
+            || (
+                Volatile.Read(ref _steamServerId) != 0
+                && (
+                    Volatile.Read(ref _externalSteamLogon) != null
+                    || Volatile.Read(ref _externalSteamLogonUnknown)
+                )
+            )
         )
             return;
         long now = Environment.TickCount64;
@@ -847,6 +897,16 @@ internal sealed partial class DirectGateway
     {
         if (SteamServerIdOf(status) is ulong serverId)
             Volatile.Write(ref _steamServerId, serverId);
+        if (
+            status.ValueKind == JsonValueKind.Object
+            && status.TryGetProperty("steam", out JsonElement steam)
+            && steam.ValueKind == JsonValueKind.Object
+        )
+        {
+            NoteSteamLogon(steam);
+            if (!steam.TryGetProperty("logon", out _))
+                Volatile.Write(ref _externalSteamLogonUnknown, true);
+        }
     }
 
     /// <summary>The GameServer id in a gateway-rs Status, null until it has logged on.</summary>

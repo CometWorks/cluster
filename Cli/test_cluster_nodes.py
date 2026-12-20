@@ -680,8 +680,11 @@ class NodeConfigSeedTest(Fixture):
         second = config.node_spec("node-13", 3)
         config.nodes = [second, wa, first]
         key = "CLUSTER_NODE_LOCAL_INDEX"
-        with patch.dict(os.environ, {key: "91", "CLUSTER_NODE_ROLE": "WA"}):
+        with patch.dict(os.environ, {key: "91", "CLUSTER_NODE_ROLE": "WA", "CLUSTER_STEAM_LOGIN_TOKEN": "GSLT"}):
             self.assertNotIn(key, instance._node_env(wa))
+            # SE-2104: nodes never log on to Steam; the Steam login token stays with the Gateway side.
+            self.assertNotIn("CLUSTER_STEAM_LOGIN_TOKEN", instance._node_env(wa))
+            self.assertNotIn("CLUSTER_STEAM_LOGIN_TOKEN", instance._node_env(first))
             self.assertNotIn("CLUSTER_NODE_ROLE", instance._node_env(first))
             self.assertEqual(instance._node_env(first)[key], "0")
             self.assertEqual(instance._node_env(second)[key], "1")

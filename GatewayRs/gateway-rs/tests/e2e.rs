@@ -771,3 +771,61 @@ fn a_gateway_with_the_switch_off_stays_plain() {
     assert_eq!((run.up.delivered, run.down.delivered), (1.0, 1.0));
     assert!(run.reliable_intact);
 }
+
+/// SE-2104: the Steam login token is taken out of the environment at start (no child process and no
+/// /proc/<pid>/environ reader sees it) and never printed; a region relay ignores it and says so.
+#[test]
+fn the_steam_login_token_leaves_the_environment_and_never_reaches_the_log() {
+    const TOKEN: &str = "E2E0123456789ABCDEF0123456789AB";
+    let environ_of = |pid: u32| std::fs::read(format!("/proc/{pid}/environ")).unwrap();
+    let has = |haystack: &[u8], needle: &str| haystack.windows(needle.len()).any(|w| w == needle.as_bytes());
+
+    // The main relay, on its socket.
+    let dir = std::env::temp_dir().join(format!("gateway-rs-token-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("gateway-relay.sock");
+    let _ = std::fs::remove_file(&path);
+    let listener = Socket::new(Domain::UNIX, Type::SEQPACKET, None).unwrap();
+    listener.bind(&SockAddr::unix(&path).unwrap()).unwrap();
+    listener.listen(1).unwrap();
+    let log = dir.join("stderr.log");
+    let child = Command::new(env!("CARGO_BIN_EXE_gateway-rs"))
+        .args(["--socket", path.to_str().unwrap()])
+        .env("CLUSTER_STEAM_LOGIN_TOKEN", TOKEN)
+        .env("GATEWAY_RS_E2E_MARKER", "1")
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    // Kill's directory is a scratch one: the logs are read after both processes are gone.
+    let main = Kill(child, dir.join("main"));
+    // Connecting comes after main() took the token.
+    let (_peer, _) = listener.accept().unwrap();
+    let environ = environ_of(main.0.id());
+    assert!(has(&environ, "GATEWAY_RS_E2E_MARKER=1"), "the environment is readable");
+    assert!(!has(&environ, TOKEN), "the token is still in /proc/<pid>/environ");
+
+    // A region relay, on TCP.
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let region_log = dir.join("region.log");
+    let child = Command::new(env!("CARGO_BIN_EXE_gateway-rs"))
+        .args(["--ipc", &format!("tcp://{}", tcp.local_addr().unwrap()), "--gateway-id", "us1", "--region", "us"])
+        .env("CLUSTER_STEAM_LOGIN_TOKEN", TOKEN)
+        .stderr(std::fs::File::create(&region_log).unwrap())
+        .spawn()
+        .unwrap();
+    let region = Kill(child, dir.join("region"));
+    let (_stream, _) = tcp.accept().unwrap();
+    assert!(!has(&environ_of(region.0.id()), TOKEN), "the region relay's environment still holds the token");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !std::fs::read_to_string(&region_log).unwrap().contains("is ignored on a region relay") {
+        assert!(Instant::now() < deadline, "the region relay did not say it ignores the token");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(region);
+    drop(main);
+    let main_log = std::fs::read_to_string(&log).unwrap();
+    let region_log = std::fs::read_to_string(&region_log).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!main_log.contains(TOKEN) && !region_log.contains(TOKEN), "the token was logged");
+    assert!(main_log.contains("connecting to ClusterGateway"), "{main_log}");
+}
