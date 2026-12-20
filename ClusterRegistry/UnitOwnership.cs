@@ -640,6 +640,10 @@ internal sealed class UnitRow
     /// <summary>SE-2880: where an offline unit is, [x, y, z, r], from its parked save; for placement's wake pass.</summary>
     public double[]? Sphere { get; set; }
 
+    /// <summary>SE-2911: the unit's respawn points, ClusterRespawnPoint[] JSON as its owner last reported them (or the
+    /// converter seeded them); null when none were reported.</summary>
+    public string? RespawnPoints { get; set; }
+
     public UnitRow Copy() =>
         new()
         {
@@ -655,6 +659,7 @@ internal sealed class UnitRow
             Unload = Unload,
             Unloads = Unloads,
             Sphere = Sphere,
+            RespawnPoints = RespawnPoints,
         };
 }
 

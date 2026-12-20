@@ -286,7 +286,7 @@ internal sealed partial class DirectGateway
         TimeSpan? idleFor = _unitIdleSince.TryGetValue(row.Unit, out DateTime since)
             ? now - since
             : null;
-        UnitDecision decision = _unitPins.TryGetValue(row.Unit, out string? pin)
+        UnitDecision decision = PinOf(row.Unit, now) is { } pin
             ? DecidePinned(row, pin, registry.UnitGrantAge(row.Unit), served)
             : DecideUnit(
                 row,
@@ -509,6 +509,39 @@ internal sealed partial class DirectGateway
                 ? new UnitDecision(UnitMove.Withdraw, grant.Target.Node, "pinned elsewhere")
                 : default;
         return new UnitDecision(UnitMove.Grant, pin, "pinned");
+    }
+
+    /// <summary>SE-2911: units a respawn asked for, held on the respawning player's node until the time given.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<
+        long,
+        (string Node, DateTime Until)
+    > _unitSummons = new();
+
+    /// <summary>
+    /// SE-2911: a player respawns at a medical room of <paramref name="unit"/> on <paramref name="node"/>. Placement
+    /// loads the unit there, or moves it there, and holds it like a pin for <c>unit.summonSeconds</c> (90 s): the
+    /// player has no body yet, so no player pulls the unit while the node waits to respawn it. Once the player is
+    /// aboard, placement keeps the unit with the player anyway. A manual pin wins over a summons.
+    /// </summary>
+    internal DateTime SummonUnit(long unit, string node)
+    {
+        DateTime until = DateTime.UtcNow.AddSeconds(OfflineConfig("unit.summonSeconds", 90));
+        _unitSummons[unit] = (node, until);
+        Console.WriteLine($"Unit placement: unit {unit} summoned to {node} for a respawn");
+        return until;
+    }
+
+    /// <summary>The node <paramref name="unit"/> is pinned or summoned to, null for none; drops an expired summons.</summary>
+    private string? PinOf(long unit, DateTime now)
+    {
+        if (_unitPins.TryGetValue(unit, out string? pin))
+            return pin;
+        if (!_unitSummons.TryGetValue(unit, out (string Node, DateTime Until) summons))
+            return null;
+        if (summons.Until > now)
+            return summons.Node;
+        _unitSummons.TryRemove(unit, out _);
+        return null;
     }
 
     /// <summary>SE-2913: pin <paramref name="unit"/> to <paramref name="node"/>; null or empty unpins it.</summary>

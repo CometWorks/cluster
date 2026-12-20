@@ -1,0 +1,356 @@
+"""SE-2911: a respawn at a medical room of a unit that isn't simulated on the player's node.
+
+    python Test/unit_respawn_scenario.py [--cases offline,elsewhere,...]   (Test/'s virtualenv, host.env done)
+
+WA + node-1 + node-2, no client. Each case spawns a station with a medical room on node-1 (ShadowTestHarness, medbay=1),
+makes it a unit of node-1, and has a player of its own on node-2: an identity on every role, bound at the World
+Authority as a join binds it, and a bodiless player on node-2 (UnitRespawnTestRoutes). The respawn request goes through
+the node's own respawn route (/respawn-test-request, the prefix the client's request runs). Placement is on, with
+refusal and wait timers in seconds:
+
+  offline     the unit is offline: node-2 summons it, placement loads it on node-2, the player is alive there within
+              10 s of the request
+  elsewhere   the unit is simulated on node-1 (node-2 may hold a ghost of it): node-2's own list leaves the room out,
+              the World Authority's lists it as unit:ID, placement moves the unit to node-2 and the player is alive
+              there within 10 s
+  refused     the room is switched off: the World Authority refuses, and after respawns.refusalGraceSeconds the node
+              gives the request up and shows the respawn screen again (the log line "respawn pending refused")
+  pinned      the unit is pinned to node-1, so it never comes: after respawns.unitWaitSeconds the node gives up the
+              same way
+
+Before the fix a unit's room wasn't in the World Authority's list at all: every case stayed pending for 5 minutes and
+the client's respawn screen hung.
+
+Prints a line per check and PASS or FAIL.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import time
+from datetime import datetime, timezone
+
+import bench as bench_module
+from cluster import wait_until
+
+N1, N2, WA = "node-1", "node-2", "wa-1"
+CASES = ["offline", "elsewhere", "refused", "pinned"]
+CONFIG = {
+    "offline.enabled": "false",
+    "shadow.intervalMs": "500",
+    "unit.saveSeconds": "2",
+    "unit.saveMaxSeconds": "2",
+    "flip.leadMs": "300",
+    "offline.observeSeconds": "5",
+    "unit.placement": "true",
+    # No player is near the stations: keep placement from unloading them while a case runs.
+    "unit.idleSeconds": "3600",
+    "unit.summonSeconds": "60",
+    "respawns.refusalGraceSeconds": "5",
+    "respawns.unitWaitSeconds": "20",
+}
+ALIVE_SECONDS = 10
+STEAM_BASE = int(os.environ.get("CLIENT_ID_BASE", "76561199500010300")) + 50
+
+
+def node(bench, name: str, path: str, method: str = "GET", timeout: float = 120):
+    return bench.cluster.node(name, path, method, timeout=timeout)
+
+
+def units(bench, name: str, grid: int) -> dict:
+    for row in node(bench, name, "/units"):
+        if row["unit"] == grid:
+            return row
+    return {"unit": grid, "role": "ghost", "epoch": 0}
+
+
+def row(bench, grid: int) -> dict:
+    return next(r for r in bench.cluster.get("/registry/units") if r["Unit"] == grid)
+
+
+def station(bench, name: str, grid: int) -> dict:
+    return node(bench, name, f"/shadow-test-state?grid={grid}")
+
+
+def wa_point(bench, room: int) -> dict | None:
+    return next(
+        (
+            p
+            for p in node(bench, N2, "/respawn-points")["points"]
+            if p["RespawnEntityId"] == room
+        ),
+        None,
+    )
+
+
+def refusals(bench, steam: int) -> list[str]:
+    log = bench.run_root / f"{N2}.log"
+    if not log.exists():
+        return []
+    return [
+        line.strip()
+        for line in log.read_text(errors="replace").splitlines()
+        if "respawn pending refused" in line and f"user={steam}" in line
+    ]
+
+
+class Case:
+    def __init__(self, bench, name: str, index: int):
+        self.bench, self.name = bench, name
+        spawned = node(
+            bench,
+            N1,
+            f"/shadow-test-spawn?x={index * 20000.0}&y=0&z=0&owner=0&medbay=1",
+            "POST",
+        )
+        self.grid, self.room = spawned["grid"], spawned["medbay"]
+        self.check(
+            "the station has a medical room", self.room != 0, json.dumps(spawned)
+        )
+        bench.cluster.post(f"/registry/units/create?unit={self.grid}&node={N1}")
+        wait_until(
+            lambda: units(bench, N1, self.grid)["role"] == "sim",
+            30,
+            f"{name}: node-1 owns the unit",
+        )
+        wait_until(
+            lambda: node(bench, N1, f"/partition-of?entity={self.grid}")["partition"]
+            == 0,
+            30,
+            f"{name}: the station leaves its partition",
+        )
+        wait_until(
+            lambda: any(
+                r["Unit"] == self.grid
+                for r in bench.cluster.get("/registry/units/respawns")
+            ),
+            30,
+            f"{name}: node-1 reports the unit's medical room",
+        )
+        self.steam = STEAM_BASE + index
+        made = node(
+            bench,
+            WA,
+            f"/bot-ship-test-identity?name=se2911-{name}&steamId={self.steam}",
+            "POST",
+        )
+        self.identity = made["identityId"]
+        for role in (N1, N2):
+            node(
+                bench,
+                role,
+                f"/bot-ship-test-identity?name=se2911-{name}&steamId={self.steam}"
+                f"&identityId={self.identity}",
+                "POST",
+            )
+        bound = node(
+            bench,
+            WA,
+            f"/unit-respawn-test-bind?steamId={self.steam}&identityId={self.identity}",
+            "POST",
+        )
+        self.check(
+            "the player is bound at the World Authority",
+            bound["bound"],
+            json.dumps(bound),
+        )
+        player = node(
+            bench,
+            N2,
+            f"/unit-respawn-test-player?steamId={self.steam}&identityId={self.identity}",
+            "POST",
+        )
+        self.check(
+            "a bodiless player on node-2",
+            player["identityId"] == self.identity and player["character"] == 0,
+            json.dumps(player),
+        )
+
+    def check(self, label: str, ok: bool, detail: str = "") -> bool:
+        self.bench.check(f"{self.name}: {label}", ok, detail)
+        return ok
+
+    def listed(self, origin: str) -> dict:
+        return wait_until(
+            lambda: (p := wa_point(self.bench, self.room))
+            and p["Origin"] == origin
+            and p,
+            30,
+            f"{self.name}: the World Authority lists the room as {origin}",
+        )
+
+    def request(self) -> float:
+        started = time.monotonic()
+        routed = node(
+            self.bench,
+            N2,
+            f"/respawn-test-request?userId={self.steam}&respawnEntityId={self.room}",
+            "POST",
+        )
+        self.check("node-2 routes the request", routed["routed"], json.dumps(routed))
+        return started
+
+    def player(self) -> dict:
+        return node(self.bench, N2, f"/respawn-test-player?userId={self.steam}")
+
+    def alive_on_node2(self, started: float) -> None:
+        def alive():
+            p = self.player()
+            return p if p.get("character") and p.get("dead") is False else None
+
+        try:
+            p = wait_until(alive, 60, f"{self.name}: the player is alive on node-2")
+        except Exception as exception:  # noqa: BLE001
+            self.check("the player is alive on node-2", False, str(exception))
+            return
+        seconds = time.monotonic() - started
+        self.bench.record(f"{self.name}-respawn", {"seconds": seconds, "player": p})
+        self.check(
+            f"alive on node-2 within {ALIVE_SECONDS} s",
+            seconds <= ALIVE_SECONDS,
+            f"{seconds:.1f} s",
+        )
+        u = units(self.bench, N2, self.grid)
+        self.check("node-2 simulates the unit", u["role"] == "sim", json.dumps(u))
+        self.check(
+            "nothing pending",
+            not node(
+                self.bench, N2, f"/unit-respawn-test-pending?steamId={self.steam}"
+            )["pending"],
+        )
+
+    def refused(self, started: float, reason: str, within: float) -> None:
+        try:
+            lines = wait_until(
+                lambda: refusals(self.bench, self.steam),
+                within + 30,
+                f"{self.name}: node-2 refuses the respawn",
+            )
+        except Exception as exception:  # noqa: BLE001
+            self.check(f"refused ({reason})", False, str(exception))
+            return
+        seconds = time.monotonic() - started
+        self.bench.record(f"{self.name}-refusal", {"seconds": seconds, "lines": lines})
+        self.check(
+            f"refused ({reason}) within {within + 10:.0f} s",
+            any(f"reason={reason}" in line for line in lines)
+            and seconds <= within + 10,
+            f"{seconds:.1f} s: {lines[-1]}",
+        )
+        self.check(
+            "the request is no longer pending",
+            not node(
+                self.bench, N2, f"/unit-respawn-test-pending?steamId={self.steam}"
+            )["pending"],
+        )
+        self.check("the player has no body", not self.player().get("character"))
+
+
+def case_offline(bench, case: Case) -> None:
+    bench.cluster.post(f"/registry/units/unload?unit={case.grid}")
+    wait_until(
+        lambda: row(bench, case.grid)["Offline"], 60, "offline: the unit goes offline"
+    )
+    case.listed(f"unit:{case.grid}")
+    case.alive_on_node2(case.request())
+
+
+def case_elsewhere(bench, case: Case) -> None:
+    point = case.listed(f"unit:{case.grid}")
+    case.check("the room is working", point["Working"], json.dumps(point))
+    ghost = station(bench, N2, case.grid)
+    local = node(bench, N2, f"/unit-respawn-test-local?identityId={case.identity}")
+    bench.record("elsewhere-node2-before", {"station": ghost, "local": local})
+    case.check(
+        "node-2's own list leaves out the room of a unit it doesn't simulate"
+        + (" (a ghost here)" if ghost.get("ghost") else ""),
+        all(p["room"] != case.room for p in local),
+        json.dumps(local),
+    )
+    case.alive_on_node2(case.request())
+
+
+def case_refused(bench, case: Case) -> None:
+    node(bench, N1, f"/respawn-test-enable?entity={case.room}&enabled=false", "POST")
+    wait_until(
+        lambda: (p := wa_point(bench, case.room)) and not p["Working"],
+        30,
+        "refused: the World Authority sees the room off",
+    )
+    case.refused(
+        case.request(), "point-refused", float(CONFIG["respawns.refusalGraceSeconds"])
+    )
+
+
+def case_pinned(bench, case: Case) -> None:
+    bench.cluster.post(f"/registry/units/pin?unit={case.grid}&node={N1}")
+    try:
+        case.listed(f"unit:{case.grid}")
+        case.refused(
+            case.request(), "unit-not-here", float(CONFIG["respawns.unitWaitSeconds"])
+        )
+        case.check(
+            "the pinned unit stayed on node-1",
+            row(bench, case.grid)["Owner"]["Node"] == N1,
+        )
+    finally:
+        bench.cluster.post(f"/registry/units/pin?unit={case.grid}&node=")
+
+
+def run(bench, selected: list[str]) -> None:
+    bench.start_cluster()
+    bench.record("config", bench.cluster.handover_config(CONFIG))
+    for index, name in enumerate(selected, start=1):
+        print(f"--- case {name}", flush=True)
+        try:
+            case = Case(bench, name, index)
+            globals()["case_" + name](bench, case)
+        except (
+            Exception
+        ) as exception:  # noqa: BLE001 - one case failing must not hide the others
+            bench.check(
+                f"{name}: ran to the end",
+                False,
+                f"{type(exception).__name__}: {exception}",
+            )
+    bench.record("respawn-status-node2", node(bench, N2, "/respawn-points")["units"])
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cases", default=",".join(CASES))
+    args = parser.parse_args()
+    selected = [name for name in args.cases.split(",") if name]
+    unknown = [name for name in selected if name not in CASES]
+    if unknown:
+        parser.error(f"unknown cases {unknown}")
+    label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-unit-respawn")
+    results = bench_module.HOST.results / label
+    results.mkdir(parents=True, exist_ok=True)
+
+    def scenario(bench):
+        run(bench, selected)
+
+    scenario.regular_nodes = 2
+    outcome = bench_module.run_scenario(
+        scenario,
+        "P2-UNIT-RESPAWN",
+        "SE-2911: a respawn at a medical room of a unit simulated elsewhere or offline",
+        "2",
+        results,
+    )
+    print(
+        json.dumps(
+            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
+        )
+    )
+    print(
+        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
+    )
+    return 0 if outcome.passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

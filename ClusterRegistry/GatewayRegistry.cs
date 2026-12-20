@@ -9309,6 +9309,7 @@ internal sealed partial class GatewayRegistry : IDisposable
     private void NormalizeState()
     {
         _state.PluginStore.Validate();
+        DropMovedRespawnPoints();
         _state.NodeControl ??= new();
         _state.NodeHistory ??= [];
         // SE-2367: absent in older states; a loaded dictionary has the default comparer.
