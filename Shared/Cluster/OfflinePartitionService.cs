@@ -565,6 +565,13 @@ public static class OfflinePartitionService
     {
         if (GatewayRoot == null)
             return;
+        if (!PartitionManager.On)
+        {
+            PartitionManager.Refused(
+                "the offline load of partition " + partition + " (" + reason + ")"
+            );
+            return;
+        }
         Interlocked.Increment(ref m_loadRequests);
         Task.Run(() =>
         {
