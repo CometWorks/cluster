@@ -508,6 +508,7 @@ internal static partial class SelfTest
         ("character-saves", TestCharacterSaves),
         ("character-load-region", TestCharacterLoadRegion),
         ("character-places", TestCharacterPlaces),
+        ("body-send-loading", TestBodySendLoading),
         ("character-hops", TestCharacterHops),
         ("character-send-join-hold", TestCharacterSendJoinHold),
         ("character-save-registry-crash", TestCharacterSaveRegistryCrash),

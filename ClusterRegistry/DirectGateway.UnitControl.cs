@@ -180,8 +180,18 @@ internal sealed partial class DirectGateway
     /// <paramref name="target"/> (node <c>/cluster/character-send</c>, then the follow's steps, <see cref="CarryBody"/>);
     /// the session follows. False when it is not started now: a follow under way, the pace, or the last try too recent.
     /// </summary>
+    /// <summary>SE-2943: a body alone is not sent while its client is connected but not world-ready.</summary>
+    internal static bool BodySendWaits(bool connected, bool worldReady) => connected && !worldReady;
+
     private bool SendBodyAlone(ulong client, string source, string target, string why)
     {
+        // SE-2943: a client still loading the world stays with its body. The source can't hand over its view yet, and
+        // a send then took the body of a player not bound to it, as a logged-off one's, and lost it.
+        if (
+            _clients.TryGetValue(client, out ClientSession? joining)
+            && BodySendWaits(joining.Client != null, joining.WorldReady)
+        )
+            return false;
         DateTime now = DateTime.UtcNow;
         lock (_bodySendAsked)
         {
@@ -232,9 +242,14 @@ internal sealed partial class DirectGateway
             );
             sent = true;
             (outcome, switchedMs) = await CarryBody(follow, watch, arrived);
-            // The body sat down, died or rides a flip on the source meanwhile: it stays there.
+            // The body sat down, died or rides a flip on the source meanwhile: it stays there. SE-2943: so does one whose
+            // release failed. The send had taken a logged-off body out of the world already, and with nobody to keep it
+            // the body was gone: the client respawned.
             if (outcome == "kept")
+            {
+                await PostNode(source, $"character-keep?client={follow.Client}&alone=true", null);
                 return;
+            }
             Interlocked.Increment(ref _characterFollowsDone);
         }
         catch (Exception failure)
