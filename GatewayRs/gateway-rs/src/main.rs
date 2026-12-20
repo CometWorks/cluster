@@ -27,10 +27,12 @@ fn main() {
     // before any thread exists (set_var is only sound single-threaded).
     let app_id = gateway_rs::steam::APP_ID.to_string();
     // SAFETY: no other thread has been started yet.
-    unsafe {
+    let login_token = unsafe {
         std::env::set_var("SteamAppId", &app_id);
         std::env::set_var("SteamGameId", &app_id);
-    }
+        // SE-2104: out of the environment before anything could copy or print it.
+        gateway_rs::steam::take_login_token()
+    };
     let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     let mut endpoint = env("CLUSTER_RELAY_IPC").map(|text| ipc::IpcEndpoint::parse(&text)).or_else(|| env("CLUSTER_RELAY_SOCKET").map(|path| ipc::IpcEndpoint::Unix(PathBuf::from(path))));
     let mut identity = ipc::Identity {
@@ -62,6 +64,13 @@ fn main() {
         eprintln!("ERROR: a relay on a TCP IPC is a region relay and needs --gateway-id");
         std::process::exit(64);
     }
+    // SE-2104: a login token allows one logon at a time, and the main relay holds it. A region relay
+    // logging on with the same token would log the main GameServer off Steam, so it logs on anonymously.
+    let region_relay = endpoint.is_tcp() || !identity.gateway_id.is_empty();
+    if region_relay && login_token.is_some() {
+        eprintln!("WARNING: {} is ignored on a region relay, which logs on to Steam anonymously", gateway_rs::steam::LOGIN_TOKEN_VARIABLE);
+    }
+    gateway_rs::steam::set_login_token(login_token.filter(|_| !region_relay));
     let build = format!("gateway-rs {}", env!("CARGO_PKG_VERSION"));
     eprintln!("{build}: connecting to ClusterGateway at {endpoint}");
     gateway_rs::trim::start();
