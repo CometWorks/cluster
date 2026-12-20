@@ -210,6 +210,8 @@ internal static partial class GhostGrids
             if (component.Count > 0)
                 components.Add(component);
         }
+        // SE-2939 (Viktor): a grid resting on another one is in its unit too, lock or no lock.
+        components = RestJoin(components, label, byId, seen);
         UnitRegroupPlanner.Plan plan = UnitRegroupPlanner.Make(components, label, holding);
         if (plan == null)
             return;
@@ -273,6 +275,112 @@ internal static partial class GhostGrids
             + (plan.Changed.Length > 0 ? "changed " + string.Join(",", plan.Changed) + " " : "")
             + (plan.Ended.Length > 0 ? "ended " + string.Join(",", plan.Ended) : "");
         Task.Run(() => SendRegroup(plan, parts, epochs, stamp, wall, why.Trim()));
+    }
+
+    /// <summary>
+    /// Game thread: <paramref name="components"/> joined by <see cref="UnitRegroupPlanner.RestLinked"/>: grids at rest
+    /// within <c>unit.restJoinMeters</c> of each other, and grids of one unit within <c>unit.restLeaveMeters</c>. A unit
+    /// grid or new grid found near one in play is taken in with its physical group; a partition's grid is left out.
+    /// </summary>
+    private static List<IReadOnlyCollection<long>> RestJoin(
+        List<IReadOnlyCollection<long>> components,
+        Dictionary<long, long> label,
+        Dictionary<long, MyCubeGrid> byId,
+        HashSet<long> seen
+    )
+    {
+        double join = ClusterConfig.GetInt("unit.restJoinMeters");
+        double leave = Math.Max(join, ClusterConfig.GetInt("unit.restLeaveMeters"));
+        double restSpeed = ClusterConfig.GetInt("unit.restSpeedCms") / 100.0;
+        Dictionary<long, int> componentOf = new Dictionary<long, int>();
+        for (int i = 0; i < components.Count; i++)
+            foreach (long id in components[i])
+                componentOf[id] = i;
+        Dictionary<int, bool> atRest = new Dictionary<int, bool>();
+        bool AtRest(int component) =>
+            atRest.TryGetValue(component, out bool known)
+                ? known
+                : atRest[component] = components[component]
+                    .All(id =>
+                        byId[id].Physics is not { } physics
+                        || byId[id].IsStatic
+                        || physics.LinearVelocity.Length() < restSpeed
+                            && physics.AngularVelocity.Length() < 0.05
+                    );
+        HashSet<long> isNew = UnitService.NewGrids().ToHashSet();
+        Queue<long> todo = new Queue<long>(componentOf.Keys);
+        List<(long, long)> links = new List<(long, long)>();
+        List<MyEntity> found = new List<MyEntity>();
+        while (todo.Count > 0)
+        {
+            MyCubeGrid grid = byId[todo.Dequeue()];
+            BoundingBoxD box = grid.PositionComp.WorldAABB;
+            BoundingBoxD search = box.GetInflated(leave);
+            found.Clear();
+            MyGamePruningStructure.GetTopMostEntitiesInBox(ref search, found);
+            foreach (MyEntity entity in found)
+            {
+                if (
+                    entity is not MyCubeGrid other
+                    || other == grid
+                    || other.MarkedForClose
+                    || !other.Save
+                    || IsGhost(other)
+                )
+                    continue;
+                if (!componentOf.ContainsKey(other.EntityId))
+                {
+                    if (seen.Contains(other.EntityId))
+                        continue;
+                    List<MyCubeGrid> group = MyCubeGridGroups
+                        .Static.Physical.GetGroupNodes(other)
+                        .Where(x => !x.MarkedForClose && x.Save && !IsGhost(x))
+                        .ToList();
+                    if (
+                        group.Count == 0
+                        || group.Any(x =>
+                            UnitService.UnitOf(x.EntityId) == 0 && !isNew.Contains(x.EntityId)
+                        )
+                    )
+                        continue;
+                    components.Add([.. group.Select(x => x.EntityId)]);
+                    foreach (MyCubeGrid x in group)
+                    {
+                        seen.Add(x.EntityId);
+                        byId[x.EntityId] = x;
+                        componentOf[x.EntityId] = components.Count - 1;
+                        long unit = UnitService.UnitOf(x.EntityId);
+                        if (unit != 0)
+                            label[x.EntityId] = unit;
+                        todo.Enqueue(x.EntityId);
+                    }
+                }
+                int a = componentOf[grid.EntityId],
+                    b = componentOf[other.EntityId];
+                if (a == b)
+                    continue;
+                BoundingBoxD near = other.PositionComp.WorldAABB;
+                double gap = UnitRegroupPlanner.BoxGap(
+                    (box.Min.X, box.Min.Y, box.Min.Z),
+                    (box.Max.X, box.Max.Y, box.Max.Z),
+                    (near.Min.X, near.Min.Y, near.Min.Z),
+                    (near.Max.X, near.Max.Y, near.Max.Z)
+                );
+                if (
+                    UnitRegroupPlanner.RestLinked(
+                        gap,
+                        AtRest(a),
+                        AtRest(b),
+                        label.GetValueOrDefault(grid.EntityId),
+                        label.GetValueOrDefault(other.EntityId),
+                        join,
+                        leave
+                    )
+                )
+                    links.Add((grid.EntityId, other.EntityId));
+            }
+        }
+        return links.Count == 0 ? components : UnitRegroupPlanner.Join(components, links);
     }
 
     private static MyCubeGrid LiveGrid(long id) =>

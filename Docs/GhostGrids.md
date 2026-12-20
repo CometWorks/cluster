@@ -499,6 +499,13 @@ and readiness are the partition's. `Models/GhostFlip/UnitLifecycle.tla` checks t
    (`MyCubeGridGroups.Static.Physical`) belongs to the unit whose root grid is in it. When there are several, the
    lowest id wins and the others end: a merge, by connector, merge block, landing gear, rotor or piston. A group with
    no root gets a new unit named after its lowest grid: a new grid or a split. A held unit with no grid left ends.
+
+   A grid resting on another one belongs to the same group, lock or no lock, so a ship landed on a pad is saved,
+   loaded and flipped with the pad, and the pad is there before the ship gets physics. Two grids are linked when
+   both are at rest (under `unit.restSpeedCms`) and their boxes are within `unit.restJoinMeters`. Grids already in
+   one unit stay linked within `unit.restLeaveMeters`, so a ship lifting off or a rover rolling across the pad
+   doesn't flap, and a unit loaded from its save stays whole. A grid passing by without stopping never joins. A
+   partition's grid nearby is left out.
 3. The pass sends all of it to the Registry as one request (`POST /registry/units/regroup`), with the auto-save of
    every unit it creates or changes, taken on the game thread. The Registry applies the whole request or none of it.
    It refuses a part whose row is not the node's at that epoch, is offline, or has a grant or probe pending. A
@@ -506,7 +513,9 @@ and readiness are the partition's. `Models/GhostFlip/UnitLifecycle.tla` checks t
    save of the old grouping at a clean stop) refuses the whole request, and the node plans again from what it holds.
    Every committed regroup records its lineage: for each unit it created, changed or ended, the regroup's stamp
    and the units whose grids the unit's save now holds, with their stamps (`GET /registry/units/lineage`). An import
-   of host save copies follows it through merges and splits. Entries are kept 30 days.
+   of host save copies follows it through merges and splits. Entries are kept 30 days. The unit's newest entry is
+   also on its save (`UnitSave.Lineage`), and every later save carries it on, so the host copies hold it: an
+   import from a restored backup reads the regroups the backup missed from the copies themselves.
 4. A pending grant on a unit the pass would change is given back first. A unit that is docked to grids it doesn't
    count, or whose root grid is gone, doesn't flip until a pass has regrouped it.
 5. An ended row leaves a tombstone (`UnitsEnded`) with the next epoch, so a later row for the same id never reuses
@@ -597,6 +606,9 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `unit.lifecycle` | true | every grid is a unit (see "Every grid a unit") |
 | `unit.lifecycleMs` | 1000 | the unit pass runs this often |
 | `unit.regroupHoldMs` | 0 | test seam (SE-2942): the node applies a regroup the Registry took this much later, so a rig can stop the cluster in between |
+| `unit.restJoinMeters` | 1 | grids at rest whose boxes are this close are one unit, lock or no lock |
+| `unit.restLeaveMeters` | 5 | grids of one unit stay one unit until their boxes are this far apart |
+| `unit.restSpeedCms` | 50 | a grid moving slower than this (cm/s, and nearly no spin) counts as at rest |
 | `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |

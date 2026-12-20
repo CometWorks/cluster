@@ -570,5 +570,50 @@ foreach (
     );
 }
 
+// SE-2939 (Viktor): a ship resting on a pad is in the pad's unit, lock or no lock.
+{
+    bool L(double gap, bool aRest, bool bRest, long aUnit, long bUnit) =>
+        UnitRegroupPlanner.RestLinked(gap, aRest, bRest, aUnit, bUnit, 1, 5);
+    Check(
+        "a ship at rest on a pad joins it; one moving past doesn't",
+        L(0, true, true, 0, 7) && L(0.8, true, true, 3, 7) && !L(0, false, true, 3, 7),
+        ""
+    );
+    Check(
+        "a ship of the pad's unit stays with it within the leave gap, moving or not, and leaves beyond it",
+        L(4, false, true, 7, 7) && !L(6, true, true, 7, 7) && !L(2, true, true, 3, 7),
+        ""
+    );
+    Check(
+        "box gap: touching is 0, apart along x is the distance",
+        UnitRegroupPlanner.BoxGap((0, 0, 0), (2, 2, 2), (2, 0, 0), (3, 1, 1)) == 0
+            && UnitRegroupPlanner.BoxGap((0, 0, 0), (2, 2, 2), (5, 0, 0), (6, 1, 1)) == 3,
+        ""
+    );
+    List<IReadOnlyCollection<long>> joined = UnitRegroupPlanner.Join(
+        new IReadOnlyCollection<long>[] { new long[] { 1, 2 }, new long[] { 3 }, new long[] { 4 } },
+        new[] { (2L, 3L) }
+    );
+    var plan = UnitRegroupPlanner.Make(
+        joined,
+        new Dictionary<long, long>
+        {
+            [1] = 1,
+            [2] = 1,
+            [3] = 3,
+        },
+        new HashSet<long> { 1, 3 }
+    );
+    Check(
+        "a ship unit resting on a pad unit merges into it; a grid nearby on its own stays apart",
+        joined.Count == 2
+            && plan.Units.TryGetValue(1, out long[] pad)
+            && pad.SequenceEqual(new long[] { 1, 2, 3 })
+            && plan.Ended.SequenceEqual(new long[] { 3 })
+            && plan.Created.SequenceEqual(new long[] { 4 }),
+        string.Join(" ", joined.Select(c => string.Join(",", c)))
+    );
+}
+
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");
 return failed == 0 ? 0 : 1;

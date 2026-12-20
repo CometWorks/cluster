@@ -58,7 +58,11 @@ def present(bench, grid: int) -> list[str]:
 
 def run(bench) -> None:
     bench.start_cluster()
-    bench.record("config", bench.cluster.handover_config(CONFIG))
+    # No grid counts as at rest, so the ship joins the station by its connector only, not by resting next to it
+    # (SE-2939's rest join), and the merge happens when the rig docks it.
+    bench.record(
+        "config", bench.cluster.handover_config({**CONFIG, "unit.restSpeedCms": "0"})
+    )
 
     # loose: a unit with adopted loose entities
     loose_case = Case(bench, "loose", 1)

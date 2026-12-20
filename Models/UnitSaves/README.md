@@ -16,8 +16,8 @@ host's disk is covered by no model here. A unit here is one fixed thing: merges 
 (SE-2939, `Models/GhostFlip/UnitLifecycle.tla`) and the loose entities a unit adopts are left out
 too. The final pass waits for a regroup on its way and saves the adopted entities with the unit;
 the rig `Test/unit_final_scenario.py` (P2-UNIT-FINAL) checks both, and the self-test section
-`unit-save-import-regroup` checks that the import of host copies keeps the backup's save of a unit
-regrouped after the backup.
+`unit-save-import-regroup` checks that the import of host copies follows a merge and a split
+after the backup.
 
 ## Properties
 
