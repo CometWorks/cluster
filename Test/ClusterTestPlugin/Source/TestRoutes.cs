@@ -69,6 +69,7 @@ internal static class TestRoutes
         CommandFloodRoutes.Register();
         PbTestHarness.Register();
         ShadowTestHarness.Register();
+        PenetrationProbeRoutes.Register(); // SE-2906 penetration queries and empty model hulls
         GhostHitTestHarness.Register();
         GpsTestRoutes.Register(); // #1405 GPS requests and table digests per node
         DuplicateTestHarness.Register();
