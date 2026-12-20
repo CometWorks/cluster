@@ -1275,9 +1275,19 @@ internal sealed partial class PartitionPersistence
         bool fromCatalogSeed = string.IsNullOrWhiteSpace(
             Environment.GetEnvironmentVariable(SavesEnvironmentVariable)
         );
+        // SE-2943: a world on units alone has no partition seed. The world folder of a converted world still holds the
+        // catalog seed it was created with (the converter archives the partition saves the Registry knows, the seed
+        // lists the world's first ones), so every node start "refused" its entries as if something asked for them.
+        if (!PartitionManager.On && fromCatalogSeed)
+        {
+            MyLog.Default?.WriteLineAndConsole(
+                "[ClusterPlugin] catalog seed skipped: partitions are off, the world is on units (SE-2943)"
+            );
+            return;
+        }
         foreach (string path in AssignedPaths())
         {
-            // SE-2943: a world on units alone has no partition seed; one left over is not loaded.
+            // SE-2943: a partition save the launcher assigns is not loaded with partitions off.
             if (!PartitionManager.On)
             {
                 PartitionManager.Refused("loading the assigned partition save " + path);
