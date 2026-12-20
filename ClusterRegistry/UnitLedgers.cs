@@ -1,0 +1,138 @@
+using System.Net;
+
+namespace ClusterRegistry;
+
+/// <summary>
+/// SE-2941: what the World Authority's ledgers need of an offline unit. An offline partition's row carries the block-limit
+/// usage, the safe zones and the antennas its grids had at the freeze, and the World Authority keeps counting them while
+/// no node has the grids. A unit's grids are in no partition, so an unloaded unit dropped out of the PCU ledger, the safe
+/// zone ledger, the antenna graph and the jump obstacles. The node that simulates a unit reports these facts here when
+/// they change (Shared/Cluster/OfflineUnitService.cs), the Registry keeps the owner's last report, and the World
+/// Authority reads the ones of offline units. An online unit needs none of it: its owner's own reports count it.
+/// Every field is JSON as the node wrote it, except the grid spheres.
+/// </summary>
+internal sealed class UnitLedger
+{
+    public long Unit { get; set; }
+
+    /// <summary>The owner that reported it.</summary>
+    public string Node { get; set; } = "";
+
+    /// <summary>OfflinePartitionService.BuilderUsage[] JSON: the unit's blocks per builder.</summary>
+    public string? Usage { get; set; }
+
+    /// <summary>SafeZoneLedgerService.Zone[] JSON: its safe zone blocks whose zone is on.</summary>
+    public string? SafeZones { get; set; }
+
+    /// <summary>AntennaGraphEntry[] JSON: its antennas' proxies, origin left to the reader.</summary>
+    public string? Antennas { get; set; }
+
+    /// <summary>[x, y, z, r] of each of its grids.</summary>
+    public double[][] Spheres { get; set; } = [];
+}
+
+/// <summary>A node's report of one unit, and a row of the World Authority's read.</summary>
+internal sealed record UnitLedgerReport(
+    long Unit,
+    string? Usage,
+    string? SafeZones,
+    string? Antennas,
+    double[][]? Spheres
+);
+
+internal sealed partial class GatewayRegistry
+{
+    /// <summary>The owner of <paramref name="report"/>'s unit sets its ledger; false when <paramref name="node"/> doesn't
+    /// own it (a late report after a flip or an unload) or nothing changed.</summary>
+    internal bool ReportUnitLedger(string node, UnitLedgerReport report)
+    {
+        double[][] spheres = [.. (report.Spheres ?? []).Where(x => x is { Length: 4 })];
+        lock (_lock)
+        {
+            if (
+                !_state.Units.TryGetValue(report.Unit, out UnitRow? row)
+                || row.Offline
+                || row.Owner.Node != node
+            )
+                return false;
+            if (
+                _state.UnitLedgers.TryGetValue(report.Unit, out UnitLedger? stored)
+                && stored.Node == node
+                && stored.Usage == report.Usage
+                && stored.SafeZones == report.SafeZones
+                && stored.Antennas == report.Antennas
+                && stored.Spheres.Length == spheres.Length
+                && stored.Spheres.Zip(spheres).All(x => x.First.SequenceEqual(x.Second))
+            )
+                return false;
+            _state.UnitLedgers[report.Unit] = new UnitLedger
+            {
+                Unit = report.Unit,
+                Node = node,
+                Usage = report.Usage,
+                SafeZones = report.SafeZones,
+                Antennas = report.Antennas,
+                Spheres = spheres,
+            };
+            Persist();
+            return true;
+        }
+    }
+
+    /// <summary>The ledgers of the offline units, for the World Authority. A ledger whose unit row is gone is dropped.</summary>
+    internal UnitLedgerReport[] OfflineUnitLedgers()
+    {
+        lock (_lock)
+        {
+            long[] gone =
+            [
+                .. _state.UnitLedgers.Keys.Where(unit => !_state.Units.ContainsKey(unit)),
+            ];
+            foreach (long unit in gone)
+                _state.UnitLedgers.Remove(unit);
+            if (gone.Length > 0)
+                Persist();
+            return
+            [
+                .. _state
+                    .UnitLedgers.Values.Where(ledger => _state.Units[ledger.Unit].Offline)
+                    .OrderBy(ledger => ledger.Unit)
+                    .Select(ledger => new UnitLedgerReport(
+                        ledger.Unit,
+                        ledger.Usage,
+                        ledger.SafeZones,
+                        ledger.Antennas,
+                        ledger.Spheres
+                    )),
+            ];
+        }
+    }
+}
+
+internal sealed partial class DirectGateway
+{
+    /// <summary>SE-2941: POST /registry/unit-ledgers?node= (the owner's ledgers of its units, UnitLedgerReport[] JSON) and
+    /// GET /registry/unit-ledgers (the ledgers of every offline unit, for the World Authority).</summary>
+    private void HandleUnitLedgers(HttpListenerContext context)
+    {
+        GatewayRegistry registry = _registry!;
+        switch (context.Request.HttpMethod)
+        {
+            case "GET":
+                WriteJson(context, 200, registry.OfflineUnitLedgers(), redact: false);
+                return;
+            case "POST":
+                string node = Required(context, "node");
+                UnitLedgerReport[] reports = ReadJson<UnitLedgerReport[]>(context) ?? [];
+                WriteJson(
+                    context,
+                    200,
+                    new { kept = reports.Count(report => registry.ReportUnitLedger(node, report)) }
+                );
+                return;
+            default:
+                WriteJson(context, 405, new { error = "GET or POST" });
+                return;
+        }
+    }
+}

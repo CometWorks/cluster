@@ -322,6 +322,9 @@ internal static class JumpObstacleService
             {
                 foreach (BoundingBoxD member in OfflinePartitionService.MemberBoxes(search))
                     rows.Add(Row(member));
+                // SE-2941: and the offline units' grids.
+                foreach (BoundingBoxD member in OfflineUnitService.MemberBoxes(search))
+                    rows.Add(Row(member));
                 return Task.FromResult(JsonSerializer.SerializeToUtf8Bytes(rows));
             }
             var found = new List<MyEntity>();

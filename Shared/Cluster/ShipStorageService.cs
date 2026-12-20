@@ -196,13 +196,23 @@ internal static partial class ShipStorageService
     internal static bool Storing(MyGridsStorageSessionComponent.StoreRequest request)
     {
         MyCubeGrid grid = request.GridToStore;
-        if (
-            grid == null
-            || !MyCubeGridGroups
-                .Static.GetGroups(VRage.Game.ModAPI.GridLinkTypeEnum.Logical)
-                .GetGroupNodes(grid)
-                .Any(member => ClusterRuntime.IsFrozen(member.EntityId))
-        )
+        if (grid == null)
+            return true;
+        var members = MyCubeGridGroups
+            .Static.GetGroups(VRage.Game.ModAPI.GridLinkTypeEnum.Logical)
+            .GetGroupNodes(grid);
+        // SE-2941: a ghost or shadow of a unit is a copy; storing it would store a ship its owner node keeps flying.
+        if (members.Any(UnitHolders.IsCopy))
+        {
+            Console.WriteLine(
+                "[ClusterPlugin] ship storage store refused for grid "
+                    + grid.EntityId
+                    + ": a copy of a unit simulated on another node"
+            );
+            request.Notify(MyGridStorageRequestResult.UnspecifiedStorageIssue);
+            return false;
+        }
+        if (!members.Any(member => ClusterRuntime.IsFrozen(member.EntityId)))
             return true;
         Console.WriteLine(
             "[ClusterPlugin] ship storage store refused for grid "
@@ -931,6 +941,7 @@ internal static partial class ShipStorageService
                 && !grid.MarkedForClose
                 && !closing.Contains(grid.EntityId)
                 && !ClusterRuntime.IsFrozen(grid.EntityId)
+                && !UnitHolders.IsCopy(grid) // SE-2941: the unit's owner closes its grid, the copies follow
                 && !ImportActivationGuard.IsOpenFor(GuardUser.ShipStorage, grid)
             )
             .ToArray();

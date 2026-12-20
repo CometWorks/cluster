@@ -289,7 +289,7 @@ public static class AntennaGraphService
         var linking = new HashSet<(long, long)>();
         var online = new HashSet<long>(
             entries
-                .Where(x => !OfflinePartitionService.IsOfflineOrigin(x.Origin))
+                .Where(x => !OfflineUnitService.IsOffline(x.Origin))
                 .Select(x => x.AntennaEntityId)
         );
         foreach (AntennaGraphEntry caller in entries.OrderBy(x => x.AntennaEntityId))
@@ -306,7 +306,7 @@ public static class AntennaGraphService
             lock (Sync)
                 Local.TryGetValue(caller.LaserTargetId, out target);
             if (
-                OfflinePartitionService.IsOfflineOrigin(caller.Origin)
+                OfflineUnitService.IsOffline(caller.Origin)
                 || target == null && !online.Contains(caller.LaserTargetId)
                 || !m_pointBackSeen.Add(pair)
                 // A local caller is vanilla's, and one already connected was answered before this node saw it.
@@ -601,6 +601,9 @@ public static class AntennaGraphService
             var offline = OfflinePartitionService.AntennaEntries(out var loadTargets);
             foreach (AntennaGraphEntry entry in offline)
                 next[entry.AntennaEntityId] = entry;
+            // SE-2941: an offline unit's antennas. A live report of the same antenna (the node that loaded the unit) wins.
+            foreach (AntennaGraphEntry entry in OfflineUnitService.AntennaEntries())
+                next.TryAdd(entry.AntennaEntityId, entry);
             // A later report wins an antenna id two nodes both claim (the moment of a handover): the
             // order of Reports, by receipt then by node, is what settles that, as it always has.
             foreach (

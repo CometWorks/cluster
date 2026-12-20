@@ -190,10 +190,10 @@ internal static class DropContainerRemovalService
             long expires = NpcCensusService.SnapshotDropExpires(grid.EntityId);
             if (expires == 0 && MySessionComponentTrashPatch.InImportGrace(grid.EntityId))
                 continue;
-            holders ??= partitions.Holders();
+            holders ??= UnitHolders.With(partitions.Holders());
             if (
                 !holders.TryGetValue(grid.EntityId, out ulong partition)
-                || !persistence.OwnsPartition(partition)
+                || !UnitHolders.Owns(persistence, partition)
             )
                 continue;
             int seconds = drop.Competetive

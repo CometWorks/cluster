@@ -192,6 +192,9 @@ public static class ClusterConfig
         ["unit.lifecycleMs"] = "1000",
         // SE-2942 test seam: the node applies a regroup the Registry took this much later (0: at once).
         ["unit.regroupHoldMs"] = "0",
+        // Review finding 8: a floating object rides the nearest unit only this far outside its sphere, meters; beyond it
+        // the node holds it unsaved. Bags and logged-off bodies further out still ride it, as far riders.
+        ["unit.looseMeters"] = "1000",
         ["release.closePerFrame"] = "0",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a

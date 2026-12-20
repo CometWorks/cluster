@@ -105,6 +105,88 @@ internal static class UnitRegroupPlanner
         );
     }
 
+    /// <summary>Review finding 5: the units whose grids a part of the plan holds now, the grids' labels before the pass
+    /// (the lineage the Registry records). New grids have none.</summary>
+    internal static long[] SourcesOf(
+        IEnumerable<long> grids,
+        IReadOnlyDictionary<long, long> label
+    ) =>
+        [
+            .. grids
+                .Select(grid => label.TryGetValue(grid, out long unit) ? unit : 0)
+                .Where(unit => unit != 0)
+                .Distinct()
+                .OrderBy(unit => unit),
+        ];
+
+    /// <summary>The kinds of loose entity the unit pass tells apart.</summary>
+    internal enum LooseKind
+    {
+        /// <summary>A meteor or missile: gone in seconds, never saved.</summary>
+        Transient,
+
+        /// <summary>A floating object (ore, components, a dropped tool).</summary>
+        Floating,
+
+        /// <summary>An inventory bag: a dead player's items.</summary>
+        Bag,
+
+        /// <summary>A logged-off player's body standing about.</summary>
+        Body,
+    }
+
+    /// <summary>What becomes of a loose entity this pass.</summary>
+    internal enum LooseRide
+    {
+        /// <summary>Not saved by anyone (a meteor or missile).</summary>
+        Never,
+
+        /// <summary>Rides the nearest unit and is saved with it; the unit's sphere plus <c>unit.looseMeters</c> covers
+        /// it.</summary>
+        Near,
+
+        /// <summary>Rides the nearest unit at any distance, saved with it; its own position is reported to the Registry
+        /// (the unit's far riders) so the voxel reset protects it.</summary>
+        Far,
+
+        /// <summary>Held by the node that has it and not saved: a restart or node loss drops it, as the game's floating
+        /// object cleanup would.</summary>
+        Held,
+    }
+
+    /// <summary>
+    /// Review finding 8: the rule for a loose entity with the nearest unit simulated on its node at
+    /// <paramref name="distance"/> (infinity: the node simulates no unit) from the unit's sphere center. Within the
+    /// sphere plus <paramref name="looseMeters"/> every saved kind rides the unit. Further out a bag or a logged-off
+    /// body still rides it, as a far rider; a floating object is held unsaved. Nothing here needs a partition.
+    /// </summary>
+    internal static LooseRide Ride(
+        LooseKind kind,
+        double distance,
+        double radius,
+        double looseMeters
+    )
+    {
+        if (kind == LooseKind.Transient)
+            return LooseRide.Never;
+        if (double.IsInfinity(distance))
+            return LooseRide.Held;
+        if (distance <= radius + looseMeters)
+            return LooseRide.Near;
+        return kind == LooseKind.Floating ? LooseRide.Held : LooseRide.Far;
+    }
+
+    /// <summary>A unit's far riders as the Registry keeps them: positions rounded to a decimeter, sorted, so the node
+    /// reports again only when one appeared, went or moved.</summary>
+    internal static double[][] FarRiders(IEnumerable<(double X, double Y, double Z)> positions) =>
+        [
+            .. positions
+                .Select(p => new[] { Math.Round(p.X, 1), Math.Round(p.Y, 1), Math.Round(p.Z, 1) })
+                .OrderBy(p => p[0])
+                .ThenBy(p => p[1])
+                .ThenBy(p => p[2]),
+        ];
+
     private sealed record Answer(Row[] Created);
 
     private sealed record Row(long Unit, long Epoch);
