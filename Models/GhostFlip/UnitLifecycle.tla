@@ -32,18 +32,24 @@ CONSTANTS
                     \* auto-save of each unit.
     HeldGuard,      \* TRUE: a node resumes a unit it owns only if it did not already hold its
                     \* grids at this epoch. FALSE: whenever the unit's root grid is not here.
-    HoldToEnd       \* TRUE: a node ends only a unit whose grids it held at this epoch. FALSE: any
+    HoldToEnd,      \* TRUE: a node ends only a unit whose grids it held at this epoch. FALSE: any
                     \* unit it owns that has no grids here.
+    RestGroups,     \* TRUE: grids resting on each other (no lock) are one unit. FALSE: only docks.
+    Hysteresis      \* TRUE: grids of one unit within the leave gap stay together once they no
+                    \* longer rest on each other. FALSE: they split as soon as the contact ends.
 
 ASSUME /\ Grids \subseteq Nat /\ 0 \notin Grids
        /\ {MaxOps, MaxCloses, MaxCrashes, MaxFlips} \subseteq Nat
        /\ AtomicRegroup \in BOOLEAN /\ HeldGuard \in BOOLEAN /\ HoldToEnd \in BOOLEAN
+       /\ RestGroups \in BOOLEAN /\ Hysteresis \in BOOLEAN
 
 None == "none"
 
 VARIABLES
     alive,      \* node -> process is up
     world,      \* node -> its simulated grids as connected components (a set of sets of grids)
+    rest,       \* node -> pairs of grids at rest in contact, within the join gap (a ship on a pad)
+    close,      \* node -> pairs of grids within the leave gap; rest[n] \subseteq close[n]
     label,      \* node -> grid -> the unit the node counts the grid in, 0 without one
     view,       \* node -> unit -> the epoch the node owns the unit at, 0 when it does not
     held,       \* node -> unit -> the epoch at which the node last held the unit's grids
@@ -57,7 +63,7 @@ VARIABLES
     saved,      \* grids that were in an auto-save at some time
     ops, closes, crashes, flips     \* budgets used
 
-vars == <<alive, world, label, view, held, owner, ep, next, save, granted, built, dead, saved,
+vars == <<alive, world, rest, close, label, view, held, owner, ep, next, save, granted, built, dead, saved,
           ops, closes, crashes, flips>>
 
 Min(S) == CHOOSE x \in S : \A y \in S : x <= y
@@ -70,17 +76,33 @@ Holding(n) == {u \in Owned(n) : held[n][u] = view[n][u]}
 Labels(n, S) == {label[n][g] : g \in S} \ {0}
 GridsOf(n, u) == {g \in Sim(n) : label[n][g] = u}
 
-\* The unit a component belongs to: the lowest unit whose root grid is in it, else a new unit
+\* SE-2939 (Viktor): what holds a unit together: a dock (same component), a resting contact, and,
+\* for grids already in one unit, being within the leave gap (hysteresis: no flapping when the
+\* contact ends for a moment, and a unit loaded from its save stays whole).
+Edge(n, a, b) ==
+    \/ \E C \in world[n] : {a, b} \subseteq C
+    \/ RestGroups /\ {a, b} \in rest[n]
+    \/ Hysteresis /\ {a, b} \in close[n] /\ label[n][a] = label[n][b] /\ label[n][a] # 0
+RECURSIVE Grow(_, _)
+Grow(n, S) ==
+    LET T == S \cup {b \in Sim(n) : \E a \in S : Edge(n, a, b)}
+    IN IF T = S THEN S ELSE Grow(n, T)
+\* The group of a grid: everything connected to it by those edges.
+Group(n, g) == Grow(n, {g})
+
+\* The unit a group belongs to: the lowest unit whose root grid is in it, else a new unit
 \* named after its lowest grid.
 Keeper(n, C) ==
     LET roots == {u \in Labels(n, C) : u \in C /\ label[n][u] = u}
     IN IF roots = {} THEN Min(C) ELSE Min(roots)
 
-NewLabel(n) == [g \in Grids |-> IF g \in Sim(n) THEN Keeper(n, Comp(n, g)) ELSE 0]
+NewLabel(n) == [g \in Grids |-> IF g \in Sim(n) THEN Keeper(n, Group(n, g)) ELSE 0]
 
 Init ==
     /\ alive = [n \in Nodes |-> TRUE]
     /\ world = [n \in Nodes |-> {}]
+    /\ rest = [n \in Nodes |-> {}]
+    /\ close = [n \in Nodes |-> {}]
     /\ label = [n \in Nodes |-> [g \in Grids |-> 0]]
     /\ view = [n \in Nodes |-> [u \in Grids |-> 0]]
     /\ held = [n \in Nodes |-> [u \in Grids |-> 0]]
@@ -104,7 +126,7 @@ Build(n, g) ==
     /\ g \notin built
     /\ built' = built \cup {g}
     /\ world' = [world EXCEPT ![n] = @ \cup {{g}}]
-    /\ UNCHANGED <<alive, label, view, held, owner, ep, next, save, granted, dead, saved, ops,
+    /\ UNCHANGED <<alive, rest, close, label, view, held, owner, ep, next, save, granted, dead, saved, ops,
                    closes, crashes, flips>>
 
 \* Two components dock.
@@ -115,7 +137,7 @@ Link(n) ==
         /\ C1 # C2
         /\ world' = [world EXCEPT ![n] = (@ \ {C1, C2}) \cup {C1 \cup C2}]
     /\ ops' = ops + 1
-    /\ UNCHANGED <<alive, label, view, held, owner, ep, next, save, granted, built, dead, saved,
+    /\ UNCHANGED <<alive, rest, close, label, view, held, owner, ep, next, save, granted, built, dead, saved,
                    closes, crashes, flips>>
 
 \* A component comes apart (undock, a merge block or rotor head detached, a grid split by damage).
@@ -126,7 +148,7 @@ Unlink(n) ==
         /\ P # {} /\ P \subseteq C /\ P # C
         /\ world' = [world EXCEPT ![n] = (@ \ {C}) \cup {P, C \ P}]
     /\ ops' = ops + 1
-    /\ UNCHANGED <<alive, label, view, held, owner, ep, next, save, granted, built, dead, saved,
+    /\ UNCHANGED <<alive, rest, close, label, view, held, owner, ep, next, save, granted, built, dead, saved,
                    closes, crashes, flips>>
 
 \* A grid is closed: ground down, destroyed, deleted by an admin or a cleaner.
@@ -135,11 +157,44 @@ Close(n, g) ==
     /\ closes < MaxCloses
     /\ g \in Sim(n)
     /\ world' = [world EXCEPT ![n] = {C \ {g} : C \in @} \ {{}}]
+    /\ rest' = [rest EXCEPT ![n] = {p \in @ : g \notin p}]
+    /\ close' = [close EXCEPT ![n] = {p \in @ : g \notin p}]
     /\ label' = [label EXCEPT ![n][g] = 0]
     /\ dead' = dead \cup {g}
     /\ closes' = closes + 1
     /\ UNCHANGED <<alive, view, held, owner, ep, next, save, granted, built, saved, ops, crashes,
                    flips>>
+
+\* A grid comes to rest on another one it isn't docked to: a ship landed on a pad, no lock.
+Land(n) ==
+    /\ alive[n]
+    /\ ops < MaxOps
+    /\ \E a, b \in Sim(n) :
+        /\ a # b
+        /\ {a, b} \notin rest[n]
+        /\ rest' = [rest EXCEPT ![n] = @ \cup {{a, b}}]
+        /\ close' = [close EXCEPT ![n] = @ \cup {{a, b}}]
+    /\ ops' = ops + 1
+    /\ UNCHANGED <<alive, world, label, view, held, owner, ep, next, save, granted, built, dead,
+                   saved, closes, crashes, flips>>
+
+\* The contact ends but the grids are still near: the ship lifts off, a rover rolls on.
+Lift(n) ==
+    /\ alive[n]
+    /\ ops < MaxOps
+    /\ \E p \in rest[n] : rest' = [rest EXCEPT ![n] = @ \ {p}]
+    /\ ops' = ops + 1
+    /\ UNCHANGED <<alive, world, close, label, view, held, owner, ep, next, save, granted, built,
+                   dead, saved, closes, crashes, flips>>
+
+\* The grids are beyond the leave gap.
+Depart(n) ==
+    /\ alive[n]
+    /\ ops < MaxOps
+    /\ \E p \in close[n] \ rest[n] : close' = [close EXCEPT ![n] = @ \ {p}]
+    /\ ops' = ops + 1
+    /\ UNCHANGED <<alive, world, rest, label, view, held, owner, ep, next, save, granted, built,
+                   dead, saved, closes, crashes, flips>>
 
 -----------------------------------------------------------------------------
 (* The node's unit pass and the Registry's regroup *)
@@ -181,7 +236,7 @@ Regroup(n) ==
                       ELSE save[u]]
         /\ saved' = IF AtomicRegroup THEN saved \cup UNION {grids(u) : u \in created \cup changed}
                     ELSE saved
-    /\ UNCHANGED <<alive, world, granted, built, dead, ops, closes, crashes, flips>>
+    /\ UNCHANGED <<alive, world, rest, close, granted, built, dead, ops, closes, crashes, flips>>
 
 \* The owner's periodic auto-save of a unit.
 AutoSave(n, u) ==
@@ -191,7 +246,7 @@ AutoSave(n, u) ==
     /\ save[u] # GridsOf(n, u)
     /\ save' = [save EXCEPT ![u] = GridsOf(n, u)]
     /\ saved' = saved \cup GridsOf(n, u)
-    /\ UNCHANGED <<alive, world, label, view, held, owner, ep, next, granted, built, dead, ops,
+    /\ UNCHANGED <<alive, world, rest, close, label, view, held, owner, ep, next, granted, built, dead, ops,
                    closes, crashes, flips>>
 
 \* A node that owns a unit whose root grid it does not simulate resumes it from the auto-save
@@ -203,6 +258,8 @@ Resume(n, u) ==
     /\ HeldGuard => held[n][u] # ep[u]
     /\ save[u] # {}
     /\ world' = [world EXCEPT ![n] = ({C \ save[u] : C \in @} \ {{}}) \cup {save[u]}]
+    /\ rest' = [rest EXCEPT ![n] = {p \in @ : p \cap save[u] = {}}]
+    /\ close' = [close EXCEPT ![n] = {p \in @ : p \cap save[u] = {}}]
     /\ label' = [label EXCEPT ![n] = [g \in Grids |-> IF g \in save[u] THEN u ELSE @[g]]]
     /\ held' = [held EXCEPT ![n][u] = ep[u]]
     /\ UNCHANGED <<alive, view, owner, ep, next, save, granted, built, dead, saved, ops, closes,
@@ -216,11 +273,12 @@ Grant(u, m) ==
     /\ owner[u] \in Nodes /\ alive[owner[u]] /\ alive[m] /\ m # owner[u]
     /\ granted[u] = None
     /\ granted' = [granted EXCEPT ![u] = m]
-    /\ UNCHANGED <<alive, world, label, view, held, owner, ep, next, save, built, dead, saved,
+    /\ UNCHANGED <<alive, world, rest, close, label, view, held, owner, ep, next, save, built, dead, saved,
                    ops, closes, crashes, flips>>
 
-\* The flip: only a unit that is one component of its own (nothing docked to it from another
-\* unit, no new grid in it) with its root grid here. The final state is saved.
+\* The flip: only a unit that is one group of its own (nothing docked to it or resting on it from
+\* another unit, no new grid in it) with its root grid here. The final state is saved; the unit's
+\* grids, their docks and contacts go to the target together.
 Flip(u) ==
     LET n == owner[u]
         m == granted[u]
@@ -228,9 +286,14 @@ Flip(u) ==
     IN
     /\ m \in Nodes /\ n \in Nodes
     /\ alive[n] /\ alive[m] /\ view[n][u] = ep[u]
-    /\ u \in s /\ s \in world[n]
+    /\ u \in s /\ Group(n, u) = s
     /\ s \cap Sim(m) = {}
-    /\ world' = [world EXCEPT ![n] = @ \ {s}, ![m] = @ \cup {s}]
+    /\ world' = [world EXCEPT ![n] = {C \in @ : C \cap s = {}},
+                              ![m] = @ \cup {C \in world[n] : C \subseteq s}]
+    /\ rest' = [rest EXCEPT ![n] = {p \in @ : p \cap s = {}},
+                            ![m] = @ \cup {p \in rest[n] : p \subseteq s}]
+    /\ close' = [close EXCEPT ![n] = {p \in @ : p \cap s = {}},
+                              ![m] = @ \cup {p \in close[n] : p \subseteq s}]
     /\ label' = [label EXCEPT ![n] = [g \in Grids |-> IF g \in s THEN 0 ELSE @[g]],
                               ![m] = [g \in Grids |-> IF g \in s THEN u ELSE @[g]]]
     /\ view' = [view EXCEPT ![n][u] = 0, ![m][u] = next[u]]
@@ -250,9 +313,9 @@ GiveBack(u) ==
     /\ granted[u] # None
     /\ \/ ~alive[granted[u]]
        \/ owner[u] \in Nodes /\ alive[owner[u]]
-          /\ LET s == GridsOf(owner[u], u) IN ~(u \in s /\ s \in world[owner[u]])
+          /\ LET s == GridsOf(owner[u], u) IN ~(u \in s /\ Group(owner[u], u) = s)
     /\ granted' = [granted EXCEPT ![u] = None]
-    /\ UNCHANGED <<alive, world, label, view, held, owner, ep, next, save, built, dead, saved,
+    /\ UNCHANGED <<alive, world, rest, close, label, view, held, owner, ep, next, save, built, dead, saved,
                    ops, closes, crashes, flips>>
 
 \* A node process is lost with everything it simulated. A grid it closed comes back with the
@@ -262,6 +325,8 @@ Crash(n) ==
     /\ crashes < MaxCrashes
     /\ alive' = [alive EXCEPT ![n] = FALSE]
     /\ world' = [world EXCEPT ![n] = {}]
+    /\ rest' = [rest EXCEPT ![n] = {}]
+    /\ close' = [close EXCEPT ![n] = {}]
     /\ label' = [label EXCEPT ![n] = [g \in Grids |-> 0]]
     /\ view' = [view EXCEPT ![n] = [u \in Grids |-> 0]]
     /\ held' = [held EXCEPT ![n] = [u \in Grids |-> 0]]
@@ -273,7 +338,7 @@ Crash(n) ==
 Restart(n) ==
     /\ ~alive[n]
     /\ alive' = [alive EXCEPT ![n] = TRUE]
-    /\ UNCHANGED <<world, label, view, held, owner, ep, next, save, granted, built, dead, saved,
+    /\ UNCHANGED <<world, rest, close, label, view, held, owner, ep, next, save, granted, built, dead, saved,
                    ops, closes, crashes, flips>>
 
 \* The Registry gives a lost owner's unit to a live node at a new epoch.
@@ -285,12 +350,13 @@ RegReassign(u, m) ==
     /\ ep' = [ep EXCEPT ![u] = next[u]]
     /\ next' = [next EXCEPT ![u] = @ + 1]
     /\ view' = [view EXCEPT ![m][u] = next[u]]
-    /\ UNCHANGED <<alive, world, label, held, save, granted, built, dead, saved, ops, closes,
+    /\ UNCHANGED <<alive, world, rest, close, label, held, save, granted, built, dead, saved, ops, closes,
                    crashes, flips>>
 
 Next ==
     \/ \E n \in Nodes, g \in Grids : Build(n, g) \/ Close(n, g)
-    \/ \E n \in Nodes : Link(n) \/ Unlink(n) \/ Regroup(n) \/ Crash(n) \/ Restart(n)
+    \/ \E n \in Nodes : Link(n) \/ Unlink(n) \/ Land(n) \/ Lift(n) \/ Depart(n) \/ Regroup(n)
+                        \/ Crash(n) \/ Restart(n)
     \/ \E n \in Nodes, u \in Grids : AutoSave(n, u) \/ Resume(n, u) \/ Grant(u, n)
                                      \/ RegReassign(u, n)
     \/ \E u \in Grids : Flip(u) \/ GiveBack(u)
@@ -304,6 +370,7 @@ NodeSymmetry == Permutations(Nodes)
 
 TypeOK ==
     /\ \A n \in Nodes : \A g \in Grids : label[n][g] \in Grids \cup {0}
+    /\ \A n \in Nodes : rest[n] \subseteq close[n]
     /\ \A u \in Grids : owner[u] \in Nodes \cup {None} /\ save[u] \subseteq Grids
     /\ \A u \in Grids : granted[u] \in Nodes \cup {None}
 
@@ -330,4 +397,16 @@ LabelOwned ==
     \A n \in Nodes : alive[n] =>
         \A g \in Sim(n) : label[n][g] = 0 \/ (owner[label[n][g]] = n
                                               /\ ep[label[n][g]] = view[n][label[n][g]])
+\* U6 (Viktor's rule): a unit pass puts grids that rest on each other into one unit, so they are
+\* saved, loaded and flipped together: the pad is there before the ship on it gets physics.
+RestTogether ==
+    [][\A n \in Nodes : Regroup(n) =>
+         \A p \in rest[n] : \A a, b \in p : label'[n][a] = label'[n][b]]_vars
+
+\* U7: a unit pass never splits grids of one unit that are still within the leave gap: no
+\* flapping when a contact ends for a moment, and a unit loaded from its save stays whole.
+NoFlap ==
+    [][\A n \in Nodes : Regroup(n) =>
+         \A p \in close[n] : \A a, b \in p :
+            (label[n][a] = label[n][b] /\ label[n][a] # 0) => label'[n][a] = label'[n][b]]_vars
 =============================================================================

@@ -88,6 +88,15 @@ internal sealed partial class GatewayRegistry
             var kept = new List<UnitRegroupRow>();
             var ended = new List<long>();
             var todo = new List<Action>();
+            // Lineage (review finding 5): the stamp of each source unit's newest save before this regroup replaces it.
+            long SourceStamp(long unit) =>
+                _state.UnitSaves.TryGetValue(unit, out UnitSave? source) ? source.Stamp : 0;
+            Dictionary<long, long> sourceStamps = bodies
+                .SelectMany(x => x.Part.From ?? [])
+                .Distinct()
+                .ToDictionary(unit => unit, SourceStamp);
+            long regroupStamp = bodies.Length > 0 ? bodies.Max(x => x.Part.Stamp) : 0;
+            long regroupWall = bodies.Length > 0 ? bodies.Max(x => x.Part.WallTicks) : 0;
             foreach (var (part, body, sha256) in bodies)
             {
                 if (part.Grids <= 0 || body.Length == 0)
@@ -113,7 +122,20 @@ internal sealed partial class GatewayRegistry
                         UnitRow made = NewUnitRow(part.Unit, from);
                         _state.Units[part.Unit] = made;
                         _state.UnitsEnded.Remove(part.Unit);
-                        StoreRegroupSave(made, part, body, sha256);
+                        StoreRegroupSave(
+                            made,
+                            part,
+                            body,
+                            sha256,
+                            AddLineage(
+                                part.Unit,
+                                part.Stamp,
+                                part.WallTicks,
+                                part.From,
+                                sourceStamps,
+                                false
+                            )
+                        );
                         created.Add(new UnitRegroupRow(part.Unit, made.Epoch));
                         Console.WriteLine(
                             $"Unit {part.Unit}: created on {node} at epoch {made.Epoch} ({part.Grids} grids)"
@@ -122,17 +144,36 @@ internal sealed partial class GatewayRegistry
                     continue;
                 }
                 RequireRegroupable(row, part.Unit, part.Epoch, from);
-                if (
-                    _state.UnitSaves.TryGetValue(part.Unit, out UnitSave? same)
-                    && same.Stamp == part.Stamp
-                )
+                if (_state.UnitSaves.TryGetValue(part.Unit, out UnitSave? same))
                 {
-                    kept.Add(new UnitRegroupRow(part.Unit, row!.Epoch));
-                    continue;
+                    if (same.Stamp == part.Stamp)
+                    {
+                        kept.Add(new UnitRegroupRow(part.Unit, row!.Epoch));
+                        continue;
+                    }
+                    // Review finding 2: a save newer than the pass (a final save of the old grouping) wins; the node
+                    // plans again from what it holds now. Overwriting it lost or duplicated grids.
+                    if (same.Stamp > part.Stamp)
+                        throw new RegistryConflictException(
+                            $"unit {part.Unit} has a newer save ({same.Stamp}) than the regroup ({part.Stamp})"
+                        );
                 }
                 todo.Add(() =>
                 {
-                    StoreRegroupSave(row!, part, body, sha256);
+                    StoreRegroupSave(
+                        row!,
+                        part,
+                        body,
+                        sha256,
+                        AddLineage(
+                            part.Unit,
+                            part.Stamp,
+                            part.WallTicks,
+                            part.From,
+                            sourceStamps,
+                            false
+                        )
+                    );
                     TouchUnit(row!);
                     kept.Add(new UnitRegroupRow(part.Unit, row!.Epoch));
                 });
@@ -149,6 +190,7 @@ internal sealed partial class GatewayRegistry
                 RequireRegroupable(row, end.Unit, end.Epoch, from);
                 todo.Add(() =>
                 {
+                    AddLineage(end.Unit, regroupStamp, regroupWall, null, sourceStamps, true);
                     EndUnit(row, $"ended by {node} ({regroup.Why ?? "regroup"})");
                     ended.Add(end.Unit);
                 });
@@ -179,9 +221,18 @@ internal sealed partial class GatewayRegistry
             throw new RegistryConflictException($"unit {unit} has a probe out");
     }
 
-    private void StoreRegroupSave(UnitRow row, UnitRegroupPart part, string body, string sha256) =>
+    /// <summary>SE-2939: a regroup's save of one unit, with the regroup's lineage entry on it (SE-2942's import of
+    /// host copies reads it from the copies, since a restored registry.db misses every regroup after its backup).</summary>
+    private void StoreRegroupSave(
+        UnitRow row,
+        UnitRegroupPart part,
+        string body,
+        string sha256,
+        UnitLineage lineage
+    ) =>
         _state.UnitSaves[row.Unit] = new UnitSave
         {
+            Lineage = lineage,
             Unit = row.Unit,
             Node = row.Owner.Node,
             Epoch = row.Epoch,
@@ -190,7 +241,102 @@ internal sealed partial class GatewayRegistry
             Grids = part.Grids,
             Body = body,
             Sha256 = sha256,
+            Received = _clock(),
         };
+
+    /// <summary>Review finding 5: lineage is kept this long (by the node's wall time) and at most this many entries.</summary>
+    private static readonly long LineageKeepTicks = TimeSpan.FromDays(30).Ticks;
+    private const int LineageMax = 100_000;
+
+    /// <summary>SE-2939: one lineage entry (<see cref="UnitLineage"/>), returned for the unit's save. The caller
+    /// persists.</summary>
+    private UnitLineage AddLineage(
+        long unit,
+        long stamp,
+        long wallTicks,
+        long[]? from,
+        IReadOnlyDictionary<long, long> sourceStamps,
+        bool ended
+    )
+    {
+        long seq = _state.UnitLineage.Count == 0 ? 1 : _state.UnitLineage.Keys.Max() + 1;
+        UnitLineage entry = _state.UnitLineage[seq] = new UnitLineage
+        {
+            Seq = seq,
+            Unit = unit,
+            Stamp = stamp,
+            WallTicks = wallTicks,
+            From =
+            [
+                .. (from ?? []).Select(source => new UnitLineageSource(
+                    source,
+                    sourceStamps.TryGetValue(source, out long sourceStamp) ? sourceStamp : 0
+                )),
+            ],
+            Ended = ended,
+        };
+        long horizon = wallTicks - LineageKeepTicks;
+        foreach (
+            long old in _state
+                .UnitLineage.Values.Where(entry => entry.WallTicks < horizon)
+                .Select(entry => entry.Seq)
+                .Concat(
+                    _state
+                        .UnitLineage.Keys.OrderBy(key => key)
+                        .Take(Math.Max(0, _state.UnitLineage.Count - LineageMax))
+                )
+                .Distinct()
+                .ToArray()
+        )
+            _state.UnitLineage.Remove(old);
+        return entry;
+    }
+
+    /// <summary>
+    /// Review finding 8: the positions [x, y, z] of a unit's far riders, the bags it saves beyond
+    /// its sphere plus <c>unit.looseMeters</c>, as its owner reported them last (an empty list clears them). They stay
+    /// while the unit is offline and go with its row.
+    /// </summary>
+    internal void SetUnitRiders(long unit, string node, long nodeEpoch, double[][] riders)
+    {
+        if (riders.Any(rider => rider is not { Length: 3 } || rider.Any(double.IsNaN)))
+            throw new ArgumentException("a rider is [x, y, z]");
+        lock (_lock)
+        {
+            UnitRow row = UnitRowOf(unit);
+            if (row.Owner != new UnitNode(node, nodeEpoch))
+                throw new RegistryConflictException(
+                    $"node {node} at epoch {nodeEpoch} doesn't own unit {unit}"
+                );
+            if (riders.Length == 0)
+            {
+                if (!_state.UnitRiders.Remove(unit))
+                    return;
+            }
+            else
+                _state.UnitRiders[unit] = riders;
+            Persist();
+        }
+    }
+
+    /// <summary>Review finding 8: every unit's far riders, for the voxel reset's occupancy and the converter.</summary>
+    internal Dictionary<long, double[][]> UnitRiders()
+    {
+        lock (_lock)
+            return _state.UnitRiders.ToDictionary(pair => pair.Key, pair => pair.Value);
+    }
+
+    /// <summary>Review finding 5: the lineage entries after <paramref name="since"/>, oldest first.</summary>
+    internal UnitLineage[] UnitLineageSince(long since)
+    {
+        lock (_lock)
+            return
+            [
+                .. _state
+                    .UnitLineage.Values.Where(entry => entry.Seq > since)
+                    .OrderBy(entry => entry.Seq),
+            ];
+    }
 
     /// <summary>SE-2939: the unit's row and its auto-save go; the id remembers its next epoch (<see cref="NewUnitRow"/>).
     /// The caller persists.</summary>
@@ -199,6 +345,7 @@ internal sealed partial class GatewayRegistry
         _state.UnitsEnded[row.Unit] = row.Next;
         _state.Units.Remove(row.Unit);
         _state.UnitSaves.Remove(row.Unit);
+        _state.UnitRiders.Remove(row.Unit);
         _unitPlaces.TryRemove(row.Unit, out _);
         _unitGrantedAt.TryRemove(row.Unit, out _);
         Console.WriteLine($"Unit {row.Unit}: {why} at epoch {row.Epoch}");
@@ -318,6 +465,8 @@ internal sealed partial class GatewayRegistry
                 Profiles = encodedProfiles,
                 Sphere = sphere,
                 Received = _clock(),
+                // SE-2939: every later save carries the unit's newest regroup lineage on (SE-2942's import).
+                Lineage = stored?.Lineage,
             };
             if (durable)
             {
@@ -774,8 +923,30 @@ internal sealed record UnitRegroupPart(
     long Stamp,
     long WallTicks,
     int Grids,
-    string Body
+    string Body,
+    // Review finding 5: the units whose grids this part holds now (their labels before the pass); empty for new grids.
+    long[]? From = null
 );
+
+/// <summary>A source of a <see cref="UnitLineage"/> entry: a unit and the stamp of its newest Registry save then
+/// (0: it had none).</summary>
+internal sealed record UnitLineageSource(long Unit, long Stamp);
+
+/// <summary>
+/// SE-2939, review finding 5: what one regroup did to one unit, for an import of host copies that has to follow merges
+/// and splits. The save of <see cref="Unit"/> at <see cref="Stamp"/> holds the grids each <see cref="From"/> unit held
+/// in its save at that source's stamp (a unit that keeps grids names itself). <see cref="Ended"/>: the regroup ended
+/// the row (its grids went into another unit's entry, or were all closed).
+/// </summary>
+internal sealed class UnitLineage
+{
+    public long Seq { get; set; }
+    public long Unit { get; set; }
+    public long Stamp { get; set; }
+    public long WallTicks { get; set; }
+    public UnitLineageSource[] From { get; set; } = [];
+    public bool Ended { get; set; }
+}
 
 /// <summary>SE-2939: a unit a regroup ends, at the epoch the node owns it at.</summary>
 internal sealed record UnitRegroupEnd(long Unit, long Epoch);
@@ -827,6 +998,10 @@ internal sealed class UnitSave
 
     /// <summary>SE-2942: the copies of this save in the nodes' host stores (UnitSaveCopies.cs), one per node.</summary>
     public List<UnitCopy> Copies { get; set; } = [];
+
+    /// <summary>SE-2939: the newest regroup that made or changed this unit, carried on by every later save, so an
+    /// import of host copies can follow merges and splits; null for a unit no regroup has touched.</summary>
+    public UnitLineage? Lineage { get; set; }
 }
 
 /// <summary>A pending grant: the target and the unit epoch it will own the unit at.</summary>

@@ -105,6 +105,167 @@ internal static class UnitRegroupPlanner
         );
     }
 
+    /// <summary>Review finding 5: the units whose grids a part of the plan holds now, the grids' labels before the pass
+    /// (the lineage the Registry records). New grids have none.</summary>
+    internal static long[] SourcesOf(
+        IEnumerable<long> grids,
+        IReadOnlyDictionary<long, long> label
+    ) =>
+        [
+            .. grids
+                .Select(grid => label.TryGetValue(grid, out long unit) ? unit : 0)
+                .Where(unit => unit != 0)
+                .Distinct()
+                .OrderBy(unit => unit),
+        ];
+
+    /// <summary>
+    /// SE-2939 (Viktor): a grid resting on another one is in the same unit, lock or no lock, so a ship on a pad loads
+    /// with the pad (UnitLifecycle's RestGroups and Hysteresis). Two grids of different components are linked when
+    /// both are at rest within <paramref name="joinMeters"/> of each other (their boxes' gap), or when they are already
+    /// in one unit and within <paramref name="leaveMeters"/>: a ship lifting off, or a rover rolling across a pad that
+    /// stopped on it once, stays with the unit until it is that far away, and a unit loaded from its save stays whole.
+    /// A grid passing by without stopping never joins.
+    /// </summary>
+    internal static bool RestLinked(
+        double gap,
+        bool aAtRest,
+        bool bAtRest,
+        long aUnit,
+        long bUnit,
+        double joinMeters,
+        double leaveMeters
+    ) =>
+        (aAtRest && bAtRest && gap <= joinMeters)
+        || (aUnit != 0 && aUnit == bUnit && gap <= leaveMeters);
+
+    /// <summary>The gap between two axis-aligned boxes given as min and max corners; 0 when they touch or
+    /// overlap.</summary>
+    internal static double BoxGap(
+        (double X, double Y, double Z) aMin,
+        (double X, double Y, double Z) aMax,
+        (double X, double Y, double Z) bMin,
+        (double X, double Y, double Z) bMax
+    )
+    {
+        double dx = Math.Max(0, Math.Max(aMin.X - bMax.X, bMin.X - aMax.X));
+        double dy = Math.Max(0, Math.Max(aMin.Y - bMax.Y, bMin.Y - aMax.Y));
+        double dz = Math.Max(0, Math.Max(aMin.Z - bMax.Z, bMin.Z - aMax.Z));
+        return Math.Sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
+    /// <summary>The components joined along <paramref name="links"/> (pairs of grids), each grid once.</summary>
+    internal static List<IReadOnlyCollection<long>> Join(
+        IEnumerable<IReadOnlyCollection<long>> components,
+        IEnumerable<(long A, long B)> links
+    )
+    {
+        Dictionary<long, long> parent = new Dictionary<long, long>();
+        long Find(long x)
+        {
+            while (parent[x] != x)
+                x = parent[x] = parent[parent[x]];
+            return x;
+        }
+        foreach (IReadOnlyCollection<long> component in components)
+        {
+            long first = 0;
+            foreach (long grid in component)
+            {
+                parent.TryAdd(grid, grid);
+                if (first == 0)
+                    first = grid;
+                else
+                    parent[Find(grid)] = Find(first);
+            }
+        }
+        foreach ((long a, long b) in links)
+            if (parent.ContainsKey(a) && parent.ContainsKey(b))
+                parent[Find(a)] = Find(b);
+        return
+        [
+            .. parent
+                .Keys.GroupBy(Find)
+                .Select(group => (IReadOnlyCollection<long>)group.OrderBy(x => x).ToArray()),
+        ];
+    }
+
+    /// <summary>The kinds of loose entity the unit pass tells apart.</summary>
+    internal enum LooseKind
+    {
+        /// <summary>A meteor or missile: gone in seconds, never saved.</summary>
+        Transient,
+
+        /// <summary>A floating object (ore, components, a dropped tool).</summary>
+        Floating,
+
+        /// <summary>An inventory bag: a dead player's items.</summary>
+        Bag,
+
+        /// <summary>A logged-off player's body standing on a unit's grid (SE-2940's carrier rule).</summary>
+        CarriedBody,
+
+        /// <summary>A logged-off player's body no unit carries: a body alone, SE-2940 saves it on its own.</summary>
+        LoneBody,
+    }
+
+    /// <summary>What becomes of a loose entity this pass.</summary>
+    internal enum LooseRide
+    {
+        /// <summary>Not saved by anyone (a meteor or missile).</summary>
+        Never,
+
+        /// <summary>Rides the nearest unit and is saved with it; the unit's sphere plus <c>unit.looseMeters</c> covers
+        /// it.</summary>
+        Near,
+
+        /// <summary>Rides the nearest unit at any distance, saved with it; its own position is reported to the Registry
+        /// (the unit's far riders) so the voxel reset protects it.</summary>
+        Far,
+
+        /// <summary>Held by the node that has it and not saved: a restart or node loss drops it, as the game's floating
+        /// object cleanup would.</summary>
+        Held,
+    }
+
+    /// <summary>
+    /// Review finding 8: the rule for a loose entity with the nearest unit simulated on its node at
+    /// <paramref name="distance"/> (infinity: the node simulates no unit) from the unit's sphere center. Within the
+    /// sphere plus <paramref name="looseMeters"/> a floating object or bag rides the unit. Further out a bag still
+    /// rides it, as a far rider; a floating object is held unsaved. A body rides only the unit that carries it
+    /// (distance doesn't apply). Nothing here needs a partition.
+    /// </summary>
+    internal static LooseRide Ride(
+        LooseKind kind,
+        double distance,
+        double radius,
+        double looseMeters
+    )
+    {
+        // Review finding 3 (SE-2940's rule): a body rides only the unit CarrierOf names, the one it stands on, which a
+        // flip takes it along with and the Registry names as its carrier. Any other body is SE-2940's.
+        if (kind == LooseKind.CarriedBody)
+            return LooseRide.Near;
+        if (kind is LooseKind.Transient or LooseKind.LoneBody)
+            return LooseRide.Never;
+        if (double.IsInfinity(distance))
+            return LooseRide.Held;
+        if (distance <= radius + looseMeters)
+            return LooseRide.Near;
+        return kind == LooseKind.Floating ? LooseRide.Held : LooseRide.Far;
+    }
+
+    /// <summary>A unit's far riders as the Registry keeps them: positions rounded to a decimeter, sorted, so the node
+    /// reports again only when one appeared, went or moved.</summary>
+    internal static double[][] FarRiders(IEnumerable<(double X, double Y, double Z)> positions) =>
+        [
+            .. positions
+                .Select(p => new[] { Math.Round(p.X, 1), Math.Round(p.Y, 1), Math.Round(p.Z, 1) })
+                .OrderBy(p => p[0])
+                .ThenBy(p => p[1])
+                .ThenBy(p => p[2]),
+        ];
+
     private sealed record Answer(Row[] Created);
 
     private sealed record Row(long Unit, long Epoch);

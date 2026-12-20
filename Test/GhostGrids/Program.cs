@@ -511,5 +511,109 @@ foreach (
     );
 }
 
+// Review finding 5: a part's sources are its grids' labels before the pass, once each; a new grid adds none.
+{
+    long[] sources = UnitRegroupPlanner.SourcesOf(
+        [1, 2, 3, 4],
+        new Dictionary<long, long>
+        {
+            [1] = 7,
+            [2] = 5,
+            [3] = 7,
+        }
+    );
+    Check(
+        "a merged part names each unit it took grids from",
+        sources.SequenceEqual(new long[] { 5, 7 }),
+        string.Join(",", sources)
+    );
+}
+
+// Review finding 8: what becomes of a loose entity; no partition takes part in it.
+{
+    UnitRegroupPlanner.LooseRide R(UnitRegroupPlanner.LooseKind kind, double distance) =>
+        UnitRegroupPlanner.Ride(kind, distance, 10, 1000);
+    var floating = UnitRegroupPlanner.LooseKind.Floating;
+    var bag = UnitRegroupPlanner.LooseKind.Bag;
+    var carried = UnitRegroupPlanner.LooseKind.CarriedBody;
+    var lone = UnitRegroupPlanner.LooseKind.LoneBody;
+    Check(
+        "within unit.looseMeters a floating object or bag rides the unit",
+        R(floating, 900) == UnitRegroupPlanner.LooseRide.Near
+            && R(bag, 900) == UnitRegroupPlanner.LooseRide.Near,
+        ""
+    );
+    Check(
+        "beyond it a bag rides at any distance, reported far; a floating object is held unsaved",
+        R(bag, 50_000) == UnitRegroupPlanner.LooseRide.Far
+            && R(floating, 1500) == UnitRegroupPlanner.LooseRide.Held,
+        ""
+    );
+    Check(
+        "a node with no unit holds everything unsaved; meteors and missiles are never saved",
+        R(bag, double.PositiveInfinity) == UnitRegroupPlanner.LooseRide.Held
+            && R(UnitRegroupPlanner.LooseKind.Transient, 1) == UnitRegroupPlanner.LooseRide.Never,
+        ""
+    );
+    Check(
+        "a body rides only the unit that carries it; a lone body is SE-2940's, near or far",
+        R(carried, 0) == UnitRegroupPlanner.LooseRide.Near
+            && R(lone, 20) == UnitRegroupPlanner.LooseRide.Never
+            && R(lone, 5000) == UnitRegroupPlanner.LooseRide.Never,
+        ""
+    );
+    double[][] far = UnitRegroupPlanner.FarRiders([(5000.04, 0, 1), (-3000, 10.06, 2.5)]);
+    Check(
+        "far riders are reported rounded and sorted",
+        far.Length == 2 && far[0].SequenceEqual(new[] { -3000, 10.1, 2.5 }) && far[1][0] == 5000,
+        string.Join(" ", far.Select(p => string.Join(",", p)))
+    );
+}
+
+// SE-2939 (Viktor): a ship resting on a pad is in the pad's unit, lock or no lock.
+{
+    bool L(double gap, bool aRest, bool bRest, long aUnit, long bUnit) =>
+        UnitRegroupPlanner.RestLinked(gap, aRest, bRest, aUnit, bUnit, 1, 5);
+    Check(
+        "a ship at rest on a pad joins it; one moving past doesn't",
+        L(0, true, true, 0, 7) && L(0.8, true, true, 3, 7) && !L(0, false, true, 3, 7),
+        ""
+    );
+    Check(
+        "a ship of the pad's unit stays with it within the leave gap, moving or not, and leaves beyond it",
+        L(4, false, true, 7, 7) && !L(6, true, true, 7, 7) && !L(2, true, true, 3, 7),
+        ""
+    );
+    Check(
+        "box gap: touching is 0, apart along x is the distance",
+        UnitRegroupPlanner.BoxGap((0, 0, 0), (2, 2, 2), (2, 0, 0), (3, 1, 1)) == 0
+            && UnitRegroupPlanner.BoxGap((0, 0, 0), (2, 2, 2), (5, 0, 0), (6, 1, 1)) == 3,
+        ""
+    );
+    List<IReadOnlyCollection<long>> joined = UnitRegroupPlanner.Join(
+        new IReadOnlyCollection<long>[] { new long[] { 1, 2 }, new long[] { 3 }, new long[] { 4 } },
+        new[] { (2L, 3L) }
+    );
+    var plan = UnitRegroupPlanner.Make(
+        joined,
+        new Dictionary<long, long>
+        {
+            [1] = 1,
+            [2] = 1,
+            [3] = 3,
+        },
+        new HashSet<long> { 1, 3 }
+    );
+    Check(
+        "a ship unit resting on a pad unit merges into it; a grid nearby on its own stays apart",
+        joined.Count == 2
+            && plan.Units.TryGetValue(1, out long[] pad)
+            && pad.SequenceEqual(new long[] { 1, 2, 3 })
+            && plan.Ended.SequenceEqual(new long[] { 3 })
+            && plan.Created.SequenceEqual(new long[] { 4 }),
+        string.Join(" ", joined.Select(c => string.Join(",", c)))
+    );
+}
+
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");
 return failed == 0 ? 0 : 1;

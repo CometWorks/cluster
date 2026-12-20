@@ -168,4 +168,138 @@ internal static partial class SelfTest
         );
         UnitAssert(!bed.Registry.UnitEnded(9001), "and is no longer ended");
     }
+
+    /// <summary>Review finding 2: a save newer than the regroup (the final save of the old grouping at a clean stop)
+    /// wins. The whole regroup is refused and nothing of it is written, so neither grids are lost nor duplicated.</summary>
+    private static void TestUnitRegroupNewerSave()
+    {
+        using var bed = new UnitBed();
+        Regroup(bed, "one", [RegroupPart(9001, 0, 100, 1), RegroupPart(9002, 0, 100, 1)]);
+        NodeRegistration one = bed.Nodes["one"];
+        bed.Registry.SaveUnit(9001, one.Node, one.Epoch, 300, 300, 1, [7]);
+        UnitAssert(
+            UnitRefused(() =>
+                Regroup(bed, "one", [RegroupPart(9001, 1, 200, 2)], [new UnitRegroupEnd(9002, 1)])
+            ),
+            "a merge older than the unit's save is refused"
+        );
+        UnitAssert(
+            bed.Registry.UnitSaveOf(9001)?.Stamp == 300 && bed.Registry.UnitOwner(9002) != null,
+            "the newer save and the other row stay"
+        );
+        UnitAssert(
+            Regroup(bed, "one", [RegroupPart(9001, 1, 400, 2)], [new UnitRegroupEnd(9002, 1)])
+                .Ended.Single() == 9002,
+            "the pass planned again, newer, merges"
+        );
+    }
+
+    /// <summary>Review finding 5: every regroup records what it did to each unit, the source units' save stamps
+    /// included, so an import of host copies can follow merges and splits; the record survives a restart.</summary>
+    private static void TestUnitRegroupLineage()
+    {
+        using var bed = new UnitBed();
+        Regroup(bed, "one", [RegroupPart(9001, 0, 100, 1), RegroupPart(9002, 0, 110, 1)]);
+        Regroup(
+            bed,
+            "one",
+            [RegroupPart(9001, 1, 200, 2) with { From = [9001, 9002] }],
+            [new UnitRegroupEnd(9002, 1)]
+        );
+        Regroup(
+            bed,
+            "one",
+            [
+                RegroupPart(9001, 1, 300, 1) with
+                {
+                    From = [9001],
+                },
+                RegroupPart(9003, 0, 300, 1) with
+                {
+                    From = [9001],
+                },
+            ]
+        );
+        bed.Reopen();
+        UnitLineage[] all = bed.Registry.UnitLineageSince(0);
+        string Show(UnitLineage x) =>
+            $"{x.Unit}@{x.Stamp}{(x.Ended ? " ended" : "")} from "
+            + string.Join(",", x.From.Select(f => $"{f.Unit}@{f.Stamp}"));
+        string[] shown = [.. all.Select(Show)];
+        string[] expected =
+        [
+            "9001@100 from ",
+            "9002@110 from ",
+            "9001@200 from 9001@100,9002@110",
+            "9002@200 ended from ",
+            "9001@300 from 9001@200",
+            "9003@300 from 9001@200",
+        ];
+        UnitAssert(
+            shown.SequenceEqual(expected),
+            "lineage of create, merge and split: " + string.Join(" | ", shown)
+        );
+        UnitAssert(
+            bed.Registry.UnitLineageSince(all[3].Seq).Length == 2,
+            "read from a sequence number on"
+        );
+        // SE-2942: the newest regroup entry travels on the unit's save, and every later save carries it on, so an
+        // import of host copies after a restored backup can follow the regroups the backup missed.
+        UnitAssert(
+            bed.Registry.UnitSaveOf(9003)?.Lineage is { Unit: 9003, Stamp: 300 } made
+                && made.From.Single() == new UnitLineageSource(9001, 200),
+            "the split-off unit's save names where it came from"
+        );
+        NodeRegistration one = bed.Nodes["one"];
+        bed.Registry.SaveUnit(9001, one.Node, one.Epoch, 400, 400, 1, [7]);
+        bed.Reopen();
+        UnitAssert(
+            bed.Registry.UnitSaveOf(9001) is { Stamp: 400, Lineage: { Stamp: 300 } carried }
+                && carried.From.Single().Unit == 9001,
+            "a later save carries the lineage on, across a restart"
+        );
+    }
+
+    /// <summary>Review finding 8, with no partition in the Registry at all (the bed claims none): a unit's far riders,
+    /// the bags it saves beyond its sphere plus unit.looseMeters, are kept by position from its
+    /// owner only, survive a restart, an empty report clears them, and they go with the row.
+    /// </summary>
+    private static void TestUnitRegroupFarRiders()
+    {
+        using var bed = new UnitBed();
+        Regroup(bed, "one", [RegroupPart(9001, 0, 100, 2)]);
+        NodeRegistration one = bed.Nodes["one"];
+        double[][] riders =
+        [
+            [5000, 0, 0],
+            [-3000, 10, 2.5],
+        ];
+        bed.Registry.SetUnitRiders(9001, one.Node, one.Epoch, riders);
+        UnitAssert(
+            UnitRefused(() =>
+                bed.Registry.SetUnitRiders(
+                    9001,
+                    "two",
+                    bed.Nodes["two"].Epoch,
+                    [
+                        [1, 2, 3],
+                    ]
+                )
+            ),
+            "another node can't report them"
+        );
+        bed.Reopen();
+        double[][]? kept = bed.Registry.UnitRiders().GetValueOrDefault(9001);
+        UnitAssert(
+            kept is { Length: 2 }
+                && kept[0].SequenceEqual(riders[0])
+                && kept[1].SequenceEqual(riders[1]),
+            "far riders kept by position across a restart"
+        );
+        bed.Registry.SetUnitRiders(9001, one.Node, one.Epoch, []);
+        UnitAssert(!bed.Registry.UnitRiders().ContainsKey(9001), "an empty report clears them");
+        bed.Registry.SetUnitRiders(9001, one.Node, one.Epoch, riders);
+        Regroup(bed, "one", [], [new UnitRegroupEnd(9001, 1)]);
+        UnitAssert(!bed.Registry.UnitRiders().ContainsKey(9001), "they go with the unit's row");
+    }
 }

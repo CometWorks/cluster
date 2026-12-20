@@ -54,7 +54,8 @@ internal sealed partial class GatewayRegistry
         string Body,
         bool Replace = false,
         string? Profiles = null,
-        string? Respawns = null
+        string? Respawns = null,
+        double[][]? Riders = null
     );
 
     /// <summary>A character body to-units found: <c>Kind</c> seated (in <c>Seat</c>), aboard (rides a grid unit), lone
@@ -166,8 +167,8 @@ internal sealed partial class GatewayRegistry
                     problems.Add($"unit {row.Unit}: no auto-save");
                     continue;
                 }
-                if (!row.Offline)
-                    problems.Add($"unit {row.Unit}: not offline at the clean stop");
+                if (!StopsClean(state, row, save))
+                    problems.Add($"unit {row.Unit}: no save for the clean stop");
                 lines.WriteLine(
                     JsonSerializer.Serialize(
                         new
@@ -190,8 +191,21 @@ internal sealed partial class GatewayRegistry
                     format = state.UnitFormat,
                     unitsFile,
                     saves,
+                    // SE-2939: the reach of a unit for floating objects; bags and bodies further out are far riders.
+                    looseMeters = Setting(state, "unit.looseMeters", 1000),
+                    // SE-2939: grids at rest this close are one unit, lock or no lock (a ship landed on a pad).
+                    restJoinMeters = Setting(state, "unit.restJoinMeters", 1),
+                    restSpeedCms = Setting(state, "unit.restSpeedCms", 50),
                     // SE-2940: to-units keeps a body far from every unit as its client's row only when a home names it.
                     homes = Clients(state).Values.Select(x => new { x.Identity, x.Entity }),
+                    // SE-2940: the bodies alone the Registry holds go through the same carrier rule.
+                    // Only the ones still alone: a body that sat down since keeps a stale save, and is in its seat.
+                    bodies = state
+                        .CharacterSaves.Where(x =>
+                            state.CharacterUnits.GetValueOrDefault(x.Key) is not { } row
+                            || row.Carrier == 0 && row.Character == x.Value.Character
+                        )
+                        .Select(x => new { x.Value.Body, x.Value.At }),
                     problems,
                 },
                 new JsonSerializerOptions { WriteIndented = true }
@@ -322,6 +336,8 @@ internal sealed partial class GatewayRegistry
                 JsonSerializer.Deserialize<ConvertedUnit>(line, ConvertJson)
                 ?? throw new InvalidDataException("Empty unit line");
             byte[] body = Convert.FromBase64String(unit.Body);
+            if (unit.Riders is { Length: > 0 })
+                state.UnitRiders[unit.Unit] = unit.Riders;
             string sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(body));
             if (unit.Replace)
             {
@@ -342,8 +358,10 @@ internal sealed partial class GatewayRegistry
                     Body = unit.Body,
                     Sha256 = sha256,
                     Profiles = old.Profiles,
-                    Sphere = old.Sphere,
+                    // A unit owned at the stop may have no sphere yet: to-units measured its grids.
+                    Sphere = old.Sphere ?? unit.Sphere,
                 };
+                row.Sphere ??= unit.Sphere;
                 replaced++;
                 continue;
             }
@@ -395,6 +413,7 @@ internal sealed partial class GatewayRegistry
                 ),
         ];
         (int rows, int clients, int unclaimed) = KeepCharacters(state, characters);
+        int parked = ParkOwnedUnits(state);
         (int partitions, int archived) = RetireAllPartitions(store, state);
 
         // A converted world's grids are all offline units: placement loads them near players.
@@ -405,7 +424,7 @@ internal sealed partial class GatewayRegistry
         store.Checkpoint();
         Console.WriteLine(
             $"applied (unit format {from} -> 2): {added} offline units added ({withProfiles} with offline profiles, "
-                + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, "
+                + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, {parked} owned units parked, "
                 + $"{characters.Length} bodies, {rows} character rows of {clients} clients ({state.CharacterSaves.Count} bodies alone; {unclaimed} bodies no client names), {partitions} partition rows removed, "
                 + $"{archived} partition saves archived, unit.placement on"
         );
@@ -452,11 +471,70 @@ internal sealed partial class GatewayRegistry
         state.HandoverBlocks.Clear();
         state.OfflinePartitions.Clear();
         state.ClientPartitions.Clear();
+        // SE-2942's warm-start check: the markers name every unit's save, as a clean stop of the converted world would.
+        UnitRef[] units =
+        [
+            .. state
+                .Units.Values.OrderBy(row => row.Unit)
+                .Select(row => new UnitRef(row.Unit, row.Epoch, state.UnitSaves[row.Unit].Stamp)),
+        ];
         if (state.CleanShutdown != null)
-            state.CleanShutdown = state.CleanShutdown with { Manifest = [] };
+            state.CleanShutdown = state.CleanShutdown with { Manifest = [], Units = units };
         if (state.LastShutdown != null)
-            state.LastShutdown = state.LastShutdown with { Manifest = [] };
+            state.LastShutdown = state.LastShutdown with { Manifest = [], Units = units };
         return (partitions, archived);
+    }
+
+    /// <summary>
+    /// SE-2942's <c>UnitStopsClean</c> on a stopped registry: an offline unit's parked save, a final save its owner wrote
+    /// at the row's epoch after the stop began, or the save the stop before named, unchanged since.
+    /// </summary>
+    private static double Setting(RegistryState state, string key, double fallback) =>
+        double.TryParse(
+            state.HandoverConfig.GetValueOrDefault(key),
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out double value
+        )
+            ? value
+            : fallback;
+
+    private static bool StopsClean(RegistryState state, UnitRow row, UnitSave save) =>
+        row.Offline
+        || (
+            state.ShutdownStarted is { } started
+            && save.Received > started
+            && save.Epoch == row.Epoch
+        )
+        || (
+            state.LastShutdown?.Units?.FirstOrDefault(x => x.Unit == row.Unit) is { } named
+            && named.Stamp == save.Stamp
+            && named.Epoch == row.Epoch
+        );
+
+    /// <summary>
+    /// SE-2944: a unit its owner held at the clean stop (SE-2942 saved it) is parked, as an unload parks it: no node
+    /// holds anything after the conversion, and placement loads it near a player.
+    /// </summary>
+    private static int ParkOwnedUnits(RegistryState state)
+    {
+        int parked = 0;
+        foreach (UnitRow row in state.Units.Values.Where(row => !row.Offline))
+        {
+            UnitSave save = state.UnitSaves[row.Unit];
+            row.Offline = true;
+            row.Owner = OfflineOwner;
+            row.Epoch = row.Next;
+            row.Next++;
+            row.Grant = null;
+            row.Unload = 0;
+            row.Probing = false;
+            row.Tell.Clear();
+            row.Sphere = save.Sphere ?? row.Sphere;
+            state.Units.Touch(row.Unit);
+            parked++;
+        }
+        return parked;
     }
 
     /// <summary>SE-2944: the converted units' ledgers, as their owner would report them (SE-2941's UnitLedgers): the World
@@ -509,8 +587,19 @@ internal sealed partial class GatewayRegistry
             .GroupBy(x => x.Identity)
             .ToDictionary(x => x.Key, x => x.First());
         var claimed = new HashSet<long>();
+        int kept = 0;
         Dictionary<ulong, (long Identity, long Entity)> clients = Clients(state);
         // The rows a running SE-2940 build reported name nodes and carriers of the partition world: all are written anew.
+        // Since SE-2940 no partition holds a body: a body alone is only in its save here, and a body aboard a format 1
+        // unit only in that unit's save. Those are kept as they are.
+        Dictionary<ulong, CharacterUnitRow> oldRows = state.CharacterUnits.ToDictionary(
+            x => x.Key,
+            x => x.Value
+        );
+        Dictionary<ulong, CharacterSave> oldSaves = state.CharacterSaves.ToDictionary(
+            x => x.Key,
+            x => x.Value
+        );
         state.CharacterUnits.Clear();
         state.CharacterSaves.Clear();
         foreach ((ulong client, (long Identity, long Entity) home) in clients)
@@ -519,7 +608,33 @@ internal sealed partial class GatewayRegistry
                 byEntity.GetValueOrDefault(home.Entity)
                 ?? byIdentity.GetValueOrDefault(home.Identity);
             if (body == null)
+            {
+                if (oldSaves.GetValueOrDefault(client) is { } save && save.Character == home.Entity)
+                {
+                    state.CharacterUnits[client] = new CharacterUnitRow
+                    {
+                        Identity = home.Identity,
+                        Character = save.Character,
+                    };
+                    state.CharacterSaves[client] = save;
+                    kept++;
+                }
+                else if (
+                    oldRows.GetValueOrDefault(client) is { Carrier: not 0 } aboard
+                    && aboard.Character == home.Entity
+                    && state.Units.ContainsKey(aboard.Carrier)
+                )
+                {
+                    state.CharacterUnits[client] = new CharacterUnitRow
+                    {
+                        Identity = home.Identity,
+                        Character = aboard.Character,
+                        Carrier = aboard.Carrier,
+                    };
+                    kept++;
+                }
                 continue;
+            }
             claimed.Add(body.Entity);
             state.CharacterUnits[client] = new CharacterUnitRow
             {
@@ -536,6 +651,10 @@ internal sealed partial class GatewayRegistry
                     At = body.BodyAt,
                 };
         }
-        return (claimed.Count, clients.Count, characters.Count(x => !claimed.Contains(x.Entity)));
+        return (
+            claimed.Count + kept,
+            clients.Count,
+            characters.Count(x => !claimed.Contains(x.Entity))
+        );
     }
 }

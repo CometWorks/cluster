@@ -4,7 +4,7 @@
 
 WA + node-1 + node-2, no client. The Registry commits only when it must (CLUSTER_PERSIST_INTERVAL_SECONDS=3600), so a
 unit save is on disk only if its answer waited for the commit. node-1 spawns --units stations far from the origin and
-the Registry makes each one a unit owned by node-1, saved every 5 s.
+each one becomes a unit owned by node-1, saved every 5 s.
 
 1. Registry crash, then node loss: stone goes into every station and node-1 saves them all. The Gateway is SIGKILLed
    at once and started again, then node-1 is SIGKILLed. node-2 takes the units over from the Registry's saves and
@@ -103,8 +103,15 @@ def run(bench, units: int) -> None:
     for i in range(units):
         spawned = node(bench, N1, f"/shadow-test-spawn?x={i * 150.0}&y=0&z=60000&owner=0&pb=0", "POST")
         grids.append(spawned["grid"])
+    # SE-2939's unit pass makes each new grid a unit on its own (unit.lifecycle); create the rest.
     for grid in grids:
-        bench.cluster.post(f"/registry/units/create?unit={grid}&node={N1}")
+        if grid not in rows(bench):
+            _try(lambda: bench.cluster.post(f"/registry/units/create?unit={grid}&node={N1}"))
+    wait_until(
+        lambda: all((rows(bench).get(g) or {}).get("Owner", {}).get("Node") == N1 for g in grids) or None,
+        60,
+        "every station is a unit of node-1",
+    )
     wait_until(lambda: saves(bench, N1) >= units or None, 120, "every unit has its first save")
     base = {grid: amount(bench, N1, grid) for grid in grids}
 

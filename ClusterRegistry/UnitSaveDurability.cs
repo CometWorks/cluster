@@ -202,6 +202,7 @@ internal sealed partial class GatewayRegistry
             Profiles = save.Profiles,
             Sphere = save.Sphere,
             Received = save.Received,
+            Lineage = save.Lineage,
         };
 
     /// <summary>POST /registry/unit-copies/holders: <paramref name="node"/> wrote the copy of the unit's save at
@@ -362,8 +363,10 @@ internal sealed partial class GatewayRegistry
     /// <c>--import-unit-copies REGISTRY_DIR COPY_DIR...</c>, on a stopped cluster's registry directory: every unit copy
     /// (<c>U-&lt;unit&gt;-&lt;stamp&gt;.json</c>, found under the directories) newer than the registry's save of that
     /// unit replaces it, after its body's SHA-256 is checked. For the loss of the Registry host: restore the newest
-    /// registry backup, then import the copies the other hosts' node stores hold. A copy of a unit the registry has no
-    /// row for is reported, not imported (its row's place is unknown).
+    /// registry backup, then import the copies the other hosts' node stores hold. The import follows the merges and
+    /// splits since the backup through the lineage on the saves: a unit merged into another ends, and a unit split off
+    /// gets a row owned like its source's. A copy of any other unit the registry has no row for is reported, not
+    /// imported.
     /// </summary>
     internal static int ImportUnitCopies(string[] args)
     {
@@ -380,6 +383,8 @@ internal sealed partial class GatewayRegistry
         int imported = 0,
             older = 0,
             unknown = 0,
+            created = 0,
+            refused = 0,
             corrupt = 0;
         var newest = new Dictionary<long, UnitSave>();
         foreach (string dir in args[1..])
@@ -405,32 +410,121 @@ internal sealed partial class GatewayRegistry
             if (!newest.TryGetValue(copy.Unit, out UnitSave? seen) || seen.Stamp < copy.Stamp)
                 newest[copy.Unit] = copy;
         }
+        // Each unit's pick: the registry's save, or a newer copy. Copies of units without a row wait in `newcomers`.
+        var pick = new Dictionary<long, UnitSave>();
+        var newcomers = new Dictionary<long, UnitSave>();
+        foreach (long unit in state.Units.Keys)
+            if (state.UnitSaves.TryGetValue(unit, out UnitSave? stored))
+                pick[unit] = stored;
         foreach (UnitSave copy in newest.Values)
         {
             if (!state.Units.ContainsKey(copy.Unit))
+                newcomers[copy.Unit] = copy;
+            else if (
+                pick.TryGetValue(copy.Unit, out UnitSave? stored)
+                && stored.Stamp >= copy.Stamp
+            )
+                older++;
+            else
+                pick[copy.Unit] = copy;
+        }
+        // Follow the merges and splits since the backup (SE-2939's lineage on the saves). A save's lineage says its
+        // grids are what each source held in its save at the source's stamp. A pick no newer than that stamp holds
+        // grids that moved on: a merged source ended (its grids are in the survivor), and a unit split off from a
+        // source whose pick still holds its grids would count them twice, so it is left out.
+        var merged = new Dictionary<long, long>();
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (UnitSave save in pick.Values.Concat(newcomers.Values).ToArray())
+            {
+                if (save.Lineage is not { } lineage)
+                    continue;
+                bool continues = lineage.From.Any(source => source.Unit == save.Unit);
+                foreach (UnitLineageSource source in lineage.From)
+                {
+                    if (source.Unit == save.Unit)
+                        continue;
+                    UnitSave? held =
+                        pick.GetValueOrDefault(source.Unit)
+                        ?? newcomers.GetValueOrDefault(source.Unit);
+                    if (held == null || held.Stamp > source.Stamp)
+                        continue;
+                    if (continues)
+                    {
+                        pick.Remove(source.Unit);
+                        newcomers.Remove(source.Unit);
+                        merged[source.Unit] = save.Unit;
+                    }
+                    else if (newcomers.Remove(save.Unit))
+                    {
+                        refused++;
+                        Console.Error.WriteLine(
+                            $"problem: unit {save.Unit}: split off unit {source.Unit} after a save of it no copy is newer than, left out"
+                        );
+                    }
+                    else
+                        continue;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        foreach ((long unit, long into) in merged)
+            if (state.Units.TryGetValue(unit, out UnitRow? row))
+            {
+                state.Units.Remove(unit);
+                state.UnitsEnded[unit] = row.Next;
+                state.UnitSaves.Remove(unit);
+                state.UnitRiders.Remove(unit);
+                Console.WriteLine(
+                    $"unit {unit}: merged into unit {into} after the backup, its row ends"
+                );
+            }
+        // A unit split off after the backup gets a row like its source's: the same owner, so it is taken over with it.
+        foreach (UnitSave copy in newcomers.Values)
+        {
+            UnitRow? source = (copy.Lineage?.From ?? [])
+                .Select(from => state.Units.GetValueOrDefault(from.Unit))
+                .FirstOrDefault(row => row != null);
+            if (source == null)
             {
                 unknown++;
                 Console.Error.WriteLine($"problem: unit {copy.Unit}: no row in the registry");
                 continue;
             }
-            if (
-                state.UnitSaves.TryGetValue(copy.Unit, out UnitSave? stored)
-                && stored.Stamp >= copy.Stamp
-            )
+            long epoch = state.UnitsEnded.TryGetValue(copy.Unit, out long next)
+                ? Math.Max(1, next)
+                : 1;
+            state.UnitsEnded.Remove(copy.Unit);
+            state.Units[copy.Unit] = new UnitRow
             {
-                older++;
-                continue;
-            }
-            copy.Copies = [];
-            state.UnitSaves[copy.Unit] = copy;
-            imported++;
+                Unit = copy.Unit,
+                Owner = source.Owner,
+                Previous = source.Owner,
+                Epoch = epoch,
+                Next = epoch + 1,
+            };
+            pick[copy.Unit] = copy;
+            created++;
+            Console.WriteLine(
+                $"unit {copy.Unit}: split off after the backup, a row owned like its source's"
+            );
         }
+        foreach ((long unit, UnitSave save) in pick)
+            if (!ReferenceEquals(state.UnitSaves.GetValueOrDefault(unit), save))
+            {
+                save.Copies = [];
+                state.UnitSaves[unit] = save;
+                imported++;
+            }
         store.Write(state);
         store.Checkpoint();
         Console.WriteLine(
-            $"unit copies: {imported} imported, {older} not newer than the registry's, {unknown} of unknown units, {corrupt} unreadable"
+            $"unit copies: {imported} imported, {older} not newer than the registry's, {merged.Count} merged away, {created} split off, {refused} left out, {unknown} of unknown units, {corrupt} unreadable"
         );
-        return unknown + corrupt == 0 ? 0 : 1;
+        return unknown + refused + corrupt == 0 ? 0 : 1;
     }
 
     /// <summary>The copy's body is the bytes its hash names.</summary>

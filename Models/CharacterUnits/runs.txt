@@ -5,3 +5,4 @@ JoinWhileMoving.cfg      CharacterUnits.tla violates:NoFork ci
 RespawnScreenAtFlip.cfg  CharacterUnits.tla violates:NoFork ci
 JoinOnStaleRow.cfg       CharacterUnits.tla violates:NoFork ci
 ValidatedSafety.cfg      CharacterUnits.tla pass            manual
+LoadBeforeResume.cfg     CharacterUnits.tla violates:NoFork ci

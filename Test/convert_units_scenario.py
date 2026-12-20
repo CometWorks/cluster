@@ -7,29 +7,32 @@ WA + node-1 + node-2, no client. On the nodes, in partitions:
 - a station with a rotor (ShadowTestHarness: a programmable block counts its runs in Storage), so its unit has two
   grids, and a plain station;
 - a lounge with a seated pilot (seated);
-- a character standing 30 m from the rotor station (aboard), one far from everything (lone), one 5 km from the plain
-  station (stray); the lone body's client has a character home, and so has a client whose body no save holds (the
+- a character standing on the rotor station, within SE-2940's 3 m of its box (aboard), one far from everything
+  (lone), one 5 km from the plain station whose client has no row (stray); the lone body's client has a character home, and so has a client whose body no save holds (the
   game saves no dead body);
-- loose ore 40 m from the rotor station, a bag beside the plain station and loose ore 60 km away: each rides the
-  unit whose center is nearest, as the runtime's unit pass adopts them (SE-2939);
+- a ship resting 0.5 m above a pad with no lock joins the pad's unit, one 7.5 m off stays apart (SE-2939);
+- loose ore 40 m from the rotor station and a bag beside the plain station ride the unit whose center is nearest; a
+  bag 3 km out rides as a far rider, and ore 20 km from any unit is dropped (SE-2939, unit.looseMeters 1000 m);
 - a third station that is already an offline unit, with loose ore 30 m from it, and the registry stamped unit
-  format 1: the shape of a world the first converter left.
+  format 1: the shape of a world the first converter left;
+- a fourth station that node-1 still simulates as a unit at the stop (SE-2942 writes its final save).
 
 The cluster stops cleanly and the converter runs: ``ClusterRegistry --convert-units plan``, ``MagnetarWorld
 to-units`` (a dry run first, then the real one) and ``--convert-units apply``. Checks:
 
 - the dry run writes only its report, and its counts equal the real run's;
-- the counts: one seated group and pilot, one character aboard, one lone body kept for its row, the stray body, the
-  bag and both ores ride, nothing is dropped, the format 1 unit is extended with its ore;
+- the counts: one seated group and pilot, one character aboard, one lone body kept for its row, the stray body
+  dropped (no unit save may hold a body off its grids), the bag and both ores ride, nothing is dropped, the format 1 unit is extended with its ore;
 - the character unit rows are written anew (the nodes' reports named partition nodes): the seated and aboard bodies'
   carry their unit, the lone body's has its builder in CharacterSaves, and the stray body (its row removed) and the
   home without a body get none;
 - the registry is in unit format 2 with no partition row, catalogued save, offline row or manifest entry left, and
   every partition save is archived;
 - a second apply is refused;
-- the cluster starts on it, every station and the lounge are offline unit rows, no node holds them, and a load names
-  node-2, which builds both grids of the rotor station and runs its programmable block on from the count it stopped
-  with.
+- apply parks the unit simulated at the stop;
+- the cluster starts on it warm (the stop marker names every unit), every station and the lounge are offline unit
+  rows, no node holds them, and a load names node-2, which builds both grids of the rotor station and runs its
+  programmable block on from the count it stopped with.
 
 Prints a line per check and PASS or FAIL.
 """
@@ -39,6 +42,7 @@ from __future__ import annotations
 import json
 import os
 import base64
+import math
 import sqlite3
 import subprocess
 import sys
@@ -155,6 +159,7 @@ def registry_counts(registry) -> dict:
             "offlinePartitions": len(state("OfflinePartitions") or {}),
             "clientPartitions": len(state("ClientPartitions") or {}),
             "manifest": len((state("CleanShutdown") or {}).get("Manifest") or []),
+            "unitRiders": count("UnitRiders"),
         }
     finally:
         db.close()
@@ -221,6 +226,8 @@ def character_rows(registry) -> tuple[dict, dict]:
 
 def scenario(bench) -> None:
     bench.start_cluster()
+    # A world from before SE-2939: grids stay in their partitions unless made units below.
+    bench.cluster.handover_config({"unit.lifecycle": "false"})
     rotor = spawn(bench, N1, 20000.0, rotor=True)
     plain = spawn(bench, N2, 40000.0, rotor=False)
     lounge = node(bench, N1, "/rich-test-spawn?kind=lounge&x=24000&y=0&z=0", "POST")[
@@ -230,13 +237,16 @@ def scenario(bench) -> None:
     pilot = node(
         bench, N1, f"/bot-ship-test-pilot?grid={lounge}&owner={seated}", "POST"
     )["pilot"]
-    aboard, _ = person(bench, N1, 20000.0, 30.0, 76561190000029442)
+    # The station's box is y -1.25 to 3.75 (cells 0 and 1 of 2.5 m): 5 m is above its deck, within 3 m.
+    aboard, _ = person(bench, N1, 20018.75, 5.0, 76561190000029442)
     lone, lone_identity = person(bench, N2, 60000.0, 0.0, 76561190000029443)
     # Far from everything too, but no home names it.
     stray, _ = person(bench, N2, 40000.0, 5000.0, 76561190000029445)
     ore(bench, N1, 20000.0, 40.0)
     ore(bench, N1, -40000.0)
     bag = node(bench, N2, "/bag-test-spawn?x=40000&y=-15&z=0&count=1", "POST")
+    # SE-2939: 3 km from the plain station, beyond its sphere plus unit.looseMeters (1000 m): a far rider.
+    node(bench, N2, "/bag-test-spawn?x=40000&y=-3000&z=0&count=1", "POST")
     # Format 1: a station already an offline unit, loose ore beside it in a partition.
     old = spawn(bench, N2, 45000.0, rotor=False)
     bench.cluster.post(f"/registry/units/create?unit={old}&node={N2}")
@@ -247,6 +257,19 @@ def scenario(bench) -> None:
         lambda: row(bench, old)["Offline"], 120, "the format 1 unit goes offline"
     )
     ore(bench, N2, 45000.0, 30.0)
+    # SE-2942: a unit node-1 still simulates at the clean stop, which writes its final save.
+    held = spawn(bench, N1, -20000.0, rotor=False)
+    # Viktor's rule (SE-2939): a ship landed on a pad without a lock is in the pad's unit. Both at rest, boxes 0.5 m
+    # apart; a second ship 7.5 m off the pad stays its own unit.
+    pad = spawn(bench, N1, 80000.0, rotor=False)
+    landed = node(
+        bench, N1, "/shadow-test-spawn?x=80000&y=5.5&z=0&owner=0&static=0&pb=0", "POST"
+    )["grid"]
+    apart = node(
+        bench, N1, "/shadow-test-spawn?x=80000&y=0&z=10&owner=0&static=0&pb=0", "POST"
+    )["grid"]
+    bench.cluster.post(f"/registry/units/create?unit={held}&node={N1}")
+    wait_until(lambda: (r := row(bench, held)) and r, 30, "the held unit has a row")
     bench.record(
         "spawned",
         {
@@ -259,6 +282,10 @@ def scenario(bench) -> None:
             "stray": stray,
             "bag": bag,
             "old": old,
+            "held": held,
+            "pad": pad,
+            "landed": landed,
+            "apart": apart,
         },
     )
     time.sleep(3)
@@ -334,27 +361,46 @@ def scenario(bench) -> None:
         json.dumps({k: v for k, v in characters.get(lone, {}).items() if k != "Body"}),
     )
     bench.check(
-        "stray: a living body far away that no home names rides its nearest unit",
-        characters.get(stray, {}).get("Kind") == "stray"
-        and stray in units.get(plain, {}).get("members", []),
-        json.dumps(characters.get(stray)),
+        "stray: a living body off every unit that no client names is dropped, in no unit's save",
+        stray not in characters
+        and not any(stray in u["members"] for u in units.values())
+        and counts["dropped"].get("Character (no client)") == 1,
+        json.dumps(counts["dropped"]),
+    )
+    bench.check(
+        "resting (SE-2939): the ship landed on the pad without a lock is in the pad's unit, the one 7.5 m off is not",
+        landed in units.get(pad, {}).get("members", [])
+        and landed not in units
+        and apart in units
+        and apart not in units.get(pad, {}).get("members", [])
+        and counts["restJoins"] >= 1,
+        json.dumps(
+            {
+                "pad": units.get(pad, {}).get("members"),
+                "restJoins": counts.get("restJoins"),
+                "restUnits": counts.get("restUnits"),
+            }
+        ),
     )
     plain_members = units.get(plain, {}).get("members", [])
     bench.check(
-        "loose: the bag, the near ore and the far ore ride, nothing is dropped",
-        len(plain_members) >= 3  # the station, the stray and the bag
+        "loose (SE-2939): the near ores and both bags ride, the far bag as a far rider, the ore 20 km out is dropped",
+        len(plain_members) >= 3  # the station and both bags
         and len(units.get(rotor, {}).get("members", []))
         >= 4  # two grids, the person, the ore
-        and counts["looseRiding"] >= 6  # the person, the stray, the bag, three ores
-        and counts["dropped"] == {},
+        and counts["looseRiding"] >= 5  # the person, both bags, two ores
+        and counts["dropped"]
+        == {"Character (no client)": 1, "FloatingObject (beyond unit.looseMeters)": 1}
+        and len(riders := units.get(plain, {}).get("riders", [])) == 1
+        and math.dist(riders[0], (40000, -3000, 0)) < 5,
         json.dumps(
             {k: counts[k] for k in ("looseRiding", "looseRidingGap", "dropped")}
         ),
     )
     bench.check(
         "format 1: the existing unit takes the ore beside it, whole, and nothing else of it changes",
-        counts["format1Units"] == 1
-        and counts["format1UnitsExtended"] == 1
+        counts["format1Units"] == 2  # the old one and the held one
+        and counts["format1UnitsExtended"] >= 1
         and units.get(old, {}).get("replace") is True
         and len(units[old]["members"]) == 2,
         json.dumps(units.get(old, {}).get("members")),
@@ -367,11 +413,18 @@ def scenario(bench) -> None:
     bench.check(
         "apply", done.returncode == 0, done.stdout.strip() + done.stderr.strip()
     )
+    bench.check(
+        "the unit simulated at the stop is parked",
+        "1 owned units parked" in done.stdout,
+        done.stdout.strip()[-300:],
+    )
     after = registry_counts(registry)
     bench.check(
-        "unit format 2, and no partition row, save, offline row, client route or manifest entry left",
+        "unit format 2, and no partition row, save, offline row, client route or manifest entry left; the far bag's"
+        " unit has its far riders",
         after["unitFormat"] == 2
         and after["archivedSaves"] > 0
+        and after["unitRiders"] == 1
         and all(
             after[key] == 0
             for key in (
@@ -397,7 +450,9 @@ def scenario(bench) -> None:
         and not any(r.get("Dead") or r.get("Node") for r in people.values())
         and "76561190000029445" not in people
         and "76561190000029446" not in people
-        and set(bodies) == {"76561190000029443"}
+        # The harness's own client body at the origin is alone too.
+        and "76561190000029443" in bodies
+        and all(people[k]["Carrier"] == 0 for k in bodies)
         and lone_save.get("Character") == lone
         and "MyObjectBuilder_Character"
         in base64.b64decode(lone_save.get("Body") or "").decode(errors="replace")
@@ -420,9 +475,20 @@ def scenario(bench) -> None:
 
     bench.cluster.start()
     bench.cluster.wait_ready(serving=True)
-    rows = {grid: row(bench, grid) for grid in (rotor, plain, lounge, old)}
+    lifecycle = bench.cluster.get("/registry/status").get("lifecycle") or {}
+    named = {
+        u["Unit"] for u in (lifecycle.get("LastShutdown") or {}).get("Units") or []
+    }
     bench.check(
-        "every station and the lounge are offline unit rows",
+        "the converted world starts warm, its stop marker naming every unit (SE-2942)",
+        lifecycle.get("Startup") == 0 and {rotor, plain, lounge, old, held} <= named,
+        f"Startup {lifecycle.get('Startup')}, {len(named)} units named",
+    )
+    # The converted world runs as a current cluster does: SE-2939's unit pass on.
+    bench.cluster.handover_config({"unit.lifecycle": "true"})
+    rows = {grid: row(bench, grid) for grid in (rotor, plain, lounge, old, held)}
+    bench.check(
+        "every station, the lounge and the held unit are offline unit rows",
         all(r and r["Offline"] and r["Sphere"] for r in rows.values()),
         json.dumps(rows),
     )
