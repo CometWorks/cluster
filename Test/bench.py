@@ -35,12 +35,7 @@ import hostenv  # noqa: E402
 hostenv.activate(hostenv.HOST)
 
 from clients import REMOTE_PASSWORD, REMOTE_USER, Client, ClientError  # noqa: E402
-from cluster import (
-    Cluster,
-    ClusterError,
-    Config,
-    wait_until,
-)  # noqa: E402  (the package's cli/cluster.py)
+from cluster import Cluster, ClusterError, Config, wait_until  # noqa: E402  (the package's cli/cluster.py)
 from se_remote import RemoteAPI  # noqa: E402
 import testplugin  # noqa: E402
 
@@ -68,7 +63,6 @@ def complete_png(path: Path) -> bool:
             return stream.read() == b"\x00\x00\x00\x00IEND\xaeB`\x82"
     except OSError:
         return False
-
 
 # Each leg's key. TestPlan §1.2 asks for "a short walk (when standing on a surface) and a jetpack
 # burst" - and a jetpack burst is Space, not W. Measured on a live client: from rest, a freshly
@@ -104,22 +98,10 @@ class ScenarioResult:
 class Bench:
     """One scenario's run: its cluster, its artifact directory and its assertion record."""
 
-    def __init__(
-        self,
-        scenario: str,
-        title: str,
-        tier: str,
-        results_root: Path,
-        keep_root: bool = False,
-        regular_nodes: int = 2,
-        world_template: Path | None = None,
-        split_step: str = "to-split",
-        directory: str | None = None,
-        administrators: list[int] | None = None,
-        node_control: bool = False,
-        kick_timeout_seconds: int | None = None,
-        spare_nodes: int = 0,
-    ):
+    def __init__(self, scenario: str, title: str, tier: str, results_root: Path, keep_root: bool = False,
+                 regular_nodes: int = 2, world_template: Path | None = None, split_step: str = "to-split",
+                 directory: str | None = None, administrators: list[int] | None = None,
+                 node_control: bool = False, kick_timeout_seconds: int | None = None, spare_nodes: int = 0):
         self.scenario = scenario
         self.title = title
         self.tier = tier
@@ -138,9 +120,7 @@ class Bench:
         if not _TEST_PLUGIN_READY:  # before Config reads CLUSTER_EXTRA_PLUGINS
             TEST_PLUGIN = testplugin.install(HOST)
             _TEST_PLUGIN_READY = True
-        self.result = ScenarioResult(
-            scenario, title, tier, passed=True, directory=directory or scenario
-        )
+        self.result = ScenarioResult(scenario, title, tier, passed=True, directory=directory or scenario)
         # T-0320: node control (hosts file, fresh node ids at every start, a launcher that must keep
         # running) stays OFF unless a scenario declares `node_control = True`: the scenarios name
         # node-1.., restart crashed nodes under the same id and warm-restart the same node set, all of
@@ -152,24 +132,13 @@ class Bench:
         # summary reports that apart from what the delay breaks.
         hosts_file = None
         if multiregion.enabled():
-            hosts_file = multiregion.hosts_file(
-                self.run_root, regular_nodes, spare_nodes
-            )
+            hosts_file = multiregion.hosts_file(self.run_root, regular_nodes, spare_nodes)
             node_control = True
-        self.cluster = Cluster(
-            Config(
-                root=self.run_root,
-                regular_nodes=regular_nodes,
-                spare_nodes=spare_nodes,
-                world_template=world_template,
-                split_step=split_step,
-                steam_listen=None,
-                administrators=list(administrators or []),
-                node_control=node_control,
-                kick_timeout_seconds=kick_timeout_seconds,
-                **({"hosts_file": hosts_file} if hosts_file else {}),
-            )
-        )
+        self.cluster = Cluster(Config(root=self.run_root, regular_nodes=regular_nodes, spare_nodes=spare_nodes,
+                                      world_template=world_template, split_step=split_step,
+                                      steam_listen=None, administrators=list(administrators or []),
+                                      node_control=node_control, kick_timeout_seconds=kick_timeout_seconds,
+                                      **({"hosts_file": hosts_file} if hosts_file else {})))
         self.log_mirror = None
         self.regular_nodes = regular_nodes
         self.apis: dict[int, RemoteAPI] = {}
@@ -180,9 +149,7 @@ class Bench:
     # -- recording ---------------------------------------------------------
 
     def record(self, name: str, data) -> Path:
-        path = self.dir / (
-            name if name.endswith((".json", ".txt", ".md")) else name + ".json"
-        )
+        path = self.dir / (name if name.endswith((".json", ".txt", ".md")) else name + ".json")
         if isinstance(data, (dict, list)):
             path.write_text(json.dumps(data, indent=2, default=str))
         else:
@@ -190,16 +157,11 @@ class Bench:
         self.result.artifacts.append(path.name)
         return path
 
-    def check(
-        self, label: str, passed: bool, detail: str = "", evidence: str | None = None
-    ) -> bool:
+    def check(self, label: str, passed: bool, detail: str = "", evidence: str | None = None) -> bool:
         self.result.checks.append(Check(label, bool(passed), detail, evidence))
         if not passed:
             self.result.passed = False
-        print(
-            f"  [{'PASS' if passed else 'FAIL'}] {label}"
-            + (f" - {detail}" if detail else "")
-        )
+        print(f"  [{'PASS' if passed else 'FAIL'}] {label}" + (f" - {detail}" if detail else ""))
         return bool(passed)
 
     def exercised(self, **facts) -> None:
@@ -213,12 +175,7 @@ class Bench:
         path = self.dir / f"{name}.png"
         try:
             api.screenshot_save(str(path))
-            wait_until(
-                lambda: complete_png(path),
-                10,
-                f"complete render-thread screenshot {name}",
-                interval=0.1,
-            )
+            wait_until(lambda: complete_png(path), 10, f"complete render-thread screenshot {name}", interval=0.1)
         except Exception as error:  # a screenshot is evidence, never a gate
             print(f"  (screenshot {name} failed: {error})")
             return None
@@ -231,13 +188,11 @@ class Bench:
         """Boot the cluster. ``nodes`` starts only some of them - a check that only needs one node
         should not pay for three."""
         self.cluster.kill()
-        self.cluster.prepare(wipe=True)  # a bench run root is always reset
-        hostenv.repoint_cached_assets()  # the reset just removed the paths Magnetar's cache recorded
+        self.cluster.prepare(wipe=True)   # a bench run root is always reset
+        hostenv.repoint_cached_assets()   # the reset just removed the paths Magnetar's cache recorded
         if multiregion.enabled():
             # A selection that names every process is a full start, which a multi-host start can do.
-            if nodes is not None and set(nodes) == {
-                node.node_id for node in self.cluster.config.nodes
-            }:
+            if nodes is not None and set(nodes) == {node.node_id for node in self.cluster.config.nodes}:
                 nodes = None
             multiregion.prepare(self.run_root, HOST.package, HOST.test_root)
             if self.log_mirror is None:
@@ -247,56 +202,28 @@ class Bench:
         self.cluster.wait_ready(nodes=nodes, serving=True)
         if multiregion.enabled() and nodes is None:
             multiregion.start_remote_nodes(self.cluster, self.regular_nodes)
-            self.cluster.config.nodes = multiregion.node_specs(
-                self.cluster, self.run_root
-            )
+            self.cluster.config.nodes = multiregion.node_specs(self.cluster, self.run_root)
             multiregion.install_node_token(self.cluster)
-            self.record(
-                "multiregion-nodes.json",
-                [vars(spec) for spec in self.cluster.config.nodes],
-            )
+            self.record("multiregion-nodes.json", [vars(spec) for spec in self.cluster.config.nodes])
 
     def remote_port(self, port: int) -> int:
         """The scenarios name ports as 24158 + n; the bench runs them at the host's base + n."""
-        return (
-            HOST.remote_port_base + (port - LEGACY_REMOTE_PORT)
-            if port >= LEGACY_REMOTE_PORT
-            else port
-        )
+        return HOST.remote_port_base + (port - LEGACY_REMOTE_PORT) if port >= LEGACY_REMOTE_PORT else port
 
-    def launch_client(
-        self,
-        client_id: int,
-        remote_port: int = LEGACY_REMOTE_PORT,
-        label: str | None = None,
-        render: bool | None = None,
-        name: str | None = None,
-        gateway: str | None = None,
-        mods: tuple[int, ...] = (),
-        dev_plugins: tuple[Path, ...] = (),
-    ) -> Client:
+    def launch_client(self, client_id: int, remote_port: int = LEGACY_REMOTE_PORT, label: str | None = None,
+                      render: bool | None = None, name: str | None = None, gateway: str | None = None,
+                      mods: tuple[int, ...] = (), dev_plugins: tuple[Path, ...] = ()) -> Client:
         """Start a client process without waiting for anything. ``label`` keeps two processes that
         assert the SAME identity out of each other's data directory and log - the duplicate-join
         leg, and any rejoin after a kick. ``render=False`` runs it without a back-buffer. ``gateway`` is the
-        relay to join through (``ip:port``, default the main relay, or CLUSTER_MR_CLIENT_REGION's).
-        """
+        relay to join through (``ip:port``, default the main relay, or CLUSTER_MR_CLIENT_REGION's)."""
         key = label or client_id
         previous = self.clients.pop(key, None)
         if previous is not None:
             previous.stop()
-        client = Client(
-            self.run_root,
-            client_id,
-            self.remote_port(remote_port),
-            gateway
-            or multiregion.client_gateway()
-            or self.cluster.config.gateway_listen,
-            name=name,
-            label=label,
-            render=render,
-            mods=mods,
-            dev_plugins=dev_plugins,
-        )
+        client = Client(self.run_root, client_id, self.remote_port(remote_port),
+                        gateway or multiregion.client_gateway() or self.cluster.config.gateway_listen, name=name, label=label, render=render,
+                        mods=mods, dev_plugins=dev_plugins)
         client.start()
         self.clients[key] = client
         return client
@@ -307,39 +234,19 @@ class Bench:
         if client is not None:
             client.stop()
 
-    def start_client(
-        self,
-        client_id: int,
-        remote_port: int = LEGACY_REMOTE_PORT,
-        timeout: float = 420,
-        label: str | None = None,
-        render: bool | None = None,
-        name: str | None = None,
-        gateway: str | None = None,
-        mods: tuple[int, ...] = (),
-        dev_plugins: tuple[Path, ...] = (),
-    ) -> RemoteAPI:
-        self.launch_client(
-            client_id,
-            remote_port,
-            label=label,
-            render=render,
-            name=name,
-            gateway=gateway,
-            mods=mods,
-            dev_plugins=dev_plugins,
-        )
+    def start_client(self, client_id: int, remote_port: int = LEGACY_REMOTE_PORT, timeout: float = 420,
+                     label: str | None = None, render: bool | None = None, name: str | None = None,
+                     gateway: str | None = None, mods: tuple[int, ...] = (),
+                     dev_plugins: tuple[Path, ...] = ()) -> RemoteAPI:
+        self.launch_client(client_id, remote_port, label=label, render=render, name=name, gateway=gateway, mods=mods,
+                           dev_plugins=dev_plugins)
         return self.attach_api(client_id, timeout, label=label)
 
-    def attach_api(
-        self, client_id: int, timeout: float = 420, label: str | None = None
-    ) -> RemoteAPI:
+    def attach_api(self, client_id: int, timeout: float = 420, label: str | None = None) -> RemoteAPI:
         """Wait for a launched client's Remote API and register it for ``client_id``."""
         client = self.clients[label or client_id]
         client.wait_api_listening(timeout)
-        api = RemoteAPI(
-            client.url, username=REMOTE_USER, password=REMOTE_PASSWORD, timeout=180
-        )
+        api = RemoteAPI(client.url, username=REMOTE_USER, password=REMOTE_PASSWORD, timeout=180)
         api.wait_for_api(max_wait=timeout)
         self.apis[client_id] = api
         return api
@@ -370,11 +277,7 @@ class Bench:
             except Exception:
                 time.sleep(1)
                 continue
-            medicals = [
-                screen
-                for screen in screens
-                if screen.get("type") == "MyGuiScreenMedicals"
-            ]
+            medicals = [screen for screen in screens if screen.get("type") == "MyGuiScreenMedicals"]
             # The medical screen first: a client with no local character (on the screen after a bodyless move, or
             # before its first spawn) answers GET /v1/character with 503, which se_remote waits out for 63 s
             # (3+6+...+18 s), so asking for the character first held every respawn here for a minute.
@@ -387,42 +290,28 @@ class Bench:
             index = medicals[0]["index"]
             try:
                 controls = api.get_controls(index, depth=10) or []
-                texts = {
-                    control.get("properties", {}).get("text") for control in controls
-                }
+                texts = {control.get("properties", {}).get("text") for control in controls}
                 if "Join" in texts:
                     api.control_click(text="Join", screen=index)
                     time.sleep(2)
                     continue
                 last = api.get_respawn_state()
                 if last.get("identityPresent") and last.get("rowsCount", 0) > 0:
-                    table = next(
-                        (
-                            control["name"]
-                            for control in controls
-                            if control.get("type") == "MyGuiControlTable"
-                            and control.get("properties", {}).get("rowsCount", 0) > 0
-                        ),
-                        None,
-                    )
+                    table = next((control["name"] for control in controls
+                                  if control.get("type") == "MyGuiControlTable"
+                                  and control.get("properties", {}).get("rowsCount", 0) > 0), None)
                     if table:
                         # Rotate through the rows across retries: a respawn-point row can leave the
                         # button disabled (cooldown / someone else's med bay) while the suit row works,
                         # and which row lands first depends on replication timing.
-                        api.control_set(
-                            table,
-                            attempt % max(1, int(last.get("rowsCount", 1))),
-                            screen=index,
-                        )
+                        api.control_set(table, attempt % max(1, int(last.get("rowsCount", 1))), screen=index)
                         attempt += 1
                     api.control_click(text="Respawn", screen=index)
             except Exception as error:
                 last = {"error": str(error)}
             time.sleep(2)
         self.record(f"respawn-state-{client_id}", last)
-        raise ClusterError(
-            f"client {client_id} did not complete the vanilla respawn flow (last={last})"
-        )
+        raise ClusterError(f"client {client_id} did not complete the vanilla respawn flow (last={last})")
 
     def dismiss_blocking_screens(self, client_id: int) -> list[str]:
         """Close the screens that hold input focus. A focused screen mimics the stuck-character bug."""
@@ -438,12 +327,8 @@ class Bench:
             # and deleting it leaves the client with no local player at all. Never MyGuiScreenMedicals
             # either - closing it leaves the player characterless; it exits through wait_spawned's
             # vanilla respawn flow.
-            if kind in (
-                "MyGuiScreenGamePlay",
-                "MyGuiScreenLoading",
-                "MyGuiScreenHudSpace",
-                "MyGuiScreenMedicals",
-            ):
+            if kind in ("MyGuiScreenGamePlay", "MyGuiScreenLoading", "MyGuiScreenHudSpace",
+                        "MyGuiScreenMedicals"):
                 continue
             try:
                 api.close_screen(screen["index"])
@@ -462,10 +347,8 @@ class Bench:
         deadline = time.time() + timeout
         while time.time() < deadline:
             try:
-                if not any(
-                    screen.get("type") == "MyGuiScreenLoading"
-                    for screen in self.apis[client_id].list_screens()
-                ):
+                if not any(screen.get("type") == "MyGuiScreenLoading"
+                           for screen in self.apis[client_id].list_screens()):
                     return True
             except Exception:
                 pass
@@ -474,8 +357,7 @@ class Bench:
 
     def focus(self, client_id: int) -> str:
         """What holds input focus right now. Named, because 'no focus' and 'a dialog has focus' are
-        different failures and both read as a dead character if the probe only returns a boolean.
-        """
+        different failures and both read as a dead character if the probe only returns a boolean."""
         try:
             return self.apis[client_id].get_focused_screen().get("type", "unknown")
         except Exception as error:
@@ -483,8 +365,7 @@ class Bench:
 
     def ensure_gameplay_focus(self, client_id: int, attempts: int = 5) -> bool:
         """Close what holds focus, and keep closing: the welcome/GDPR stack re-presents itself, so a
-        single dismissal often leaves the next screen focused and every injected key is eaten.
-        """
+        single dismissal often leaves the next screen focused and every injected key is eaten."""
         for _ in range(attempts):
             self.dismiss_blocking_screens(client_id)
             if self.has_gameplay_focus(client_id):
@@ -516,24 +397,12 @@ class Bench:
             self.result.artifacts += multiregion.collect(self.run_root, self.dir)
         # Logs are evidence: copy them before the run root is reused. The game logs of every
         # client and the Magnetar log of every node live one level down.
-        logs = (
-            sorted(self.run_root.glob("*.log"))
-            + sorted(
-                self.run_root.glob(
-                    "client-*/home/.config/SpaceEngineers/SpaceEngineers_*.log"
-                )
-            )
-            + sorted(self.run_root.glob("*-magnetar/info.log"))
-            + sorted(self.run_root.glob("*.log.*"))
-            + sorted(self.run_root.glob("*-data/SpaceEngineersDedicated_*.log"))
+        logs = sorted(self.run_root.glob("*.log")) + sorted(self.run_root.glob("client-*/home/.config/SpaceEngineers/SpaceEngineers_*.log")) \
+            + sorted(self.run_root.glob("*-magnetar/info.log")) + sorted(self.run_root.glob("*.log.*")) \
+            + sorted(self.run_root.glob("*-data/SpaceEngineersDedicated_*.log")) \
             + sorted(self.run_root.glob("*-data-restart/SpaceEngineersDedicated_*.log"))
-        )
         for log in logs:
-            name = (
-                log.name
-                if log.parent == self.run_root
-                else f"{log.relative_to(self.run_root).parts[0]}-{log.name}"
-            )
+            name = log.name if log.parent == self.run_root else f"{log.relative_to(self.run_root).parts[0]}-{log.name}"
             try:
                 (self.dir / name).write_bytes(log.read_bytes()[-2_000_000:])
                 self.result.artifacts.append(name)
@@ -550,15 +419,10 @@ class Bench:
 
     def sections(self, snapshot: dict) -> dict[str, dict]:
         """Node id -> its node-local section, skipping nodes reported stale."""
-        return {
-            node["nodeId"]: node["section"]
-            for node in snapshot["nodes"]
-            if node.get("section")
-        }
+        return {node["nodeId"]: node["section"] for node in snapshot["nodes"] if node.get("section")}
 
     def quiesce(self, timeout: float = 60) -> dict:
         """Barrier on no in-flight handovers, so cross-node facts are class E (TestPlan §1.3)."""
-
         def settled():
             snapshot = self.diag("partitions")
             incomplete = snapshot["registry"]["handovers"]
@@ -587,17 +451,10 @@ class Bench:
         for node_id, section in sections.items():
             for partition in section["partitions"]:
                 for entity in partition["entities"] or []:
-                    seen.setdefault(entity["entityId"], []).append(
-                        f"{node_id}/{partition['partitionId']}"
-                    )
-        duplicated = {
-            entity: places for entity, places in seen.items() if len(places) > 1
-        }
-        ok &= self.check(
-            f"{label}: single owner (invariant 1)",
-            not duplicated,
-            f"{len(duplicated)} entity ids in more than one partition: {list(duplicated)[:5]}",
-        )
+                    seen.setdefault(entity["entityId"], []).append(f"{node_id}/{partition['partitionId']}")
+        duplicated = {entity: places for entity, places in seen.items() if len(places) > 1}
+        ok &= self.check(f"{label}: single owner (invariant 1)", not duplicated,
+                         f"{len(duplicated)} entity ids in more than one partition: {list(duplicated)[:5]}")
 
         # 3. ID uniqueness: no partition id claimed by two nodes.
         owners: dict[int, list[str]] = {}
@@ -605,11 +462,7 @@ class Bench:
             for partition in section["partitions"]:
                 owners.setdefault(partition["partitionId"], []).append(node_id)
         contested = {pid: nodes for pid, nodes in owners.items() if len(nodes) > 1}
-        ok &= self.check(
-            f"{label}: one owner per partition (invariant 3)",
-            not contested,
-            str(contested),
-        )
+        ok &= self.check(f"{label}: one owner per partition (invariant 3)", not contested, str(contested))
 
         # 7. Character uniqueness: one body per identity, cluster-wide.
         bodies: dict[int, list[str]] = {}
@@ -617,19 +470,9 @@ class Bench:
             for character in section["characters"]["characters"]:
                 identity = character["savedFor"] or character["identityOwner"]
                 if identity:
-                    bodies.setdefault(identity, []).append(
-                        f"{node_id}/{character['entityId']}"
-                    )
-        doubled = {
-            identity: places
-            for identity, places in bodies.items()
-            if len(set(places)) > 1
-        }
-        ok &= self.check(
-            f"{label}: one character per identity (invariant 7)",
-            not doubled,
-            str(doubled),
-        )
+                    bodies.setdefault(identity, []).append(f"{node_id}/{character['entityId']}")
+        doubled = {identity: places for identity, places in bodies.items() if len(set(places)) > 1}
+        ok &= self.check(f"{label}: one character per identity (invariant 7)", not doubled, str(doubled))
 
         # 8. Control liveness: an attached client's controlled entity has a bound controller here.
         unbound = []
@@ -637,21 +480,14 @@ class Bench:
             for client in section["clients"]:
                 if client["controlledEntityId"] and not client["controllerBound"]:
                     unbound.append(f"{node_id}/{client['clientId']}")
-        ok &= self.check(
-            f"{label}: control liveness (invariant 8)", not unbound, str(unbound)
-        )
+        ok &= self.check(f"{label}: control liveness (invariant 8)", not unbound, str(unbound))
         return ok
 
     # -- the movement probe ------------------------------------------------
 
-    def move_probe(
-        self,
-        client_id: int,
-        legs: tuple[str, ...] | None = None,
-        hold_seconds: float = 4.0,
-        minimum_metres: float = 1.5,
-        attempts_per_leg: int = 4,
-    ) -> dict:
+    def move_probe(self, client_id: int, legs: tuple[str, ...] | None = None,
+                   hold_seconds: float = 4.0, minimum_metres: float = 1.5,
+                   attempts_per_leg: int = 4) -> dict:
         """TestPlan §1.2 ``moveProbe``: does the character respond to input, measured on the server?
 
         Returns ``{"ran": bool, "legs": {...}}``. ``ran=False`` means the probe could not run - a
@@ -676,11 +512,7 @@ class Bench:
         # there is no surface, so asserting a walk leg there measures nothing and fails a healthy
         # character. Derive the legs from what the character is actually doing unless told otherwise.
         if legs is None:
-            legs = (
-                ("walk", "jetpack")
-                if character.get("state") in ("standing", "crouching")
-                else ("jetpack",)
-            )
+            legs = ("walk", "jetpack") if character.get("state") in ("standing", "crouching") else ("jetpack",)
         report["legsRequested"] = list(legs)
 
         if not self._wait_loaded(client_id):
@@ -691,13 +523,7 @@ class Bench:
             for attempt in range(attempts_per_leg):
                 closed = self.dismiss_blocking_screens(client_id)
                 if not self.has_gameplay_focus(client_id):
-                    attempts.append(
-                        {
-                            "attempt": attempt,
-                            "blocked": self.focus(client_id),
-                            "closed": closed,
-                        }
-                    )
+                    attempts.append({"attempt": attempt, "blocked": self.focus(client_id), "closed": closed})
                     time.sleep(2)
                     continue
                 if leg == "jetpack" and not api.get_character().get("jetpack"):
@@ -708,9 +534,7 @@ class Bench:
                 # indistinguishable from a stuck character unless this is written down.
                 before_character = api.get_character()
                 if self._wait_at_rest(entity_id) is None:
-                    attempts.append(
-                        {"attempt": attempt, "notAtRest": self._server_speed(entity_id)}
-                    )
+                    attempts.append({"attempt": attempt, "notAtRest": self._server_speed(entity_id)})
                     continue
                 before = self._server_position(entity_id)
                 # mode=override replaces the game's own input for the hold; without it the injected
@@ -722,48 +546,28 @@ class Bench:
                 api.clear_input_state()
                 time.sleep(0.5)
                 if before is None or after is None:
-                    report["reason"] = (
-                        "the server stopped reporting the character mid-probe"
-                    )
+                    report["reason"] = "the server stopped reporting the character mid-probe"
                     return report
                 distance = math.dist(before, after)
-                attempts.append(
-                    {
-                        "attempt": attempt,
-                        "metres": round(distance, 3),
-                        "focusHeld": focused,
-                        "before": before,
-                        "after": after,
-                        "endSpeed": self._server_speed(entity_id),
-                        "character": {
-                            key: before_character.get(key)
-                            for key in ("state", "jetpack", "dampeners")
-                        },
-                        # The server's opinion beside the client's. `character` above is the
-                        # CLIENT's view, and when a transferred character stops moving these
-                        # two disagree - the client still shows the jetpack on while the
-                        # server simulates a body it believes is standing. Only this half
-                        # says why, and invariant 8 cannot see it either.
-                        "serverCharacter": self._server_census(entity_id),
-                    }
-                )
+                attempts.append({"attempt": attempt, "metres": round(distance, 3), "focusHeld": focused,
+                                 "before": before, "after": after,
+                                 "endSpeed": self._server_speed(entity_id),
+                                 "character": {key: before_character.get(key)
+                                               for key in ("state", "jetpack", "dampeners")},
+                                 # The server's opinion beside the client's. `character` above is the
+                                 # CLIENT's view, and when a transferred character stops moving these
+                                 # two disagree - the client still shows the jetpack on while the
+                                 # server simulates a body it believes is standing. Only this half
+                                 # says why, and invariant 8 cannot see it either.
+                                 "serverCharacter": self._server_census(entity_id)})
                 if focused and distance >= minimum_metres:
                     break
-            best = max(
-                (entry for entry in attempts if "metres" in entry),
-                key=lambda entry: entry["metres"],
-                default=None,
-            )
+            best = max((entry for entry in attempts if "metres" in entry),
+                       key=lambda entry: entry["metres"], default=None)
             if best is None:
-                report["reason"] = (
-                    f"the probe never got a clean window on the {leg} leg: {attempts}"
-                )
+                report["reason"] = f"the probe never got a clean window on the {leg} leg: {attempts}"
                 return report
-            report["legs"][leg] = {
-                **best,
-                "moved": best["metres"] >= minimum_metres,
-                "attempts": attempts,
-            }
+            report["legs"][leg] = {**best, "moved": best["metres"] >= minimum_metres, "attempts": attempts}
         report["ran"] = True
         report["passed"] = all(leg["moved"] for leg in report["legs"].values())
         # A zero is only actionable with both halves of the control state next to it: the server's
@@ -774,23 +578,11 @@ class Bench:
         report["serverCensus"] = self._server_census(entity_id)
         try:
             view = api.get_view()
-            report["clientView"] = {
-                key: view.get(key)
-                for key in (
-                    "controlledEntityId",
-                    "localCharacterId",
-                    "localPhysics",
-                    "localPhysicsEnabled",
-                    "localCharacterProxy",
-                    "localPhysicsStatic",
-                    "localSpeed",
-                    "firstPerson",
-                    "spectator",
-                )
-            }
-        except (
-            Exception
-        ) as error:  # noqa: BLE001 - a missing diagnostic is not a probe failure
+            report["clientView"] = {key: view.get(key) for key in
+                                    ("controlledEntityId", "localCharacterId", "localPhysics",
+                                     "localPhysicsEnabled", "localCharacterProxy", "localPhysicsStatic",
+                                     "localSpeed", "firstPerson", "spectator")}
+        except Exception as error:  # noqa: BLE001 - a missing diagnostic is not a probe failure
             report["clientView"] = {"error": str(error)}
         for leg, outcome in report["legs"].items():
             if outcome["moved"]:
@@ -802,61 +594,31 @@ class Bench:
         report = self.move_probe(client_id, **kwargs)
         self.record(f"moveprobe-{label}", report)
         if not report["ran"]:
-            self.check(
-                f"moveProbe ({label})",
-                False,
-                f"probe could not run: {report['reason']}",
-            )
+            self.check(f"moveProbe ({label})", False, f"probe could not run: {report['reason']}")
             return report
         for leg, outcome in report["legs"].items():
             if not outcome["moved"] and leg not in self._positive_control:
                 # No positive control for this leg in this session: report it as unproven rather than
                 # as a defect. A probe that has never passed is not evidence of anything.
-                self.check(
-                    f"moveProbe {leg} ({label})",
-                    False,
-                    f"{outcome['metres']} m - and this leg has never passed in this session, "
-                    "so the probe itself is unproven",
-                )
+                self.check(f"moveProbe {leg} ({label})", False,
+                           f"{outcome['metres']} m - and this leg has never passed in this session, "
+                           "so the probe itself is unproven")
             else:
-                self.check(
-                    f"moveProbe {leg} ({label})",
-                    outcome["moved"],
-                    f"{outcome['metres']} m server-side",
-                )
+                self.check(f"moveProbe {leg} ({label})", outcome["moved"], f"{outcome['metres']} m server-side")
         return report
 
     def _server_character(self, client_id: int) -> int | None:
         snapshot = self.diag("partitions")
         # What /diag said per node, kept for a probe that finds no character: a stale section (sectionError) hides
         # the client's node, which is not the same as the client having no character (SE-2199).
-        self._probe_diag = [
-            {
-                key: node.get(key)
-                for key in (
-                    "nodeId",
-                    "state",
-                    "stale",
-                    "sectionError",
-                    "lastHeartbeatAgeMs",
-                )
-            }
-            | {
-                "clients": [
-                    client["clientId"]
-                    for client in (node.get("section") or {}).get("clients", [])
-                ]
-            }
-            for node in snapshot["nodes"]
-        ]
+        self._probe_diag = [{key: node.get(key) for key in ("nodeId", "state", "stale", "sectionError",
+                                                             "lastHeartbeatAgeMs")}
+                            | {"clients": [client["clientId"] for client in (node.get("section") or {}).get("clients", [])]}
+                            for node in snapshot["nodes"]]
         for section in self.sections(snapshot).values():
             for client in section["clients"]:
                 if client["clientId"] == client_id:
-                    return (
-                        client["characterEntityId"]
-                        or client["controlledEntityId"]
-                        or None
-                    )
+                    return client["characterEntityId"] or client["controlledEntityId"] or None
         return None
 
     # The fields that actually discriminate a stuck character. `PlayerStateService.Characters()` was
@@ -897,9 +659,7 @@ class Bench:
             return None
         return math.dist((0.0, 0.0, 0.0), row["velocity"])
 
-    def _wait_at_rest(
-        self, entity_id: int, timeout: float = 30, still: float = 0.5
-    ) -> float | None:
+    def _wait_at_rest(self, entity_id: int, timeout: float = 30, still: float = 0.5) -> float | None:
         """Coast to a stop before measuring.
 
         A character that is already drifting travels the same distance whatever key is held - five
@@ -920,14 +680,7 @@ def cli(bench: Bench, *args: str, shell: bool = False):
     """The package's cluster CLI on this bench's run root, as argv (or one shell line): the same
     front door an operator uses, with the environment hostenv exported."""
     import shlex
-
-    argv = [
-        sys.executable,
-        str(HOST.package / "cli/cluster.py"),
-        "--root",
-        str(bench.run_root),
-        *args,
-    ]
+    argv = [sys.executable, str(HOST.package / "cli/cluster.py"), "--root", str(bench.run_root), *args]
     return " ".join(shlex.quote(part) for part in argv) if shell else argv
 
 
@@ -935,57 +688,35 @@ def survival_template(bench: Bench) -> Path:
     """The packaged Cluster-Simple world declared Survival: a copy under the run root with GameMode
     rewritten in both session files (the game reads Sandbox_config.sbc; Sandbox.sbc carries a
     second copy that must agree)."""
-    source = Path(
-        bench.cluster.config.world_template or HOST.package / "examples/Cluster-Simple"
-    )
+    source = Path(bench.cluster.config.world_template or HOST.package / "examples/Cluster-Simple")
     if source.name.endswith("-survival"):
         return source
-    target = (
-        bench.run_root.parent
-        / f"{bench.run_root.name}-templates"
-        / f"{source.name}-survival"
-    )
+    target = bench.run_root.parent / f"{bench.run_root.name}-templates" / f"{source.name}-survival"
     if target.exists():
         shutil.rmtree(target)
     shutil.copytree(source, target)
     for name in ("Sandbox.sbc", "Sandbox_config.sbc"):
         path = target / name
         if path.is_file():
-            path.write_text(
-                path.read_text().replace(
-                    "<GameMode>Creative</GameMode>", "<GameMode>Survival</GameMode>"
-                )
-            )
+            path.write_text(path.read_text().replace("<GameMode>Creative</GameMode>", "<GameMode>Survival</GameMode>"))
     return target
 
 
-def run_scenario(
-    function,
-    scenario: str,
-    title: str,
-    tier: str,
-    results_root: Path,
-    directory: str | None = None,
-) -> ScenarioResult:
+def run_scenario(function, scenario: str, title: str, tier: str, results_root: Path,
+                 directory: str | None = None) -> ScenarioResult:
     # A scenario that needs more than the default two regular nodes (or a different world, e.g.
     # the declared-Survival template) declares it as a function attribute
     # (`p3_clu_01.regular_nodes = 3`, `p3_hnd_01.world_template = ...`), so the registry tuple
     # keeps its shape. `administrators` lists Steam ids admitted as admins, `kick_timeout_seconds` shortens the
     # Gateway's admin kick cooldown.
-    bench = Bench(
-        scenario,
-        title,
-        tier,
-        results_root,
-        regular_nodes=getattr(function, "regular_nodes", 2),
-        world_template=getattr(function, "world_template", None),
-        split_step=getattr(function, "split_step", "to-split"),
-        directory=directory,
-        administrators=getattr(function, "administrators", None),
-        node_control=getattr(function, "node_control", False),
-        kick_timeout_seconds=getattr(function, "kick_timeout_seconds", None),
-        spare_nodes=getattr(function, "spare_nodes", 0),
-    )
+    bench = Bench(scenario, title, tier, results_root,
+                  regular_nodes=getattr(function, "regular_nodes", 2),
+                  world_template=getattr(function, "world_template", None),
+                  split_step=getattr(function, "split_step", "to-split"), directory=directory,
+                  administrators=getattr(function, "administrators", None),
+                  node_control=getattr(function, "node_control", False),
+                  kick_timeout_seconds=getattr(function, "kick_timeout_seconds", None),
+                  spare_nodes=getattr(function, "spare_nodes", 0))
     started = time.time()
     print(f"\n=== {scenario} - {title} ===")
     try:
@@ -996,11 +727,7 @@ def run_scenario(
         bench.result.passed = False
         bench.result.error = f"{type(error).__name__}: interrupted before completion"
         raise
-    except (
-        ClusterError,
-        AssertionError,
-        Exception,
-    ) as error:  # noqa: BLE001 - a scenario failure is data
+    except (ClusterError, AssertionError, Exception) as error:  # noqa: BLE001 - a scenario failure is data
         bench.result.passed = False
         bench.result.error = f"{type(error).__name__}: {error}"
         bench.record("traceback.txt", traceback.format_exc())
@@ -1011,17 +738,10 @@ def run_scenario(
         except Exception as error:  # noqa: BLE001
             print(f"  (teardown: {error})")
         bench.result.seconds = round(time.time() - started, 1)
-        bench.record(
-            "result.json",
-            {
-                "scenario": bench.result.scenario,
-                "title": bench.result.title,
-                "tier": bench.result.tier,
-                "passed": bench.result.passed,
-                "seconds": bench.result.seconds,
-                "error": bench.result.error,
-                "exercised": bench.result.exercised,
-                "checks": [vars(check) for check in bench.result.checks],
-            },
-        )
+        bench.record("result.json", {
+            "scenario": bench.result.scenario, "title": bench.result.title, "tier": bench.result.tier,
+            "passed": bench.result.passed, "seconds": bench.result.seconds,
+            "error": bench.result.error, "exercised": bench.result.exercised,
+            "checks": [vars(check) for check in bench.result.checks],
+        })
     return bench.result

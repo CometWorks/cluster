@@ -56,11 +56,7 @@ NODES = [SOURCE, TARGET]
 FAR = 600_000.0
 SPOT_GAP = 40_000.0
 # dies leaves the player dead: it goes last
-CASES = [
-    c
-    for c in os.environ.get("SE2039_CASES", "remote,seated,beside,dies").split(",")
-    if c
-]
+CASES = [c for c in os.environ.get("SE2039_CASES", "remote,seated,beside,dies").split(",") if c]
 # How long the partitions are watched after the player left
 SETTLE = int(os.environ.get("SE2039_SETTLE", "30"))
 HANGAR_CFG = (
@@ -101,9 +97,7 @@ def build() -> Path:
 def _try(call, default=None):
     try:
         return call()
-    except (
-        Exception
-    ):  # noqa: BLE001 -- a process that is not up or a client that is gone is an answer
+    except Exception:  # noqa: BLE001 -- a process that is not up or a client that is gone is an answer
         return default
 
 
@@ -135,35 +129,25 @@ def run(bench) -> None:
                 for m in row.get("members") or []}  # fmt: skip
 
     def rows() -> dict[int, dict]:
-        return {
-            int(row["Partition"]): row for row in cluster.get("/registry/partitions")
-        }
+        return {int(row["Partition"]): row for row in cluster.get("/registry/partitions")}
 
     def saves(partition: int) -> list[dict]:
         found = cluster.get(f"/registry/saves?partition={partition}") or []
-        return sorted(
-            found,
-            key=lambda row: (row["SaveId"]["Generation"], row["SaveId"]["Sequence"]),
-        )
+        return sorted(found, key=lambda row: (row["SaveId"]["Generation"], row["SaveId"]["Sequence"]))
 
     def offline() -> dict[int, list[int]]:
         return {int(row["Partition"]): [int(x) for x in row.get("Members") or []]
                 for row in cluster.get("/registry/partitions/offline").get("Partitions", [])}  # fmt: skip
 
     def hud(api) -> set:
-        return {
-            (m.get("sender"), m.get("text"), m.get("timestamp"))
-            for m in api.get_chat_messages().get("hud") or []
-        }
+        return {(m.get("sender"), m.get("text"), m.get("timestamp")) for m in api.get_chat_messages().get("hud") or []}
 
     def hangar(api, args: str) -> str:
         before = hud(api)
         api.send_chat(f"!hangar {args}")
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            found = [
-                t for _, t, _ in hud(api) - before if t and not t.startswith("!hangar")
-            ]
+            found = [t for _, t, _ in hud(api) - before if t and not t.startswith("!hangar")]
             if found:
                 return "\n".join(found)
             time.sleep(0.5)
@@ -172,15 +156,8 @@ def run(bench) -> None:
     def stored(name: str) -> int:
         """Entries of the player's Hangar that hold the grid"""
         count = 0
-        for path in (cluster.config.root / "shared" / "plugins").glob(
-            f"{PLUGIN_ID}*/Players/{CLIENT_ID}.xml"
-        ):
-            count += len(
-                re.findall(
-                    rf"<GridName>{re.escape(name)}</GridName>",
-                    path.read_text(errors="replace"),
-                )
-            )
+        for path in (cluster.config.root / "shared" / "plugins").glob(f"{PLUGIN_ID}*/Players/{CLIENT_ID}.xml"):
+            count += len(re.findall(rf"<GridName>{re.escape(name)}</GridName>", path.read_text(errors="replace")))
         return count
 
     def in_world(grid: int, name: str) -> dict:
@@ -195,19 +172,9 @@ def run(bench) -> None:
         newest = kept[-1] if kept else None
         return {
             "members": sorted(k for k, v in members().items() if v[1] == partition),
-            "row": row
-            and {
-                k: row.get(k)
-                for k in ("Node", "Generation", "Offline", "Retired")
-                if k in row
-            },
+            "row": row and {k: row.get(k) for k in ("Node", "Generation", "Offline", "Retired") if k in row},
             "saves": len(kept),
-            "newest": newest
-            and {
-                **newest["SaveId"],
-                "Kind": newest.get("Kind"),
-                "Entities": newest.get("Entities"),
-            },
+            "newest": newest and {**newest["SaveId"], "Kind": newest.get("Kind"), "Entities": newest.get("Entities")},
             "offline": _try(lambda: offline().get(partition)),
         }
 
@@ -227,11 +194,7 @@ def run(bench) -> None:
         bench.record(f"{label}-watch", {str(k): v for k, v in seen.items()})
 
     api = join()
-    character = wait_until(
-        lambda: bench._server_character(CLIENT_ID),
-        60,
-        "the client's character on the node",
-    )
+    character = wait_until(lambda: bench._server_character(CLIENT_ID), 60, "the client's character on the node")
     ships: dict[str, dict] = {}
     for index, case in enumerate(CASES):
         spot = (FAR + index * SPOT_GAP, 0.0, 0.0)
@@ -239,20 +202,10 @@ def run(bench) -> None:
             api.character_teleport(*spot)
         if case == "seated":
             # A ship with seats, and the player in one of them when the store closes it
-            probe = cluster.node(
-                SOURCE, f"/rich-test-spawn?kind=lounge&x={spot[0] + 30}&y=0&z=0", "POST"
-            )["grids"][0]
-            cluster.node(
-                SOURCE,
-                f"/rich-test-act?grid={probe['grid']}&action=seat&target={character}",
-                "POST",
-            )
+            probe = cluster.node(SOURCE, f"/rich-test-spawn?kind=lounge&x={spot[0] + 30}&y=0&z=0", "POST")["grids"][0]
+            cluster.node(SOURCE, f"/rich-test-act?grid={probe['grid']}&action=seat&target={character}", "POST")
         else:
-            probe = cluster.node(
-                SOURCE,
-                f"/trash-test-spawn?x={spot[0] + 30}&y=0&z=0&static=false&blocks=27",
-                "POST",
-            )
+            probe = cluster.node(SOURCE, f"/trash-test-spawn?x={spot[0] + 30}&y=0&z=0&static=false&blocks=27", "POST")
         grid, name = int(probe["grid"]), probe["name"]
 
         def home():
@@ -277,11 +230,7 @@ def run(bench) -> None:
         want = [grid, *others]
 
         def captured():
-            _try(
-                lambda: cluster.node(
-                    SOURCE, f"/save-capture?partition={partition}", "POST"
-                )
-            )
+            _try(lambda: cluster.node(SOURCE, f"/save-capture?partition={partition}", "POST"))
             kept = saves(partition)
             return kept and (kept[-1].get("Entities") or 0) >= len(want)
 
@@ -295,16 +244,12 @@ def run(bench) -> None:
             raise ClusterError("no save of the ship")
 
         # -- store ---------------------------------------------------------------------------------
-        reply = hangar(
-            api, f"save {grid}"
-        )  # by id: the SDK keeps only the first word of a name
+        reply = hangar(api, f"save {grid}")  # by id: the SDK keeps only the first word of a name
         if case == "dies":
             # At once, before the partition's next save: its newest save must still hold the ship when the body
             # leaves the census, or the case shows nothing
             newest = (saves(partition) or [{}])[-1]
-            killed = cluster.node(
-                SOURCE, f"/respawn-test-kill?userId={CLIENT_ID}", "POST"
-            )
+            killed = cluster.node(SOURCE, f"/respawn-test-kill?userId={CLIENT_ID}", "POST")
             bench.check("dies store: the player died while the newest save still held the ship",
                         killed.get("killed") and (newest.get("Entities") or 0) >= len(want),
                         json.dumps({"killed": killed, "newest": newest})[:400])  # fmt: skip
@@ -313,23 +258,9 @@ def run(bench) -> None:
             gone = True
         except ClusterError:
             gone = False
-        bench.check(
-            f"{case} store: the Hangar took the ship out of the world",
-            "Saved" in reply and gone,
-            reply,
-        )
-        bench.check(
-            f"{case} store: the player's Hangar holds it once",
-            stored(name) == 1,
-            str(stored(name)),
-        )
-        ships[case] = {
-            "grid": grid,
-            "name": name,
-            "partition": partition,
-            "with": others,
-            "reply": reply,
-        }
+        bench.check(f"{case} store: the Hangar took the ship out of the world", "Saved" in reply and gone, reply)
+        bench.check(f"{case} store: the player's Hangar holds it once", stored(name) == 1, str(stored(name)))
+        ships[case] = {"grid": grid, "name": name, "partition": partition, "with": others, "reply": reply}
     bench.record("ships", ships)
     partitions = [ship["partition"] for ship in ships.values()]
     watch("stored", partitions, 10)
@@ -355,12 +286,8 @@ def run(bench) -> None:
             f"/registry/partitions/offline/load?partition={asleep}&node={TARGET}&reason=se2039"), "refused"))  # fmt: skip
 
     def anything_back():
-        found = {
-            case: in_world(ship["grid"], ship["name"]) for case, ship in ships.items()
-        }
-        return (
-            found if any(w["online"] or w["offline"] for w in found.values()) else None
-        )
+        found = {case: in_world(ship["grid"], ship["name"]) for case, ship in ships.items()}
+        return found if any(w["online"] or w["offline"] for w in found.values()) else None
 
     try:
         wait_until(anything_back, SETTLE, "a stored ship back in the world")
@@ -372,15 +299,8 @@ def run(bench) -> None:
         world = in_world(ship["grid"], ship["name"])
         count = len(world["online"]) + len(world["offline"])
         dupes += count
-        logs = [
-            line
-            for node in NODES
-            for line in _lines(bench, node, rf"\b{ship['partition']}\b")
-        ]
-        bench.record(
-            f"{case} result",
-            {"world": world, "hangar": stored(ship["name"]), "log": logs[-80:]},
-        )
+        logs = [line for node in NODES for line in _lines(bench, node, rf"\b{ship['partition']}\b")]
+        bench.record(f"{case} result", {"world": world, "hangar": stored(ship["name"]), "log": logs[-80:]})
         print(f"  {case}: world={count} hangar={stored(ship['name'])}", flush=True)
         bench.check(f"{case} remade: the stored ship is in the Hangar only (world {count}, Hangar {stored(ship['name'])})",
                     count == 0 and stored(ship["name"]) == 1, json.dumps(world)[:400])  # fmt: skip
@@ -397,20 +317,10 @@ def main() -> int:
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
     outcome = bench_module.run_scenario(
-        run,
-        "P2-HANGAR-DUPE",
-        "SE-2039: a grid stored in the Hangar does not come back in the world",
-        "3",
-        results,
+        run, "P2-HANGAR-DUPE", "SE-2039: a grid stored in the Hangar does not come back in the world", "3", results
     )
-    print(
-        json.dumps(
-            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
-        )
-    )
-    print(
-        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
-    )
+    print(json.dumps({"passed": outcome.passed, "error": outcome.error, "results": str(results)}))
+    print(f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed")
     for item in outcome.checks:
         print(
             ("PASSED: " if item.passed else "FAILED: ")

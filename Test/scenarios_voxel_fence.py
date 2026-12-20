@@ -33,15 +33,7 @@ from cluster import ClusterError, wait_until
 from scenarios_core import _handover_url, _lines
 from scenarios_ext import node_self_test
 from scenarios_offline import _put_config
-from scenarios_planet import (
-    _earthlike,
-    _hash,
-    _node,
-    _query,
-    _require,
-    _try,
-    planet_template,
-)
+from scenarios_planet import _earthlike, _hash, _node, _query, _require, _try, planet_template
 
 NODES = ("node-1", "node-2")
 PIT = 24
@@ -56,52 +48,27 @@ LEGS = (
     ("steady", "5", 0, (-1.0, 0.25, 0.0)),
 )
 STEADY_WAIT_MS = 2000
-FENCE = re.compile(
-    r"voxel_fence transfer=\S+ partition=(\d+) .*waited_ms=(\d+) met=(True|False)"
-)
+FENCE = re.compile(r"voxel_fence transfer=\S+ partition=(\d+) .*waited_ms=(\d+) met=(True|False)")
 
 
 def _partition_of(bench, node: str, entity: int) -> int | None:
     rows = _try(lambda: _node(bench, node, "/partitions")["partitions"], []) or []
-    return next(
-        (
-            row["id"]
-            for row in rows
-            if any(m.get("id") == entity for m in row.get("members") or [])
-        ),
-        None,
-    )
+    return next((row["id"] for row in rows if any(m.get("id") == entity for m in row.get("members") or [])), None)
 
 
 def _grid(bench, node: str, entity: int) -> dict:
-    return (
-        _try(
-            lambda: _node(
-                bench, node, f"/voxel-fence-test-grid?entity={entity}", timeout=10
-            ),
-            {},
-        )
-        or {}
-    )
+    return _try(lambda: _node(bench, node, f"/voxel-fence-test-grid?entity={entity}", timeout=10), {}) or {}
 
 
-def _leg(
-    bench, storage: str, name: str, seconds: str, delay_ms: int, direction
-) -> dict:
+def _leg(bench, storage: str, name: str, seconds: str, delay_ms: int, direction) -> dict:
     for node in NODES:
         # A build without SE-2263 refuses the unknown key: both legs then run without the fence (the red run).
         bench.record(
-            f"{name}-config-{node}",
-            _try(
-                lambda: _put_config(bench, node, {"voxel.fenceSeconds": seconds}),
-                "refused",
-            ),
+            f"{name}-config-{node}", _try(lambda: _put_config(bench, node, {"voxel.fenceSeconds": seconds}), "refused")
         )
     dx, dy, dz = direction
     site = _node(
-        bench,
-        "node-1",
-        f"/voxel-fence-test-site?storage={storage}&depth={DEPTH}&size={PIT}&dx={dx}&dy={dy}&dz={dz}",
+        bench, "node-1", f"/voxel-fence-test-site?storage={storage}&depth={DEPTH}&size={PIT}&dx={dx}&dy={dy}&dz={dz}"
     )
     bench.record(f"{name}-site", site)
     query = _query(storage, *site["min"], PIT)
@@ -116,48 +83,19 @@ def _leg(
     _node(bench, "wa-1", f"/voxel-test-append-delay?ms={delay_ms}", "POST")
     try:
         cut_at = time.monotonic()
-        bench.record(
-            f"{name}-write",
-            _node(
-                bench,
-                "node-1",
-                f"/voxel-test-write?{query}&content=0&material=0",
-                "POST",
-            ),
-        )
+        bench.record(f"{name}-write", _node(bench, "node-1", f"/voxel-test-write?{query}&content=0&material=0", "POST"))
         cut = _hash(bench, "node-1", query)
-        _require(
-            bench,
-            f"{name}: setup: node-1 cut the pit",
-            cut not in (None, pristine["node-1"]),
-            cut or "",
-        )
+        _require(bench, f"{name}: setup: node-1 cut the pit", cut not in (None, pristine["node-1"]), cut or "")
         x, y, z = site["spawn"]
-        ship = int(
-            _node(
-                bench, "node-1", f"/trash-test-spawn?x={x}&y={y}&z={z}&blocks=8", "POST"
-            )["grid"]
-        )
+        ship = int(_node(bench, "node-1", f"/trash-test-spawn?x={x}&y={y}&z={z}&blocks=8", "POST")["grid"])
         partition = _try(
-            lambda: wait_until(
-                lambda: _partition_of(bench, "node-1", ship),
-                15,
-                "the ship's partition",
-                interval=0.2,
-            )
+            lambda: wait_until(lambda: _partition_of(bench, "node-1", ship), 15, "the ship's partition", interval=0.2)
         )
-        _require(
-            bench,
-            f"{name}: setup: the ship is a partition on node-1",
-            partition is not None,
-            str(ship),
-        )
+        _require(bench, f"{name}: setup: the ship is a partition on node-1", partition is not None, str(ship))
         before = _grid(bench, "node-1", ship)
         lines_before = len(_lines(bench, "node-2", r"voxel_fence "))
         handover_at = time.monotonic()
-        answer = bench.cluster.post(
-            _handover_url(bench, partition, clientless=True), timeout=120
-        )
+        answer = bench.cluster.post(_handover_url(bench, partition, clientless=True), timeout=120)
         committed_at = time.monotonic()
         at_commit = _hash(bench, "node-2", query)
         bench.record(f"{name}-handover", answer)
@@ -179,19 +117,9 @@ def _leg(
             )
         time.sleep(0.5)
     converged = _try(
-        lambda: wait_until(
-            lambda: _hash(bench, "node-2", query) == cut,
-            60,
-            "node-2 holds the pit",
-            interval=1,
-        ),
-        False,
+        lambda: wait_until(lambda: _hash(bench, "node-2", query) == cut, 60, "node-2 holds the pit", interval=1), False
     )
-    fence = [
-        line
-        for line in _lines(bench, "node-2", r"voxel_fence ")[lines_before:]
-        if FENCE.search(line)
-    ]
+    fence = [line for line in _lines(bench, "node-2", r"voxel_fence ")[lines_before:] if FENCE.search(line)]
     result = {
         "pristine": pristine["node-1"],
         "cut": cut,
@@ -205,9 +133,7 @@ def _leg(
         "converged": bool(converged),
     }
     bench.record(f"{name}-result", result)
-    print(
-        f"  [INFO] {name}: {json.dumps({k: v for k, v in result.items() if k != 'track'})}"
-    )
+    print(f"  [INFO] {name}: {json.dumps({k: v for k, v in result.items() if k != 'track'})}")
     return result
 
 
@@ -264,11 +190,7 @@ def p2_vox_fence(bench) -> None:
         and steady["node2AtCommit"] == steady["cut"],
         json.dumps({"fence": steady["fence"], "handoverS": steady["handoverS"]})[:400],
     )
-    bench.check(
-        "every leg: node-2 ends with the pit",
-        all(result["converged"] for result in results.values()),
-        "",
-    )
+    bench.check("every leg: node-2 ends with the pit", all(result["converged"] for result in results.values()), "")
     bench.exercised(
         offMovedM=off["maxMovedM"],
         onMovedM=on["maxMovedM"],
@@ -293,34 +215,15 @@ def p2_vox_recovery(bench) -> None:
     bench.start_cluster(nodes=["wa-1", *NODES])
     bench.cluster.post("/automatic/pause")
     for node in NODES:
-        _put_config(
-            bench, node, {"offline.enabled": "false", "voxel.fenceSeconds": "10"}
-        )
+        _put_config(bench, node, {"offline.enabled": "false", "voxel.fenceSeconds": "10"})
     storage, _, _ = _earthlike(bench)
-    site = _node(
-        bench,
-        "node-1",
-        f"/voxel-fence-test-site?storage={storage}&depth={DEPTH}&size={PIT}",
-    )
+    site = _node(bench, "node-1", f"/voxel-fence-test-site?storage={storage}&depth={DEPTH}&size={PIT}")
     query = _query(storage, *site["min"], PIT)
     before = _hash(bench, "node-2", query)
-    _require(
-        bench,
-        "both nodes start with the same rock",
-        before and before == _hash(bench, "node-1", query),
-    )
+    _require(bench, "both nodes start with the same rock", before and before == _hash(bench, "node-1", query))
     x, y, z = site["surface"]
-    grid = int(
-        _node(
-            bench,
-            "node-1",
-            f"/trash-test-spawn?x={x}&y={y}&z={z}&blocks=8&static=true",
-            "POST",
-        )["grid"]
-    )
-    partition = wait_until(
-        lambda: _partition_of(bench, "node-1", grid), 15, "the grid partition"
-    )
+    grid = int(_node(bench, "node-1", f"/trash-test-spawn?x={x}&y={y}&z={z}&blocks=8&static=true", "POST")["grid"])
+    partition = wait_until(lambda: _partition_of(bench, "node-1", grid), 15, "the grid partition")
     _node(bench, "node-1", f"/save-capture?partition={partition}", "POST")
     _wait_line(bench, "node-2", rf"replicated save {partition}/\d+/\d+ from node-1", 45)
     delay = "/voxel-test-append-delay"
@@ -329,12 +232,7 @@ def p2_vox_recovery(bench) -> None:
         _write(bench, "node-1", query, 0, 0)
         cut = _hash(bench, "node-1", query)
         _require(bench, "the source cut the pit", cut is not None and cut != before)
-        wait_until(
-            lambda: hold.pending(storage),
-            10,
-            "the WA is holding the cut before append",
-            interval=0.1,
-        )
+        wait_until(lambda: hold.pending(storage), 10, "the WA is holding the cut before append", interval=0.1)
         bench.cluster.kill(slot="node-1")
 
         def reading():
@@ -342,11 +240,7 @@ def p2_vox_recovery(bench) -> None:
             return _lines(bench, "node-2", rf"recovery read save {partition}/")
 
         wait_until(reading, 15, "node-2 opened the replicated save", interval=0.1)
-        _require(
-            bench,
-            "the cut is still pending when recovery begins",
-            hold.pending(storage),
-        )
+        _require(bench, "the cut is still pending when recovery begins", hold.pending(storage))
         _require(
             bench,
             "the recovering node still holds the uncut rock",
@@ -361,23 +255,13 @@ def p2_vox_recovery(bench) -> None:
         actual = _hash(bench, "node-2", query)
     finally:
         _try(lambda: _node(bench, "wa-1", f"{delay}?ms=0", "POST"))
-    lines = _lines(
-        bench, "node-2", rf"voxel_recovery_fence partition={partition} .*met=True"
-    )
+    lines = _lines(bench, "node-2", rf"voxel_recovery_fence partition={partition} .*met=True")
     bench.check(
         "the recovery fence saw the append in flight",
-        any(
-            int(match.group(1)) > 500
-            for line in lines
-            if (match := re.search(r"waited_ms=(\d+)", line))
-        ),
+        any(int(match.group(1)) > 500 for line in lines if (match := re.search(r"waited_ms=(\d+)", line))),
         str(lines[-1:]),
     )
-    bench.check(
-        "the cut was applied before the grid returned",
-        actual == cut,
-        f"{actual} vs {cut}",
-    )
+    bench.check("the cut was applied before the grid returned", actual == cut, f"{actual} vs {cut}")
     bench.exercised(partition=partition, cut=cut, atRecovery=actual, fence=lines[-1:])
 
 

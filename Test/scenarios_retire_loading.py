@@ -34,14 +34,7 @@ from scenarios_wa_ops import _poll, _require, _session, _try
 def _node_by_backend(bench, backend: str) -> str:
     """The live registry node at ``backend`` (the registry status serializes PascalCase)."""
     rows = _field(bench.cluster.get("/registry/status"), "nodes") or []
-    return next(
-        (
-            str(_field(row, "node"))
-            for row in rows
-            if _field(row, "endpoint") == backend
-        ),
-        "",
-    )
+    return next((str(_field(row, "node")) for row in rows if _field(row, "endpoint") == backend), "")
 
 
 def _force_reconnects(bench) -> list[str]:
@@ -53,24 +46,12 @@ def p2_retire_loading(bench) -> None:
     bench.start_cluster()
     bench.launch_client(CLIENT_ID)
     bound = _poll(
-        lambda: (
-            lambda s: s if s and s.get("backend") and not s.get("worldReady") else None
-        )(_session(bench)),
-        420,
-        0.5,
+        lambda: (lambda s: s if s and s.get("backend") and not s.get("worldReady") else None)(_session(bench)), 420, 0.5
     )
-    _require(
-        bench,
-        "SETUP: the Gateway bound the client to a node before it was world-ready",
-        bound is not None,
-    )
+    _require(bench, "SETUP: the Gateway bound the client to a node before it was world-ready", bound is not None)
     node = _node_by_backend(bench, bound["backend"])
-    _require(
-        bench, "SETUP: the client's node is known", bool(node), json.dumps(bound)[:300]
-    )
-    recycled = bench.cluster.nodes_stop(
-        "recycle", node, reason="SE-1448: recycle under a loading client"
-    )
+    _require(bench, "SETUP: the client's node is known", bool(node), json.dumps(bound)[:300])
+    recycled = bench.cluster.nodes_stop("recycle", node, reason="SE-1448: recycle under a loading client")
     bench.record("recycle", {"bound": bound, "node": node, "answer": recycled})
 
     # The launcher kills the node once the registry plans its kill; the client loads meanwhile.
@@ -79,9 +60,7 @@ def p2_retire_loading(bench) -> None:
     while time.time() < deadline and ready_at is None:
         _try(bench.cluster.actualize_step)
         session = _session(bench) or {}
-        if closed_at is None and _lines(
-            bench, "gateway", rf"retiring node {node} owns nothing; closed"
-        ):
+        if closed_at is None and _lines(bench, "gateway", rf"retiring node {node} owns nothing; closed"):
             closed_at = time.time()
         if session.get("worldReady"):
             ready_at = time.time()
@@ -94,37 +73,22 @@ def p2_retire_loading(bench) -> None:
             "readyAt": ready_at,
             "closedAt": closed_at,
             "forceReconnect": _force_reconnects(bench),
-            "waited": _lines(
-                bench, "gateway", rf"retiring node {node} owns nothing but client"
-            ),
+            "waited": _lines(bench, "gateway", rf"retiring node {node} owns nothing but client"),
         },
     )
-    bench.check(
-        "the client became world-ready",
-        ready_at is not None,
-        json.dumps(_force_reconnects(bench)),
-    )
+    bench.check("the client became world-ready", ready_at is not None, json.dumps(_force_reconnects(bench)))
     bench.check(
         "the recycled node was not closed while the client was loading on it",
         closed_at is None or (ready_at is not None and closed_at >= ready_at - 1),
         f"closed {closed_at} ready {ready_at}",
     )
     _try(bench.attach_api, CLIENT_ID)
-    spawned = (
-        isinstance(_try(bench.wait_spawned, CLIENT_ID), dict)
-        and bench.living_character(CLIENT_ID) is not None
-    )
+    spawned = isinstance(_try(bench.wait_spawned, CLIENT_ID), dict) and bench.living_character(CLIENT_ID) is not None
     bench.check("the client spawns", spawned)
     bench.check(
-        "the client was never force-reconnected",
-        not _force_reconnects(bench),
-        json.dumps(_force_reconnects(bench)),
+        "the client was never force-reconnected", not _force_reconnects(bench), json.dumps(_force_reconnects(bench))
     )
-    view = _try(
-        bench.cluster.nodes_wait,
-        lambda v: not any(n.get("node") == node for n in v.get("nodes") or []),
-        300,
-    )
+    view = _try(bench.cluster.nodes_wait, lambda v: not any(n.get("node") == node for n in v.get("nodes") or []), 300)
     bench.check(
         "the recycle ended: the node left the live list",
         isinstance(view, dict) and "error" not in view,
@@ -155,16 +119,12 @@ def p2_retire_forced(bench) -> None:
     bench.attach_api(CLIENT_ID)
     bench.wait_spawned(CLIENT_ID)
     before = _poll(
-        lambda: (
-            lambda s: s if s and s.get("worldReady") and s.get("backend") else None
-        )(_session(bench)),
+        lambda: (lambda s: s if s and s.get("worldReady") and s.get("backend") else None)(_session(bench)),
         120,
     )
     _require(bench, "SETUP: the client is world-ready on a node", before is not None)
     node = _node_by_backend(bench, before["backend"])
-    _require(
-        bench, "SETUP: the client's node is known", bool(node), json.dumps(before)[:300]
-    )
+    _require(bench, "SETUP: the client's node is known", bool(node), json.dumps(before)[:300])
     closed_at = time.time()
     recycled = bench.cluster.nodes_stop(
         "recycle", node, now=True, reason="SE-1553: forced close under a playing client"
@@ -175,10 +135,7 @@ def p2_retire_forced(bench) -> None:
         _try(bench.cluster.actualize_step)
         session = _session(bench) or {}
         return (
-            session
-            if session.get("worldReady")
-            and session.get("backend") not in (None, before["backend"])
-            else None
+            session if session.get("worldReady") and session.get("backend") not in (None, before["backend"]) else None
         )
 
     after = _poll(back, 420, 1)
@@ -217,8 +174,7 @@ def p2_retire_forced(bench) -> None:
     _try(bench.attach_api, CLIENT_ID)
     bench.check(
         "the client has its living character",
-        isinstance(_try(bench.wait_spawned, CLIENT_ID), dict)
-        and bench.living_character(CLIENT_ID) is not None,
+        isinstance(_try(bench.wait_spawned, CLIENT_ID), dict) and bench.living_character(CLIENT_ID) is not None,
     )
     view = _try(
         bench.cluster.nodes_wait,
@@ -230,9 +186,7 @@ def p2_retire_forced(bench) -> None:
         isinstance(view, dict) and "error" not in view,
         json.dumps(view)[:300],
     )
-    bench.exercised(
-        route=f"client playing on {node} -> forced close -> back in {took:.0f} s"
-    )
+    bench.exercised(route=f"client playing on {node} -> forced close -> back in {took:.0f} s")
 
 
 p2_retire_forced.node_control = True

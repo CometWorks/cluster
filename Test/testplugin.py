@@ -33,9 +33,7 @@ def build_key(package: Path, magnetar: Path | None = None) -> str:
     if sdk and sdk.is_file():
         digest.update(sdk.read_bytes())
     for path in sorted(SOURCE.rglob("*")):
-        if path.is_file() and not (
-            {"bin", "obj"} & set(path.relative_to(SOURCE).parts)
-        ):
+        if path.is_file() and not ({"bin", "obj"} & set(path.relative_to(SOURCE).parts)):
             digest.update(str(path.relative_to(SOURCE)).encode())
             digest.update(path.read_bytes())
     return digest.hexdigest()[:16]
@@ -48,16 +46,11 @@ def build(host: Host) -> Path:
         return out
     staging = out.with_name(out.name + ".partial")
     shutil.rmtree(staging, ignore_errors=True)
-    result = subprocess.run(
-        ["bash", str(SOURCE / "build.sh"), str(host.package), str(staging)],
-        capture_output=True,
-        text=True,
-    )
+    result = subprocess.run(["bash", str(SOURCE / "build.sh"), str(host.package), str(staging)],
+                            capture_output=True, text=True)
     if result.returncode != 0:
-        raise RuntimeError(
-            f"test plugin build failed (exit {result.returncode}):\n"
-            + (result.stdout + result.stderr)[-3000:]
-        )
+        raise RuntimeError(f"test plugin build failed (exit {result.returncode}):\n"
+                           + (result.stdout + result.stderr)[-3000:])
     shutil.rmtree(out, ignore_errors=True)
     staging.rename(out)
     return out
@@ -73,14 +66,7 @@ def install(host: Host) -> dict[str, Path] | None:
     ours = ",".join(f"{role}:{folder}" for role, folder in folders.items())
     existing = os.environ.get("CLUSTER_EXTRA_PLUGINS", "")
     # Keep extras the host configured; drop a stale build of this plugin.
-    kept = [
-        entry
-        for entry in existing.split(",")
-        if entry.strip()
-        and not any(
-            Path(entry.partition(":")[2] or entry).name == name
-            for name in ROLES.values()
-        )
-    ]
+    kept = [entry for entry in existing.split(",") if entry.strip()
+            and not any(Path(entry.partition(":")[2] or entry).name == name for name in ROLES.values())]
     os.environ["CLUSTER_EXTRA_PLUGINS"] = ",".join(kept + [ours])
     return folders

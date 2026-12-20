@@ -60,11 +60,7 @@ def _percentile(values: list[float], q: float) -> float:
 
 def p2_remote_client_handover(bench) -> None:
     """SE-2199, see the module docstring."""
-    main, remote = (
-        (("node-1", "node-2"), ("node-3", "node-4"))
-        if RIG
-        else (("node-3", "node-4"), ("node-1", "node-2"))
-    )
+    main, remote = (("node-1", "node-2"), ("node-3", "node-4")) if RIG else (("node-3", "node-4"), ("node-1", "node-2"))
     if not RIG:
         nodes = {node.node_id: node for node in bench.cluster.config.nodes}
         ports = ",".join(nodes[name].control.rpartition(":")[2] for name in remote)
@@ -77,19 +73,12 @@ def p2_remote_client_handover(bench) -> None:
             }
     bench.start_cluster()
     if not RIG:
-        bench.record(
-            "config",
-            bench.cluster.handover_config(
-                {"regionLink.rttMs": str(LINK_DELAY_MS + JITTER_MS)}
-            ),
-        )
+        bench.record("config", bench.cluster.handover_config({"regionLink.rttMs": str(LINK_DELAY_MS + JITTER_MS)}))
     bench.cluster.post("/automatic/pause")
     bench.quiesce(timeout=120)
     nodes = {node.node_id: node for node in bench.cluster.config.nodes}
     regular = sorted(name for name in nodes if name.startswith("node-"))
-    bench.check(
-        "four regular nodes (two per host)", len(regular) == 4, json.dumps(regular)
-    )
+    bench.check("four regular nodes (two per host)", len(regular) == 4, json.dumps(regular))
     if len(regular) != 4:
         return
     api = bench.start_client(CLIENT, render=False)
@@ -101,10 +90,7 @@ def p2_remote_client_handover(bench) -> None:
         return rows[0] if len(rows) == 1 else None
 
     side = lambda name: "main" if name in main else "remote"  # noqa: E731
-    seen = {
-        row["TransferId"]
-        for row in bench.cluster.get("/registry/handovers/history") or []
-    }
+    seen = {row["TransferId"] for row in bench.cluster.get("/registry/handovers/history") or []}
     rows: dict[str, list[dict]] = {}
     failed = []
 
@@ -117,53 +103,27 @@ def p2_remote_client_handover(bench) -> None:
         api.start_handover_observation(entity)
         started = time.time()
         try:
-            bench.cluster.post(
-                _handover_url(
-                    bench, partition, source=source, target=target, client=CLIENT
-                ),
-                timeout=300,
-            )
+            bench.cluster.post(_handover_url(bench, partition, source=source, target=target, client=CLIENT), timeout=300)
         except Exception as error:  # noqa: BLE001 - recorded and checked below
-            failed.append(
-                {"source": source, "target": target, "error": str(error)[:300]}
-            )
+            failed.append({"source": source, "target": target, "error": str(error)[:300]})
             return
-        wait_until(
-            lambda: (place() or ("",))[0] == target or None,
-            120,
-            f"the character on {target}",
-        )
-        time.sleep(
-            2
-        )  # let the client's observation see the target's state syncs settle
+        wait_until(lambda: (place() or ("",))[0] == target or None, 120, f"the character on {target}")
+        time.sleep(2)  # let the client's observation see the target's state syncs settle
         observation = api.get_handover_observation()
         history = bench.cluster.get("/registry/handovers/history") or []
-        new = [
-            row
-            for row in history
-            if row["TransferId"] not in seen and row.get("Partition") == partition
-        ]
+        new = [row for row in history if row["TransferId"] not in seen and row.get("Partition") == partition]
         seen |= {row["TransferId"] for row in history}
         if not new:
-            failed.append(
-                {"source": source, "target": target, "error": "no transfer record"}
-            )
+            failed.append({"source": source, "target": target, "error": "no transfer record"})
             return
         states = [(s["State"], s["AtMs"]) for s in new[-1]["States"]]
         if not measured:
             return
-        rows.setdefault(f"{side(source)}-{side(target)}", []).append(
-            {
-                "source": source,
-                "target": target,
-                "wallS": round(time.time() - started, 2),
-                "states": states,
-                "maxStateSyncGapMs": observation.get("maxStateSyncGapMs"),
-                "deliveryPauses": observation.get("deliveryPauses"),
-                "recreations": observation.get("entityRecreations"),
-                "maxPositionError": observation.get("maxPositionError"),
-            }
-        )
+        rows.setdefault(f"{side(source)}-{side(target)}", []).append({
+            "source": source, "target": target, "wallS": round(time.time() - started, 2), "states": states,
+            "maxStateSyncGapMs": observation.get("maxStateSyncGapMs"),
+            "deliveryPauses": observation.get("deliveryPauses"),
+            "recreations": observation.get("entityRecreations"), "maxPositionError": observation.get("maxPositionError")})
 
     unadopted_before = len(_unadopted_clients(bench))
     for round_ in range(1 + ROUNDS):
@@ -176,61 +136,36 @@ def p2_remote_client_handover(bench) -> None:
 
     summary = {}
     for label, legs in rows.items():
-        totals = [
-            dict(leg["states"]).get("released", leg["states"][-1][1]) for leg in legs
-        ]
+        totals = [dict(leg["states"]).get("released", leg["states"][-1][1]) for leg in legs]
         gaps: dict[str, list[float]] = {}
         for leg in legs:
             for (a, at_a), (b, at_b) in zip(leg["states"], leg["states"][1:]):
                 gaps.setdefault(f"{a}>{b}", []).append(at_b - at_a)
-        syncs = [
-            leg["maxStateSyncGapMs"]
-            for leg in legs
-            if leg["maxStateSyncGapMs"] is not None
-        ]
+        syncs = [leg["maxStateSyncGapMs"] for leg in legs if leg["maxStateSyncGapMs"] is not None]
         summary[label] = {
-            "n": len(legs),
-            "medianMs": statistics.median(totals),
-            "p95Ms": _percentile(totals, 0.95),
-            "stateGapsMedianMs": {
-                k: round(statistics.median(v)) for k, v in gaps.items()
-            },
-            "clientMaxStateSyncGapMedianMs": (
-                round(statistics.median(syncs), 1) if syncs else None
-            ),
+            "n": len(legs), "medianMs": statistics.median(totals), "p95Ms": _percentile(totals, 0.95),
+            "stateGapsMedianMs": {k: round(statistics.median(v)) for k, v in gaps.items()},
+            "clientMaxStateSyncGapMedianMs": round(statistics.median(syncs), 1) if syncs else None,
             "clientMaxStateSyncGapMaxMs": round(max(syncs), 1) if syncs else None,
-            "clientMaxStateSyncGapP95Ms": (
-                round(_percentile(syncs, 0.95), 1) if syncs else None
-            ),
+            "clientMaxStateSyncGapP95Ms": round(_percentile(syncs, 0.95), 1) if syncs else None,
             "clientDeliveryPauses": sum(leg["deliveryPauses"] or 0 for leg in legs),
         }
     bench.record("client-handover-summary", summary)
     _check_round_trips(bench, rows, summary)
     print("client handover summary:", json.dumps(summary))
     bench.check("every client handover released", not failed, json.dumps(failed[:5]))
-    bench.check(
-        "all four directions measured", len(summary) == 4, json.dumps(sorted(summary))
-    )
+    bench.check("all four directions measured", len(summary) == 4, json.dumps(sorted(summary)))
     unadopted = _unadopted_clients(bench, unadopted_before)
-    bench.check(
-        "every client aboard a handover was adopted where its partition went",
-        not unadopted,
-        json.dumps(unadopted[:5]),
-    )
-    bench.check(
-        "the client's character still lives", bench.living_character(CLIENT) is not None
-    )
+    bench.check("every client aboard a handover was adopted where its partition went", not unadopted,
+                json.dumps(unadopted[:5]))
+    bench.check("the client's character still lives", bench.living_character(CLIENT) is not None)
     bench.exercised(summary=summary)
 
 
 def _segments(states: dict[str, float]) -> dict[str, float]:
     """A transfer's time in each segment of LINK_ROUND_TRIPS, from its state times."""
-    return {
-        "capture": states["captured"] - states["begun"],
-        "import": states["imported"] - states["captured"],
-        "client": states["adopted"] - states["imported"],
-        "finish": states["unfrozen"] - states["adopted"],
-    }
+    return {"capture": states["captured"] - states["begun"], "import": states["imported"] - states["captured"],
+            "client": states["adopted"] - states["imported"], "finish": states["unfrozen"] - states["adopted"]}
 
 
 def _check_round_trips(bench, rows: dict[str, list[dict]], summary: dict) -> None:
@@ -239,64 +174,37 @@ def _check_round_trips(bench, rows: dict[str, list[dict]], summary: dict) -> Non
         return
     rtt = LINK_DELAY_MS + JITTER_MS
     local = summary["main-main"]
-    segments = {
-        label: {
-            name: statistics.median(
-                _segments(dict(leg["states"]))[name] for leg in legs
-            )
-            for name in ("capture", "import", "client", "finish")
-        }
-        for label, legs in rows.items()
-    }
-    counted = {
-        label: {
-            name: round((ms - segments["main-main"][name]) / LINK_DELAY_MS)
-            for name, ms in parts.items()
-        }
-        for label, parts in segments.items()
-        if label != "main-main"
-    }
-    bench.record(
-        "segments",
-        {"ms": segments, "round-trips": counted, "expected": LINK_ROUND_TRIPS},
-    )
+    segments = {label: {name: statistics.median(_segments(dict(leg["states"]))[name] for leg in legs)
+                        for name in ("capture", "import", "client", "finish")}
+                for label, legs in rows.items()}
+    counted = {label: {name: round((ms - segments["main-main"][name]) / LINK_DELAY_MS) for name, ms in parts.items()}
+               for label, parts in segments.items() if label != "main-main"}
+    bench.record("segments", {"ms": segments, "round-trips": counted, "expected": LINK_ROUND_TRIPS})
     print("link round trips per segment:", json.dumps(counted))
-    total, freeze = (
-        ("p95Ms", "clientMaxStateSyncGapP95Ms")
-        if LOSS
-        else ("medianMs", "clientMaxStateSyncGapMedianMs")
-    )
+    total, freeze = ("p95Ms", "clientMaxStateSyncGapP95Ms") if LOSS else ("medianMs", "clientMaxStateSyncGapMedianMs")
     extra = 1 if LOSS else 0
     for label, n in BUDGET_ROUND_TRIPS.items():
         if label in summary:
-            bench.check(
-                f"{label}: a client handover takes at most {n + extra} round trips ({(n + extra) * rtt} ms) longer "
-                f"than main-main ({total})",
-                summary[label][total] <= local[total] + (n + extra) * rtt,
-                json.dumps({label: summary[label][total], "main-main": local[total]}),
-            )
+            bench.check(f"{label}: a client handover takes at most {n + extra} round trips ({(n + extra) * rtt} ms) longer "
+                        f"than main-main ({total})",
+                        summary[label][total] <= local[total] + (n + extra) * rtt,
+                        json.dumps({label: summary[label][total], "main-main": local[total]}))
     for label, n in FREEZE_BUDGET_ROUND_TRIPS.items():
         if label in summary and summary[label][freeze] is not None:
-            bench.check(
-                f"{label}: the client is frozen at most {n + extra} round trips longer than main-main ({freeze})",
-                summary[label][freeze] <= (local[freeze] or 0) + (n + extra) * rtt,
-                json.dumps({label: summary[label][freeze], "main-main": local[freeze]}),
-            )
+            bench.check(f"{label}: the client is frozen at most {n + extra} round trips longer than main-main ({freeze})",
+                        summary[label][freeze] <= (local[freeze] or 0) + (n + extra) * rtt,
+                        json.dumps({label: summary[label][freeze], "main-main": local[freeze]}))
     for label, expected in LINK_ROUND_TRIPS.items():
         if label in counted:
-            bench.check(
-                f"{label}: crosses the link no more often than MultiRegion.md counts {expected}",
-                all(counted[label][name] <= n for name, n in expected.items()),
-                json.dumps({"counted": counted[label], "ms": segments[label]}),
-            )
+            bench.check(f"{label}: crosses the link no more often than MultiRegion.md counts {expected}",
+                        all(counted[label][name] <= n for name, n in expected.items()),
+                        json.dumps({"counted": counted[label], "ms": segments[label]}))
 
 
 p2_remote_client_handover.regular_nodes = 4
 
 SCENARIOS_REMOTE_CLIENT_HANDOVER = {
-    "P2-REMOTE-CLIENT-HANDOVER": (
-        p2_remote_client_handover,
-        "SE-2199: client handover per direction (main/remote), state times and client freeze",
-        "2",
-    ),
+    "P2-REMOTE-CLIENT-HANDOVER": (p2_remote_client_handover,
+                                  "SE-2199: client handover per direction (main/remote), state times and client freeze",
+                                  "2"),
 }

@@ -46,10 +46,8 @@ def in_game(bench, client_id: int) -> bool:
     """One plain read of the client's character, without the Remote client's 503 retries and back-off: True while
     it has a living character, False on a 503, an error or no answer."""
     auth = base64.b64encode(f"{REMOTE_USER}:{REMOTE_PASSWORD}".encode()).decode()
-    request = urllib.request.Request(
-        f"{bench.clients[client_id].url}/v1/character",
-        headers={"Authorization": "Basic " + auth},
-    )
+    request = urllib.request.Request(f"{bench.clients[client_id].url}/v1/character",
+                                     headers={"Authorization": "Basic " + auth})
     try:
         with urllib.request.urlopen(request, timeout=5) as response:
             character = json.loads(response.read().decode() or "null")
@@ -73,17 +71,10 @@ def leave_times(bench, clients, started: float, timeout: float) -> dict:
 def p2_region_link_loss(bench) -> None:
     """SE-2199, see the module docstring."""
     hold = int(os.environ.get("CLUSTER_MR_HOLD_SECONDS", "0"))
-    ready = (
-        multiregion.regions()
-        and multiregion.remote_share(3) == 2
-        and hold > 0
-        and os.environ.get("CLUSTER_MR_DELAYED") == "1"
-    )
-    bench.check(
-        "runs on the two-region rig with two region nodes, a hold window and the delay on",
-        ready,
-        json.dumps({"regions": multiregion.regions(), "hold": hold}),
-    )
+    ready = (multiregion.regions() and multiregion.remote_share(3) == 2 and hold > 0
+             and os.environ.get("CLUSTER_MR_DELAYED") == "1")
+    bench.check("runs on the two-region rig with two region nodes, a hold window and the delay on", ready,
+                json.dumps({"regions": multiregion.regions(), "hold": hold}))
     if not ready:
         return
     config = load()
@@ -111,43 +102,24 @@ def p2_region_link_loss(bench) -> None:
     # Both characters onto node-2.
     bench.cluster.post("/automatic/pause")
     for client_id in (1, 2):
-        where = wait_until(
-            lambda: character_place(client_id),
-            120,
-            f"client {client_id}'s character owner",
-        )
+        where = wait_until(lambda: character_place(client_id), 120, f"client {client_id}'s character owner")
         if where[0] != "node-2":
-            bench.cluster.post(
-                _handover_url(
-                    bench, where[1], source=where[0], target="node-2", client=client_id
-                ),
-                timeout=300,
-            )
-            wait_until(
-                lambda: (character_place(client_id) or ("",))[0] == "node-2" or None,
-                300,
-                f"client {client_id}'s character on node-2",
-            )
+            bench.cluster.post(_handover_url(bench, where[1], source=where[0], target="node-2", client=client_id),
+                               timeout=300)
+            wait_until(lambda: (character_place(client_id) or ("",))[0] == "node-2" or None, 300,
+                       f"client {client_id}'s character on node-2")
     bench.quiesce(timeout=120)
     bench.record("characters", {c: character_place(c) for c in (1, 2)})
-    bench.check(
-        "both characters play on node-2 (client 1 across the link, client 2 locally)",
-        all((character_place(c) or ("",))[0] == "node-2" for c in (1, 2)),
-    )
+    bench.check("both characters play on node-2 (client 1 across the link, client 2 locally)",
+                all((character_place(c) or ("",))[0] == "node-2" for c in (1, 2)))
 
     def spawn(node: str, x: int, blocks: int = 20) -> int:
-        grid = bench.cluster.node(
-            node,
-            f"/trash-test-spawn?x={x}&y=0&z=0&builtBy=0&static=true&blocks={blocks}",
-            "POST",
-        )["grid"]
+        grid = bench.cluster.node(node, f"/trash-test-spawn?x={x}&y=0&z=0&builtBy=0&static=true&blocks={blocks}",
+                                  "POST")["grid"]
         wait_until(lambda: place(grid), 120, f"the probe on {node}")
         return grid
 
-    probes = {
-        name: spawn(name, x)
-        for name, x in (("node-1", 820000), ("node-2", 700000), ("node-3", 760000))
-    }
+    probes = {name: spawn(name, x) for name, x in (("node-1", 820000), ("node-2", 700000), ("node-3", 760000))}
     bench.quiesce(timeout=120)
 
     def owners():
@@ -158,18 +130,12 @@ def p2_region_link_loss(bench) -> None:
         return answer.get("data", answer)
 
     def link():
-        return next(
-            (row for row in regions().get("linkLoss") or [] if row.get("host") == host),
-            {},
-        )
+        return next((row for row in regions().get("linkLoss") or [] if row.get("host") == host), {})
 
     def registry_states():
         status = bench.cluster.get("/registry/status")
         rows = status.get("nodes") or status.get("Nodes") or []
-        return {
-            row.get("node", row.get("Node")): str(row.get("state", row.get("State")))
-            for row in rows
-        }
+        return {row.get("node", row.get("Node")): str(row.get("state", row.get("State"))) for row in rows}
 
     def handovers() -> int:
         # Region moves don't count: once balancing resumes, the region tier may move a unit without players to the
@@ -177,9 +143,7 @@ def p2_region_link_loss(bench) -> None:
         moved = int(regions().get("regionMoves") or 0)
         return len(bench.cluster.get("/registry/handovers/history") or []) - moved
 
-    expired = lambda: len(
-        _lines(bench, "gateway", r"lease expired partition=")
-    )  # noqa: E731
+    expired = lambda: len(_lines(bench, "gateway", r"lease expired partition="))  # noqa: E731
     before = owners()
     if not all(before.values()):
         # SE-2199: place() folds a stale node section, no row and two rows into None. Say which, with the Gateway's
@@ -187,34 +151,13 @@ def p2_region_link_loss(bench) -> None:
         # that failed or ran slow (NodeCallTimeout is 10 s).
         started = time.time()
         snapshot = bench.diag("entities")
-        bench.record(
-            "probes-unplaced-before",
-            {
-                "diagSeconds": round(time.time() - started, 2),
-                "nodes": [
-                    {
-                        k: node.get(k)
-                        for k in (
-                            "nodeId",
-                            "state",
-                            "stale",
-                            "sectionError",
-                            "lastHeartbeatAgeMs",
-                        )
-                    }
-                    for node in snapshot.get("nodes", [])
-                ],
-                "rows": {
-                    name: entity_copies(snapshot, grid) for name, grid in probes.items()
-                },
-                "ownersAgain": owners(),
-            },
-        )
-    bench.check(
-        "every probe has one owner before the cuts",
-        all(before.values()),
-        json.dumps(before),
-    )
+        bench.record("probes-unplaced-before", {
+            "diagSeconds": round(time.time() - started, 2),
+            "nodes": [{k: node.get(k) for k in ("nodeId", "state", "stale", "sectionError", "lastHeartbeatAgeMs")}
+                      for node in snapshot.get("nodes", [])],
+            "rows": {name: entity_copies(snapshot, grid) for name, grid in probes.items()},
+            "ownersAgain": owners()})
+    bench.check("every probe has one owner before the cuts", all(before.values()), json.dumps(before))
     bench.assert_move_probe(1, "client 1 before the cuts")
     bench.assert_move_probe(2, "client 2 before the cuts")
 
@@ -229,109 +172,55 @@ def p2_region_link_loss(bench) -> None:
     restore = threading.Timer(SHORT_CUT_S, cut, args=(False,))
     restore.start()
     try:
-        held = wait_until(
-            lambda: (lambda r: r if r.get("state") == "held" else None)(link()),
-            SHORT_CUT_S - 2,
-            "the link-loss window to open",
-        )
+        held = wait_until(lambda: (lambda r: r if r.get("state") == "held" else None)(link()), SHORT_CUT_S - 2,
+                          "the link-loss window to open")
         timings["short.heldAfterS"] = round(time.time() - started, 1)
         # The flag is set by the next balance pass, a few seconds after the window opens.
         try:
-            during = wait_until(
-                lambda: (lambda d: d if d.get("balancingPaused") else None)(regions()),
-                8,
-                "balancing to show paused",
-            )
+            during = wait_until(lambda: (lambda d: d if d.get("balancingPaused") else None)(regions()), 8,
+                                "balancing to show paused")
         except ClusterError:
             during = regions()
         # The server-side probe reads characters through the main side, which cannot see node-2 now: ask client 2.
         time.sleep(5)
-        local = {
-            "inGame": in_game(bench, 2),
-            "client1InGame": in_game(bench, 1),
-            "atS": round(time.time() - started, 1),
-        }
+        local = {"inGame": in_game(bench, 2), "client1InGame": in_game(bench, 1), "atS": round(time.time() - started, 1)}
     finally:
         restore.join()
         timings["short.cutS"] = round(time.time() - started, 1)
-    across = {
-        "skipped": "client 1 is across the cut; its stall is expected, the check is that it moves again"
-    }
+    across = {"skipped": "client 1 is across the cut; its stall is expected, the check is that it moves again"}
     back = time.time()
-    wait_until(
-        lambda: link().get("state") == "up" or None,
-        60,
-        "the window to close after the return",
-    )
+    wait_until(lambda: link().get("state") == "up" or None, 60, "the window to close after the return")
     timings["short.upAfterReturnS"] = round(time.time() - back, 1)
-    resumed = wait_until(
-        lambda: (lambda r: r if not r.get("balancingPaused") else None)(regions()),
-        120,
-        "balancing to resume after the quiet",
-    )
+    resumed = wait_until(lambda: (lambda r: r if not r.get("balancingPaused") else None)(regions()), 120,
+                         "balancing to resume after the quiet")
     timings["short.balancingResumedAfterReturnS"] = round(time.time() - back, 1)
     try:
-        recovered = wait_until(
-            lambda: (lambda r: r if r.get("passed") else None)(bench.move_probe(1)),
-            120,
-            "client 1 to move again after the return",
-        )
+        recovered = wait_until(lambda: (lambda r: r if r.get("passed") else None)(bench.move_probe(1)), 120,
+                               "client 1 to move again after the return")
         timings["short.client1BackAfterReturnS"] = round(time.time() - back, 1)
     except ClusterError:
         recovered = None  # a check below; the later cases still run
     bench.cluster.post("/automatic/pause")
     time.sleep(5)
     after = owners()
-    bench.record(
-        "short-cut",
-        {
-            "held": held,
-            "during": during,
-            "local": local,
-            "across": across,
-            "recovered": recovered,
-            "resumed": resumed,
-            "after": after,
-        },
-    )
-    bench.check(
-        "short cut: /admin/v1/regions said held with seconds left",
-        held.get("holdSecondsLeft") is not None and 0 < held["holdSecondsLeft"] <= hold,
-        json.dumps(held),
-    )
-    bench.check(
-        "short cut: balancing showed paused during the cut",
-        bool(during.get("balancingPaused")),
-        json.dumps(during)[:400],
-    )
-    bench.check(
-        "short cut: client 2 stayed in the game on node-2 through the region relay during the cut",
-        local["inGame"],
-        json.dumps(local),
-    )
-    bench.check(
-        "short cut: client 2 is still in the game after the return",
-        bench.living_character(2) is not None,
-    )
+    bench.record("short-cut", {"held": held, "during": during, "local": local, "across": across,
+                               "recovered": recovered, "resumed": resumed, "after": after})
+    bench.check("short cut: /admin/v1/regions said held with seconds left",
+                held.get("holdSecondsLeft") is not None and 0 < held["holdSecondsLeft"] <= hold, json.dumps(held))
+    bench.check("short cut: balancing showed paused during the cut", bool(during.get("balancingPaused")),
+                json.dumps(during)[:400])
+    bench.check("short cut: client 2 stayed in the game on node-2 through the region relay during the cut",
+                local["inGame"], json.dumps(local))
+    bench.check("short cut: client 2 is still in the game after the return", bench.living_character(2) is not None)
     bench.assert_move_probe(2, "client 2 after the short cut")
     bench.record("short-cut-client1-during", across)
     bench.check("short cut: client 1 moved again after the return", bool(recovered))
     bench.check("short cut: balancing resumed after the return", bool(resumed))
     bench.check("short cut: no lease expired", expired() == expired_before)
-    bench.check(
-        "short cut: no handover started",
-        handovers() == handovers_before,
-        f"{handovers_before} -> {handovers()}",
-    )
-    bench.check(
-        "short cut: every probe kept its owner",
-        after == before,
-        json.dumps({"before": before, "after": after}),
-    )
-    bench.check(
-        "short cut: no region node fenced",
-        not any(_lines(bench, name, FENCE) for name in REGION_NODES),
-    )
+    bench.check("short cut: no handover started", handovers() == handovers_before,
+                f"{handovers_before} -> {handovers()}")
+    bench.check("short cut: every probe kept its owner", after == before, json.dumps({"before": before, "after": after}))
+    bench.check("short cut: no region node fenced", not any(_lines(bench, name, FENCE) for name in REGION_NODES))
 
     # 2. Flapping: four 3 s cuts, 3 s apart.
     time.sleep(35)
@@ -345,19 +234,11 @@ def p2_region_link_loss(bench) -> None:
         time.sleep(3)
     time.sleep(15)
     flaps = owners()
-    bench.check(
-        "flapping: no lease expired and every probe kept its owner",
-        expired() == expired_before and flaps == before,
-        json.dumps(flaps),
-    )
-    bench.check(
-        "flapping: both clients are still in the game",
-        all(bench.living_character(c) is not None for c in (1, 2)),
-    )
-    bench.check(
-        "flapping: no region node fenced",
-        not any(_lines(bench, name, FENCE) for name in REGION_NODES),
-    )
+    bench.check("flapping: no lease expired and every probe kept its owner",
+                expired() == expired_before and flaps == before, json.dumps(flaps))
+    bench.check("flapping: both clients are still in the game",
+                all(bench.living_character(c) is not None for c in (1, 2)))
+    bench.check("flapping: no region node fenced", not any(_lines(bench, name, FENCE) for name in REGION_NODES))
 
     # 3. A cut 0.3 s into a cross-region handover node-1 -> node-2 of a 3,000-block grid.
     time.sleep(35)
@@ -367,12 +248,8 @@ def p2_region_link_loss(bench) -> None:
 
     def hand():
         try:
-            answers["ok"] = bench.cluster.post(
-                _handover_url(
-                    bench, partition, clientless=True, source="node-1", target="node-2"
-                ),
-                timeout=300,
-            )
+            answers["ok"] = bench.cluster.post(_handover_url(bench, partition, clientless=True, source="node-1",
+                                                             target="node-2"), timeout=300)
         except ClusterError as error:
             answers["error"] = str(error)
 
@@ -397,138 +274,63 @@ def p2_region_link_loss(bench) -> None:
         if len(live) > 1:
             doubled.append({"atS": round(time.time() - returned, 2), "places": live})
         elif len(seen) > 1:
-            frozen_doubles.append(
-                {"atS": round(time.time() - returned, 2), "copies": seen}
-            )
+            frozen_doubles.append({"atS": round(time.time() - returned, 2), "copies": seen})
         if time.time() - returned > 320:
             break
         time.sleep(0.1)
     worker.join(1)
-    wait_until(
-        lambda: link().get("state") == "up" or None,
-        60,
-        "the window to close after the handover cut",
-    )
+    wait_until(lambda: link().get("state") == "up" or None, 60, "the window to close after the handover cut")
     time.sleep(10)
     big_places = bench.entity_owner(bench.diag("entities"), big)
     # The precise form: the target never imports a transfer whose source the Gateway thawed.
-    thawed = {
-        line.split("transferId=")[1].split()[0]
-        for line in _lines(
-            bench, "gateway", rf"partition={partition} state=source-thawed"
-        )
-    }
-    imported = sorted(
-        {
-            transfer
-            for transfer in thawed
-            if _lines(
-                bench,
-                "node-2",
-                rf"handover_phase transferId={transfer} .*phase=import_activate",
-            )
-        }
-    )
+    thawed = {line.split("transferId=")[1].split()[0]
+              for line in _lines(bench, "gateway", rf"partition={partition} state=source-thawed")}
+    imported = sorted({transfer for transfer in thawed
+                       if _lines(bench, "node-2", rf"handover_phase transferId={transfer} .*phase=import_activate")})
     # How long the frozen double was seen (poll every ~0.1 s plus a /diag round trip), and, per aborted transfer,
     # the target's discard against the source's thaw: the discard must come first, unless it was a no-op (the
     # prepare-import never reached the target, which the Gateway fenced before the thaw).
-    frozen_span = (
-        round(frozen_doubles[-1]["atS"] - frozen_doubles[0]["atS"], 2)
-        if frozen_doubles
-        else None
-    )
+    frozen_span = (round(frozen_doubles[-1]["atS"] - frozen_doubles[0]["atS"], 2) if frozen_doubles else None)
     phase = rf"handover_phase transferId=\S+ partition={partition} .*phase="
-    order = discard_vs_thaw(
-        _lines(bench, "node-2", phase + "discard"),
-        _lines(bench, "node-1", phase + "thaw"),
-    )
-    bench.record(
-        "handover-cut",
-        {
-            "answers": answers,
-            "places": big_places,
-            "polls": polls,
-            "doubled": doubled,
-            "frozenDoubles": frozen_doubles,
-            "frozenDoubleSeenS": frozen_span,
-            "frozenDoublePolls": len(frozen_doubles),
-            "discardVsThaw": order,
-            "thawedTransfers": sorted(thawed),
-            "importedAfterThaw": imported,
-        },
-    )
-    bench.check(
-        "cut during a cross-region handover: the grid has exactly one owner afterwards",
-        len(big_places) == 1,
-        json.dumps(big_places),
-    )
-    bench.check(
-        "cut during a cross-region handover: never two live owners while the link returned"
-        f" ({polls} polls over 40 s)",
-        not doubled,
-        json.dumps(doubled)[:400],
-    )
-    bench.check(
-        "cut during a cross-region handover: every aborted import was discarded before the source thawed",
-        all(row["discardBeforeThawMs"] >= 0 or row["noop"] for row in order),
-        json.dumps(order),
-    )
-    bench.check(
-        "cut during a cross-region handover: the target imported no transfer whose source was thawed",
-        not imported,
-        json.dumps(imported),
-    )
+    order = discard_vs_thaw(_lines(bench, "node-2", phase + "discard"), _lines(bench, "node-1", phase + "thaw"))
+    bench.record("handover-cut", {"answers": answers, "places": big_places, "polls": polls, "doubled": doubled,
+                                  "frozenDoubles": frozen_doubles, "frozenDoubleSeenS": frozen_span,
+                                  "frozenDoublePolls": len(frozen_doubles), "discardVsThaw": order,
+                                  "thawedTransfers": sorted(thawed), "importedAfterThaw": imported})
+    bench.check("cut during a cross-region handover: the grid has exactly one owner afterwards", len(big_places) == 1,
+                json.dumps(big_places))
+    bench.check("cut during a cross-region handover: never two live owners while the link returned"
+                f" ({polls} polls over 40 s)", not doubled, json.dumps(doubled)[:400])
+    bench.check("cut during a cross-region handover: every aborted import was discarded before the source thawed",
+                all(row["discardBeforeThawMs"] >= 0 or row["noop"] for row in order), json.dumps(order))
+    bench.check("cut during a cross-region handover: the target imported no transfer whose source was thawed",
+                not imported, json.dumps(imported))
 
     # 4. Long cut, past the window. The region's partitions need a copy of their newest save on the main host first.
     time.sleep(35)
     region_partitions = {name: place(probes[name])[1] for name in REGION_NODES}
     for name, region_partition in region_partitions.items():
-        bench.cluster.node(
-            name, f"/save-capture?partition={region_partition}", method="POST"
-        )
+        bench.cluster.node(name, f"/save-capture?partition={region_partition}", method="POST")
 
     def main_copy(region_partition):
-        newest = bench.cluster.get(
-            f"/registry/saves/newest?partition={region_partition}"
-        )
+        newest = bench.cluster.get(f"/registry/saves/newest?partition={region_partition}")
         holders = set((newest or {}).get("LocationHolders", {}).values())
         return newest if holders & {"node-1", "wa-1"} else None
 
-    copies = {
-        p: wait_until(
-            lambda p=p: main_copy(p), 180, f"a main-host copy of partition {p}"
-        )
-        for p in region_partitions.values()
-    }
-    bench.record(
-        "main-copies", {p: c.get("LocationHolders") for p, c in copies.items()}
-    )
+    copies = {p: wait_until(lambda p=p: main_copy(p), 180, f"a main-host copy of partition {p}")
+              for p in region_partitions.values()}
+    bench.record("main-copies", {p: c.get("LocationHolders") for p, c in copies.items()})
     started = time.time()
     cut(True)
     left: dict = {}
-    watcher = threading.Thread(
-        target=lambda: left.update(leave_times(bench, (1, 2), started, 300)),
-        daemon=True,
-    )
+    watcher = threading.Thread(target=lambda: left.update(leave_times(bench, (1, 2), started, 300)), daemon=True)
     watcher.start()
     try:
-        wait_until(
-            lambda: link().get("state") == "lost" or None,
-            30 + hold + 60,
-            "the window to run out",
-        )
+        wait_until(lambda: link().get("state") == "lost" or None, 30 + hold + 60, "the window to run out")
         timings["long.lostAfterS"] = round(time.time() - started, 1)
-        recovered = wait_until(
-            lambda: (
-                lambda o: (
-                    o
-                    if all(o.get(n) and o[n][0] == "node-1" for n in REGION_NODES)
-                    else None
-                )
-            )({n: place(probes[n]) for n in REGION_NODES}),
-            240,
-            "node-1 to recover the region probes",
-        )
+        recovered = wait_until(lambda: (lambda o: o if all(o.get(n) and o[n][0] == "node-1" for n in REGION_NODES)
+                                        else None)({n: place(probes[n]) for n in REGION_NODES}), 240,
+                               "node-1 to recover the region probes")
         timings["long.recoveredAfterS"] = round(time.time() - started, 1)
         states = registry_states()
         watcher.join(320)
@@ -537,52 +339,24 @@ def p2_region_link_loss(bench) -> None:
     finally:
         cut(False)
         timings["long.cutS"] = round(time.time() - started, 1)
-    fenced = wait_until(
-        lambda: all(_lines(bench, name, FENCE) for name in REGION_NODES) or None,
-        120,
-        "the region nodes to fence after the late return",
-    )
+    fenced = wait_until(lambda: all(_lines(bench, name, FENCE) for name in REGION_NODES) or None, 120,
+                        "the region nodes to fence after the late return")
     time.sleep(10)
-    final = {
-        name: bench.entity_owner(bench.diag("entities"), grid)
-        for name, grid in probes.items()
-    }
-    bench.record(
-        "long-cut",
-        {"recovered": recovered, "states": states, "final": final, "link": link()},
-    )
-    bench.check(
-        "long cut: the window ran out (state lost)",
-        "long.lostAfterS" in timings,
-        json.dumps(timings),
-    )
-    bench.check(
-        "long cut: the region nodes were declared Dead",
-        all(states.get(name) not in ("Active", "0") for name in REGION_NODES),
-        json.dumps(states),
-    )
-    bench.check(
-        "long cut: node-1 recovered the region probes from saves",
-        bool(recovered),
-        json.dumps(recovered),
-    )
+    final = {name: bench.entity_owner(bench.diag("entities"), grid) for name, grid in probes.items()}
+    bench.record("long-cut", {"recovered": recovered, "states": states, "final": final, "link": link()})
+    bench.check("long cut: the window ran out (state lost)", "long.lostAfterS" in timings, json.dumps(timings))
+    bench.check("long cut: the region nodes were declared Dead",
+                all(states.get(name) not in ("Active", "0") for name in REGION_NODES), json.dumps(states))
+    bench.check("long cut: node-1 recovered the region probes from saves", bool(recovered), json.dumps(recovered))
     bench.check("long cut: both clients left the game", bool(gone))
-    bench.check(
-        "long cut: the region nodes fenced on their late heartbeat", bool(fenced)
-    )
-    bench.check(
-        "long cut: every probe has exactly one owner afterwards",
-        all(len(rows) == 1 for rows in final.values()),
-        json.dumps(final),
-    )
+    bench.check("long cut: the region nodes fenced on their late heartbeat", bool(fenced))
+    bench.check("long cut: every probe has exactly one owner afterwards",
+                all(len(rows) == 1 for rows in final.values()), json.dumps(final))
     # Client 2 rejoins, now through the main relay.
     rejoin = time.time()
     bench.kill_client(2)
     bench.start_client(2, remote_port=24159)
-    bench.check(
-        "long cut: client 2 rejoined through the main relay",
-        bool(bench.wait_spawned(2)),
-    )
+    bench.check("long cut: client 2 rejoined through the main relay", bool(bench.wait_spawned(2)))
     timings["long.rejoinS"] = round(time.time() - rejoin, 1)
     bench.record("timings", timings)
     print(json.dumps(timings, indent=1))
@@ -592,9 +366,6 @@ def p2_region_link_loss(bench) -> None:
 p2_region_link_loss.regular_nodes = 3
 
 SCENARIOS_REGION_LINK_LOSS = {
-    "P2-REGION-LINK-LOSS": (
-        p2_region_link_loss,
-        "SE-2199: a real cut of the region link with players on both relays (SE-2197)",
-        "2",
-    ),
+    "P2-REGION-LINK-LOSS": (p2_region_link_loss,
+                            "SE-2199: a real cut of the region link with players on both relays (SE-2197)", "2"),
 }

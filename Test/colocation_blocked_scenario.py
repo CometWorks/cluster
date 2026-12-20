@@ -45,9 +45,7 @@ RECOVER_SECONDS = 30
 
 
 def gateway_lines(bench, pattern: str) -> list[str]:
-    text = (bench.cluster.config.root / "gateway.log").read_text(
-        encoding="utf-8", errors="replace"
-    )
+    text = (bench.cluster.config.root / "gateway.log").read_text(encoding="utf-8", errors="replace")
     return [line for line in text.splitlines() if re.search(pattern, line)]
 
 
@@ -55,9 +53,7 @@ def owner_of(bench, grid: int) -> str | None:
     """The node holding the grid. By the entity: a handover that co-locates merges its partition into the neighbor's."""
     for node in NODES:
         try:
-            if bench.cluster.node(node, f"/partition-of?entity={grid}").get(
-                "partition"
-            ):
+            if bench.cluster.node(node, f"/partition-of?entity={grid}").get("partition"):
                 return node
         except (ClusterError, OSError):
             pass
@@ -66,9 +62,7 @@ def owner_of(bench, grid: int) -> str | None:
 
 def antenna_entry(bench, node: str, grid: int) -> dict | None:
     graph = bench.cluster.node(node, "/cluster/antenna-graph")
-    return next(
-        (e for e in graph.get("entries", []) if e.get("GridEntityId") == grid), None
-    )
+    return next((e for e in graph.get("entries", []) if e.get("GridEntityId") == grid), None)
 
 
 def run(bench) -> None:
@@ -96,9 +90,7 @@ def run(bench) -> None:
     here = api.get_character()["position"]
     cluster.post("/automatic/pause")
     spawned = cluster.node(
-        other,
-        f"/rich-test-spawn?kind=antennaship&x={here[0] + 300}&y={here[1]}&z={here[2]}",
-        "POST",
+        other, f"/rich-test-spawn?kind=antennaship&x={here[0] + 300}&y={here[1]}&z={here[2]}", "POST"
     )
     bench.record("ship", spawned)
     grid = spawned["grids"][0]["grid"]
@@ -110,11 +102,7 @@ def run(bench) -> None:
     try:
         # Both sides blocked: the incident.
         incident = r"INCIDENT: co-location involving partition \d+"
-        wait_until(
-            lambda: gateway_lines(bench, incident),
-            240,
-            "the blocked-on-both-sides incident",
-        )
+        wait_until(lambda: gateway_lines(bench, incident), 240, "the blocked-on-both-sides incident")
         first = time.time()
         blocked = cluster.get("/registry/handover-blocked")
         bench.record("handover-blocked", blocked)
@@ -126,17 +114,11 @@ def run(bench) -> None:
         )
         alarm = r"ALARM: co-location involving partition \d+ .*has been blocked on both sides"
         if not RED:
-            alarmed = wait_until(
-                lambda: gateway_lines(bench, alarm), 60, "the co-location ALARM"
-            )
+            alarmed = wait_until(lambda: gateway_lines(bench, alarm), 60, "the co-location ALARM")
             bench.record("alarm.txt", "\n".join(alarmed))
-            bench.check(
-                "the ALARM names the client", "clients 1" in alarmed[0], alarmed[0]
-            )
+            bench.check("the ALARM names the client", "clients 1" in alarmed[0], alarmed[0])
             hidden = wait_until(
-                lambda: (antenna_entry(bench, home, grid) or {}).get(
-                    "colocationHidden"
-                ),
+                lambda: (antenna_entry(bench, home, grid) or {}).get("colocationHidden"),
                 30,
                 "the ship's proxy hidden on the client's node",
             )
@@ -152,28 +134,18 @@ def run(bench) -> None:
         window = time.time() - first
         incidents = gateway_lines(bench, incident)
         alarms = gateway_lines(bench, alarm)
-        releases = gateway_lines(
-            bench, r"handover backoff released .*by=co-location-blocked retry"
-        )
+        releases = gateway_lines(bench, r"handover backoff released .*by=co-location-blocked retry")
         bench.record("incidents.txt", "\n".join(incidents))
         bench.record("releases.txt", "\n".join(releases))
         rate = len(incidents) / max(window, 1)
         if RED:
             bench.check(
-                f"RED: INCIDENT every pass ({len(incidents)} lines in {window:.0f} s)",
-                rate >= 0.75,
-                f"{rate:.2f}/s",
+                f"RED: INCIDENT every pass ({len(incidents)} lines in {window:.0f} s)", rate >= 0.75, f"{rate:.2f}/s"
             )
-            bench.check(
-                "RED: no ALARM and no retry",
-                not alarms and not releases,
-                f"{len(alarms)} {len(releases)}",
-            )
+            bench.check("RED: no ALARM and no retry", not alarms and not releases, f"{len(alarms)} {len(releases)}")
         else:
             bench.check(
-                f"INCIDENT rate-limited ({len(incidents)} lines in {window:.0f} s)",
-                rate < 0.75,
-                f"{rate:.2f}/s",
+                f"INCIDENT rate-limited ({len(incidents)} lines in {window:.0f} s)", rate < 0.75, f"{rate:.2f}/s"
             )
             bench.check(
                 "the ship's side is retried",
@@ -187,17 +159,12 @@ def run(bench) -> None:
         try:
             # Red: wait for the old backoff to run out too, so the run reports how long it took.
             wait_until(
-                lambda: owner_of(bench, grid) == home,
-                300 if RED else RECOVER_SECONDS,
-                "the ship on the client's node",
+                lambda: owner_of(bench, grid) == home, 300 if RED else RECOVER_SECONDS, "the ship on the client's node"
             )
             recovered = time.time() - cleared
         except Exception:  # noqa: BLE001 - not recovering in time is an answer too
             recovered = None
-        bench.record(
-            "recovery",
-            {"seconds": recovered, "owner": owner_of(bench, grid), "home": home},
-        )
+        bench.record("recovery", {"seconds": recovered, "owner": owner_of(bench, grid), "home": home})
         if RED:
             bench.check(
                 f"RED: still apart {RECOVER_SECONDS} s after the residual cleared",
@@ -211,9 +178,7 @@ def run(bench) -> None:
                 f"recovered in {recovered}",
             )
             entry = wait_until(
-                lambda: (e := antenna_entry(bench, home, grid))
-                and not e.get("colocationHidden")
-                and e,
+                lambda: (e := antenna_entry(bench, home, grid)) and not e.get("colocationHidden") and e,
                 30,
                 "the ship's antenna local on the client's node",
             )
@@ -221,8 +186,7 @@ def run(bench) -> None:
             result = node_self_test(bench, "antenna-colocation-hide", node=home)
             bench.check(
                 "node self-test section `antenna-colocation-hide` passes",
-                bool(result.get("ok"))
-                and "antenna-colocation-hide" in (result.get("ran") or []),
+                bool(result.get("ok")) and "antenna-colocation-hide" in (result.get("ran") or []),
                 json.dumps(result)[:400],
             )
             bench.check(
@@ -251,32 +215,16 @@ run.regular_nodes = 2
 
 
 def main() -> int:
-    label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-coloc-blocked") + (
-        "-red" if RED else ""
-    )
+    label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-coloc-blocked") + ("-red" if RED else "")
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
     outcome = bench_module.run_scenario(
-        run,
-        "P3-COLOC-BLOCKED",
-        "SE-2294: co-location blocked on both sides next to a client",
-        "3",
-        results,
+        run, "P3-COLOC-BLOCKED", "SE-2294: co-location blocked on both sides next to a client", "3", results
     )
-    print(
-        json.dumps(
-            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
-        )
-    )
-    print(
-        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
-    )
+    print(json.dumps({"passed": outcome.passed, "error": outcome.error, "results": str(results)}))
+    print(f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed")
     for item in outcome.checks:
-        print(
-            ("ok     " if item.passed else "FAILED ")
-            + item.label
-            + (f" - {item.detail}" if item.detail else "")
-        )
+        print(("ok     " if item.passed else "FAILED ") + item.label + (f" - {item.detail}" if item.detail else ""))
     print("PASS" if outcome.passed else "FAIL")
     return 0 if outcome.passed else 1
 

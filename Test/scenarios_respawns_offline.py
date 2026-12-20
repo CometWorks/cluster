@@ -33,68 +33,31 @@ ROLES = ("node-1", "node-2", "wa-1")
 
 def _point(origin: str, entity: int, name: str) -> dict:
     # ~440 bytes of JSON a point, a little over the live ~360.
-    return {
-        "Origin": origin,
-        "RespawnEntityId": entity,
-        "GridEntityId": entity - 1,
-        "PartitionId": 1869,
-        "Generation": 1,
-        "Name": f"SE-1869 {name} " + "x" * 150,
-        "OwnerIdentityId": 0,
-        "ShareMode": 2,
-        "Working": True,
-        "SpawnWithoutOxygen": True,
-        "SetFactionToSpawnee": False,
-        "OxygenLevel": 0.5,
-        "X": 1000.0,
-        "Y": 2000.0,
-        "Z": 3000.0,
-    }
+    return {"Origin": origin, "RespawnEntityId": entity, "GridEntityId": entity - 1, "PartitionId": 1869,
+            "Generation": 1, "Name": f"SE-1869 {name} " + "x" * 150, "OwnerIdentityId": 0, "ShareMode": 2,
+            "Working": True, "SpawnWithoutOxygen": True, "SetFactionToSpawnee": False, "OxygenLevel": 0.5,
+            "X": 1000.0, "Y": 2000.0, "Z": 3000.0}
 
 
 def _offline(bench, count: int) -> None:
-    points = json.dumps(
-        [_point("offline:test", OFFLINE_BASE, "offline medbay")] if count else []
-    )
-    bench.record(
-        f"offline-{count}",
-        _post(
-            bench,
-            "wa-1",
-            "/respawn-test-offline-points?" + _q(points=points, copies=max(count, 1)),
-        ),
-    )
+    points = json.dumps([_point("offline:test", OFFLINE_BASE, "offline medbay")] if count else [])
+    bench.record(f"offline-{count}", _post(bench, "wa-1", "/respawn-test-offline-points?"
+                                           + _q(points=points, copies=max(count, 1))))
 
 
 def _live(bench, seconds: float) -> None:
     # Two points, each LIVE_OVERRIDES times: the first over the lowest offline ids, the second on ids of its own.
-    points = json.dumps(
-        [
-            _point("node-1", OFFLINE_BASE, "live over offline"),
-            _point("node-1", LIVE_BASE, "live medbay"),
-        ]
-        if seconds
-        else []
-    )
-    bench.record(
-        f"live-{seconds}",
-        _post(
-            bench,
-            "node-1",
-            "/respawn-test-raw-points?"
-            + _q(points=points, seconds=seconds, copies=LIVE_OVERRIDES, moving="true"),
-        ),
-    )
+    points = json.dumps([_point("node-1", OFFLINE_BASE, "live over offline"),
+                         _point("node-1", LIVE_BASE, "live medbay")] if seconds else [])
+    bench.record(f"live-{seconds}", _post(bench, "node-1", "/respawn-test-raw-points?"
+                                          + _q(points=points, seconds=seconds, copies=LIVE_OVERRIDES, moving="true")))
 
 
 def _origins(bench, node_id: str) -> dict[int, str]:
     points = (_try(bench, node_id, "/respawn-points") or {}).get("points") or []
-    return {
-        p["RespawnEntityId"]: p["Origin"]
-        for p in points
-        if OFFLINE_BASE <= p["RespawnEntityId"] < OFFLINE_BASE + OFFLINE_COUNT
-        or LIVE_BASE <= p["RespawnEntityId"] < LIVE_BASE + LIVE_OVERRIDES
-    }
+    return {p["RespawnEntityId"]: p["Origin"] for p in points
+            if OFFLINE_BASE <= p["RespawnEntityId"] < OFFLINE_BASE + OFFLINE_COUNT
+            or LIVE_BASE <= p["RespawnEntityId"] < LIVE_BASE + LIVE_OVERRIDES}
 
 
 def _expected(offline_count: int, live: bool) -> dict[int, str]:
@@ -112,21 +75,11 @@ def _converge(bench, label: str, want: dict[int, str]) -> None:
         for node_id in ROLES:
             seen[node_id] = _origins(bench, node_id)
         return all(seen[n] == want for n in ROLES) or None
-
     ok = _poll(done, CONVERGE_TIMEOUT)
-    summary = {
-        n: {
-            "count": len(seen[n]),
-            "live": sum(1 for o in seen[n].values() if o == "node-1"),
-        }
-        for n in seen
-    }
+    summary = {n: {"count": len(seen[n]), "live": sum(1 for o in seen[n].values() if o == "node-1")} for n in seen}
     bench.record(f"converge-{label}", summary)
-    bench.check(
-        f"{label}: every role has {len(want)} test points, the live ones winning per id",
-        ok is not None,
-        json.dumps(summary),
-    )
+    bench.check(f"{label}: every role has {len(want)} test points, the live ones winning per id", ok is not None,
+                json.dumps(summary))
 
 
 def _subsystems(bench) -> dict[str, dict]:
@@ -136,10 +89,7 @@ def _subsystems(bench) -> dict[str, dict]:
 
 def _measure(bench, label: str) -> dict:
     """Publishes and bytes per publish of respawns and respawns-offline at the WA over WINDOW_SECONDS."""
-    stats = {
-        name: {"publishes": 0, "bytes": 0, "maxBytes": 0}
-        for name in ("respawns", "respawns-offline")
-    }
+    stats = {name: {"publishes": 0, "bytes": 0, "maxBytes": 0} for name in ("respawns", "respawns-offline")}
     last = _subsystems(bench)
     started = time.time()
     payloads: dict[str, str] = {}
@@ -149,9 +99,7 @@ def _measure(bench, label: str) -> dict:
         for name, row in stats.items():
             if name not in now:
                 continue
-            published = now[name]["sequence"] - (last.get(name) or {}).get(
-                "sequence", 0
-            )
+            published = now[name]["sequence"] - (last.get(name) or {}).get("sequence", 0)
             if published > 0:
                 size = len(now[name]["payload"].encode())
                 row["publishes"] += published
@@ -162,19 +110,12 @@ def _measure(bench, label: str) -> dict:
     elapsed = time.time() - started
     for row in stats.values():
         row["perMinute"] = round(row["publishes"] * 60 / elapsed, 1)
-        row["bytesPerPublish"] = (
-            round(row["bytes"] / row["publishes"]) if row["publishes"] else 0
-        )
+        row["bytesPerPublish"] = round(row["bytes"] / row["publishes"]) if row["publishes"] else 0
         row["kbPerMinute"] = round(row["bytes"] * 60 / elapsed / 1024, 1)
         row["seconds"] = round(elapsed, 1)
-    live = (
-        payloads.get("respawns") or (last.get("respawns") or {}).get("payload") or "{}"
-    )
+    live = payloads.get("respawns") or (last.get("respawns") or {}).get("payload") or "{}"
     stats["respawns"]["offlinePointsInPayload"] = sum(
-        1
-        for p in json.loads(live).get("Points") or []
-        if str(p.get("Origin", "")).startswith("offline:")
-    )
+        1 for p in json.loads(live).get("Points") or [] if str(p.get("Origin", "")).startswith("offline:"))
     bench.record(f"publish-{label}", stats)
     return stats
 
@@ -182,62 +123,35 @@ def _measure(bench, label: str) -> dict:
 def p2_wa_respawns_offline(bench) -> None:
     """The offline respawn points travel on their own subsystem, published only when they change."""
     _wa_cluster(bench)
-    bench.record(
-        "config",
-        bench.cluster.handover_config(
-            {"respawns.motionPublishSeconds": str(MOTION_SECONDS)}
-        ),
-    )
+    bench.record("config", bench.cluster.handover_config({"respawns.motionPublishSeconds": str(MOTION_SECONDS)}))
     _offline(bench, OFFLINE_COUNT)
     _live(bench, 600)
     _converge(bench, "merged", _expected(OFFLINE_COUNT, True))
 
     stats = _measure(bench, "steady")
     live, offline = stats["respawns"], stats["respawns-offline"]
-    bench.check(
-        "respawns went out while node-1's medbays moved",
-        live["publishes"] > 0,
-        json.dumps(live),
-    )
-    bench.check(
-        "respawns carries no offline point",
-        live["offlinePointsInPayload"] == 0,
-        json.dumps(live),
-    )
-    bench.check(
-        "respawns-offline was not republished while the offline points stayed the same",
-        offline["publishes"] == 0,
-        json.dumps(offline),
-    )
+    bench.check("respawns went out while node-1's medbays moved", live["publishes"] > 0, json.dumps(live))
+    bench.check("respawns carries no offline point", live["offlinePointsInPayload"] == 0, json.dumps(live))
+    bench.check("respawns-offline was not republished while the offline points stayed the same",
+                offline["publishes"] == 0, json.dumps(offline))
     snapshot = (_subsystems(bench).get("respawns-offline") or {}).get("payload") or "{}"
     count = len(json.loads(snapshot).get("Points") or [])
-    bench.check(
-        f"respawns-offline holds the {OFFLINE_COUNT} offline points",
-        count == OFFLINE_COUNT,
-        str(count),
-    )
+    bench.check(f"respawns-offline holds the {OFFLINE_COUNT} offline points", count == OFFLINE_COUNT, str(count))
 
     before = (_subsystems(bench).get("respawns-offline") or {}).get("sequence", 0)
     _offline(bench, OFFLINE_COUNT - OFFLINE_REMOVED)
-    _converge(
-        bench, "offline-changed", _expected(OFFLINE_COUNT - OFFLINE_REMOVED, True)
-    )
+    _converge(bench, "offline-changed", _expected(OFFLINE_COUNT - OFFLINE_REMOVED, True))
     after = (_subsystems(bench).get("respawns-offline") or {}).get("sequence", 0)
     bench.record("offline-change-publishes", after - before)
-    bench.check(
-        "a change of the offline points went out once on respawns-offline",
-        after - before == 1,
-        f"{before} -> {after}",
-    )
+    bench.check("a change of the offline points went out once on respawns-offline", after - before == 1,
+                f"{before} -> {after}")
 
     _live(bench, 0)
     _converge(bench, "live-gone", _expected(OFFLINE_COUNT - OFFLINE_REMOVED, False))
     _offline(bench, 0)
     _converge(bench, "cleared", {})
-    bench.exercised(
-        route=f"WA {OFFLINE_COUNT} offline points + node-1 {LIVE_COUNT} moving medbays, "
-        f"respawns.motionPublishSeconds {MOTION_SECONDS}"
-    )
+    bench.exercised(route=f"WA {OFFLINE_COUNT} offline points + node-1 {LIVE_COUNT} moving medbays, "
+                          f"respawns.motionPublishSeconds {MOTION_SECONDS}")
 
 
 SCENARIOS_RESPAWNS_OFFLINE = {

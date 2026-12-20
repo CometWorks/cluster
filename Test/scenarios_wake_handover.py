@@ -28,9 +28,7 @@ SLICE_GAP_MS = 1000
 GRIDS = 8
 BASE = 2_100_000.0
 SPACING = 60.0  # one partition: well inside the merge distance
-DEMANDER_AT = (
-    -1500.0
-)  # inside the 3 km merge distance of the first grid, no overlap: a "merge" wake
+DEMANDER_AT = -1500.0  # inside the 3 km merge distance of the first grid, no overlap: a "merge" wake
 STAMP = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+)")
 
 
@@ -41,30 +39,19 @@ def _offline_row(bench, entity: int) -> dict | None:
 
 def _stamp(line: str) -> datetime | None:
     match = STAMP.match(line)
-    return (
-        datetime.strptime(match.group(1)[:23], "%Y-%m-%d %H:%M:%S.%f")
-        if match
-        else None
-    )
+    return datetime.strptime(match.group(1)[:23], "%Y-%m-%d %H:%M:%S.%f") if match else None
 
 
 def p2_off_wake_handover(bench) -> None:
     env = bench.cluster.config.node_env_by_id
     for node in ("node-1", "node-2"):
-        env[node] = {
-            **env.get(node, {}),
-            "CLUSTER_TEST_STAGED_SLICE_GAP_MS": str(SLICE_GAP_MS),
-        }
+        env[node] = {**env.get(node, {}), "CLUSTER_TEST_STAGED_SLICE_GAP_MS": str(SLICE_GAP_MS)}
     bench.start_cluster()
     bench.quiesce()
     bench.record(
         "config-fixture",
         bench.cluster.handover_config(
-            {
-                "recovery.mode": "staged",
-                "recovery.activatePerFrame": "1",
-                "offline.wakeOverloadRatio": "0.01",
-            }
+            {"recovery.mode": "staged", "recovery.activatePerFrame": "1", "offline.wakeOverloadRatio": "0.01"}
         ),
     )
 
@@ -73,42 +60,26 @@ def p2_off_wake_handover(bench) -> None:
     bench.record(
         "config-offline",
         bench.cluster.handover_config(
-            {
-                "offline.enabled": "true",
-                "offline.minOnlineSeconds": "0",
-                "offline.graceSeconds": "0",
-            }
+            {"offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0"}
         ),
     )
     went = _poll(lambda: _offline_row(bench, grids[0]), 90)
-    bench.record(
-        "config-online", bench.cluster.handover_config({"offline.enabled": "false"})
-    )
+    bench.record("config-online", bench.cluster.handover_config({"offline.enabled": "false"}))
     if not went:
         raise ClusterError("the grids did not go offline")
     partition = went["Partition"]
     missing = [grid for grid in grids if grid not in (went.get("Members") or [])]
     if missing:
-        raise ClusterError(
-            f"the grids went offline in more than one partition: {missing} not in {partition}"
-        )
+        raise ClusterError(f"the grids went offline in more than one partition: {missing} not in {partition}")
 
     demander = bench.cluster.node(
-        "node-1",
-        f"/trash-test-spawn?x={BASE + DEMANDER_AT}&y=0&z=0&static=false&blocks=1000&spin=0.3",
-        "POST",
+        "node-1", f"/trash-test-spawn?x={BASE + DEMANDER_AT}&y=0&z=0&static=false&blocks=1000&spin=0.3", "POST"
     )["grid"]
-    bench.record(
-        "fixture", {"grids": grids, "partition": partition, "demander": demander}
-    )
-    loaded_pattern = (
-        rf"recovery loaded partition {partition} generation (\d+) with (\d+) members"
-    )
+    bench.record("fixture", {"grids": grids, "partition": partition, "demander": demander})
+    loaded_pattern = rf"recovery loaded partition {partition} generation (\d+) with (\d+) members"
     loaded = _poll(lambda: _lines(bench, "node-2", loaded_pattern) or None, 120)
     wakes = _lines(bench, "gateway", rf"Offline wake: partition {partition} ")
-    claimed = _lines(
-        bench, "node-2", rf"recovery claimed partition {partition} generation "
-    )
+    claimed = _lines(bench, "node-2", rf"recovery claimed partition {partition} generation ")
     bench.record("wake", {"wakes": wakes, "claimed": claimed, "loaded": loaded})
     # The condition: a wake by a node-1 partition, loaded on node-2, over several seconds of slices.
     bench.check(
@@ -137,19 +108,11 @@ def p2_off_wake_handover(bench) -> None:
         str({entity: _where(bench, entity)[0] for entity in [demander, *grids]}),
     )
 
-    mismatch = _lines(
-        bench,
-        "node-2",
-        r"Transfer generation does not match local partition generation",
-    )
+    mismatch = _lines(bench, "node-2", r"Transfer generation does not match local partition generation")
     unknown = _lines(bench, "node-2", r"Unknown transfer")
     failed = _lines(bench, "gateway", rf"Partition {partition} handover has failed")
     fenced = _lines(bench, "node-2", rf"save registration fenced: {partition}$")
-    refused = _lines(
-        bench,
-        "gateway",
-        rf"partition={partition} state=aborted reason=registry-apply-pending",
-    )
+    refused = _lines(bench, "gateway", rf"partition={partition} state=aborted reason=registry-apply-pending")
     bench.record(
         "outcome",
         {
@@ -165,16 +128,10 @@ def p2_off_wake_handover(bench) -> None:
         bool(loaded) and int(re.search(loaded_pattern, loaded[0]).group(2)) == GRIDS,
         str(loaded[:1]),
     )
-    bench.check(
-        "no capture refused for a generation mismatch", not mismatch, str(mismatch[:2])
-    )
+    bench.check("no capture refused for a generation mismatch", not mismatch, str(mismatch[:2]))
     bench.check("no thaw of an unknown transfer", not unknown, str(unknown[:2]))
-    bench.check(
-        "no failed handover attempt of the woken partition", not failed, str(failed[:2])
-    )
-    bench.check(
-        "no save of the half-loaded partition fenced", not fenced, str(fenced[:2])
-    )
+    bench.check("no failed handover attempt of the woken partition", not failed, str(failed[:2]))
+    bench.check("no save of the half-loaded partition fenced", not fenced, str(fenced[:2]))
     bench.exercised(
         partition=partition,
         grids=GRIDS,

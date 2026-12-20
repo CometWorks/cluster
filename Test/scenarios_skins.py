@@ -31,27 +31,14 @@ OTHER = "Rusty_Armor"
 
 
 def _kit(api) -> dict:
-    return wait_until(
-        lambda: next(
-            iter(
-                api.find_nearby_blocks(
-                    block_type="SurvivalKit", max_distance=100, limit=1
-                )
-            ),
-            None,
-        ),
-        120,
-        "a replicated survival kit near the client",
-    )
+    return wait_until(lambda: next(iter(api.find_nearby_blocks(block_type="SurvivalKit", max_distance=100, limit=1)), None),
+                      120, "a replicated survival kit near the client")
 
 
 def _paint(bench, api, kit: dict, label: str) -> dict:
     """Paint the kit with a fresh colour and OWNED; the node's block once the colour has arrived."""
     hsv = (round(random.uniform(0.05, 0.95), 3), 0.3, 0.2)
-    bench.record(
-        f"paint-{label}",
-        api.character_grid_event(kit["gridId"], tuple(kit["min"]), hsv=hsv, skin=OWNED),
-    )
+    bench.record(f"paint-{label}", api.character_grid_event(kit["gridId"], tuple(kit["min"]), hsv=hsv, skin=OWNED))
     x, y, z = kit["min"]
     path = f"/test-block-skin?gridId={kit['gridId']}&x={x}&y={y}&z={z}"
     block: dict = {}
@@ -67,11 +54,7 @@ def _paint(bench, api, kit: dict, label: str) -> dict:
     except ClusterError:
         arrived = False
     bench.record(f"block-{label}", block)
-    bench.check(
-        f"{label}: the paint reached node-1 (colour)",
-        arrived,
-        json.dumps({"hsv": hsv, "block": block}),
-    )
+    bench.check(f"{label}: the paint reached node-1 (colour)", arrived, json.dumps({"hsv": hsv, "block": block}))
     return block
 
 
@@ -83,72 +66,34 @@ def p1_skins(bench) -> None:
 
     pattern = rf"skins_check client={CLIENT_ID} "
     before = len(_lines(bench, "node-1", pattern))
-    bench.record(
-        "request",
-        bench.cluster.node(
-            "node-1", f"/test-skin-request?steamId={CLIENT_ID}&text=SE-1589", "POST"
-        ),
-    )
+    bench.record("request", bench.cluster.node("node-1", f"/test-skin-request?steamId={CLIENT_ID}&text=SE-1589", "POST"))
     try:
-        wait_until(
-            lambda: len(_lines(bench, "node-1", pattern)) > before,
-            30,
-            "node-1's skins_check line",
-        )
+        wait_until(lambda: len(_lines(bench, "node-1", pattern)) > before, 30, "node-1's skins_check line")
     except ClusterError:
         pass
     checked = _lines(bench, "node-1", pattern)[before:]
-    ignored = _lines(
-        bench, "node-1", rf"game_inventory_check_ignored client={CLIENT_ID}"
-    )
+    ignored = _lines(bench, "node-1", rf"game_inventory_check_ignored client={CLIENT_ID}")
     bench.record("skins-check", {"checked": checked, "ignored": ignored})
-    bench.check(
-        "node-1 forwards the client's inventory request to the Gateway",
-        bool(checked),
-        json.dumps({"checked": checked, "ignored": ignored}),
-    )
+    bench.check("node-1 forwards the client's inventory request to the Gateway", bool(checked),
+                json.dumps({"checked": checked, "ignored": ignored}))
 
     kit = _kit(api)
     bench.record("kit", kit)
     block = _paint(bench, api, kit, "unowned")
-    bench.check(
-        f"an unowned {OWNED} is stripped from the painted block",
-        block.get("skin") == "",
-        json.dumps(block),
-    )
+    bench.check(f"an unowned {OWNED} is stripped from the painted block", block.get("skin") == "", json.dumps(block))
 
-    bench.record(
-        "grant",
-        bench.cluster.node(
-            "node-1", f"/test-skin-grant?steamId={CLIENT_ID}&skins={OWNED}", "POST"
-        ),
-    )
+    bench.record("grant", bench.cluster.node("node-1", f"/test-skin-grant?steamId={CLIENT_ID}&skins={OWNED}", "POST"))
     block = _paint(bench, api, kit, "owned")
-    bench.check(
-        f"an owned {OWNED} stays on the painted block",
-        block.get("skin") == OWNED,
-        json.dumps(block),
-    )
-    gate = bench.cluster.node(
-        "node-1", f"/test-entitlements?steamId={CLIENT_ID}&validate={OWNED},{OTHER}"
-    )["validated"]
+    bench.check(f"an owned {OWNED} stays on the painted block", block.get("skin") == OWNED, json.dumps(block))
+    gate = bench.cluster.node("node-1", f"/test-entitlements?steamId={CLIENT_ID}&validate={OWNED},{OTHER}")["validated"]
     bench.record("validated", gate)
-    bench.check(
-        f"ValidateItem keeps {OWNED} and strips the unowned {OTHER}",
-        gate == {OWNED: OWNED, OTHER: ""},
-        json.dumps(gate),
-    )
-    bench.exercised(
-        route="node-1: Direct Transport client, inventory request through the game's handler, paint events"
-    )
+    bench.check(f"ValidateItem keeps {OWNED} and strips the unowned {OTHER}", gate == {OWNED: OWNED, OTHER: ""},
+                json.dumps(gate))
+    bench.exercised(route="node-1: Direct Transport client, inventory request through the game's handler, paint events")
 
 
 p1_skins.regular_nodes = 1
 
 SCENARIOS_SKINS = {
-    "P1-SKINS": (
-        p1_skins,
-        "SE-1589: a client's skin inventory reaches the Gateway; owned skins stay on painted blocks",
-        "1",
-    ),
+    "P1-SKINS": (p1_skins, "SE-1589: a client's skin inventory reaches the Gateway; owned skins stay on painted blocks", "1"),
 }

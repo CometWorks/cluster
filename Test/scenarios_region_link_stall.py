@@ -39,23 +39,14 @@ CUT_S = int(os.environ.get("SE2503_CUT_S", "100"))
 STALL_KILL_S = 90  # GatewayRegistry.SimulationStallKill
 LEASE_TTL_S = 10
 REGION_NODES = 4
-HOLD_AFTER_S = (
-    8  # the frame heartbeat waits this long after the return: several lease sweeps
-)
+HOLD_AFTER_S = 8  # the frame heartbeat waits this long after the return: several lease sweeps
 FAILED = r"Node control: (node-\d+) @\S+ failed holding"
-STATES = (
-    "Active",
-    "Closed",
-    "Dead",
-    "Empty",
-)  # NodeState, serialized as a number or a name
+STATES = ("Active", "Closed", "Dead", "Empty")  # NodeState, serialized as a number or a name
 
 
 def _state(row: dict | None) -> str | None:
     value = (row or {}).get("State")
-    return (
-        STATES[value] if isinstance(value, int) and 0 <= value < len(STATES) else value
-    )
+    return STATES[value] if isinstance(value, int) and 0 <= value < len(STATES) else value
 
 
 def _try(function, default=None):
@@ -82,8 +73,7 @@ def p2_region_link_leak(bench) -> None:
     and was not forgiven: the stall branch declared node-3 Dead before its frame heartbeat came. Since SE-2509 the
     liveness heartbeat carries the frame. Lifting the netem cut for a moment does not let a heartbeat through on time
     (the nodes' requests sit in 10 s timeouts), so the bench sends that one heartbeat to the Registry for each node,
-    as the 0.3.65 node sent it: liveness, no frame, with the join token. The return is the nodes' own.
-    """
+    as the 0.3.65 node sent it: liveness, no frame, with the join token. The return is the nodes' own."""
     _link_stall(bench, leak=True)
 
 
@@ -94,22 +84,15 @@ def _leak(cluster, node: str, epoch) -> str:
     token = secret.read_text().strip() if secret and secret.exists() else JOIN_TOKEN
     request = urllib.request.Request(
         f"http://{cluster.config.gateway_bind}/registry/nodes/heartbeat",
-        data=json.dumps(
-            {"Node": node, "Epoch": epoch, "Ownerships": [], "Liveness": True}
-        ).encode(),
+        data=json.dumps({"Node": node, "Epoch": epoch, "Ownerships": [], "Liveness": True}).encode(),
         method="POST",
-        headers={
-            "Authorization": "Bearer " + token,
-            "Content-Type": "application/json",
-        },
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
     )
     try:
         with urllib.request.urlopen(request, timeout=10) as response:
             response.read()
         return "ok"
-    except (
-        Exception
-    ) as error:  # noqa: BLE001 - recorded, and the check below fails on it
+    except Exception as error:  # noqa: BLE001 - recorded, and the check below fails on it
         return str(error)[:200]
 
 
@@ -140,11 +123,7 @@ def _link_stall(bench, leak: bool) -> None:
 
     def region_rows() -> dict:
         rows = _try(lambda: cluster.get("/registry/nodes"), []) or []
-        return {
-            r["Node"]: r
-            for r in rows
-            if r.get("Host") == host and r.get("Role", 0) in (0, "Regular")
-        }
+        return {r["Node"]: r for r in rows if r.get("Host") == host and r.get("Role", 0) in (0, "Regular")}
 
     def link() -> dict:
         answer = _try(lambda: cluster.get("/admin/v1/regions"), {}) or {}
@@ -154,8 +133,7 @@ def _link_stall(bench, leak: bool) -> None:
     before = region_rows()
     bench.check(
         f"{REGION_NODES} region nodes are Active before the cut",
-        len(before) == REGION_NODES
-        and all(_state(r) == "Active" for r in before.values()),
+        len(before) == REGION_NODES and all(_state(r) == "Active" for r in before.values()),
         json.dumps({n: _state(r) for n, r in before.items()}),
     )
     # Let every region node report a frame, so the stall clock runs from a known start.
@@ -164,11 +142,7 @@ def _link_stall(bench, leak: bool) -> None:
     failed0 = len(_lines(bench, "gateway", FAILED))
     hold_ms = (CUT_S + HOLD_AFTER_S) * 1000
     armed = {
-        n: _try(
-            lambda n=n: cluster.node(
-                n, f"/persistence-heartbeat-hold?ms={hold_ms}", "POST"
-            )
-        )
+        n: _try(lambda n=n: cluster.node(n, f"/persistence-heartbeat-hold?ms={hold_ms}", "POST"))
         for n in before
         if n != victim
     }
@@ -179,18 +153,9 @@ def _link_stall(bench, leak: bool) -> None:
     try:
         if leak:
             time.sleep(max(0.0, LEAK_AT_S - (time.time() - cut_at)))
-            injected = {
-                n: _leak(cluster, n, before[n].get("Epoch"))
-                for n in before
-                if n != victim
-            }
+            injected = {n: _leak(cluster, n, before[n].get("Epoch")) for n in before if n != victim}
         held = _try(
-            lambda: wait_until(
-                lambda: link() if link().get("state") == "held" else None,
-                60,
-                "the window to open",
-            ),
-            {},
+            lambda: wait_until(lambda: link() if link().get("state") == "held" else None, 60, "the window to open"), {}
         )
         time.sleep(max(0.0, CUT_S - (time.time() - cut_at)))
         leaked = [line for line in _lines(bench, "gateway", LEAKED)[leaked0:]]
@@ -198,19 +163,11 @@ def _link_stall(bench, leak: bool) -> None:
         netem.cut(config, False)
     returned = time.time()
     back = _try(
-        lambda: wait_until(
-            lambda: link() if link().get("state") == "up" else None,
-            60,
-            "the link to come back",
-        ),
-        {},
+        lambda: wait_until(lambda: link() if link().get("state") == "up" else None, 60, "the link to come back"), {}
     )
     time.sleep(3 * LEASE_TTL_S)
     after = region_rows()
-    waited = {
-        n: _try(lambda n=n: cluster.node(n, "/persistence-heartbeat-hold"))
-        for n in armed
-    }
+    waited = {n: _try(lambda n=n: cluster.node(n, "/persistence-heartbeat-hold")) for n in armed}
     failed = [line for line in _lines(bench, "gateway", FAILED)[failed0:]]
     survivors = sorted(n for n in before if n != victim)
     result = {
@@ -236,32 +193,19 @@ def _link_stall(bench, leak: bool) -> None:
     )
     bench.check(
         "the hold kept back a frame heartbeat on every surviving region node that is still up",
-        all(
-            (w or {}).get("held")
-            for n, w in waited.items()
-            if _state(after.get(n)) == "Active"
-        ),
+        all((w or {}).get("held") for n, w in waited.items() if _state(after.get(n)) == "Active"),
         detail,
     )
     if leak:
-        through = {
-            m.group(1) for m in (re.search(LEAKED, line) for line in leaked) if m
-        }
+        through = {m.group(1) for m in (re.search(LEAKED, line) for line in leaked) if m}
         bench.check(
             f"one liveness heartbeat of every surviving region node reached the Registry {LEAK_AT_S} s into the cut and "
             f"was forgiven (forgiven: {sorted(through)})",
-            all(injected.get(n) == "ok" for n in survivors)
-            and set(survivors) <= through,
+            all(injected.get(n) == "ok" for n in survivors) and set(survivors) <= through,
             detail,
         )
-    bench.check(
-        "the link-loss window opened during the cut",
-        held.get("state") == "held",
-        detail,
-    )
-    bench.check(
-        "the link came back inside the window", back.get("state") == "up", detail
-    )
+    bench.check("the link-loss window opened during the cut", held.get("state") == "held", detail)
+    bench.check("the link came back inside the window", back.get("state") == "up", detail)
     bench.check(
         f"the killed {victim} is Dead after the return",
         _state(after.get(victim)) in ("Dead", None)
@@ -271,8 +215,7 @@ def _link_stall(bench, leak: bool) -> None:
     dead = [
         n
         for n in survivors
-        if _state(after.get(n)) != "Active"
-        or (after.get(n) or {}).get("Epoch") != before[n].get("Epoch")
+        if _state(after.get(n)) != "Active" or (after.get(n) or {}).get("Epoch") != before[n].get("Epoch")
     ]
     bench.check(
         f"within {3 * LEASE_TTL_S} s of the return every other region node is Active on the same epoch "
@@ -282,11 +225,7 @@ def _link_stall(bench, leak: bool) -> None:
     )
     bench.check(
         "no other region node failed",
-        not [
-            line
-            for line in failed
-            if re.search(FAILED, line) and re.search(FAILED, line).group(1) != victim
-        ],
+        not [line for line in failed if re.search(FAILED, line) and re.search(FAILED, line).group(1) != victim],
         detail,
     )
     bench.exercised(cutS=result["cutS"], victim=victim)
@@ -296,9 +235,7 @@ p2_region_link_stall.regular_nodes = REGION_NODES + 1
 
 p2_region_link_leak.regular_nodes = REGION_NODES + 1
 
-SLOW_LOAD_S = (
-    110  # P2-SLOW-LOAD: past the 90 s stall kill, from the first heartbeat with a frame
-)
+SLOW_LOAD_S = 110  # P2-SLOW-LOAD: past the 90 s stall kill, from the first heartbeat with a frame
 
 
 def p2_slow_load(bench) -> None:
@@ -312,21 +249,12 @@ def p2_slow_load(bench) -> None:
     cluster.config.node_env["CLUSTER_TEST_SLOW_LOAD_S"] = str(SLOW_LOAD_S)
     started = _try(lambda: bench.start_cluster() or True, False)
     rows = _try(lambda: cluster.get("/registry/nodes"), []) or []
-    regular = {
-        r["Node"]: [r.get("Epoch"), _state(r)]
-        for r in rows
-        if r.get("Role", 0) in (0, "Regular")
-    }
-    held = {
-        node.node_id: len(_lines(bench, node.node_id, r"slow load: done"))
-        for node in cluster.config.nodes
-    }
+    regular = {r["Node"]: [r.get("Epoch"), _state(r)] for r in rows if r.get("Role", 0) in (0, "Regular")}
+    held = {node.node_id: len(_lines(bench, node.node_id, r"slow load: done")) for node in cluster.config.nodes}
     result = {"started": started, "regular": regular, "held": held}
     bench.record("slow-load", result)
     detail = json.dumps(result)
-    bench.check(
-        f"every node held its load {SLOW_LOAD_S} s", held and all(held.values()), detail
-    )
+    bench.check(f"every node held its load {SLOW_LOAD_S} s", held and all(held.values()), detail)
     bench.check("the cluster started and its nodes serve", started, detail)
     bench.check(
         "every regular node is Active on epoch 1, none declared Dead and replaced",

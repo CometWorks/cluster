@@ -1,5 +1,4 @@
 """The screenshot endpoint returns before its asynchronous PNG write finishes; starts no game."""
-
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -24,28 +23,12 @@ class ScreenshotCompletion(unittest.TestCase):
 
     def test_interrupted_scenario_records_failure_and_still_tears_down(self):
         records = {}
-        result = SimpleNamespace(
-            scenario="interrupt",
-            title="",
-            tier="3",
-            passed=True,
-            error=None,
-            seconds=0,
-            exercised={},
-            checks=[],
-        )
-        bench = SimpleNamespace(
-            result=result,
-            record=lambda name, value: records.update({name: value}),
-            close=lambda: records.update(closed=True),
-        )
-
+        result = SimpleNamespace(scenario="interrupt", title="", tier="3", passed=True, error=None,
+                                 seconds=0, exercised={}, checks=[])
+        bench = SimpleNamespace(result=result, record=lambda name, value: records.update({name: value}), close=lambda: records.update(closed=True))
         def interrupt(_):
             raise KeyboardInterrupt()
-
-        with patch("bench.Bench", return_value=bench), self.assertRaises(
-            KeyboardInterrupt
-        ):
+        with patch("bench.Bench", return_value=bench), self.assertRaises(KeyboardInterrupt):
             run_scenario(interrupt, "interrupt", "", "3", Path("unused"))
         self.assertTrue(records["closed"])
         self.assertFalse(records["result.json"]["passed"])

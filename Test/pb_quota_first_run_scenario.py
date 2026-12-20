@@ -39,12 +39,7 @@ PERFORMANCE = os.environ.get("PBQ_PERFORMANCE")
 if PERFORMANCE:
     # Before the bench reads them: the local build instead of the hub's Performance (the hub keeps Bugfixes)
     os.environ["CLUSTER_EXTRA_PLUGINS"] = ",".join(
-        e
-        for e in (
-            os.environ.get("CLUSTER_EXTRA_PLUGINS", ""),
-            str(Path(PERFORMANCE).expanduser()),
-        )
-        if e
+        e for e in (os.environ.get("CLUSTER_EXTRA_PLUGINS", ""), str(Path(PERFORMANCE).expanduser())) if e
     )
     os.environ["CLUSTER_HUB_PLUGINS"] = "bugfixes"
 
@@ -53,13 +48,7 @@ from cluster import ClusterError  # noqa: E402
 from pb_offline_scenario import set_offline  # noqa: E402
 from scenarios_ai import _post_json  # noqa: E402
 from scenarios_offline import _offline_row  # noqa: E402
-from scenarios_pb_worker import (
-    NODES,
-    handover,
-    log_text,
-    partition_of,
-    state,
-)  # noqa: E402
+from scenarios_pb_worker import NODES, handover, log_text, partition_of, state  # noqa: E402
 from scenarios_wa import _founder  # noqa: E402
 
 # The live Octahedron performance.cfg, with admins not exempt
@@ -128,11 +117,7 @@ public void Main(string argument, UpdateType t) {
 }
 """
 ECHO = re.compile(r"n=(\d+);c=(\d+);k=(-?[\d.]+);f=(-?[\d.]+);l=(-?[\d.]+);at=(-?\d+)")
-TURNED_OFF = re.compile(
-    r'PB player quota turned off PB "('
-    + re.escape(PREFIX)
-    + r'[^"]+)".*?this PB ([\d.]+) ms'
-)
+TURNED_OFF = re.compile(r'PB player quota turned off PB "(' + re.escape(PREFIX) + r'[^"]+)".*?this PB ([\d.]+) ms')
 STOPPED = re.compile(r"ran longer than this server")
 
 
@@ -141,16 +126,13 @@ def jit_ballast(methods: int, lines: int) -> str:
     body = []
     for m in range(methods):
         statements = "\n".join(
-            f"  a = a * 1.{m:03d}{i:03d} + b; b = b - a * 0.{i + 1:03d}; c = (a + b) * c + {i};"
-            for i in range(lines)
+            f"  a = a * 1.{m:03d}{i:03d} + b; b = b - a * 0.{i + 1:03d}; c = (a + b) * c + {i};" for i in range(lines)
         )
         body.append(
             f"double J{m}(double x) {{\n  double a = x, b = x + {m}, c = 1;\n{statements}\n  return a + b + c;\n}}"
         )
     calls = " + ".join(f"J{m}({m})" for m in range(methods)) or "0"
-    return (
-        "\n".join(body) + f"\nvoid Jit() {{ Me.CustomData = ({calls}).ToString(); }}\n"
-    )
+    return "\n".join(body) + f"\nvoid Jit() {{ Me.CustomData = ({calls}).ToString(); }}\n"
 
 
 def program(frequency: str, ctor_ms: float, first_ms: float, methods: int) -> str:
@@ -163,9 +145,7 @@ def spawn(bench, owner: int, name: str, lateral: float, pbs: list[dict]) -> int:
     body = {"name": name, "owner": owner, "lateral": lateral, "length": 10, "pbs": pbs}
     deadline = time.time() + 30
     while True:
-        status, answer = _post_json(
-            bench, "node-1", "/pb-test-spawn", body, timeout=120
-        )
+        status, answer = _post_json(bench, "node-1", "/pb-test-spawn", body, timeout=120)
         if status == 200:
             return answer["grid"]
         if "No cluster player position" not in str(answer) or time.time() > deadline:
@@ -180,13 +160,7 @@ def probes(bench) -> dict[str, dict]:
         for pb in state(bench, node)["pbs"]:
             if pb["name"].startswith(PREFIX):
                 echo = ECHO.search(pb.get("info") or "")
-                numbers = (
-                    dict(
-                        zip(("n", "c", "k", "f", "l", "at"), map(float, echo.groups()))
-                    )
-                    if echo
-                    else {}
-                )
+                numbers = dict(zip(("n", "c", "k", "f", "l", "at"), map(float, echo.groups()))) if echo else {}
                 found[pb["name"]] = pb | numbers | {"node": node}
     return found
 
@@ -195,18 +169,14 @@ def offences(bench) -> list[tuple[str, float]]:
     """Every quota turn-off of a probe in the node logs so far: (PB, its ms)"""
     found = []
     for node in NODES:
-        found += [
-            (m.group(1), float(m.group(2)))
-            for m in TURNED_OFF.finditer(log_text(bench, node))
-        ]
+        found += [(m.group(1), float(m.group(2))) for m in TURNED_OFF.finditer(log_text(bench, node))]
     return found
 
 
 def spread(at: dict) -> dict:
     known = [v for v in at.values() if v is not None and v >= 0]
     return {
-        n: None if v is None or v < 0 else round(v - min(known))
-        for n, v in sorted(at.items(), key=lambda x: x[1] or 0)
+        n: None if v is None or v < 0 else round(v - min(known)) for n, v in sorted(at.items(), key=lambda x: x[1] or 0)
     }
 
 
@@ -219,10 +189,7 @@ class Rig:
     def __init__(self, bench, owner: int):
         self.bench = bench
         self.owner = owner
-        self.names = {
-            "heavy": [PREFIX + "heavy"],
-            "drones": [f"{PREFIX}drone-{i}" for i in range(DRONES)],
-        }
+        self.names = {"heavy": [PREFIX + "heavy"], "drones": [f"{PREFIX}drone-{i}" for i in range(DRONES)]}
         self.grids: dict[str, list[int]] = {"heavy": [], "drones": []}
         self.sources: dict[str, dict[int, str]] = {}
         self.rows = []
@@ -231,37 +198,19 @@ class Rig:
         heavy = program("Update10", HEAVY_CTOR_MS, HEAVY_FIRST_MS, JIT_METHODS)
         name = self.names["heavy"][0]
         self.grids["heavy"].append(
-            spawn(
-                self.bench,
-                self.owner,
-                name + "-station",
-                HEAVY_LATERAL,
-                [{"name": name, "program": heavy}],
-            )
+            spawn(self.bench, self.owner, name + "-station", HEAVY_LATERAL, [{"name": name, "program": heavy}])
         )
         drone = program("Update1", 0, DRONE_FIRST_MS, 4)
         at = DRONE_LATERAL
         for i, name in enumerate(self.names["drones"]):
             self.grids["drones"].append(
-                spawn(
-                    self.bench,
-                    self.owner,
-                    name + "-station",
-                    at,
-                    [{"name": name, "program": drone}],
-                )
+                spawn(self.bench, self.owner, name + "-station", at, [{"name": name, "program": drone}])
             )
             at += SPACING
             # Filler stations between the drones, so an import activates the drones over several frames
             for _ in range(FILLERS // DRONES + (1 if i < FILLERS % DRONES else 0)):
                 self.grids["drones"].append(
-                    spawn(
-                        self.bench,
-                        self.owner,
-                        f"{PREFIX}filler-{len(self.grids['drones'])}",
-                        at,
-                        [],
-                    )
+                    spawn(self.bench, self.owner, f"{PREFIX}filler-{len(self.grids['drones'])}", at, [])
                 )
                 at += SPACING
         return {group: len(grids) for group, grids in self.grids.items()}
@@ -270,9 +219,7 @@ class Rig:
         for grid in self.grids["heavy"] + self.grids["drones"]:
             where = partition_of(self.bench, grid)
             if where:
-                status, answer = _post_json(
-                    self.bench, where[0], f"/pb-test-op?grid={grid}&op=enable", {}
-                )
+                status, answer = _post_json(self.bench, where[0], f"/pb-test-op?grid={grid}&op=enable", {})
                 # The registry still lists an offline partition for a while
                 if status != 200 and "No grid" not in str(answer):
                     raise ClusterError(f"enable {grid}: {status} {answer}")
@@ -293,9 +240,7 @@ class Rig:
         seen = len(offences(self.bench))
         started = time.monotonic()
         detail = action()
-        names = (
-            self.names[group] if group else self.names["heavy"] + self.names["drones"]
-        )
+        names = self.names[group] if group else self.names["heavy"] + self.names["drones"]
 
         def ran(pbs: dict) -> bool:
             # Each probe constructed anew (a move) or simply running on (spawn, steady), twice at least, or turned off
@@ -303,20 +248,14 @@ class Rig:
                 pb, old = pbs.get(name), before.get(name)
                 if pb and pb.get("enabled") is False:
                     continue
-                if (
-                    not pb
-                    or pb.get("n", 0) < 2
-                    or (group and old and pb.get("c") == old.get("c"))
-                ):
+                if not pb or pb.get("n", 0) < 2 or (group and old and pb.get("c") == old.get("c")):
                     return False
             return True
 
         deadline = time.monotonic() + 240
         while not ran(probes(self.bench)):
             if time.monotonic() > deadline:
-                raise ClusterError(
-                    f"{label}: the probes did not run: {json.dumps(summary(probes(self.bench)))}"
-                )
+                raise ClusterError(f"{label}: the probes did not run: {json.dumps(summary(probes(self.bench)))}")
             time.sleep(1)
         time.sleep(WINDOW)
         after = probes(self.bench)
@@ -325,14 +264,8 @@ class Rig:
             "seconds": round(time.monotonic() - started, 1),
             "detail": detail,
             "turnedOff": offences(self.bench)[seen:],
-            "disabled": sorted(
-                n for n, pb in after.items() if pb.get("enabled") is False
-            ),
-            "stopped": {
-                n: pb["termination"]
-                for n, pb in after.items()
-                if pb.get("termination") not in (None, "None")
-            },
+            "disabled": sorted(n for n, pb in after.items() if pb.get("enabled") is False),
+            "stopped": {n: pb["termination"] for n, pb in after.items() if pb.get("termination") not in (None, "None")},
             "constructor": {n: after[n].get("k") for n in names if n in after},
             "firstRun": {n: after[n].get("f") for n in names if n in after},
             "lastRun": {n: after[n].get("l") for n in names if n in after},
@@ -346,17 +279,9 @@ class Rig:
     def handover(self, group: str) -> dict:
         moved = {}
         for partition, node in self.partitions(group).items():
-            grid = next(
-                g
-                for g in self.grids[group]
-                if (partition_of(self.bench, g) or (0, 0))[1] == partition
-            )
+            grid = next(g for g in self.grids[group] if (partition_of(self.bench, g) or (0, 0))[1] == partition)
             target, seconds = handover(self.bench, grid)
-            moved[partition] = {
-                "from": node,
-                "to": target,
-                "seconds": round(seconds, 1),
-            }
+            moved[partition] = {"from": node, "to": target, "seconds": round(seconds, 1)}
         return moved
 
     def offline(self) -> dict:
@@ -376,10 +301,7 @@ class Rig:
 
     def wake(self, group: str) -> dict:
         """Load the group's partitions on the other node, as a player's demand does: asked again every 10 s"""
-        loaded = {
-            p: next(n for n in NODES if n != source)
-            for p, source in self.sources[group].items()
-        }
+        loaded = {p: next(n for n in NODES if n != source) for p, source in self.sources[group].items()}
         deadline = time.monotonic() + 180
         while True:
             for partition, target in loaded.items():
@@ -413,9 +335,7 @@ def run(bench) -> None:
     for node in NODES:
         scheduler = bench.cluster.node(node, "/pb-test-scheduler")
         bench.check(
-            f"{node}: Performance's PB counter is per thread",
-            scheduler.get("perThread") is True,
-            json.dumps(scheduler),
+            f"{node}: Performance's PB counter is per thread", scheduler.get("perThread") is True, json.dumps(scheduler)
         )
     set_offline(bench, False)
     rig = Rig(bench, ctx.binding_identity)
@@ -441,18 +361,12 @@ def run(bench) -> None:
 
     for row in rig.rows:
         bench.check(
-            f"{row['event']}: no probe turned off by the quota",
-            not row["turnedOff"],
-            json.dumps(row["turnedOff"]),
+            f"{row['event']}: no probe turned off by the quota", not row["turnedOff"], json.dumps(row["turnedOff"])
         )
         bench.check(
-            f"{row['event']}: no probe stopped by the run limit",
-            not row["stopped"],
-            json.dumps(row["stopped"]),
+            f"{row['event']}: no probe stopped by the run limit", not row["stopped"], json.dumps(row["stopped"])
         )
-    bench.check(
-        "no run limit line in the node logs", not any(stops.values()), json.dumps(stops)
-    )
+    bench.check("no run limit line in the node logs", not any(stops.values()), json.dumps(stops))
     for group, wanted in (("heavy", HEAVY_FIRST_MS), ("drones", DRONE_FIRST_MS)):
         # A probe the quota turned off shows the reason instead of its numbers
         firsts = [
@@ -467,9 +381,7 @@ def run(bench) -> None:
             bool(firsts) and all(f is not None and f >= wanted * 0.9 for f in firsts),
             json.dumps(firsts),
         )
-    steady = {
-        n: pb.get("l") for n, pb in final.items() if pb.get("enabled") is not False
-    }
+    steady = {n: pb.get("l") for n, pb in final.items() if pb.get("enabled") is not False}
     bench.check(
         "every probe's steady run is under 1 ms",
         all(v is not None and 0 <= v < 1 for v in steady.values()),
@@ -488,20 +400,10 @@ def main() -> int:
         "2",
         results,
     )
-    print(
-        json.dumps(
-            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
-        )
-    )
-    print(
-        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
-    )
+    print(json.dumps({"passed": outcome.passed, "error": outcome.error, "results": str(results)}))
+    print(f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed")
     for item in outcome.checks:
-        print(
-            ("ok     " if item.passed else "FAILED ")
-            + item.label
-            + (f" - {item.detail}" if item.detail else "")
-        )
+        print(("ok     " if item.passed else "FAILED ") + item.label + (f" - {item.detail}" if item.detail else ""))
     print("PASS" if outcome.passed else "FAIL")
     return 0 if outcome.passed else 1
 

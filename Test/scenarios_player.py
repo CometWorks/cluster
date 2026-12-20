@@ -35,7 +35,7 @@ from cluster import ClusterError
 from scenarios_core import _lines
 
 CLIENT_ID = 76561199500009001
-REMOTE_PORT = 24158 + 43  # the bench maps it onto the host's Remote API port range
+REMOTE_PORT = 24158 + 43   # the bench maps it onto the host's Remote API port range
 RECOVERY_SECONDS = float(os.environ.get("CLUSTER_TEST_PLR_RECOVERY_SECONDS", "60"))
 
 TOOLBAR_MARKS = {
@@ -48,21 +48,14 @@ COLOR_MARK = [0.137, 0.75, 0.42]
 # The Alt-F10 checkboxes to tick. IgnorePcu is left alone on purpose: MySession.LoadWorld strips it
 # (and KeepOriginalOwnershipOnPaste) from a loaded checkpoint unless the platform allows it, so it
 # would read as a loss that is vanilla behaviour rather than a cluster defect.
-ADMIN_MARKS = [
-    "invulnerable",
-    "useTerminals",
-    "untargetable",
-    "ignoreSafeZones",
-    "creativeTools",
-]
+ADMIN_MARKS = ["invulnerable", "useTerminals", "untargetable", "ignoreSafeZones", "creativeTools"]
 # ...which is Invulnerable | UseTerminals | Untargetable | IgnoreSafeZones.
 ADMIN_MARK_BITS = 0x01 | 0x04 | 0x08 | 0x20
 
 
 def settings_when_back(api, timeout: float = 300) -> dict:
     """The settings, once the client answers again. Killing the node under a connected client takes
-    its session with it for a while (503, no local player): that is a wait, not a result.
-    """
+    its session with it for a while (503, no local player): that is a wait, not a result."""
     deadline = time.time() + timeout
     last = None
     while time.time() < deadline:
@@ -78,10 +71,8 @@ def settings_when_back(api, timeout: float = 300) -> dict:
 
 
 def toolbar_slots(settings: dict) -> dict:
-    return {
-        int(item["slot"]): item.get("definition") or item.get("type")
-        for item in (settings.get("toolbar") or {}).get("items") or []
-    }
+    return {int(item["slot"]): item.get("definition") or item.get("type")
+            for item in (settings.get("toolbar") or {}).get("items") or []}
 
 
 def marks_present(settings: dict) -> dict:
@@ -89,59 +80,32 @@ def marks_present(settings: dict) -> dict:
     slots = toolbar_slots(settings)
     colors = settings.get("buildColorSlots") or []
     color_ok = len(colors) > COLOR_SLOT and all(
-        abs(float(a) - float(b)) < 1e-3 for a, b in zip(colors[COLOR_SLOT], COLOR_MARK)
-    )
+        abs(float(a) - float(b)) < 1e-3 for a, b in zip(colors[COLOR_SLOT], COLOR_MARK))
     admin = set((settings.get("adminSettings") or {}).get("flags") or [])
-    return {
-        **{
-            f"toolbar[{slot}]": slots.get(slot) == definition
-            for slot, definition in TOOLBAR_MARKS.items()
-        },
-        f"buildColor[{COLOR_SLOT}]": color_ok,
-        **{
-            f"admin[{flag}]": (
-                settings.get("creativeToolsEnabled") is True
-                if flag == "creativeTools"
-                else flag in admin
-            )
-            for flag in ADMIN_MARKS
-        },
-    }
+    return {**{f"toolbar[{slot}]": slots.get(slot) == definition for slot, definition in TOOLBAR_MARKS.items()},
+            f"buildColor[{COLOR_SLOT}]": color_ok,
+            **{f"admin[{flag}]": (settings.get("creativeToolsEnabled") is True if flag == "creativeTools"
+                                  else flag in admin)
+               for flag in ADMIN_MARKS}}
 
 
 def node_admin_state(bench, node_id: str) -> dict:
     """What that node's own session would answer a server-side admin check for our client. The
-    client's copy survives anything short of a world reload, so the client alone proves nothing.
-    """
+    client's copy survives anything short of a world reload, so the client alone proves nothing."""
     try:
         status = bench.cluster.node(node_id, "/player-profiles")
     except Exception as error:  # noqa: BLE001
         return {"error": str(error)[:200]}
-    row = next(
-        (
-            entry
-            for entry in status.get("session") or []
-            if int(entry.get("client", 0)) == CLIENT_ID
-        ),
-        None,
-    )
-    return {
-        "node": node_id,
-        "hosts": any(
-            key.startswith(f"{CLIENT_ID}:") for key in status.get("reconciled") or []
-        ),
-        "row": row,
-        "profiles": status.get("profiles"),
-    }
+    row = next((entry for entry in status.get("session") or [] if int(entry.get("client", 0)) == CLIENT_ID), None)
+    return {"node": node_id,
+            "hosts": any(key.startswith(f"{CLIENT_ID}:") for key in status.get("reconciled") or []),
+            "row": row, "profiles": status.get("profiles")}
 
 
 def admin_state_ok(state: dict) -> bool:
     row = state.get("row")
-    return (
-        bool(row)
-        and int(row.get("adminSettings", "0x0"), 16) == ADMIN_MARK_BITS
+    return bool(row) and int(row.get("adminSettings", "0x0"), 16) == ADMIN_MARK_BITS \
         and row.get("creativeTools") is True
-    )
 
 
 def _try(function, default=None):
@@ -170,11 +134,8 @@ def wait_for_offsite_copy(bench, doomed: str, timeout: float = 180) -> dict:
     deadline = time.time() + timeout
     seen: dict = {}
     while True:
-        owned = [
-            row["Partition"]
-            for row in bench.cluster.get("/registry/partitions")
-            if row.get("Node") == doomed and not row.get("Retired")
-        ]
+        owned = [row["Partition"] for row in bench.cluster.get("/registry/partitions")
+                 if row.get("Node") == doomed and not row.get("Retired")]
         seen = {}
         # GET /registry/saves TAKES NO QUERY. DirectGateway hands it to GatewayRegistry.Saves(),
         # which returns the whole catalogue, so the ?partition= this used to pass read as a filter
@@ -184,23 +145,16 @@ def wait_for_offsite_copy(bench, doomed: str, timeout: float = 180) -> dict:
         # caller of this route does.
         catalogue = bench.cluster.get("/registry/saves")
         for partition in owned:
-            seen[partition] = sorted(
-                {
-                    holder
-                    for row in catalogue
-                    if row["SaveId"]["Partition"] == partition
-                    and not row.get("PendingDelete")
-                    for holder in (row.get("LocationHolders") or {}).values()
-                }
-            )
+            seen[partition] = sorted({holder for row in catalogue
+                                      if row["SaveId"]["Partition"] == partition
+                                      and not row.get("PendingDelete")
+                                      for holder in (row.get("LocationHolders") or {}).values()})
         # `owned` empty means the node has already let go of everything, which is equally safe.
         if all(set(holders) - {doomed} for holders in seen.values()):
             return seen
         if time.time() >= deadline:
-            raise ClusterError(
-                f"no copy of {doomed}'s partitions on another node within "
-                f"{timeout:.0f}s: {json.dumps(seen)}"
-            )
+            raise ClusterError(f"no copy of {doomed}'s partitions on another node within "
+                               f"{timeout:.0f}s: {json.dumps(seen)}")
         time.sleep(1)
 
 
@@ -215,17 +169,11 @@ def p3_plr_01(bench) -> None:
         bench.ensure_gameplay_focus(CLIENT_ID)
 
         joined = api.get_player_settings()
-        record["joined"] = {
-            "toolbar": toolbar_slots(joined),
-            "marks": marks_present(joined),
-            "promoteLevel": joined.get("promoteLevel"),
-            "allowed": joined.get("allowedAdminSettings"),
-        }
-        bench.check(
-            "the client joined as an administrator",
-            joined.get("promoteLevel") in ("Admin", "Owner"),
-            str(joined.get("promoteLevel")),
-        )
+        record["joined"] = {"toolbar": toolbar_slots(joined), "marks": marks_present(joined),
+                            "promoteLevel": joined.get("promoteLevel"),
+                            "allowed": joined.get("allowedAdminSettings")}
+        bench.check("the client joined as an administrator", joined.get("promoteLevel") in ("Admin", "Owner"),
+                    str(joined.get("promoteLevel")))
 
         for slot, definition in TOOLBAR_MARKS.items():
             api.set_toolbar_slot(slot, definition)
@@ -233,29 +181,17 @@ def p3_plr_01(bench) -> None:
         palette = api.get_player_settings().get("buildColorSlots") or []
         api.set_build_color(COLOR_SLOT, *COLOR_MARK)
         if palette:
-            api.set_build_color(
-                0, *palette[0]
-            )  # leave the selection off the marked slot
+            api.set_build_color(0, *palette[0])   # leave the selection off the marked slot
         for flag in ADMIN_MARKS:
             api.set_admin_flag(flag, True)
             time.sleep(0.5)
         time.sleep(3)
         applied = api.get_player_settings()
-        record["applied"] = {
-            "marks": marks_present(applied),
-            "node": node_admin_state(bench, "node-1"),
-        }
+        record["applied"] = {"marks": marks_present(applied), "node": node_admin_state(bench, "node-1")}
         # Positive control: the marks must be visible before any loss can be measured.
-        bench.check(
-            "marks applied",
-            all(marks_present(applied).values()),
-            json.dumps(marks_present(applied)),
-        )
-        bench.check(
-            "the hosting node's session carries the admin flags",
-            admin_state_ok(record["applied"]["node"]),
-            json.dumps(record["applied"]["node"].get("row")),
-        )
+        bench.check("marks applied", all(marks_present(applied).values()), json.dumps(marks_present(applied)))
+        bench.check("the hosting node's session carries the admin flags",
+                    admin_state_ok(record["applied"]["node"]), json.dumps(record["applied"]["node"].get("row")))
         try:
             record["waProfiles"] = bench.cluster.node("wa-1", "/player-profiles")
         except Exception as error:  # noqa: BLE001
@@ -266,27 +202,16 @@ def p3_plr_01(bench) -> None:
         bench.cluster.wait_ready(nodes=["node-2"])
         record["copiesBeforeKill"] = {"node-1": wait_for_offsite_copy(bench, "node-1")}
         bench.cluster.kill(slot="node-1")
-        time.sleep(
-            RECOVERY_SECONDS
-        )  # the gateway recovers node-1's partitions onto node-2
+        time.sleep(RECOVERY_SECONDS)   # the gateway recovers node-1's partitions onto node-2
         settings_when_back(api)
         bench.ensure_gameplay_focus(CLIENT_ID)
         moved = api.get_player_settings()
-        record["rotated"] = {
-            "marks": marks_present(moved),
-            "toolbar": toolbar_slots(moved),
-            "node": node_admin_state(bench, "node-2"),
-        }
-        bench.check(
-            "marks survive the node being rotated out under the client",
-            all(marks_present(moved).values()),
-            json.dumps(marks_present(moved)),
-        )
-        bench.check(
-            "the new node's session carries the admin flags",
-            admin_state_ok(record["rotated"]["node"]),
-            json.dumps(record["rotated"]["node"].get("row")),
-        )
+        record["rotated"] = {"marks": marks_present(moved), "toolbar": toolbar_slots(moved),
+                             "node": node_admin_state(bench, "node-2")}
+        bench.check("marks survive the node being rotated out under the client",
+                    all(marks_present(moved).values()), json.dumps(marks_present(moved)))
+        bench.check("the new node's session carries the admin flags",
+                    admin_state_ok(record["rotated"]["node"]), json.dumps(record["rotated"]["node"].get("row")))
 
         # -- leg 2: a relog onto a node that has never hosted this player --
         bench.cluster.start_node("node-3")
@@ -299,26 +224,16 @@ def p3_plr_01(bench) -> None:
         bench.wait_spawned(CLIENT_ID)
         bench.ensure_gameplay_focus(CLIENT_ID)
         rejoined = api.get_player_settings()
-        record["relog"] = {
-            "toolbar": toolbar_slots(rejoined),
-            "marks": marks_present(rejoined),
-            "node": node_admin_state(bench, "node-3"),
-        }
-        bench.check(
-            "marks survive a rejoin on a node that never hosted the player",
-            all(marks_present(rejoined).values()),
-            json.dumps(marks_present(rejoined)),
-        )
-        bench.check(
-            "the rejoined node's session carries the admin flags",
-            admin_state_ok(record["relog"]["node"]),
-            json.dumps(record["relog"]["node"].get("row")),
-        )
-        bench.exercised(
-            route="node-1 -> node-2 (killed under client) -> node-3 (relog)"
-        )
+        record["relog"] = {"toolbar": toolbar_slots(rejoined), "marks": marks_present(rejoined),
+                           "node": node_admin_state(bench, "node-3")}
+        bench.check("marks survive a rejoin on a node that never hosted the player",
+                    all(marks_present(rejoined).values()), json.dumps(marks_present(rejoined)))
+        bench.check("the rejoined node's session carries the admin flags",
+                    admin_state_ok(record["relog"]["node"]), json.dumps(record["relog"]["node"].get("row")))
+        bench.exercised(route="node-1 -> node-2 (killed under client) -> node-3 (relog)")
     finally:
         bench.record("player-settings", record)
+
 
 
 def p3_plr_02(bench) -> None:
@@ -404,25 +319,15 @@ def p3_plr_02(bench) -> None:
         bench.cluster.wait_ready(nodes=["node-2"])
         record["copiesBeforeKill"] = {"node-1": wait_for_offsite_copy(bench, "node-1")}
 
-        route = _try(
-            lambda: bench.cluster.get(f"/registry/client-routes?client={CLIENT_ID}"),
-            None,
-        )
+        route = _try(lambda: bench.cluster.get(f"/registry/client-routes?client={CLIENT_ID}"), None)
         partition = int((route or {}).get("Partition") or 0)
         record["partition"] = partition
-        bench.check(
-            "the client's partition could be read from the registry before the kills",
-            partition != 0,
-            json.dumps(route)[:300],
-        )
+        bench.check("the client's partition could be read from the registry before the kills",
+                    partition != 0, json.dumps(route)[:300])
 
-        held_before = len(
-            _lines(bench, "gateway", rf"Holding join for client {CLIENT_ID}")
-        )
+        held_before = len(_lines(bench, "gateway", rf"Holding join for client {CLIENT_ID}"))
         rejected_before = len(_lines(bench, "gateway", rf"Rejected client {CLIENT_ID}"))
-        force_before = len(
-            _lines(bench, "gateway", rf"Force reconnect client {CLIENT_ID}")
-        )
+        force_before = len(_lines(bench, "gateway", rf"Force reconnect client {CLIENT_ID}"))
 
         # BOTH regular nodes, so nothing can recover the partition until this scenario says so.
         # wa-1 stays up: it is the World Authority, not a partition host, so it cannot take the row.
@@ -437,10 +342,7 @@ def p3_plr_02(bench) -> None:
         deadline = time.time() + 90
         noticed = False
         while time.time() < deadline:
-            if (
-                len(_lines(bench, "gateway", rf"Force reconnect client {CLIENT_ID}"))
-                > force_before
-            ):
+            if len(_lines(bench, "gateway", rf"Force reconnect client {CLIENT_ID}")) > force_before:
                 noticed = True
                 break
             time.sleep(0.5)
@@ -450,18 +352,12 @@ def p3_plr_02(bench) -> None:
         # "[PASS] the gateway held the reconnect - no 'Holding join' line ...", which is a
         # contradiction a reader has to decode. Each check below states what it FOUND when it
         # passes and what was missing when it did not.
-        bench.check(
-            "the gateway noticed the node loss before the reconnect was attempted",
-            noticed,
-            (
-                f"force-reconnect lines: {force_before} -> "
-                f"{len(_lines(bench, 'gateway', rf'Force reconnect client {CLIENT_ID}'))}"
-                if noticed
-                else "no 'Force reconnect client ... node-link-lost' within 90 s of killing node-1; "
-                "a reconnect sent before this point meets the duplicate-session refusal "
-                "instead of the recovery hold, and measures nothing about T-0197"
-            ),
-        )
+        bench.check("the gateway noticed the node loss before the reconnect was attempted", noticed,
+                    f"force-reconnect lines: {force_before} -> "
+                    f"{len(_lines(bench, 'gateway', rf'Force reconnect client {CLIENT_ID}'))}" if noticed else
+                    "no 'Force reconnect client ... node-link-lost' within 90 s of killing node-1; "
+                    "a reconnect sent before this point meets the duplicate-session refusal "
+                    "instead of the recovery hold, and measures nothing about T-0197")
 
         # start_client returns when the client's Remote API listens, which the plugin starts before
         # it joins anything - so this does NOT wait for the join, and the join below is the held one.
@@ -471,52 +367,27 @@ def p3_plr_02(bench) -> None:
         registry_view = None
         deadline = time.time() + 120
         while time.time() < deadline:
-            held = _lines(bench, "gateway", rf"Holding join for client {CLIENT_ID}")[
-                held_before:
-            ]
+            held = _lines(bench, "gateway", rf"Holding join for client {CLIENT_ID}")[held_before:]
             if held:
-                registry_view = _try(
-                    lambda: [
-                        row
-                        for row in bench.cluster.get("/registry/partitions")
-                        if int(row.get("Partition") or 0) == partition
-                    ],
-                    None,
-                )
+                registry_view = _try(lambda: [row for row in bench.cluster.get("/registry/partitions")
+                                              if int(row.get("Partition") or 0) == partition], None)
                 break
             time.sleep(1)
         record["held"] = held[:5]
         record["registryWhileHeld"] = registry_view
 
-        rejected_now = (
-            len(_lines(bench, "gateway", rf"Rejected client {CLIENT_ID}"))
-            - rejected_before
-        )
-        bench.check(
-            "the gateway held the reconnect rather than refusing it",
-            bool(held),
-            (
-                f"held {len(held)}x, first: {held[0][:160]}"
-                if held
-                else "no 'Holding join' line for this client within 120 s of the reconnect; "
-                f"rejections={rejected_now}"
-            ),
-        )
+        rejected_now = len(_lines(bench, "gateway", rf"Rejected client {CLIENT_ID}")) - rejected_before
+        bench.check("the gateway held the reconnect rather than refusing it", bool(held),
+                    (f"held {len(held)}x, first: {held[0][:160]}" if held else
+                     "no 'Holding join' line for this client within 120 s of the reconnect; "
+                     f"rejections={rejected_now}"))
         # The second instrument: the log says the gateway held, and the registry says the partition
         # it held for really was unowned. A hold over a partition that was fine all along would be
         # a different bug wearing this scenario's green.
-        unowned = bool(registry_view) and all(
-            row.get("Node") in (None, "") for row in registry_view
-        )
-        bench.check(
-            "the registry had no owner for that partition while the join was held",
-            unowned,
-            (
-                json.dumps(registry_view)[:300]
-                if registry_view is not None
-                else "the registry was not read - there was no hold to read it during"
-            ),
-        )
+        unowned = bool(registry_view) and all(row.get("Node") in (None, "") for row in registry_view)
+        bench.check("the registry had no owner for that partition while the join was held", unowned,
+                    json.dumps(registry_view)[:300] if registry_view is not None else
+                    "the registry was not read - there was no hold to read it during")
 
         # Now give the partition somewhere to go. node-2 restarts on its RETAINED data root, so it
         # still holds the offsite copy taken above; fresh=True would throw that away.
@@ -525,51 +396,31 @@ def p3_plr_02(bench) -> None:
         bench.wait_spawned(CLIENT_ID)
         bench.ensure_gameplay_focus(CLIENT_ID)
 
-        rejected = _lines(bench, "gateway", rf"Rejected client {CLIENT_ID}")[
-            rejected_before:
-        ]
-        recovered = _lines(
-            bench, "node-2", r"recovery loaded partition ([0-9]+) generation ([0-9]+)"
-        )
+        rejected = _lines(bench, "gateway", rf"Rejected client {CLIENT_ID}")[rejected_before:]
+        recovered = _lines(bench, "node-2", r"recovery loaded partition ([0-9]+) generation ([0-9]+)")
         stranded = _lines(bench, "gateway", rf"partition {partition} is stranded")
         record["rejected"] = rejected[:5]
         record["recovered"] = recovered[-3:]
         record["stranded"] = stranded[:3]
 
-        bench.check(
-            "node-2 actually recovered the partition the client was waiting for",
-            bool(recovered),
-            json.dumps(recovered[-2:])[:300],
-        )
-        bench.check(
-            "the held reconnect ended in a living character",
-            bool(api.get_player_settings())
-            and bench.wait_spawned(CLIENT_ID) is not None,
-        )
+        bench.check("node-2 actually recovered the partition the client was waiting for",
+                    bool(recovered), json.dumps(recovered[-2:])[:300])
+        bench.check("the held reconnect ended in a living character",
+                    bool(api.get_player_settings()) and bench.wait_spawned(CLIENT_ID) is not None)
         # The 5-minute stranded grace is the scenario's budget, not a background detail: past it the
         # registry answers Conflict instead of Busy and the client is refused for good. If node-2
         # ever takes that long to come back, this says so rather than letting the timeout read as a
         # broken hold.
-        bench.check(
-            "the partition was never reported stranded (the hold stayed inside the 5 min grace)",
-            not stranded,
-            json.dumps(stranded[:2])[:300],
-        )
+        bench.check("the partition was never reported stranded (the hold stayed inside the 5 min grace)",
+                    not stranded, json.dumps(stranded[:2])[:300])
         # A refusal after a FULL hold is survivable - the client retries and the next request is
         # held again - so it is recorded rather than failed. What must not happen is a refusal with
         # no hold at all, which is the pre-fix behaviour and is caught by the first check.
-        bench.check(
-            "no reconnect was refused without having been held first",
-            len(rejected) <= len(held),
-            f"held={len(held)} rejected={len(rejected)}",
-        )
+        bench.check("no reconnect was refused without having been held first",
+                    len(rejected) <= len(held), f"held={len(held)} rejected={len(rejected)}")
         bench.standing_audits(bench.diag("entities"), "after the held reconnect")
-        bench.exercised(
-            route="both regular nodes killed -> reconnect HELD -> node-2 restarted -> recovery",
-            held=len(held),
-            rejected=len(rejected),
-            joinHold=hold_seconds,
-        )
+        bench.exercised(route="both regular nodes killed -> reconnect HELD -> node-2 restarted -> recovery",
+                        held=len(held), rejected=len(rejected), joinHold=hold_seconds)
     finally:
         bench.record("held-join", record)
 
@@ -583,15 +434,8 @@ p3_plr_01.administrators = [CLIENT_ID]
 
 PASTE_CLIENT_ID = 76561199500009003
 PASTE_REMOTE_PORT = 24158 + 45
-PASTE_BLUEPRINT = Path(
-    os.environ.get(
-        "CLUSTER_TEST_PASTE_BLUEPRINT",
-        str(
-            Path.home()
-            / "ws/se/se1/cluster-regression/blueprints/Space Test Platform/bp.sbc"
-        ),
-    )
-)
+PASTE_BLUEPRINT = Path(os.environ.get("CLUSTER_TEST_PASTE_BLUEPRINT",
+                                      str(Path.home() / "ws/se/se1/cluster-regression/blueprints/Space Test Platform/bp.sbc")))
 UNIQUE_MASK = 0xFFFFFFFFFFFFFF
 
 
@@ -606,11 +450,7 @@ def node_ranges(bench, node: str) -> list[tuple[int, int]]:
 
 
 def outside(ids, ranges) -> list[int]:
-    return [
-        i
-        for i in ids
-        if not any(start <= (i & UNIQUE_MASK) <= end for start, end in ranges)
-    ]
+    return [i for i in ids if not any(start <= (i & UNIQUE_MASK) <= end for start, end in ranges)]
 
 
 def p3_id_01(bench) -> None:
@@ -628,23 +468,15 @@ def p3_id_01(bench) -> None:
         again, to a connector in that group (the remap was consistent across grids).
     """
     import xml.etree.ElementTree as ET
-
     if not PASTE_BLUEPRINT.is_file():
         bench.check(f"SETUP: the blueprint exists ({PASTE_BLUEPRINT})", False)
         return
     xml = PASTE_BLUEPRINT.read_text()
     root = ET.fromstring(xml)
     grid_builders = root.findall(".//CubeGrids/CubeGrid")
-    blueprint_ids = {
-        int(e.text)
-        for e in root.iter("EntityId")
-        if e.text and e.text.strip() not in ("", "0")
-    }
-    blueprint_connected = sum(
-        1
-        for block in root.iter("MyObjectBuilder_CubeBlock")
-        if (block.findtext("ConnectedEntityId") or "0").strip() not in ("", "0")
-    )
+    blueprint_ids = {int(e.text) for e in root.iter("EntityId") if e.text and e.text.strip() not in ("", "0")}
+    blueprint_connected = sum(1 for block in root.iter("MyObjectBuilder_CubeBlock")
+                              if (block.findtext("ConnectedEntityId") or "0").strip() not in ("", "0"))
 
     bench.start_cluster(nodes=["node-1", "wa-1"])
     api = bench.start_client(PASTE_CLIENT_ID, PASTE_REMOTE_PORT)
@@ -655,16 +487,11 @@ def p3_id_01(bench) -> None:
 
     ranges = node_ranges(bench, "node-1")
     bench.record("node-1-ranges", ranges)
-    if not bench.check(
-        "SETUP: node-1 logged at least one issued EntityId range", bool(ranges)
-    ):
+    if not bench.check("SETUP: node-1 logged at least one issued EntityId range", bool(ranges)):
         return
     flagged = outside(blueprint_ids, ranges)
-    bench.check(
-        "KNOWN POSITIVE: the range check flags the blueprint's own ids (it can see an unremapped paste)",
-        len(blueprint_ids) > 0 and len(flagged) == len(blueprint_ids),
-        f"{len(flagged)} of {len(blueprint_ids)} flagged",
-    )
+    bench.check("KNOWN POSITIVE: the range check flags the blueprint's own ids (it can see an unremapped paste)",
+                len(blueprint_ids) > 0 and len(flagged) == len(blueprint_ids), f"{len(flagged)} of {len(blueprint_ids)} flagged")
 
     root_name = grid_builders[0].findtext("DisplayName")
     try:
@@ -674,21 +501,12 @@ def p3_id_01(bench) -> None:
         # regression harness polls for the grids the same way. The audit below finds the paste by name.
         pasted = {"error": str(error)[:200]}
     bench.record("pasted", pasted)
-    query = (
-        f"grid={pasted[0]['entityId']}"
-        if isinstance(pasted, list) and pasted
-        else f"name={urllib.parse.quote(root_name)}"
-    )
+    query = f"grid={pasted[0]['entityId']}" if isinstance(pasted, list) and pasted else f"name={urllib.parse.quote(root_name)}"
 
     def audit_settled():
         audit = bench.cluster.node("node-1", f"/entity-id-audit?{query}")
         connected = sum(1 for c in audit["connectors"] if c["connected"])
-        return (
-            audit
-            if len(audit["grids"]) == len(grid_builders)
-            and connected >= blueprint_connected
-            else None
-        )
+        return audit if len(audit["grids"]) == len(grid_builders) and connected >= blueprint_connected else None
 
     audit = None
     deadline = time.time() + 60
@@ -701,75 +519,31 @@ def p3_id_01(bench) -> None:
             time.sleep(3)
     audit = audit or bench.cluster.node("node-1", f"/entity-id-audit?{query}")
     bench.record("audit", audit)
-    if not bench.check(
-        f"the paste created {len(grid_builders)} grids",
-        len(audit["grids"]) == len(grid_builders),
-        f"{len(audit['grids'])} grids in the group of {audit['root']}",
-    ):
+    if not bench.check(f"the paste created {len(grid_builders)} grids", len(audit["grids"]) == len(grid_builders),
+                       f"{len(audit['grids'])} grids in the group of {audit['root']}"):
         return
     ids = [entry["id"] for entry in audit["ids"]]
     group = set(audit["grids"])
-    kinds = {
-        kind: sum(1 for entry in audit["ids"] if entry["kind"] == kind)
-        for kind in ("grid", "block", "subpart")
-    }
-    bench.check(
-        f"the {len(grid_builders)} pasted grids are one logical group",
-        len(group) == len(grid_builders)
-        and (not isinstance(pasted, list) or {g["entityId"] for g in pasted} <= group),
-        f"{len(group)} grids in the group",
-    )
+    kinds = {kind: sum(1 for entry in audit["ids"] if entry["kind"] == kind) for kind in ("grid", "block", "subpart")}
+    bench.check(f"the {len(grid_builders)} pasted grids are one logical group", len(group) == len(grid_builders)
+                and (not isinstance(pasted, list) or {g["entityId"] for g in pasted} <= group), f"{len(group)} grids in the group")
     bad = outside(ids, ranges)
-    bench.check(
-        "every pasted entity id (grids, blocks, subparts) is inside a range issued to node-1",
-        not bad and len(ids) > len(grid_builders),
-        f"{len(bad)} of {len(ids)} outside {ranges}: {bad[:5]}",
-    )
+    bench.check("every pasted entity id (grids, blocks, subparts) is inside a range issued to node-1",
+                not bad and len(ids) > len(grid_builders), f"{len(bad)} of {len(ids)} outside {ranges}: {bad[:5]}")
     survivors = sorted(set(ids) & blueprint_ids)
-    bench.check(
-        "no blueprint id survives the paste",
-        not survivors,
-        f"{len(survivors)} survivors: {survivors[:5]}",
-    )
-    bench.check(
-        "the pasted ids are unique",
-        len(ids) == len(set(ids)),
-        f"{len(ids) - len(set(ids))} duplicates",
-    )
+    bench.check("no blueprint id survives the paste", not survivors, f"{len(survivors)} survivors: {survivors[:5]}")
+    bench.check("the pasted ids are unique", len(ids) == len(set(ids)), f"{len(ids) - len(set(ids))} duplicates")
     connected = [c for c in audit["connectors"] if c["connected"]]
-    bench.check(
-        f"every connector the blueprint had connected ({blueprint_connected}) is connected again, inside the group",
-        len(connected) >= blueprint_connected
-        and all(
-            c["otherGrid"] in group and c["otherGrid"] != c["grid"] for c in connected
-        ),
-        json.dumps(connected)[:400],
-    )
-    bench.exercised(
-        grids=len(group),
-        ids=len(ids),
-        kinds=kinds,
-        connected=len(connected),
-        ranges=ranges,
-    )
+    bench.check(f"every connector the blueprint had connected ({blueprint_connected}) is connected again, inside the group",
+                len(connected) >= blueprint_connected and all(c["otherGrid"] in group and c["otherGrid"] != c["grid"] for c in connected),
+                json.dumps(connected)[:400])
+    bench.exercised(grids=len(group), ids=len(ids), kinds=kinds, connected=len(connected), ranges=ranges)
 
 
 p3_id_01.administrators = [PASTE_CLIENT_ID]
 
 SCENARIOS_PLAYER = {
-    "P3-ID-01": (
-        p3_id_01,
-        "a pasted multi-grid blueprint lands wholly inside the node's EntityId range (T-0243)",
-        "P3",
-    ),
-    "P3-PLR-01": (
-        p3_plr_01,
-        "player settings survive a node rotation and a relog",
-        "P3",
-    ),
-    "P3-PLR-02": (
-        p3_plr_02,
-        "a reconnect during recovery is held, not refused (T-0197)",
-        "P3",
-    ),
+    "P3-ID-01": (p3_id_01, "a pasted multi-grid blueprint lands wholly inside the node's EntityId range (T-0243)", "P3"),
+    "P3-PLR-01": (p3_plr_01, "player settings survive a node rotation and a relog", "P3"),
+    "P3-PLR-02": (p3_plr_02, "a reconnect during recovery is held, not refused (T-0197)", "P3"),
 }

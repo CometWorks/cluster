@@ -37,13 +37,7 @@ from scenarios_core import CLIENT_ID, _join, _nodes
 from scenarios_wa_ops import _client_identity, _poll, _require, _try
 
 #: The suite's own platform blueprint; its first AI grid is the Visitor Ion the live cluster flies.
-BLUEPRINT = (
-    Path.home()
-    / "ws/se/se1/cluster-regression"
-    / "blueprints"
-    / "Space Test Platform"
-    / "bp.sbc"
-)
+BLUEPRINT = Path.home() / "ws/se/se1/cluster-regression" / "blueprints" / "Space Test Platform" / "bp.sbc"
 RADIUS = 2800.0
 SPEED_LIMIT = 40.0
 ENGAGE_TIMEOUT = 90
@@ -51,17 +45,11 @@ LEG_TIMEOUT = 240
 TURN_TIMEOUT = 60
 
 
-def _post_json(
-    bench, node_id: str, path: str, body: dict, timeout: float = 60
-) -> tuple[int, dict | str]:
+def _post_json(bench, node_id: str, path: str, body: dict, timeout: float = 60) -> tuple[int, dict | str]:
     """(status, parsed body); a 404 from a build without the route is an answer, not an exception."""
     url = f"http://{_nodes(bench)[node_id].control}/cluster{path}"
-    request = urllib.request.Request(
-        url,
-        method="POST",
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
-    )
+    request = urllib.request.Request(url, method="POST", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             text = response.read().decode(errors="replace")
@@ -77,11 +65,7 @@ def _post_json(
 def _on_circle(center, degrees: float, radius: float = RADIUS) -> list[float]:
     """A point in the client's x/y plane: the bench world is empty space, no up to respect."""
     angle = math.radians(degrees)
-    return [
-        center[0] + radius * math.cos(angle),
-        center[1] + radius * math.sin(angle),
-        center[2],
-    ]
+    return [center[0] + radius * math.cos(angle), center[1] + radius * math.sin(angle), center[2]]
 
 
 def _unit(vector) -> list[float]:
@@ -104,102 +88,49 @@ def p1_ai_route(bench) -> None:
     _require(bench, "the client reports its position", bool(center), json.dumps(center))
 
     start = _on_circle(center, 0)
-    old = {
-        "A.1": _on_circle(center, 60),
-        "A.2": _on_circle(center, 120),
-        "A": _on_circle(center, 180),
-    }
-    status, ship = _post_json(
-        bench,
-        "node-1",
-        "/ai-route-test-spawn",
-        {
-            "owner": identity,
-            "blueprint": str(BLUEPRINT),
-            "position": start,
-            "forward": [old["A.1"][i] - start[i] for i in range(3)],
-            "waypoints": list(old.values()),
-            "names": list(old),
-            "speedLimit": SPEED_LIMIT,
-        },
-    )
+    old = {"A.1": _on_circle(center, 60), "A.2": _on_circle(center, 120), "A": _on_circle(center, 180)}
+    status, ship = _post_json(bench, "node-1", "/ai-route-test-spawn", {
+        "owner": identity, "blueprint": str(BLUEPRINT), "position": start,
+        "forward": [old["A.1"][i] - start[i] for i in range(3)],
+        "waypoints": list(old.values()), "names": list(old), "speedLimit": SPEED_LIMIT,
+    })
     bench.record("ai-route-spawn", ship)
-    _require(
-        bench,
-        "the test plugin spawned an AI Visitor Ion on the old route",
-        status == 200
-        and isinstance(ship, dict)
-        and ship.get("grid")
-        and ship.get("waypoints") == list(old)
-        and ship.get("flightActive")
-        and ship.get("basicActive"),
-        f"{status} {json.dumps(ship)[:400]}",
-    )
+    _require(bench, "the test plugin spawned an AI Visitor Ion on the old route",
+             status == 200 and isinstance(ship, dict) and ship.get("grid")
+             and ship.get("waypoints") == list(old) and ship.get("flightActive") and ship.get("basicActive"),
+             f"{status} {json.dumps(ship)[:400]}")
     grid = ship["grid"]
 
     def state() -> dict:
         return _try(bench.cluster.node, "node-1", f"/autopilot-state?entityId={grid}")
 
-    engaged = _poll(
-        lambda: (lambda s: s if (s.get("speed") or 0) > 5 else None)(state()),
-        ENGAGE_TIMEOUT,
-        2,
-    )
+    engaged = _poll(lambda: (lambda s: s if (s.get("speed") or 0) > 5 else None)(state()), ENGAGE_TIMEOUT, 2)
     bench.record("ai-route-engaged", engaged or state())
-    _require(
-        bench,
-        "the AI engaged and the ship flies its old route with no client near it",
-        engaged is not None,
-        json.dumps(state())[:400],
-    )
+    _require(bench, "the AI engaged and the ship flies its old route with no client near it", engaged is not None,
+             json.dumps(state())[:400])
 
     # Past A.1: the flight's index is 1 (A.2), so continueOnCurrentCourse would keep index 1.
-    on_second = _poll(
-        lambda: (
-            lambda s: (
-                s
-                if s.get("currentWaypoint") == "A.2"
-                and math.dist(s.get("position") or old["A.1"], old["A.1"]) > 300
-                else None
-            )
-        )(state()),
-        LEG_TIMEOUT,
-        2,
-    )
+    on_second = _poll(lambda: (lambda s: s if s.get("currentWaypoint") == "A.2"
+                               and math.dist(s.get("position") or old["A.1"], old["A.1"]) > 300 else None)(state()),
+                      LEG_TIMEOUT, 2)
     bench.record("ai-route-before", on_second or state())
-    _require(
-        bench,
-        "the ship passed A.1 and flies to A.2 (flight index 1)",
-        on_second is not None,
-        json.dumps(state())[:400],
-    )
+    _require(bench, "the ship passed A.1 and flies to A.2 (flight index 1)", on_second is not None,
+             json.dumps(state())[:400])
 
     here = on_second["position"]
     pilot = api.get_character().get("position")
     standoff = math.dist(pilot, here) if pilot else None
-    bench.record(
-        "ai-route-standoff", {"pilot": pilot, "ship": here, "standoff": standoff}
-    )
-    _require(
-        bench,
-        "the pilot stands >= 2 km from the ship at the route change",
-        standoff is not None and standoff >= 2000,
-        str(standoff),
-    )
+    bench.record("ai-route-standoff", {"pilot": pilot, "ship": here, "standoff": standoff})
+    _require(bench, "the pilot stands >= 2 km from the ship at the route change",
+             standoff is not None and standoff >= 2000, str(standoff))
 
     # The new first waypoint lies BEHIND the ship, back on the circle before A.1; its [1] is the old A.
     new = {"D": _on_circle(center, 30), "A": old["A"]}
-    to_d, to_index1 = [new["D"][i] - here[i] for i in range(3)], [
-        new["A"][i] - here[i] for i in range(3)
-    ]
+    to_d, to_index1 = [new["D"][i] - here[i] for i in range(3)], [new["A"][i] - here[i] for i in range(3)]
     separation = _cos(to_d, to_index1)
     bench.record("ai-route-geometry", {"cosDetourVsIndex1": separation})
-    _require(
-        bench,
-        "the detour and the new list's [1] lie in clearly different directions",
-        separation < 0.3,
-        f"cos {separation:.2f}",
-    )
+    _require(bench, "the detour and the new list's [1] lie in clearly different directions", separation < 0.3,
+             f"cos {separation:.2f}")
 
     # Probe (P1_AI_ROUTE_CONTROL=1 or =only, off by default): the client's own clear + add on the Basic
     # block from where the pilot stands. It is NOT refused - 2026-09-24 on 67342e6 the flight took the
@@ -213,58 +144,29 @@ def p1_ai_route(bench) -> None:
     if mode != "0":
         edited = {"C": _on_circle(center, 20), "A": old["A"]}
         edit = {
-            "clear": _try(
-                lambda: api.batch(
-                    calls=[CallOp.fat_block_method(basic, "AiAutopilotClearWaypoints")]
-                ).call(0)
-            ),
-            "add": _try(
-                lambda: api.batch(
-                    calls=[
-                        CallOp.fat_block_method(
-                            basic,
-                            "AiAutopilotAddWaypoints",
-                            {"positions": list(edited.values()), "names": list(edited)},
-                        )
-                    ]
-                ).call(0)
-            ),
+            "clear": _try(lambda: api.batch(calls=[CallOp.fat_block_method(basic, "AiAutopilotClearWaypoints")]).call(0)),
+            "add": _try(lambda: api.batch(calls=[CallOp.fat_block_method(
+                basic, "AiAutopilotAddWaypoints",
+                {"positions": list(edited.values()), "names": list(edited)})]).call(0)),
         }
         time.sleep(10)
         control = state()
         bench.record("ai-route-client-edit", {"edit": edit, "nodeAfter": control})
         if mode == "only":
-            bench.exercised(
-                ship=grid,
-                standoff=round(standoff),
-                control=control.get("currentWaypoint"),
-            )
+            bench.exercised(ship=grid, standoff=round(standoff), control=control.get("currentWaypoint"))
             return
 
-    status, replaced = _post_json(
-        bench,
-        "node-1",
-        f"/autopilot-route?entityId={grid}",
-        {"positions": list(new.values()), "names": list(new)},
-    )
+    status, replaced = _post_json(bench, "node-1", f"/autopilot-route?entityId={grid}",
+                                  {"positions": list(new.values()), "names": list(new)})
     bench.record("ai-route-replace", {"status": status, "answer": replaced})
     ok = status == 200 and isinstance(replaced, dict)
     replaced = replaced if ok else {}
-    bench.check(
-        "the owning node replaced the active route",
-        replaced.get("replaced") is True,
-        f"{status} {json.dumps(replaced)[:400]}",
-    )
-    bench.check(
-        "the Basic block holds exactly the new list",
-        replaced.get("names") == list(new),
-        json.dumps(replaced.get("names")),
-    )
-    bench.check(
-        "the flight flies the new FIRST waypoint, not the old index",
-        replaced.get("flying") == "D",
-        json.dumps(replaced),
-    )
+    bench.check("the owning node replaced the active route", replaced.get("replaced") is True,
+                f"{status} {json.dumps(replaced)[:400]}")
+    bench.check("the Basic block holds exactly the new list", replaced.get("names") == list(new),
+                json.dumps(replaced.get("names")))
+    bench.check("the flight flies the new FIRST waypoint, not the old index", replaced.get("flying") == "D",
+                json.dumps(replaced))
     # No early exit when the node has no route: what the ship does next IS the red - it flies on to A.2.
 
     # The ship itself turns back to D: its velocity swings from A.2's direction to D's and it closes on D.
@@ -278,87 +180,40 @@ def p1_ai_route(bench) -> None:
             return None
         velocity = [second["position"][i] - first["position"][i] for i in range(3)]
         to_detour = [new["D"][i] - second["position"][i] for i in range(3)]
-        sample = {
-            "at": time.strftime("%H:%M:%S"),
-            "current": second.get("currentWaypoint"),
-            "speed": second.get("speed"),
-            "cosToD": round(_cos(velocity, to_detour), 3),
-            "toD": round(math.dist(second["position"], new["D"])),
-        }
+        sample = {"at": time.strftime("%H:%M:%S"), "current": second.get("currentWaypoint"),
+                  "speed": second.get("speed"), "cosToD": round(_cos(velocity, to_detour), 3),
+                  "toD": round(math.dist(second["position"], new["D"]))}
         samples.append(sample)
-        return (
-            sample
-            if sample["current"] == "D"
-            and sample["cosToD"] > 0.8
-            and (sample["speed"] or 0) > 5
-            else None
-        )
+        return sample if sample["current"] == "D" and sample["cosToD"] > 0.8 and (sample["speed"] or 0) > 5 else None
 
     course = _poll(turned, TURN_TIMEOUT, 0)
     bench.record("ai-route-turn", samples)
-    bench.check(
-        "the ship turned back and flies at the new first waypoint",
-        course is not None,
-        json.dumps(samples[-3:]),
-    )
+    bench.check("the ship turned back and flies at the new first waypoint", course is not None,
+                json.dumps(samples[-3:]))
     unchanged = state()
-    bench.record(
-        "ai-route-after",
-        {
-            k: unchanged.get(k)
-            for k in ("currentWaypoint", "basicWaypoints", "waypoints", "position")
-        },
-    )
+    bench.record("ai-route-after", {k: unchanged.get(k) for k in ("currentWaypoint", "basicWaypoints", "waypoints", "position")})
     after = state()
-    bench.check(
-        "the AI stayed active through the route change",
-        after.get("activated") is True and after.get("basicActivated") is True,
-        json.dumps(
-            {
-                k: after.get(k)
-                for k in ("activated", "basicActivated", "autopilotEnabled")
-            }
-        ),
-    )
+    bench.check("the AI stayed active through the route change",
+                after.get("activated") is True and after.get("basicActivated") is True,
+                json.dumps({k: after.get(k) for k in ("activated", "basicActivated", "autopilotEnabled")}))
 
     # Every client's replica follows (the harness's next-leg clear works on that replica).
     replica = None
 
     def replica_names():
         nonlocal replica
-        replica = _try(
-            lambda: api.batch(
-                calls=[CallOp.fat_block_method(basic, "AiAutopilotState")]
-            ).call(0)
-        )
-        names = (
-            [w.get("name") for w in (replica or {}).get("waypoints") or []]
-            if isinstance(replica, dict)
-            else []
-        )
+        replica = _try(lambda: api.batch(calls=[CallOp.fat_block_method(basic, "AiAutopilotState")]).call(0))
+        names = [w.get("name") for w in (replica or {}).get("waypoints") or []] if isinstance(replica, dict) else []
         return names if names == list(new) else None
 
     names = _poll(replica_names, 30, 2)
     bench.record("ai-route-client-replica", replica)
-    bench.check(
-        "the client's replica of the Basic block holds the new list",
-        names is not None,
-        json.dumps(replica)[:400],
-    )
-    bench.exercised(
-        ship=grid,
-        standoff=round(standoff),
-        status=status,
-        replaced=replaced.get("previous"),
-        turn=course,
-        client=CLIENT_ID,
-    )
+    bench.check("the client's replica of the Basic block holds the new list", names is not None,
+                json.dumps(replica)[:400])
+    bench.exercised(ship=grid, standoff=round(standoff), status=status, replaced=replaced.get("previous"),
+                    turn=course, client=CLIENT_ID)
 
 
 SCENARIOS_AI = {
-    "P1-AI-ROUTE": (
-        p1_ai_route,
-        "AI leg route replaced from the owning node mid-flight (T-0232)",
-        "3",
-    ),
+    "P1-AI-ROUTE": (p1_ai_route, "AI leg route replaced from the owning node mid-flight (T-0232)", "3"),
 }

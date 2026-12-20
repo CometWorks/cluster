@@ -31,24 +31,13 @@ from pathlib import Path
 import clients as _clients
 from scenarios_core import CLIENT_ID
 from scenarios_redeliver import _poll, _require, _try, _xyz
-from scenarios_stale_view import (
-    _add_ore,
-    _amounts,
-    _client_items,
-    _client_node,
-    _handover,
-    _server,
-)
+from scenarios_stale_view import _add_ore, _amounts, _client_items, _client_node, _handover, _server
 
 RTT = float(os.environ.get("SE2010_RTT", "180"))
 SIGMA = float(os.environ.get("SE2010_SIGMA", "35"))
 HANDOVERS = int(os.environ.get("SE2010_HANDOVERS", "6"))
-DELAYS = [
-    float(d) for d in os.environ.get("SE2010_DELAYS", "0.3,0.6,1.0,1.5").split(",")
-]
-DEVTOOLS = os.environ.get(
-    "SE2010_DEVTOOLS", str(Path.home() / "ws/se/se1/plugins/se-dev-tools")
-)
+DELAYS = [float(d) for d in os.environ.get("SE2010_DELAYS", "0.3,0.6,1.0,1.5").split(",")]
+DEVTOOLS = os.environ.get("SE2010_DEVTOOLS", str(Path.home() / "ws/se/se1/plugins/se-dev-tools"))
 DEVTOOLS_ID = "viktor-ferenczi/se-dev-tools"
 HOLD_ACKS = os.environ.get("SE2010_HOLD_ACKS", "1") == "1"
 CHILDREN = "false" if os.environ.get("SE2010_HOLD_GRID") == "1" else "true"
@@ -71,25 +60,17 @@ def _use_devtools(client) -> None:
     sources = client.pulsar_data / "Sources" / "sources.xml"
     text = sources.read_text()
     text = re.sub(
-        r"(<Name>se-dev-tools</Name>\s*<Folder>)[^<]*(</Folder>)",
-        lambda m: m.group(1) + DEVTOOLS + m.group(2),
-        text,
+        r"(<Name>se-dev-tools</Name>\s*<Folder>)[^<]*(</Folder>)", lambda m: m.group(1) + DEVTOOLS + m.group(2), text
     )
     if "<Name>se-dev-tools</Name>" not in text:
         entry = (
-            "    <LocalPlugin>\n      <Name>se-dev-tools</Name>\n      <Folder>"
-            + DEVTOOLS
-            + "</Folder>\n"
+            "    <LocalPlugin>\n      <Name>se-dev-tools</Name>\n      <Folder>" + DEVTOOLS + "</Folder>\n"
             "      <File>DevTools.xml</File>\n      <Enabled>true</Enabled>\n    </LocalPlugin>\n"
         )
         text = (
             text.replace("<LocalPluginSources>\n", "<LocalPluginSources>\n" + entry, 1)
             if "<LocalPluginSources>\n" in text
-            else text.replace(
-                "<LocalPluginSources />",
-                "<LocalPluginSources>\n" + entry + "  </LocalPluginSources>",
-                1,
-            )
+            else text.replace("<LocalPluginSources />", "<LocalPluginSources>\n" + entry + "  </LocalPluginSources>", 1)
         )
     sources.write_text(text)
     for profile in (client.pulsar_data / "Profiles").glob("*.xml"):
@@ -102,17 +83,11 @@ def _use_devtools(client) -> None:
             xml = (
                 xml.replace("<DevFolder>\n", "<DevFolder>\n" + dev, 1)
                 if "<DevFolder>\n" in xml
-                else xml.replace(
-                    "<DevFolder />", "<DevFolder>\n" + dev + "  </DevFolder>", 1
-                )
+                else xml.replace("<DevFolder />", "<DevFolder>\n" + dev + "  </DevFolder>", 1)
             )
         profile.write_text(xml)
     (client.user_data / "DevTools.cfg").write_text(
-        DEVTOOLS_CFG.format(
-            on="true" if RTT > 0 else "false",
-            half=RTT / 2,
-            jitter=round(SIGMA / math.sqrt(2), 1),
-        )
+        DEVTOOLS_CFG.format(on="true" if RTT > 0 else "false", half=RTT / 2, jitter=round(SIGMA / math.sqrt(2), 1))
     )
 
 
@@ -150,21 +125,14 @@ def p3_hnd_lag_cargo(bench) -> None:
     """SE-2010: filled cargo containers on a high-latency client across handovers of its partition."""
     _with_devtools(bench)
     bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
-    bench.cluster.post(
-        "/automatic/pause"
-    )  # the only partition moves are the forced handovers
+    bench.cluster.post("/automatic/pause")  # the only partition moves are the forced handovers
     api = bench.start_client(CLIENT_ID)
     bench.wait_spawned(CLIENT_ID)
     bench.ensure_gameplay_focus(CLIENT_ID)
     for flag in ("creativeTools", "invulnerable"):
         bench.record(f"admin-{flag}", _try(lambda: api.set_admin_flag(flag, True)))
     log = bench.clients[CLIENT_ID].user_data / "SpaceEngineers.log"
-    loaded = _poll(
-        lambda: "DevTools: Successfully loaded" in log.read_text(errors="replace")
-        or None,
-        30,
-        1,
-    )
+    loaded = _poll(lambda: "DevTools: Successfully loaded" in log.read_text(errors="replace") or None, 30, 1)
     _require(bench, "the client loaded SE Dev Tools", loaded, str(log))
     print(f"  [INFO] client round trip emulated: {RTT:.0f} ms, jitter {SIGMA:.0f} ms")
 
@@ -175,11 +143,7 @@ def p3_hnd_lag_cargo(bench) -> None:
         _require(bench, "the client reports its position", position)
         source = _client_node(bench)[0]
         x, y, z = position
-        fixture = bench.cluster.node(
-            source,
-            f"/stale-view-test-spawn?x={x + 12}&y={y + 2 + 6 * index}&z={z}",
-            "POST",
-        )
+        fixture = bench.cluster.node(source, f"/stale-view-test-spawn?x={x + 12}&y={y + 2 + 6 * index}&z={z}", "POST")
         block = int(fixture["blocks"]["cargo"]["block"])
         if HOLD_ACKS:
             bench.cluster.node(
@@ -199,9 +163,7 @@ def p3_hnd_lag_cargo(bench) -> None:
                 lambda: (
                     lambda row: (
                         row
-                        if row["clientHolds"]
-                        and row["clientData"] is not None
-                        and row["client"] is not None
+                        if row["clientHolds"] and row["clientData"] is not None and row["client"] is not None
                         else None
                     )
                 )(_views(bench, api, [fixture])[0]),
@@ -220,19 +182,13 @@ def p3_hnd_lag_cargo(bench) -> None:
             bench.record(
                 f"{index:02d}-released",
                 bench.cluster.node(
-                    source,
-                    f"/lag-cargo-test-hold-acks?client={CLIENT_ID}&grid={fixture['grid']}&armed=false",
-                    "POST",
+                    source, f"/lag-cargo-test-hold-acks?client={CLIENT_ID}&grid={fixture['grid']}&armed=false", "POST"
                 ),
             )
         settled = _poll(
-            lambda: (
-                lambda rows: (
-                    rows
-                    if all(row["client"] == row["server"] for row in rows)
-                    else None
-                )
-            )(_views(bench, api, fixtures)),
+            lambda: (lambda rows: rows if all(row["client"] == row["server"] for row in rows) else None)(
+                _views(bench, api, fixtures)
+            ),
             30,
             1,
         )
@@ -245,9 +201,7 @@ def p3_hnd_lag_cargo(bench) -> None:
             not wrong,
             json.dumps(wrong)[:900],
         )
-    bench.exercised(
-        handovers=HANDOVERS, fixtures=len(fixtures), rtt=RTT, failures=failures
-    )
+    bench.exercised(handovers=HANDOVERS, fixtures=len(fixtures), rtt=RTT, failures=failures)
 
 
 p3_hnd_lag_cargo.administrators = [CLIENT_ID]

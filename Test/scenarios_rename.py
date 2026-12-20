@@ -29,56 +29,28 @@ ROLES = ("node-1", "node-2", "wa-1")
 
 
 def _row(bench, client_id: int, name: str) -> dict | None:
-    return next(
-        (
-            r
-            for r in _cluster_players(bench, "wa-1")
-            if r["steamId"] == client_id and r.get("name") == name
-        ),
-        None,
-    )
+    return next((r for r in _cluster_players(bench, "wa-1") if r["steamId"] == client_id and r.get("name") == name), None)
 
 
 def _identity_names(bench, identity: int) -> dict:
-    rows = {
-        node: _try(bench, node, f"/identity-test-status?identityId={identity}")
-        for node in ROLES
-    }
-    return {
-        node: row.get("name") if isinstance(row, dict) else None
-        for node, row in rows.items()
-    }
+    rows = {node: _try(bench, node, f"/identity-test-status?identityId={identity}") for node in ROLES}
+    return {node: row.get("name") if isinstance(row, dict) else None for node, row in rows.items()}
 
 
 def _named_everywhere(bench, identity: int, name: str) -> dict | None:
-    return _poll(
-        lambda: (lambda n: n if all(v == name for v in n.values()) else None)(
-            _identity_names(bench, identity)
-        ),
-        HANDOVER_TIMEOUT,
-    )
+    return _poll(lambda: (lambda n: n if all(v == name for v in n.values()) else None)(_identity_names(bench, identity)),
+                 HANDOVER_TIMEOUT)
 
 
 def _sender(bench, sender_api, receiver_api, label: str) -> str:
     text = f"SE-1372 {label} {random.randrange(10**6)}"
-    receiver_api.get_chat_messages(
-        0
-    )  # Remote logs received chat from its first chat call on
+    receiver_api.get_chat_messages(0)  # Remote logs received chat from its first chat call on
     sender_api.send_chat(text)
     receipt = _poll(
-        lambda: next(
-            (
-                m
-                for m in receiver_api.get_chat_messages(0).get("messages") or []
-                if m.get("Text") == text
-            ),
-            None,
-        ),
+        lambda: next((m for m in receiver_api.get_chat_messages(0).get("messages") or [] if m.get("Text") == text), None),
         60,
     )
-    _require(
-        bench, f"{label}: client 2's line reached client 1", receipt is not None, text
-    )
+    _require(bench, f"{label}: client 2's line reached client 1", receipt is not None, text)
     bench.record(f"receipt-{label}", receipt)
     return receipt.get("Sender")
 
@@ -86,18 +58,10 @@ def _sender(bench, sender_api, receiver_api, label: str) -> str:
 def _whisper_finds(api, name: str) -> tuple[bool, list]:
     """Run ``/w name`` on the client: True when it found the player (no HUD line but the command's echo)."""
     command = f"/w {name}"
-    before = {
-        (x["sender"], x["text"], x["timestamp"])
-        for x in api.get_chat_messages(0).get("hud") or []
-    }
+    before = {(x["sender"], x["text"], x["timestamp"]) for x in api.get_chat_messages(0).get("hud") or []}
     api.send_chat(command)
     after = api.get_chat_messages(0).get("hud") or []
-    added = [
-        x
-        for x in after
-        if (x["sender"], x["text"], x["timestamp"]) not in before
-        and x["text"] != command
-    ]
+    added = [x for x in after if (x["sender"], x["text"], x["timestamp"]) not in before and x["text"] != command]
     return not added, added
 
 
@@ -110,64 +74,33 @@ def _check_client1_sees(bench, api1, api2, label: str, old: str, new: str) -> No
         rows = wait_until(f3_has_new, 60, f"client 1's F3 to list {new}")
     except ClusterError:
         rows = _f3(api1)[0]
-    bench.check(
-        f"{label}: client 1's F3 lists {new!r}, not {old!r}",
-        new in rows and old not in rows,
-        json.dumps(rows),
-    )
+    bench.check(f"{label}: client 1's F3 lists {new!r}, not {old!r}", new in rows and old not in rows, json.dumps(rows))
     sender = _sender(bench, api2, api1, label)
     # An older Remote reports no sender; the HUD names the member then, which the F3 row above already shows.
     if sender is not None:
-        bench.check(
-            f"{label}: client 1 shows client 2's line as from {new!r}",
-            sender.endswith(new),
-            json.dumps({"sender": sender, "expected": new}),
-        )
+        bench.check(f"{label}: client 1 shows client 2's line as from {new!r}", sender.endswith(new),
+                    json.dumps({"sender": sender, "expected": new}))
     found, lines = _whisper_finds(api1, new)
-    bench.check(
-        f"{label}: client 1's /w {new} finds the player", found, json.dumps(lines)
-    )
+    bench.check(f"{label}: client 1's /w {new} finds the player", found, json.dumps(lines))
     found, lines = _whisper_finds(api1, "SE1372Nobody")
-    bench.check(
-        f"{label}: control: client 1's /w of a name nobody has reports a miss",
-        not found,
-        json.dumps(lines),
-    )
-    bench.record(
-        f"mirror-{label}",
-        {node: _try(bench, node, "/player-mirror") for node in ("node-1", "node-2")},
-    )
+    bench.check(f"{label}: control: client 1's /w of a name nobody has reports a miss", not found, json.dumps(lines))
+    bench.record(f"mirror-{label}", {node: _try(bench, node, "/player-mirror") for node in ("node-1", "node-2")})
 
 
 def _login(bench, node: str, name: str):
     api = start_second_client(bench, route_node=node, name=name)
-    row = wait_until(
-        lambda: _row(bench, CLIENT2_ID, name), 120, f"client 2 listed as {name!r}"
-    )
+    row = wait_until(lambda: _row(bench, CLIENT2_ID, name), 120, f"client 2 listed as {name!r}")
     # A respawn preview switch moves a client within about 5 s of its login.
-    moved = _poll(
-        lambda: (lambda r: r if r is None or r.get("node") != node else None)(
-            _row(bench, CLIENT2_ID, name)
-        ),
-        15,
-    )
-    _require(
-        bench,
-        f"SETUP: client 2 stayed on {node} as {name!r}",
-        moved is None,
-        json.dumps(moved),
-    )
+    moved = _poll(lambda: (lambda r: r if r is None or r.get("node") != node else None)(_row(bench, CLIENT2_ID, name)), 15)
+    _require(bench, f"SETUP: client 2 stayed on {node} as {name!r}", moved is None, json.dumps(moved))
     bench.record(f"client2-{name}", row)
     return api, row
 
 
 def _logout(bench) -> None:
     bench.kill_client(CLIENT2_ID)
-    _require(
-        bench,
-        "SETUP: client 2's Gateway session cleared",
-        _poll(lambda: True if _session(bench, CLIENT2_ID) is None else None, 360, 5),
-    )
+    _require(bench, "SETUP: client 2's Gateway session cleared",
+             _poll(lambda: True if _session(bench, CLIENT2_ID) is None else None, 360, 5))
 
 
 def p2_rejoin_rename(bench) -> None:
@@ -181,71 +114,34 @@ def p2_rejoin_rename(bench) -> None:
     # Client 2 never spawns: its respawn screen previews the medbay on node-1 and switches it there within seconds,
     # which hands client 1 vanilla's own join and leave messages. Node-1 refuses those switches (SE-1124's knob, as
     # in P2-PRS-04), so client 2 stays on node-2 and client 1 sees it only through node-1's remote player mirror.
-    bench.record(
-        "preview-refusal",
-        bench.cluster.node(
-            "node-1", "/respawn-execute-fault?mode=refuse&count=1000", "POST"
-        ),
-    )
+    bench.record("preview-refusal", bench.cluster.node("node-1", "/respawn-execute-fault?mode=refuse&count=1000", "POST"))
     old, new, third = "[B] SE1372Old", "SE1372New", "SE1372Third"
 
     _, row = _login(bench, "node-2", old)
     identity = row["identityId"]
-    rows = wait_until(
-        lambda: (lambda r: r if old in r else None)(_f3(api1)[0]),
-        60,
-        f"client 1's F3 to list {old!r}",
-    )
+    rows = wait_until(lambda: (lambda r: r if old in r else None)(_f3(api1)[0]), 60, f"client 1's F3 to list {old!r}")
     bench.record("f3-before", rows)
 
     _logout(bench)
     api2, row = _login(bench, "node-2", new)
-    _require(
-        bench,
-        "SETUP: client 2 came back to the same identity",
-        row["identityId"] == identity,
-        json.dumps(row),
-    )
-    bench.check(
-        f"every role names the identity {new!r}",
-        _named_everywhere(bench, identity, new) is not None,
-        json.dumps(_identity_names(bench, identity)),
-    )
+    _require(bench, "SETUP: client 2 came back to the same identity", row["identityId"] == identity, json.dumps(row))
+    bench.check(f"every role names the identity {new!r}", _named_everywhere(bench, identity, new) is not None,
+                json.dumps(_identity_names(bench, identity)))
     _check_client1_sees(bench, api1, api2, "remote", old, new)
     mirror = _try(bench, "node-1", "/player-mirror") or {}
-    bench.check(
-        "node-1 replaced the renamed phantom (renamedTotal)",
-        (mirror.get("renamedTotal") or 0) >= 1,
-        json.dumps(
-            {
-                k: mirror.get(k)
-                for k in ("renamedTotal", "replacedByLoginTotal", "mirrored")
-            }
-        ),
-    )
+    bench.check("node-1 replaced the renamed phantom (renamedTotal)", (mirror.get("renamedTotal") or 0) >= 1,
+                json.dumps({k: mirror.get(k) for k in ("renamedTotal", "replacedByLoginTotal", "mirrored")}))
 
     _logout(bench)
     api2, row = _login(bench, "node-1", third)
-    bench.check(
-        f"every role names the identity {third!r}",
-        _named_everywhere(bench, identity, third) is not None,
-        json.dumps(_identity_names(bench, identity)),
-    )
+    bench.check(f"every role names the identity {third!r}", _named_everywhere(bench, identity, third) is not None,
+                json.dumps(_identity_names(bench, identity)))
     _check_client1_sees(bench, api1, api2, "local", new, third)
     mirror = _try(bench, "node-1", "/player-mirror") or {}
-    bench.check(
-        "node-1 replaced the phantom at the player's login there (replacedByLoginTotal)",
-        (mirror.get("replacedByLoginTotal") or 0) >= 1,
-        json.dumps(
-            {
-                k: mirror.get(k)
-                for k in ("renamedTotal", "replacedByLoginTotal", "mirrored")
-            }
-        ),
-    )
-    bench.exercised(
-        route="client 2 node-2 old -> node-2 new -> node-1 third, client 1 watching on node-1"
-    )
+    bench.check("node-1 replaced the phantom at the player's login there (replacedByLoginTotal)",
+                (mirror.get("replacedByLoginTotal") or 0) >= 1,
+                json.dumps({k: mirror.get(k) for k in ("renamedTotal", "replacedByLoginTotal", "mirrored")}))
+    bench.exercised(route="client 2 node-2 old -> node-2 new -> node-1 third, client 1 watching on node-1")
 
 
 p2_rejoin_rename.regular_nodes = 2

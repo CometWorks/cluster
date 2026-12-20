@@ -35,13 +35,9 @@ def _early_package(argv: list[str]) -> None:
     at bench import time and reads its environment then."""
     for index, value in enumerate(argv):
         if value == "--package" and index + 1 < len(argv):
-            os.environ["CLUSTER_PACKAGE"] = str(
-                Path(argv[index + 1]).expanduser().resolve()
-            )
+            os.environ["CLUSTER_PACKAGE"] = str(Path(argv[index + 1]).expanduser().resolve())
         elif value.startswith("--package="):
-            os.environ["CLUSTER_PACKAGE"] = str(
-                Path(value.split("=", 1)[1]).expanduser().resolve()
-            )
+            os.environ["CLUSTER_PACKAGE"] = str(Path(value.split("=", 1)[1]).expanduser().resolve())
 
 
 _early_package(sys.argv[1:])
@@ -83,17 +79,13 @@ from scenarios_region_link_stall import SCENARIOS_REGION_LINK_STALL  # noqa: E40
 from scenarios_region_early_lapse import SCENARIOS_REGION_EARLY_LAPSE  # noqa: E402
 from scenarios_region_link_hold import SCENARIOS_REGION_LINK_HOLD  # noqa: E402
 from scenarios_region_link_model import SCENARIOS_REGION_LINK_MODEL  # noqa: E402
-from scenarios_region_authority_fence import (
-    SCENARIOS_REGION_AUTHORITY_FENCE,
-)  # noqa: E402
+from scenarios_region_authority_fence import SCENARIOS_REGION_AUTHORITY_FENCE  # noqa: E402
 from scenarios_region_storage_fence import SCENARIOS_REGION_STORAGE_FENCE  # noqa: E402
 from scenarios_region_hung_release import SCENARIOS_REGION_HUNG_RELEASE  # noqa: E402
 from scenarios_region_voxel_gap import SCENARIOS_REGION_VOXEL_GAP  # noqa: E402
 from scenarios_region_soak import SCENARIOS_REGION_SOAK  # noqa: E402
 from scenarios_three_region import SCENARIOS_THREE_REGION  # noqa: E402
-from scenarios_remote_client_handover import (
-    SCENARIOS_REMOTE_CLIENT_HANDOVER,
-)  # noqa: E402
+from scenarios_remote_client_handover import SCENARIOS_REMOTE_CLIENT_HANDOVER  # noqa: E402
 from scenarios_link_loss import SCENARIOS_LINK_LOSS  # noqa: E402
 from scenarios_freeze_rehandover import SCENARIOS_FREEZE_REHANDOVER  # noqa: E402
 from scenarios_region_dead_rejoin import SCENARIOS_REGION_DEAD_REJOIN  # noqa: E402
@@ -136,9 +128,7 @@ from scenarios_voxel_compact import SCENARIOS_VOXEL_COMPACT  # noqa: E402
 from scenarios_store_bulk import SCENARIOS_STORE_BULK  # noqa: E402
 from scenarios_network_stabilizer import SCENARIOS_NETWORK_STABILIZER  # noqa: E402
 from scenarios_voxel_reset import SCENARIOS_VOXEL_RESET  # noqa: E402
-from scenarios_stop_after_warm_start import (
-    SCENARIOS_STOP_AFTER_WARM_START,
-)  # noqa: E402
+from scenarios_stop_after_warm_start import SCENARIOS_STOP_AFTER_WARM_START  # noqa: E402
 from scenarios_npc import SCENARIOS_NPC  # noqa: E402
 from scenarios_bot_ships import SCENARIOS_BOT_SHIPS  # noqa: E402
 from scenarios_player_forget import SCENARIOS_PLAYER_FORGET  # noqa: E402
@@ -167,129 +157,19 @@ from scenarios_dock_handover import SCENARIOS_DOCK_HANDOVER  # noqa: E402
 from scenarios_admin_sync import SCENARIOS_ADMIN_SYNC  # noqa: E402
 from scenarios_characters_churn import SCENARIOS_CHARACTERS_CHURN  # noqa: E402
 
-SCENARIOS = {
-    **SCENARIOS_CORE,
-    **SCENARIOS_CONTROL_STALL,
-    **SCENARIOS_JUMP,
-    **SCENARIOS_ADMIN_SYNC,
-    **SCENARIOS_LIVE,
-    **SCENARIOS_EXT,
-    **SCENARIOS_ADMIN,
-    **SCENARIOS_PLAYER,
-    **SCENARIOS_RECOVERY,
-    **SCENARIOS_LEASES,
-    **SCENARIOS_RESTART,
-    **SCENARIOS_SAVES,
-    **SCENARIOS_TOPOLOGY,
-    **SCENARIOS_WA,
-    **SCENARIOS_WA_OPS,
-    **SCENARIOS_REMOTE_NODE,
-    **SCENARIOS_REMOTE_HANDOVER,
-    **SCENARIOS_REGION_JOIN,
-    **SCENARIOS_REGION_BIG,
-    **SCENARIOS_REGION_STORAGE,
-    **SCENARIOS_REGION_HANGAR,
-    **SCENARIOS_REGION_HOMES,
-    **SCENARIOS_REGION_GRIDBACKUPS,
-    **SCENARIOS_REGION_LINK_LOSS,
-    **SCENARIOS_REGION_WINDOW_CRASH,
-    **SCENARIOS_REGION_EARLY_LAPSE,
-    **SCENARIOS_REGION_LINK_STALL,
-    **SCENARIOS_REGION_HUNG_RELEASE,
-    **SCENARIOS_REGION_AUTHORITY_FENCE,
-    **SCENARIOS_REGION_VOXEL_GAP,
-    **SCENARIOS_REGION_STORAGE_FENCE,
-    **SCENARIOS_REGION_LINK_HOLD,
-    **SCENARIOS_REGION_LINK_MODEL,
-    **SCENARIOS_REGION_VOXEL,
-    **SCENARIOS_REGION_CATCHUP,
-    **SCENARIOS_REGION_SOAK,
-    **SCENARIOS_THREE_REGION,
-    **SCENARIOS_REMOTE_CLIENT_HANDOVER,
-    **SCENARIOS_LINK_LOSS,
-    **SCENARIOS_FREEZE_REHANDOVER,
-    **SCENARIOS_REGION_DEAD_REJOIN,
-    **SCENARIOS_AI,
-    **SCENARIOS_OFFLINE,
-    **SCENARIOS_REJOIN,
-    **SCENARIOS_PLANET,
-    **SCENARIOS_PRESENCE,
-    **SCENARIOS_SUITE,
-    **SCENARIOS_FAST,
-    **SCENARIOS_WAKE_HANDOVER,
-    **SCENARIOS_VOXEL_SERVE_GATE,
-    **SCENARIOS_BIG_GRID,
-    **SCENARIOS_ORPHAN,
-    **SCENARIOS_DELETE_FAULT,
-    **SCENARIOS_GRID_DELETE,
-    **SCENARIOS_RECOVERY_FRAMES,
-    **SCENARIOS_VOXEL_CATCHUP,
-    **SCENARIOS_VOXEL_OCTANT,
-    **SCENARIOS_VOXEL_COMPACT,
-    **SCENARIOS_STORE_BULK,
-    **SCENARIOS_NETWORK_STABILIZER,
-    **SCENARIOS_VOXEL_RESET,
-    **SCENARIOS_STOP_AFTER_WARM_START,
-    **SCENARIOS_NPC,
-    **SCENARIOS_BOT_SHIPS,
-    **SCENARIOS_PLAYER_FORGET,
-    **SCENARIOS_MODS,
-    **SCENARIOS_OFFLINE_BEHIND,
-    **SCENARIOS_OFFLINE_LOBBY,
-    **SCENARIOS_REDELIVER,
-    **SCENARIOS_PROPERTY_SYNC,
-    **SCENARIOS_PANEL,
-    **SCENARIOS_DRIFT,
-    **SCENARIOS_SPAWN_PREVIEW,
-    **SCENARIOS_BLOCKS,
-    **SCENARIOS_CHARACTERS_CHURN,
-    **SCENARIOS_CONTRACTS,
-    **SCENARIOS_CONTRACT_ORIGIN,
-    **SCENARIOS_CONTRACT_CRASH,
-    **SCENARIOS_CONTRACT_REPLACED,
-    **SCENARIOS_STORE_REPLACED,
-    **SCENARIOS_STALE_MEMBER,
-    **SCENARIOS_RETIRE_LOADING,
-    **SCENARIOS_BODYLESS,
-    **SCENARIOS_CORPSE,
-    **SCENARIOS_MEMBER_LIMIT,
-    **SCENARIOS_CHAT_NAMES,
-    **SCENARIOS_CHAT_LATENCY,
-    **SCENARIOS_PLAYER_PROFILES,
-    **SCENARIOS_RESPAWNS_OFFLINE,
-    **SCENARIOS_ADMIN_ECONOMY,
-    **SCENARIOS_ADMIN_SHOW_PLAYERS,
-    **SCENARIOS_SAVE_LOST_ANSWER,
-    **SCENARIOS_RENAME,
-    **SCENARIOS_CHAT_EVENT,
-    **SCENARIOS_ASLEEP,
-    **SCENARIOS_STAGED_BAGS,
-    **SCENARIOS_HAND_DRILL,
-    **SCENARIOS_CLIENT_BALANCE,
-    **SCENARIOS_SEED_ID,
-    **SCENARIOS_SEED_COLLIDE,
-    **SCENARIOS_STALE_VIEW,
-    **SCENARIOS_LAG_CARGO,
-    **SCENARIOS_INVENTORY_DUPE,
-    **SCENARIOS_SKINS,
-    **SCENARIOS_ADMIN_MENU,
-    **SCENARIOS_WA_CONFIG,
-    **SCENARIOS_VOXEL_FENCE,
-    **SCENARIOS_PARTITION_PLANET,
-    **SCENARIOS_VOXEL_REGIONS,
-    **SCENARIOS_DOCK_HANDOVER,
-}
+SCENARIOS = {**SCENARIOS_CORE, **SCENARIOS_CONTROL_STALL, **SCENARIOS_JUMP, **SCENARIOS_ADMIN_SYNC, **SCENARIOS_LIVE, **SCENARIOS_EXT, **SCENARIOS_ADMIN, **SCENARIOS_PLAYER, **SCENARIOS_RECOVERY, **SCENARIOS_LEASES, **SCENARIOS_RESTART,
+             **SCENARIOS_SAVES, **SCENARIOS_TOPOLOGY, **SCENARIOS_WA, **SCENARIOS_WA_OPS, **SCENARIOS_REMOTE_NODE, **SCENARIOS_REMOTE_HANDOVER, **SCENARIOS_REGION_JOIN, **SCENARIOS_REGION_BIG, **SCENARIOS_REGION_STORAGE, **SCENARIOS_REGION_HANGAR, **SCENARIOS_REGION_HOMES, **SCENARIOS_REGION_GRIDBACKUPS, **SCENARIOS_REGION_LINK_LOSS, **SCENARIOS_REGION_WINDOW_CRASH, **SCENARIOS_REGION_EARLY_LAPSE, **SCENARIOS_REGION_LINK_STALL, **SCENARIOS_REGION_HUNG_RELEASE, **SCENARIOS_REGION_AUTHORITY_FENCE, **SCENARIOS_REGION_VOXEL_GAP, **SCENARIOS_REGION_STORAGE_FENCE, **SCENARIOS_REGION_LINK_HOLD, **SCENARIOS_REGION_LINK_MODEL, **SCENARIOS_REGION_VOXEL, **SCENARIOS_REGION_CATCHUP, **SCENARIOS_REGION_SOAK, **SCENARIOS_THREE_REGION, **SCENARIOS_REMOTE_CLIENT_HANDOVER, **SCENARIOS_LINK_LOSS, **SCENARIOS_FREEZE_REHANDOVER, **SCENARIOS_REGION_DEAD_REJOIN, **SCENARIOS_AI, **SCENARIOS_OFFLINE, **SCENARIOS_REJOIN, **SCENARIOS_PLANET, **SCENARIOS_PRESENCE, **SCENARIOS_SUITE, **SCENARIOS_FAST, **SCENARIOS_WAKE_HANDOVER, **SCENARIOS_VOXEL_SERVE_GATE, **SCENARIOS_BIG_GRID, **SCENARIOS_ORPHAN, **SCENARIOS_DELETE_FAULT, **SCENARIOS_GRID_DELETE, **SCENARIOS_RECOVERY_FRAMES, **SCENARIOS_VOXEL_CATCHUP, **SCENARIOS_VOXEL_OCTANT, **SCENARIOS_VOXEL_COMPACT, **SCENARIOS_STORE_BULK, **SCENARIOS_NETWORK_STABILIZER, **SCENARIOS_VOXEL_RESET, **SCENARIOS_STOP_AFTER_WARM_START, **SCENARIOS_NPC, **SCENARIOS_BOT_SHIPS, **SCENARIOS_PLAYER_FORGET, **SCENARIOS_MODS, **SCENARIOS_OFFLINE_BEHIND, **SCENARIOS_OFFLINE_LOBBY,
+             **SCENARIOS_REDELIVER, **SCENARIOS_PROPERTY_SYNC, **SCENARIOS_PANEL, **SCENARIOS_DRIFT, **SCENARIOS_SPAWN_PREVIEW, **SCENARIOS_BLOCKS, **SCENARIOS_CHARACTERS_CHURN,
+             **SCENARIOS_CONTRACTS, **SCENARIOS_CONTRACT_ORIGIN, **SCENARIOS_CONTRACT_CRASH, **SCENARIOS_CONTRACT_REPLACED, **SCENARIOS_STORE_REPLACED, **SCENARIOS_STALE_MEMBER, **SCENARIOS_RETIRE_LOADING, **SCENARIOS_BODYLESS, **SCENARIOS_CORPSE, **SCENARIOS_MEMBER_LIMIT,
+             **SCENARIOS_CHAT_NAMES, **SCENARIOS_CHAT_LATENCY, **SCENARIOS_PLAYER_PROFILES, **SCENARIOS_RESPAWNS_OFFLINE, **SCENARIOS_ADMIN_ECONOMY, **SCENARIOS_ADMIN_SHOW_PLAYERS, **SCENARIOS_SAVE_LOST_ANSWER, **SCENARIOS_RENAME, **SCENARIOS_CHAT_EVENT, **SCENARIOS_ASLEEP, **SCENARIOS_STAGED_BAGS, **SCENARIOS_HAND_DRILL,
+             **SCENARIOS_CLIENT_BALANCE, **SCENARIOS_SEED_ID, **SCENARIOS_SEED_COLLIDE, **SCENARIOS_STALE_VIEW, **SCENARIOS_LAG_CARGO, **SCENARIOS_INVENTORY_DUPE, **SCENARIOS_SKINS, **SCENARIOS_ADMIN_MENU, **SCENARIOS_WA_CONFIG, **SCENARIOS_VOXEL_FENCE, **SCENARIOS_PARTITION_PLANET, **SCENARIOS_VOXEL_REGIONS, **SCENARIOS_DOCK_HANDOVER}
 #: The longest a single scenario may take; used for the network-window guard.
-SCENARIO_BUDGET = timedelta(
-    minutes=float(os.environ.get("CLUSTER_TEST_SCENARIO_BUDGET_MINUTES", "30"))
-)
+SCENARIO_BUDGET = timedelta(minutes=float(os.environ.get("CLUSTER_TEST_SCENARIO_BUDGET_MINUTES", "30")))
 #: Longest the suite will sit waiting for a network window to pass before giving up instead. The
 #: nightly window is 22 minutes and the guard opens 30 minutes ahead of it, so an honest hold is
 #: under an hour; anything longer means the window is misconfigured and stopping is the better
 #: answer than an unattended suite asleep for half a day.
-WINDOW_WAIT_CAP = timedelta(
-    minutes=float(os.environ.get("CLUSTER_TEST_WINDOW_WAIT_CAP_MINUTES", "90"))
-)
+WINDOW_WAIT_CAP = timedelta(minutes=float(os.environ.get("CLUSTER_TEST_WINDOW_WAIT_CAP_MINUTES", "90")))
 
 
 def window_conflict(window: str, now: datetime, budget: timedelta) -> str | None:
@@ -298,9 +178,7 @@ def window_conflict(window: str, now: datetime, budget: timedelta) -> str | None
     return reason
 
 
-def window_hold(
-    window: str, now: datetime, budget: timedelta
-) -> tuple[str | None, datetime | None]:
+def window_hold(window: str, now: datetime, budget: timedelta) -> tuple[str | None, datetime | None]:
     """The reason a scenario must not start now, and the time it becomes safe again.
 
     A scenario must not merely avoid STARTING inside the window - it must not be IN FLIGHT when the
@@ -308,9 +186,7 @@ def window_hold(
     binary and cannot tell a bench client from a live one. Hence the budget: a scenario is refused
     from ``begin - budget``, not from ``begin``.
     """
-    match = re.fullmatch(
-        r"\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*", window or ""
-    )
+    match = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*", window or "")
     if not match:
         return None, None
     start_h, start_m, end_h, end_m = map(int, match.groups())
@@ -321,10 +197,8 @@ def window_hold(
         if end <= begin:
             end += timedelta(days=1)
         if now < end and now + budget > begin:
-            return (
-                f"the host's network window {window} starts at {begin:%Y-%m-%d %H:%M} and a scenario "
-                f"started now may run until {now + budget:%H:%M}"
-            ), end
+            return (f"the host's network window {window} starts at {begin:%Y-%m-%d %H:%M} and a scenario "
+                    f"started now may run until {now + budget:%H:%M}"), end
     return None, None
 
 
@@ -338,12 +212,9 @@ def free_gb() -> float:
 def resources() -> dict:
     load = Path("/proc/loadavg").read_text().split()[:3]
     stat = os.statvfs(HOST.test_root if HOST.test_root.exists() else Path.home())
-    return {
-        "time": datetime.now().astimezone().isoformat(timespec="seconds"),
-        "availableGb": round(free_gb(), 1),
-        "load": [float(value) for value in load],
-        "testRootFreeGb": round(stat.f_bavail * stat.f_frsize / 1024**3, 1),
-    }
+    return {"time": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "availableGb": round(free_gb(), 1), "load": [float(value) for value in load],
+            "testRootFreeGb": round(stat.f_bavail * stat.f_frsize / 1024 ** 3, 1)}
 
 
 def coverage_section(capabilities: dict | None = None) -> list[str]:
@@ -352,143 +223,73 @@ def coverage_section(capabilities: dict | None = None) -> list[str]:
     for scenario, (kind, _) in table.items():
         kinds.setdefault(kind, []).append(scenario)
     lines = [
-        "",
-        "## Coverage of TestPlan.md",
-        "",
-        f"TestPlan.md names {len(table)} scenarios. "
-        + ", ".join(f"**{len(ids)} {kind}**" for kind, ids in sorted(kinds.items()))
-        + ".",
-        "",
-        "| Scenario | Covered by | Detail |",
-        "|---|---|---|",
+        "", "## Coverage of TestPlan.md", "",
+        f"TestPlan.md names {len(table)} scenarios. " + ", ".join(
+            f"**{len(ids)} {kind}**" for kind, ids in sorted(kinds.items())) + ".",
+        "", "| Scenario | Covered by | Detail |", "|---|---|---|",
     ]
     for scenario, (kind, detail) in sorted(table.items()):
-        lines.append(
-            f"| `{scenario}` | {kind} | {detail.replace('|', chr(92) + '|')} |"
-        )
+        lines.append(f"| `{scenario}` | {kind} | {detail.replace('|', chr(92) + '|')} |")
     return lines
 
 
-def summary_markdown(
-    results: list[ScenarioResult], run_id: str, started: datetime, results_root: Path
-) -> str:
+def summary_markdown(results: list[ScenarioResult], run_id: str, started: datetime, results_root: Path) -> str:
     passed = [result for result in results if result.passed]
     failed = [result for result in results if not result.passed]
-    manifest = json.loads((results_root / "versions.json").read_text()).get(
-        "package", {}
-    )
+    manifest = json.loads((results_root / "versions.json").read_text()).get("package", {})
     lines = [
-        f"# Cluster test run {run_id}",
-        "",
+        f"# Cluster test run {run_id}", "",
         f"Started {started.astimezone().isoformat(timespec='seconds')} on `{os.uname().nodename}`, package "
         f"`{manifest.get('version')}` ({manifest.get('describe') or manifest.get('commit')}). "
         f"{len(results)} scenario runs, **{len(passed)} passed, {len(failed)} failed**, "
-        f"{round(sum(result.seconds for result in results) / 60, 1)} minutes of wall clock.",
-        "",
+        f"{round(sum(result.seconds for result in results) / 60, 1)} minutes of wall clock.", "",
         "Every verdict is a comparison against structured state - the `diag` snapshot, the Ownership",
         "Registry, logs, or a server-side measurement. Host and versions: [host.json](host.json),",
-        "[versions.json](versions.json).",
-        "",
-        "## Results",
-        "",
+        "[versions.json](versions.json).", "",
+        "## Results", "",
         "| Scenario | Title | Tier | Result | Checks | Time | Evidence |",
         "|---|---|---|---|---|---|---|",
     ]
     for result in results:
-        checks = (
-            f"{sum(1 for check in result.checks if check.passed)}/{len(result.checks)}"
-        )
-        lines.append(
-            f"| `{result.scenario}` | {result.title} | {result.tier} | **{'PASS' if result.passed else 'FAIL'}** "
-            f"| {checks} | {result.seconds:.0f}s | [{result.directory}/]({result.directory}/) |"
-        )
-    host = (
-        json.loads((results_root / "host.json").read_text())
-        if (results_root / "host.json").is_file()
-        else {}
-    )
+        checks = f"{sum(1 for check in result.checks if check.passed)}/{len(result.checks)}"
+        lines.append(f"| `{result.scenario}` | {result.title} | {result.tier} | **{'PASS' if result.passed else 'FAIL'}** "
+                     f"| {checks} | {result.seconds:.0f}s | [{result.directory}/]({result.directory}/) |")
+    host = json.loads((results_root / "host.json").read_text()) if (results_root / "host.json").is_file() else {}
     lines += coverage_section(host.get("capabilities"))
     lines += ["", "## Detail", ""]
     for result in results:
         lines += [f"### {result.scenario} - {result.title}", ""]
         if result.exercised:
-            lines += [
-                "Exercised: "
-                + ", ".join(
-                    f"`{key}={value}`" for key, value in result.exercised.items()
-                ),
-                "",
-            ]
+            lines += ["Exercised: " + ", ".join(f"`{key}={value}`" for key, value in result.exercised.items()), ""]
         if result.error:
             lines += ["```", result.error[:4000], "```", ""]
         if result.checks:
             lines += ["| Check | Result | Detail |", "|---|---|---|"]
             for check in result.checks:
-                detail = (
-                    (check.detail or "").replace("|", "\\|").replace("\n", " ")[:300]
-                )
-                lines.append(
-                    f"| {check.label} | {'PASS' if check.passed else 'FAIL'} | {detail} |"
-                )
+                detail = (check.detail or "").replace("|", "\\|").replace("\n", " ")[:300]
+                lines.append(f"| {check.label} | {'PASS' if check.passed else 'FAIL'} | {detail} |")
             lines.append("")
-        present = [
-            name
-            for name in result.artifacts
-            if (results_root / result.directory / name).exists()
-        ]
+        present = [name for name in result.artifacts if (results_root / result.directory / name).exists()]
         screenshots = [name for name in present if name.endswith(".png")]
         if screenshots:
-            lines += (
-                ["Screenshots:", ""]
-                + [f"- [{name}]({result.directory}/{name})" for name in screenshots]
-                + [""]
-            )
+            lines += ["Screenshots:", ""] + [f"- [{name}]({result.directory}/{name})" for name in screenshots] + [""]
         data = sorted(name for name in present if not name.endswith(".png"))
         if data:
-            lines += [
-                "Data files: "
-                + ", ".join(f"[{name}]({result.directory}/{name})" for name in data),
-                "",
-            ]
+            lines += ["Data files: " + ", ".join(f"[{name}]({result.directory}/{name})" for name in data), ""]
     return "\n".join(lines) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    parser.add_argument(
-        "scenarios",
-        nargs="*",
-        help="scenario ids to run; default: every native scenario",
-    )
-    parser.add_argument(
-        "--package",
-        help="unpacked release package (default CLUSTER_PACKAGE, else the newest build)",
-    )
-    parser.add_argument(
-        "--list", action="store_true", help="list the scenarios and exit"
-    )
-    parser.add_argument(
-        "--repeat",
-        type=int,
-        default=1,
-        help="run the selection this many times in a row",
-    )
-    parser.add_argument(
-        "--results", help="results directory (default CLUSTER_TEST_RESULTS/<run id>)"
-    )
-    parser.add_argument(
-        "--ignore-window",
-        action="store_true",
-        help="start scenarios inside the network window",
-    )
-    parser.add_argument(
-        "--validate-traces",
-        action="store_true",
-        help="afterwards, check every recorded handover against the Handover model "
-        "(Models/Traces, needs Java); prints PASS/FAIL per scenario",
-    )
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("scenarios", nargs="*", help="scenario ids to run; default: every native scenario")
+    parser.add_argument("--package", help="unpacked release package (default CLUSTER_PACKAGE, else the newest build)")
+    parser.add_argument("--list", action="store_true", help="list the scenarios and exit")
+    parser.add_argument("--repeat", type=int, default=1, help="run the selection this many times in a row")
+    parser.add_argument("--results", help="results directory (default CLUSTER_TEST_RESULTS/<run id>)")
+    parser.add_argument("--ignore-window", action="store_true", help="start scenarios inside the network window")
+    parser.add_argument("--validate-traces", action="store_true",
+                        help="afterwards, check every recorded handover against the Handover model "
+                             "(Models/Traces, needs Java); prints PASS/FAIL per scenario")
     args = parser.parse_args(argv)
 
     if args.list:
@@ -497,53 +298,31 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     unknown = [scenario for scenario in args.scenarios if scenario not in SCENARIOS]
     if unknown:
-        print(
-            "unknown scenario(s): " + ", ".join(unknown) + " (see --list)",
-            file=sys.stderr,
-        )
+        print("unknown scenario(s): " + ", ".join(unknown) + " (see --list)", file=sys.stderr)
         return 2
-    uncovered = [
-        scenario
-        for scenario, (kind, _) in classify(SCENARIOS).items()
-        if kind == "MISSING"
-    ]
+    uncovered = [scenario for scenario, (kind, _) in classify(SCENARIOS).items() if kind == "MISSING"]
     if uncovered:
-        print(
-            "TestPlan scenarios with no runner and no deferral reason: "
-            + ", ".join(uncovered),
-            file=sys.stderr,
-        )
+        print("TestPlan scenarios with no runner and no deferral reason: " + ", ".join(uncovered), file=sys.stderr)
         return 3
 
     report = doctor.check()
     if report["failures"]:
-        print(
-            "doctor: the host does not meet the contract:\n  "
-            + "\n  ".join(report["failures"]),
-            file=sys.stderr,
-        )
+        print("doctor: the host does not meet the contract:\n  " + "\n  ".join(report["failures"]), file=sys.stderr)
         return 4
     selected = (args.scenarios or list(SCENARIOS)) * max(1, args.repeat)
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
-    results_root = (
-        Path(args.results).expanduser() if args.results else HOST.results / run_id
-    )
+    results_root = Path(args.results).expanduser() if args.results else HOST.results / run_id
     results_root.mkdir(parents=True, exist_ok=True)
     (results_root / "host.json").write_text(json.dumps(report, indent=2, default=str))
-    (results_root / "versions.json").write_text(
-        json.dumps(doctor.versions(), indent=2, default=str)
-    )
+    (results_root / "versions.json").write_text(json.dumps(doctor.versions(), indent=2, default=str))
     started = datetime.now(timezone.utc)
     print(f"Results: {results_root}")
 
     results: list[ScenarioResult] = []
     seen: dict[str, int] = {}
     for scenario in selected:
-        conflict, resume_at = (
-            (None, None)
-            if args.ignore_window
-            else window_hold(HOST.network_window, datetime.now(), SCENARIO_BUDGET)
-        )
+        conflict, resume_at = ((None, None) if args.ignore_window
+                               else window_hold(HOST.network_window, datetime.now(), SCENARIO_BUDGET))
         if conflict:
             # WAIT IT OUT RATHER THAN ABANDON THE RUN. Stopping here was right for a suite started
             # by hand - you want to be told, not to sit for an hour - but it silently costs an
@@ -553,84 +332,42 @@ def main(argv: list[str] | None = None) -> int:
             # whether the suite continues afterwards. --ignore-window still skips the guard.
             wait = (resume_at - datetime.now()).total_seconds()
             if wait > WINDOW_WAIT_CAP.total_seconds():
-                print(
-                    f"stopping before {scenario}: {conflict}; resuming at {resume_at:%H:%M} would "
-                    f"mean waiting {wait / 3600:.1f} h, past the {WINDOW_WAIT_CAP} cap",
-                    file=sys.stderr,
-                )
+                print(f"stopping before {scenario}: {conflict}; resuming at {resume_at:%H:%M} would "
+                      f"mean waiting {wait / 3600:.1f} h, past the {WINDOW_WAIT_CAP} cap", file=sys.stderr)
                 break
             if wait > 0:
-                print(
-                    f"holding before {scenario}: {conflict}; resuming at {resume_at:%H:%M} "
-                    f"({wait / 60:.0f} min)",
-                    file=sys.stderr,
-                    flush=True,
-                )
+                print(f"holding before {scenario}: {conflict}; resuming at {resume_at:%H:%M} "
+                      f"({wait / 60:.0f} min)", file=sys.stderr, flush=True)
                 time.sleep(wait)
         snapshot = resources()
         with open(results_root / "resources.jsonl", "a") as log:
             log.write(json.dumps({"before": scenario, **snapshot}) + "\n")
         if snapshot["availableGb"] < HOST.min_free_gb:
-            print(
-                f"stopping before {scenario}: {snapshot['availableGb']} GB available, below the "
-                f"{HOST.min_free_gb} GB floor (CLUSTER_TEST_MIN_FREE_GB)",
-                file=sys.stderr,
-            )
+            print(f"stopping before {scenario}: {snapshot['availableGb']} GB available, below the "
+                  f"{HOST.min_free_gb} GB floor (CLUSTER_TEST_MIN_FREE_GB)", file=sys.stderr)
             break
         seen[scenario] = seen.get(scenario, 0) + 1
         directory = scenario if seen[scenario] == 1 else f"{scenario}.{seen[scenario]}"
         function, title, tier = SCENARIOS[scenario]
-        results.append(
-            run_scenario(
-                function, scenario, title, tier, results_root, directory=directory
-            )
-        )
+        results.append(run_scenario(function, scenario, title, tier, results_root, directory=directory))
         doctor.sweep_test_root()
         time.sleep(3)
 
     summary = results_root / "Summary.md"
     summary.write_text(summary_markdown(results, run_id, started, results_root))
-    (results_root / "results.json").write_text(
-        json.dumps(
-            [
-                {
-                    "scenario": result.scenario,
-                    "directory": result.directory,
-                    "passed": result.passed,
-                    "seconds": result.seconds,
-                    "checks": [vars(check) for check in result.checks],
-                    "error": result.error,
-                    "exercised": result.exercised,
-                }
-                for result in results
-            ],
-            indent=2,
-            default=str,
-        )
-    )
+    (results_root / "results.json").write_text(json.dumps(
+        [{"scenario": result.scenario, "directory": result.directory, "passed": result.passed,
+          "seconds": result.seconds, "checks": [vars(check) for check in result.checks],
+          "error": result.error, "exercised": result.exercised} for result in results], indent=2, default=str))
     failed = [result.directory for result in results if not result.passed]
-    print(
-        f"\n{len(results) - len(failed)}/{len(results)} scenario runs passed. Summary: {summary}"
-    )
+    print(f"\n{len(results) - len(failed)}/{len(results)} scenario runs passed. Summary: {summary}")
     if failed:
         print("Failed: " + ", ".join(failed))
     if args.validate_traces:
         # Evidence for the models, not a verdict on the scenarios: the exit code stays theirs.
-        checker = (
-            Path(__file__).resolve().parent.parent
-            / "Models"
-            / "Traces"
-            / "check-run.sh"
-        )
+        checker = Path(__file__).resolve().parent.parent / "Models" / "Traces" / "check-run.sh"
         print("\nHandover traces against Models/Handover:", flush=True)
-        subprocess.run(
-            [
-                str(checker),
-                str(results_root),
-                "--out",
-                str(results_root / "handover-traces"),
-            ]
-        )
+        subprocess.run([str(checker), str(results_root), "--out", str(results_root / "handover-traces")])
     incomplete = len(results) < len(selected)
     return 1 if failed or incomplete else 0
 

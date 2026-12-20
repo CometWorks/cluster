@@ -31,19 +31,13 @@ def _require(bench, label: str, passed, detail: str = "") -> None:
 
 
 def _members(bench) -> dict[int, int]:
-    return {
-        m["id"]: int(row["id"])
-        for row in _partitions(bench, NODE)
-        for m in row.get("members") or []
-    }
+    return {m["id"]: int(row["id"]) for row in _partitions(bench, NODE) for m in row.get("members") or []}
 
 
 def _offline(bench) -> dict[int, list[int]]:
     return {
         int(row["Partition"]): [int(x) for x in row.get("Members") or []]
-        for row in bench.cluster.get("/registry/partitions/offline").get(
-            "Partitions", []
-        )
+        for row in bench.cluster.get("/registry/partitions/offline").get("Partitions", [])
     }
 
 
@@ -51,39 +45,24 @@ def _admin(bench, path: str, method: str = "GET", body=None) -> dict:
     """The Gateway admin contract (as mixed_bench drives it); the answer's data."""
     headers = {"Idempotency-Key": str(uuid.uuid4())} if method != "GET" else None
     answer = bench.cluster._request(
-        method,
-        "/admin/v1" + path,
-        bench.cluster.config.gateway_control,
-        60,
-        body=body,
-        headers=headers,
+        method, "/admin/v1" + path, bench.cluster.config.gateway_control, 60, body=body, headers=headers
     )
     return answer.get("data", answer) if isinstance(answer, dict) else answer
 
 
 def _spawn(bench, x: float) -> int:
-    probe = bench.cluster.node(
-        NODE, f"/trash-test-spawn?x={x}&y=0&z=0&static=true&blocks=27", "POST"
-    )
+    probe = bench.cluster.node(NODE, f"/trash-test-spawn?x={x}&y=0&z=0&static=true&blocks=27", "POST")
     bench.record(f"probe-{x:.0f}", probe)
     return int(probe["grid"])
 
 
 def p2_offline_lobby_idle(bench) -> None:
     bench.start_cluster(nodes=[NODE, "wa-1"])
-    bench.record(
-        "config-setup", bench.cluster.handover_config({"offline.enabled": "false"})
-    )
+    bench.record("config-setup", bench.cluster.handover_config({"offline.enabled": "false"}))
     lobby_grid, other_grid = _spawn(bench, FAR), _spawn(bench, FAR + 100_000)
-    wait_until(
-        lambda: {lobby_grid, other_grid} <= _members(bench).keys(),
-        120,
-        "both probes in node-1 partitions",
-    )
+    wait_until(lambda: {lobby_grid, other_grid} <= _members(bench).keys(), 120, "both probes in node-1 partitions")
     # No position: an explicit site must clear every partition by 101 km, the cluster finds one itself.
-    started = _admin(
-        bench, "/lobby", "PUT", {"expectedRevision": 0, "gridId": lobby_grid}
-    )
+    started = _admin(bench, "/lobby", "PUT", {"expectedRevision": 0, "gridId": lobby_grid})
     bench.record("lobby-set", started)
 
     def finished():
@@ -107,9 +86,7 @@ def p2_offline_lobby_idle(bench) -> None:
     lobby_partition = int(lobby["anchor"]["partition"])
     other_partition = _members(bench).get(other_grid)
     _require(
-        bench,
-        "setup: the other probe is in another partition",
-        other_partition and other_partition != lobby_partition,
+        bench, "setup: the other probe is in another partition", other_partition and other_partition != lobby_partition
     )
 
     before = bench.cluster.node(NODE, "/offline")["owner"]
@@ -131,10 +108,7 @@ def p2_offline_lobby_idle(bench) -> None:
         time.sleep(2)
     after = bench.cluster.node(NODE, "/offline")["owner"]
     bench.record("offline-status", {"before": before, "after": after})
-    bench.record(
-        "config-offline-off",
-        bench.cluster.handover_config({"offline.enabled": "false"}),
-    )
+    bench.record("config-offline-off", bench.cluster.handover_config({"offline.enabled": "false"}))
 
     refused = int(after.get("refused") or 0) - int(before.get("refused") or 0)
     bench.check(

@@ -52,40 +52,20 @@ def _caught_up(bench) -> dict | None:
     wa, node = (bench.cluster.node(n, "/global-state") for n in ("wa-1", "node-1"))
 
     def seq(state):
-        return next(
-            (
-                s["sequence"]
-                for s in state.get("subsystems") or []
-                if s["subsystem"] == "respawns"
-            ),
-            None,
-        )
+        return next((s["sequence"] for s in state.get("subsystems") or [] if s["subsystem"] == "respawns"), None)
 
     queue = _queue(bench).get("globalOrdered", 0)
-    row = {
-        "wa": seq(wa),
-        "node-1": seq(node),
-        "replicaQueue": node.get("queuedReplicaMessages"),
-        "gateway": queue,
-    }
-    return (
-        row
-        if row["wa"] == row["node-1"] and not row["replicaQueue"] and queue < 64
-        else None
-    )
+    row = {"wa": seq(wa), "node-1": seq(node), "replicaQueue": node.get("queuedReplicaMessages"), "gateway": queue}
+    return row if row["wa"] == row["node-1"] and not row["replicaQueue"] and queue < 64 else None
 
 
 def _relayed(bench) -> list[str]:
     return _lines(bench, "node-1", r"chat relayed channel=Private ")
 
 
-def _whisper(
-    bench, sender_api, receiver_api, receiver_identity: int, label: str
-) -> dict:
+def _whisper(bench, sender_api, receiver_api, receiver_identity: int, label: str) -> dict:
     text = f"SE-1865 {label} {random.randrange(10**6)}"
-    receiver_api.get_chat_messages(
-        0
-    )  # Remote logs received chat from its first chat call on
+    receiver_api.get_chat_messages(0)  # Remote logs received chat from its first chat call on
     relayed_before = len(_relayed(bench))
     queue = _queue(bench)
     started = time.time()
@@ -93,21 +73,12 @@ def _whisper(
     receipt = None
     while receipt is None and time.time() - started < RECEIPT_TIMEOUT_SECONDS:
         receipt = next(
-            (
-                m
-                for m in receiver_api.get_chat_messages(0).get("messages") or []
-                if m.get("Text") == text
-            ),
-            None,
+            (m for m in receiver_api.get_chat_messages(0).get("messages") or [] if m.get("Text") == text), None
         )
         if receipt is None:
             time.sleep(0.1)
     seconds = round(time.time() - started, 2)
-    accept = [
-        int(m)
-        for line in _relayed(bench)[relayed_before:]
-        for m in re.findall(r"sinceAcceptMs=(-?\d+)", line)
-    ]
+    accept = [int(m) for line in _relayed(bench)[relayed_before:] for m in re.findall(r"sinceAcceptMs=(-?\d+)", line)]
     row = {
         "label": label,
         "seconds": seconds if receipt else None,
@@ -131,10 +102,7 @@ def _phase(bench, api1, api2, id1: int, id2: int, phase: str) -> list[dict]:
 
 def _load(bench, seconds: float, padding: int = CHECKED_PADDING) -> None:
     """node-1 and node-2 report LOAD_COPIES moving medbays each for ``seconds`` (0 stops them)."""
-    for node, base in (
-        ("node-1", 9_100_000_000_000_000),
-        ("node-2", 9_200_000_000_000_000),
-    ):
+    for node, base in (("node-1", 9_100_000_000_000_000), ("node-2", 9_200_000_000_000_000)):
         point = {
             "Origin": node,
             "RespawnEntityId": base,
@@ -155,8 +123,7 @@ def _load(bench, seconds: float, padding: int = CHECKED_PADDING) -> None:
         points = json.dumps([point] if seconds > 0 else [])
         query = _q(points=points, seconds=seconds, copies=LOAD_COPIES, moving="true")
         bench.record(
-            f"load-{node}-{seconds}-{padding}",
-            bench.cluster.node(node, "/respawn-test-raw-points?" + query, "POST"),
+            f"load-{node}-{seconds}-{padding}", bench.cluster.node(node, "/respawn-test-raw-points?" + query, "POST")
         )
 
 
@@ -181,35 +148,20 @@ def p2_chat_latency(bench) -> None:
 
     _check(bench, "quiet", _phase(bench, api1, api2, id1, id2, "quiet"))
 
-    bench.record(
-        "config-every-change",
-        bench.cluster.handover_config({"respawns.motionPublishSeconds": "0"}),
-    )
+    bench.record("config-every-change", bench.cluster.handover_config({"respawns.motionPublishSeconds": "0"}))
     _load(bench, 3600, HEAVY_PADDING)
     time.sleep(LOAD_SETTLE_SECONDS)
-    bench.record(
-        "every-change-worst",
-        _worst(_phase(bench, api1, api2, id1, id2, "every-change")),
-    )
+    bench.record("every-change-worst", _worst(_phase(bench, api1, api2, id1, id2, "every-change")))
 
     _load(bench, 3600)
-    bench.record(
-        "config-default",
-        bench.cluster.handover_config({"respawns.motionPublishSeconds": "10"}),
-    )
+    bench.record("config-default", bench.cluster.handover_config({"respawns.motionPublishSeconds": "10"}))
     drained = _poll(lambda: _caught_up(bench), 900)
-    _require(
-        bench,
-        "SETUP: node-1 caught up with the WA's respawn snapshots",
-        drained is not None,
-    )
+    _require(bench, "SETUP: node-1 caught up with the WA's respawn snapshots", drained is not None)
     bench.record("caught-up", drained)
     time.sleep(LOAD_SETTLE_SECONDS)
     _check(bench, "throttled", _phase(bench, api1, api2, id1, id2, "throttled"))
     _load(bench, 0)
-    bench.exercised(
-        route="clients 1 and 2 on node-1, whispers both ways: quiet, every-change churn, throttled churn"
-    )
+    bench.exercised(route="clients 1 and 2 on node-1, whispers both ways: quiet, every-change churn, throttled churn")
 
 
 SCENARIOS_CHAT_LATENCY = {

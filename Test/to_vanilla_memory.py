@@ -31,9 +31,7 @@ SEED_ENTITIES = 4  # the entities of Test/Saves/Cluster-Simple
 MIB = 1024 * 1024
 
 
-def run(
-    tool: Path, args: list[str], heap_mib: int | None, log: Path
-) -> tuple[int, int, str, float]:
+def run(tool: Path, args: list[str], heap_mib: int | None, log: Path) -> tuple[int, int, str, float]:
     """Runs the tool, returns (exit code, peak RSS in MiB, output, seconds)."""
     env = dict(os.environ)
     env.pop("DOTNET_GCHeapHardLimitPercent", None)
@@ -43,23 +41,14 @@ def run(
         env.pop("DOTNET_GCHeapHardLimit", None)
     started = time.monotonic()
     with open(log, "w") as out:
-        process = subprocess.Popen(
-            ["dotnet", str(tool), *args], stdout=out, stderr=subprocess.STDOUT, env=env
-        )
+        process = subprocess.Popen(["dotnet", str(tool), *args], stdout=out, stderr=subprocess.STDOUT, env=env)
         _, status, usage = os.wait4(process.pid, 0)
     process.returncode = os.waitstatus_to_exitcode(status)
-    return (
-        process.returncode,
-        usage.ru_maxrss // 1024,
-        log.read_text(),
-        time.monotonic() - started,
-    )
+    return process.returncode, usage.ru_maxrss // 1024, log.read_text(), time.monotonic() - started
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
         "--tool",
         type=Path,
@@ -74,20 +63,9 @@ def main() -> int:
     parser.add_argument("--grids", type=int, default=400)
     parser.add_argument("--per-partition", type=int, default=4)
     parser.add_argument("--blocks", type=int, default=5000)
-    parser.add_argument(
-        "--heap-mib", type=int, default=384, help="GC heap limit of the main run"
-    )
-    parser.add_argument(
-        "--rss-limit-mib",
-        type=int,
-        default=768,
-        help="peak RSS the main run must stay under",
-    )
-    parser.add_argument(
-        "--work",
-        type=Path,
-        help="work folder (default: a new temporary one, removed at the end)",
-    )
+    parser.add_argument("--heap-mib", type=int, default=384, help="GC heap limit of the main run")
+    parser.add_argument("--rss-limit-mib", type=int, default=768, help="peak RSS the main run must stay under")
+    parser.add_argument("--work", type=Path, help="work folder (default: a new temporary one, removed at the end)")
     options = parser.parse_args()
 
     work = options.work or Path(tempfile.mkdtemp(prefix="to-vanilla-memory-"))
@@ -108,41 +86,22 @@ def main() -> int:
         seed = str(ROOT / "Test/Saves/Cluster-Simple")
         for args in (
             ["to-split", seed, str(split)],
-            [
-                "to-bulk",
-                str(split),
-                str(options.grids),
-                str(options.per_partition),
-                str(options.blocks),
-            ],
+            ["to-bulk", str(split), str(options.grids), str(options.per_partition), str(options.blocks)],
             ["to-split", seed, str(giant)],
-            [
-                "to-bulk",
-                str(giant),
-                str(options.grids),
-                str(options.grids),
-                str(options.blocks),
-            ],
+            ["to-bulk", str(giant), str(options.grids), str(options.grids), str(options.blocks)],
         ):
             code, _, output, _ = run(fixture_tool, args, None, work / "fixture.log")
             if code != 0:
-                print(
-                    f"FAIL fixture: {' '.join(args[:1])} exited {code}\n{output[-2000:]}"
-                )
+                print(f"FAIL fixture: {' '.join(args[:1])} exited {code}\n{output[-2000:]}")
                 return 1
         expected = SEED_ENTITIES + options.grids
         stale = options.grids
         saves = sum(1 for _ in (split / "saves").glob("P-*/*.mps"))
         size = sum(p.stat().st_size for p in (split / "saves").glob("P-*/*.mps"))
-        print(
-            f"fixture: {saves} partition saves, {size / MIB:.0f} MiB, {expected} entities, {stale} stale copies"
-        )
+        print(f"fixture: {saves} partition saves, {size / MIB:.0f} MiB, {expected} entities, {stale} stale copies")
 
         code, peak, output, seconds = run(
-            tool,
-            ["to-vanilla", str(split), str(world)],
-            options.heap_mib,
-            work / "streamed.log",
+            tool, ["to-vanilla", str(split), str(world)], options.heap_mib, work / "streamed.log"
         )
         written = re.search(r"wrote vanilla XML/PB world with (\d+) entities", output)
         left_out = re.search(r"(\d+) stale entity", output)
@@ -167,12 +126,7 @@ def main() -> int:
         good = partition / "g00000001-s00000001.mps"
         torn = partition / "g00000002-s00000001.mps"
         torn.write_bytes(good.read_bytes()[: good.stat().st_size // 2])
-        code, _, output, _ = run(
-            tool,
-            ["to-vanilla", str(split), str(world)],
-            options.heap_mib,
-            work / "torn.log",
-        )
+        code, _, output, _ = run(tool, ["to-vanilla", str(split), str(world)], options.heap_mib, work / "torn.log")
         torn.unlink()
         written = re.search(r"wrote vanilla XML/PB world with (\d+) entities", output)
         check(
@@ -180,18 +134,12 @@ def main() -> int:
             code == 5
             and written is not None
             and int(written.group(1)) == expected
-            and "skipped 1 unreadable save file(s); 0 partition(s) had no readable save"
-            in output,
+            and "skipped 1 unreadable save file(s); 0 partition(s) had no readable save" in output,
             f"exit {code} (want 5), {written.group(1) if written else '?'}/{expected} entities",
         )
 
         shutil.rmtree(world, ignore_errors=True)
-        code, _, output, _ = run(
-            tool,
-            ["to-vanilla", str(giant), str(world)],
-            options.heap_mib,
-            work / "giant.log",
-        )
+        code, _, output, _ = run(tool, ["to-vanilla", str(giant), str(world)], options.heap_mib, work / "giant.log")
         check(
             "out of memory",
             code not in (0, 5)

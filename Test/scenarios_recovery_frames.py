@@ -18,7 +18,6 @@ probes within 300 m of it, so they share its partition.
 
 Against a build before SE-1892 the config keys are refused; the lane then records one inline measurement and fails.
 """
-
 from __future__ import annotations
 
 import json
@@ -46,11 +45,7 @@ def _require(bench, label: str, passed, detail: str = "") -> None:
 
 
 def _members(bench) -> dict[int, int]:
-    return {
-        m["id"]: int(row["id"])
-        for row in _partitions(bench, NODE)
-        for m in row.get("members") or []
-    }
+    return {m["id"]: int(row["id"]) for row in _partitions(bench, NODE) for m in row.get("members") or []}
 
 
 def _offline(bench, partition: int) -> bool:
@@ -94,26 +89,17 @@ def _longest_frame(times: str) -> int:
 
 def _hitches_since(bench, count_before: int) -> list[float]:
     lines = _lines(bench, NODE, r"\] hitch ms=")
-    return [
-        float(re.search(r"hitch ms=([\d.]+)", line).group(1))
-        for line in lines[count_before:]
-    ]
+    return [float(re.search(r"hitch ms=([\d.]+)", line).group(1)) for line in lines[count_before:]]
 
 
 def _take_offline(bench, partition: int) -> None:
     _config(bench, {"offline.enabled": "true"})
-    wait_until(
-        lambda: _offline(bench, partition),
-        OFFLINE_TIMEOUT,
-        f"partition {partition} offline",
-    )
+    wait_until(lambda: _offline(bench, partition), OFFLINE_TIMEOUT, f"partition {partition} offline")
 
 
 def _wake(bench, partition: int, reason: str) -> None:
     try:
-        bench.cluster.post(
-            f"/registry/partitions/offline/load?partition={partition}&node={NODE}&reason={reason}"
-        )
+        bench.cluster.post(f"/registry/partitions/offline/load?partition={partition}&node={NODE}&reason={reason}")
     except ClusterError as error:  # online already: nothing to load
         bench.record(f"wake-{reason}-{time.time():.0f}", str(error))
 
@@ -125,33 +111,20 @@ def _measure(bench, partition: int, mode: str, members: set[int]) -> dict:
     before = len(_loads(bench, partition))
     hitches_before = len(_lines(bench, NODE, r"\] hitch ms="))
     _wake(bench, partition, f"se1892-{mode}")
-    wait_until(
-        lambda: len(_loads(bench, partition)) > before,
-        LOAD_TIMEOUT,
-        f"{mode} recovery of {partition}",
-    )
+    wait_until(lambda: len(_loads(bench, partition)) > before, LOAD_TIMEOUT, f"{mode} recovery of {partition}")
     line = _loads(bench, partition)[-1]
     times = re.search(LOADED.format(p=partition), line).group(3)
     time.sleep(5)
     back = set(_members(bench))
-    result = {
-        "mode": mode,
-        "keysAccepted": staged_keys,
-        "line": line,
-        "longestFrameMs": _longest_frame(times),
-        "hitchesMs": _hitches_since(bench, hitches_before),
-        "missing": sorted(members - back),
-    }
+    result = {"mode": mode, "keysAccepted": staged_keys, "line": line, "longestFrameMs": _longest_frame(times),
+              "hitchesMs": _hitches_since(bench, hitches_before), "missing": sorted(members - back)}
     bench.record(f"load-{mode}", result)
     return result
 
 
 def _churn(bench, partition: int, hold: int) -> int:
     """Wakes the partition every CHURN_EVERY s for CHURN_SECONDS with a 2 s offline grace; returns the loads."""
-    _config(
-        bench,
-        {"offline.rewakeHoldSeconds": str(hold), "offline.rewakeWindowSeconds": "600"},
-    )
+    _config(bench, {"offline.rewakeHoldSeconds": str(hold), "offline.rewakeWindowSeconds": "600"})
     if not _offline(bench, partition):
         _take_offline(bench, partition)
     before = len(_loads(bench, partition))
@@ -162,115 +135,48 @@ def _churn(bench, partition: int, hold: int) -> int:
             _wake(bench, partition, f"se1892-churn-{hold}")
         time.sleep(CHURN_EVERY)
     loads = len(_loads(bench, partition)) - before
-    held = _lines(
-        bench,
-        NODE,
-        rf"recovery of partition {partition} came \d+ s after its newest save; held online",
-    )
+    held = _lines(bench, NODE, rf"recovery of partition {partition} came \d+ s after its newest save; held online")
     bench.record(f"churn-hold-{hold}", {"loads": loads, "holdLines": held[-3:]})
     return loads
 
 
 def p2_rec_staged(bench) -> None:
     bench.start_cluster(nodes=STARTED)
-    _config(
-        bench,
-        {
-            "offline.enabled": "false",
-            "offline.wakeMeters": "0",
-            "offline.leadSeconds": "0",
-            "offline.quietMeters": "0",
-            "offline.minOnlineSeconds": "0",
-            "offline.graceSeconds": "2",
-            "offline.settleFrames": "0",
-            "offline.compensate": "false",
-            "offline.rewakeHoldSeconds": "0",
-        },
-    )
-    owner = bench.cluster.node(NODE, "/identity-test-create?name=se1892-owner", "POST")[
-        "identityId"
-    ]
-    station = bench.cluster.node(
-        NODE, f"/offline-test-large-station?owner={owner}", "POST", timeout=120
-    )
+    _config(bench, {"offline.enabled": "false", "offline.wakeMeters": "0", "offline.leadSeconds": "0",
+                    "offline.quietMeters": "0", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "2",
+                    "offline.settleFrames": "0", "offline.compensate": "false",
+                    "offline.rewakeHoldSeconds": "0"})
+    owner = bench.cluster.node(NODE, "/identity-test-create?name=se1892-owner", "POST")["identityId"]
+    station = bench.cluster.node(NODE, f"/offline-test-large-station?owner={owner}", "POST", timeout=120)
     bench.record("station", station)
     grids = {int(station["grid"])}
     for i in range(PROBES):
         x, y, z = STATION[0] + 120 + 30 * i, STATION[1] + 60, STATION[2]
-        grids.add(
-            int(
-                bench.cluster.node(
-                    NODE,
-                    f"/trash-test-spawn?x={x}&y={y}&z={z}&static=true&blocks=27",
-                    "POST",
-                )["grid"]
-            )
-        )
-    home = wait_until(
-        lambda: (
-            lambda m: (
-                m[station["grid"]]
-                if all(g in m for g in grids) and len({m[g] for g in grids}) == 1
-                else None
-            )
-        )(_members(bench)),
-        120,
-        "station and probes in one partition",
-    )
-    _require(
-        bench,
-        "setup: station of 10,203 blocks",
-        station.get("blocks") == 10203,
-        json.dumps(station),
-    )
+        grids.add(int(bench.cluster.node(NODE, f"/trash-test-spawn?x={x}&y={y}&z={z}&static=true&blocks=27", "POST")["grid"]))
+    home = wait_until(lambda: (lambda m: m[station["grid"]] if all(g in m for g in grids)
+                               and len({m[g] for g in grids}) == 1 else None)(_members(bench)), 120,
+                      "station and probes in one partition")
+    _require(bench, "setup: station of 10,203 blocks", station.get("blocks") == 10203, json.dumps(station))
 
     inline = _measure(bench, home, "inline", grids)
     staged = _measure(bench, home, "staged", grids)
     _require(bench, "staged: the build accepts recovery.mode", staged["keysAccepted"])
-    bench.check(
-        "inline: every member is back",
-        not inline["missing"],
-        json.dumps(inline["missing"]),
-    )
-    bench.check(
-        "staged: every member is back",
-        not staged["missing"],
-        json.dumps(staged["missing"]),
-    )
-    bench.check(
-        "staged: the load line names its staged frames",
-        "staged: build" in staged["line"],
-        staged["line"],
-    )
-    bench.check(
-        f"staged: longest frame {staged['longestFrameMs']} ms is under half of inline's {inline['longestFrameMs']} ms",
-        staged["longestFrameMs"] * 2 < inline["longestFrameMs"],
-        json.dumps(
-            {"inline": inline["longestFrameMs"], "staged": staged["longestFrameMs"]}
-        ),
-    )
+    bench.check("inline: every member is back", not inline["missing"], json.dumps(inline["missing"]))
+    bench.check("staged: every member is back", not staged["missing"], json.dumps(staged["missing"]))
+    bench.check("staged: the load line names its staged frames", "staged: build" in staged["line"], staged["line"])
+    bench.check(f"staged: longest frame {staged['longestFrameMs']} ms is under half of inline's {inline['longestFrameMs']} ms",
+                staged["longestFrameMs"] * 2 < inline["longestFrameMs"],
+                json.dumps({"inline": inline["longestFrameMs"], "staged": staged["longestFrameMs"]}))
 
     unheld = _churn(bench, home, 0)
     held = _churn(bench, home, 3600)
-    bench.check(
-        f"churn without the hold reloads the partition more than once ({unheld} loads)",
-        unheld >= 2,
-    )
+    bench.check(f"churn without the hold reloads the partition more than once ({unheld} loads)", unheld >= 2)
     bench.check(f"churn with the hold loads it once ({held} loads)", held == 1)
-    bench.exercised(
-        inlineLongestFrameMs=inline["longestFrameMs"],
-        stagedLongestFrameMs=staged["longestFrameMs"],
-        inlineMaxHitchMs=max(inline["hitchesMs"], default=0),
-        stagedMaxHitchMs=max(staged["hitchesMs"], default=0),
-        reloadsWithoutHold=unheld,
-        reloadsWithHold=held,
-    )
+    bench.exercised(inlineLongestFrameMs=inline["longestFrameMs"], stagedLongestFrameMs=staged["longestFrameMs"],
+                    inlineMaxHitchMs=max(inline["hitchesMs"], default=0), stagedMaxHitchMs=max(staged["hitchesMs"], default=0),
+                    reloadsWithoutHold=unheld, reloadsWithHold=held)
 
 
 SCENARIOS_RECOVERY_FRAMES = {
-    "P2-REC-STAGED": (
-        p2_rec_staged,
-        "SE-1892: a station partition's recovery is staged over short frames, and a re-woken partition is held online",
-        "3",
-    ),
+    "P2-REC-STAGED": (p2_rec_staged, "SE-1892: a station partition's recovery is staged over short frames, and a re-woken partition is held online", "3"),
 }

@@ -30,8 +30,7 @@ HOST_ENV = Path(os.environ.get("CLUSTER_TEST_HOST_ENV", TEST_DIR / "host.env"))
 
 def _load_host_env(path: Path) -> dict[str, str]:
     """KEY=VALUE lines (an optional leading ``export``, ``#`` comments, optional quotes).
-    ``~`` and ``$VAR`` / ``${VAR}`` are expanded against the environment as it is so far.
-    """
+    ``~`` and ``$VAR`` / ``${VAR}`` are expanded against the environment as it is so far."""
     loaded: dict[str, str] = {}
     if not path.is_file():
         return loaded
@@ -68,19 +67,11 @@ def _path(name: str, default: Path | str) -> Path:
 def _newest_package() -> Path | None:
     """The newest unpacked release package under the repository's build folders."""
     candidates = []
-    for pattern in (
-        "Build/dist/cluster-*",
-        "Build/out/release-*/cluster-*",
-        "Build/out/release-*",
-    ):
+    for pattern in ("Build/dist/cluster-*", "Build/out/release-*/cluster-*", "Build/out/release-*"):
         for path in REPO.glob(pattern):
-            if (path / "registry/ClusterRegistry.dll").is_file() and (
-                path / "cli/cluster.py"
-            ).is_file():
+            if (path / "registry/ClusterRegistry.dll").is_file() and (path / "cli/cluster.py").is_file():
                 candidates.append(path)
-    return (
-        max(candidates, key=lambda path: path.stat().st_mtime) if candidates else None
-    )
+    return max(candidates, key=lambda path: path.stat().st_mtime) if candidates else None
 
 
 def _first_existing(*paths: Path) -> Path:
@@ -132,10 +123,7 @@ class Host:
         return self.pulsar / "Interim"
 
     def as_dict(self) -> dict:
-        return {
-            key: (str(value) if isinstance(value, Path) else value)
-            for key, value in vars(self).items()
-        }
+        return {key: (str(value) if isinstance(value, Path) else value) for key, value in vars(self).items()}
 
 
 def resolve(package: Path | str | None = None) -> Host:
@@ -158,25 +146,12 @@ def resolve(package: Path | str | None = None) -> Host:
         package=package_path,
         server=_path("SPACE_ENGINEERS_SERVER", steam / "SpaceEngineersDedicatedServer"),
         client=_path("SPACE_ENGINEERS_ROOT", steam / "SpaceEngineers"),
-        magnetar=_path(
-            "MAGNETAR_HOME",
-            (
-                HOME / ".config/Magnetar"
-                if not (
-                    package_path
-                    and (package_path / "magnetar/MagnetarInterim.bin").exists()
-                )
-                else package_path / "magnetar"
-            ),
-        ),
+        magnetar=_path("MAGNETAR_HOME", HOME / ".config/Magnetar"
+                       if not (package_path and (package_path / "magnetar/MagnetarInterim.bin").exists())
+                       else package_path / "magnetar"),
         pulsar=_path("PULSAR_HOME", HOME / ".config/Pulsar"),
-        se_remote=_path(
-            "SE_REMOTE_SKILL",
-            _first_existing(
-                HOME / ".claude/skills/se-remote",
-                HOME / "ws/se/se1/plugins/remote/skills/se-remote",
-            ),
-        ),
+        se_remote=_path("SE_REMOTE_SKILL", _first_existing(HOME / ".claude/skills/se-remote",
+                                                           HOME / "ws/se/se1/plugins/remote/skills/se-remote")),
         test_root=_path("CLUSTER_TEST_ROOT", HOME / "cluster-runs/bench"),
         results=_path("CLUSTER_TEST_RESULTS", HOME / "cluster-test-results/bench"),
         port_base=int(_env("CLUSTER_TEST_PORT_BASE", "100")),
@@ -184,13 +159,8 @@ def resolve(package: Path | str | None = None) -> Host:
         network_window=_env("CLUSTER_TEST_NETWORK_WINDOW"),
         render=_env("CLUSTER_TEST_RENDER", "1") not in ("0", "false", "no"),
         min_free_gb=float(_env("CLUSTER_TEST_MIN_FREE_GB", "10")),
-        planet_world_archive=_path(
-            "PLANET_WORLD_ARCHIVE",
-            HOME / "ws/se/se1/plugins/remote/Worlds/RemoteAPITestEarthPlanet.zip",
-        ),
-        test_plan=_path(
-            "TEST_PLAN", HOME / "ws/se/se1/clustering-plan/Plan/TestPlan.md"
-        ),
+        planet_world_archive=_path("PLANET_WORLD_ARCHIVE", HOME / "ws/se/se1/plugins/remote/Worlds/RemoteAPITestEarthPlanet.zip"),
+        test_plan=_path("TEST_PLAN", HOME / "ws/se/se1/clustering-plan/Plan/TestPlan.md"),
         steam_client_host=_env("STEAM_CLIENT_HOST"),
         steam_client_user=_env("STEAM_CLIENT_USER"),
         steam_client_id=_env("STEAM_CLIENT_ID"),
@@ -205,33 +175,22 @@ def activate(host: Host) -> None:
     Must run before the first ``import cluster``: the CLI reads its environment at import time
     (its package root, the plugin binaries, the port base)."""
     if host.package is None:
-        raise SystemExit(
-            "no release package: set CLUSTER_PACKAGE (host.env) or pass --package; "
-            "Build/release.sh builds one into Build/dist"
-        )
+        raise SystemExit("no release package: set CLUSTER_PACKAGE (host.env) or pass --package; "
+                         "Build/release.sh builds one into Build/dist")
     package = host.package
     os.environ["SPACE_ENGINEERS_SERVER"] = str(host.server)
     os.environ.setdefault("SPACE_ENGINEERS_BIN64", str(host.ds64))
     os.environ["MAGNETAR_HOME"] = str(host.magnetar)
     _isolate_magnetar_cache(host)
     os.environ.setdefault("CLUSTER_PLUGIN_BINARIES", str(package / "plugins"))
-    os.environ.setdefault(
-        "MAGNETAR_GATEWAY_DLL", str(package / "registry/ClusterRegistry.dll")
-    )
-    os.environ.setdefault(
-        "MAGNETAR_WORLD_TOOL", str(package / "tools/MagnetarWorld/MagnetarWorld.dll")
-    )
-    os.environ.setdefault(
-        "CLUSTER_WORLD_TEMPLATE", str(package / "examples/Cluster-Simple")
-    )
+    os.environ.setdefault("MAGNETAR_GATEWAY_DLL", str(package / "registry/ClusterRegistry.dll"))
+    os.environ.setdefault("MAGNETAR_WORLD_TOOL", str(package / "tools/MagnetarWorld/MagnetarWorld.dll"))
+    os.environ.setdefault("CLUSTER_WORLD_TEMPLATE", str(package / "examples/Cluster-Simple"))
     os.environ["CLUSTER_PORT_BASE"] = str(host.port_base)
     # The Steam frontend stays off on the bench; a scenario that needs it asks for it.
     os.environ.setdefault("CLUSTER_STEAM_LISTEN", "")
-    os.environ["DIRECT_TRANSPORT_SOURCE"] = (
-        str(host.direct_transport_source)
-        if host.direct_transport_source is not None
-        else "hub"
-    )
+    os.environ["DIRECT_TRANSPORT_SOURCE"] = (str(host.direct_transport_source)
+                                             if host.direct_transport_source is not None else "hub")
     # Inserted in reverse so the package's cli/ comes first: its cluster.py is the one under test.
     for path in (TEST_DIR, host.se_remote, package / "cli"):
         if str(path) in sys.path:

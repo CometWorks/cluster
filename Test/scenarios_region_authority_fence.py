@@ -45,9 +45,7 @@ REGION_NODE = "node-2"
 START_BALANCE = 1000
 STEP = 100
 FENCE = r"registry epoch fenced|registry rejection is terminal|node admission failed terminally|registration heartbeat rejected"
-REFUSED = (
-    r"Rejected global-state frame: Global frame from node-2 epoch \d+, which is Dead"
-)
+REFUSED = r"Rejected global-state frame: Global frame from node-2 epoch \d+, which is Dead"
 VOXEL_REFUSED = r"voxel journal append refused: voxel-epoch-fenced: node node-2"
 VOXEL_DROPPED = r"voxel_outbox fenced: dropped|voxel_outbox dropped operation="
 ASTEROID = 2_000_000
@@ -85,14 +83,7 @@ def p2_region_authority_fence(bench) -> None:
     bench.cluster.post("/automatic/pause")
 
     def balance(node: str):
-        row = (
-            _try(
-                lambda: bench.cluster.node(
-                    node, f"/banking-test-status?ownerId={owner}", timeout=10
-                )
-            )
-            or {}
-        )
+        row = _try(lambda: bench.cluster.node(node, f"/banking-test-status?ownerId={owner}", timeout=10)) or {}
         return row.get("balance") if row.get("exists") else None
 
     def link():
@@ -101,15 +92,7 @@ def p2_region_authority_fence(bench) -> None:
         return next((row for row in rows if row.get("host") == host), {})
 
     # SE-2445: the node's voxel outbox keeps the writing epoch across a restart and drops everything at a fence.
-    selftest = (
-        _try(
-            lambda: bench.cluster.node(
-                "node-1", "/self-test?section=voxel-outbox-fence"
-            ),
-            {},
-        )
-        or {}
-    )
+    selftest = _try(lambda: bench.cluster.node("node-1", "/self-test?section=voxel-outbox-fence"), {}) or {}
     bench.check(
         "SE-2445: node self-test voxel-outbox-fence",
         selftest.get("ok") is True and selftest.get("ran") == ["voxel-outbox-fence"],
@@ -117,42 +100,24 @@ def p2_region_authority_fence(bench) -> None:
     )
     # SE-2445: an asteroid every node holds, and the WA's hash of the cube node-2 writes during the cut.
     storage = bench.cluster.node(
-        "wa-1",
-        f"/voxel-test-spawn-asteroid?x={ASTEROID}&y={ASTEROID}&z={ASTEROID}&radius=60&seed=23",
-        "POST",
+        "wa-1", f"/voxel-test-spawn-asteroid?x={ASTEROID}&y={ASTEROID}&z={ASTEROID}&radius=60&seed=23", "POST"
     )["name"]
     cube = f"storage={storage}&x={CUBE[0]}&y={CUBE[1]}&z={CUBE[2]}&size={CUBE_SIZE}"
 
     def cube_hash(node: str):
-        return _try(
-            lambda: bench.cluster.node(
-                node, f"/voxel-range-hash?{cube}", timeout=10
-            ).get("hash")
-        )
+        return _try(lambda: bench.cluster.node(node, f"/voxel-range-hash?{cube}", timeout=10).get("hash"))
 
     def journal_tail():
-        answer = _try(
-            lambda: bench.cluster.node("wa-1", "/voxel-journal-tails", timeout=10)
-        )
+        answer = _try(lambda: bench.cluster.node("wa-1", "/voxel-journal-tails", timeout=10))
         return None if answer is None else (answer.get("tails") or {}).get(storage, 0)
 
-    wait_until(
-        lambda: cube_hash(REGION_NODE) and cube_hash("node-1"),
-        180,
-        "the asteroid on node-2 and node-1",
-    )
+    wait_until(lambda: cube_hash(REGION_NODE) and cube_hash("node-1"), 180, "the asteroid on node-2 and node-1")
     terrain = cube_hash("node-1")
     tail = journal_tail()
     owner = 940000000000000000 + random.randrange(32768)
-    bench.cluster.node(
-        "node-1",
-        f"/banking-test-create?ownerId={owner}&balance={START_BALANCE}",
-        "POST",
-    )
+    bench.cluster.node("node-1", f"/banking-test-create?ownerId={owner}&balance={START_BALANCE}", "POST")
     wait_until(
-        lambda: balance("wa-1") == START_BALANCE
-        and balance(REGION_NODE) == START_BALANCE
-        or None,
+        lambda: balance("wa-1") == START_BALANCE and balance(REGION_NODE) == START_BALANCE or None,
         120,
         "the account on the WA and on node-2",
     )
@@ -170,9 +135,7 @@ def p2_region_authority_fence(bench) -> None:
 
     def spend() -> None:
         while not stop.is_set():
-            answer = _try(
-                lambda: multiregion.ssh(config, change, timeout=20, check=False), ""
-            )
+            answer = _try(lambda: multiregion.ssh(config, change, timeout=20, check=False), "")
             if '"success":true' in (answer or "").replace(" ", ""):
                 applied[phase["name"]] += 1
             content = 30 + (sum(mined.values()) * 37) % 200
@@ -180,9 +143,7 @@ def p2_region_authority_fence(bench) -> None:
                 f"curl -s -m 5 -X POST --data '' -H {shlex.quote('Authorization: Bearer ' + token)} "
                 f"'http://{control}/cluster/voxel-test-write?{cube}&content={content}&material=1'"
             )
-            answer = _try(
-                lambda: multiregion.ssh(config, write, timeout=20, check=False), ""
-            )
+            answer = _try(lambda: multiregion.ssh(config, write, timeout=20, check=False), "")
             if '"hash"' in (answer or ""):
                 mined[phase["name"]] += 1
             stop.wait(2)
@@ -195,11 +156,7 @@ def p2_region_authority_fence(bench) -> None:
     spender = threading.Thread(target=spend, daemon=True)
     spender.start()
     try:
-        wait_until(
-            lambda: link().get("state") == "lost" or None,
-            30 + hold + 60,
-            "the window to run out",
-        )
+        wait_until(lambda: link().get("state") == "lost" or None, 30 + hold + 60, "the window to run out")
         timings["lostAfterS"] = round(time.time() - started, 1)
         wait_until(
             lambda: _lines(
@@ -218,21 +175,14 @@ def p2_region_authority_fence(bench) -> None:
         phase["name"] = "gap"
         netem.cut(config, False)
         timings["cutS"] = round(time.time() - started, 1)
-    fenced = _try(
-        lambda: wait_until(
-            lambda: _lines(bench, REGION_NODE, FENCE) or None, 120, "node-2 to fence"
-        ),
-        None,
-    )
+    fenced = _try(lambda: wait_until(lambda: _lines(bench, REGION_NODE, FENCE) or None, 120, "node-2 to fence"), None)
     timings["fencedAfterReturnS"] = round(time.time() - started - timings["cutS"], 1)
     stop.set()
     spender.join(30)
     time.sleep(15)  # what got through has reached the WA's ledger by now
     after = balance("wa-1")
     refused = _lines(bench, "gateway", REFUSED)[refused0:]
-    dropped = _lines(
-        bench, REGION_NODE, r"wa_outbox fenced: dropping|wa_outbox dropped "
-    )
+    dropped = _lines(bench, REGION_NODE, r"wa_outbox fenced: dropping|wa_outbox dropped ")
     terrain_after = cube_hash("node-1")
     tail_after = journal_tail()
     voxel_refused = _lines(bench, "wa-1", VOXEL_REFUSED)[voxel_refused0:]
@@ -274,16 +224,8 @@ def p2_region_authority_fence(bench) -> None:
         after == START_BALANCE,
         json.dumps(result),
     )
-    bench.check(
-        "node-2's outbox dropped its commands at the fence",
-        bool(dropped),
-        json.dumps(result),
-    )
-    bench.check(
-        "[INFO] the Gateway refused node-2's frames as from a Dead node",
-        True,
-        f"{len(refused)} refused",
-    )
+    bench.check("node-2's outbox dropped its commands at the fence", bool(dropped), json.dumps(result))
+    bench.check("[INFO] the Gateway refused node-2's frames as from a Dead node", True, f"{len(refused)} refused")
     bench.check(
         "node-2 wrote the cube while it was cut off (else the terrain rows prove nothing)",
         mined["cut"] > 0,

@@ -33,9 +33,7 @@ def _client_nodes(bench) -> dict[int, tuple[str, int]]:
     for node in sorted({row["Node"] for row in _owners(bench) if row.get("Node")}):
         try:
             rows = _partitions(bench, node)
-        except (
-            Exception
-        ):  # noqa: BLE001 - a node mid-handover may not answer; the next poll sees it
+        except Exception:  # noqa: BLE001 - a node mid-handover may not answer; the next poll sees it
             continue
         for row in rows:
             for client in row.get("clients") or []:
@@ -52,9 +50,7 @@ def p2_bal_clients(bench) -> None:
             bench.start_client(client_id, remote_port=port, render=False)
         bench.wait_spawned(client_id)
     placed = wait_until(
-        lambda: (lambda f: f if all(c in f for c, _ in CLIENTS) else None)(
-            _client_nodes(bench)
-        ),
+        lambda: (lambda f: f if all(c in f for c, _ in CLIENTS) else None)(_client_nodes(bench)),
         120,
         "all three clients in a reported partition",
     )
@@ -66,11 +62,7 @@ def p2_bal_clients(bench) -> None:
         len({n for n, _ in placed.values()}) == 1,
         json.dumps(placed),
     )
-    centre = next(
-        p["sphere"]
-        for p in _partitions(bench, source)
-        if p["id"] == placed[CLIENT_ID][1]
-    )
+    centre = next(p["sphere"] for p in _partitions(bench, source) if p["id"] == placed[CLIENT_ID][1])
     pins_before = len(_lines(bench, "gateway", PIN))
     for (client_id, _), (dx, dy, dz) in zip(CLIENTS[1:], OFFSETS):
         bench.record(
@@ -82,9 +74,7 @@ def p2_bal_clients(bench) -> None:
             ),
         )
     wait_until(
-        lambda: (lambda f: f if len({p for _, p in f.values()}) == 3 else None)(
-            _client_nodes(bench)
-        ),
+        lambda: (lambda f: f if len({p for _, p in f.values()}) == 3 else None)(_client_nodes(bench)),
         180,
         "three one-client partitions",
     )
@@ -95,55 +85,30 @@ def p2_bal_clients(bench) -> None:
         found = _client_nodes(bench)
         status = bench.cluster.get("/balance/status")
         samples.append({"clients": found, "status": status})
-        return (
-            found
-            if len({n for n, _ in found.values()}) >= 2
-            and all(c in found for c, _ in CLIENTS)
-            else None
-        )
+        return found if len({n for n, _ in found.values()}) >= 2 and all(c in found for c, _ in CLIENTS) else None
 
     try:
-        after = wait_until(
-            spread, 600, "the balancer to spread the clients", interval=15
-        )
+        after = wait_until(spread, 600, "the balancer to spread the clients", interval=15)
     except ClusterError:
         after = samples[-1]["clients"] if samples else {}
     bench.record("balance-trace", samples)
     bench.record("clients-after", after)
-    bench.record(
-        "held-lines", _lines(bench, "gateway", r"Balancing held by the load floor")[-5:]
-    )
+    bench.record("held-lines", _lines(bench, "gateway", r"Balancing held by the load floor")[-5:])
     pins = _lines(bench, "gateway", PIN)[pins_before:]
     bench.record("pin-lines", pins)
     kinds = [re.search(PIN, line).group(1) for line in pins]
-    peaks = [
-        int(m.group(1))
-        for m in (re.search(r"peak load (\d+)->", line) for line in pins)
-        if m
-    ]
-    _require(
-        bench,
-        "SETUP: every pin happened below the 800000 sim-us/s load floor",
-        all(p < 800_000 for p in peaks),
-        str(peaks),
-    )
+    peaks = [int(m.group(1)) for m in (re.search(r"peak load (\d+)->", line) for line in pins) if m]
+    _require(bench, "SETUP: every pin happened below the 800000 sim-us/s load floor", all(p < 800_000 for p in peaks), str(peaks))
     nodes = sorted({n for n, _ in after.values()})
     bench.check(
         "below the load floor the balancer spreads the players over at least two nodes (SE-1415)",
         len(nodes) >= 2,
         json.dumps(after),
     )
-    bench.check(
-        "no load move below the floor (T-0409)", "load" not in kinds, str(kinds)
-    )
+    bench.check("no load move below the floor (T-0409)", "load" not in kinds, str(kinds))
     for client_id, _ in CLIENTS:
-        bench.check(
-            f"client {client_id} still has a living character",
-            bench.living_character(client_id) is not None,
-        )
-    bench.exercised(
-        route=f"3 clients on {source} -> balancer -> {', '.join(nodes)}; pins {kinds}"
-    )
+        bench.check(f"client {client_id} still has a living character", bench.living_character(client_id) is not None)
+    bench.exercised(route=f"3 clients on {source} -> balancer -> {', '.join(nodes)}; pins {kinds}")
 
 
 p2_bal_clients.regular_nodes = 3

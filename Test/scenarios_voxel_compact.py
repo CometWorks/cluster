@@ -38,7 +38,6 @@ fresh node-1 that replays the journal from sequence 0 ends identical to the WA's
 
 Knobs (environment): ``SE1893_RADIUS`` (asteroid radius, m, default 100), ``SE1893_PASSES`` (default 40).
 """
-
 from __future__ import annotations
 
 import hashlib
@@ -54,16 +53,7 @@ from scenarios_planet import _earthlike, _outbox_clear, planet_template
 from scenarios_planet import _hash as _planet_hash
 from scenarios_planet import _query as _planet_query
 from scenarios_planet import _write as _planet_write
-from scenarios_voxel_catchup import (
-    CUBE,
-    STEP,
-    _frames,
-    _hash,
-    _node,
-    _query,
-    _require,
-    _try,
-)
+from scenarios_voxel_catchup import CUBE, STEP, _frames, _hash, _node, _query, _require, _try
 
 NODE = "node-1"
 STARTED = ["wa-1", NODE]
@@ -82,9 +72,7 @@ DONE = re.compile(r"voxel_compact done=true (.*)$")
 
 
 def _status(bench, name: str) -> dict:
-    return (
-        _try(lambda: _node(bench, name, "/voxel-journal-status", timeout=30), {}) or {}
-    )
+    return _try(lambda: _node(bench, name, "/voxel-journal-status", timeout=30), {}) or {}
 
 
 def _log(bench, name: str) -> list[str]:
@@ -106,66 +94,33 @@ def _during(frames: list[dict], run: dict) -> list[dict]:
 
 
 def _config(bench, values: dict) -> dict:
-    answer = bench.cluster.handover_config(
-        {**HITCHES, "dormant.enabled": "false", **values}
-    )
-    refused = {
-        node: text
-        for node, text in ((answer.get("result") or {}).items())
-        if isinstance(text, str) and text.startswith("refused")
-    }
-    _require(
-        bench, f"config accepted: {sorted(values)}", not refused, json.dumps(refused)
-    )
+    answer = bench.cluster.handover_config({**HITCHES, "dormant.enabled": "false", **values})
+    refused = {node: text for node, text in ((answer.get("result") or {}).items())
+               if isinstance(text, str) and text.startswith("refused")}
+    _require(bench, f"config accepted: {sorted(values)}", not refused, json.dumps(refused))
     return answer
 
 
 def _build_journal(bench) -> tuple[str, list, dict]:
     """Spawns the asteroid, writes the passes from node-1 and returns the storage, its cubes and the WA's hashes."""
-    storage = _node(
-        bench,
-        "wa-1",
-        f"/voxel-test-spawn-asteroid?x={ORIGIN}&y={ORIGIN}&z={ORIGIN}"
-        f"&radius={RADIUS}&seed=23",
-        "POST",
-    )["name"]
-    size = (
-        1 << (RADIUS - 1).bit_length()
-    )  # the storage is the next power of two of the radius (128 for 100)
+    storage = _node(bench, "wa-1", f"/voxel-test-spawn-asteroid?x={ORIGIN}&y={ORIGIN}&z={ORIGIN}"
+                                   f"&radius={RADIUS}&seed=23", "POST")["name"]
+    size = 1 << (RADIUS - 1).bit_length()  # the storage is the next power of two of the radius (128 for 100)
     per_axis = max(1, (size - CUBE) // STEP + 1)
-    cubes = [
-        (x * STEP, y * STEP, z * STEP)
-        for x in range(per_axis)
-        for y in range(per_axis)
-        for z in range(per_axis)
-    ]
-    _require(
-        bench,
-        f"setup: {NODE} holds the dispatched asteroid {storage}",
-        _try(
-            lambda: wait_until(
-                lambda: _hash(bench, NODE, storage, cubes[0]), 180, "asteroid on node-1"
-            )
-        ),
-    )
+    cubes = [(x * STEP, y * STEP, z * STEP) for x in range(per_axis) for y in range(per_axis) for z in range(per_axis)]
+    _require(bench, f"setup: {NODE} holds the dispatched asteroid {storage}",
+             _try(lambda: wait_until(lambda: _hash(bench, NODE, storage, cubes[0]), 180, "asteroid on node-1")))
     pristine = {cube: _hash(bench, "wa-1", storage, cube) for cube in cubes}
     with ThreadPoolExecutor(WRITERS) as pool:
         for index in range(PASSES):
             content, material = 40 + (index * 37) % 200, 1 + index % 5
 
             def write(cube):
-                return _node(
-                    bench,
-                    NODE,
-                    f"/voxel-test-write?{_query(storage, cube)}"
-                    f"&content={content}&material={material}",
-                    "POST",
-                )["hash"]
+                return _node(bench, NODE, f"/voxel-test-write?{_query(storage, cube)}"
+                                          f"&content={content}&material={material}", "POST")["hash"]
 
             list(pool.map(write, cubes))
-            time.sleep(
-                1.5
-            )  # the pass's dirty ranges settle and publish before the same cubes are written again
+            time.sleep(1.5)  # the pass's dirty ranges settle and publish before the same cubes are written again
 
     def settled():
         status = _status(bench, NODE)
@@ -177,54 +132,25 @@ def _build_journal(bench) -> tuple[str, list, dict]:
         return second if first == second and None not in second.values() else None
 
     wa = _try(lambda: wait_until(settled, 300, "the WA's copy settles", interval=5))
-    _require(
-        bench, "setup: node-1's journal reached the WA and the WA's copy is stable", wa
-    )
-    bench.record(
-        "pristine",
-        {"cubes": len(cubes), "hashes": {str(k): v for k, v in pristine.items()}},
-    )
+    _require(bench, "setup: node-1's journal reached the WA and the WA's copy is stable", wa)
+    bench.record("pristine", {"cubes": len(cubes), "hashes": {str(k): v for k, v in pristine.items()}})
     return storage, cubes, {"wa": wa, "pristine": pristine}
 
 
 def _journal(bench, storage: str) -> dict:
-    rows = (
-        _try(
-            lambda: _node(
-                bench, "wa-1", f"/voxel-journal-entries?storage={storage}", timeout=120
-            ),
-            [],
-        )
-        or []
-    )
+    rows = _try(lambda: _node(bench, "wa-1", f"/voxel-journal-entries?storage={storage}", timeout=120), []) or []
     status = _status(bench, "wa-1")
-    return {
-        "entries": len(rows),
-        "tail": max((row["sequence"] for row in rows), default=0),
-        "kinds": {
-            kind: sum(1 for row in rows if row["kind"] == kind)
-            for kind in {row["kind"] for row in rows}
-        },
-        "retainedEntries": status.get("retainedEntries"),
-        "retainedBytes": status.get("retainedBytes"),
-        "retainedStubs": status.get("retainedStubs"),
-        "compaction": status.get("compaction"),
-    }
+    return {"entries": len(rows), "tail": max((row["sequence"] for row in rows), default=0),
+            "kinds": {kind: sum(1 for row in rows if row["kind"] == kind) for kind in {row["kind"] for row in rows}},
+            "retainedEntries": status.get("retainedEntries"), "retainedBytes": status.get("retainedBytes"),
+            "retainedStubs": status.get("retainedStubs"), "compaction": status.get("compaction")}
 
 
-def _converged(
-    bench, storage: str, cubes: list, want: dict, label: str, timeout: float = 180
-) -> tuple[bool, list]:
+def _converged(bench, storage: str, cubes: list, want: dict, label: str, timeout: float = 180) -> tuple[bool, list]:
     seen = {}
 
     def same():
-        seen.update(
-            {
-                cube: _hash(bench, NODE, storage, cube)
-                for cube in cubes
-                if seen.get(cube) != want[cube]
-            }
-        )
+        seen.update({cube: _hash(bench, NODE, storage, cube) for cube in cubes if seen.get(cube) != want[cube]})
         return all(seen[cube] == want[cube] for cube in cubes)
 
     ok = bool(_try(lambda: wait_until(same, timeout, label, interval=2), False))
@@ -408,70 +334,37 @@ def p2_vox_compact(bench, *, by_size=False) -> None:
     during = _during(frames, first)
     after = _journal(bench, storage)
     measure = {
-        "entriesBefore": before["entries"],
-        "bytesBefore": before["retainedBytes"],
-        "entriesAfter": after["entries"],
-        "bytesAfter": after["retainedBytes"],
-        "firstRun": first,
-        "runsUntilEmpty": len(runs),
-        "retries": len(retries),
-        "emptiedS": round(emptied_s, 1),
-        "waFrames20msDuringFirstRun": len(during),
-        "waMaxFrameMsDuringFirstRun": max((f["ms"] for f in during), default=0.0),
+        "entriesBefore": before["entries"], "bytesBefore": before["retainedBytes"],
+        "entriesAfter": after["entries"], "bytesAfter": after["retainedBytes"],
+        "firstRun": first, "runsUntilEmpty": len(runs), "retries": len(retries), "emptiedS": round(emptied_s, 1),
+        "waFrames20msDuringFirstRun": len(during), "waMaxFrameMsDuringFirstRun": max((f["ms"] for f in during), default=0.0),
     }
     bench.record("measure", measure)
-    bench.check(
-        f"[INFO] compaction: {before['entries']} -> {after['entries']} entries, "
-        f"{(before['retainedBytes'] or 0) / 1e6:.1f} -> {(after['retainedBytes'] or 0) / 1e6:.1f} MB; first run "
-        f"save {first.get('save_ms')} ms (max {first.get('max_save_ms')} ms), wall {first.get('wall_s')} s; "
-        f"WA frames >= 20 ms during it: {len(during)} (max {measure['waMaxFrameMsDuringFirstRun']:.0f} ms)",
-        True,
-        json.dumps(measure)[:1500],
-    )
+    bench.check(f"[INFO] compaction: {before['entries']} -> {after['entries']} entries, "
+                f"{(before['retainedBytes'] or 0) / 1e6:.1f} -> {(after['retainedBytes'] or 0) / 1e6:.1f} MB; first run "
+                f"save {first.get('save_ms')} ms (max {first.get('max_save_ms')} ms), wall {first.get('wall_s')} s; "
+                f"WA frames >= 20 ms during it: {len(during)} (max {measure['waMaxFrameMsDuringFirstRun']:.0f} ms)",
+                True, json.dumps(measure)[:1500])
 
     # fresh: a new node-1 installs the base and needs no journal entry.
     bench.cluster.restart_node(NODE, fresh=True)
     bench.cluster.wait_ready(nodes=[NODE], serving=True)
     ok, diverged = _converged(bench, storage, cubes, want, "fresh: node-1 converged")
     node_lines = _log(bench, NODE)
-    installed = [
-        line
-        for line in node_lines
-        if "voxel_catalog asteroid_installed=true" in line and storage in line
-    ]
+    installed = [line for line in node_lines if "voxel_catalog asteroid_installed=true" in line and storage in line]
     catch_up = [line for line in node_lines if "voxel_journal catch_up " in line]
-    bench.record(
-        "fresh",
-        {"installed": installed, "catchUp": catch_up, "status": _status(bench, NODE)},
-    )
-    bench.check(
-        "fresh: the new node installed the catalogued base of the asteroid",
-        installed,
-        "\n".join(node_lines[-20:]),
-    )
-    bench.check(
-        "fresh: the new node matches the WA on every cube", ok, json.dumps(diverged)
-    )
-    bench.check(
-        "fresh: the new node replayed no journal catch-up",
-        not catch_up,
-        "\n".join(catch_up),
-    )
-    bench.exercised(
-        **{k: v for k, v in measure.items() if k != "firstRun"},
-        radius=RADIUS,
-        passes=PASSES,
-        firstRunSaveMs=first.get("save_ms"),
-        firstRunWallS=first.get("wall_s"),
-    )
+    bench.record("fresh", {"installed": installed, "catchUp": catch_up, "status": _status(bench, NODE)})
+    bench.check("fresh: the new node installed the catalogued base of the asteroid", installed, "\n".join(node_lines[-20:]))
+    bench.check("fresh: the new node matches the WA on every cube", ok, json.dumps(diverged))
+    bench.check("fresh: the new node replayed no journal catch-up", not catch_up, "\n".join(catch_up))
+    bench.exercised(**{k: v for k, v in measure.items() if k != "firstRun"}, radius=RADIUS, passes=PASSES,
+                    firstRunSaveMs=first.get("save_ms"), firstRunWallS=first.get("wall_s"))
 
 
 def p2_vox_reset_supersede(bench) -> None:
     # No /automatic/pause: the reset needs the partition reports it stops (the occupancy goes stale).
     bench.start_cluster(nodes=STARTED)
-    bench.record(
-        "config", _config(bench, {**COMPACT_OFF, "voxelReset.enabled": "false"})
-    )
+    bench.record("config", _config(bench, {**COMPACT_OFF, "voxelReset.enabled": "false"}))
     storage, cubes, hashes = _build_journal(bench)
     before = _journal(bench, storage)
     bench.record("journal-before", before)
@@ -480,44 +373,18 @@ def p2_vox_reset_supersede(bench) -> None:
         state = bench.cluster.get("/registry/voxel-reset-occupancy")
         return state if state.get("complete") else None
 
-    bench.record(
-        "occupancy",
-        wait_until(occupancy, 120, "the Gateway reports a complete occupancy"),
-    )
-    bench.record(
-        "config-reset",
-        _config(
-            bench,
-            {
-                **COMPACT_OFF,
-                "voxelReset.enabled": "true",
-                "voxelReset.ageSeconds": "5",
-                "voxelReset.scanSeconds": "2",
-                "voxelReset.cubesPerUpdate": "8",
-            },
-        ),
-    )
+    bench.record("occupancy", wait_until(occupancy, 120, "the Gateway reports a complete occupancy"))
+    bench.record("config-reset", _config(bench, {**COMPACT_OFF, "voxelReset.enabled": "true",
+                                                 "voxelReset.ageSeconds": "5", "voxelReset.scanSeconds": "2",
+                                                 "voxelReset.cubesPerUpdate": "8"}))
     pristine = hashes["pristine"]
 
     def reset_done():
-        resets = [
-            line
-            for line in _log(bench, "wa-1")
-            if "voxel_reset storage=" + storage in line
-        ]
+        resets = [line for line in _log(bench, "wa-1") if "voxel_reset storage=" + storage in line]
         return resets and "remaining_edited_cubes=0" in resets[-1]
 
-    reset = bool(
-        _try(
-            lambda: wait_until(
-                reset_done, 300, "the WA reset every edited cube", interval=3
-            ),
-            False,
-        )
-    )
-    bench.record(
-        "config-off", _config(bench, {**COMPACT_OFF, "voxelReset.enabled": "false"})
-    )
+    reset = bool(_try(lambda: wait_until(reset_done, 300, "the WA reset every edited cube", interval=3), False))
+    bench.record("config-off", _config(bench, {**COMPACT_OFF, "voxelReset.enabled": "false"}))
     _require(bench, "the WA reset every edited cube of the asteroid", reset)
 
     def stable():
@@ -535,23 +402,15 @@ def p2_vox_reset_supersede(bench) -> None:
     )
     time.sleep(3)  # the stub files are written off the game thread
     after = _journal(bench, storage)
-    lines = [
-        line for line in _log(bench, "wa-1") if "voxel_reset storage=" + storage in line
-    ]
+    lines = [line for line in _log(bench, "wa-1") if "voxel_reset storage=" + storage in line]
     superseded = sum(int(_fields(line).get("superseded", 0)) for line in lines)
     resets = len(lines)
-    bench.record(
-        "journal-after", {**after, "resetLines": lines[-20:], "superseded": superseded}
-    )
+    bench.record("journal-after", {**after, "resetLines": lines[-20:], "superseded": superseded})
     ranges = after["kinds"].get("Range", 0)
     stubs = after["kinds"].get("CutoutSphere", 0)
-    bench.check(
-        f"[INFO] reset: {before['entries']} entries, {(before['retainedBytes'] or 0) / 1e6:.1f} MB before; "
-        f"after {resets} cube resets {ranges} range entries and {stubs} stubs, "
-        f"{(after['retainedBytes'] or 0) / 1e6:.2f} MB",
-        True,
-        json.dumps(after)[:1500],
-    )
+    bench.check(f"[INFO] reset: {before['entries']} entries, {(before['retainedBytes'] or 0) / 1e6:.1f} MB before; "
+                f"after {resets} cube resets {ranges} range entries and {stubs} stubs, "
+                f"{(after['retainedBytes'] or 0) / 1e6:.2f} MB", True, json.dumps(after)[:1500])
     rows = _node(bench, "wa-1", f"/voxel-journal-entries?storage={storage}")
     markers = [row for row in rows if row.get("reset")]
     bench.check(
@@ -584,53 +443,28 @@ def p2_vox_reset_supersede(bench) -> None:
         second = {cube: _hash(bench, NODE, storage, cube) for cube in cubes}
         return second if first == second and None not in second.values() else None
 
-    live = _try(
-        lambda: wait_until(node_hashes, 180, "the running node-1 settled", interval=3)
-    )
+    live = _try(lambda: wait_until(node_hashes, 180, "the running node-1 settled", interval=3))
     live_status = _status(bench, NODE)
-    _require(
-        bench,
-        "reset: the running node-1 that made the edits settled with no own edit left pending",
-        live and live_status.get("liveSelfPending") == 0,
-        json.dumps({"liveSelfPending": live_status.get("liveSelfPending")}),
-    )
-    bench.record(
-        "running-node",
-        {"hashes": {str(k): v for k, v in live.items()}, "status": live_status},
-    )
+    _require(bench, "reset: the running node-1 that made the edits settled with no own edit left pending",
+             live and live_status.get("liveSelfPending") == 0, json.dumps({"liveSelfPending": live_status.get("liveSelfPending")}))
+    bench.record("running-node", {"hashes": {str(k): v for k, v in live.items()}, "status": live_status})
 
     bench.cluster.restart_node(NODE, fresh=True)
     bench.cluster.wait_ready(nodes=[NODE], serving=True)
-    ok, diverged = _converged(
-        bench,
-        storage,
-        cubes,
-        live,
-        "a fresh node-1 converged on the running node's content",
-    )
+    ok, diverged = _converged(bench, storage, cubes, live, "a fresh node-1 converged on the running node's content")
     status = _status(bench, NODE)
     applied = int((status.get("applied") or {}).get(storage, 0))
-    bench.check(
-        f"reset: a fresh node replays the stubbed journal (applied {applied} of tail {after['tail']}) and "
-        "ends identical to the node that applied the full entries",
-        ok and applied >= after["tail"],
-        json.dumps(diverged),
-    )
+    bench.check(f"reset: a fresh node replays the stubbed journal (applied {applied} of tail {after['tail']}) and "
+                "ends identical to the node that applied the full entries", ok and applied >= after["tail"],
+                json.dumps(diverged))
     wa_differs = [list(cube) for cube in cubes if live[cube] != wa[cube]]
     bench.check(
         f"reset: {len(wa_differs)} of {len(cubes)} cubes differ between node and WA",
         not wa_differs,
         json.dumps(wa_differs[:30]),
     )
-    bench.exercised(
-        entriesBefore=before["entries"],
-        bytesBefore=before["retainedBytes"],
-        resets=resets,
-        stubs=stubs,
-        bytesAfter=after["retainedBytes"],
-        radius=RADIUS,
-        passes=PASSES,
-    )
+    bench.exercised(entriesBefore=before["entries"], bytesBefore=before["retainedBytes"], resets=resets,
+                    stubs=stubs, bytesAfter=after["retainedBytes"], radius=RADIUS, passes=PASSES)
 
 
 def p2_vox_supersede(bench) -> None:
@@ -717,8 +551,7 @@ def p2_vox_supersede(bench) -> None:
 
 def p2_vox_compact_planet(bench) -> None:
     """The planet case: node-1 writes 32^3 cubes deep inside EarthLike, the WA compacts it, and a fresh node-1 loads
-    the planet from the base. Records the WA's save time for the planet and its frames during the run.
-    """
+    the planet from the base. Records the WA's save time for the planet and its frames during the run."""
     planet_template(bench)
     bench.start_cluster(nodes=STARTED)
     bench.cluster.post("/automatic/pause")
@@ -726,158 +559,70 @@ def p2_vox_compact_planet(bench) -> None:
     storage, _, size = _earthlike(bench)
     base = (size // 2 // 64) * 64
     per_axis = int(os.environ.get("SE1893_PLANET_AXIS", "6"))
-    cubes = [
-        (base + x * STEP, base + y * STEP, base + z * STEP)
-        for x in range(per_axis)
-        for y in range(per_axis)
-        for z in range(per_axis)
-    ]
+    cubes = [(base + x * STEP, base + y * STEP, base + z * STEP)
+             for x in range(per_axis) for y in range(per_axis) for z in range(per_axis)]
     passes = int(os.environ.get("SE1893_PLANET_PASSES", "10"))
     with ThreadPoolExecutor(WRITERS) as pool:
         for index in range(passes):
             content, material = 40 + (index * 37) % 200, 1 + index % 5
-            list(
-                pool.map(
-                    lambda cube: _planet_write(
-                        bench,
-                        NODE,
-                        _planet_query(storage, *cube, CUBE),
-                        content,
-                        material,
-                    ),
-                    cubes,
-                )
-            )
+            list(pool.map(lambda cube: _planet_write(bench, NODE, _planet_query(storage, *cube, CUBE), content, material),
+                          cubes))
             time.sleep(1.5)
 
     def settled():
         status = _status(bench, NODE)
         if status.get("outboundQueued") != 0 or status.get("dirtyRanges") != 0:
             return None
-        first = {
-            cube: _planet_hash(bench, "wa-1", _planet_query(storage, *cube, CUBE))
-            for cube in cubes
-        }
+        first = {cube: _planet_hash(bench, "wa-1", _planet_query(storage, *cube, CUBE)) for cube in cubes}
         time.sleep(5)
-        second = {
-            cube: _planet_hash(bench, "wa-1", _planet_query(storage, *cube, CUBE))
-            for cube in cubes
-        }
+        second = {cube: _planet_hash(bench, "wa-1", _planet_query(storage, *cube, CUBE)) for cube in cubes}
         return second if first == second and None not in second.values() else None
 
-    want = _try(
-        lambda: wait_until(
-            settled, 300, "the WA's copy of the planet settles", interval=5
-        )
-    )
-    _require(
-        bench,
-        "setup: node-1's planet journal reached the WA and the WA's copy is stable",
-        want,
-    )
+    want = _try(lambda: wait_until(settled, 300, "the WA's copy of the planet settles", interval=5))
+    _require(bench, "setup: node-1's planet journal reached the WA and the WA's copy is stable", want)
     before = _journal(bench, storage)
     bench.record("journal-before", before)
     wa_lines_before = len(_log(bench, "wa-1"))
-    _config(
-        bench,
-        {
-            "voxel.compactAt": "",
-            "voxel.compactEverySeconds": "5",
-            "voxel.compactRetrySeconds": "5",
-        },
-    )
+    _config(bench, {"voxel.compactAt": "", "voxel.compactEverySeconds": "5", "voxel.compactRetrySeconds": "5"})
 
     def cut():
-        rows = _try(
-            lambda: _node(
-                bench, "wa-1", f"/voxel-journal-entries?storage={storage}", timeout=60
-            )
-        )
+        rows = _try(lambda: _node(bench, "wa-1", f"/voxel-journal-entries?storage={storage}", timeout=60))
         return rows is not None and len(rows) == 0
 
-    emptied = bool(
-        _try(
-            lambda: wait_until(cut, 600, "the WA's planet journal is cut", interval=3),
-            False,
-        )
-    )
+    emptied = bool(_try(lambda: wait_until(cut, 600, "the WA's planet journal is cut", interval=3), False))
     _config(bench, COMPACT_OFF)
     lines = _log(bench, "wa-1")[wa_lines_before:]
     runs = [_fields(match.group(1)) for line in lines if (match := DONE.search(line))]
-    first = next(
-        (run for run in runs if run.get("bases") != "0"), runs[0] if runs else {}
-    )
+    first = next((run for run in runs if run.get("bases") != "0"), runs[0] if runs else {})
     during = _during(_frames(lines), first)
     after = _journal(bench, storage)
-    measure = {
-        "entriesBefore": before["entries"],
-        "bytesBefore": before["retainedBytes"],
-        "entriesAfter": after["entries"],
-        "bytesAfter": after["retainedBytes"],
-        "run": first,
-        "runs": len(runs),
-        "waFrames20ms": len(during),
-        "waMaxFrameMs": max((f["ms"] for f in during), default=0.0),
-        "frames": during,
-    }
+    measure = {"entriesBefore": before["entries"], "bytesBefore": before["retainedBytes"],
+               "entriesAfter": after["entries"], "bytesAfter": after["retainedBytes"], "run": first, "runs": len(runs),
+               "waFrames20ms": len(during), "waMaxFrameMs": max((f["ms"] for f in during), default=0.0),
+               "frames": during}
     bench.record("measure", measure)
-    _require(
-        bench,
-        "planet: the WA's journal of EarthLike ends empty",
-        emptied,
-        json.dumps(runs[-3:]),
-    )
-    bench.check(
-        f"[INFO] planet: {before['entries']} entries, {(before['retainedBytes'] or 0) / 1e6:.1f} MB -> "
-        f"{after['entries']}; save {first.get('save_ms')} ms, wall {first.get('wall_s')} s; WA frames >= 20 ms "
-        f"during the run: {len(during)} (max {measure['waMaxFrameMs']:.0f} ms)",
-        True,
-        json.dumps(measure)[:1500],
-    )
+    _require(bench, "planet: the WA's journal of EarthLike ends empty", emptied, json.dumps(runs[-3:]))
+    bench.check(f"[INFO] planet: {before['entries']} entries, {(before['retainedBytes'] or 0) / 1e6:.1f} MB -> "
+                f"{after['entries']}; save {first.get('save_ms')} ms, wall {first.get('wall_s')} s; WA frames >= 20 ms "
+                f"during the run: {len(during)} (max {measure['waMaxFrameMs']:.0f} ms)", True, json.dumps(measure)[:1500])
 
     bench.cluster.restart_node(NODE, fresh=True)
     bench.cluster.wait_ready(nodes=[NODE], serving=True)
-    installed = [
-        line
-        for line in _log(bench, NODE)
-        if "voxel_catalog base_installed=true" in line and storage in line
-    ]
+    installed = [line for line in _log(bench, NODE) if "voxel_catalog base_installed=true" in line and storage in line]
     seen = {}
 
     def same():
-        seen.update(
-            {
-                cube: _planet_hash(bench, NODE, _planet_query(storage, *cube, CUBE))
-                for cube in cubes
-                if seen.get(cube) != want[cube]
-            }
-        )
+        seen.update({cube: _planet_hash(bench, NODE, _planet_query(storage, *cube, CUBE))
+                     for cube in cubes if seen.get(cube) != want[cube]})
         return all(seen[cube] == want[cube] for cube in cubes)
 
-    ok = bool(
-        _try(
-            lambda: wait_until(
-                same, 180, "fresh node-1 matches the planet", interval=2
-            ),
-            False,
-        )
-    )
-    bench.check(
-        "planet: a fresh node loaded EarthLike from the catalogued base", installed, ""
-    )
-    bench.check(
-        "planet: the fresh node matches the WA on every edited cube",
-        ok,
-        json.dumps([list(c) for c in cubes if seen.get(c) != want[c]][:10]),
-    )
-    bench.exercised(
-        entriesBefore=before["entries"],
-        bytesBefore=before["retainedBytes"],
-        saveMs=first.get("save_ms"),
-        wallS=first.get("wall_s"),
-        waFrames20ms=len(during),
-        waMaxFrameMs=measure["waMaxFrameMs"],
-    )
+    ok = bool(_try(lambda: wait_until(same, 180, "fresh node-1 matches the planet", interval=2), False))
+    bench.check("planet: a fresh node loaded EarthLike from the catalogued base", installed, "")
+    bench.check("planet: the fresh node matches the WA on every edited cube", ok,
+                json.dumps([list(c) for c in cubes if seen.get(c) != want[c]][:10]))
+    bench.exercised(entriesBefore=before["entries"], bytesBefore=before["retainedBytes"],
+                    saveMs=first.get("save_ms"), wallS=first.get("wall_s"), waFrames20ms=len(during),
+                    waMaxFrameMs=measure["waMaxFrameMs"])
 
 
 def p2_vox_compact_busy(bench) -> None:
@@ -888,32 +633,18 @@ def p2_vox_compact_busy(bench) -> None:
     bench.record("config", _config(bench, COMPACT_OFF))
     storage, _, size = _earthlike(bench)
     base = (size // 2 // 64) * 64
-    cubes = [
-        (base + x * STEP, base + y * STEP, base + z * STEP)
-        for x in range(4)
-        for y in range(4)
-        for z in range(2)
-    ]
+    cubes = [(base + x * STEP, base + y * STEP, base + z * STEP) for x in range(4) for y in range(4) for z in range(2)]
     seconds = float(os.environ.get("SE2728_BUSY_SECONDS", "90"))
     delay = int(os.environ.get("SE2728_REGISTER_DELAY_MS", "1500"))
     wa_lines_before = len(_log(bench, "wa-1"))
-    _config(
-        bench,
-        {**COMPACT_OFF, "voxel.compactBytes": "1", "voxel.compactRetrySeconds": "2"},
-    )
+    _config(bench, {**COMPACT_OFF, "voxel.compactBytes": "1", "voxel.compactRetrySeconds": "2"})
     _node(bench, "wa-1", f"/voxel-test-register-delay?ms={delay}", "POST")
     writes = 0
     deadline = time.monotonic() + seconds
     try:
         while time.monotonic() < deadline:
             cube = cubes[writes % len(cubes)]
-            _planet_write(
-                bench,
-                NODE,
-                _planet_query(storage, *cube, CUBE),
-                40 + (writes * 37) % 200,
-                1 + writes % 5,
-            )
+            _planet_write(bench, NODE, _planet_query(storage, *cube, CUBE), 40 + (writes * 37) % 200, 1 + writes % 5)
             writes += 1
             time.sleep(0.4)
     finally:
@@ -924,86 +655,39 @@ def p2_vox_compact_busy(bench) -> None:
         status = _status(bench, NODE)
         if status.get("outboundQueued") != 0 or status.get("dirtyRanges") != 0:
             return None
-        first = {
-            cube: _planet_hash(bench, "wa-1", _planet_query(storage, *cube, CUBE))
-            for cube in cubes
-        }
+        first = {cube: _planet_hash(bench, "wa-1", _planet_query(storage, *cube, CUBE)) for cube in cubes}
         time.sleep(5)
-        second = {
-            cube: _planet_hash(bench, "wa-1", _planet_query(storage, *cube, CUBE))
-            for cube in cubes
-        }
+        second = {cube: _planet_hash(bench, "wa-1", _planet_query(storage, *cube, CUBE)) for cube in cubes}
         return second if first == second and None not in second.values() else None
 
-    want = _try(
-        lambda: wait_until(
-            settled, 300, "the WA's copy of the planet settles", interval=5
-        )
-    )
-    _require(
-        bench, "node-1's planet writes reached the WA and its copy is stable", want
-    )
+    want = _try(lambda: wait_until(settled, 300, "the WA's copy of the planet settles", interval=5))
+    _require(bench, "node-1's planet writes reached the WA and its copy is stable", want)
     lines = _log(bench, "wa-1")[wa_lines_before:]
-    failed = [
-        line
-        for line in lines
-        if "voxel_compact storage_failed=true" in line and storage in line
-    ]
-    planet_saves = [
-        line for line in lines if "voxel_compact storage=" + storage in line
-    ]
+    failed = [line for line in lines if "voxel_compact storage_failed=true" in line and storage in line]
+    planet_saves = [line for line in lines if "voxel_compact storage=" + storage in line]
     runs = [_fields(match.group(1)) for line in lines if (match := DONE.search(line))]
-    measure = {
-        "writes": writes,
-        "seconds": seconds,
-        "registerDelayMs": delay,
-        "runs": len(runs),
-        "planetSaves": len(planet_saves),
-        "failed": len(failed),
-        "firstFailures": failed[:3],
-        "lastRuns": runs[-3:],
-    }
+    measure = {"writes": writes, "seconds": seconds, "registerDelayMs": delay, "runs": len(runs),
+               "planetSaves": len(planet_saves), "failed": len(failed), "firstFailures": failed[:3],
+               "lastRuns": runs[-3:]}
     bench.record("measure", measure)
-    bench.check(
-        f"busy planet: {len(planet_saves)} saves of EarthLike in {len(runs)} size runs during {writes} writes",
-        len(planet_saves) >= 3,
-        json.dumps(measure)[:1500],
-    )
-    bench.check(
-        f"busy planet: the Registry accepted every EarthLike base ({len(failed)} refused)",
-        not failed,
-        "\n".join(failed[:3]),
-    )
+    bench.check(f"busy planet: {len(planet_saves)} saves of EarthLike in {len(runs)} size runs during {writes} writes",
+                len(planet_saves) >= 3, json.dumps(measure)[:1500])
+    bench.check(f"busy planet: the Registry accepted every EarthLike base ({len(failed)} refused)", not failed,
+                "\n".join(failed[:3]))
 
     bench.cluster.restart_node(NODE, fresh=True)
     bench.cluster.wait_ready(nodes=[NODE], serving=True)
     seen = {}
 
     def same():
-        seen.update(
-            {
-                cube: _planet_hash(bench, NODE, _planet_query(storage, *cube, CUBE))
-                for cube in cubes
-                if seen.get(cube) != want[cube]
-            }
-        )
+        seen.update({cube: _planet_hash(bench, NODE, _planet_query(storage, *cube, CUBE))
+                     for cube in cubes if seen.get(cube) != want[cube]})
         return all(seen[cube] == want[cube] for cube in cubes)
 
-    ok = bool(
-        _try(
-            lambda: wait_until(
-                same, 180, "fresh node-1 matches the planet", interval=2
-            ),
-            False,
-        )
-    )
-    bench.check(
-        "busy planet: a fresh node matches the WA on every edited cube",
-        ok,
-        json.dumps([list(c) for c in cubes if seen.get(c) != want[c]][:10]),
-    )
+    ok = bool(_try(lambda: wait_until(same, 180, "fresh node-1 matches the planet", interval=2), False))
+    bench.check("busy planet: a fresh node matches the WA on every edited cube", ok,
+                json.dumps([list(c) for c in cubes if seen.get(c) != want[c]][:10]))
     bench.exercised(writes=writes, planetSaves=len(planet_saves), failed=len(failed))
-
 
 def p2_vox_compact_catchup(bench) -> None:
     """SE-2726: Octahedron's daily restart took the WA down from 03:56 to 04:03 CET, so the 04:00 compaction did not run
@@ -1017,79 +701,37 @@ def p2_vox_compact_catchup(bench) -> None:
     storage, _, _ = _build_journal(bench)
     before = _journal(bench, storage)
     bench.record("journal-before", before)
-    _require(
-        bench,
-        "setup: the WA holds journal entries of the asteroid",
-        before["entries"] > 0,
-        json.dumps(before),
-    )
+    _require(bench, "setup: the WA holds journal entries of the asteroid", before["entries"] > 0, json.dumps(before))
     passed = (datetime.now(timezone.utc) - timedelta(minutes=2)).strftime("%H:%M")
-    daily = {
-        "voxel.compactAt": passed,
-        "voxel.compactTimeZone": "UTC",
-        "voxel.compactEverySeconds": "0",
-        "voxel.compactRetrySeconds": "5",
-    }
+    daily = {"voxel.compactAt": passed, "voxel.compactTimeZone": "UTC", "voxel.compactEverySeconds": "0",
+             "voxel.compactRetrySeconds": "5"}
 
     mark = len(_log(bench, "wa-1"))
-    bench.record(
-        "config-off", _config(bench, {**daily, "voxel.compactCatchUpSeconds": "0"})
-    )
+    bench.record("config-off", _config(bench, {**daily, "voxel.compactCatchUpSeconds": "0"}))
     time.sleep(30)
     off_lines = _log(bench, "wa-1")[mark:]
     off_runs = [line for line in off_lines if "voxel_compact start=true" in line]
     off = _journal(bench, storage)
-    bench.record(
-        "off",
-        {
-            "runs": off_runs,
-            "journal": off,
-            "next": [line for line in off_lines if "voxel_compact next=" in line],
-        },
-    )
-    bench.check(
-        f"off: with no catch-up the run missed at {passed} UTC waits for the next day (no run in 30 s)",
-        not off_runs and off["entries"] == before["entries"],
-        json.dumps(off),
-    )
+    bench.record("off", {"runs": off_runs, "journal": off,
+                         "next": [line for line in off_lines if "voxel_compact next=" in line]})
+    bench.check(f"off: with no catch-up the run missed at {passed} UTC waits for the next day (no run in 30 s)",
+                not off_runs and off["entries"] == before["entries"], json.dumps(off))
 
     mark = len(_log(bench, "wa-1"))
-    bench.record(
-        "config-on", _config(bench, {**daily, "voxel.compactCatchUpSeconds": "5"})
-    )
+    bench.record("config-on", _config(bench, {**daily, "voxel.compactCatchUpSeconds": "5"}))
 
     def cut():
-        rows = _try(
-            lambda: _node(
-                bench, "wa-1", f"/voxel-journal-entries?storage={storage}", timeout=60
-            )
-        )
+        rows = _try(lambda: _node(bench, "wa-1", f"/voxel-journal-entries?storage={storage}", timeout=60))
         return rows is not None and len(rows) == 0
 
     started = time.time()
-    emptied = bool(
-        _try(
-            lambda: wait_until(cut, 600, "the missed run cuts the journal", interval=3),
-            False,
-        )
-    )
+    emptied = bool(_try(lambda: wait_until(cut, 600, "the missed run cuts the journal", interval=3), False))
     on_lines = _log(bench, "wa-1")[mark:]
-    runs = [
-        _fields(match.group(1)) for line in on_lines if (match := DONE.search(line))
-    ]
-    bench.record(
-        "on",
-        {
-            "emptiedS": round(time.time() - started, 1),
-            "runs": runs,
-            "next": [line for line in on_lines if "voxel_compact next=" in line],
-        },
-    )
-    bench.check(
-        "on: the missed run starts within seconds and cuts the asteroid's journal",
-        emptied and bool(runs),
-        json.dumps({"runs": runs, "tail": on_lines[-10:]})[:1500],
-    )
+    runs = [_fields(match.group(1)) for line in on_lines if (match := DONE.search(line))]
+    bench.record("on", {"emptiedS": round(time.time() - started, 1), "runs": runs,
+                        "next": [line for line in on_lines if "voxel_compact next=" in line]})
+    bench.check("on: the missed run starts within seconds and cuts the asteroid's journal", emptied and bool(runs),
+                json.dumps({"runs": runs, "tail": on_lines[-10:]})[:1500])
 
     old = _log(bench, "wa-1")
     bench.cluster.restart_node("wa-1")
@@ -1098,7 +740,7 @@ def p2_vox_compact_catchup(bench) -> None:
     # The restarted WA writes its log anew; were it appended, only the lines after the restart count.
     restart_lines = _log(bench, "wa-1")
     if restart_lines[: len(old)] == old:
-        restart_lines = restart_lines[len(old) :]
+        restart_lines = restart_lines[len(old):]
     nexts = [line for line in restart_lines if "voxel_compact next=" in line]
     again = [line for line in restart_lines if "voxel_compact start=true" in line]
     bench.record("restart", {"next": nexts, "runs": again})
@@ -1108,27 +750,13 @@ def p2_vox_compact_catchup(bench) -> None:
         isinstance(age, int) and age >= 0,
         str(age),
     )
-    kept = bool(nexts) and all(
-        "last=-" not in line
-        and "next=" + datetime.now(timezone.utc).strftime("%Y-%m-%d") not in line
-        for line in nexts
-    )
-    bench.check(
-        "restart: the WA read the last run's time back (last= in its schedule line) and schedules the next day",
-        kept,
-        "\n".join(nexts),
-    )
-    bench.check(
-        "restart: the WA did not run the compaction again after its restart",
-        not again,
-        "\n".join(again),
-    )
-    bench.exercised(
-        entriesBefore=before["entries"],
-        bytesBefore=before["retainedBytes"],
-        missedAt=passed,
-        runs=len(runs),
-    )
+    kept = bool(nexts) and all("last=-" not in line and "next=" + datetime.now(timezone.utc).strftime("%Y-%m-%d") not in line
+                               for line in nexts)
+    bench.check("restart: the WA read the last run's time back (last= in its schedule line) and schedules the next day",
+                kept, "\n".join(nexts))
+    bench.check("restart: the WA did not run the compaction again after its restart", not again, "\n".join(again))
+    bench.exercised(entriesBefore=before["entries"], bytesBefore=before["retainedBytes"], missedAt=passed,
+                    runs=len(runs))
 
 
 def p2_vox_dedupe(bench) -> None:
@@ -1279,11 +907,7 @@ def p2_vox_regenerate(bench):
 
 
 SCENARIOS_VOXEL_COMPACT = {
-    "P2-VOX-REGENERATE": (
-        p2_vox_regenerate,
-        "Reinstall the catalogued base when a mined asteroid regenerates",
-        "2",
-    ),
+    "P2-VOX-REGENERATE": (p2_vox_regenerate, "Reinstall the catalogued base when a mined asteroid regenerates", "2"),
     "P2-VOX-DEDUPE": (
         p2_vox_dedupe,
         "A forced range publishes once and a later overlapping cut survives",
@@ -1294,36 +918,12 @@ SCENARIOS_VOXEL_COMPACT = {
         "A missing watermark blocks a size cut until the writer reports and the WA retries",
         "2",
     ),
-    "P2-VOX-COMPACT": (
-        p2_vox_compact,
-        "SE-1893: the scheduled compaction waits for a replaying node, cuts the journal and a fresh node starts from the base",
-        "2",
-    ),
-    "P2-VOX-COMPACT-BUSY": (
-        p2_vox_compact_busy,
-        "SE-2728: the WA compacts a planet by size while a node keeps "
-        "editing it, and the Registry accepts every base",
-        "2",
-    ),
-    "P2-VOX-COMPACT-PLANET": (
-        p2_vox_compact_planet,
-        "SE-1893: the WA compacts an edited EarthLike and a fresh node loads the planet from the base",
-        "2",
-    ),
-    "P2-VOX-COMPACT-CATCHUP": (
-        p2_vox_compact_catchup,
-        "SE-2726: a daily compaction the WA missed starts once it is "
-        "back, and a restart keeps the last run's time",
-        "2",
-    ),
-    "P2-VOX-SUPERSEDE": (
-        p2_vox_supersede,
-        "A fresh replica skips covered ranges and preserves partial overlaps",
-        "2",
-    ),
-    "P2-VOX-RESET-SUPERSEDE": (
-        p2_vox_reset_supersede,
-        "SE-1893: a voxel reset turns the entries it overwrites into stubs; a fresh node replays to the reset content",
-        "2",
-    ),
+    "P2-VOX-COMPACT": (p2_vox_compact, "SE-1893: the scheduled compaction waits for a replaying node, cuts the journal and a fresh node starts from the base", "2"),
+    "P2-VOX-COMPACT-BUSY": (p2_vox_compact_busy, "SE-2728: the WA compacts a planet by size while a node keeps "
+                            "editing it, and the Registry accepts every base", "2"),
+    "P2-VOX-COMPACT-PLANET": (p2_vox_compact_planet, "SE-1893: the WA compacts an edited EarthLike and a fresh node loads the planet from the base", "2"),
+    "P2-VOX-COMPACT-CATCHUP": (p2_vox_compact_catchup, "SE-2726: a daily compaction the WA missed starts once it is "
+                               "back, and a restart keeps the last run's time", "2"),
+    "P2-VOX-SUPERSEDE": (p2_vox_supersede, "A fresh replica skips covered ranges and preserves partial overlaps", "2"),
+    "P2-VOX-RESET-SUPERSEDE": (p2_vox_reset_supersede, "SE-1893: a voxel reset turns the entries it overwrites into stubs; a fresh node replays to the reset content", "2"),
 }
