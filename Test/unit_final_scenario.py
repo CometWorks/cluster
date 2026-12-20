@@ -39,14 +39,6 @@ from unit_lifecycle_scenario import (
 HOLD_MS = 45000
 
 
-def owner_of(bench, unit: int) -> str:
-    return wait_until(
-        lambda: (rows(bench).get(unit) or {}).get("Owner", {}).get("Node") or None,
-        120,
-        f"unit {unit} has an owner",
-    )
-
-
 def present(bench, grid: int) -> list[str]:
     """The nodes that simulate the grid."""
     found = []
@@ -146,22 +138,36 @@ def run(bench) -> None:
         f"Startup {lifecycle.get('Startup')}, dirty {last.get('Dirty')}",
     )
 
-    owner = owner_of(bench, unit)
+    def loose_back() -> dict[str, list[int]]:
+        """The adopted entities each node holds near the unit."""
+        found = {}
+        for name in (N1, N2):
+            try:
+                found[name] = sorted(
+                    ids & {e["id"] for e in near(bench, loose_case.at, 40, name)}
+                )
+            except (
+                Exception
+            ):  # noqa: BLE001 - a node that has not started its routes yet holds nothing
+                found[name] = []
+        return found
+
     try:
         wait_until(
-            lambda: ids <= {e["id"] for e in near(bench, loose_case.at, 40, owner)}
-            or None,
+            lambda: ids <= {i for held in loose_back().values() for i in held} or None,
             180,
             "the loose entities are back",
         )
     except ClusterError:
         pass
-    back = near(bench, loose_case.at, 40, owner)
-    loose_case.record("back", back)
+    back = loose_back()
+    loose_case.record(
+        "back", {"owner": (rows(bench).get(unit) or {}).get("Owner"), "nodes": back}
+    )
     loose_case.check(
-        "after the restart the floating object and the bag are back with their unit",
-        ids <= {e["id"] for e in back},
-        json.dumps({"owner": owner, "missing": sorted(ids - {e["id"] for e in back})}),
+        "after the restart the floating object and the bag are back, once each",
+        sorted(i for held in back.values() for i in held) == sorted(ids),
+        json.dumps(back),
     )
 
     table = rows(bench)
