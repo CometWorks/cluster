@@ -511,5 +511,37 @@ foreach (
     );
 }
 
+// Review finding 5: a part's sources are its grids' labels before the pass, once each; a new grid adds none.
+{
+    long[] sources = UnitRegroupPlanner.SourcesOf(
+        [1, 2, 3, 4],
+        new Dictionary<long, long>
+        {
+            [1] = 7,
+            [2] = 5,
+            [3] = 7,
+        }
+    );
+    Check(
+        "a merged part names each unit it took grids from",
+        sources.SequenceEqual(new long[] { 5, 7 }),
+        string.Join(",", sources)
+    );
+}
+
+// Review finding 8: a bag rides a unit only within unit.looseMeters of its sphere, a logged-off body within 50 m.
+Check(
+    "a bag 1.2 km from a unit's sphere stays out, one 900 m away rides",
+    !UnitRegroupPlanner.Adopts(1210, 10, body: false, looseMeters: 1000)
+        && UnitRegroupPlanner.Adopts(910, 10, body: false, looseMeters: 1000),
+    ""
+);
+Check(
+    "a logged-off body rides only within 50 m",
+    UnitRegroupPlanner.Adopts(55, 10, body: true, looseMeters: 1000)
+        && !UnitRegroupPlanner.Adopts(70, 10, body: true, looseMeters: 1000),
+    ""
+);
+
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");
 return failed == 0 ? 0 : 1;

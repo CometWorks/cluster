@@ -105,6 +105,29 @@ internal static class UnitRegroupPlanner
         );
     }
 
+    /// <summary>Review finding 5: the units whose grids a part of the plan holds now, the grids' labels before the pass
+    /// (the lineage the Registry records). New grids have none.</summary>
+    internal static long[] SourcesOf(
+        IEnumerable<long> grids,
+        IReadOnlyDictionary<long, long> label
+    ) =>
+        [
+            .. grids
+                .Select(grid => label.TryGetValue(grid, out long unit) ? unit : 0)
+                .Where(unit => unit != 0)
+                .Distinct()
+                .OrderBy(unit => unit),
+        ];
+
+    /// <summary>How far outside a unit's sphere a logged-off body still counts as near it (SE-2940).</summary>
+    internal const double BodyReachMeters = 50;
+
+    /// <summary>Review finding 8: a loose entity rides the nearest unit only this close to the unit's sphere: a body
+    /// within <see cref="BodyReachMeters"/>, a floating object or bag within <paramref name="looseMeters"/>
+    /// (<c>unit.looseMeters</c>). Further out it stays in its partition.</summary>
+    internal static bool Adopts(double distance, double radius, bool body, double looseMeters) =>
+        distance <= radius + (body ? BodyReachMeters : looseMeters);
+
     private sealed record Answer(Row[] Created);
 
     private sealed record Row(long Unit, long Epoch);

@@ -476,6 +476,8 @@ internal static partial class SelfTest
         ("unit-regroup-split", TestUnitRegroupSplit),
         ("unit-regroup-refused", TestUnitRegroupRefused),
         ("unit-regroup-end", TestUnitRegroupEnd),
+        ("unit-regroup-newer-save", TestUnitRegroupNewerSave),
+        ("unit-regroup-lineage", TestUnitRegroupLineage),
         ("unit-offline", TestUnitOffline),
         ("unit-respawns", TestUnitRespawns),
         ("unit-respawn-moved-points", TestUnitRespawnMovedPoints),

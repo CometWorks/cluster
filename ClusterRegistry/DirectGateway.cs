@@ -14293,6 +14293,23 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             case ("withdraw", "POST"):
                 WriteJson(context, 200, new { withdrawn = registry.WithdrawUnit(Unit()) });
                 return;
+            case ("lineage", "GET"):
+                // SE-2939: what the regroups did, for an import of host copies (review finding 5).
+                WriteJson(
+                    context,
+                    200,
+                    registry.UnitLineageSince(
+                        long.TryParse(
+                            context.Request.QueryString["since"],
+                            NumberStyles.Integer,
+                            CultureInfo.InvariantCulture,
+                            out long since
+                        )
+                            ? since
+                            : 0
+                    )
+                );
+                return;
             case ("pins", "GET"):
                 WriteJson(context, 200, UnitPins);
                 return;

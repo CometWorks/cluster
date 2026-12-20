@@ -402,7 +402,11 @@ and readiness are the partition's. `Models/GhostFlip/UnitLifecycle.tla` checks t
 3. The pass sends all of it to the Registry as one request (`POST /registry/units/regroup`), with the auto-save of
    every unit it creates or changes, taken on the game thread. The Registry applies the whole request or none of it.
    It refuses a part whose row is not the node's at that epoch, is offline, or has a grant or probe pending. A
-   repeated request with the same saves is answered as before.
+   repeated request with the same saves is answered as before. A part whose unit already has a newer save (a final
+   save of the old grouping at a clean stop) refuses the whole request, and the node plans again from what it holds.
+   Every committed regroup records its lineage: for each unit it created, changed or ended, the regroup's stamp
+   and the units whose grids the unit's save now holds, with their stamps (`GET /registry/units/lineage`). An import
+   of host save copies follows it through merges and splits. Entries are kept 30 days.
 4. A pending grant on a unit the pass would change is given back first. A unit that is docked to grids it doesn't
    count, or whose root grid is gone, doesn't flip until a pass has regrouped it.
 5. An ended row leaves a tombstone (`UnitsEnded`) with the next epoch, so a later row for the same id never reuses
@@ -418,7 +422,7 @@ Rules the model found:
   That's why the saves travel with the regroup.
 
 Loose entities count in no partition either. Each pass, the nearest unit the node simulates adopts the floating
-objects and inventory bags, saves them with its grids, parks them with it and builds them back on resume and thaw.
+objects and inventory bags within `unit.looseMeters` of its sphere, saves them with its grids, parks them with it and builds them back on resume and thaw.
 A floating object or bag on a node without units stays in its partition. Meteors and missiles are gone in seconds
 and are not saved. A logged-off player's body standing within 50 m of a unit's
 sphere is adopted the same way. A seated pilot is in its cockpit's builder already, and a lone body far from every unit
@@ -481,6 +485,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `respawns.refusalGraceSeconds` | 20 | a respawn the World Authority keeps refusing is given up after this |
 | `unit.lifecycle` | true | every grid is a unit (see "Every grid a unit") |
 | `unit.lifecycleMs` | 1000 | the unit pass runs this often |
+| `unit.looseMeters` | 1000 | a floating object or bag rides the nearest unit only this far outside its sphere |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
@@ -509,7 +514,8 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room: placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}` |
 | `POST /registry/units/respawns?node=`, `GET /registry/units/respawns` | Registry | the owner's respawn points of its units (`[{unit, points}]`, points the ClusterRespawnPoint[] JSON), and every unit's points for the World Authority |
 | `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere; 410 once the unit ended |
-| `POST /registry/units/regroup?node=&epoch=` | Registry | the unit pass (JSON: `units` with each unit's epoch (0 = new), stamp, wall time, grids and base64 save, `ends`, `why`): `{created, kept, ended}`, 409 when refused |
+| `POST /registry/units/regroup?node=&epoch=` | Registry | the unit pass (JSON: `units` with each unit's epoch (0 = new), stamp, wall time, grids and base64 save, `ends`, `why`; each unit's `from`): `{created, kept, ended}`, 409 when refused |
+| `GET /registry/units/lineage[?since=seq]` | Registry | what each regroup did to each unit: `[{seq, unit, stamp, wallTicks, from: [{unit, stamp}], ended}]` |
 
 ## Cost bench
 

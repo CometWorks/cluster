@@ -239,7 +239,8 @@ internal static partial class GhostGrids
                 long Unit,
                 long Epoch,
                 long[] Grids,
-                MyObjectBuilder_EntityBase[] Entities
+                MyObjectBuilder_EntityBase[] Entities,
+                long[] From
             )>();
         foreach ((long unit, long[] grids) in plan.Units)
         {
@@ -254,7 +255,8 @@ internal static partial class GhostGrids
                     unit,
                     epochs.TryGetValue(unit, out long epoch) ? epoch : 0,
                     grids,
-                    entities.ToArray()
+                    entities.ToArray(),
+                    UnitRegroupPlanner.SourcesOf(grids, label)
                 )
             );
         }
@@ -278,7 +280,13 @@ internal static partial class GhostGrids
 
     private static void SendRegroup(
         UnitRegroupPlanner.Plan plan,
-        List<(long Unit, long Epoch, long[] Grids, MyObjectBuilder_EntityBase[] Entities)> parts,
+        List<(
+            long Unit,
+            long Epoch,
+            long[] Grids,
+            MyObjectBuilder_EntityBase[] Entities,
+            long[] From
+        )> parts,
         Dictionary<long, long> epochs,
         long stamp,
         long wall,
@@ -300,6 +308,7 @@ internal static partial class GhostGrids
                         Body = Convert.ToBase64String(
                             Zip(PartitionSaveFile.SerializeEntities(part.Entities.ToList()))
                         ),
+                        part.From,
                     })
                     .ToArray(),
                 Ends = plan
@@ -349,7 +358,13 @@ internal static partial class GhostGrids
     /// <summary>Game thread: the Registry took the regroup; the node's labels and unit states follow it.</summary>
     private static void ApplyRegroup(
         UnitRegroupPlanner.Plan plan,
-        List<(long Unit, long Epoch, long[] Grids, MyObjectBuilder_EntityBase[] Entities)> parts,
+        List<(
+            long Unit,
+            long Epoch,
+            long[] Grids,
+            MyObjectBuilder_EntityBase[] Entities,
+            long[] From
+        )> parts,
         Dictionary<long, long> created,
         string why
     )
@@ -417,9 +432,6 @@ internal static partial class GhostGrids
             (IsLooseEntity(entity) || entity is MyCharacter) && Adopted.ContainsKey(entity.EntityId)
         );
 
-    /// <summary>How far outside a unit's sphere a logged-off body still counts as near it (SE-2940).</summary>
-    private const double BodyReachMeters = 50;
-
     /// <summary>A logged-off player's body standing about: alive, in no seat, nobody controls it. A seated one is in
     /// its cockpit's builder already; a lone one far from every unit is SE-2940's own unit.</summary>
     private static bool IsLoggedOffBody(MyEntity entity) =>
@@ -432,7 +444,7 @@ internal static partial class GhostGrids
 
     /// <summary>Game thread, once a pass: each floating object and bag on the node is adopted by the nearest unit
     /// simulated here (SE-2837's decision), which saves it with its grids; so is a logged-off body standing within
-    /// <see cref="BodyReachMeters"/> of that unit's sphere (SE-2940). A body whose player came back drops out on the
+    /// <see cref="UnitRegroupPlanner.BodyReachMeters"/> of that unit's sphere (SE-2940). A body whose player came back drops out on the
     /// next pass.</summary>
     private static void AdoptLoose()
     {
@@ -446,16 +458,22 @@ internal static partial class GhostGrids
             )
             .ToList();
         HashSet<long> alive = new HashSet<long>();
+        double looseMeters = ClusterConfig.GetInt("unit.looseMeters");
         foreach (MyEntity entity in MyEntities.GetEntities())
         {
             if (!KeepsLoose(entity) || entity.MarkedForClose || !entity.Save || units.Count == 0)
                 continue;
             Vector3D at = entity.PositionComp.GetPosition();
             var nearest = units.MinBy(unit => Vector3D.DistanceSquared(unit.Center, at));
-            // SE-2940: a logged-off body only when it stands on or near the unit.
+            // SE-2940: a logged-off body only when it stands on or near the unit; review finding 8: a floating object
+            // or bag within unit.looseMeters, so a voxel reset around the unit covers what it saves.
             if (
-                entity is MyCharacter
-                && Vector3D.Distance(nearest.Center, at) > nearest.Radius + BodyReachMeters
+                !UnitRegroupPlanner.Adopts(
+                    Vector3D.Distance(nearest.Center, at),
+                    nearest.Radius,
+                    entity is MyCharacter,
+                    looseMeters
+                )
             )
                 continue;
             Adopted[entity.EntityId] = nearest.Unit;
