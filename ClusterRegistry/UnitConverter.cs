@@ -145,9 +145,10 @@ internal sealed partial class GatewayRegistry
                 )
             );
         }
-        // Format 1: the units take loose entities of the partitions left, so to-units needs their bodies.
+        // Units already there (format 1, or made at runtime) take loose entities of the partitions left: to-units needs
+        // their bodies.
         string? unitsFile = null;
-        if (state.UnitFormat == 1)
+        if (state.Units.Count != 0)
         {
             unitsFile = Path.GetFileName(planPath) + ".units.jsonl";
             using var lines = new StreamWriter(
