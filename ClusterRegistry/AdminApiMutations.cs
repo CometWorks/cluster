@@ -961,11 +961,18 @@ internal sealed partial class DirectGateway
     /// registry placement (node/partition) when known. Registry values win over transport guesses.
     /// SE-1241: the node is the partition's current owner, not the session's cached route, which
     /// only joins and respawns set and handovers leave behind.</summary>
-    private Admin.ClientSummary[] AdminClients() =>
-        _clients
+    private Admin.ClientSummary[] AdminClients()
+    {
+        // units=v1: the player's character unit, where the Gateway has character units (SE-2940).
+        var rides = CharacterRides();
+        return _clients
             .Values.OrderBy(x => x.ClientId)
             .Select(session =>
             {
+                (long Character, long Carrier)? ride =
+                    rides != null && rides.TryGetValue(session.ClientId, out var found)
+                        ? found
+                        : null;
                 ClientRoute? route = session.RegistryRoute;
                 (ulong Partition, string? Node)? placement =
                     _registry == null
@@ -980,10 +987,13 @@ internal sealed partial class DirectGateway
                     placement?.Node,
                     placement?.Partition,
                     session.ConnectedAt,
-                    session.LastClientActivity
+                    session.LastClientActivity,
+                    ride?.Character,
+                    ride?.Carrier
                 );
             })
             .ToArray();
+    }
 
     private void AdminKickClient(HttpListenerContext context, AdminActor actor, ulong clientId)
     {

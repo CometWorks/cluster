@@ -532,6 +532,9 @@ internal sealed partial class DirectGateway
     {
         if (_unitPins.TryGetValue(unit, out string? pin))
             return pin;
+        // lobbyUnit=v1: lobby mode keeps the lobby unit online on a serving node (AdminLobby.cs).
+        if (LobbyPinOf(unit) is { } lobby)
+            return lobby;
         if (!_unitSummons.TryGetValue(unit, out (string Node, DateTime Until) summons))
             return null;
         if (summons.Until > now)
