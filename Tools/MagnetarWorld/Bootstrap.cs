@@ -8,6 +8,8 @@ internal static class Bootstrap
 {
     private static int Main(string[] args)
     {
+        if (args is ["--self-test"])
+            return RespawnRooms.SelfTest();
         AppDomain.CurrentDomain.AssemblyResolve += (_, resolveArgs) =>
         {
             string bin64 = Environment.GetEnvironmentVariable("SPACE_ENGINEERS_BIN64");

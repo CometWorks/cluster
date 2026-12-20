@@ -230,9 +230,9 @@ python3 -m py_compile "$STAGING/cli/cluster.py" "$STAGING/cli/gateway_supervisor
 python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$STAGING/cli/cluster-status"
 find "$STAGING" -name __pycache__ -type d -exec rm -rf {} +
 # The self-tests need no game install: the Gateway's parser, registry and admin API sections,
-# and the admin CLI's parity sweep against the admin contract. GATEWAY_RS_BIN runs the
+# the admin CLI's parity sweep against the admin contract and MagnetarWorld's converter rules. GATEWAY_RS_BIN runs the
 # multiplexing scenario a second time through the staged gateway-rs (--relay external).
-for selftest in registry/ClusterRegistry.dll cli/ClusterRegistry.Cli/ClusterRegistry.Cli.dll; do
+for selftest in registry/ClusterRegistry.dll cli/ClusterRegistry.Cli/ClusterRegistry.Cli.dll tools/MagnetarWorld/MagnetarWorld.dll; do
     log="$OUT_DIR/self-test-$(basename "$selftest" .dll).log"
     (cd "$STAGING" && GATEWAY_RS_BIN="$STAGING/gateway-rs/gateway-rs" dotnet "$selftest" --self-test) > "$log" 2>&1 \
         || { cat "$log" >&2; echo "self-test failed: $selftest" >&2; exit 1; }

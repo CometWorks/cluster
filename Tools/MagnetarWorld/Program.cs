@@ -1409,6 +1409,7 @@ internal static class Tool
 
         static void AddSubtypes(string definitions)
         {
+            RespawnRooms.AddDefinitions(definitions);
             foreach (
                 System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
                     definitions,

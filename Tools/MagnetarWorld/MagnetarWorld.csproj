@@ -22,6 +22,7 @@
     <Compile Include="CompatPatches.cs" />
     <Compile Include="SectorStream.cs" />
     <Compile Include="ToUnits.cs" />
+    <Compile Include="RespawnRooms.cs" />
     <Compile Include="../../Shared/Cluster/ImportActivateSlices.cs" Link="ImportActivateSlices.cs" />
     <Compile Include="../../Shared/Cluster/PartitionSaveFile.cs" Link="PartitionSaveFile.cs" />
     <Compile Include="../../Shared/Cluster/HostSaveStore.cs" Link="HostSaveStore.cs" />
