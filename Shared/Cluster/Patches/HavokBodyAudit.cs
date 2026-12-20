@@ -289,8 +289,10 @@ internal static class HavokBodyAudit
             return;
         try
         {
-            foreach (HkHandle handle in Registered.Values)
+            // SE-2913: the dictionary's own enumerator; .Values copied all handles (191 KB a second on a busy node).
+            foreach (KeyValuePair<IntPtr, HkHandle> registered in Registered)
             {
+                HkHandle handle = registered.Value;
                 if (
                     handle is not HkRigidBody body
                     || body.IsDisposed
