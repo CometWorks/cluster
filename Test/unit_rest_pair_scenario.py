@@ -11,7 +11,7 @@ units, the ship resting on the pad with no lock.
             there over the pad's ghost (unit.keepAsleep keeps it asleep). Then unit.restJoinMeters goes back to 1 and
             the ship is unpinned: placement grants it to the pad's node (the static pad keeps), and node-2's unit pass
             merges the two into one unit.
-  offline   both on node-1, unloaded idle (each row keeps its box, AtRest and Static). Then unit.restJoinMeters goes
+  offline   both on node-1, unloaded idle (each row keeps its Box, GridBoxes, AtRest and Static). Then unit.restJoinMeters goes
             back to 1 and the ship alone is pinned to node-2: its load brings the pad along, onto node-2, in the same
             pass and before it, and node-2 merges the two.
 
@@ -289,16 +289,21 @@ def case_offline(bench, case: Case) -> None:
         )
         case.record("parked", parked)
         case.check(
-            "each offline row keeps its box, at rest, the pad static",
+            "each offline row keeps its box and grid box, at rest, the pad static",
             all(
-                len(parked[g].get("Box") or []) == 6 and parked[g].get("AtRest")
+                len(parked[g].get("Box") or []) == 6
+                and len(parked[g].get("GridBoxes") or []) == 1
+                and parked[g].get("AtRest")
                 for g in (pad, ship)
             )
             and parked[pad].get("Static")
             and not parked[ship].get("Static"),
             json.dumps(
                 {
-                    g: {k: parked[g].get(k) for k in ("Box", "AtRest", "Static")}
+                    g: {
+                        k: parked[g].get(k)
+                        for k in ("Box", "GridBoxes", "AtRest", "Static")
+                    }
                     for g in (pad, ship)
                 }
             ),

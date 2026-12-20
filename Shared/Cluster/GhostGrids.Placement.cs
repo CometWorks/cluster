@@ -25,14 +25,28 @@ internal static partial class GhostGrids
         double Speed,
         double LoadUs,
         double[] Box,
+        double[][] GridBoxes,
         bool AtRest,
         bool Static
     );
 
     /// <summary>SE-2943: what placement needs to keep units that rest on each other on one node: the unit's world box
-    /// [minX, minY, minZ, maxX, maxY, maxZ] (the union of its grids' WorldAABB), whether every grid is at rest
-    /// (<see cref="GridAtRest"/>, RestJoin's test) and whether any grid is static.</summary>
-    internal readonly record struct UnitRest(double[] Box, bool AtRest, bool Static);
+    /// [minX, minY, minZ, maxX, maxY, maxZ] (the union of its grids' WorldAABB), each grid's box the same way (two units
+    /// rest on each other when a grid box of one is near a grid box of the other, as in RestJoin; the union is only the
+    /// first filter), whether every grid is at rest (<see cref="GridAtRest"/>, RestJoin's test) and whether any grid is
+    /// static.</summary>
+    internal readonly record struct UnitRest(
+        double[] Box,
+        double[][] GridBoxes,
+        bool AtRest,
+        bool Static
+    );
+
+    // Centimeters are plenty against a join gap of meters, and keep the heartbeat short.
+    private static double[] Corners(BoundingBoxD box) =>
+        new[] { box.Min.X, box.Min.Y, box.Min.Z, box.Max.X, box.Max.Y, box.Max.Z }
+            .Select(v => Math.Round(v, 2))
+            .ToArray();
 
     /// <summary>Game thread: <see cref="UnitRest"/> of <paramref name="grids"/>, none of them closed; null for none.</summary>
     internal static UnitRest? RestOf(List<MyCubeGrid> grids)
@@ -44,7 +58,8 @@ internal static partial class GhostGrids
         for (int i = 1; i < grids.Count; i++)
             box.Include(grids[i].PositionComp.WorldAABB);
         return new UnitRest(
-            new[] { box.Min.X, box.Min.Y, box.Min.Z, box.Max.X, box.Max.Y, box.Max.Z },
+            Corners(box),
+            grids.Select(grid => Corners(grid.PositionComp.WorldAABB)).ToArray(),
             grids.All(grid => GridAtRest(grid, restSpeed)),
             grids.Any(grid => grid.IsStatic)
         );
@@ -119,6 +134,7 @@ internal static partial class GhostGrids
                 UnitMotion.SpeedOf(unit),
                 UnitLoadUs(unit),
                 rest.Box,
+                rest.GridBoxes,
                 rest.AtRest,
                 rest.Static
             );

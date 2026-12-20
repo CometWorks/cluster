@@ -14428,6 +14428,21 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 using var memory = new System.IO.MemoryStream();
                 context.Request.InputStream.CopyTo(memory);
                 byte[] all = memory.ToArray();
+                // SE-2943: a parked unit's grid boxes come last, JSON, their length in boxes=.
+                double[][]? gridBoxes = null;
+                if (
+                    int.TryParse(
+                        context.Request.QueryString["boxes"],
+                        CultureInfo.InvariantCulture,
+                        out int boxBytes
+                    )
+                    && boxBytes > 0
+                    && boxBytes <= all.Length
+                )
+                {
+                    gridBoxes = UnitRestPlacement.ParseGridBoxes(all[^boxBytes..]);
+                    all = all[..^boxBytes];
+                }
                 // SE-2880: a parked unit's offline profiles follow the body, their length in profiles=.
                 int profileBytes = int.TryParse(
                     context.Request.QueryString["profiles"],
@@ -14470,7 +14485,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                         .Select(v => double.Parse(v, CultureInfo.InvariantCulture)),
                                 ],
                                 context.Request.QueryString["rest"] == "1",
-                                context.Request.QueryString["static"] == "1"
+                                context.Request.QueryString["static"] == "1",
+                                gridBoxes
                             )
                             : null
                     );

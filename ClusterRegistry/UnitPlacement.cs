@@ -197,6 +197,7 @@ internal sealed partial class DirectGateway
             now
         );
         double join = OfflineConfig("unit.restJoinMeters", 1);
+        int pullMax = (int)OfflineConfig("unit.restPullMax", 10);
         List<UnitRestPlacement.Body> offline =
         [
             .. rows.Select(UnitRestPlacement.OfflineBody).OfType<UnitRestPlacement.Body>(),
@@ -207,16 +208,22 @@ internal sealed partial class DirectGateway
         // ship would load a pass before its pad.
         string Load(UnitRow row, string node)
         {
-            (long[] supports, long[] riders) = UnitRestPlacement.OfflineBody(row) is { } body
+            (long[] supports, long[] riders, int dropped) = UnitRestPlacement.OfflineBody(row)
+                is { } body
                 ? UnitRestPlacement.Neighbors(
                     body,
                     offline.Where(other =>
                         !loaded.Contains(other.Unit)
                         && (PinOf(other.Unit, now) is not { } pin || pin == node)
                     ),
-                    join
+                    join,
+                    pullMax
                 )
-                : ([], []);
+                : ([], [], 0);
+            if (dropped > 0)
+                Console.WriteLine(
+                    $"Unit placement: unit {row.Unit} loads with its {pullMax} nearest rest neighbors, {dropped} more left offline (unit.restPullMax)"
+                );
             long[] withSupports = [.. supports.Where(unit => LoadNeighbor(unit, node))];
             registry.LoadUnit(row.Unit, node);
             loaded.Add(row.Unit);

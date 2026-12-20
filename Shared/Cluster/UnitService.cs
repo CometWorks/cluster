@@ -268,6 +268,8 @@ internal static class UnitService
                                     place.Speed,
                                     place.LoadUs,
                                     place.Box,
+                                    // A moving unit pairs with none: its grid boxes would only fill the heartbeat.
+                                    GridBoxes = place.AtRest ? place.GridBoxes : null,
                                     place.AtRest,
                                     place.Static,
                                 }

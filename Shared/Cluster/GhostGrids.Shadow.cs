@@ -937,6 +937,14 @@ internal static partial class GhostGrids
                         "&profiles=" + profiles.Length.ToString(CultureInfo.InvariantCulture);
                     body = body.Concat(profiles).ToArray();
                 }
+                // SE-2943: the grid boxes follow the profiles, JSON, their length in boxes=: a unit of many grids would
+                // not fit in the URL.
+                if (rest is { GridBoxes: { Length: > 0 } gridBoxes })
+                {
+                    byte[] boxes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(gridBoxes);
+                    offline += "&boxes=" + boxes.Length.ToString(CultureInfo.InvariantCulture);
+                    body = body.Concat(boxes).ToArray();
+                }
                 // SE-2893: a periodic save of a unit that flipped away meanwhile is not sent; the Registry would refuse it.
                 if (periodic && !UnitService.Simulates(unit, periodicEpoch))
                     return;

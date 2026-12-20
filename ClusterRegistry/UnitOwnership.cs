@@ -445,6 +445,7 @@ internal sealed partial class GatewayRegistry
                 Profiles = encodedProfiles,
                 Sphere = sphere,
                 Box = rest?.Box,
+                GridBoxes = rest?.GridBoxes,
                 AtRest = rest?.AtRest,
                 Static = rest?.Static ?? false,
                 Received = _clock(),
@@ -636,6 +637,7 @@ internal sealed partial class GatewayRegistry
             row.Probing = false;
             row.Sphere = save.Sphere;
             row.Box = save.Box;
+            row.GridBoxes = save.GridBoxes;
             row.AtRest = save.AtRest;
             row.Static = save.Static;
             row.Tell.Add(new UnitTell(from, UnitMessage.NoOwner, row.Epoch));
@@ -1039,6 +1041,7 @@ internal sealed class UnitSave
     /// <summary>SE-2943: the parked unit's world box [minX, minY, minZ, maxX, maxY, maxZ], whether it was at rest and
     /// whether it holds a static grid; null and false on any other save.</summary>
     public double[]? Box { get; set; }
+    public double[][]? GridBoxes { get; set; }
     public bool? AtRest { get; set; }
     public bool Static { get; set; }
 
@@ -1093,6 +1096,11 @@ internal sealed class UnitRow
     /// older row: it pulls in nothing and nothing pulls it in.</summary>
     public double[]? Box { get; set; }
 
+    /// <summary>SE-2943: each grid's world box, the same way. Two units rest on each other when a grid box of one is
+    /// within unit.restJoinMeters of a grid box of the other; <see cref="Box"/> only filters first. A row without them
+    /// pulls in nothing.</summary>
+    public double[][]? GridBoxes { get; set; }
+
     /// <summary>SE-2943: whether every grid was at rest when parked; null when unknown (then the box alone counts).</summary>
     public bool? AtRest { get; set; }
 
@@ -1119,6 +1127,7 @@ internal sealed class UnitRow
             Unloads = Unloads,
             Sphere = Sphere,
             Box = Box,
+            GridBoxes = GridBoxes,
             AtRest = AtRest,
             Static = Static,
             RespawnPoints = RespawnPoints,
@@ -1167,11 +1176,18 @@ internal sealed record UnitPlace(
     double LoadUs = 0,
     double[]? Box = null,
     bool AtRest = false,
-    bool Static = false
+    bool Static = false,
+    double[][]? GridBoxes = null
 );
 
-/// <summary>SE-2943: a parked unit's box [minX, minY, minZ, maxX, maxY, maxZ] and rest flags, sent with its save.</summary>
-internal sealed record UnitRestFacts(double[] Box, bool AtRest, bool Static);
+/// <summary>SE-2943: a parked unit's box [minX, minY, minZ, maxX, maxY, maxZ], rest flags and grid boxes, sent with its
+/// save.</summary>
+internal sealed record UnitRestFacts(
+    double[] Box,
+    bool AtRest,
+    bool Static,
+    double[][]? GridBoxes = null
+);
 
 /// <summary>SE-2880: a parked owner's offer: the unload it parked for and the stamp of its saved final state.</summary>
 internal sealed record UnitOffer(long Unload, long Stamp);

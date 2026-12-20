@@ -5,16 +5,21 @@ namespace ClusterRegistry;
 /// pad never loads before the pad and falls through it. A node joins grids at rest within <c>unit.restJoinMeters</c>
 /// into one unit (SE-2939, <c>GhostGrids.RestJoin</c>), but only grids it simulates: a ship resting on a pad another
 /// node simulates stays a unit of its own. Placement closes that gap here, on the boxes and rest flags the owners
-/// report (<see cref="UnitPlace"/>) and the parked saves keep (<see cref="UnitRow.Box"/>).
+/// report (<see cref="UnitPlace"/>) and the parked saves keep (<see cref="UnitRow.GridBoxes"/>). Two units rest on
+/// each other by RestJoin's test: a grid box of one within the join gap of a grid box of the other, both at rest. The
+/// union of a unit's boxes is only the first filter: ships parked inside a big base's union box but clear of its grids
+/// pulled in up to 49 units on one load of a converted live world (SE-2944), the sim speed problem of SE-2913 again.
+/// A unit without grid boxes (an older node or row) pairs with none: the union alone would pull in those ships again.
 /// </summary>
 internal static class UnitRestPlacement
 {
-    /// <summary>A unit for the rest rule: its node ("" offline), its world box [minX, minY, minZ, maxX, maxY, maxZ],
-    /// whether it is at rest and whether it holds a static grid.</summary>
+    /// <summary>A unit for the rest rule: its node ("" offline), its world box [minX, minY, minZ, maxX, maxY, maxZ] (the
+    /// union), each grid's box, whether it is at rest and whether it holds a static grid.</summary>
     internal readonly record struct Body(
         long Unit,
         string Node,
         double[] Box,
+        double[][] GridBoxes,
         bool AtRest,
         bool Static
     );
@@ -36,32 +41,66 @@ internal static class UnitRestPlacement
         return Math.Sqrt(dx * dx + dy * dy + dz * dz);
     }
 
-    private static double Volume(double[] box) =>
-        (box[3] - box[0]) * (box[4] - box[1]) * (box[5] - box[2]);
+    /// <summary>The volume of a unit's grid boxes.</summary>
+    private static double Volume(Body body) =>
+        body.GridBoxes.Sum(box => (box[3] - box[0]) * (box[4] - box[1]) * (box[5] - box[2]));
+
+    /// <summary>The gap between two units: their nearest grid boxes'. Past the join gap without the pairs once the
+    /// unions are.</summary>
+    internal static double Gap(Body a, Body b, double join)
+    {
+        double gap = BoxGap(a.Box, b.Box);
+        if (gap > join)
+            return gap;
+        gap = double.PositiveInfinity;
+        foreach (double[] x in a.GridBoxes)
+            if (BoxGap(x, b.Box) <= join)
+                foreach (double[] y in b.GridBoxes)
+                    gap = Math.Min(gap, BoxGap(x, y));
+        return gap;
+    }
 
     /// <summary>The keeper of two units resting on each other, the support the other one stays with: the static one if
-    /// exactly one holds a static grid, else the one with the bigger box volume, else the lower unit id.</summary>
+    /// exactly one holds a static grid, else the one whose grid boxes hold more volume, else the lower unit id.</summary>
     internal static bool Keeps(Body a, Body b) =>
         a.Static != b.Static ? a.Static
-        : Volume(a.Box) != Volume(b.Box) ? Volume(a.Box) > Volume(b.Box)
+        : Volume(a) != Volume(b) ? Volume(a) > Volume(b)
         : a.Unit < b.Unit;
 
-    /// <summary>Every pair of <paramref name="bodies"/> both at rest with boxes within <paramref name="join"/> meters,
-    /// nearest first, the keeper of each by <see cref="Keeps"/>. A sweep along X, so a pass over many units stays
-    /// cheap.</summary>
+    private static bool Valid(double[]? box, double[][]? grids) =>
+        box is { Length: 6 } && grids is { Length: > 0 } && grids.All(x => x is { Length: 6 });
+
+    /// <summary>The grid boxes a node sends after a parked save's profiles (JSON <c>[[minX, ..., maxZ], ...]</c>); null
+    /// when they don't parse or a box is not six numbers.</summary>
+    internal static double[][]? ParseGridBoxes(byte[] json)
+    {
+        try
+        {
+            double[][]? boxes = System.Text.Json.JsonSerializer.Deserialize<double[][]>(json);
+            return boxes is { Length: > 0 } && boxes.All(x => x is { Length: 6 }) ? boxes : null;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Every pair of <paramref name="bodies"/> both at rest with grid boxes within <paramref name="join"/>
+    /// meters, nearest first, the keeper of each by <see cref="Keeps"/>. A sweep along X over the unions, so a pass over
+    /// many units stays cheap.</summary>
     internal static List<Pair> Pairs(IEnumerable<Body> bodies, double join)
     {
         Body[] sorted =
         [
             .. bodies
-                .Where(body => body.AtRest && body.Box is { Length: 6 })
+                .Where(body => body.AtRest && Valid(body.Box, body.GridBoxes))
                 .OrderBy(body => body.Box[0]),
         ];
         var pairs = new List<Pair>();
         for (int i = 0; i < sorted.Length; i++)
         for (int j = i + 1; j < sorted.Length && sorted[j].Box[0] <= sorted[i].Box[3] + join; j++)
         {
-            double gap = BoxGap(sorted[i].Box, sorted[j].Box);
+            double gap = Gap(sorted[i], sorted[j], join);
             if (gap > join)
                 continue;
             (Body keeper, Body mover) = Keeps(sorted[i], sorted[j])
@@ -130,30 +169,34 @@ internal static class UnitRestPlacement
     /// supports (the units it rests on, the keepers by <see cref="Keeps"/>) before it, static and bigger first, and the
     /// units resting directly on it after it. Only direct neighbors: a unit resting on a support is not pulled in, so a
     /// station touching many small grids loads with those alone, never with their neighbors (SE-2913 saw 173 units around
-    /// one Moon station). Boxes only: a sphere of a big base overlaps far too many units. A row without a box pulls in
-    /// nothing. An unknown rest flag (<see cref="UnitRow.AtRest"/> null) counts as at rest.
+    /// one Moon station). Grid boxes only: a sphere or the union box of a big base overlaps far too many units. At most
+    /// <paramref name="max"/> come along (<c>unit.restPullMax</c>), the nearest; <c>Dropped</c> counts the rest. A row
+    /// without grid boxes pulls in nothing. An unknown rest flag (<see cref="UnitRow.AtRest"/> null) counts as at rest.
     /// </summary>
-    internal static (long[] Supports, long[] Riders) Neighbors(
+    internal static (long[] Supports, long[] Riders, int Dropped) Neighbors(
         Body loaded,
         IEnumerable<Body> offline,
-        double join
+        double join,
+        int max
     )
     {
-        if (!loaded.AtRest || loaded.Box is not { Length: 6 })
-            return ([], []);
-        var near = offline
+        if (!loaded.AtRest || !Valid(loaded.Box, loaded.GridBoxes))
+            return ([], [], 0);
+        var all = offline
             .Where(body =>
-                body.Unit != loaded.Unit
-                && body.AtRest
-                && body.Box is { Length: 6 }
-                && BoxGap(body.Box, loaded.Box) <= join
+                body.Unit != loaded.Unit && body.AtRest && Valid(body.Box, body.GridBoxes)
             )
+            .Select(body => (Body: body, Gap: Gap(body, loaded, join)))
+            .Where(x => x.Gap <= join)
+            .OrderBy(x => x.Gap)
+            .ThenBy(x => x.Body.Unit)
             .ToList();
+        var near = all.Take(Math.Max(0, max)).Select(x => x.Body).ToList();
         return (
             [
                 .. near.Where(body => Keeps(body, loaded))
                     .OrderByDescending(body => body.Static)
-                    .ThenByDescending(body => Volume(body.Box))
+                    .ThenByDescending(Volume)
                     .ThenBy(body => body.Unit)
                     .Select(body => body.Unit),
             ],
@@ -161,19 +204,20 @@ internal static class UnitRestPlacement
                 .. near.Where(body => !Keeps(body, loaded))
                     .OrderBy(body => body.Unit)
                     .Select(body => body.Unit),
-            ]
+            ],
+            all.Count - near.Count
         );
     }
 
-    /// <summary>An offline row as a <see cref="Body"/>; null without a box.</summary>
+    /// <summary>An offline row as a <see cref="Body"/>; null without its boxes.</summary>
     internal static Body? OfflineBody(UnitRow row) =>
-        row.Offline && row.Box is { Length: 6 } box
-            ? new Body(row.Unit, "", box, row.AtRest ?? true, row.Static)
+        row.Offline && Valid(row.Box, row.GridBoxes)
+            ? new Body(row.Unit, "", row.Box!, row.GridBoxes!, row.AtRest ?? true, row.Static)
             : null;
 
-    /// <summary>A simulated unit as a <see cref="Body"/> from its owner's report; null without a box.</summary>
+    /// <summary>A simulated unit as a <see cref="Body"/> from its owner's report; null without its boxes.</summary>
     internal static Body? PlacedBody(UnitRow row, UnitPlace? place) =>
-        !row.Offline && place is { Box: { Length: 6 } box } at
-            ? new Body(row.Unit, row.Owner.Node, box, at.AtRest, at.Static)
+        !row.Offline && place is { } at && Valid(at.Box, at.GridBoxes)
+            ? new Body(row.Unit, row.Owner.Node, at.Box!, at.GridBoxes!, at.AtRest, at.Static)
             : null;
 }

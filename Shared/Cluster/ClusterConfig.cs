@@ -201,6 +201,9 @@ public static class ClusterConfig
         ["unit.restJoinMeters"] = "1",
         ["unit.restLeaveMeters"] = "5",
         ["unit.restSpeedCms"] = "50",
+        // SE-2943: an offline unit loads with at most this many units it rests on or that rest on it, the nearest first
+        // (placement, UnitRestPlacement.Neighbors).
+        ["unit.restPullMax"] = "10",
         ["release.closePerFrame"] = "0",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a

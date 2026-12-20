@@ -424,21 +424,26 @@ Registry reassigns them.
 
 Units that rest on each other end up on one node (SE-2943, `ClusterRegistry/UnitRestPlacement.cs`). A node joins
 grids at rest within `unit.restJoinMeters` into one unit (see "Every grid a unit"), but only grids it simulates, so a
-ship landed on a pad that another node simulates stays a unit of its own. Each owner reports its unit's world box,
-whether every grid is at rest (`unit.restSpeedCms`, nearly no spin) and whether it holds a static grid. Two units on
-different nodes, both at rest, whose boxes are within `unit.restJoinMeters` are a pair, and placement grants one to the
-other's node before any other rule. The keeper is the static one when only one of them holds a static grid, else the
-one with the bigger box, else the lower unit id. A pair waits while a grant, unload or probe of either unit is in
+ship landed on a pad that another node simulates stays a unit of its own. Each owner reports its unit's world box and
+each grid's box, whether every grid is at rest (`unit.restSpeedCms`, nearly no spin) and whether it holds a static
+grid. Two units on different nodes, both at rest, are a pair when a grid box of one is within `unit.restJoinMeters` of
+a grid box of the other, the node's own test. The unit's box, the union, only filters first: on a converted copy of
+the live world, union boxes pulled up to 49 units into one load, ships parked inside a big base's box but nowhere near
+its grids. A unit reported without grid boxes pairs with none. Placement grants one unit of a pair to the other's node
+before any other rule. The keeper is the static one when only one of them holds a static grid, else the one whose
+grid boxes hold more volume, else the lower unit id. A pair waits while a grant, unload or probe of either unit is in
 flight, while the keeper's node retires, and while either node is cut off in a link-loss window, and the grant is paced
 like any other. Until the pair is together, and until the node's unit pass has merged a pair on one node into one
 unit, no other rule moves either unit; the merged unit then moves as one, so the ship goes with its pad or not at all.
 
-An offline unit keeps its box and rest flags from its parked save (`Box`, `AtRest`, `Static` on the unit row). When
-placement loads an offline unit, it loads the offline units it rests on directly onto the same node first, and the
-offline units resting directly on it after it, in the same pass, past the node's load cap if need be. A ship then
-never loads a pass ahead of its pad. Only direct neighbors come along, and only by boxes: a station's sphere overlaps
-dozens of units, and loading all of them with it was the sim speed problem of SE-2913 (173 units around one Moon
-station). A row without a box, from before this, pulls in nothing.
+An offline unit keeps its boxes and rest flags from its parked save (`Box`, `GridBoxes`, `AtRest`, `Static` on the
+unit row; the grid boxes travel after the save's profiles, so a unit of many grids fits). When placement loads an
+offline unit, it loads the offline units it rests on directly onto the same node first, and the offline units resting
+directly on it after it, in the same pass, past the node's load cap if need be. A ship then never loads a pass ahead
+of its pad. Only direct neighbors come along, by grid boxes, and at most `unit.restPullMax` of them, the nearest; a
+load that leaves some behind logs a line naming the unit and how many. A station's sphere overlaps dozens of units,
+and loading all of them with it was the sim speed problem of SE-2913 (173 units around one Moon station). A row without
+grid boxes, from before this, pulls in nothing.
 
 A unit loads without waking resting physics (SE-2898, `unit.keepAsleep`). Havok adds every body awake, and an awake
 body wakes every sleeping body it touches, so each load near a field of resting grids woke the whole field. Now the
@@ -685,6 +690,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `unit.restJoinMeters` | 1 | grids at rest whose boxes are this close are one unit, lock or no lock |
 | `unit.restLeaveMeters` | 5 | grids of one unit stay one unit until their boxes are this far apart |
 | `unit.restSpeedCms` | 50 | a grid moving slower than this (cm/s, and nearly no spin) counts as at rest |
+| `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
 | `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
@@ -717,7 +723,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room: placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}` |
 | `POST /registry/unit-ledgers?node=`, `GET /registry/unit-ledgers` | Registry | the owner's ledger of a unit (`{Unit, Usage, SafeZones, Antennas, Spheres}`), and the offline units' ledgers for the World Authority |
 | `POST /registry/units/respawns?node=`, `GET /registry/units/respawns` | Registry | the owner's respawn points of its units (`[{unit, points}]`, points the ClusterRespawnPoint[] JSON), and every unit's points for the World Authority |
-| `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=&box=&rest=&static=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere, its box (`box=minX,minY,minZ,maxX,maxY,maxZ`) and rest flags (`rest=1`, `static=1`); 410 once the unit ended |
+| `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=&box=&rest=&static=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere, its box (`box=minX,minY,minZ,maxX,maxY,maxZ`) and rest flags (`rest=1`, `static=1`), its grid boxes after the profiles (JSON `[[minX, ..., maxZ], ...]`, `boxes=` their length); 410 once the unit ended |
 | `POST /registry/units/regroup?node=&epoch=` | Registry | the unit pass (JSON: `units` with each unit's epoch (0 = new), stamp, wall time, grids and base64 save, `ends`, `why`; each unit's `from`): `{created, kept, ended}`, 409 when refused |
 | `GET /registry/unit-copies/next?node=&epoch=`, `GET /registry/unit-copies/save?unit=&stamp=`, `POST /registry/unit-copies/holders?unit=&stamp=&node=&epoch=&location=`, `GET /registry/unit-copies/stamp?unit=` | Registry | SE-2942: the copy a node should make for its host (a replica directive with `Unit`, or `null`), the save it copies (409 once the stamp moved on), its report that it holds the copy (`{kept}`), and the stamp of a unit's save (`{stamp}`), so a node loads from its own copy when that is current |
 | `POST /registry/units/riders?unit=&node=&epoch=`, `GET /registry/units/riders` | Registry | the owner's far riders of a unit (JSON `[[x, y, z], ...]`, empty clears them); every unit's: `{unit: [[x, y, z], ...]}` |
