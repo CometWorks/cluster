@@ -710,7 +710,13 @@ internal sealed partial class GatewayRegistry : IDisposable
         try
         {
             if (_store.HasState())
+            {
                 _state = _store.Load<RegistryState>();
+                if (_state.UnitFormat > UnitFormatKnown)
+                    throw new InvalidOperationException(
+                        $"The registry is in unit format {_state.UnitFormat}; this build knows up to {UnitFormatKnown}"
+                    );
+            }
             else
             {
                 // First start on this build over an old-format registry (or a fresh one): the legacy
@@ -10031,6 +10037,10 @@ internal sealed partial class GatewayRegistry : IDisposable
         public DateTimeOffset? ShutdownStarted { get; set; }
         public ShutdownMarker? CleanShutdown { get; set; }
         public ShutdownMarker? LastShutdown { get; set; }
+
+        /// <summary>SE-2882: the world's storage format; 1 once its grids were converted into offline units
+        /// (<see cref="UnitFormatKnown"/>). A build that knows a lower format refuses to open the registry.</summary>
+        public int UnitFormat { get; set; }
         public Dictionary<string, NodeSlotPlan> NodePlan { get; set; } = [];
         public Dictionary<string, AdminOperationRecord> AdminOperations { get; set; } = [];
 
