@@ -122,14 +122,19 @@ internal sealed partial class GatewayRegistry
                         UnitRow made = NewUnitRow(part.Unit, from);
                         _state.Units[part.Unit] = made;
                         _state.UnitsEnded.Remove(part.Unit);
-                        StoreRegroupSave(made, part, body, sha256);
-                        AddLineage(
-                            part.Unit,
-                            part.Stamp,
-                            part.WallTicks,
-                            part.From,
-                            sourceStamps,
-                            false
+                        StoreRegroupSave(
+                            made,
+                            part,
+                            body,
+                            sha256,
+                            AddLineage(
+                                part.Unit,
+                                part.Stamp,
+                                part.WallTicks,
+                                part.From,
+                                sourceStamps,
+                                false
+                            )
                         );
                         created.Add(new UnitRegroupRow(part.Unit, made.Epoch));
                         Console.WriteLine(
@@ -155,14 +160,19 @@ internal sealed partial class GatewayRegistry
                 }
                 todo.Add(() =>
                 {
-                    StoreRegroupSave(row!, part, body, sha256);
-                    AddLineage(
-                        part.Unit,
-                        part.Stamp,
-                        part.WallTicks,
-                        part.From,
-                        sourceStamps,
-                        false
+                    StoreRegroupSave(
+                        row!,
+                        part,
+                        body,
+                        sha256,
+                        AddLineage(
+                            part.Unit,
+                            part.Stamp,
+                            part.WallTicks,
+                            part.From,
+                            sourceStamps,
+                            false
+                        )
                     );
                     TouchUnit(row!);
                     kept.Add(new UnitRegroupRow(part.Unit, row!.Epoch));
@@ -211,9 +221,18 @@ internal sealed partial class GatewayRegistry
             throw new RegistryConflictException($"unit {unit} has a probe out");
     }
 
-    private void StoreRegroupSave(UnitRow row, UnitRegroupPart part, string body, string sha256) =>
+    /// <summary>SE-2939: a regroup's save of one unit, with the regroup's lineage entry on it (SE-2942's import of
+    /// host copies reads it from the copies, since a restored registry.db misses every regroup after its backup).</summary>
+    private void StoreRegroupSave(
+        UnitRow row,
+        UnitRegroupPart part,
+        string body,
+        string sha256,
+        UnitLineage lineage
+    ) =>
         _state.UnitSaves[row.Unit] = new UnitSave
         {
+            Lineage = lineage,
             Unit = row.Unit,
             Node = row.Owner.Node,
             Epoch = row.Epoch,
@@ -222,14 +241,16 @@ internal sealed partial class GatewayRegistry
             Grids = part.Grids,
             Body = body,
             Sha256 = sha256,
+            Received = _clock(),
         };
 
     /// <summary>Review finding 5: lineage is kept this long (by the node's wall time) and at most this many entries.</summary>
     private static readonly long LineageKeepTicks = TimeSpan.FromDays(30).Ticks;
     private const int LineageMax = 100_000;
 
-    /// <summary>SE-2939: one lineage entry (<see cref="UnitLineage"/>). The caller persists.</summary>
-    private void AddLineage(
+    /// <summary>SE-2939: one lineage entry (<see cref="UnitLineage"/>), returned for the unit's save. The caller
+    /// persists.</summary>
+    private UnitLineage AddLineage(
         long unit,
         long stamp,
         long wallTicks,
@@ -239,7 +260,7 @@ internal sealed partial class GatewayRegistry
     )
     {
         long seq = _state.UnitLineage.Count == 0 ? 1 : _state.UnitLineage.Keys.Max() + 1;
-        _state.UnitLineage[seq] = new UnitLineage
+        UnitLineage entry = _state.UnitLineage[seq] = new UnitLineage
         {
             Seq = seq,
             Unit = unit,
@@ -268,10 +289,11 @@ internal sealed partial class GatewayRegistry
                 .ToArray()
         )
             _state.UnitLineage.Remove(old);
+        return entry;
     }
 
     /// <summary>
-    /// Review finding 8: the positions [x, y, z] of a unit's far riders, the bags and logged-off bodies it saves beyond
+    /// Review finding 8: the positions [x, y, z] of a unit's far riders, the bags it saves beyond
     /// its sphere plus <c>unit.looseMeters</c>, as its owner reported them last (an empty list clears them). They stay
     /// while the unit is offline and go with its row.
     /// </summary>
@@ -390,9 +412,11 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>
     /// SE-2851: the unit's auto-save, written by its owner (or by the owner before the last flip, which saves its final
-    /// state after the flip). Kept when its stamp is newer than the stored one. The write is durable on return, except a
-    /// periodic save (<paramref name="durable"/> false), which the next flush commits (SE-2893): no node acts on it, and
-    /// a commit per save held the lock for most of each heartbeat's wait once hundreds of units were owned.
+    /// state after the flip). Kept when its stamp is newer than the stored one. The write is durable on return. A
+    /// periodic save (<paramref name="durable"/> false) is committed by a group commit outside the lock (SE-2942,
+    /// <see cref="CommitUnitSave"/>): a commit per save held the lock for most of each heartbeat's wait once hundreds of
+    /// units were owned (SE-2893), and an answer before the commit let a Registry crash lose a save its owner then never
+    /// wrote again.
     /// </summary>
     internal bool SaveUnit(
         long unit,
@@ -413,6 +437,7 @@ internal sealed partial class GatewayRegistry
         string? encodedProfiles = profiles is { Length: > 0 }
             ? Convert.ToBase64String(profiles)
             : null;
+        long sequence;
         lock (_lock)
         {
             // SE-2939: a save of a unit whose row ended (merged, or its last grid gone) has nothing to keep; the owner
@@ -439,13 +464,20 @@ internal sealed partial class GatewayRegistry
                 Sha256 = sha256,
                 Profiles = encodedProfiles,
                 Sphere = sphere,
+                Received = _clock(),
+                // SE-2939: every later save carries the unit's newest regroup lineage on (SE-2942's import).
+                Lineage = stored?.Lineage,
             };
             if (durable)
+            {
                 PersistOwnership();
-            else
-                Persist();
-            return true;
+                return true;
+            }
+            Persist();
+            sequence = _state.StateSequence;
         }
+        CommitUnitSave(sequence);
+        return true;
     }
 
     /// <summary>SE-2851: the unit's newest auto-save, or null.</summary>
@@ -960,6 +992,16 @@ internal sealed class UnitSave
 
     /// <summary>SE-2880: the unit's bounding sphere [x, y, z, r] when it was parked; null on any other save.</summary>
     public double[]? Sphere { get; set; }
+
+    /// <summary>SE-2942: when the Registry kept it; a save kept after a clean stop began is the unit's final save.</summary>
+    public DateTimeOffset Received { get; set; }
+
+    /// <summary>SE-2942: the copies of this save in the nodes' host stores (UnitSaveCopies.cs), one per node.</summary>
+    public List<UnitCopy> Copies { get; set; } = [];
+
+    /// <summary>SE-2939: the newest regroup that made or changed this unit, carried on by every later save, so an
+    /// import of host copies can follow merges and splits; null for a unit no regroup has touched.</summary>
+    public UnitLineage? Lineage { get; set; }
 }
 
 /// <summary>A pending grant: the target and the unit epoch it will own the unit at.</summary>

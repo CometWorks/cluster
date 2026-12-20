@@ -155,6 +155,22 @@ if (convertUnits >= 0)
     return;
 }
 
+// SE-2942: unit save copies newer than a restored registry, after the loss of the Registry host.
+int importUnitCopies = Array.IndexOf(args, "--import-unit-copies");
+if (importUnitCopies >= 0)
+{
+    try
+    {
+        Environment.ExitCode = GatewayRegistry.ImportUnitCopies(args[(importUnitCopies + 1)..]);
+    }
+    catch (Exception e) when (e is InvalidOperationException or InvalidDataException)
+    {
+        Console.Error.WriteLine("error: " + e.Message);
+        Environment.ExitCode = 2;
+    }
+    return;
+}
+
 int selfTest = Array.IndexOf(args, "--self-test");
 if (selfTest >= 0)
 {

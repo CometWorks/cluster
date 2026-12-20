@@ -3866,7 +3866,9 @@ internal sealed partial class GatewayRegistry : IDisposable
                 .ToArray();
             GlobalSaveId? globalRef = ShutdownGlobalSave()?.SaveId;
             VoxelRef[] voxelRefs = VoxelCut();
-            var marker = new ShutdownMarker(_clock(), manifest, dirty, globalRef, voxelRefs);
+            // SE-2942: every unit whose save stands for the stop; the others are in dirty.
+            UnitRef[] units = UnitManifest();
+            var marker = new ShutdownMarker(_clock(), manifest, dirty, globalRef, voxelRefs, units);
             _state.Snapshots.Add(
                 new SnapshotRegistration(
                     "shutdown-" + marker.Timestamp.UtcTicks,
@@ -3875,7 +3877,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                     manifest,
                     dirty,
                     globalRef,
-                    voxelRefs
+                    voxelRefs,
+                    units
                 )
             );
             _state.CleanShutdown = marker;
@@ -6791,7 +6794,8 @@ internal sealed partial class GatewayRegistry : IDisposable
         SaveId[] partitionRefs,
         string[] dirty,
         GlobalSaveId? globalRef = null,
-        VoxelRef[]? voxelRefs = null
+        VoxelRef[]? voxelRefs = null,
+        UnitRef[]? unitRefs = null
     )
     {
         lock (_lock)
@@ -6842,7 +6846,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                 partitionRefs.Distinct().ToArray(),
                 distinctDirty,
                 globalRef,
-                voxelRefs
+                voxelRefs,
+                unitRefs
             );
             SnapshotRegistration? old = _state.Snapshots.FirstOrDefault(x =>
                 x.SnapshotId == snapshotId
@@ -6894,6 +6899,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             if (RequiresGlobalSave() && !globalRef.HasValue)
                 dirty.Add("global");
             VoxelRef[] voxelRefs = VoxelCut(dirty);
+            UnitRef[] unitRefs = UnitSnapshotRefs(dirty); // SE-2942
             return CreateSnapshot(
                 snapshotId,
                 SnapshotKind.Online,
@@ -6901,7 +6907,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                 references.Distinct().ToArray(),
                 dirty.ToArray(),
                 globalRef,
-                voxelRefs
+                voxelRefs,
+                unitRefs
             );
         }
     }
@@ -7928,6 +7935,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             var risks = new List<string>();
             if (latestPoint == null)
                 risks.Add("noReconstructibleSnapshot");
+            UnitReadiness(missing, risks); // SE-2942
             AddReplicaRisk(risks, "partitionSingleCopy", partitions);
             AddReplicaRisk(risks, "globalSingleCopy", globalState);
             AddReplicaRisk(risks, "voxelSingleCopy", voxels);
@@ -8734,6 +8742,9 @@ internal sealed partial class GatewayRegistry : IDisposable
     {
         if (marker is not { Dirty.Length: 0 })
             return false;
+        // SE-2942: every unit's save is still the one the stop named.
+        if (!UnitsMatchManifest(marker))
+            return false;
         List<string> voxelDirty = [];
         VoxelRef[] voxelRefs = VoxelCut(voxelDirty);
         if (
@@ -8827,6 +8838,7 @@ internal sealed partial class GatewayRegistry : IDisposable
         if (RequiresGlobalSave() && ShutdownGlobalSave() == null)
             dirty.Add("global");
         VoxelCut(dirty);
+        dirty.AddRange(UnitShutdownDirty(waitable)); // SE-2942
         return dirty.ToArray();
     }
 
@@ -10029,7 +10041,7 @@ internal sealed partial class GatewayRegistry : IDisposable
         /// <summary>SE-2939: what each regroup did to each unit, for an import of host copies (UnitOwnership.cs).</summary>
         public TrackedDictionary<long, UnitLineage> UnitLineage { get; set; } = [];
 
-        /// <summary>SE-2939: the positions of each unit's far riders, bags and logged-off bodies saved with it beyond its
+        /// <summary>SE-2939: the positions of each unit's far riders, bags saved with it beyond its
         /// sphere plus unit.looseMeters (UnitOwnership.cs).</summary>
         public TrackedDictionary<long, double[][]> UnitRiders { get; set; } = [];
         public Dictionary<ulong, HandoverBlockRecord> HandoverBlocks { get; set; } = [];
@@ -10585,7 +10597,8 @@ internal sealed record SnapshotRegistration(
     SaveId[] PartitionRefs,
     string[] Dirty,
     GlobalSaveId? GlobalRef = null,
-    VoxelRef[]? VoxelRefs = null
+    VoxelRef[]? VoxelRefs = null,
+    UnitRef[]? UnitRefs = null
 );
 
 /// <summary>SE-1346: <see cref="Global"/> names a global save copy; its SaveId then has partition 0.</summary>
@@ -10612,7 +10625,8 @@ internal sealed record ReplicaDirective(
     long SizeBytes,
     string Checksum,
     HolderSource[] Sources,
-    bool Global = false
+    bool Global = false,
+    long Unit = 0
 );
 
 internal sealed record GrantRequest(
@@ -10700,7 +10714,8 @@ internal sealed record ShutdownMarker(
     SaveId[] Manifest,
     string[] Dirty,
     GlobalSaveId? GlobalRef = null,
-    VoxelRef[]? VoxelRefs = null
+    VoxelRef[]? VoxelRefs = null,
+    UnitRef[]? Units = null
 );
 
 internal sealed record RebuildSaveReport(

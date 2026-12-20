@@ -434,16 +434,16 @@ internal static partial class SelfTest
             bed.Registry.SaveUnit(TestUnit, "one", one.Epoch, 12, 120, 2, [4, 5]),
             "newer stamp"
         );
-        // SE-2893: a periodic save waits for the next flush instead of a commit of its own.
+        // SE-2893: a periodic save takes no commit of its own. SE-2942: it is answered once a group commit holds it,
+        // which the saves of one commit interval share.
         long commits = bed.Registry.StoreCommits;
         UnitAssert(
             bed.Registry.SaveUnit(TestUnit, "one", one.Epoch, 13, 130, 2, [6, 7], durable: false),
             "a periodic save is kept"
         );
         UnitAssert(
-            bed.Registry.StoreCommits == commits
-                || GatewayRegistry.PersistInterval == TimeSpan.Zero,
-            "a periodic save is not committed on its own"
+            bed.Registry.StoreCommits <= commits + 1,
+            "a periodic save takes at most one group commit"
         );
         bed.Registry.Flush();
         bed.Reopen();
