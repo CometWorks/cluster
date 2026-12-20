@@ -539,6 +539,24 @@ internal sealed partial class GatewayRegistry
         ?? _state.Nodes.GetValueOrDefault(node)?.Host
         ?? SlotHostOf(node);
 
+    /// <summary>SE-2934: the host of a registered node epoch under the names the region relays and their hold windows
+    /// use: in a managed deployment its slot's host (see <see cref="HostOfNode"/>), else the host it registered. Every
+    /// comparison of a node's host with a region host goes through here; the machine name a Quasar node registers would
+    /// put two Quasar hosts on one machine into one region. Caller holds _lock.</summary>
+    private string? HostOfRow(NodeRegistration row) =>
+        (_state.ManagedDeployment != null ? SlotHostOf(row.Node) : null) ?? row.Host;
+
+    /// <summary>SE-2934: <see cref="HostOfRow"/> of a node's registration; null when it has none. Caller holds _lock.</summary>
+    private string? RegisteredHostOf(string node) =>
+        _state.Nodes.GetValueOrDefault(node) is { } row ? HostOfRow(row) : null;
+
+    /// <summary>SE-2934: <see cref="HostOfRow"/> for the Gateway's heartbeat answer.</summary>
+    internal string? RegionHostOf(NodeRegistration row)
+    {
+        lock (_lock)
+            return HostOfRow(row);
+    }
+
     private string? SlotHostOf(string node) =>
         (
             _state.NodePlan.GetValueOrDefault(node)

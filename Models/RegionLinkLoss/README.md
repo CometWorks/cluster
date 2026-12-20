@@ -52,7 +52,7 @@ reduced to what a cut touches; their own models check them in full.
 | `link`, `cutAge` | The link between the hosts, and the ticks since it went down | §11 | the rig's netem cut |
 | `reg.rState`, `reg.rEp`, `reg.lease` | r's node row, its epoch and the age of its lease | Partitioning §5 | `GatewayRegistry.Heartbeat`, `NodeRegistration.LeaseExpires` |
 | `reg.stall`, `reg.heard` | The age of r's last frame report as the Registry sees it, and of its last accepted heartbeat (SE-2503); only with `StallKill > 0` | | `NodeRegistration.SimulationProgress`, `Heard` |
-| `reg.sib`, `reg.late` | The ticks since the Registry last heard another node of r's host, and how many more ticks of the cut one of its heartbeats may still get through (SE-2508); only with `Skew > 0` | | the other `NodeRegistration` rows of the host in `LinkLossHeld` |
+| `reg.sib`, `reg.late` | The ticks since the Registry last heard another node of r's host, and how many more ticks of the cut one of its heartbeats may still get through (SE-2508); only with `Skew > 0` | | the other `NodeRegistration` rows of the host in `LinkLossHeld`; a row's host is `GatewayRegistry.HostOfRow`, its slot's host under Quasar (SE-2934) |
 | `reg.fgv`, `reg.upFor` | Ticks since r's silence was last forgiven (the once-per-`StallKill` limit), and since the link came back (the frame heartbeat may wait `FrameLag` of them) (SE-2509) | | `_frozenSilenceForgiven`; the persistence heartbeat loop in a request timeout |
 | `reg.win` | The link-loss window of the region host: open or resumed, its age since it opened, the ticks since the return | §11 | `GatewayRegistry.LinkLossWindow` (`Opened`, `Resumed`, `Expired`) |
 | `reg.owner` | The partition's ownership row | Partitioning §5 | `PartitionOwnership` |
