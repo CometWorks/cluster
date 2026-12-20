@@ -67,9 +67,11 @@ internal sealed partial class DirectGateway
         : row.Grant != null ? Admin.UnitState.Flipping
         : Admin.UnitState.Online;
 
-    /// <summary>The node a unit is pinned or summoned to; read only (PinOf drops an expired summons).</summary>
+    /// <summary>The node placement holds a unit on, in <see cref="PinOf"/>'s order: a test pin, the lobby pin
+    /// (lobbyUnit=v1), a respawn summons; read only (PinOf drops an expired summons).</summary>
     private string? UnitPinView(long unit) =>
         _unitPins.TryGetValue(unit, out string? pin) ? pin
+        : LobbyPinOf(unit) is { } lobby ? lobby
         : _unitSummons.TryGetValue(unit, out var summons) && summons.Until > DateTime.UtcNow
             ? summons.Node
         : null;

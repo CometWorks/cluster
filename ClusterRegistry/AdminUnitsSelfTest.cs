@@ -212,6 +212,57 @@ internal static partial class SelfTest
                     && capabilities.Operations.Contains("GET /admin/v1/units/{unit}"),
                 "units=v1 is advertised"
             );
+
+            // The lobby unit reads as pinned: placement holds it on the node that simulates it. A lobby-set needs a
+            // node with a control endpoint to reserve on; the bed's nodes have none.
+            gateway.PinUnit(TestUnit, null);
+            var four = registry.RegisterNode(
+                Join("four", "ep-four", Guid.NewGuid()) with
+                {
+                    ControlEndpoint = "http://localhost:1",
+                }
+            );
+            registry.Heartbeat(four.Node, four.Epoch, []);
+            var lobbySet = registry.BeginAdminOperation(
+                "lobby-set",
+                "units",
+                "admin",
+                "units",
+                null,
+                out _
+            );
+            registry.ReserveLobby(lobbySet, new(0, TestUnit, Position: new(100, 0, 0)));
+            AdminUnitsAssert(
+                registry.AcceptLobby(
+                    registry.MarkLobbyDispatched(registry.PendingLobby!),
+                    bed.Nodes["one"],
+                    new LobbyNodeReply(
+                        "ready",
+                        TestUnit,
+                        0,
+                        0,
+                        "Hall",
+                        100,
+                        0,
+                        0,
+                        null,
+                        Static: true,
+                        Unit: TestUnit,
+                        UnitEpoch: 1,
+                        MoveStamp: 1
+                    )
+                ),
+                "the online unit becomes the lobby"
+            );
+            AdminUnitsAssert(
+                Get<Admin.UnitSummary[]>("/units").Data!.Single(u => u.Unit == TestUnit)
+                    is { Lobby: true, Pin: "one" },
+                "the lobby unit shows its lobby pin"
+            );
+            AdminUnitsAssert(
+                Get<Admin.ClusterStatus>("/status").Data!.Counts.Units is { Pinned: 1 },
+                "status counts the lobby unit as pinned"
+            );
             Console.WriteLine(
                 "Admin units (SE-2945): list, filters, point lookup, details, counts passed."
             );
