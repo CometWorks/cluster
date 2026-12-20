@@ -1,0 +1,1013 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Sandbox.Game.Entities;
+using VRage.Game;
+using VRage.Game.Entity;
+using VRage.Library.Collections;
+using VRage.ObjectBuilders;
+using VRage.ObjectBuilders.Private;
+using VRage.Serialization;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// SE-2851: the full-state shadow of a unit on the grant's target. Once the Registry has granted a unit to another node,
+/// the owner streams the unit's grids to it: a snapshot first, then every <c>shadow.intervalMs</c> the grid headers
+/// and the blocks whose state changed. The target upgrades its ghosts of those grids in place to shadows (built with the
+/// source's entity ids) and applies each delta to them with the handover delta's appliers
+/// (<see cref="DeltaAppliers.Apply"/>); a change no applier covers rebuilds that grid. A shadow is never
+/// simulated: the ghost patches keep it out of every update, and its pose still comes from the ghost feed.
+///
+/// Every state carries a stamp (<see cref="NextStamp"/>): the source's wall time in ticks, raised by at least one per
+/// state, so it orders the states of a unit like a sequence and still says when a state was taken.
+/// </summary>
+internal static partial class GhostGrids
+{
+    // ------------------------------------------------------------------ stamps
+
+    private static long m_lastStamp;
+
+    /// <summary>The stamp of a new state: wall time in ticks, at least one above every stamp this node has seen.</summary>
+    internal static long NextStamp()
+    {
+        while (true)
+        {
+            long last = Interlocked.Read(ref m_lastStamp);
+            long next = Math.Max(last + 1, DateTime.UtcNow.Ticks);
+            if (Interlocked.CompareExchange(ref m_lastStamp, next, last) == last)
+                return next;
+        }
+    }
+
+    /// <summary>A state this node took over (a shadow, a save it resumed from) raises its next stamp above it.</summary>
+    internal static void SeenStamp(long stamp)
+    {
+        while (true)
+        {
+            long last = Interlocked.Read(ref m_lastStamp);
+            if (stamp <= last || Interlocked.CompareExchange(ref m_lastStamp, stamp, last) == last)
+                return;
+        }
+    }
+
+    // ------------------------------------------------------------------ wire
+
+    private const int ShadowMagic = 0x31485355; // "USH1"
+
+    /// <summary>One grid of a state: its header (the grid's builder without blocks) and its blocks by key.</summary>
+    private sealed class GridState
+    {
+        public byte[] Header;
+        public Dictionary<long, byte[]> Blocks = new();
+    }
+
+    /// <summary>A block's key: its entity id, or for a block without one (armor) its position, marked by the sign bit.</summary>
+    internal static long BlockKey(MyObjectBuilder_CubeBlock block) =>
+        block.EntityId != 0
+            ? block.EntityId
+            : long.MinValue
+                | ((long)(ushort)block.Min.X << 32)
+                | ((long)(ushort)block.Min.Y << 16)
+                | (ushort)block.Min.Z;
+
+    private static byte[] Bytes(BitStream stream)
+    {
+        byte[] body = new byte[stream.BytePosition];
+        Marshal.Copy(stream.DataPointer, body, 0, body.Length);
+        return body;
+    }
+
+    /// <summary>Off the game thread: the grid's header and block bytes. Leaves <paramref name="grid"/> as it was.</summary>
+    private static GridState Encode(MyObjectBuilder_CubeGrid grid)
+    {
+        GridState state = new GridState();
+        using BitStream stream = new BitStream();
+        List<MyObjectBuilder_CubeBlock> blocks = grid.CubeBlocks;
+        try
+        {
+            grid.CubeBlocks = new List<MyObjectBuilder_CubeBlock>();
+            MyObjectBuilder_EntityBase header = grid;
+            stream.ResetWrite();
+            MySerializer.Write(stream, ref header, MyObjectBuilderSerializerKeen.Dynamic);
+            state.Header = Bytes(stream);
+        }
+        finally
+        {
+            grid.CubeBlocks = blocks;
+        }
+        foreach (MyObjectBuilder_CubeBlock each in blocks)
+        {
+            MyObjectBuilder_CubeBlock block = each;
+            stream.ResetWrite();
+            MySerializer.Write(stream, ref block, MyObjectBuilderSerializerKeen.Dynamic);
+            state.Blocks[BlockKey(block)] = Bytes(stream);
+        }
+        return state;
+    }
+
+    private static MyObjectBuilder_CubeGrid ReadHeader(byte[] bytes)
+    {
+        using BitStream stream = new BitStream();
+        stream.ResetRead(bytes, 0, (long)bytes.Length * 8);
+        return MySerializer.CreateAndRead<MyObjectBuilder_EntityBase>(
+                stream,
+                MyObjectBuilderSerializerKeen.Dynamic
+            ) as MyObjectBuilder_CubeGrid
+            ?? throw new InvalidDataException("a shadow header holds no grid");
+    }
+
+    private static MyObjectBuilder_CubeBlock ReadBlock(byte[] bytes)
+    {
+        using BitStream stream = new BitStream();
+        stream.ResetRead(bytes, 0, (long)bytes.Length * 8);
+        return MySerializer.CreateAndRead<MyObjectBuilder_CubeBlock>(
+            stream,
+            MyObjectBuilderSerializerKeen.Dynamic
+        );
+    }
+
+    /// <summary>The grid's builder from its state: a fresh header with every block.</summary>
+    private static MyObjectBuilder_CubeGrid Assemble(GridState state)
+    {
+        MyObjectBuilder_CubeGrid grid = ReadHeader(state.Header);
+        grid.CubeBlocks = state.Blocks.Values.Select(ReadBlock).ToList();
+        return grid;
+    }
+
+    private static bool Same(byte[] a, byte[] b) =>
+        a != null && b != null && a.AsSpan().SequenceEqual(b);
+
+    /// <summary>
+    /// The body of POST /cluster/ghost-shadow. <paramref name="baseline"/> null: a snapshot of every grid; otherwise
+    /// what changed since it (a header only when it changed, changed and removed blocks, grids that left the unit).
+    /// </summary>
+    private static byte[] WriteShadow(
+        long unit,
+        long grant,
+        long stamp,
+        long wallTicks,
+        long baseStamp,
+        Dictionary<long, GridState> grids,
+        Dictionary<long, GridState> baseline
+    )
+    {
+        using MemoryStream memory = new MemoryStream();
+        using (BinaryWriter writer = new BinaryWriter(memory, Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(ShadowMagic);
+            writer.Write(unit);
+            writer.Write(grant);
+            writer.Write(stamp);
+            writer.Write(wallTicks);
+            writer.Write(baseline == null ? 0L : baseStamp);
+            writer.Write(grids.Count);
+            foreach (KeyValuePair<long, GridState> pair in grids)
+            {
+                GridState old = null;
+                baseline?.TryGetValue(pair.Key, out old);
+                writer.Write(pair.Key);
+                if (old != null && Same(old.Header, pair.Value.Header))
+                    writer.Write(-1);
+                else
+                {
+                    writer.Write(pair.Value.Header.Length);
+                    writer.Write(pair.Value.Header);
+                }
+                List<KeyValuePair<long, byte[]>> changed = pair
+                    .Value.Blocks.Where(block =>
+                        old == null
+                        || !old.Blocks.TryGetValue(block.Key, out byte[] was)
+                        || !Same(was, block.Value)
+                    )
+                    .ToList();
+                writer.Write(changed.Count);
+                foreach (KeyValuePair<long, byte[]> block in changed)
+                {
+                    writer.Write(block.Key);
+                    writer.Write(block.Value.Length);
+                    writer.Write(block.Value);
+                }
+                List<long> removed =
+                    old == null
+                        ? new List<long>()
+                        : old
+                            .Blocks.Keys.Where(key => !pair.Value.Blocks.ContainsKey(key))
+                            .ToList();
+                writer.Write(removed.Count);
+                foreach (long key in removed)
+                    writer.Write(key);
+            }
+            List<long> gone =
+                baseline == null
+                    ? new List<long>()
+                    : baseline.Keys.Where(grid => !grids.ContainsKey(grid)).ToList();
+            writer.Write(gone.Count);
+            foreach (long grid in gone)
+                writer.Write(grid);
+        }
+        return Zip(memory.ToArray());
+    }
+
+    /// <summary>A parsed shadow body. A grid's header is null when it did not change.</summary>
+    private sealed class ShadowMessage
+    {
+        public long Unit;
+        public long Grant;
+        public long Stamp;
+        public long WallTicks;
+        public long BaseStamp;
+        public List<(
+            long Grid,
+            byte[] Header,
+            List<(long Key, byte[] Bytes)> Changed,
+            List<long> Removed
+        )> Grids = new();
+        public List<long> Gone = new();
+        public bool Snapshot => BaseStamp == 0;
+    }
+
+    private static ShadowMessage ReadShadow(byte[] body)
+    {
+        using BinaryReader reader = new BinaryReader(new MemoryStream(Unzip(body)));
+        if (reader.ReadInt32() != ShadowMagic)
+            throw new InvalidDataException("not a shadow body");
+        ShadowMessage message = new ShadowMessage
+        {
+            Unit = reader.ReadInt64(),
+            Grant = reader.ReadInt64(),
+            Stamp = reader.ReadInt64(),
+            WallTicks = reader.ReadInt64(),
+            BaseStamp = reader.ReadInt64(),
+        };
+        int grids = reader.ReadInt32();
+        for (int g = 0; g < grids; g++)
+        {
+            long grid = reader.ReadInt64();
+            int headerLength = reader.ReadInt32();
+            byte[] header = headerLength < 0 ? null : reader.ReadBytes(headerLength);
+            int changedCount = reader.ReadInt32();
+            List<(long, byte[])> changed = new(changedCount);
+            for (int i = 0; i < changedCount; i++)
+            {
+                long key = reader.ReadInt64();
+                changed.Add((key, reader.ReadBytes(reader.ReadInt32())));
+            }
+            int removedCount = reader.ReadInt32();
+            List<long> removed = new(removedCount);
+            for (int i = 0; i < removedCount; i++)
+                removed.Add(reader.ReadInt64());
+            message.Grids.Add((grid, header, changed, removed));
+        }
+        int gone = reader.ReadInt32();
+        for (int i = 0; i < gone; i++)
+            message.Gone.Add(reader.ReadInt64());
+        return message;
+    }
+
+    // ------------------------------------------------------------------ source
+
+    /// <summary>The stream of one unit's states to the grant's target.</summary>
+    private sealed class ShadowStream
+    {
+        public long Unit;
+        public long Grant;
+        public string Target;
+        public long DueMs;
+        public int Sending;
+
+        /// <summary>What the target holds, as it acknowledged it; null until a snapshot got through.</summary>
+        public Dictionary<long, GridState> Acked;
+        public long AckedStamp;
+
+        /// <summary>The builders of the acknowledged state, for the gate check (GET /cluster/ghost-shadow-sent).</summary>
+        public MyObjectBuilder_CubeGrid[] AckedBuilders = Array.Empty<MyObjectBuilder_CubeGrid>();
+        public long States;
+        public long Refusals;
+        public string LastError;
+    }
+
+    private static readonly ConcurrentDictionary<long, ShadowStream> Streams = new();
+
+    /// <summary>Work for the game thread queued from other threads (the heartbeat's unit messages).</summary>
+    private static readonly ConcurrentQueue<Action> Pending = new();
+
+    private static long m_shadowCaptureTicks;
+    private static long m_shadowCaptures;
+    private static long m_shadowEncodeTicks;
+    private static long m_shadowBytesOut;
+    private static long m_shadowBytesIn;
+    private static long m_shadowStatesIn;
+    private static long m_shadowPatched;
+    private static long m_shadowRebuilt;
+    private static long m_shadowApplyTicks;
+    private static readonly Dictionary<string, int> RebuildCauses = new();
+
+    /// <summary>Any thread: the owner streams <paramref name="unit"/> to <paramref name="target"/> for this grant.</summary>
+    internal static void StartShadow(long unit, long grant, string target)
+    {
+        bool added = false;
+        ShadowStream stream = Streams.GetOrAdd(
+            unit,
+            _ =>
+            {
+                added = true;
+                return new ShadowStream
+                {
+                    Unit = unit,
+                    Grant = grant,
+                    Target = target,
+                };
+            }
+        );
+        lock (stream)
+            if (stream.Grant != grant || stream.Target != target)
+            {
+                stream.Grant = grant;
+                stream.Target = target;
+                stream.Acked = null;
+                stream.AckedStamp = 0;
+                added = true;
+            }
+        if (added)
+            Log("shadow stream of unit " + unit + " to " + target + " for grant " + grant);
+    }
+
+    /// <summary>Any thread: the grant ended or the flip is done.</summary>
+    internal static void StopShadow(long unit)
+    {
+        if (Streams.TryRemove(unit, out ShadowStream stream))
+            Log("shadow stream of unit " + unit + " to " + stream.Target + " ended");
+    }
+
+    internal static bool Streaming(long unit) => Streams.ContainsKey(unit);
+
+    /// <summary>Any thread: run <paramref name="action"/> on the game thread at the next ghost tick.</summary>
+    internal static void Post(Action action) => Pending.Enqueue(action);
+
+    /// <summary>The grids of a unit on its owner: the physical group of the unit's grid (mechanical links, connectors and
+    /// landing gear), its grid first.</summary>
+    internal static List<MyCubeGrid> UnitGrids(long unit)
+    {
+        if (
+            MyEntities.GetEntityById(unit) is not MyCubeGrid root
+            || root.MarkedForClose
+            || IsGhost(root)
+        )
+            return new List<MyCubeGrid>();
+        List<MyCubeGrid> grids = new List<MyCubeGrid> { root };
+        foreach (MyCubeGrid grid in MyCubeGridGroups.Static.Physical.GetGroupNodes(root))
+            if (grid != root && !grid.MarkedForClose)
+                grids.Add(grid);
+        return grids;
+    }
+
+    /// <summary>
+    /// Game thread: the builders of a unit's grids. <paramref name="save"/> false is a shadow state: the programmable
+    /// blocks' Save() is not run (<see cref="ShadowCapture"/>), as vanilla runs it only when the world is saved.
+    /// </summary>
+    internal static MyObjectBuilder_CubeGrid[] CaptureUnit(long unit, bool save)
+    {
+        List<MyCubeGrid> grids = UnitGrids(unit);
+        MyObjectBuilder_CubeGrid[] builders = new MyObjectBuilder_CubeGrid[grids.Count];
+        ShadowCapture.Active = !save;
+        try
+        {
+            for (int i = 0; i < grids.Count; i++)
+                builders[i] = (MyObjectBuilder_CubeGrid)grids[i].GetObjectBuilder();
+        }
+        finally
+        {
+            ShadowCapture.Active = false;
+        }
+        return builders;
+    }
+
+    private static void TickShadows()
+    {
+        while (Pending.TryDequeue(out Action action))
+            try
+            {
+                action();
+            }
+            catch (Exception exception)
+            {
+                Log("unit action failed: " + exception);
+            }
+        long nowMs = Environment.TickCount64;
+        TickUnitSaves(nowMs);
+        if (Streams.IsEmpty)
+            return;
+        int interval = Math.Max(50, ClusterConfig.GetInt("shadow.intervalMs"));
+        foreach (ShadowStream stream in Streams.Values)
+        {
+            if (nowMs < stream.DueMs || Volatile.Read(ref stream.Sending) == 1)
+                continue;
+            stream.DueMs = nowMs + interval;
+            long started = Stopwatch.GetTimestamp();
+            MyObjectBuilder_CubeGrid[] builders = CaptureUnit(stream.Unit, save: false);
+            Interlocked.Add(ref m_shadowCaptureTicks, Stopwatch.GetTimestamp() - started);
+            Interlocked.Increment(ref m_shadowCaptures);
+            if (builders.Length == 0)
+            {
+                Log("unit " + stream.Unit + " is not here: its shadow stream stops");
+                StopShadow(stream.Unit);
+                continue;
+            }
+            long stamp = NextStamp();
+            long wall = DateTime.UtcNow.Ticks;
+            Interlocked.Exchange(ref stream.Sending, 1);
+            Task.Run(() => SendShadow(stream, builders, stamp, wall));
+        }
+    }
+
+    // ------------------------------------------------------------------ unit auto-saves
+
+    private static long m_nextUnitSaveMs;
+    private static readonly ConcurrentDictionary<long, bool> Saving = new();
+    private static long m_unitSaves;
+    private static long m_unitSaveBytes;
+    private static long m_unitSaveErrors;
+
+    /// <summary>Game thread: every <c>unit.saveSeconds</c> the owner writes each of its units' auto-save to the Registry.</summary>
+    private static void TickUnitSaves(long nowMs)
+    {
+        int seconds = ClusterConfig.GetInt("unit.saveSeconds");
+        if (seconds <= 0 || nowMs < m_nextUnitSaveMs)
+            return;
+        m_nextUnitSaveMs = nowMs + seconds * 1000L;
+        foreach ((long unit, _) in UnitService.Owned())
+            SaveUnitNow(unit);
+    }
+
+    /// <summary>Game thread: captures <paramref name="unit"/> as a save (the scripts' Save() runs) and writes it to the
+    /// Registry off the game thread. Returns the stamp, 0 when the unit is not here or a save of it is still out.</summary>
+    internal static long SaveUnitNow(long unit, Action<bool> done = null)
+    {
+        if (!Saving.TryAdd(unit, true))
+            return 0;
+        MyObjectBuilder_CubeGrid[] builders = CaptureUnit(unit, save: true);
+        if (builders.Length == 0)
+        {
+            Saving.TryRemove(unit, out _);
+            return 0;
+        }
+        long stamp = NextStamp();
+        long wall = DateTime.UtcNow.Ticks;
+        Task.Run(() =>
+        {
+            bool kept = false;
+            try
+            {
+                byte[] body = Zip(
+                    PartitionSaveFile.SerializeEntities(
+                        builders.Cast<MyObjectBuilder_EntityBase>().ToList()
+                    )
+                );
+                string gateway = Environment
+                    .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
+                    ?.TrimEnd('/');
+                using HttpResponseMessage response = ClusterRuntime
+                    .RegistryClient.PostAsync(
+                        gateway
+                            + "/registry/units/save?unit="
+                            + unit.ToString(CultureInfo.InvariantCulture)
+                            + "&node="
+                            + Uri.EscapeDataString(NodeId)
+                            + "&epoch="
+                            + Interlocked
+                                .Read(ref ClusterRuntime.RegistryNodeEpoch)
+                                .ToString(CultureInfo.InvariantCulture)
+                            + "&stamp="
+                            + stamp.ToString(CultureInfo.InvariantCulture)
+                            + "&wall="
+                            + wall.ToString(CultureInfo.InvariantCulture)
+                            + "&grids="
+                            + builders.Length.ToString(CultureInfo.InvariantCulture),
+                        new ByteArrayContent(body)
+                    )
+                    .GetAwaiter()
+                    .GetResult();
+                string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                if (!response.IsSuccessStatusCode)
+                    throw new InvalidOperationException((int)response.StatusCode + " " + answer);
+                kept = true;
+                Interlocked.Increment(ref m_unitSaves);
+                Interlocked.Add(ref m_unitSaveBytes, body.Length);
+            }
+            catch (Exception exception)
+            {
+                Interlocked.Increment(ref m_unitSaveErrors);
+                Log("auto-save of unit " + unit + " failed: " + exception.Message);
+            }
+            finally
+            {
+                Saving.TryRemove(unit, out _);
+                done?.Invoke(kept);
+            }
+        });
+        return stamp;
+    }
+
+    private static void SendShadow(
+        ShadowStream stream,
+        MyObjectBuilder_CubeGrid[] builders,
+        long stamp,
+        long wall
+    )
+    {
+        try
+        {
+            long started = Stopwatch.GetTimestamp();
+            Dictionary<long, GridState> grids = builders.ToDictionary(
+                grid => grid.EntityId,
+                Encode
+            );
+            Dictionary<long, GridState> baseline;
+            long baseStamp,
+                grant;
+            string target;
+            lock (stream)
+            {
+                baseline = stream.Acked;
+                baseStamp = stream.AckedStamp;
+                grant = stream.Grant;
+                target = stream.Target;
+            }
+            byte[] body = WriteShadow(stream.Unit, grant, stamp, wall, baseStamp, grids, baseline);
+            Interlocked.Add(ref m_shadowEncodeTicks, Stopwatch.GetTimestamp() - started);
+            string control = SpawnDirectorService.ResolveNodeControl(target).Control;
+            using HttpResponseMessage response = Http.PostAsync(
+                    control.TrimEnd('/')
+                        + "/cluster/ghost-shadow?source="
+                        + Uri.EscapeDataString(NodeId),
+                    new ByteArrayContent(body)
+                )
+                .GetAwaiter()
+                .GetResult();
+            Interlocked.Add(ref m_shadowBytesOut, body.Length);
+            string answer = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            lock (stream)
+            {
+                if (stream.Grant != grant || stream.Target != target)
+                    return;
+                if (response.IsSuccessStatusCode)
+                {
+                    stream.Acked = grids;
+                    stream.AckedStamp = stamp;
+                    stream.AckedBuilders = builders;
+                    stream.States++;
+                    stream.LastError = null;
+                }
+                else
+                {
+                    // The target holds another baseline or refuses this grant: the next state is a snapshot.
+                    stream.Acked = null;
+                    stream.AckedStamp = 0;
+                    stream.Refusals++;
+                    stream.LastError = (int)response.StatusCode + " " + answer;
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            lock (stream)
+            {
+                stream.Acked = null;
+                stream.AckedStamp = 0;
+                stream.LastError = exception.Message;
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref stream.Sending, 0);
+        }
+    }
+
+    /// <summary>Handler thread: GET /cluster/ghost-shadow-sent?unit= -> the builders the target acknowledged last, for
+    /// the gate check, as a partition-save entity body (gzip) with the stamp in <c>X-Shadow-Stamp</c>.</summary>
+    internal static (byte[] Body, long Stamp, int Grids) ShadowSent(long unit)
+    {
+        if (!Streams.TryGetValue(unit, out ShadowStream stream))
+            throw new InvalidOperationException("no shadow stream of unit " + unit);
+        MyObjectBuilder_CubeGrid[] builders;
+        long stamp;
+        lock (stream)
+        {
+            builders = stream.AckedBuilders;
+            stamp = stream.AckedStamp;
+        }
+        return (
+            Zip(
+                PartitionSaveFile.SerializeEntities(
+                    builders.Cast<MyObjectBuilder_EntityBase>().ToList()
+                )
+            ),
+            stamp,
+            builders.Length
+        );
+    }
+
+    // ------------------------------------------------------------------ target
+
+    /// <summary>The shadow of one unit on the target: the source's state as last applied.</summary>
+    private sealed class ShadowUnit
+    {
+        public long Unit;
+        public string Source;
+        public long Grant;
+        public long Stamp;
+        public long WallTicks;
+        public Dictionary<long, GridState> Grids = new();
+        public long States;
+        public long Patched;
+        public long Rebuilt;
+    }
+
+    /// <summary>Game thread.</summary>
+    private static readonly Dictionary<long, ShadowUnit> Shadows = new();
+
+    /// <summary>Handler thread: POST /cluster/ghost-shadow?source= with a shadow body. 409 when the unit's state refuses
+    /// it (<see cref="UnitNodeState.OnDelta"/>) or a delta does not follow the state this node holds.</summary>
+    internal static (int Status, object Answer) OnShadow(string source, byte[] body)
+    {
+        ShadowMessage message = ReadShadow(body);
+        Interlocked.Add(ref m_shadowBytesIn, body.Length);
+        return MySandboxGameInvoke(() => ApplyShadow(source, message));
+    }
+
+    private static (int, object) ApplyShadow(string source, ShadowMessage message)
+    {
+        long started = Stopwatch.GetTimestamp();
+        Shadows.TryGetValue(message.Unit, out ShadowUnit shadow);
+        if (
+            !message.Snapshot
+            && (
+                shadow == null || shadow.Stamp != message.BaseStamp || shadow.Grant != message.Grant
+            )
+        )
+            return (
+                409,
+                new
+                {
+                    applied = false,
+                    reason = "base",
+                    held = shadow?.Stamp ?? 0,
+                }
+            );
+        if (
+            !UnitService.OnShadowState(
+                message.Unit,
+                message.Grant,
+                message.Stamp,
+                shadow?.Stamp ?? 0
+            )
+        )
+            return (409, new { applied = false, reason = "refused" });
+        // A snapshot after a lost or refused state still patches what this node holds of the same grant.
+        Dictionary<long, GridState> previous =
+            message.Snapshot && shadow != null && shadow.Grant == message.Grant
+                ? shadow.Grids
+                : null;
+        if (shadow == null || message.Snapshot || shadow.Grant != message.Grant)
+            shadow = Shadows[message.Unit] = new ShadowUnit
+            {
+                Unit = message.Unit,
+                Source = source,
+                Grant = message.Grant,
+            };
+        int patched = 0,
+            rebuilt = 0;
+        foreach (
+            (
+                long grid,
+                byte[] header,
+                List<(long Key, byte[] Bytes)> changed,
+                List<long> removed
+            ) in message.Grids
+        )
+        {
+            if (!shadow.Grids.TryGetValue(grid, out GridState old))
+                previous?.TryGetValue(grid, out old);
+            GridState next = new GridState
+            {
+                Header = header ?? old?.Header,
+                Blocks = old == null || message.Snapshot ? new() : new(old.Blocks),
+            };
+            if (next.Header == null)
+                return (
+                    409,
+                    new
+                    {
+                        applied = false,
+                        reason = "header",
+                        grid,
+                    }
+                );
+            foreach ((long key, byte[] bytes) in changed)
+                next.Blocks[key] = bytes;
+            foreach (long key in removed)
+                next.Blocks.Remove(key);
+            shadow.Grids[grid] = next;
+            string cause =
+                old == null ? null : PatchCause(grid, old, next, header != null, changed, removed);
+            if (old != null && cause == null)
+            {
+                patched++;
+                continue;
+            }
+            if (cause != null)
+                lock (RebuildCauses)
+                    RebuildCauses[cause] = RebuildCauses.TryGetValue(cause, out int n) ? n + 1 : 1;
+            Install(source, grid, auto: true, Detail.Full, Assemble(next), 0, message.Unit);
+            Watched[grid] = source;
+            if (old != null)
+                rebuilt++;
+        }
+        foreach (
+            long grid in message.Gone.Concat(
+                previous?.Keys.Where(key => !shadow.Grids.ContainsKey(key)) ?? []
+            )
+        )
+        {
+            shadow.Grids.Remove(grid);
+            Downgrade(grid);
+        }
+        shadow.Stamp = message.Stamp;
+        shadow.WallTicks = message.WallTicks;
+        shadow.States++;
+        shadow.Patched += patched;
+        shadow.Rebuilt += rebuilt;
+        SeenStamp(message.Stamp);
+        Interlocked.Increment(ref m_shadowStatesIn);
+        Interlocked.Add(ref m_shadowPatched, patched);
+        Interlocked.Add(ref m_shadowRebuilt, rebuilt);
+        Interlocked.Add(ref m_shadowApplyTicks, Stopwatch.GetTimestamp() - started);
+        Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+        return (
+            200,
+            new
+            {
+                applied = true,
+                stamp = message.Stamp,
+                snapshot = message.Snapshot,
+                patched,
+                rebuilt,
+            }
+        );
+    }
+
+    /// <summary>
+    /// Game thread: applies the change of one grid to its shadow in place. Null when it was applied, else why the grid
+    /// has to be rebuilt. The pose is left to the ghost feed: a shadow is placed where the source's movement predicts.
+    /// </summary>
+    private static string PatchCause(
+        long grid,
+        GridState old,
+        GridState next,
+        bool headerChanged,
+        List<(long Key, byte[] Bytes)> changed,
+        List<long> removed
+    )
+    {
+        if (!Ghosts.TryGetValue(grid, out Ghost ghost) || ghost.Entity == null || ghost.Unit == 0)
+            return "no shadow";
+        if (removed.Count > 0)
+            return "block removed";
+        List<MyObjectBuilder_CubeBlock> before = new(),
+            after = new();
+        foreach ((long key, byte[] bytes) in changed)
+        {
+            if (key < 0)
+                return "armor block";
+            if (!old.Blocks.TryGetValue(key, out byte[] was))
+                return "block added";
+            before.Add(ReadBlock(was));
+            after.Add(ReadBlock(bytes));
+        }
+        if (!headerChanged && before.Count == 0)
+            return null;
+        MyObjectBuilder_CubeGrid left = ReadHeader(old.Header),
+            right = ReadHeader(next.Header);
+        left.CubeBlocks = before;
+        right.CubeBlocks = after;
+        List<string> paths = ImportRoundTrip
+            .DiffPaths(left, right)
+            .Where(path => DeltaClassifier.Classify(path) != DeltaClassifier.Tier.Pose)
+            .ToList();
+        if (paths.Count == 0)
+            return null;
+        foreach (string path in paths)
+            if (DeltaClassifier.Classify(path) == DeltaClassifier.Tier.Rebuild)
+                return DeltaClassifier.Leaf(path);
+        try
+        {
+            DeltaAppliers.Apply(ghost.Entity, left, right, paths, null);
+            return null;
+        }
+        catch (Exception exception)
+        {
+            return "applier: " + Shorten(exception.Message);
+        }
+    }
+
+    private static string Shorten(string text) => text.Length <= 80 ? text : text.Substring(0, 80);
+
+    /// <summary>Game thread: the grid's shadow becomes a plain ghost again: it keeps its entity and stops following the
+    /// unit's state; the next detail pass may rebuild it as a shell with fresh ids.</summary>
+    private static void Downgrade(long grid)
+    {
+        if (Ghosts.TryGetValue(grid, out Ghost ghost))
+            ghost.Unit = 0;
+    }
+
+    /// <summary>Game thread: the unit's shadow ends (the grant ended): every grid of it goes back to a plain ghost.</summary>
+    internal static void DowngradeUnit(long unit)
+    {
+        if (!Shadows.Remove(unit, out ShadowUnit shadow))
+            return;
+        foreach (long grid in shadow.Grids.Keys)
+            Downgrade(grid);
+        Log("shadow of unit " + unit + " is a ghost again (stamp " + shadow.Stamp + ")");
+    }
+
+    /// <summary>
+    /// Handler thread: GET /cluster/ghost-shadow-check?unit= - the handover gate between this node's shadow and the
+    /// state the source last had acknowledged. Both sides are compared as ghosts (not editable, nothing destructible,
+    /// no pilot), the only way they are meant to differ.
+    /// </summary>
+    internal static object ShadowCheck(long unit)
+    {
+        string source = MySandboxGameInvoke(() =>
+            Shadows.TryGetValue(unit, out ShadowUnit shadow)
+                ? shadow.Source
+                : throw new InvalidOperationException("no shadow of unit " + unit)
+        );
+        for (int attempt = 0; ; attempt++)
+        {
+            string control = SpawnDirectorService.ResolveNodeControl(source).Control;
+            using HttpResponseMessage response = Http.GetAsync(
+                    control.TrimEnd('/')
+                        + "/cluster/ghost-shadow-sent?unit="
+                        + unit.ToString(CultureInfo.InvariantCulture)
+                )
+                .GetAwaiter()
+                .GetResult();
+            byte[] body = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException(
+                    source
+                        + " has no sent state of unit "
+                        + unit
+                        + ": "
+                        + Encoding.UTF8.GetString(body)
+                );
+            long stamp = long.Parse(
+                response.Headers.GetValues("X-Shadow-Stamp").First(),
+                CultureInfo.InvariantCulture
+            );
+            int count = int.Parse(
+                response.Headers.GetValues("X-Shadow-Grids").First(),
+                CultureInfo.InvariantCulture
+            );
+            MyObjectBuilder_EntityBase[] sourceBuilders = PartitionSaveFile.DeserializeEntities(
+                Unzip(body),
+                count
+            );
+            object result = MySandboxGameInvoke<object>(() =>
+            {
+                ShadowUnit shadow = Shadows[unit];
+                if (shadow.Stamp != stamp)
+                    return null;
+                List<MyObjectBuilder_EntityBase> mine = new();
+                foreach (MyObjectBuilder_EntityBase builder in sourceBuilders)
+                {
+                    Prepare((MyObjectBuilder_CubeGrid)builder, keepIds: true);
+                    if (
+                        Ghosts.TryGetValue(builder.EntityId, out Ghost ghost)
+                        && ghost.Entity != null
+                    )
+                        mine.Add(ghost.Entity.GetObjectBuilder());
+                }
+                List<string> residuals = ImportRoundTrip.Residuals(
+                    sourceBuilders.OrderBy(b => b.EntityId).ToArray(),
+                    mine.OrderBy(b => b.EntityId).ToArray()
+                );
+                return new
+                {
+                    unit,
+                    stamp,
+                    grids = sourceBuilders.Length,
+                    shadowGrids = mine.Count,
+                    blocks = mine.OfType<MyObjectBuilder_CubeGrid>().Sum(g => g.CubeBlocks.Count),
+                    equal = residuals.Count == 0 && mine.Count == sourceBuilders.Length,
+                    residuals = residuals.Take(20).ToArray(),
+                    states = shadow.States,
+                    patched = shadow.Patched,
+                    rebuilt = shadow.Rebuilt,
+                };
+            });
+            if (result != null)
+                return result;
+            if (attempt >= 20)
+                throw new TimeoutException(
+                    "the shadow of unit " + unit + " never matched the sent stamp"
+                );
+            Thread.Sleep(100);
+        }
+    }
+
+    /// <summary>The shadow part of GET /cluster/ghosts.</summary>
+    private static object ShadowStatus(bool reset)
+    {
+        object result = new
+        {
+            streams = Streams
+                .Values.Select(stream =>
+                {
+                    lock (stream)
+                        return (object)
+                            new
+                            {
+                                unit = stream.Unit,
+                                grant = stream.Grant,
+                                target = stream.Target,
+                                stamp = stream.AckedStamp,
+                                states = stream.States,
+                                refusals = stream.Refusals,
+                                error = stream.LastError,
+                            };
+                })
+                .ToArray(),
+            shadows = Shadows
+                .Values.Select(shadow =>
+                    (object)
+                        new
+                        {
+                            unit = shadow.Unit,
+                            source = shadow.Source,
+                            grant = shadow.Grant,
+                            stamp = shadow.Stamp,
+                            ageMs = (DateTime.UtcNow.Ticks - shadow.WallTicks)
+                                / TimeSpan.TicksPerMillisecond,
+                            grids = shadow.Grids.Count,
+                            states = shadow.States,
+                            patched = shadow.Patched,
+                            rebuilt = shadow.Rebuilt,
+                        }
+                )
+                .ToArray(),
+            captureUs = Ticks(Interlocked.Read(ref m_shadowCaptureTicks)),
+            captures = Interlocked.Read(ref m_shadowCaptures),
+            encodeUs = Ticks(Interlocked.Read(ref m_shadowEncodeTicks)),
+            bytesOut = Interlocked.Read(ref m_shadowBytesOut),
+            bytesIn = Interlocked.Read(ref m_shadowBytesIn),
+            statesIn = Interlocked.Read(ref m_shadowStatesIn),
+            patched = Interlocked.Read(ref m_shadowPatched),
+            rebuilt = Interlocked.Read(ref m_shadowRebuilt),
+            applyUs = Ticks(Interlocked.Read(ref m_shadowApplyTicks)),
+            rebuildCauses = RebuildCausesCopy(),
+            unitSaves = Interlocked.Read(ref m_unitSaves),
+            unitSaveBytes = Interlocked.Read(ref m_unitSaveBytes),
+            unitSaveErrors = Interlocked.Read(ref m_unitSaveErrors),
+        };
+        if (reset)
+        {
+            Interlocked.Exchange(ref m_shadowCaptureTicks, 0);
+            Interlocked.Exchange(ref m_shadowCaptures, 0);
+            Interlocked.Exchange(ref m_shadowEncodeTicks, 0);
+            Interlocked.Exchange(ref m_shadowBytesOut, 0);
+            Interlocked.Exchange(ref m_shadowBytesIn, 0);
+            Interlocked.Exchange(ref m_shadowStatesIn, 0);
+            Interlocked.Exchange(ref m_shadowPatched, 0);
+            Interlocked.Exchange(ref m_shadowRebuilt, 0);
+            Interlocked.Exchange(ref m_shadowApplyTicks, 0);
+            lock (RebuildCauses)
+                RebuildCauses.Clear();
+        }
+        return result;
+    }
+
+    private static Dictionary<string, int> RebuildCausesCopy()
+    {
+        lock (RebuildCauses)
+            return new Dictionary<string, int>(RebuildCauses);
+    }
+}
+
+/// <summary>SE-2851: set on the game thread while a shadow state is captured. The programmable block patch then leaves
+/// the script's Save() out of GetObjectBuilder.</summary>
+internal static class ShadowCapture
+{
+    [ThreadStatic]
+    internal static bool Active;
+}

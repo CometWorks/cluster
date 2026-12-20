@@ -68,3 +68,14 @@ internal static class GhostDirtyPatch
             __result = true;
     }
 }
+
+/// <summary>
+/// SE-2851: a shadow state (<see cref="ShadowCapture"/>) builds the grid's builder without running the scripts' Save():
+/// vanilla runs it only when the world is saved, and the stream takes a state every second. The builder then carries the
+/// Storage the script holds now.
+/// </summary>
+[HarmonyPatch(typeof(Sandbox.Game.Entities.Blocks.MyProgrammableBlock), "UpdateStorage")]
+internal static class ShadowCaptureStoragePatch
+{
+    private static bool Prefix() => !ShadowCapture.Active;
+}

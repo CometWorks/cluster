@@ -85,7 +85,10 @@ ghost costs the node that shows it against the same grid simulated there, for a 
 station, at rest and moving, and the ghost's position error at 0, 25 and 110 ms one-way link delay; `--quick` checks
 the rig with short windows, `--skip-error` runs the cost phases only. `python Test/ghost_profile.py [--class large]` (P2-GHOST-PROFILE) writes CPU traces of the viewing node with
 no grids, with resting ghosts and with the real grids (`.nettrace`, speedscope and top-N reports in the results
-folder), to find what an idle ghost's frame time is spent on.
+folder), to find what an idle ghost's frame time is spent on. `python Test/shadow_scenario.py` (P2-GHOST-SHADOW, SE-2851) grants a
+station with a running programmable block to node-2 and checks that node-2's shadow equals node-1's state after a
+minute of patches, that the unit's auto-save reaches the Registry, and that a withdrawn grant turns the shadow back into
+a ghost; it prints the stream's bytes per second and both sides' game-thread cost.
 
 The partition report's per-grid cost and bridges (SE-2483) have three checks without a game process:
 `dotnet run -c Release --project Test/PartitionBridges/PartitionBridgesChecks.csproj` runs the bridge search on

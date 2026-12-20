@@ -121,6 +121,11 @@ public static class ClusterConfig
         ["ghost.testDelayMs"] = "0",
         ["ghost.testJitterMs"] = "0",
         ["ghost.sampleGrid"] = "0",
+        // SE-2851, unit shadows (GhostGrids.Shadow.cs): the owner of a granted unit sends the grant's target a state of
+        // the unit every intervalMs (the headers and changed blocks of its grids); the owner of a unit writes the unit's
+        // auto-save to the Registry every unit.saveSeconds (0 = never).
+        ["shadow.intervalMs"] = "1000",
+        ["unit.saveSeconds"] = "30",
         ["release.closePerFrame"] = "0",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a
