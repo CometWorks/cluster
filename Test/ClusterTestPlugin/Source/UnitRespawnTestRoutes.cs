@@ -11,7 +11,7 @@ namespace ClusterTestPlugin;
 /// SE-2911 rig (Test/unit_respawn_scenario.py): a player without a client who respawns at a unit's medical room.
 /// <c>POST /unit-respawn-test-bind?steamId=&amp;identityId=</c> (World Authority) binds the player to the identity, as a
 /// join does; <c>POST /unit-respawn-test-player?steamId=&amp;identityId=</c> (node) makes the player, bodiless, as the
-/// cross-node respawn makes one. The identity comes from <c>/bot-ship-test-identity</c> on each role.
+/// cross-node respawn makes one, with a network client of that Steam ID but no connection. The identity comes from <c>/bot-ship-test-identity</c> on each role.
 /// <c>GET /unit-respawn-test-local?identityId=</c> lists the medical rooms vanilla offers on this node (after the
 /// cluster's filter), <c>GET /unit-respawn-test-pending?steamId=</c> says whether a respawn of the player is pending.
 /// </summary>
@@ -70,6 +70,12 @@ internal static class UnitRespawnTestRoutes
                     {
                         var players = MySession.Static.Players;
                         var id = new MyPlayer.PlayerId(steamId, 0);
+                        // Vanilla makes a player only for a known network client.
+                        if (!Sandbox.Game.Multiplayer.Sync.Clients.HasClient(steamId))
+                            Sandbox.Game.Multiplayer.Sync.Clients.AddClient(
+                                steamId,
+                                "SE-2911 respawner"
+                            );
                         MyPlayer player =
                             players.GetPlayerById(id)
                             ?? players.CreateNewPlayer(

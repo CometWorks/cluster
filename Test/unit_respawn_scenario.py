@@ -173,13 +173,22 @@ class Case:
         return ok
 
     def listed(self, origin: str) -> dict:
-        return wait_until(
-            lambda: (p := wa_point(self.bench, self.room))
-            and p["Origin"] == origin
-            and p,
-            30,
-            f"{self.name}: the World Authority lists the room as {origin}",
-        )
+        """The World Authority's point for the room; a failed check (and an empty point) when it never lists it, and
+        the case goes on: before SE-2911 no unit room was listed, and the respawn hung.
+        """
+        try:
+            return wait_until(
+                lambda: (p := wa_point(self.bench, self.room))
+                and p["Origin"] == origin
+                and p,
+                30,
+                f"{self.name}: the World Authority lists the room as {origin}",
+            )
+        except Exception as exception:  # noqa: BLE001
+            self.check(
+                f"the World Authority lists the room as {origin}", False, str(exception)
+            )
+            return {}
 
     def request(self) -> float:
         started = time.monotonic()
@@ -203,7 +212,14 @@ class Case:
         try:
             p = wait_until(alive, 60, f"{self.name}: the player is alive on node-2")
         except Exception as exception:  # noqa: BLE001
-            self.check("the player is alive on node-2", False, str(exception))
+            pending = node(
+                self.bench, N2, f"/unit-respawn-test-pending?steamId={self.steam}"
+            )["pending"]
+            self.check(
+                "the player is alive on node-2",
+                False,
+                f"{exception}; still pending: {pending}",
+            )
             return
         seconds = time.monotonic() - started
         self.bench.record(f"{self.name}-respawn", {"seconds": seconds, "player": p})
@@ -259,7 +275,7 @@ def case_offline(bench, case: Case) -> None:
 
 def case_elsewhere(bench, case: Case) -> None:
     point = case.listed(f"unit:{case.grid}")
-    case.check("the room is working", point["Working"], json.dumps(point))
+    case.check("the room is working", point.get("Working", False), json.dumps(point))
     ghost = station(bench, N2, case.grid)
     local = node(bench, N2, f"/unit-respawn-test-local?identityId={case.identity}")
     bench.record("elsewhere-node2-before", {"station": ghost, "local": local})
