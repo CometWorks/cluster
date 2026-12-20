@@ -77,7 +77,10 @@ def spawn(bench, name: str, x: float, rotor: bool) -> int:
 
 def identity(bench, name: str, steam: int) -> int:
     return node(
-        bench, name, f"/bot-ship-test-identity?name=convert{steam}&steamId={steam}", "POST"
+        bench,
+        name,
+        f"/bot-ship-test-identity?name=convert{steam}&steamId={steam}",
+        "POST",
     )["identityId"]
 
 
@@ -149,7 +152,9 @@ def stamp_format_1(registry) -> None:
     """The first converter's stamp, on a world whose only unit was made at runtime."""
     db = sqlite3.connect(registry / "registry.db")
     try:
-        db.execute("insert or replace into state(k, v) values ('UnitFormat', ?)", (b"1",))
+        db.execute(
+            "insert or replace into state(k, v) values ('UnitFormat', ?)", (b"1",)
+        )
         db.commit()
         db.execute("pragma wal_checkpoint(truncate)")
     finally:
@@ -170,9 +175,12 @@ def scenario(bench) -> None:
     aboard = person(bench, N1, 20000.0, 30.0, 76561190000029442)
     lone = person(bench, N2, 60000.0, 0.0, 76561190000029443)
     body = person(bench, N2, 40000.0, 20.0, 76561190000029444)
-    bench.check(
+    wait_until(
+        lambda: node(bench, N2, f"/convert-test-kill?entity={body}", "POST").get(
+            "dead"
+        ),
+        15,
         "the body dies",
-        node(bench, N2, f"/convert-test-kill?entity={body}", "POST").get("dead"),
     )
     ore(bench, N1, 20000.0, 40.0)
     ore(bench, N1, -40000.0)
@@ -183,7 +191,9 @@ def scenario(bench) -> None:
     wait_until(lambda: (r := row(bench, old)) and r, 30, "the unit has a row")
     time.sleep(5)
     bench.cluster.post(f"/registry/units/unload?unit={old}")
-    wait_until(lambda: row(bench, old)["Offline"], 120, "the format 1 unit goes offline")
+    wait_until(
+        lambda: row(bench, old)["Offline"], 120, "the format 1 unit goes offline"
+    )
     ore(bench, N2, 45000.0, 30.0)
     bench.record(
         "spawned",
@@ -229,13 +239,14 @@ def scenario(bench) -> None:
     )
     bench.record("convert-counts", counts)
     lines = [
-        json.loads(line)
-        for line in (work / "out/units.jsonl").read_text().splitlines()
+        json.loads(line) for line in (work / "out/units.jsonl").read_text().splitlines()
     ]
     units = {line["unit"]: line for line in lines}
     characters = {
         c["Entity"]: c
-        for c in map(json.loads, (work / "out/characters.jsonl").read_text().splitlines())
+        for c in map(
+            json.loads, (work / "out/characters.jsonl").read_text().splitlines()
+        )
     }
     bench.check(
         "seated: the lounge is a unit and its pilot a seated character of it",
@@ -266,10 +277,13 @@ def scenario(bench) -> None:
     bench.check(
         "loose: the bag, the near ore and the far ore ride, nothing is dropped",
         len(plain_members) >= 3  # the station, the body and the bag
-        and len(units.get(rotor, {}).get("members", [])) >= 4  # two grids, the person, the ore
+        and len(units.get(rotor, {}).get("members", []))
+        >= 4  # two grids, the person, the ore
         and counts["looseRiding"] >= 6  # the person, the body, the bag, three ores
         and counts["dropped"] == {},
-        json.dumps({k: counts[k] for k in ("looseRiding", "looseRidingGap", "dropped")}),
+        json.dumps(
+            {k: counts[k] for k in ("looseRiding", "looseRidingGap", "dropped")}
+        ),
     )
     bench.check(
         "format 1: the existing unit takes the ore beside it, whole, and nothing else of it changes",

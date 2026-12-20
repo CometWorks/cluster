@@ -9,7 +9,7 @@ internal static class ConvertTestRoutes
 {
     public static void Register()
     {
-        // POST /convert-test-kill?entity= - the character on this node dies where it is; its body stays
+        // POST /convert-test-kill?entity= - the character on this node dies where it is (dead: true once it has); its body stays
         TestRoutes.Add(
             "POST",
             "/convert-test-kill",
@@ -28,12 +28,18 @@ internal static class ConvertTestRoutes
                             throw new System.InvalidOperationException(
                                 $"Character {id} is not on this node"
                             );
-                        character.DoDamage(
-                            1000f,
-                            VRage.Utils.MyStringHash.GetOrCompute("Suicide"),
-                            updateSync: true,
-                            id
-                        );
+                        // Kill, not DoDamage: a creative world's uncontrolled body takes no damage. The death
+                        // lands after the frame's simulation, so the caller asks again until dead is true.
+                        if (!character.IsDead)
+                            character.Kill(
+                                sync: true,
+                                new VRage.Game.ModAPI.MyDamageInformation(
+                                    false,
+                                    1000f,
+                                    VRage.Utils.MyStringHash.GetOrCompute("Suicide"),
+                                    id
+                                )
+                            );
                         return new { dead = character.IsDead };
                     })
                 );
