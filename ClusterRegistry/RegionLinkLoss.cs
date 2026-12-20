@@ -14,7 +14,8 @@ namespace ClusterRegistry;
 internal sealed partial class GatewayRegistry
 {
     /// <summary>
-    /// The region hosts (hosts-file names, as nodes report them in <c>Host</c>) and their hold windows in seconds: the
+    /// The region hosts (hosts-file names, as nodes report them in <c>Host</c>; Quasar host ids, as the slots name them,
+    /// in a managed deployment: <see cref="HostOfRow"/>) and their hold windows in seconds: the
     /// region relays' hosts with their <c>holdSeconds</c>, and <c>CLUSTER_REGION_LINK_HOSTS</c>. Empty: no link-loss hold.
     /// </summary>
     internal IReadOnlyDictionary<string, double> RegionLinkHosts { get; set; } =
@@ -122,7 +123,7 @@ internal sealed partial class GatewayRegistry
     private bool LinkLossHeld(NodeRegistration node, DateTimeOffset now)
     {
         if (
-            node.Host is not { } host
+            HostOfRow(node) is not { } host
             || !RegionLinkHosts.TryGetValue(host, out double hold)
             || node.State is not (NodeState.Active or NodeState.Closed)
         )
@@ -166,7 +167,7 @@ internal sealed partial class GatewayRegistry
         if (
             _state.Nodes.Values.Any(x =>
                 x.State is NodeState.Active or NodeState.Closed
-                && string.Equals(x.Host, host, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(HostOfRow(x), host, StringComparison.OrdinalIgnoreCase)
                 && x.LeaseExpires - _leaseTtl > now - _leaseTtl / 2
             )
         )
@@ -257,12 +258,13 @@ internal sealed partial class GatewayRegistry
         PartitionOwnership owner,
         DateTimeOffset now
     ) =>
-        IsRegionHost(holder.Host)
+        HostOfRow(holder) is { } host
+        && IsRegionHost(host)
         && holder.State is NodeState.Active or NodeState.Closed
         && holder.LeaseExpires > now
         && (
             now < owner.LeaseExpires + _leaseTtl
-            || _state.LinkLoss.TryGetValue(holder.Host!, out LinkLossWindow? window)
+            || _state.LinkLoss.TryGetValue(host, out LinkLossWindow? window)
                 && window is { Resumed: { } back, Expired: false }
                 && owner.LeaseExpires <= back
                 && now < back + _leaseTtl
@@ -289,7 +291,7 @@ internal sealed partial class GatewayRegistry
     private void LinkLossHeard(NodeRegistration node, DateTimeOffset now)
     {
         if (
-            node.Host is not { } host
+            HostOfRow(node) is not { } host
             || !_state.LinkLoss.TryGetValue(host, out LinkLossWindow? window)
             || window.Resumed != null
         )
@@ -354,7 +356,8 @@ internal sealed partial class GatewayRegistry
                 )
             );
             return
-                node is { Host: { } host, State: NodeState.Active or NodeState.Closed }
+                node is { State: NodeState.Active or NodeState.Closed }
+                && HostOfRow(node) is { } host
                 && RegionLinkHosts.TryGetValue(host, out double hold)
                 ? TimeSpan.FromSeconds(hold)
                 : null;

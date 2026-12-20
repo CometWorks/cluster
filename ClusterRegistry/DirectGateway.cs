@@ -8416,6 +8416,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     }
                 }
                 string? pause = _registry.MaintenanceId;
+                // SE-2934: the node's region host by the relays' names, its slot's host under Quasar.
+                string? regionHost = _registry.RegionHostOf(node);
                 WorldAuthority authority = _registry.WorldAuthority();
                 double? currentAuthorityMilliseconds = null;
                 lock (_authorityClockLock)
@@ -8462,8 +8464,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         MaintenanceId: pause ?? string.Empty,
                         WaSwap: node.Role == NodeRole.WA && node.Node == _swapClosing,
                         GatewayInstance: GatewayInstanceId,
-                        LinkLossHoldSeconds: _registry.LinkLossHoldSecondsFor(node.Host),
-                        RegionHostHoldSeconds: _registry.RegionHostHoldSecondsFor(node.Host),
+                        LinkLossHoldSeconds: _registry.LinkLossHoldSecondsFor(regionHost),
+                        RegionHostHoldSeconds: _registry.RegionHostHoldSecondsFor(regionHost),
                         RegionFetchShare: RegionFetchShare(
                             _registry.Nodes(),
                             _voxelBehind,
