@@ -265,8 +265,8 @@ A later save of the unit carries no profiles, so the credit applies only to the 
 
 ### Save durability
 
-A unit's auto-save is committed to `registry.db` before the owner's post is answered, a node on another host keeps a
-copy of every unit's save, and a clean stop writes a final save of each unit before its node reports Empty. See
+A unit's auto-save is committed to `registry.db` before the owner's post is answered, every host keeps copies of every unit's save
+(the newest 10, loaded from when they hold the current save), and a clean stop writes a final save of each unit before its node reports Empty. See
 `Docs/Gateway/StateDurability.md`, "Unit saves".
 
 ## Respawning in a unit
@@ -466,7 +466,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room: placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}` |
 | `POST /registry/units/respawns?node=`, `GET /registry/units/respawns` | Registry | the owner's respawn points of its units (`[{unit, points}]`, points the ClusterRespawnPoint[] JSON), and every unit's points for the World Authority |
 | `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere |
-| `GET /registry/unit-copies/save?unit=&stamp=`, `POST /registry/unit-copies/holders?unit=&stamp=&node=&epoch=&location=` | Registry | SE-2942: the save a node copies (409 once the stamp moved on), and the node's report that it holds the copy: `{kept}` |
+| `GET /registry/unit-copies/next?node=&epoch=`, `GET /registry/unit-copies/save?unit=&stamp=`, `POST /registry/unit-copies/holders?unit=&stamp=&node=&epoch=&location=`, `GET /registry/unit-copies/stamp?unit=` | Registry | SE-2942: the copy a node should make for its host (a replica directive with `Unit`, or `null`), the save it copies (409 once the stamp moved on), its report that it holds the copy (`{kept}`), and the stamp of a unit's save (`{stamp}`), so a node loads from its own copy when that is current |
 
 ## Cost bench
 

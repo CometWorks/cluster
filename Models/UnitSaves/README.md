@@ -10,8 +10,9 @@ state; every `Tick` of the simulation makes a newer one.
 
 Partition saves are covered by `SaveCatalog`. Units do not use that catalogue: their saves are
 rows of the Registry (see `Docs/Gateway/StateDurability.md`, "Unit saves"), so this is a separate,
-smaller model. The copies on another host are left out; they matter only when the Registry host's
-disk is lost, which no model here covers.
+smaller model. The copies every host keeps are left out: a node loads from one only when it is the
+Registry's current save, so they change no outcome the model checks, and the loss of the Registry
+host's disk is covered by no model here.
 
 ## Properties
 

@@ -491,16 +491,24 @@ What makes the rows as durable as partition saves were:
   a node's 4 saves a second cost about two commits. A save the owner was told is kept survives a
   Registry crash. Before this change the answer came at once and the row waited for the next
   persist interval (60 s), so a crash rolled the unit back past an acknowledged save.
-- **A copy on another host.** A live node on another host than the Registry copies each unit's
-  current save into `unit-copies/U-<unit>-<stamp>.json` of its data folder, through the replica
-  channel (a third directive kind beside partition and global saves; `GET
-  /registry/unit-copies/save`, `POST /registry/unit-copies/holders`). The copies have their own
-  budget, `CLUSTER_UNIT_COPY_BYTES_PER_SECOND` (2 MiB/s by default, which copies the whole
-  converted world in under two minutes). A node keeps only the newest copy per unit. A copy counts
-  while its node's row is there and not Dead. Readiness reports a unit without a save as a missing
-  artifact and a save without a counted copy as the risk `unitSingleCopy`. After the loss of the
-  Registry host, `ClusterRegistry --import-unit-copies REGISTRY_DIR COPY_DIR...` puts copies newer
-  than the restored registry's saves back, after checking each body's SHA-256.
+- **A copy on every host.** Every host that runs regular nodes keeps a copy of every unit's current
+  save, so a unit loads quickly on any host and the saves outlive the Registry host. A node asks
+  `GET /registry/unit-copies/next` for the save its host lacks, reads it (`GET
+  /registry/unit-copies/save`), checks its SHA-256, writes it to `unit-copies/U-<unit>-<stamp>.json`
+  and reports it (`POST /registry/unit-copies/holders`). With the host save store the folder is
+  `<runRoot>/unit-copies/<host>`, shared by the host's nodes; without it, the node's
+  `<dataRoot>/cluster/unit-copies`. Each folder keeps the newest 10 copies per unit, so the cluster
+  holds up to 10 saves of a unit beside the Registry's newest one. These are not backups: Grid
+  Backups and the cluster backups stay what they are. A node that resumes a unit first asks
+  `GET /registry/unit-copies/stamp` and loads from its own copy when that is the current save.
+  The copies use spare capacity only. Each host has its own budget,
+  `CLUSTER_UNIT_COPY_BYTES_PER_SECOND` (1 MiB/s by default, which copies the whole converted world
+  in under four minutes), a node in a unit flip is handed none, and a node whose simulation ratio
+  is under 0.9 asks for none. A copy counts while its node's row is there and not Dead. Readiness
+  reports a unit without a save as a missing artifact and a save that some host lacks as the risk
+  `unitCopiesBehind`. After the loss of the Registry host,
+  `ClusterRegistry --import-unit-copies REGISTRY_DIR COPY_DIR...` puts the newest copies that are
+  newer than the restored registry's saves back, after checking each body's SHA-256.
 - **Final saves at a clean stop.** A Closed node writes a durable save of every unit it simulates
   and closes their grids before it reports Empty. `ShutdownDirtyState` lists a unit as `unit:N`
   until its owner has saved it at its current epoch after the stop began. The clean-shutdown
