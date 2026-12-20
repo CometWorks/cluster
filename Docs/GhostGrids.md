@@ -413,7 +413,9 @@ and readiness are the partition's. `Models/GhostFlip/UnitLifecycle.tla` checks t
    save of the old grouping at a clean stop) refuses the whole request, and the node plans again from what it holds.
    Every committed regroup records its lineage: for each unit it created, changed or ended, the regroup's stamp
    and the units whose grids the unit's save now holds, with their stamps (`GET /registry/units/lineage`). An import
-   of host save copies follows it through merges and splits. Entries are kept 30 days.
+   of host save copies follows it through merges and splits. Entries are kept 30 days. The unit's newest entry is
+   also on its save (`UnitSave.Lineage`), and every later save carries it on, so the host copies hold it: an
+   import from a restored backup reads the regroups the backup missed from the copies themselves.
 4. A pending grant on a unit the pass would change is given back first. A unit that is docked to grids it doesn't
    count, or whose root grid is gone, doesn't flip until a pass has regrouped it.
 5. An ended row leaves a tombstone (`UnitsEnded`) with the next epoch, so a later row for the same id never reuses
