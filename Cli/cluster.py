@@ -1517,7 +1517,8 @@ class Cluster:
 
     def _node_env(self, node: NodeSpec, standalone: bool = False) -> dict[str, str]:
         env = {
-            **os.environ,
+            # SE-2104: a node never logs on to Steam (Direct Transport), so it gets no Steam login token.
+            **{key: value for key, value in os.environ.items() if key != "CLUSTER_STEAM_LOGIN_TOKEN"},
             **CRASH_ENV,
             "DOTNET_DbgMiniDumpName": str(self.config.dumps / f"{node.node_id}.%p.dmp"),
             "CLUSTER_JOIN_TOKEN": JOIN_TOKEN,

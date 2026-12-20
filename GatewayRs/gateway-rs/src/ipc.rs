@@ -573,8 +573,9 @@ pub struct NodeControl<'a> {
 
 /// `SteamEvent` (Rust -> C#): `ticket` carries the raw EAuthSessionResponse (`response`) and the
 /// licence owner; `ticketRejected` the EBeginAuthSessionResult of a failed BeginAuthSession;
-/// `group` the GSClientGroupStatus answer.
-#[derive(Debug, Serialize)]
+/// `group` the GSClientGroupStatus answer; `logon` (SE-2104, client 0) a change of the GameServer's
+/// Steam logon.
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SteamEvent {
     pub kind: &'static str,
@@ -588,6 +589,9 @@ pub struct SteamEvent {
     /// SE-1158: on an OK `ticket`, the DLC app ids the player has no licence for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub missing_dlcs: Option<Vec<u32>>,
+    /// SE-2104: on `logon` (client 0), the GameServer's logon state (steam::Logon::json).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logon: Option<serde_json::Value>,
 }
 
 // ------------------------------------------------------------------ the connection
