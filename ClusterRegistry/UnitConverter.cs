@@ -199,7 +199,13 @@ internal sealed partial class GatewayRegistry
                     // SE-2940: to-units keeps a body far from every unit as its client's row only when a home names it.
                     homes = Clients(state).Values.Select(x => new { x.Identity, x.Entity }),
                     // SE-2940: the bodies alone the Registry holds go through the same carrier rule.
-                    bodies = state.CharacterSaves.Values.Select(x => new { x.Body, x.At }),
+                    // Only the ones still alone: a body that sat down since keeps a stale save, and is in its seat.
+                    bodies = state
+                        .CharacterSaves.Where(x =>
+                            state.CharacterUnits.GetValueOrDefault(x.Key) is not { } row
+                            || row.Carrier == 0 && row.Character == x.Value.Character
+                        )
+                        .Select(x => new { x.Value.Body, x.Value.At }),
                     problems,
                 },
                 new JsonSerializerOptions { WriteIndented = true }

@@ -225,6 +225,17 @@ internal static class ToUnits
             );
         }
 
+        var seen = loose
+            .Select(x => x.Entity.EntityId)
+            .Concat(
+                groups
+                    .SelectMany(group => group.Grids)
+                    .Concat(units.SelectMany(unit => unit.Grids))
+                    .SelectMany(grid => grid.CubeBlocks.OfType<MyObjectBuilder_Cockpit>())
+                    .Where(seat => seat.Pilot != null)
+                    .Select(seat => seat.Pilot.EntityId)
+            )
+            .ToHashSet();
         // The Registry's bodies alone take the same rule as the bodies in the saves: aboard where they stand on a unit.
         foreach (PlanBody held in plan.Bodies ?? [])
         {
@@ -239,6 +250,9 @@ internal static class ToUnits
                 problems.Add("a body alone of the Registry: unreadable builder");
                 continue;
             }
+            // A body a save also holds (seated, or stale) is taken from there.
+            if (!seen.Add(body.EntityId))
+                continue;
             loose.Add((body, new PlanSave("registry", 0, 0, 0, true, [], null, held.At)));
         }
         foreach (UnitOut unit in units)
@@ -448,6 +462,7 @@ internal static class ToUnits
                         // SE-2943's UnitRow Box, AtRest and Static: the union of the grids' world boxes, meters (min x,
                         // y, z, max x, y, z), whether every grid was saved at rest, whether any grid is static.
                         box = UnitBox(unit.Grids),
+                        gridBoxes = unit.Grids.Select(grid => Round(WorldBox(grid, 0))).ToArray(),
                         atRest = unit.Grids.All(grid => AtRest(grid, plan)),
                         @static = unit.Grids.Any(grid => grid.IsStatic),
                         // SE-2939's UnitRegroupPlanner.FarRiders: a decimeter, sorted.
@@ -616,12 +631,10 @@ internal static class ToUnits
         return (joins, made);
     }
 
-    private static double[] UnitBox(MyObjectBuilder_CubeGrid[] grids)
-    {
-        BoundingBoxD box = grids
-            .Select(grid => WorldBox(grid, 0))
-            .Aggregate((a, b) => a.Include(ref b));
-        return
+    private static double[] UnitBox(MyObjectBuilder_CubeGrid[] grids) =>
+        Round(grids.Select(grid => WorldBox(grid, 0)).Aggregate((a, b) => a.Include(ref b)));
+
+    private static double[] Round(BoundingBoxD box) =>
         [
             Math.Round(box.Min.X, 2),
             Math.Round(box.Min.Y, 2),
@@ -630,7 +643,6 @@ internal static class ToUnits
             Math.Round(box.Max.Y, 2),
             Math.Round(box.Max.Z, 2),
         ];
-    }
 
     private static bool AtRest(MyObjectBuilder_CubeGrid grid, Plan plan) =>
         grid.IsStatic
