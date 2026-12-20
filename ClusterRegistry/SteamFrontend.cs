@@ -20,7 +20,7 @@ namespace ClusterRegistry;
 internal sealed class SteamFrontend : IDisposable
 {
     /// <summary>SE-2104: a Steam game server login token (steamcommunity.com/dev/managegameservers, app 244850).</summary>
-    internal const string SteamLoginTokenVariable = "CLUSTER_STEAM_LOGIN_TOKEN";
+    internal const string SteamLoginTokenVariable = SteamLoginToken.Variable;
 
     private const uint SpaceEngineersAppId = 244850;
 
@@ -89,6 +89,11 @@ internal sealed class SteamFrontend : IDisposable
     /// </summary>
     public Func<IReadOnlyList<(ulong UserId, string Name, bool Steam)>> Players = () => [];
 
+    /// <summary>steamLogon=v1: the logon as the Steam callbacks moved it.</summary>
+    private readonly SteamLogonTracker _logon = new(SteamLoginToken.Value != null);
+
+    public CometWorks.ClusterGateway.AdminContract.V1.SteamLogonStatus Logon => _logon.Snapshot();
+
     public ulong ServerId { get; private set; }
     public bool LoggedOn { get; private set; }
     public bool Secure { get; private set; }
@@ -138,7 +143,11 @@ internal sealed class SteamFrontend : IDisposable
             Callback<SteamServersConnected_t>.CreateGameServer(_ =>
             {
                 LoggedOn = true;
-                Console.WriteLine($"Steam GameServer connected as {SteamGameServer.GetSteamID()}");
+                ulong serverId = (ulong)SteamGameServer.GetSteamID();
+                _logon.Connected(serverId);
+                Console.WriteLine(
+                    $"Steam GameServer connected as {serverId} ({_logon.ModeName} logon)"
+                );
                 // As MySteamInventoryServer: the item definitions name the skin each inventory item is (SE-1158).
                 // Asked before the logon, Steam sent them only with the first inventory blob, too late for it.
                 SteamGameServerInventory.LoadItemDefinitions();
@@ -148,15 +157,20 @@ internal sealed class SteamFrontend : IDisposable
             Callback<SteamServersDisconnected_t>.CreateGameServer(result =>
             {
                 LoggedOn = false;
-                Console.Error.WriteLine("Steam GameServer disconnected: " + result.m_eResult);
+                _logon.Lost((int)result.m_eResult);
+                Console.Error.WriteLine(
+                    $"Steam GameServer disconnected: {SteamLogonTracker.ResultName((int)result.m_eResult)} ({(int)result.m_eResult})"
+                );
             })
         );
         _callbacks.Add(
             Callback<SteamServerConnectFailure_t>.CreateGameServer(result =>
+            {
+                _logon.Failed((int)result.m_eResult, result.m_bStillRetrying);
                 Console.Error.WriteLine(
-                    $"Steam GameServer logon failed: {result.m_eResult} retrying={result.m_bStillRetrying}"
-                )
-            )
+                    $"Steam GameServer logon failed: {SteamLogonTracker.ResultName((int)result.m_eResult)} ({(int)result.m_eResult}) retrying={result.m_bStillRetrying}"
+                );
+            })
         );
         _callbacks.Add(
             Callback<GSPolicyResponse_t>.CreateGameServer(result => Secure = result.m_bSecure != 0)
@@ -179,7 +193,9 @@ internal sealed class SteamFrontend : IDisposable
         SteamGameServer.SetKeyValue("CONSOLE_COMPATIBLE", "0");
         // SE-2104: with a game server login token the GameServer keeps its SteamID across processes, so a Steam client's
         // automatic reconnect after a Gateway swap finds it again; an anonymous logon gets a new one every time.
-        if (Environment.GetEnvironmentVariable(SteamLoginTokenVariable) is { Length: > 0 } token)
+        // Only the mode is ever logged, never the token.
+        Console.WriteLine($"Steam GameServer logging on ({_logon.ModeName} logon)");
+        if (SteamLoginToken.Value is { } token)
             SteamGameServer.LogOn(token);
         else
             SteamGameServer.LogOnAnonymous();
@@ -200,7 +216,9 @@ internal sealed class SteamFrontend : IDisposable
                 + $" secure {Secure}, tags '{_admission.GameTags(_version, _acceptAllTag)}'"
         );
         if (ServerId == 0)
-            throw new InvalidOperationException("Steam GameServer did not obtain an identity");
+            throw new InvalidOperationException(
+                "Steam GameServer did not obtain an identity: " + _logon.Describe()
+            );
     }
 
     public void Dispose()
@@ -357,6 +375,7 @@ internal sealed class SteamFrontend : IDisposable
             worldName = _admission.Settings.WorldName,
             maxPlayers = _admission.Settings.MemberLimit,
             tags = _admission.GameTags(_version, _acceptAllTag),
+            logon = SteamLogonTracker.Wire(_logon.Snapshot()),
         };
 
     private void PumpLoop()
