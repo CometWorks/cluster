@@ -27,6 +27,7 @@ internal static partial class GhostGrids
         public MyObjectBuilder_EntityBase[] Loose;
         public long Stamp;
         public long Wall;
+        public string PluginStates;
 
         /// <summary>0 not kept yet, 1 kept, 2 given up (the node no longer owns the unit at that epoch).</summary>
         public int Done;
@@ -155,13 +156,17 @@ internal static partial class GhostGrids
             if (builders.Length == 0)
                 continue;
             MyObjectBuilder_EntityBase[] loose = CaptureLoose(unit);
+            var gridIds = PluginHandoverService.Grids(grids);
+            string pluginStates = PluginHandoverService.Leaving(gridIds);
             CloseWithPilots(grids);
+            PluginHandoverService.Left(gridIds);
             CloseLoose(unit);
             UnitService.SetUnitGrids(unit, Array.Empty<long>());
             FinalSaves[unit] = new FinalSave
             {
                 Epoch = epoch,
                 Builders = builders,
+                PluginStates = pluginStates,
                 Loose = loose,
                 Stamp = NextStamp(),
                 Wall = DateTime.UtcNow.Ticks,
@@ -207,7 +212,8 @@ internal static partial class GhostGrids
                     Volatile.Write(ref final.Done, 2);
                 Volatile.Write(ref final.Writing, 0);
             },
-            loose: final.Loose
+            loose: final.Loose,
+            pluginStates: final.PluginStates ?? "{}"
         );
     }
 }

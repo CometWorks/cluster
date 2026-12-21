@@ -1573,7 +1573,7 @@ internal static partial class ShipStorageService
     /// </summary>
     internal static readonly IPluginGridHandover CombatHandover = new CombatCooldownHandover();
 
-    private sealed class CombatCooldownHandover : IPluginGridHandover
+    private sealed class CombatCooldownHandover : PluginHandoverService.IGridTimer
     {
         public byte[] Leaving(long gridId)
         {

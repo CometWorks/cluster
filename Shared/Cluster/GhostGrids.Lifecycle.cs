@@ -237,6 +237,7 @@ internal static partial class GhostGrids
                 long Epoch,
                 long[] Grids,
                 MyObjectBuilder_EntityBase[] Entities,
+                string PluginStates,
                 long[] From
             )>();
         foreach ((long unit, long[] grids) in plan.Units)
@@ -253,6 +254,7 @@ internal static partial class GhostGrids
                     epochs.TryGetValue(unit, out long epoch) ? epoch : 0,
                     grids,
                     entities.ToArray(),
+                    PluginHandoverService.Checkpoint(grids),
                     UnitRegroupPlanner.SourcesOf(grids, label)
                 )
             );
@@ -383,6 +385,7 @@ internal static partial class GhostGrids
             long Epoch,
             long[] Grids,
             MyObjectBuilder_EntityBase[] Entities,
+            string PluginStates,
             long[] From
         )> parts,
         Dictionary<long, long> epochs,
@@ -404,7 +407,12 @@ internal static partial class GhostGrids
                         WallTicks = wall,
                         Grids = part.Entities.Length,
                         Body = Convert.ToBase64String(
-                            Zip(PartitionSaveFile.SerializeEntities(part.Entities.ToList()))
+                            Zip(
+                                PartitionSaveFile.SerializeEntities(
+                                    part.Entities.ToList(),
+                                    part.PluginStates
+                                )
+                            )
                         ),
                         part.From,
                     })
@@ -466,6 +474,7 @@ internal static partial class GhostGrids
             long Epoch,
             long[] Grids,
             MyObjectBuilder_EntityBase[] Entities,
+            string PluginStates,
             long[] From
         )> parts,
         Dictionary<long, long> created,

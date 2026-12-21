@@ -56,6 +56,7 @@ internal static partial class GhostGrids
         public long StoppedMs;
         public Dictionary<long, GridState> Baseline;
         public long BaseStamp;
+        public string PluginStates;
         public int Saved;
         public int Started;
         public int EndAnswered;
@@ -234,7 +235,8 @@ internal static partial class GhostGrids
                     stopped.Builders,
                     stopped.Stamp,
                     stopped.WallTicks,
-                    kept => OnStopSaved(stopped, kept)
+                    kept => OnStopSaved(stopped, kept),
+                    pluginStates: stopped.PluginStates
                 );
             }
             if (
@@ -372,6 +374,8 @@ internal static partial class GhostGrids
                 }
         StopShadow(flip.Unit);
         List<MyCubeGrid> grids = UnitGrids(flip.Unit);
+        string pluginStates =
+            PluginHandoverService.Leaving(PluginHandoverService.Grids(grids)) ?? "{}";
         // SE-2861: the bodies aboard go with the final state, and their clients follow once the target started.
         CharacterUnits.AtStop(flip.Unit, flip.Target, flip.Grant, grids);
         // SE-2916: the grids stay as ghosts of the target, so this node's clients see no removal.
@@ -385,6 +389,7 @@ internal static partial class GhostGrids
             Grant = flip.Grant,
             Target = flip.Target,
             Builders = builders,
+            PluginStates = pluginStates,
             Stamp = stamp,
             WallTicks = DateTime.UtcNow.Ticks,
             StoppedMs = nowMs,
@@ -414,7 +419,8 @@ internal static partial class GhostGrids
                 builders,
                 stamp,
                 stopped.WallTicks,
-                kept => OnStopSaved(stopped, kept)
+                kept => OnStopSaved(stopped, kept),
+                pluginStates: stopped.PluginStates
             );
         stopped.NextEndMs = nowMs;
     }
@@ -448,7 +454,8 @@ internal static partial class GhostGrids
                     stopped.BaseStamp,
                     grids,
                     stopped.Baseline,
-                    end: true
+                    end: true,
+                    pluginStates: stopped.PluginStates
                 );
                 UnitFaults.LinkDelay();
                 string control = SpawnDirectorService.ResolveNodeControl(stopped.Target).Control;
@@ -511,6 +518,7 @@ internal static partial class GhostGrids
     {
         if (!StoppedUnits.TryRemove(unit, out StoppedUnit stopped))
             return;
+        PluginHandoverService.Left(stopped.Builders.Select(grid => grid.EntityId));
         UnitService.SetUnitGrids(unit, Array.Empty<long>());
         Log("unit " + unit + ": the final state is dropped, " + why);
         // The node shows the unit as the new owner simulates it: SE-2916, with the ghosts its grids became at T.
@@ -577,6 +585,7 @@ internal static partial class GhostGrids
                 "its shadow at the end marker",
                 steady
             );
+        PluginHandoverService.Arrived(builders.Select(grid => grid.EntityId), shadow.PluginStates);
         Interlocked.Increment(ref m_flipStarts);
     }
 
@@ -640,8 +649,9 @@ internal static partial class GhostGrids
                 MyObjectBuilder_CubeGrid[] Builders,
                 long Stamp,
                 byte[] Profiles,
-                VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose
-            ) saved = (null, 0, null, null);
+                VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose,
+                string PluginStates
+            ) saved = (null, 0, null, null, null);
             object wake = null;
             try
             {
@@ -681,11 +691,14 @@ internal static partial class GhostGrids
                 MyObjectBuilder_CubeGrid[] builders;
                 long stamp;
                 VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] loose = null;
+                bool resumedParked = false;
+                string pluginStates = null;
                 bool copy = true;
                 if (saved.Stamp > Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp))
                 {
                     (from, builders, stamp) = ("the auto-save", saved.Builders, saved.Stamp);
                     loose = saved.Loose;
+                    pluginStates = saved.PluginStates;
                     if (wake != null)
                         try
                         {
@@ -719,6 +732,7 @@ internal static partial class GhostGrids
                 {
                     (from, builders, stamp) = ("its parked state", parkedBuilders, parkedStamp);
                     loose = parkedLoose;
+                    resumedParked = true;
                 }
                 else if (
                     ownStamp >= shadowStamp
@@ -732,6 +746,7 @@ internal static partial class GhostGrids
                         held.Grids.Values.Select(Assemble).ToArray(),
                         held.Stamp
                     );
+                    pluginStates = held.PluginStates;
                     copy = false;
                 }
                 else
@@ -743,13 +758,22 @@ internal static partial class GhostGrids
                     );
                     return;
                 }
-                StoppedUnits.TryRemove(unit, out _);
+                StoppedUnits.TryRemove(unit, out StoppedUnit returning);
                 // SE-2939: the clean-ups of a partition recovery, for a copy that may be older than the node's world.
                 if (copy && LifecycleOn)
                     builders = CleanResume(unit, builders);
                 Materialize(unit, builders, stamp, from);
                 if (LifecycleOn)
                     BuildLoose(unit, loose);
+                if (returning != null)
+                    PluginHandoverService.Stayed(returning.Builders.Select(grid => grid.EntityId));
+                else if (resumedParked)
+                    PluginHandoverService.Stayed(builders.Select(grid => grid.EntityId));
+                else if (pluginStates != null)
+                    PluginHandoverService.Arrived(
+                        builders.Select(grid => grid.EntityId),
+                        pluginStates
+                    );
                 Interlocked.Increment(ref m_unitResumes);
             });
         });
@@ -760,20 +784,22 @@ internal static partial class GhostGrids
         MyObjectBuilder_CubeGrid[] Builders,
         long Stamp,
         byte[] Profiles,
-        VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose
+        VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose,
+        string PluginStates
     ) FetchUnitSave(long unit)
     {
         // SE-2942: the current save from this host's copy, when it holds one.
         if (UnitCopies.LocalSave(unit) is { } local)
         {
             var saved = PartitionSaveFile
-                .DeserializeEntities(Unzip(local.Body), local.Grids)
+                .DeserializeEntities(Unzip(local.Body), local.Grids, out string localPlugins)
                 .ToArray();
             return (
                 saved.OfType<MyObjectBuilder_CubeGrid>().ToArray(),
                 local.Stamp,
                 local.Profiles,
-                saved.Where(entity => entity is not MyObjectBuilder_CubeGrid).ToArray()
+                saved.Where(entity => entity is not MyObjectBuilder_CubeGrid).ToArray(),
+                localPlugins
             );
         }
         string gateway = Environment
@@ -786,7 +812,7 @@ internal static partial class GhostGrids
             .GetAwaiter()
             .GetResult();
         if ((int)response.StatusCode == 404)
-            return (null, 0, null, null);
+            return (null, 0, null, null, null);
         response.EnsureSuccessStatusCode();
         byte[] body = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
         long stamp = long.Parse(
@@ -806,11 +832,13 @@ internal static partial class GhostGrids
         int grids = response.Headers.TryGetValues("X-Unit-Grids", out IEnumerable<string> counts)
             ? int.Parse(counts.First(), CultureInfo.InvariantCulture)
             : 1;
-        var entities = PartitionSaveFile.DeserializeEntities(Unzip(body), grids).ToArray();
+        var entities = PartitionSaveFile
+            .DeserializeEntities(Unzip(body), grids, out string plugins)
+            .ToArray();
         MyObjectBuilder_CubeGrid[] builders = entities.OfType<MyObjectBuilder_CubeGrid>().ToArray();
         // SE-2939: the loose entities the unit adopted follow its grids.
         var loose = entities.Where(entity => entity is not MyObjectBuilder_CubeGrid).ToArray();
-        return (builders, stamp, profiles, loose);
+        return (builders, stamp, profiles, loose, plugins);
     }
 
     /// <summary>Game thread: the unit's grids become simulated entities on this node, with the ids they had, in place

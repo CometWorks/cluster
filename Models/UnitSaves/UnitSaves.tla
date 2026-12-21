@@ -109,6 +109,8 @@ Tick ==
 \* nothing is on its way, when the unit's epoch moved on since (FinalUnitStep.Decide's Resend).
 \* The node sends one save of a unit at a time and waits for its answer (GhostGrids.Saving, and the
 \* final save's Writing): a save the Registry holds for the group commit is still on its way.
+\* The version includes the built-in grid timers. Final saves also contain the plugin
+\* handover hints captured before close. A resend carries the same saved bytes.
 Send ==
     /\ sim # "none" /\ inflight = 0 /\ waiting = 0 /\ Reach
     /\ \/ state > believed
