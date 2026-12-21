@@ -184,6 +184,9 @@ def setup(run: Run) -> bool:
 
 def case_region(run: Run) -> None:
     bench = run.bench
+    # With the confirm and dwell cut to seconds the region tier can move the ship right after the join, before the
+    # baseline below: count the Gateway's lines from here on (its log stamps local HH:MM:SS).
+    since = time.strftime("%H:%M:%S")
     run.join(SHIP_CLIENT, run.far_relay)
     row = wait_until(lambda: (r := run.row(SHIP_CLIENT)).get("Carrier") and r.get("Node") and not r.get("Transit") and r,
                      120, "client 1's row names its ship and node")
@@ -198,9 +201,7 @@ def case_region(run: Run) -> None:
         run.pin(run.ship, run.active(multiregion.MAIN_REGION)[0], "the ship on the home node")
     home = run.owner(run.ship)
     asked = time.time()
-    moves_before = len(_lines(bench, "gateway", rf"Region move: unit {run.ship} "))
     back = rf"Unit placement: unit {run.ship} granted to {home} "
-    back_before = len(_lines(bench, "gateway", back))
 
     def moved():
         owner = run.owner(run.ship)
@@ -215,8 +216,9 @@ def case_region(run: Run) -> None:
     time.sleep(45)
     held = moved()
     line = _lines(bench, "gateway", rf"Region move: unit {run.ship} with client\(s\) {SHIP_CLIENT}\b")
-    moves = _lines(bench, "gateway", rf"Region move: unit {run.ship} ")[moves_before:]
-    backs = _lines(bench, "gateway", back)[back_before:]
+    moves = [m for m in _lines(bench, "gateway", rf"Region move: unit {run.ship} ") if m[:8] >= since]
+    after_pin = time.strftime("%H:%M:%S", time.localtime(asked))
+    backs = [b for b in _lines(bench, "gateway", back) if b[:8] >= after_pin]
     bench.check("region: the ship and client 1 moved from the home node to a far node",
                 bool(target), json.dumps({"from": home, "to": target, "row": run.row(SHIP_CLIENT),
                                           "seconds": run.timings["region.shipMovedS"]}))
