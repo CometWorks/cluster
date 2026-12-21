@@ -1,7 +1,9 @@
 # Offline wake implementation draft (SE-346 / SE-347)
 
-> Historical: describes the partition code removed in SE-2946 (last commit f8be0742). Offline units use the same
-> compensation model (`Shared/Cluster/Offline`); see [GhostGrids.md, "Offline units"](GhostGrids.md#offline-units).
+> This document describes the partition code and the offline compensation dry-run tool at
+> `f8be0742`. [SE-2946](https://tasks.cometworks.se/tasks/SE-2946) removed both dry-run endpoints
+> and the tool. Offline units use the same compensation model in `Shared/Cluster/Offline`.
+> See [Offline units](GhostGrids.md#offline-units).
 
 The pinned fuel model preserves a native zero Tier1 countdown as inactive. Only a
 positive scheduled countdown may transition a reactor to Tier2. This fixes the six
