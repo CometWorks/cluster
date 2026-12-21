@@ -98,7 +98,6 @@ public static class ClusterNet
     public enum ControlAccess
     {
         Open,
-        Grant,
         JoinOrAdmin,
         Admin,
     }
@@ -107,7 +106,7 @@ public static class ClusterNet
     /// What a node control request must present. Requests that arrived on the loopback prefix stay open, as every
     /// request was before T-0321 on a loopback-bound node. A request on the LAN prefix needs a credential - whichever
     /// host it came from, because a node always dials a peer's ADVERTISED address, so two nodes of one host
-    /// authenticate each other too. Grant routes carry a one-time registry grant, validated separately.
+    /// authenticate each other too.
     /// </summary>
     public static ControlAccess NodeControlAccess(
         bool arrivedOnLoopback,
@@ -116,15 +115,10 @@ public static class ClusterNet
         string method
     )
     {
-        if (IsGrantRoute(path))
-            return ControlAccess.Grant;
         if (!authConfigured || arrivedOnLoopback)
             return ControlAccess.Open;
         return IsPeerRoute(path, method) ? ControlAccess.JoinOrAdmin : ControlAccess.Admin;
     }
-
-    public static bool IsGrantRoute(string path) =>
-        path.EndsWith("/save-file", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The node-to-node routes (CHANNELS.md N2-N12, and the gateway's C5 forward): the join token opens them.</summary>
     public static bool IsPeerRoute(string path, string method)
@@ -287,8 +281,6 @@ public static class ClusterNet
                 return "R2";
             if (p == "/registry/handover-config")
                 return "R3";
-            if (p == "/registry/grants/validate")
-                return "R9";
             if (p.StartsWith("/registry/plugins", StringComparison.Ordinal))
                 return "R8";
             if (p.StartsWith("/registry/character-", StringComparison.Ordinal))
@@ -318,8 +310,6 @@ public static class ClusterNet
         string route = Route(p);
         if (fromNode)
         {
-            if (route == "save-file")
-                return "N1";
             if (route == "global-save-file")
                 return "N2";
             if (route.StartsWith("voxel-journal", StringComparison.Ordinal))

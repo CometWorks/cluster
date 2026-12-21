@@ -303,7 +303,7 @@ internal static partial class SelfTest
         ("host-store-install", TestHostStoreInstall),
         ("host-store-globals", TestHostStoreGlobals),
         ("host-store-mode", TestHostStoreMode),
-        ("save-file-worker", TestSaveFileWorker),
+        ("save-file-stream", TestSaveFileStream),
         ("voxel-carry-policy", TestVoxelCarryPolicy),
         ("voxel-compaction", TestVoxelCompaction),
         ("redeliver-policy", TestRedeliverPolicy),

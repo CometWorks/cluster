@@ -92,7 +92,7 @@ internal static partial class SelfTest
         );
 
         // Access matrix. Loopback arrival or no auth configured -> open, as before. LAN arrival -> peer routes take
-        // the join token, everything else the admin token; grant routes keep the registry grant.
+        // the join token, everything else the admin token.
         var access = ClusterNet.ControlAccess.Open;
         foreach (
             (string path, string method, ClusterNet.ControlAccess wanted) in new[]
@@ -121,7 +121,6 @@ internal static partial class SelfTest
                 ("/cluster/voxel-journal/append", "POST", ClusterNet.ControlAccess.JoinOrAdmin),
                 ("/cluster/voxel-journal", "GET", ClusterNet.ControlAccess.JoinOrAdmin),
                 ("/cluster/voxel-journal-tails", "GET", ClusterNet.ControlAccess.JoinOrAdmin),
-                ("/cluster/save-file", "GET", ClusterNet.ControlAccess.Grant),
                 ("/cluster/import", "POST", ClusterNet.ControlAccess.Admin),
                 ("/cluster/diag", "GET", ClusterNet.ControlAccess.Admin),
                 ("/cluster/config", "PUT", ClusterNet.ControlAccess.Admin),
@@ -147,22 +146,13 @@ internal static partial class SelfTest
                 method
             );
             MultiHostCheck(
-                local
-                    == (
-                        wanted == ClusterNet.ControlAccess.Grant
-                            ? ClusterNet.ControlAccess.Grant
-                            : ClusterNet.ControlAccess.Open
-                    ),
+                local == ClusterNet.ControlAccess.Open,
                 S,
                 $"{method} {path} over loopback stays as before, got {local}"
             );
             MultiHostCheck(
                 ClusterNet.NodeControlAccess(false, authConfigured: false, path, method)
-                    == (
-                        wanted == ClusterNet.ControlAccess.Grant
-                            ? ClusterNet.ControlAccess.Grant
-                            : ClusterNet.ControlAccess.Open
-                    ),
+                    == ClusterNet.ControlAccess.Open,
                 S,
                 "no token configured: open"
             );
@@ -1057,8 +1047,6 @@ internal static partial class SelfTest
                 (true, true, "/registry/character-homes", "POST", "R6"),
                 (true, true, "/registry/pull-demands", "POST", "R7"),
                 (true, true, "/registry/plugins/v1", "POST", "R8"),
-                (true, true, "/registry/grants/validate", "POST", "R9"),
-                (false, true, "/cluster/save-file", "GET", "N1"),
                 (false, true, "/cluster/global-save-file", "GET", "N2"),
                 (false, true, "/cluster/voxel-journal/append", "POST", "N5"),
                 (false, true, "/cluster/voxel-journal-tails", "GET", "N5"),

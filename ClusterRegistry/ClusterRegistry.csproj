@@ -47,7 +47,7 @@
     <!-- T-0340: the per-host save store's paths and no-replace install, shared with both plugins. -->
     <Compile Include="../Shared/Cluster/HostSaveStore.cs" Link="Protocol/HostSaveStore.cs" />
     <!-- T-0340 step 5: the save-file worker and streaming, so the listener-latency test runs in the registry self-test. -->
-    <Compile Include="../Shared/Cluster/SaveFileServing.cs" Link="Protocol/SaveFileServing.cs" />
+    <Compile Include="../Shared/Cluster/SaveFileStream.cs" Link="Protocol/SaveFileStream.cs" />
     <!-- T-0324: TCP_NODELAY for the control HttpListener, shared with the node control server. -->
     <Compile Include="../Shared/Cluster/HttpListenerNoDelay.cs" Link="Protocol/HttpListenerNoDelay.cs" />
     <Compile Include="../Shared/Cluster/HttpListenerLengthRequired.cs" Link="Protocol/HttpListenerLengthRequired.cs" />

@@ -218,8 +218,8 @@ A stopped node's registry row stays (Empty, or Dead after a crash) while its dat
 saves, voxel bases and journals. Its own process can no longer serve them, so the rules below apply to both. A Dead
 node's saves are served like a drained node's (T-0348): a save is registered only after its file is written and
 renamed, the file survives the process, and the requester verifies every fetch against the catalogued checksum (a
-torn file is reported corrupt and the next holder is tried; a file that is not on disk is answered `410` by the
-save-file route and reported the same way). Two limits: a Dead node that node control still lists (`Failed`, until
+torn file is reported corrupt and the next holder is tried; a file that is not on disk is refused by the
+global-save-file route and reported the same way). Two limits: a Dead node that node control still lists (`Failed`, until
 its replacement serves) is not treated as stopped yet, and a Dead node's saves count as usable only while a live node
 on its host can serve them.
 
@@ -259,8 +259,8 @@ wrote it, so a node stop invalidates nothing.
   nothing is re-replicated. Lost copies stop counting.
 - **Copy target.** `min(2, hosts planned with serving > 0)`: two hosts on a multi-host cluster, one copy on a single
   host. A node is handed a save only if its own host holds no intact copy. A node stop queues nothing.
-- **Serving.** Any live node of the host serves its store. The node's save-file route runs on two worker threads and
-  streams the file, so the control listener keeps answering during a read.
+- **Serving.** Any live node of the host serves its store. The node's global-save-file route streams the file from
+  disk (`SaveFileStream`) instead of reading it whole into memory first.
 - **Deletes.** A host's pending deletes are handed to one of its live nodes at a time (a 60 s turn). Global saves
   retention released (SE-1346, StateDurability.md) go the same way, for node holders and host holders alike.
 - **A damaged store copy** found by a node on that host is reported corrupt (the host holder); the fetched copy

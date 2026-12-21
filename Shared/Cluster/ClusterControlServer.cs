@@ -2277,7 +2277,7 @@ internal sealed partial class ClusterControlServer
                     throw new InvalidOperationException(
                         "This node does not hold global save " + generation + "/" + sequence
                     );
-                // T-0397: streamed, as the partition save route is (T-0340 step 5). File.ReadAllBytes put every ~290 KB
+                // T-0397: streamed (T-0340 step 5). File.ReadAllBytes put every ~290 KB
                 // global on the large-object heap of the serving process, once per copy: ~1,000-2,800 copies per recycle.
                 using (
                     FileStream body = new FileStream(
@@ -3442,11 +3442,7 @@ internal sealed partial class ClusterControlServer
                 path,
                 context.Request.HttpMethod
             );
-        if (
-            access
-            is ClusterProtocol.ClusterNet.ControlAccess.Open
-                or ClusterProtocol.ClusterNet.ControlAccess.Grant
-        )
+        if (access == ClusterProtocol.ClusterNet.ControlAccess.Open)
             return true;
         string token = ClusterProtocol.ClusterNet.Bearer(context.Request.Headers["Authorization"]);
         bool admin = Authorized(context);
