@@ -7425,7 +7425,16 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 if (!reconnect)
                     _admission.Kick(user);
                 if (_clients.TryGetValue(user, out ClientSession? kicked))
+                {
+                    // SE-2943: a node's rescue of a client whose session is on another node is stale.
+                    string? caller = reconnect ? context.Request.QueryString["node"] : null;
+                    if (RescueFromAnotherNode(kicked, caller))
+                    {
+                        WriteJson(context, 200, new { user, ignored = true });
+                        return;
+                    }
                     ForceReconnect(kicked, reconnect ? cause : "kicked-by-admins");
+                }
                 Console.WriteLine(
                     reconnect
                         ? $"Forced reconnect for user {user} ({cause}); admission cooldown not armed"
