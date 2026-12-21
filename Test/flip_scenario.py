@@ -856,11 +856,18 @@ def offline(bench, name: str, grid: int) -> dict:
 
 def case_offline(bench, case: Case) -> None:
     before = last_runs(bench, N1, case.grid)
+    node(bench, N1, "/test-game-thread-waits", "POST")
     number = unload(bench, case)
     wait_until(
         lambda: row(bench, case.grid)["Offline"],
         60,
         "offline: the Registry takes the unit offline",
+    )
+    waits = node(bench, N1, "/test-game-thread-waits")["kinds"]
+    case.check(
+        "parking does not wait for the accounting clock on the game thread",
+        not waits.get("wa:offline-accounting-clock", {}).get("count", 0),
+        json.dumps(waits),
     )
     r = row(bench, case.grid)
     case.check(

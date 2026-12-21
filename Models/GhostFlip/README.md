@@ -161,7 +161,9 @@ Where the code differs from the model:
   the model has it in the validated configurations (`Withdraw = TRUE`). It has no fairness: placement may never
   withdraw.
 - An offline unit's save also holds its offline profiles, and a load credits the interval offline (Concealment's
-  compensation). The model has no simulated time while offline: `ver` does not move.
+  compensation). `GhostGrids.ParkUnit` waits for `AccountingClock.EnsureFresh` before capture. The wait stutters
+  between `OnUnload` and `ParkSave`; the callback checks the same unload still owns the park. A failed read skips
+  the profiles but still saves the grids. The model has no simulated time while offline: `ver` does not move.
 - Placement (SE-2881, `ClusterRegistry/UnitPlacement.cs`) only takes the model's placement actions: `RegLoad`,
   `RegGrant`, `RegWithdraw` and `RegUnload`, which the model lets happen at any time, so its rule needs no model of
   its own.

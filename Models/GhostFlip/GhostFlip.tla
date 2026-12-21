@@ -511,6 +511,7 @@ OnUnload(m) ==
                    losses, crashes>>
 
 \* The parked owner writes its final state as the group's auto-save.
+\* Fetching the accounting clock can delay ParkSave. A failed read still saves the grids without profiles.
 ParkSave(n) ==
     /\ alive[n] /\ role[n] = "parked" /\ save < ver[n]
     /\ save' = ver[n]
