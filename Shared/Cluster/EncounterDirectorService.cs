@@ -464,6 +464,19 @@ public static class EncounterDirectorService
         return deadlines;
     }
 
+    /// <summary>SE-1921: the encounters among <paramref name="entities"/>, with their deadlines. SE-2946: the offline
+    /// partitions were the caller; kept for an offline unit's capture.</summary>
+    internal static Dictionary<long, long> DeadlinesIn(IEnumerable<MyEntity> entities)
+    {
+        var generator = MySession.Static?.GetComponent<MyGlobalEncountersGenerator>();
+        var deadlines = new Dictionary<long, long>();
+        if (generator != null)
+            foreach (var entity in entities)
+                if (entity.Components.TryGet<MyGlobalEncounterComponent>(out var component))
+                    deadlines[component.EncounterId] = Deadline(generator, component.EncounterId);
+        return deadlines;
+    }
+
     // Vanilla counts the timer down in whole minutes, so the deadline is good to a minute.
     private static long Deadline(MyGlobalEncountersGenerator generator, long id) =>
         generator.m_encountersTimer.TryGetValue(id, out int minutes)
