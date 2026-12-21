@@ -1261,12 +1261,8 @@ internal sealed record UnitReport(
     public const string Parked = "parked";
 }
 
-/// <summary>SE-2881: where a simulated unit is (its grids' bounding sphere) and whether a player sits in it, as its owner
-/// measured it.</summary>
-/// <summary>SE-2881: where a simulated unit is and whether a player sits in it. SE-2899: Fast while the owner measures
-/// it over fast.enterMps (T-0292's rule for partition members). SE-2945: BlockedBy (wire <c>blockedBy</c>) names what
-/// holds the unit on its node, such as a shipyard job whose state lives only in the node's memory; null when nothing
-/// does. Placement then keeps it there (<see cref="DirectGateway.DecideUnit"/>).</summary>
+/// <summary>The owner's placement report for a simulated unit. BlockedBy names a plugin's reason to prevent
+/// idle unload, spread and region balancing. A nearby player can still pull the unit to their node.</summary>
 internal sealed record UnitPlace(
     double X,
     double Y,
