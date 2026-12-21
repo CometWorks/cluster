@@ -225,7 +225,9 @@ Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record 
 1. **Watch.** The viewer fetches `GET /cluster/ghost-snapshot?grid=&detail=` from the source: the grid's builder
    (with its subgrids), gzip'd. Shell detail keeps only the blocks that touch open space outside the grid.
 2. **Install.** The viewer builds the grid with fresh entity ids and no names (a unit's grid keeps the source's,
-   SE-2916), nothing destructible or editable and no pilot, disables the physics of the grid and its children before
+   SE-2916), nothing destructible or editable and no pilot (neither in the cockpit's `Pilot` nor as a child of its
+   hierarchy component, which would build the body with the real body's id: SE-2955), disables the physics of the grid
+   and its children before
    `MyEntities.Add`, and marks it `Save = false`. The orchestrator patches keep the grid and its blocks out of every
    update list. The body still exists, so the client sees
    the same pivot (centre of mass) a real grid has.
@@ -372,6 +374,9 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   units first. An offline unit a joining player is aboard loads the same way when its last node is gone. The load waits until no unit is in a flip, none is left on the lost node, and every serving node has
   sent a heartbeat since the unit owners last changed: the body may have been aboard one of those units after all.
   Without a save the join goes to the default backend and the player gets a fresh body.
+- A session that moves with its body (a flip's follow, a hop, a send) raises no "left" toast on the source and no
+  "joined" toast on the target: the source marks the client leaving at the release, the target arriving at the bind,
+  and `TraversalAnnouncementPatch` drops those announcements for 15 s (T-0179, SE-2946 gap 10).
 - One rule says what is aboard a unit (`CharacterUnits.CarrierOf`): seated in one of its seats, or inside one of its
   grids' boxes grown by 3 m. The flip takes those bodies along, the row names the unit as their carrier, and a unit
   that parks or unloads keeps only those in its save. A logged-off body 20 m from a base is a body alone: it stays in
