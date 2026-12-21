@@ -986,7 +986,7 @@ def _asteroid_and_rebuild(bench, storage: str, size: int, journal: dict) -> None
                    HANDOVER_TIMEOUT), asteroid_hash)
     bench.record("p2-vox-asteroid", {"spawn": spawn, "hash": asteroid_hash})
 
-    # P2-REC-04 tail: the voxel base/journal catalog is rebuilt with the rest of the registry. Compact so a
+    # Registry rebuild tail: the voxel base/journal catalog is rebuilt with the rest of the registry. Compact so a
     # catalogued base exists, land two post-compaction writes so the journal tail sits above the base, drain
     # gracefully, destroy the registry, scan the surviving roots (bases are named by their storage-name.txt
     # manifest since the directory name is a one-way hash; the tail comes from the WA-retained .vjr entries),

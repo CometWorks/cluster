@@ -78,8 +78,8 @@ Gateway's first start.
 
 `--import-unit-copies REGISTRY_DIR COPY_DIR...` puts the unit save copies that are newer than a restored registry
 back into it, after the loss of the Registry host (SE-2942, `Docs/Gateway/StateDurability.md`). `POST
-/registry/rebuild` (P2-REC-04) brings back only the global saves and the voxel catalog of a lost registry; it
-rebuilds no units.
+/registry/rebuild` then brings back the global saves and the voxel catalog; it rebuilds no units. P2-UNIT-REBUILD
+runs both.
 
 ## Versioned admin contract
 

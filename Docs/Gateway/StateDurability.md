@@ -403,7 +403,7 @@ What makes the rows durable:
   out, go to live nodes at a new epoch, which resume from the Registry's row. Because the row was
   committed before its answer, the takeover loses at most what was simulated since that save.
 
-**Losing the Registry host.** `POST /registry/rebuild` (P2-REC-04) refills an empty registry with
+**Losing the Registry host.** `POST /registry/rebuild` refills a registry that has no node with
 the global saves and the voxel catalog from the save headers `MagnetarWorld catalog-scan` reads off
 the surviving node roots (`RegistryRebuild.cs`). It rebuilds no unit: partition save headers in the
 request are ignored, and the units come back from the hosts' copies with `--import-unit-copies`

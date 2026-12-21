@@ -49,7 +49,10 @@ RETIRED.update({
        for scenario in ("P1-MEM-01", "P1-MEM-02", "P1-MEM-03", "P1-MEM-04", "P1-MEM-05", "P1-SAV-07", "P2-SAV-01a")},
     **{scenario: _PARTITIONS_GONE + "it recovered, rolled back, quarantined or rebuilt partition saves. Unit saves "
        "are P2-UNIT-DURABLE. Retired 2026-12-21."
-       for scenario in ("P1-REC-01", "P1-SAV-01", "P1-SAV-05", "P2-REC-02", "P2-REC-03", "P2-REC-04")},
+       for scenario in ("P1-REC-01", "P1-SAV-01", "P1-SAV-05", "P2-REC-02", "P2-REC-03")},
+    "P2-REC-04": _PARTITIONS_GONE + "it rebuilt a lost registry's partition rows from the scanned saves. A lost "
+                 "Registry comes back from the hosts' unit copies and POST /registry/rebuild (global saves and voxel "
+                 "catalogs) in P2-UNIT-REBUILD (SE-2942). Retired 2026-12-21.",
     **{scenario: _PARTITIONS_GONE + "it drove the partition save pipeline (save clock, replica fetch, retention) "
        "through node routes that went with it. Unit saves are P2-UNIT-DURABLE and P2-UNIT-SAVES. Retired 2026-12-21."
        for scenario in ("P1-SAV-03", "P1-SAV-08", "P1-SAV-09")},

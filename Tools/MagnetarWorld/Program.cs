@@ -1987,7 +1987,7 @@ internal static class Tool
 
         static void CatalogScan(string output, string[] mappings)
         {
-            // P2-REC-04: scan surviving node data roots and emit a /registry/rebuild payload built from
+            // Scan surviving node data roots and emit a /registry/rebuild payload built from
             // save headers alone. Unreadable (poison) files are skipped and listed so a lost partition is
             // visible rather than silent. A partition whose newest save's entities all live on in strictly
             // newer saves of other partitions was dissolved by a topology change (merge, drained handover);

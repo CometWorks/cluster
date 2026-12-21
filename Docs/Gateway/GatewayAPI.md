@@ -102,7 +102,7 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   process is refused with 412, and the World Authority then appends its entries since its last registered save again;
   `?droppedThrough=` reports what it no longer held, and a replacement replays nothing after such a hole), `POST /registry/snapshots`(+`/online`),
   `POST /registry/retention`, `GET /registry/deletions`, `POST /registry/deletions/ack`,
-  `POST /registry/checkpoint`, `POST /registry/rebuild` (P2-REC-04: an empty registry gets its global saves and voxel
+  `POST /registry/checkpoint`, `POST /registry/rebuild` (a registry with no node gets its global saves and voxel
   catalog back from the headers `MagnetarWorld catalog-scan` found on the node roots; partition save headers are
   ignored and units are not rebuilt, see `--import-unit-copies` in `ClusterRegistry/README.md`), `GET /registry/replicas`
 - **Clients & world state**: `GET /registry/client-routes`, `GET /registry/pod-placement`, `POST /registry/respawns/switch`,
