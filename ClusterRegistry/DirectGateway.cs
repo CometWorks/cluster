@@ -14389,8 +14389,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 return;
             case ("summon", "POST"):
             {
-                // SE-2911: a respawn at a medical room of the unit; placement brings it to node=.
+                // SE-2911: a respawn at a medical room of the unit; placement brings it to node=. A remote use or pull
+                // names itself in the body (SE-2941), for the log.
                 string node = Required(context, "node");
+                string reason;
+                using (var body = new StreamReader(context.Request.InputStream))
+                    reason = body.ReadToEnd();
                 WriteJson(
                     context,
                     200,
@@ -14398,7 +14402,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     {
                         unit = Unit(),
                         node,
-                        until = SummonUnit(Unit(), node),
+                        until = SummonUnit(Unit(), node, reason),
                     }
                 );
                 return;
