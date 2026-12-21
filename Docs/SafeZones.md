@@ -1,8 +1,7 @@
 # Safe zones of safe zone blocks
 
 A safe zone block's zone is a separate entity. The cluster carries it inside the block's object builder, so it
-moves with the block through handover, partition saves, offline partitions, recovery and a keep-world deploy
-(`BlockSafeZones`). Admin safe zones have no block and are World Authority state (`AdminSafeZones`).
+moves with the block through flips, unit saves, offline units and a keep-world deploy (`BlockSafeZones`). Admin safe zones have no block and are World Authority state (`AdminSafeZones`).
 
 ## What the block's builder carries
 
@@ -30,13 +29,13 @@ resolve yet stays with the zone and its builder, and joins the list when the fac
 `SafeZoneLedgerService` lists every safe zone block whose zone is on, for a plugin that caps them per player or
 faction (Octahedron, SE-2477). A zone is on while its block has one (`SafeZoneEntityId`), activating or waiting for
 power included; admin zones are left out. Each regular node reports its zones once a second, `{i, o, b}` = block,
-owner and builder. The World Authority adds the zones the offline partitions had on at their freeze (the offline row's
-`SafeZones`, from each grid's `sz`) under the origin `offline:partitions`, and replicates the merge like the PCU
-ledger.
+owner and builder. The World Authority adds the zones the offline units had on when they parked (their ledgers, see
+[GhostGrids.md, "Units in the cluster services"](GhostGrids.md#units-in-the-cluster-services)) under the origin
+`offline:partitions` (the name stays for older nodes), and replicates the merge like the PCU ledger.
 
 A plugin reads it by reflection: `Remote()` gives the zones at the other nodes and offline, once per block, and
 `Known` is false on a node that has no merge yet. It counts its own node's zones live. A zone two nodes report
-during a handover, or a node and an offline row while a partition loads, counts once. The merge can be a report
+during a flip, or a node and an offline unit's ledger while the unit loads, counts once. The merge can be a report
 cycle late, so a zone switched on at another node in the last second or two may be missing.
 
 ## Log lines
@@ -48,11 +47,12 @@ All are written by the node that holds the block, to its game log and its consol
 | `safe zone settings drift block= zone= grid= owner= at= fields=` | The live zone differs from what the players set. `fields` lists each one as `name: set -> live`. `at` is `save`, `restore`, `create`, `factions` or `edit`: where it was noticed. Logged once per node for a given difference; the entry is left as it was, so the next node that holds the block reports it too. |
 | `safe zone settings reapplied block= zone= fields=` | Vanilla created the zone again and skipped its kept settings, because the zone collides with another one. The cluster applied them. |
 | `safe zone waits for factions zone= block= factions=` | The zone lists faction ids this node does not know. They are kept and resolved later. |
-| `safe zone restored block= zone= enabled=` | The zone was created from the block's builder after a handover, an offline load, a recovery or a restart. |
+| `safe zone restored block= zone= enabled=` | The zone was created from the block's builder after a flip, a unit load or a restart. |
 | `safe zone not restored block= zone=: …` | That creation failed. The block keeps its entry. |
 
 A `drift` line means something other than a player changed the zone: a cluster or game defect, or a mod that
 updates zones directly. `factionObjects: stale` in `fields` means the faction list holds objects the faction
 collection no longer has, which is what a missed rebind looks like.
 
-The regression test is `P3-BLK-05` in `Test/scenarios_blocks.py`. The ledger's is `OFF-SZ` in `Test/scenarios_offline.py`.
+The regression test is `P3-BLK-05` in `Test/scenarios_blocks.py`. The ledger's offline part is the `offline-safezone` case of
+`Test/unit_services_scenario.py` (P2-UNIT-SERVICES).

@@ -1,7 +1,7 @@
 # State durability: flush on an interval, recover by sequence and hash
 
 **Decision (Viktor, 2026-08-19). Applies to every service in the cluster that
-writes state to disk: the Gateway registry, the node-side partition, voxel,
+writes state to disk: the Gateway registry, the unit saves, the node-side voxel,
 world-authority and payment journals, and anything added later.**
 
 ## The governing metric: maximum rollback time ~1 minute
@@ -10,9 +10,9 @@ Viktor, 2026-08-19: **maximum rollback time is the metric that defines everythin
 else.** Every other number here is derived from it, not chosen independently.
 
 "Rollback" is how far back in world time a crash can throw the cluster. The target
-is about a minute, which means: on an unclean stop, a partition may be shifted in
+is about a minute, which means: on an unclean stop, a unit may be shifted in
 time and lose up to a minute of progress, and that is acceptable. Different
-partitions may land on different points inside that window - they are not
+units may land on different points inside that window - they are not
 required to be mutually consistent to the frame, only individually consistent and
 individually within the bound.
 
@@ -32,9 +32,9 @@ Better, and what `cluster stop` already does: **request the saves, then stop wha
 has been saved.**
 
 1. Disconnect players, so nothing new is being produced.
-2. Ask every live partition and the World Authority to write a **Final** save now,
-   rather than waiting for the periodic timer.
-3. Wait for those saves to be catalogued and acknowledged - the completion signal,
+2. Ask every node to write the final save of every unit it simulates, and the World
+   Authority its **Final** global save, now rather than waiting for the periodic timer.
+3. Wait for those saves to be committed and acknowledged - the completion signal,
    not a clock.
 4. Then let the processes exit.
 
@@ -78,9 +78,9 @@ anything:
 - **I/O bandwidth**, which the nodes need for their own saves and the world.
 - **CPU and latency.** The registry serialises its *entire* state per mutation
   and does it **inside the global registry lock**, so the fsync is not merely
-  expensive, it blocks every handover, route lookup and partition query behind
-  it. Measured: a trivial lock-taking read at 61 ms median / 226 ms p90 against
-  0.2 ms for an unlocked route on the same listener. See
+  expensive, it blocks every request that takes the lock behind it. Measured: a
+  trivial lock-taking read at 61 ms median / 226 ms p90 against 0.2 ms for an
+  unlocked route on the same listener. See
   `../../../cluster-regression/findings/the-registry-rewrites-itself-six-times-a-second.md`.
 
 The cost also *grows*: per-mutation cost is proportional to state size, and
@@ -120,24 +120,17 @@ All of this has to hold, otherwise `global` stays in the dirty list:
   when it dies, so one that ran without saving is caught here.
 - That save still has a location, isn't pending delete, and is the newest global save in the catalogue.
 
-Partitions and voxels are judged as before. Regular nodes running without an authority can't lose global state, since it
+Units and voxels are judged as before. Regular nodes running without an authority can't lose global state, since it
 lives only on the authority.
 
 ## A writer can be ahead of the catalogue
 
-Nodes and the World Authority keep their save sequence in memory, so after an unclean Gateway stop the
+The World Authority keeps its global save sequence in memory, so after an unclean Gateway stop the
 restarted Registry can have rows only up to sequence 1 of a generation while the writer is at 5. The Registry
-takes that writer's next save anyway: the partition owner row or the authority's node, epoch and generation
-have already fenced stale writers, and the skipped slots are rows it lost, with their files orphaned on disk.
-Only a sequence at or behind the newest catalogued one is refused. The exact-next-slot check this replaces
-refused every later save of that writer, Final included, so such a stop never finished (SE-819).
-
-A refused drain Final doesn't end the drain. The node thaws the partition and captures it again 5 s later, with
-the generation and sequence the refusal taught it, and reports Empty only once every Final is accepted (SE-835).
-
-A partition reaped as empty has save rows and no partition row. That pair keeps its world seed out of the next
-start: the node skips the seed, and the Registry refuses a claim that would start the partition again at generation
-1, below those saves (SE-835).
+takes that writer's next save anyway: the authority's node, epoch and generation have already fenced stale
+writers, and the skipped slots are rows it lost, with their files orphaned on disk. Only a sequence at or
+behind the newest catalogued one is refused. The exact-next-slot check this replaces refused every later save
+of that writer, Final included, so such a stop never finished (SE-819).
 
 A refusal still in place is not silent. The World Authority retries the save it holds once a second and captures
 no other, so its log carries the Registry's answer on each attempt (`Global save registration was fenced: ...`). The
@@ -171,8 +164,8 @@ observability policy does not change any world-state or plugin-CAS durability gu
 | service | interval | compression | staggering | sequence + hash |
 | --- | --- | --- | --- | --- |
 | Gateway registry | 60 s coalesced flush (`CLUSTER_PERSIST_INTERVAL_SECONDS`), immediate at boot/checkpoint/dispose and at commit points | none yet (row JSON; see "Registry store" below) | single writer | `StateSequence` on the state; SQLite WAL frames carry their own checksums (CGR1/CGR2/CGR3 files are read once, to migrate) |
-| Node partition saves | adaptive 30-60 s with players, capped at `CLUSTER_MAX_ROLLBACK_SECONDS` (60) without - the backoff used to reach 300 s, which breached the bound | LZ4 / Zstd-3 (`PartitionSaveFile`, versioned header + trailer) | by construction: the periodic loop queues ONE partition per tick, oldest-catalogued first, frame-time aware, bounded queue | `SaveId(partition, generation, sequence)` + `BodyChecksum`, verified on every fetch/stage |
-| World Authority | 60 s captures | same `PartitionSaveFile` format | single writer | gen/seq + xxh3 in `manifest.jsonl` |
+| Unit saves | `unit.saveSeconds` (120 s), group commit in the Registry (see "Unit saves" below) | gzip'd builders in a `registry.db` row | per unit | unit epoch + stamp; the host copies carry a SHA-256 |
+| World Authority | 60 s captures | `PartitionSaveFile` format | single writer | gen/seq + xxh3 in `manifest.jsonl` |
 
 Cross-service phase synchronisation was considered and deliberately NOT added: each
 writer now emits ~1 MB once a minute, so even a direct collision is trivial, and the
@@ -254,7 +247,7 @@ acknowledgement or backoff state. Lease renewal and unchanged observations do no
 other pending world mutations. The normal persistence interval still batches those.
 
 After a persistence failure, the Gateway deliberately stays alive but fails closed:
-control requests return 503, client relay pauses and handover advancement stops.
+control requests return 503 and client relay pauses.
 Supervision must check control health, not only PID liveness. Correct the storage fault
 before restarting with the recorded generation. A new generation after dirty shutdown
 requires the explicit stopped-fleet procedure in [ManagedDeployment.md](ManagedDeployment.md).
@@ -263,17 +256,18 @@ requires the explicit stopped-fleet procedure in [ManagedDeployment.md](ManagedD
 
 Measured on w32 (2026-09-23): the registry state had grown to 374 MB of JSON (37 MB compressed).
 A full-state flush - serialise, deflate, fsync - took 2.8-3.8 s INSIDE the global registry lock,
-once every ~64 s and again at every offline-partition commit. Every node's synchronous gateway
+once every ~64 s and again at every commit point. Every node's synchronous gateway
 call waited behind it: 52 of 52 node game-thread hitches >= 2 s fell within 5 s of a gateway
 write, against 6 of 52 for the same stalls shifted by 30 s.
 
 The registry now persists to `registry.db`, a SQLite database in WAL mode with `synchronous=FULL`:
 
 - **In memory nothing changed.** `RegistryState` keeps its dictionaries and lists, tuned for lookup
-  and change. The big collections (Partitions, Saves, GlobalSaves, Handovers, PartitionWeights,
-  Lineage, AllocatedPartitionIds) are `Tracked*` subclasses. They record every key added, replaced
-  or removed. A row changed in place (for example `owner.Node = null` or `save.Locations.Add`) is
-  reported by the registry calling `Touch`.
+  and change. The big collections (GlobalSaves, Units, UnitSaves, UnitLedgers, CharacterSaves,
+  NodeHistory, and the old partition tables the unit converter reads) are `Tracked*` subclasses.
+  They record every key added, replaced or removed. A row changed in place (for example a unit
+  row's owner, or `save.Locations.Add` on a global save) is reported by the registry calling
+  `Touch`.
 - **On disk, a flush is one transaction of the rows that changed.** That is typically a few hundred
   rows. Each small property of the state (everything else) is one row in the `state` table,
   written only when its serialised bytes differ from the last write. Measured on a copy of the
@@ -287,28 +281,22 @@ The registry now persists to `registry.db`, a SQLite database in WAL mode with `
   comes, which is what a stopped backup and `ring_reset.py` read. A torn final commit is
   dropped whole by SQLite. A corrupt database refuses to open (`InvalidDataException`), never
   starts empty.
-- **Commit points are unchanged.** A plugin CAS, an offline-partition commit, a clean shutdown and
-  an operator checkpoint are durable before they answer. A plugin write now also carries any
+- **Commit points are unchanged.** A plugin CAS, a clean shutdown and an operator checkpoint are
+  durable before they answer. A plugin write now also carries any
   coalesced mutation pending at that moment, which is strictly more durable than the old CGR3
   delta.
-- **Handover commits and node registrations are commit points too.** A handover commit is durable
-  before it is answered, so before the Gateway tells the target to commit and the source to release.
-  A node registration is durable before its epoch is answered, so an epoch is never handed out twice.
-- **So are the other ownership changes a node acts on** (SE-2352, SE-2353): a partition claim
-  (`ClaimPartition`, `ClaimRecoveries`, a Closed node's placeholder claim), a release
-  (`ReleasePartition`) and a handover Begin. Each is durable before it is answered. Lost in a kill,
-  a claim let a second node take the same generation while the first still simulated it, a drained
-  Final and its release came back as an owned row whose content the node had dropped, and a Begin
-  left the source frozen with no record for reconciliation to abort. A flush writes everything
-  pending, so a lease expiry or a release before the claim that hands the row out again goes down
-  with that claim; lease expiry itself is no commit point. Claims are rare next to heartbeats and
-  saves, and a recovery claim is followed by a load that takes seconds.
+- **Node registrations are commit points too.** A node registration is durable before its epoch is
+  answered, so an epoch is never handed out twice.
+- **So is every unit ownership change a node acts on** (SE-2352, `UnitOwnership.cs`): a unit
+  created, granted, flipped, unloaded or loaded, and the reassignments of the lease pass. Lost in a
+  kill, such a change would let a second node simulate a unit the first still simulates. A flush
+  writes everything pending, so a lease expiry before the change goes down with it; lease expiry
+  itself is no commit point.
 - **Completeness of change tracking.**
   - The self-test reloads the store after EVERY write in every section and compares it,
     property by property, with the live state. It was shown to fail by removing one `Touch`.
-  - In production, every write also audits the live partition rows and a rotating slice of every
-    table: stored bytes against the live serialisation (`CLUSTER_STORE_AUDIT_BUDGET`, default 50
-    rows per table).
+  - In production, every write also audits a rotating slice of every table: stored bytes against
+    the live serialisation (`CLUSTER_STORE_AUDIT_BUDGET`, default 50 rows per table).
   - A row changed without being recorded is logged (`WARNING: registry store audit: ...`) and
     repaired by the next write.
   - `/registry/status` reports `storeAudited` and `storeAuditRepairs`.
@@ -323,121 +311,11 @@ The registry now persists to `registry.db`, a SQLite database in WAL mode with `
   the loss of everything since the migration), never pointing an old binary at a migrated run root.
 - The database schema is documented in the clustering plan (`Plan/RegistryStore.md`).
 
-### Archived saves of retired partitions (2026-09-24)
+### Archived partition saves
 
-Retention keeps the newest save of every RETIRED partition as a margin (`keepRetired`). On w32 that
-was 194,152 of 194,814 catalogued saves and 509 MB of an 816 MB registry heap: loaded at every start,
-walked by every retention pass (about 850 ms under the registry lock, once a minute) and needed by
-nothing live.
-
-- **What is archived.** A retired partition whose saves are all unneeded: none is in a live
-  partition's recovery cover or any snapshot's references, none has a delete pending, none is
-  reserved for a replica, and no node owns or is recovering the partition. Always the WHOLE
-  partition: its saves are either all in memory or all archived.
-- **Where.** The `ArchivedSaves` table in `registry.db`, with the same row bytes as `Saves` plus the
-  partition, the generation and whether the save had a location. The rows move in the SAME
-  transaction that deletes them from `Saves`. Memory keeps one entry per archived partition (its
-  newest located generation, used by lineage collapse).
-- **Never replicated; files deleted only by archive retention.** Archived saves keep their files,
-  which is the margin, until archive retention (below) deletes the files of a partition archived
-  longer than `retention.archiveFileDays`. The rows are never deleted.
-- **Brought back on demand.** A lookup that needs an archived save brings the whole partition
-  back into memory: a live cover falling back on a retired ancestor, a save or holder report for it,
-  a snapshot reference. The next retention pass archives it again once nothing needs it.
-  `registry: partition P: N archived save(s) brought back into memory` logs each rehydration.
-- **Batches.** Each retention pass archives at most `CLUSTER_ARCHIVE_BATCH` partitions (default
-  5000), so the first start over a large registry spreads the move over passes.
-- **Measured on the w32 copy.** 39 passes, 193,587 partitions archived and 0 rehydrations. The
-  retention pass fell from about 850 ms to 6 ms. The registry heap after reopening fell from 816 MB
-  to 288 MB. Each migration pass took 40-460 ms, falling as the backlog shrank; the archive step
-  itself took 12-76 ms per batch.
-- **`/registry/status`** reports `archivedPartitions`, `archivedSaves`, `archiveRehydrations`,
-  `archiveMilliseconds` and `archiveRetention` (below).
-- **Rollback.** An older build ignores the table: archived saves disappear from its catalogue (their
-  files stay on the nodes and are never deleted), and live state is unaffected.
-
-### Archive retention: files of long-archived partitions (T-0400, 2026-10-06)
-
-Viktor 2026-10-05: delete the FILES of the saves of partitions archived more than 7 days ago; keep the
-registry ROWS (lineage and history stay queryable).
-
-- **Age = time since the partition was archived.** The `ArchiveRetention` table in `registry.db`
-  holds one row per archived partition: `p`, `a` (archived, unix ms), `s` (1 = swept: no store file
-  left to delete), `n` (locations held by a node id, see below). ArchiveRetired writes it in the same
-  transaction as the archive move; a rehydrate removes it with the archived rows; a re-archive stamps
-  afresh. Partitions archived before this build are stamped the first time it loads them (first
-  sight), so their files go a full period after the deploy, never earlier. That load logs ONE line:
-  `registry: archive retention: N archived partition(s) had no archive stamp and were stamped at first
-  sight <time> (...); read-only proxy max(newest save Created, retiring lineage op time): M would
-  already be past D day(s), U without a proxy; not used to delete`.
-- **Knob `retention.archiveFileDays`** in the gateway's handover-config document (`PUT
-  /admin/v1/handover-config`; live): days, default 7, `0` = off. A non-negative integer or refused
-  (400) before anything changes; a stored value the registry cannot read counts as off.
-- **Eligibility**, decided in the retention pass (once a minute, under the rotation gate and the
-  registry lock) AFTER its `needed` walk, which brings back any archived partition a live cover
-  reaches: archived at least the knob's days ago, not swept, and still archived after the walk; retired
-  with its retiring lineage record collapsed; not owned, not recovering, not offline, not named dirty
-  by a snapshot; none of its saves needed by a live cover or a snapshot.
-- **What is deleted, and how.** Two kinds of location, each handed out by `GET /registry/deletions`
-  exactly like a live save's pending delete:
-  - a store file: held by `host:H` at exactly H's store path (`<runRoot>/saves/H/P-.../g...-s....mps`),
-    while a node of H is serving, to the node that has H's delete turn;
-  - a node's own copy (T-0412, 2026-10-21): held by a node id, to that node while it is Active with a
-    live lease (the state in which a node polls its deletions). With or without the host store: a
-    Quasar-managed cluster has none, so all its copies are node-held, in node dirs that live as long
-    as the node. A holder that is registered but not Active right now (lease lapsed, Closed, Dead,
-    Empty) leaves the partition unswept, read again on a later round: Quasar restarts the same node
-    id into the same dir, and the copy goes once it is Active again.
-
-  The node deletes the file and acks (`POST /registry/deletions/ack`), and the ack rewrites the
-  ARCHIVED row in place: the location leaves `Locations`/`LocationHolders` and is recorded in
-  `DeletedLocations` with the time. The row stays archived. When a partition's last file is acked it
-  is marked swept. A node-held directive not acked within 10 minutes is recorded as deleted the same
-  way, with one `WARNING: registry: archive retention: N node-held archived file(s) handed out more
-  than 10 min ago and not acknowledged by their holder; recorded as deleted` line: only that node
-  could act on it (it deleted the file and lost the ack, or refused it as outside its save root,
-  T-0163), and it must not hold the batch for ever.
-- **Not deleted: released nodes' copies.** A location held by a node whose registry row is released
-  (a stopped node's data dir; in store mode a stopped row is released at once, T-0340 step 6) is never handed out (no node acts on it); it is counted in `n`
-  and in the status (`legacyHolderLocations`) for T-0340's host sweep (`cluster hostd sweep`, host-store
-  mode). The host-store adopt answer (`POST /registry/host-store/adopt`) carries `ArchiveFilesDue` for
-  an archived save whose partition is past the age, so that sweep can delete such a file instead of
-  adopting it; an adopted copy of an already swept partition re-opens its sweep.
-- **Paced.** A pass reads at most `CLUSTER_ARCHIVE_FILE_BATCH` (default 250) archived rows and due
-  stamps, straight from the store (the partition is NOT brought back; each row is read with a slim
-  JSON reader that takes only SaveId, Node, Locations and LocationHolders), and keeps at most about
-  that many files outstanding. Measured offline on a copy of the live w33 registry (2026-10-06 04:30:
-  304,024 archived partitions, ~1 KB rows, store mode, clock +8 days, on ai at nice 19): 60 warm
-  passes of 250 rows held the lock p50 2.7 ms, p90 5.6 ms, max 22 ms; the 5 passes that ran into a
-  GC were the slow ones (max without a GC 7.2 ms); ~106 store files queued per pass (52-149). The
-  same bench with a full deserialization per row: p50 3.2, p90 7.0, max 24 ms, 8 GC passes; at 500
-  rows typical passes were ~5 ms with ~50 ms GC passes. The due count (off-lock, read-only
-  connection) took ~6 ms. Each pass that reads anything logs `registry: archive retention: R
-  archived row(s) read, Q file(s) queued ... X ms under the registry lock`.
-- **Load cost.** The first load of an archive without stamps stamps every partition: 1.3-1.4 s on
-  the w33 copy (load 5.4-5.6 s vs 4.4 s for r118); later loads ~50 ms. The table and its index add
-  ~10 MB to `registry.db` (757 -> 767 MB for 304k partitions).
-- **Restart.** The outstanding directives are memory only and reconstructible: the archived rows are
-  the truth, a partition is swept only at its last ack, and the pass's cursor over unswept due
-  partitions starts afresh, re-queueing whatever is still catalogued (an ack the restart lost is
-  refused once; the node gets the directive again, deletes nothing and acks).
-- **Recovery fails loudly.** A rehydrate that brings back a row with deleted files logs
-  `registry: archived save <key> files deleted at <time> (archive retention) - not recoverable` (or
-  `... from N location(s) - recoverable only from its M other location(s)`); a file handed out but
-  not acked when its partition comes back is recorded as deleted (with a WARNING), never offered. A
-  rehydrated row without locations is not marked pending delete, so it can be archived again.
-- **Status** `archiveRetention`: `days`, `eligiblePartitions` (due and unswept, counted on a
-  read-only connection before the lock), `outstandingDirectives`, `sweepingPartitions`,
-  `deletedLocations` (ever, persisted), `legacyHolderLocations`, `unackedRecordedDeleted` (node-held
-  directives recorded as deleted after the grace, since the start), `skippedPartitions` (last pass),
-  `lastPassRows`, `lastPassMs`, `firstSightStamped`.
-- **Why 112,911 store copies were left on w33 (T-0412).** The 2-day shortcut was live only
-  2026-10-09 04:26-13:27; at 250 rows a pass it read ~130k of ~304k due rows before the knob went
-  back to 7. 112,874 of the copies left were in unswept partitions beyond the pass's cursor, 37 in
-  skipped ones: pace, not a guard.
-- **Rollback.** An older build ignores `ArchiveRetention` and `DeletedLocations`; a partition it
-  rehydrates and re-archives keeps a stale stamp row, which the next load of this build drops only if
-  the partition is no longer archived (a re-archived one keeps its older stamp).
+The unit converter (`--convert-units apply`, "Converting a world" in `Docs/GhostGrids.md`) moves every partition save
+row into the `ArchivedSaves` table of `registry.db` and stamps it in `ArchiveRetention`; the save files stay where they
+were. Nothing reads these tables after the conversion, and nothing deletes the archived files (SE-2946).
 
 ### Global save retention (SE-1346, 2026-11-11)
 
@@ -453,60 +331,32 @@ pass (once a minute, `GlobalRetention.cs`) now releases global saves too:
 - **The floor:** nothing at or above the newest global save that has its full copy target of usable
   holders is deleted (two nodes, one while only one node can hold anything; the hosts' copy target
   with the host store). Without such a save the pass releases no global save at all.
-- **How:** the rest is marked `PendingDelete` and handed out by `GET /registry/deletions` like a
-  partition save's copies, with `Global: true` and partition 0 in its `SaveId` (partition 0 is never a
-  partition save's id). The node deletes the file and acks with partition 0, which the registry routes
-  to the global row; the last ack removes the row. A regular node built before this change does the
-  same without knowing the flag. The World Authority runs no persistence loop, so it applies the deletes
+- **How:** the rest is marked `PendingDelete` and handed out by `GET /registry/deletions`, with
+  `Global: true` and partition 0 in its `SaveId`. The node deletes the file and acks with partition 0
+  (`POST /registry/deletions/ack`), which the registry routes to the global row; the last ack removes
+  the row. The World Authority runs no persistence loop, so it applies the deletes
   for its own copies after each of its global saves. A global row whose last copy was on a gone holder
   is removed by the release pass.
-
-### Copies above the copy target (SE-1347, 2026-11-11)
-
-The replica queue only adds copies, and retention deleted a save's copies all at once, so a
-retained save kept a copy on every node that ever held it: old owners after handovers, replicas,
-and stopped nodes whose copies were copied again elsewhere. On a test cluster's backup every one of
-9,231 partitions sat on 2 to 8 nodes. The retention pass (`CopyTrim.cs`) now trims each retained
-partition save down to the copy target:
-
-- **Kept:** two holders (on two hosts while more than one host serves; with the host store, the
-  hosts' copy target), each live, usable and not marked corrupt: the partition's owner first, then
-  Active nodes before Closed ones, then by name. A save with fewer such holders is not trimmed.
-- **Not touched:** a save pending deletion, a save with a replica copy in flight, a partition that is
-  recovering, being loaded offline or in an incomplete handover, and with the host store a save that
-  still has a node-held location. Only a live holder's copy is trimmed; a stopped, gone or released
-  holder's copy is left to the gone-holder release, or trimmed once its holder serves again.
-- **How:** a trimmed copy leaves `Locations` at once, so nothing counts or offers it, and waits in the
-  save's `TrimmedLocations` until its holder deletes it through `GET /registry/deletions` and acks. The
-  replica queue hands that holder no copy of that save meanwhile, and a holder that registers the
-  location again cancels the trim. A partition with a trim waiting is not archived. A trim on a gone
-  holder is dropped with the holder's other locations.
-- **Paced:** at most `CLUSTER_RETENTION_TRIM_BATCH` copies a pass (default 1000, `0` = off).
-  `/registry/status` counts the waiting ones as `pendingTrims` and all trimmed since the Gateway
-  started as `trimmedCopies`.
 
 `manifest.jsonl` in a node's data dir (a line per save file written or deleted) had no bound and
 nothing reads it. Past 4 MB it now moves to `manifest.jsonl.1`, replacing the previous one.
 
 ## Unit saves (SE-2942)
 
-With units in place of partitions ([SE-2837](https://tasks.cometworks.se/tasks/SE-2837)), a unit's
-state is its auto-save: gzip'd builders of its grids, posted by the owner to
-`/registry/units/save` and kept as a row of `registry.db`. Those rows are the primary copy. They
-live on the main host, so a region's link loss takes nothing of them away, and every registry
-backup and snapshot holds every unit. At live size this is small: the converted Octahedron world
-had 4,763 units with 158 MB of gzip'd bodies (211 MB as stored, the largest 1.06 MB) beside a
-`registry.db` of about 1.5 GB. Partition-style save files with their catalogue, holders and
-retention were rejected for units: they would add a second store for state the Registry already
-keeps.
+A unit's state ([SE-2837](https://tasks.cometworks.se/tasks/SE-2837)) is its auto-save: gzip'd
+builders of its grids, posted by the owner to `/registry/units/save` and kept as a row of
+`registry.db`. Those rows are the primary copy; units have no save files with a catalogue, holders
+and retention. They live on the main host, so a region's link loss takes nothing of them away, and
+every registry backup and snapshot holds every unit. At live size this is small: the converted
+Octahedron world had 4,763 units with 158 MB of gzip'd bodies (211 MB as stored, the largest 1.06
+MB) beside a `registry.db` of about 1.5 GB.
 
-What makes the rows as durable as partition saves were:
+What makes the rows durable:
 
 - **Group commit.** A periodic save (`durable=0`) is answered only once the row is on disk. The
   saves that arrive within `CLUSTER_UNIT_SAVE_COMMIT_MS` (500 ms by default) share one commit, so
   a node's 4 saves a second cost about two commits. A save the owner was told is kept survives a
-  Registry crash. Before this change the answer came at once and the row waited for the next
-  persist interval (60 s), so a crash rolled the unit back past an acknowledged save.
+  Registry crash.
 - **A copy on every host.** Every host that runs regular nodes keeps a copy of every unit's current
   save, so a unit loads quickly on any host and the saves outlive the Registry host. A node asks
   `GET /registry/unit-copies/next` for the save its host lacks, reads it (`GET
@@ -547,6 +397,12 @@ What makes the rows as durable as partition saves were:
 - **Node and link loss.** A lost node's units, or a region's units once its link-loss window runs
   out, go to live nodes at a new epoch, which resume from the Registry's row. Because the row was
   committed before its answer, the takeover loses at most what was simulated since that save.
+
+**Losing the Registry host.** `POST /registry/rebuild` (P2-REC-04) refills an empty registry with
+the global saves and the voxel catalog from the save headers `MagnetarWorld catalog-scan` reads off
+the surviving node roots (`RegistryRebuild.cs`). It rebuilds no unit: partition save headers in the
+request are ignored, and the units come back from the hosts' copies with `--import-unit-copies`
+(above) or from a registry backup.
 
 The unit save interval (`unit.saveSeconds`, 120 s) is above the one-minute rollback target, so a
 crash of a node may still roll a unit back by up to two minutes. That is a setting, not a gap in

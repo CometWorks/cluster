@@ -12,7 +12,8 @@ a compatible release must be available before this cluster release ships. The Ga
 
 `cli/managed_deployment.py` performs nonlaunching production preparation. `convert`
 runs the shipped MagnetarWorld `to-split` command into a new staging directory, verifies
-the source is unchanged and promotes the result. `prepare` consumes a hash-approved
+the source is unchanged and promotes the result. Besides the world, `to-split` writes the world's units into
+`units-seed/` (SE-2946). `prepare` consumes a hash-approved
 specification, a verified installation and pinned world seed. It emits a per-host
 execution bundle, config files, canonical plugin envelopes and initial data directories.
 Preparation accepts Workshop mods only when the caller supplies one locally staged
@@ -37,11 +38,18 @@ Preparation does not write Python bytecode into the verified package. Hosts shou
 also invoke the script with `python3 -B` when consuming older packages, including
 1.1.0, whose initial helper import otherwise creates an unpinned `__pycache__` file.
 
-Partition-save replication authenticates its Registry grant request with the node
-join credential, then uses the returned transfer grant for the peer download.
-The 1.1.0 runtime omitted the grant-request credential: a token-protected cluster
-could reach Serving while replicas repeatedly failed with HTTP 401. Deploy a release
-containing this fix before accepting replica durability or clean shutdown testing.
+The cluster runs on units only (SE-2946), and a new cluster starts with its registry made from the world's
+`units-seed/`. On the Gateway host `prepare` runs `ClusterRegistry.dll --convert-units apply --fresh seed/registry
+seed/world/units-seed`, which writes a registry in unit format 2, and the bundle seeds `gateway/registry` with it, as
+it seeds the world: Quasar.Host copies it before the Gateway first starts. A runtime that already has a registry keeps
+it, since Quasar.Host never seeds over existing data. A world converted by a release from before SE-2946 has no
+`units-seed/`, and `prepare` refuses it: convert the world again with this release.
+
+A registry in unit format 0 or 1 that still holds partition rows, partition saves or offline partitions refuses to
+start. Stop the cluster cleanly on its old release and convert the stopped registry directory: `--convert-units
+plan REGISTRY_DIR PLAN_JSON`, `MagnetarWorld to-units PLAN_JSON OUTPUT_DIR`, then `--convert-units apply
+REGISTRY_DIR OUTPUT_DIR` (see "Converting a world" in `Docs/GhostGrids.md`). This release still reads worlds in unit
+format 0 and 1 for that.
 
 The specification names `schemaVersion: 1`, `clusterId`, `worldId`, `serverName`,
 `binaryVersion` (the node's game BuildVersion), `memberLimit`, `administrators`, `hosts`,
@@ -69,9 +77,9 @@ Gateway's. A region layout needs `external`, since the region relays connect to 
 Each host supplies `id`, absolute `runRoot`, and `executorTokenEnvironmentVariable`.
 Each node supplies `slotKey`, `nodeId`, `host`, `role` (`regular` or `WA`), `catalogSlot`,
 `backend`, and `control`. Use routable private addresses for different hosts. A regular node may also set
-`"spare": true` to start as a hot spare (below); at least one regular node must not be a spare, and every spare's
-`catalogSlot` must come after the serving regular nodes' slots (the world converter seeds slots 1 and 2, and a node
-loads the seeded partitions of its slot at start).
+`"spare": true` to start as a hot spare (below); at least one regular node must not be a spare. `catalogSlot` only
+numbers the nodes: it is the node's epoch (`CLUSTER_NODE_EPOCH`) and orders the regular nodes of a host
+(`CLUSTER_NODE_LOCAL_INDEX`). The slots must be unique.
 The optional `nodeGarbageCollector` picks the .NET garbage collector of every node process (#1246):
 `server` (the default) sets `DOTNET_gcServer=1`, `DOTNET_GCDynamicAdaptationMode=1` (DATAS: the heap count
 follows the load, not one heap per core) and `DOTNET_GCNoAffinitize=1` (the nodes on a host do not pin their GC
@@ -88,8 +96,8 @@ with an older one the nodes get no flags, and a specification that sets `logRete
 ### Hung nodes
 
 A node that stops making progress is declared Dead: its lease lapsed past the live-process hold
-(`CLUSTER_LIVE_PROCESS_GRACE_SECONDS`), or it went 60 s without a simulation frame (15 min while recovery loads are
-pending). A node with a running heartbeat thread learns this from the fence and exits by itself. A process frozen as a
+(`CLUSTER_LIVE_PROCESS_GRACE_SECONDS`), or it went 60 s without a simulation frame (15 min while it reports voxel
+journal edits still to apply). A node with a running heartbeat thread learns this from the fence and exits by itself. A process frozen as a
 whole can't, so if its host last named that incarnation as running, the registry plans a fenced Kill of it: Host stops
 exactly that process, with no grace, and reports `Gone`. The event is `node.kill-requested` with `reason=dead`.
 
@@ -106,7 +114,7 @@ the Registry before using a cached file. A missing or corrupt file triggers a fr
 download. It is safe to remove this cache while the deployment is stopped. Keep the
 World Authority's own bases and journal intact.
 
-A hung game thread on a node that owns no partition never gets that far. At 15 s without a frame the registry closes
+A hung game thread on a node that simulates no unit never gets that far. At 15 s without a frame the registry closes
 the node, its heartbeat thread drains to Empty, and with no game thread to act on that the exit watchdog ends the
 process about 60 s later (exit 3). Before it does, the watchdog logs each thread's stack, the game thread first, to the
 node's log if the game thread made no update for 15 s, so the line `exit watchdog: no game thread update for` is the
@@ -138,24 +146,18 @@ therefore regular slots of that list: `prepare` copies `spare` into `managed.jso
 starts with exactly those slots designated spares, before any node registers. A spare registers, proves its
 configuration, holds nothing and runs dormant (4 Hz) until it is needed.
 
-- **A node dies holding partitions:** the registry promotes a live spare, on the dead node's host first, else on
-  any host, and reserves the dead node's partitions for it (the T-0246 recovery path), so they reload on the spare
-  instead of on the loaded survivors.
+- **A node dies:** its units go to the other nodes from their saves ("Node loss and link loss" in
+  `Docs/GhostGrids.md`), and Host restarts its slot, which registers serving again. No spare is activated in its
+  place.
 - **A fast restart counts as a death:** Host relaunches a crashed slot at once, and its new process can register
-  before the old incarnation's lease ran out. That registration ends the old incarnation the same way: the spare is
-  promoted and the old partitions' leases end at once.
-- **Refill:** the dead node's slot becomes the spare. Host restarts it as usual; the new incarnation registers as a
-  spare. The number of spares stays the same and no slot is added. When the promoted spare came from another host,
-  the spare has moved to the dead node's host.
-- A spare that dies comes back as a spare. A node that dies holding nothing is not replaced; it restarts serving.
+  before the old incarnation's lease ran out. That registration ends the old incarnation at once.
+- A spare that dies comes back as a spare. Spares take a node's place in a rotation and a roll (below).
 - Replaying a generation (a Gateway restart) keeps the moved designation. A new generation (start after a clean
   Down, recovery, restore) starts from the approved designation again.
 - A new generation with fewer slots (a lower spare count): the rows of the dropped slots are gone holders (NodeControl.md
   "Stopped nodes"). A live node of the same host serves their saves (it may read any `.mps` under the host's
   `runtime/nodes`), and the release pass after each retention pass removes a row once nothing in memory names it, so
-  `/admin/v1/nodes` stops listing it. As in host-store mode the archive is not asked: an archived save that still names
-  a released slot is served through a live node of that slot's host when it comes back. Rows of slots still in the
-  inventory stay (#1210).
+  `/admin/v1/nodes` stops listing it. Rows of slots still in the inventory stay (#1210).
 
 ### Standby World Authority (SE-2155)
 
@@ -194,17 +196,16 @@ lifetime. Both knobs are handover-config keys, live-tunable with `PUT /admin/v1/
 
 One recycle runs at a time:
 
-1. A live, proven spare is activated (on the node's host first), and the node starts retiring. The scale-in drain
-   pins its components to the spare, clients last, as for a node-control recycle.
-2. Once the node owns nothing it is closed and reports Empty, which turns its slot's incumbent action from Draining
-   into Kill. Past the drain timeout it is closed anyway, and its own close drain hands out or offlines the rest.
-   A player in a partition that is still there is disconnected and rejoins by itself: the Gateway accepts the
-   closed node's release although the player is routed to the partition, the spare recovers it, and the join,
-   held meanwhile, lands in the player's body (SE-1553).
+1. A live, proven spare of the node's region is activated (on the node's host first), and the node starts retiring.
+   Placement grants its units to the spare, and the players aboard flip with them, as for a node-control recycle
+   (NodeScaling.md).
+2. Once the node simulates no unit it is closed and reports Empty, which turns its slot's incumbent action from
+   Draining into Kill. Past the drain timeout it is closed anyway, and its own close drain writes the final save of
+   every unit it still simulates.
 3. Empty (or Dead) designates the slot a spare. Host kills that incarnation and reports Gone; the slot is still
    wanted, so Host restarts it, and the new incarnation registers as the spare holding nothing.
 
-It waits while the cluster is not Serving, a recovery is pending, any node is retiring or closed, any slot has an
+It waits while the cluster is not Serving, any node is retiring or closed, any slot has an
 incumbent action, or no live, proven spare exists, and logs the reason once (`Rotation: ... waiting: ...`). The
 counts never change. A Gateway restart keeps a recycle in flight (it is in the registry state), and the first
 recycle after a start comes lifetime / n after it. A deployment without a spare is never rotated.
@@ -247,7 +248,7 @@ The round runs in the node-control pass, in place of lifetime rotation, one step
 1. **Spares first.** A hot spare that is not on the candidate is assigned to it and closed. It holds nothing, so it
    reports Empty at once, Host kills it and restarts the slot from the candidate bundle.
 2. **Then the oldest serving node.** The oldest serving regular node that is not on the candidate is recycled into a
-   live spare that proved the candidate, the same way as a lifetime recycle (scale-in drain, clients last). Its slot
+   live spare that proved the candidate, the same way as a lifetime recycle. Its slot
    is assigned to the candidate, so the freed slot restarts on it and becomes the next spare.
 3. A step has **settled** once the slot's new incarnation is Active, holds a live lease and proved the candidate. Then,
    after `roll.settleSeconds`, the health gates are checked. The round ends Rolled when every regular slot is assigned
@@ -255,9 +256,9 @@ The round runs in the node-control pass, in place of lifetime rotation, one step
 
 | Gate | Passes when, since the step started |
 |---|---|
-| `handovers` | at most `roll.maxHandoverAborts` handovers were aborted, and the recycle drained without hitting the drain timeout |
-| `sim-speed` | every serving regular node reported a simulation ratio of at least `roll.minSimSpeed` in the last 30 s |
-| `recoveries` | no partition failed to load in a recovery |
+| `handovers` | the recycle drained without hitting the drain timeout (nothing counts aborted handovers since SE-2946, so `roll.maxHandoverAborts` has no effect) |
+| `sim-speed` | every serving regular node that simulates a unit reported a simulation ratio of at least `roll.minSimSpeed` in the unit control loop's newest complete report pass |
+| `recoveries` | always passes since SE-2946: nothing counts failed loads |
 | `errors` | no slot failed to start or crashed |
 
 A failed gate, or a step that has not settled after `roll.stepTimeoutSeconds`, stops the round where it is: the state
@@ -297,7 +298,7 @@ Capability `rollBack=v1` declares both routes.
 | `roll.settleSeconds` | 30 | wait after a step settled before the gates are checked |
 | `roll.stepTimeoutSeconds` | 900 | a step not settled after this stops the round |
 | `roll.minSimSpeed` | 0.8 | lowest simulation ratio a serving node may report |
-| `roll.maxHandoverAborts` | 0 | aborted handovers a step may cause |
+| `roll.maxHandoverAborts` | 0 | read by the `handovers` gate; no effect since SE-2946 |
 
 They are handover-config keys like the rotation ones. A roll needs a Serving cluster with a hot spare, and the World
 Authority is not rolled (SE-2096).
@@ -322,8 +323,8 @@ For an unchanged managed revision/inventory, explicit `CLUSTER_START_RECOVERY=tr
 with a new generation also permits recovery after dirty Down or a full fleet power loss.
 The operator/Host must first prove every node stopped, fence and stop the Gateway,
 then recheck every Host for in-flight launches. Recovery preserves saves and plugin
-records/store identity, fences old node/ownership incarnations, aborts active handovers
-and clears obsolete admin operations/executor observations. It never fabricates a clean
+records/store identity, fences old node/ownership incarnations and clears obsolete admin
+operations/executor observations. It never fabricates a clean
 shutdown or wipes the Registry. Replaying that generation preserves a subsequent drain.
 `CLUSTER_START_RECOVERY=update` is the same recovery start, but the new generation may also bring a
 new revision and a changed slot inventory (#1296): a cluster whose every stop ends dirty, for example
@@ -383,7 +384,7 @@ Managed runtime heartbeats carry `DeploymentRevision`, `ConfigurationVerified` a
 are volatile: a Gateway restart waits for surviving runtimes to prove their configuration
 again, without needing Host or Agent connectivity and without resetting drains or goals.
 Missing initial proof prevents serving; drift closes and drains the exact incarnation.
-Partition loading remains possible before final Serving, avoiding a bootstrap cycle.
+The unit control loop does not wait for final Serving, avoiding a bootstrap cycle.
 
 The generated execution bundle declares the complete `requiredHosts` inventory and each
 node's `configurationSeed`. Host copies pinned Magnetar configuration into the stopped
@@ -473,7 +474,7 @@ restarts of that slot within the deployment. Performance uses it for CPU placeme
 A new deployment can renumber slots when the host layout changes.
 
 A restarted Host with a new executor session may wait up to the previous 60-second
-lease expiry. This fences the prior executor during partitions; restart does not
+lease expiry. This fences the prior executor during a network split; restart does not
 implicitly revoke its authority.
 
 ### Configuration failure and existing Registry migration

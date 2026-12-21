@@ -307,7 +307,8 @@ recorded reason.
 
 ## Offline wake draft checks
 
-`Docs/OfflinePartitions.md` records SE-346/SE-347's exact acceptance matrix and limitations.
+`Docs/OfflinePartitions.md` records SE-346/SE-347's acceptance matrix and limitations (historical: it describes the
+offline partitions removed in SE-2946; offline units use the same compensation model).
 The detached check runs without a package or game:
 
 ```sh

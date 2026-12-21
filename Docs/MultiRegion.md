@@ -15,8 +15,8 @@ relay protocol in [RelayIpc.md](Gateway/RelayIpc.md).
 
 ## Hosts and regions
 
-The **main host** runs ClusterRegistry (the Registry, admission, the balancer and the handover
-orchestrator), the World Authority, the main relay (gateway-rs) and nodes. There is exactly one.
+The **main host** runs ClusterRegistry (the Registry, admission and the Gateway's unit control
+loop), the World Authority, the main relay (gateway-rs) and nodes. There is exactly one.
 
 A **region host** runs nodes and one region relay (gateway-rs). It has no Registry and no World
 Authority. Its relay has its own client ports and logs on to Steam as its own game server.
@@ -29,10 +29,10 @@ the session; it is not guessed from ping or IP. A player whose area is hosted in
 their ingress region is on a **cross-region route**: their packets cross the region link once,
 between their relay and the node.
 
-The balancer moves an area toward the region of the players in it, and toward its owners' region
-when it is empty. A move needs a clear majority held for 120 s, and an area moves between regions at
-most once per 10 minutes. Inside a region, balancing works as on one host. Details:
-[GlobalLoadBalancing.md](Gateway/GlobalLoadBalancing.md).
+The Gateway's region tier moves a player's body, and the unit the player is aboard, toward the
+player's region; the units near a player follow the player's node by placement. A move needs a clear
+majority held for 120 s, and a group moves between regions at most once per 10 minutes. Inside a
+region, units spread as on one host. Details: [GhostGrids.md, "Region tier"](GhostGrids.md#region-tier).
 
 ## The link between the hosts
 
@@ -53,84 +53,27 @@ Set `network.regionLink.rttMs` in the hosts file to the round trip of the VPN pa
 (250 for a link measured at 220 ± 20 ms). It does two things:
 
 - Cross-host timeouts become `base + k × rtt`, where `rtt` is the larger of `rttMs` and the round
-  trip a node measures on its own links. The Gateway copies `rttMs` into the cluster-wide handover
-  config, so every node, the main-host ones included, allows for the region link's round trip. A
+  trip a node measures on its own links. The Gateway copies `rttMs` into the cluster-wide config
+  (`regionLink.rttMs`), so every node, the main-host ones included, allows for the region link's round trip. A
   per-node value is a follow-up.
 - The relay IPC between a region relay and the Registry is declared dead after
   `max(10, 3 + 4 × rttMs / 1000)` seconds of silence (10 s at 250 ms).
 
 The cluster was tested at 220 ± 20 ms, and Quasar's management paths also at 500 ms.
-With `rttMs` at 50 or more, every node takes the asynchronous save tee on handover whatever
-`tee.async` says. A node whose measured round trip to the main host is 50 ms or more does so too.
 
-### What a handover costs across the link
+### What a flip costs across the link
 
-A partition handover with a node on the remote host takes a few round trips of the link on top of
-what it takes between two main-host nodes (about 150 ms). The Gateway runs on the main host and
-drives every handover, and the target commits only once the source's save copy (the handover tee) is
-catalogued by the Registry on the main host. The link-loss takeover depends on that copy, so it
-stays.
-
-| Direction | Round trips on the critical path | netem, 220 ± 20 ms (median) |
-|---|---|---|
-| main → remote | import 2 (the call, the target's grant check with the Registry), commit 1 | 812 ms |
-| remote → main | capture 1 (the call; a source in another region gzips its answer, about 4.5 KB, so it fits the first TCP window), the source's answer that its tee is durable 1 (the import on the main node runs meanwhile), source release 1 | 901 ms (before the gzip, when the capture took 2) |
-| remote ↔ remote | capture 1, import 2, commit 1 | 997.5 ms |
-
-remote ↔ remote pays one round trip more than main → remote, because the Gateway asks the remote
-source for the capture. The sector itself goes from node to node on the remote host. The source's
-tee to the Registry takes one round trip and runs alongside the import, so it adds nothing as long
-as it ends first. Every direction stays within four round trips of a main-host handover.
-`P2-REMOTE-HANDOVER` checks that, and it counts the round trips of each step from the transfer's
-state times, so a new serial call across the link fails it. A node checks grants and registers
-saves on the Registry connection its heartbeats keep open, because a new connection costs a TCP
-handshake, one round trip more ([SE-2221](https://tasks.cometworks.se/tasks/SE-2221)).
-The netem medians are from before saves were registered on that connection; until then a remote
-source's tee took two round trips and could end after the import.
-
-With a player aboard, the Gateway also moves the client's binding to the target and waits for the
-target to adopt the client before it commits. That adds one round trip for a remote target, and for
-a main target it is the remote source's detach ack. Medians from `P2-REMOTE-CLIENT-HANDOVER` with
-two hosts at 220 ± 20 ms (SE-2237, 472f674):
-
-| Direction | Round trips on the critical path | Total | Client frozen |
-|---|---|---|---|
-| main → remote | import 2, client 1, commit 1 | 1048 ms | 1067 ms |
-| remote ↔ remote | capture 1, import 2, client 1, commit 1 | 1268.5 ms | 1034 ms |
-| remote → main | capture 1, client 1 (the remote source's tee and release finish after the client is unfrozen) | 758 ms | 334 ms |
-
-With 1 % packet loss the medians hardly move, but a lost segment costs a retransmission timeout, so
-the 95th percentile of a remote target's handover reaches about 1.8 s.
-
-A player who joined through a region relay has that relay drive their node links, from the remote host.
-Their handover between two main-host nodes therefore crosses the region link for the client switch:
-about four round trips (the source's detach and its ack, then the target's attach and its ack, each
-relayed through the remote host). A home player's handover between two main-host nodes crosses it
-none. A crew switches in parallel, so a ship with seven players aboard costs about one switch, not
-seven.
-
-### What a region player feels
-
-At a 220 ms round trip, a player who joined through the region relay is frozen for about 1.3 s on
-every handover between two nodes of their own region. The handover waits on five link round trips:
-the capture, the import (two, because the target checks its grant with the Registry on the main
-host), the adopt and the commit. The save copy to the main host and the relay switch run during the
-import and add nothing. When such a player's partition is on main-host nodes, a handover there
-takes about 1.6 s, because the relay switch crosses the link four times. A home player's handover
-between two main-host nodes takes about 0.2 s.
-
-How often this happens depends on how players move between partitions. On the Octahedron cluster,
-players saw about 1.6 handovers per hour of play with a player aboard, all of them between two
-nodes of one host. For a region player that is one 1.3 s freeze roughly every 35 to 40 minutes.
+A unit moves between nodes by a flip ([GhostGrids.md, "The flip"](GhostGrids.md#the-flip)). The
+Registry grants the unit before the flip, and the target holds a shadow of it, fed by the owner's
+shadow stream, so the flip itself needs no round trip to the Registry: the owner announces the
+release time T `flip.leadMs` (500 ms) ahead, and the target starts on the final state. Players aboard
+go with the unit, and the Gateway moves their sessions to the target. In the near-field bench a flip
+skipped 12 ms of sim time with no delay, 34 ms inside a region and 118 ms across regions
+([SE-2864](https://tasks.cometworks.se/tasks/SE-2864)).
 
 For a first deployment, run one serving node on the region host if its load fits. A region host
-with a single serving node has no handovers inside the region at all; its players see only the
-cross-region moves, which region affinity keeps rare. Faster region handovers are follow-up work:
-[SE-2265](https://tasks.cometworks.se/tasks/SE-2265) (about 0.85 s),
-[SE-2266](https://tasks.cometworks.se/tasks/SE-2266) (about 0.6 s) and
-[SE-2267](https://tasks.cometworks.se/tasks/SE-2267) (about 0.4 s). A balancer option that keeps a
-partition with a player aboard on its region node is
-[SE-2268](https://tasks.cometworks.se/tasks/SE-2268).
+with a single serving node has no flips inside the region at all; its players see only the
+cross-region moves, which the region tier keeps rare.
 
 ### MTU: `regionLink.mtu`
 
@@ -138,20 +81,22 @@ Set `network.regionLink.mtu` to the MTU of the VPN path (1380 is a common WireGu
 hosts file check accepts 576 to 9000. Node-link datagrams fit any path MTU of 1072 or more, so
 from 1072 up the value changes nothing. Below 1072 the nodes and relays on that link cap their
 datagrams at `mtu - 48` bytes ([SE-2220](https://tasks.cometworks.se/tasks/SE-2220)). Unset, or 0
-as Quasar writes it, means no cap. The handover and link-loss scenarios passed at 1380; at 576 the control and handover checks
-(P1-CTL, P1-HND-03) passed, and link loss was not run.
+as Quasar writes it, means no cap. The handover and link-loss scenarios of the partition build passed at 1380; at
+576 its control and handover checks (P1-CTL, P1-HND-03) passed, and link loss was not run.
 Check that the VPN does not drop UDP datagrams of the size it reports before going live.
 
 ### Bandwidth
 
 No bandwidth figure has been measured on a real link yet. What crosses it:
 
-- **Save copies.** Every save of a partition owned by a region node gets one copy on a main-host
-  node, so the main host can take over if the region host is lost. This is the steady bulk traffic,
-  proportional to how much the region hosts and how often it saves.
-- **Handover snapshots.** An area that moves between hosts crosses once, node to node (about 1 to
-  5 MB for a large unit; a test sector was 17 KB). A handover between two region nodes sends no
-  sector bytes across the link.
+- **Unit saves.** Every auto-save of a unit a region node simulates goes to the Registry on the
+  main host, so the main host can take over if the region host is lost. Every host also keeps
+  copies of every unit's save, so a region host fetches the saves of the whole world across the
+  link, within its budget (`CLUSTER_UNIT_COPY_BYTES_PER_SECOND`, 1 MiB/s by default). This is the
+  steady bulk traffic.
+- **Shadow streams and ghost feeds.** A unit granted to a node on the other host streams its states
+  to the target's shadow until the flip, and a ghost of a grid simulated on the other host follows
+  its owner's movement feed. A flip between two region nodes sends nothing across the link.
 - **World Authority snapshots** (0.5 to 4 MB) reach every node through the main relay's node links.
 - **Player traffic** of cross-region routes, and the small relay IPC (joins, session updates).
 
@@ -179,11 +124,11 @@ the rules for each host.
 |---|---|---|---|---|
 | Main host | `27216+B+k` | TCP | region relay k | relay IPC to the Registry (the relay connects) |
 | Main host | `27316+B` | TCP | region nodes | shared storage service: plugins' records and blobs ([SharedStorage.md](Gateway/SharedStorage.md)) |
-| Main host | `29416+B` | TCP (HTTP) | region nodes, region relay host's `cluster-hostd` | Gateway control: the Registry, node registration and heartbeats, saves catalogue |
+| Main host | `29416+B` | TCP (HTTP) | region nodes, region relay host's `cluster-hostd` | Gateway control: the Registry, node registration and heartbeats, unit saves and their copies |
 | Main host | `28416+B+i` | UDP | region relays | node links to main-host nodes (every relay links to every node) |
-| Main host | `29416+B+i` | TCP (HTTP) | region nodes | node control: save copies, node-to-node handover fetch |
+| Main host | `29416+B+i` | TCP (HTTP) | region nodes | node control: ghost feeds, shadow streams and flips between nodes |
 | Region host | `28416+B+i` | UDP | main relay, other region relays | node links to region nodes |
-| Region host | `29416+B+i` | TCP (HTTP) | main host (Gateway, nodes), other region nodes | node control: the Gateway drives the node, save copies, handover fetch, player chat |
+| Region host | `29416+B+i` | TCP (HTTP) | main host (Gateway, nodes), other region nodes | node control: the Gateway drives the node, ghost feeds, shadow streams and flips, player chat |
 | Region host | 22 | TCP (ssh) | main host | `cluster start`/`stop` stage files and start `cluster-hostd` over ssh |
 
 Every relay keeps a node link to every node, so the main relay's links to region nodes and a
@@ -297,29 +242,25 @@ While a region relay has lost the main host (below), it refuses new joins on its
 When the main host hears from no node of a region host for a lease TTL, the Registry opens a
 link-loss window for that host, `holdSeconds` long (180 s by default). During the window:
 
-- The region host's nodes keep their leases and partitions; nothing is recovered elsewhere.
-- No handover goes into or out of the region host, and balancing pauses cluster-wide with the
-  reason `link-loss <host>`.
+- The region host's nodes keep their leases and units; nothing is reassigned elsewhere.
+- The Registry refuses grants into or out of a held node and loads onto one, placement leaves its
+  units be, and the region tier pauses cluster-wide with the reason `link-loss <host>`.
 - The region nodes pause their simulation one lease TTL after their last answered heartbeat and
   run on when the link is back ([SE-2340](https://tasks.cometworks.se/tasks/SE-2340)). A node
   cannot tell a cut of its whole host, which the window covers, from a cut of its own, after which
-  the Registry gives its partitions away. World Authority commands (bank, factions) wait in their
+  the Registry gives its units away. World Authority commands (bank, factions) wait in their
   outboxes and go out when the link is back.
 - The region relay keeps the sessions of its players on region nodes, who freeze with the paused
   nodes and continue when the link is back. It refuses new joins.
 - Players routed across the cut, either way, freeze. The relays keep their sessions; the Gateway
   holds them instead of reconnecting them.
 - The main host's own players are not affected.
-- A handover cut off half way, whose target has already taken the import, keeps its source frozen
-  with its clients aboard instead of rolling back ([SE-2235](https://tasks.cometworks.se/tasks/SE-2235)).
-  The Gateway logs `source-held` for it. It settles when the link comes back, or, once
-  `holdSeconds` have passed since `source-held`, the target is declared dead and the source resumes.
-  While the target's host is inside its window, the window decides instead: its end declares the
-  target dead ([SE-2365](https://tasks.cometworks.se/tasks/SE-2365)).
+- A flip cut off half way leaves the unit frozen on both sides until the Registry can tell which
+  node started it ([GhostGrids.md, "The flip"](GhostGrids.md#the-flip), "Frozen units").
 
 If the link comes back inside the window, the window closes, the relay reconnects and reconciles
-its sessions, held clients are re-attached and frozen players continue. Balancing resumes after
-30 s of quiet. A cut within those 30 s continues the old window, so a flapping link cannot hold a
+its sessions, held clients are re-attached and frozen players continue. The region tier resumes
+after 30 s of quiet. A cut within those 30 s continues the old window, so a flapping link cannot hold a
 host forever. The region relay, the Gateway's hold of the relay's sessions and the nodes' hold of
 their clients continue their earlier hold the same way, so no player stays on a node the continued
 window has declared dead ([SE-2364](https://tasks.cometworks.se/tasks/SE-2364)). Their own earlier
@@ -337,40 +278,23 @@ connection that goes down for a minute or two every night. The window ends about
 `holdSeconds` after the cut starts (the lease TTL and the relay link's silence limit are 10 s each).
 If the link comes back and drops again within the 30 s of quiet, the second cut gets only what was
 left of the first window. With the default 180 s, a daily 2-minute cut leaves about 60 s for such a
-second drop; 300 s leaves about 180 s. A longer window delays the takeover in a real outage, and it
-also raises the held-source floor below, so a hung handover source keeps its players paused longer.
-A daily cut also lapses the region host's leases every day, which pauses balancing until 30 s after
-the link is back.
+second drop; 300 s leaves about 180 s. A longer window delays the takeover in a real outage.
+A daily cut also lapses the region host's leases every day, which pauses the region tier until 30 s
+after the link is back.
 
-If the window runs out, the Registry declares the region host's nodes dead and main-host nodes
-recover their partitions from the main-host save copies. Those areas roll back to their last save
-before the cut (about a minute with the adaptive save clock), and whatever the region nodes
-simulated during the window is lost. Units ([SE-2837](https://tasks.cometworks.se/tasks/SE-2837)) need no
-copies for this: their saves are rows of the Registry on the main host, each committed before its
-owner was told it is kept, so the main-host nodes resume them from the last save before the cut
-([SE-2942](https://tasks.cometworks.se/tasks/SE-2942)). The relays end the held sessions; players reconnect and land on
-the recovered areas. When the region host comes back, its nodes are refused (409 on their
+If the window runs out, the Registry declares the region host's nodes dead and reassigns their
+units to main-host nodes. Their saves are rows of the Registry on the main host, each committed
+before its owner was told it is kept, so the main-host nodes resume them from the last save before
+the cut ([SE-2942](https://tasks.cometworks.se/tasks/SE-2942)), at most `unit.saveSeconds` (120 s)
+old. Whatever the region nodes simulated during the window is lost. The relays end the held
+sessions; players reconnect and land on the recovered units. When the region host comes back, its nodes are refused (409 on their
 heartbeat), stop, and `cluster-hostd` restarts them as spares.
-
-A hung source is handled the same way. When a handover's source stops answering its control
-endpoint while its heartbeats go on, so its lease stays live (a wedged process, a firewall dropping
-only its control port), the players already moved to the target wait for the source's durable tee
-with the paused line. The Gateway logs `tee-waits-for-source`. It waits up to the cap: the larger of
-the lease TTL and the held-source floor, which is the longest region `holdSeconds`, or
-`CLUSTER_HELD_SOURCE_SECONDS` when that is larger. Past the cap the Gateway declares the whole
-source node dead (`tee-source-capped`) and the handover rolls back. This is the designed trade-off:
-a node that cannot answer cannot be trusted with its partitions, so all of them are recovered from
-their last save on other nodes. Every other player on that node is reconnected too ("node-dead"),
-and what happened on its partitions since their last save is lost, such as a ship's last move. A
-player's rejoin waits until the recovering node has loaded the save, so it comes back to its own
-character, seated if it was seated in the save.
 
 What to do:
 
 1. Watch `GET /admin/v1/regions` (or Quasar's Regions view). `linkLoss[]` shows per region host its
    `state` (`up`, `held`, `lost`), `holdSecondsLeft`, `openedAt` and `resumedAt`. `regions[].relay`
-   shows the relay's IPC state (`up`, `held`, `lost`) and its Steam logon, and `balancingPaused` the
-   pause reason.
+   shows the relay's IPC state (`up`, `held`, `lost`) and its Steam logon.
 2. While the window is open, fix the VPN. Do not restart the region relay: a relay restart drops
    its clients.
 3. If the outage will outlast the window and the main host has the capacity, let the window run out:
@@ -390,8 +314,6 @@ node, which drops its sim speed far below 1 at 220 ms.
 |---|---|---|
 | `wa.asyncCommands` | `true` | a regular node waits on its game thread for every World Authority command (banking, factions, identities, ship storage, contract accept, finish and fail, the offline accounting clock) |
 | `store.asyncPayments` | `true` | a store trade waits for its payment at the World Authority |
-| `handover.fetch` | `auto` | `direct`: the target node always fetches the sector from the source; `auto`: direct when both nodes are on the same host and it is not the gateway's (SE-2221: across the link the Gateway carries the sector inside the capture or the import, which costs fewer round trips than the target's own fetch); `via-gateway`: the Gateway carries every sector |
-| `tee.async` | `false` | on: every node takes the asynchronous handover save tee. With `regionLink.rttMs` at 50 or more every node takes it anyway, and so does a node that measures 50 ms or more to the main host |
 
 ## Known limits and follow-ups
 
@@ -404,27 +326,16 @@ node, which drops its sim speed far below 1 at 220 ms.
 - On a node that loses a race for a contract, Finish or Fail and their mod callbacks run locally
   before the World Authority refuses them; only the payments and the reputation change are skipped.
 - `regionLink.rttMs` is cluster-wide. With a region host set up, main-host nodes also scale their
-  cross-host timeouts by it and take the asynchronous handover save tee, as in the acceptance runs.
+  cross-host timeouts by it, as in the acceptance runs.
   A per-node value is a follow-up ([SE-2274](https://tasks.cometworks.se/tasks/SE-2274)).
-- Offline loads are not region aware ([SE-2207](https://tasks.cometworks.se/tasks/SE-2207)).
 - Quasar's `regionNotice` fields come with its region follow-ups
   ([SE-2213](https://tasks.cometworks.se/tasks/SE-2213)); until then Quasar deployments use the
   defaults. Stopping Quasar.Host leaves region relays to the system's kill
   ([SE-2206](https://tasks.cometworks.se/tasks/SE-2206)).
 - In a managed deployment, every region host should run a region relay. A region host without one
-  gets no link-loss window, so a cut recovers its partitions instead of holding them
+  gets no link-loss window, so a cut reassigns its units instead of holding them
   ([SE-2272](https://tasks.cometworks.se/tasks/SE-2272)).
 - A refused join shows no reason on the client ([SE-2214](https://tasks.cometworks.se/tasks/SE-2214)).
-- While a handover waits for a source that stopped answering, the client adopted on the target
-  sees the "paused" line only when the handover commits or rolls back, together with the "running
-  again" line: up to the 60 s cap late. The open switch holds every server packet until then, the
-  line included. Paused lines at a held or re-adopted source arrive on time
-  ([SE-2270](https://tasks.cometworks.se/tasks/SE-2270)).
-- A region player's handover inside their region freezes them for about 1.3 s (see "What a region
-  player feels"). Faster region handovers are follow-ups
-  ([SE-2265](https://tasks.cometworks.se/tasks/SE-2265),
-  [SE-2266](https://tasks.cometworks.se/tasks/SE-2266),
-  [SE-2267](https://tasks.cometworks.se/tasks/SE-2267)).
 - The acceptance runs used one machine with delay added (`tc netem`, or two network namespaces
   joined by a WireGuard tunnel with `CLUSTER_MR_TUNNEL=wg`) and two separate machines joined by a
   real WireGuard tunnel at 110 ± 10 ms each way. No run used a real Steam logon of a second relay.
