@@ -108,7 +108,7 @@ The slot answers from the last sample on any thread.
 
 ### Loose heads
 
-Inside the world bounds, vanilla trash leaves linked grids alone, including during the delayed removal countdown. Loose wheels and rotor, piston and hinge heads get `cleanup.looseHeadGraceSeconds` (300 by default, 0 to disable the grace) to reattach. The timer starts on detach. Each node keeps it in memory, so a loose head gets a fresh grace period when first seen after a restart or flip. Afterward the normal eligibility checks apply. Outside world limits vanilla can remove a complete physical group immediately, with the same checks against taking part of a logical or mechanical group.
+Inside the world bounds, vanilla trash skips linked grids and grids in arrival grace: a unit's grids and loose entities for `unit.arrivalGraceSeconds` (60 s) after a flip, load or resume starts them on the node, while their mechanical links form again (SE-2961). It rechecks before removal and cancels any pending countdown if the grid is protected. Loose wheels and rotor, piston and hinge heads get `cleanup.looseHeadGraceSeconds` (300 by default, 0 to disable the grace) to reattach. The timer starts on detach. Each node keeps it in memory, so a loose head gets a fresh grace period when first seen after a restart or a unit's flip. For a loose head carrying other blocks, the first vanilla removal attempt starts one more interval of the same length so a player can reconnect. Retries do not extend it. Outside world limits vanilla can remove a complete physical group immediately, with the same checks against taking part of a logical or mechanical group.
 
 ## Saves
 

@@ -11,6 +11,7 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | Model | Covers |
 | --- | --- |
 | [NodeLifecycle](NodeLifecycle/README.md) | Node registration and epochs, heartbeats and leases, the lease sweep and a Registry stall, fencing of a node the Registry gave up on, close and drain, respawn |
+| [TrashCleanup](TrashCleanup/README.md) | Vanilla trash marking and removal while a unit's grids start on a node, and the reconnect window of a loose head |
 | [WaLedger](WaLedger/README.md) | The World Authority's banking ledger, store payments and contracts, with blocking and with asynchronous node commands, the ledger cost of safe-zone commands, and the offline rate broadcasts on its ordered link |
 | [ClusterPhases](ClusterPhases/README.md) | Cluster phases, warm and recovery start, graceful and emergency stop with the clean-shutdown marker, and a Gateway restart on the Registry's last flush |
 | [VoxelJournal](VoxelJournal/README.md) | Voxel edit ordering, base installation, compaction, crash recovery and the voxel fence before a unit's grids load |

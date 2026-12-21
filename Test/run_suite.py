@@ -108,6 +108,7 @@ from scenarios_store_bulk import SCENARIOS_STORE_BULK  # noqa: E402
 from scenarios_network_stabilizer import SCENARIOS_NETWORK_STABILIZER  # noqa: E402
 from scenarios_voxel_reset import SCENARIOS_VOXEL_RESET  # noqa: E402
 from scenarios_npc import SCENARIOS_NPC  # noqa: E402
+from scenarios_trash import SCENARIOS_TRASH  # noqa: E402
 from scenarios_bot_ships import SCENARIOS_BOT_SHIPS  # noqa: E402
 from scenarios_player_forget import SCENARIOS_PLAYER_FORGET  # noqa: E402
 from scenarios_mods import SCENARIOS_MODS  # noqa: E402
@@ -175,6 +176,7 @@ SCENARIOS = {
     **SCENARIOS_NETWORK_STABILIZER,
     **SCENARIOS_VOXEL_RESET,
     **SCENARIOS_NPC,
+    **SCENARIOS_TRASH,
     **SCENARIOS_BOT_SHIPS,
     **SCENARIOS_PLAYER_FORGET,
     **SCENARIOS_MODS,
