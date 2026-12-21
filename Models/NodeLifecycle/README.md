@@ -520,6 +520,7 @@ HeldGuard in `GhostGrids.Flip`).
 
 | Action | Meaning | Code |
 | --- | --- | --- |
+| `Retiring` | nodes draining but still Active during a sweep. `UnitsRetiring` fixes this set at `{n2}`, other runs leave it empty | `Scale.Retiring`, checked by `ReassignTarget` and by `RequireUnitTarget` under the Registry lock for grants and offline loads |
 | `Sweep`, `StallKill` | a lost owner's row goes to a candidate in the same step (`ReconcileUnits`) | `UnitOwnership.ReconcileUnits`, `ReassignTarget`, `UnitNodeLost` (Dead, Empty, gone or another epoch) |
 | `PBeat` | the answer names the units the node owns; one it owns and does not hold starts its resume (`claim`) unless `held` is that epoch | `GhostGrids.Flip` `ReconcileUnit`, `Resume`, `TickFlips` (while `IsServing`, which a Closed node still is) |
 | `Load` | the resume completes; the node simulates the unit. Also in `Leaving`: the resume of a node that already reported Empty runs on | `GhostGrids.Flip.Resume` |
@@ -533,6 +534,7 @@ HeldGuard in `GhostGrids.Flip`).
 | --- | --- | --- |
 | S6, S7 | `RegistryKnowsLive`, `OneSimulating` | as above, for the unit |
 | S2, S3 | `GrantToActive`, `GrantToLive` | the sweep hands the unit only to a current Active node whose lease has not lapsed |
+| U4 | `GrantToServing` | an existing owner can drain its units, but a sweep cannot assign it another unit, even if it is the last Active node in its region |
 | U1 | `UnitHandedOver` | after every sweep and every death, the row names no lost owner while there is a candidate |
 | U2 | `UnitFindsOwner` | an owner that is lost is replaced (liveness) |
 | U3 | `UnitSimulated` | some node simulates the unit again and again (liveness) |
@@ -546,6 +548,7 @@ the table above (`TTL`, `HoldAfter`; the eight budgets), then `MaxGen`.
 | --- | --- | --- | --- | --- | --- | --- |
 | `UnitsEmptyRace.cfg` (CI) | 3, 1; 1, 0, 0, 0, 0, 0, 1, 0; 4 | `ReassignActive` | S7 | violated (U-F1) | 17,242, 4,171 | 1 s |
 | `UnitsClosedPrevious.cfg` (CI) | 3, 1; 1, 0, 0, 0, 0, 0, 1, 0; 4 | `EmptyWaitsResume` | S2 | violated (U-F2) | 1,986, 628 | 1 s |
+| `UnitsRetiring.cfg` (CI, Linux 2026-12-21) | 3, 1; 1, 0, 0, 0, 0, 0, 1, 0; 4 | `ReassignActive`, `EmptyWaitsResume`, `Retiring = {n2}` | S2, U1, U4 | pass | 33,046, 7,254 | 2 s |
 | `UnitsEmptyHolds.cfg` (CI) | 3, 1; 1, 0, 0, 0, 0, 0, 1, 0; 4 | `ReassignActive`, `EmptyHolds` | S7 | pass | 29,722, 6,192 | 1 s |
 | `UnitsMain.cfg` (CI) | 3, 1; 1, 1, 0, 1, 0, 0, 0, 1; 4 | `ReassignActive`, `EmptyWaitsResume` | S2, S3, S4, S6, S7, U1 | pass | 3,766,600, 790,844 | 16 s |
 | `UnitsFixed.cfg` (CI) | 3, 1; 1, 1, 0, 1, 0, 0, 1, 0; 4 | `ReassignActive`, `EmptyWaitsResume` | S2, S3, S4, S6, S7, U1 | pass | 7,740,312, 1,438,876 | 33 s |

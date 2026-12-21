@@ -507,6 +507,7 @@ internal static partial class SelfTest
         ("units-blocked-place", TestBlockedPlace), // SE-2945
         ("unit-control-switch", TestUnitControlSwitch),
         ("unit-control-reassign", TestUnitControlReassign),
+        ("unit-control-retiring-target", TestUnitControlRetiringTarget),
         ("unit-control-closed-previous", TestUnitControlClosedPrevious),
         ("unit-control-link-hold", TestUnitControlLinkHold),
         ("unit-control-drain", TestUnitControlDrain),

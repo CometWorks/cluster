@@ -149,6 +149,9 @@ internal static partial class SelfTest
             // "two" retires (a rotation); the summons made before still runs, and the node renews it. A respawn's
             // summons (no reason) is refused the same way.
             registry.BeginRetiring(["two"], "self-test rotation");
+            // Retirement can begin after placement chose a target but before the Registry takes the request.
+            AssertConflict(() => registry.LoadUnit(crate, "two"));
+            AssertConflict(() => registry.GrantUnit(TestUnit, "two"));
             Check(
                 gateway.SummonUnit(station, "two", "remote use") == null,
                 "a summons to a retiring node is refused"
