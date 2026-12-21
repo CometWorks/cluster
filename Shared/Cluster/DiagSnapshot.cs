@@ -16,9 +16,9 @@ using VRage.ObjectBuilders;
 namespace ClusterPlugin;
 
 /// <summary>
-/// Orchestration.md 11.1: this node's section of the cluster-wide <c>diag</c> snapshot - the partitions it
-/// owns, what is in them, the clients attached to it, and the per-character liveness flags the standing
-/// invariants (Partitioning.md 10, invariants 7-8) are checked from.
+/// Orchestration.md 11.1: this node's section of the cluster-wide <c>diag</c> snapshot - its health and load,
+/// the clients attached to it, and the per-character liveness flags the standing invariants (Partitioning.md 10,
+/// invariants 7-8) are checked from.
 /// </summary>
 /// <remarks>
 /// Captured on the game thread at a frame boundary by the caller (<see cref="ClusterControlServer"/>'s
@@ -26,122 +26,14 @@ namespace ClusterPlugin;
 /// promised: <c>capturedAt</c> plus <c>simFrameCounter</c> let the bench tell a real disagreement from
 /// capture skew.
 ///
-/// ponytail: composed from the reports that already exist - the partition manager's evaluation and
-/// <see cref="PlayerStateService.Characters"/> - rather than a second traversal of the entity list. The
-/// only genuinely new content is the per-entity rows at <c>depth=entities</c>.
+/// ponytail: composed from the reports that already exist - <see cref="PlayerStateService.Characters"/> - rather
+/// than a second traversal of the entity list.
 /// </remarks>
 internal static class DiagSnapshot
 {
-    internal const string DepthCluster = "cluster";
-    internal const string DepthNodes = "nodes";
-    internal const string DepthPartitions = "partitions";
-    internal const string DepthEntities = "entities";
-
-    internal static object Capture(
-        PartitionManager partitions,
-        PartitionPersistence persistence,
-        string depth,
-        ulong? partitionFilter,
-        long? playerFilter,
-        long? entityFilter,
-        int limit,
-        int cursor
-    )
+    internal static object Capture(long? playerFilter)
     {
-        if (limit <= 0 || limit > 10000)
-            limit = 10000;
-        if (cursor < 0)
-            cursor = 0;
-        bool withEntities = string.Equals(depth, DepthEntities, StringComparison.OrdinalIgnoreCase);
         MySession session = MySession.Static;
-        var evaluated = partitions
-            .Evaluate()
-            .Where(partition => partitionFilter == null || partition.Id == partitionFilter.Value)
-            .OrderBy(partition => partition.Id)
-            .ToArray();
-
-        Dictionary<long, MyEntity> entities = MyEntities
-            .GetEntities()
-            .ToDictionary(entity => entity.EntityId, entity => entity);
-        PartitionManager.ClientPartition[] routes = partitions.ClientPartitions(evaluated);
-        // Two lookups built once per capture instead of a scan per row. The identity map replaces a
-        // GetAllIdentities().FirstOrDefault(...) per CHARACTER row, which is O(entities x identities) at
-        // depth=entities and grows with every NPC identity a mature world accumulates; the route map replaces
-        // a routes scan per partition. Both ran inside Invoke(), i.e. on the game thread.
-        Dictionary<ulong, ulong[]> clientsByPartition = routes
-            .GroupBy(route => route.Partition)
-            .ToDictionary(
-                group => group.Key,
-                group => group.Select(route => route.Client).OrderBy(client => client).ToArray()
-            );
-        Dictionary<long, long> identityByCharacter = new Dictionary<long, long>();
-        if (session != null)
-            foreach (MyIdentity identity in session.Players.GetAllIdentities())
-                if (identity.Character != null)
-                    identityByCharacter[identity.Character.EntityId] = identity.IdentityId;
-
-        // One flat cursor over the node's entity rows, so a page boundary can fall inside a partition and
-        // the union of pages is still exactly the unfiltered set (P1-INF-01's pagination assertion).
-        int seen = 0,
-            emitted = 0;
-        var partitionRows = new List<object>();
-        foreach (PartitionManager.Partition partition in evaluated)
-        {
-            List<object> rows = null;
-            if (withEntities)
-            {
-                rows = new List<object>();
-                foreach (long member in partition.Members.OrderBy(member => member))
-                {
-                    if (entityFilter != null && member != entityFilter.Value)
-                        continue;
-                    if (seen++ < cursor)
-                        continue;
-                    if (emitted >= limit)
-                        continue;
-                    emitted++;
-                    rows.Add(
-                        EntityRow(
-                            member,
-                            entities.GetValueOrDefault(member),
-                            session,
-                            identityByCharacter
-                        )
-                    );
-                }
-            }
-            partitionRows.Add(
-                new
-                {
-                    partitionId = partition.Id,
-                    generation = persistence?.OwnedGeneration(partition.Id) ?? 0,
-                    sphere = new
-                    {
-                        x = partition.Sphere.Center.X,
-                        y = partition.Sphere.Center.Y,
-                        z = partition.Sphere.Center.Z,
-                        radius = partition.Sphere.Radius,
-                    },
-                    maxMemberSpeed = partition.MaxMemberSpeed,
-                    anchored = partition.Anchored,
-                    memberCount = partition.Members.Count,
-                    // CLUSTER-SIM-COST: measured us of sim work per wall second (EMA), what the
-                    // balancer now weighs; 0 until the first balancer poll samples it.
-                    simLoadUs = partitions.SimLoadUs(partition.Id),
-                    // A partition whose members are mid-transfer is skipped by the membership pass; the bench
-                    // needs to see that from the snapshot rather than infer it (P1-INF-02 locked-skip leg).
-                    locked = partition.Members.Any(ClusterRuntime.IsFrozen),
-                    attachedClients = clientsByPartition.TryGetValue(
-                        partition.Id,
-                        out ulong[] attached
-                    )
-                        ? attached
-                        : Array.Empty<ulong>(),
-                    entities = rows?.ToArray(),
-                }
-            );
-        }
-
         object[] clients =
             session == null
                 ? Array.Empty<object>()
@@ -190,7 +82,6 @@ internal static class DiagSnapshot
             // T-0321 P6: per-channel (CHANNELS.md id) path counters, local vs lan, for the calls this node made and served.
             host = ClusterHttp.NodeHost,
             transport = ClusterProtocol.TransportCounters.Snapshot(),
-            depth = withEntities ? DepthEntities : DepthPartitions,
             capturedAt = ClusterRuntime.ClusterMilliseconds(),
             simFrameCounter = session?.GameplayFrameCounter ?? 0,
             health = new
@@ -227,8 +118,7 @@ internal static class DiagSnapshot
                 // carried in this same payload - and keep spares out of cross-node comparisons
                 // regardless.
                 frameTimeMsEma = MySandboxGame.Static?.CPUTimeSmooth ?? 0f,
-                // The figure the per-partition loads are made to sum to (PartitionManager
-                // .MainThreadUsPerSimSecond). Per SIMULATED second, not per wall second: a node
+                // The figure the per-unit loads are made to sum to (NodeLoad.MainThreadUsPerSimSecond). Per SIMULATED second, not per wall second: a node
                 // that cannot keep up stretches wall time, so a per-wall-second figure saturates
                 // at 1000 and hides the overload, while this one rises without bound. Reported so
                 // the balancer's input can be checked against sim speed from outside: at sim S the
@@ -240,8 +130,6 @@ internal static class DiagSnapshot
             },
             load = new
             {
-                partitionCount = evaluated.Length,
-                entityCount = evaluated.Sum(partition => partition.Members.Count),
                 clientCount = clients.Length,
                 // T-0103: what actually drives MyDataReceiver.UpdateBroadcastersInRange, which is ~19% of a
                 // loaded node's game thread and 72-78% of that is zeroing hash sets. The method is NOT driven
@@ -252,22 +140,12 @@ internal static class DiagSnapshot
                 // proxies, clients, node age, per-call capacity: a 71-entity node cost 785 ms and an
                 // 88-entity node 11237 ms, and the hot spare held the MOST proxies and cost the least).
                 // Nothing exposed this population, so it is exposed here.
-                receiverSources = ReceiverCensus(entities.Values),
-                // SE1-0084: the members whose positions the fast tick detector reads every frame (static grids
-                // are left out), how many members are in the fast state, and the membership passes a fast
-                // transition ran at once (at most one per 250 ms), and the members reported as flipping (fast_flapping).
-                fastTickMembers = partitions.TickMemberCount,
-                fastMembers = partitions.Fast.FastCount,
-                fastImmediatePasses = partitions.ImmediatePasses,
-                fastFlapReports = partitions.FastFlapReports,
+                receiverSources = ReceiverCensus(MyEntities.GetEntities()),
             },
-            partitions = partitionRows.ToArray(),
             clients,
             // The character census is the invariant-7 evidence: every character body on this node with the
             // identity that owns it, whether or not a player is currently wearing it.
             characters = PlayerStateService.Characters(),
-            // Non-null only when the caller asked for entities and the page did not reach the end.
-            nextCursor = withEntities && seen > cursor + emitted ? cursor + emitted : (int?)null,
         };
     }
 
@@ -336,55 +214,6 @@ internal static class DiagSnapshot
             // The population that actually calls the method, once per ten simulation frames each. Frame rate
             // is the other half of the cost and is already reported as health.frameTimeMsEma.
             total = radioBlocks + laserBlocks + characters + proxiesWithReceiver,
-        };
-    }
-
-    private static object EntityRow(
-        long entityId,
-        MyEntity entity,
-        MySession session,
-        Dictionary<long, long> identityByCharacter
-    )
-    {
-        MyCharacter character = entity as MyCharacter;
-        MyCubeGrid grid = entity as MyCubeGrid;
-        return new
-        {
-            entityId,
-            kind = entity == null ? "missing"
-            : character != null ? "character"
-            : grid != null ? "grid"
-            : entity.GetType().Name,
-            displayName = entity?.DisplayName ?? entity?.Name ?? string.Empty,
-            position = entity == null
-                ? null
-                : new[]
-                {
-                    entity.PositionComp.GetPosition().X,
-                    entity.PositionComp.GetPosition().Y,
-                    entity.PositionComp.GetPosition().Z,
-                },
-            velocity = entity?.Physics == null
-                ? null
-                : new[]
-                {
-                    (double)entity.Physics.LinearVelocity.X,
-                    entity.Physics.LinearVelocity.Y,
-                    entity.Physics.LinearVelocity.Z,
-                },
-            blockCount = grid?.BlocksCount ?? 0,
-            pcu = grid?.BlocksPCU ?? 0,
-            ownerIdentityId = grid?.BigOwners?.FirstOrDefault() ?? 0,
-            playerIdentityId = character == null ? 0
-            : identityByCharacter.TryGetValue(entityId, out long identityId) ? identityId
-            : 0,
-            controlledByClientId = character == null
-                ? 0
-                : session?.Players.GetControllingPlayer(character)?.Client?.SteamUserId ?? 0,
-            frozen = ClusterRuntime.IsFrozen(entityId),
-            physicsActive = entity?.Physics?.IsActive ?? false,
-            controllerBound = character != null
-                && session?.Players.GetControllingPlayer(character) != null,
         };
     }
 }

@@ -146,14 +146,12 @@ internal static class DropContainerRemovalService
 
     /// <summary>
     /// Regular nodes, game thread, once a minute while drops are on (vanilla's removal does not run otherwise):
-    /// every grid holding an unopened drop container, in a partition this node owns, with no removal entry gets the
+    /// every grid holding an unopened drop container, in a unit this node simulates, with no removal entry gets the
     /// vanilla timeout. A grid mid-handover or in its import grace is skipped: the handover commit carries the real
     /// deadline. A copy of another node's grid is never this node's to remove.
     /// </summary>
-    internal static void Update(PartitionManager partitions, PartitionPersistence persistence)
+    internal static void Update()
     {
-        if (partitions == null || persistence == null)
-            return;
         if (MySession.Static?.Ready != true || !MySession.Static.EnableContainerDrops)
             return;
         double now = ClusterRuntime.LocalMilliseconds;
@@ -190,11 +188,8 @@ internal static class DropContainerRemovalService
             long expires = NpcCensusService.SnapshotDropExpires(grid.EntityId);
             if (expires == 0 && MySessionComponentTrashPatch.InImportGrace(grid.EntityId))
                 continue;
-            holders ??= UnitHolders.With(partitions.Holders());
-            if (
-                !holders.TryGetValue(grid.EntityId, out ulong partition)
-                || !UnitHolders.Owns(persistence, partition)
-            )
+            holders ??= UnitHolders.With();
+            if (!holders.TryGetValue(grid.EntityId, out ulong holder) || !UnitHolders.Owns(holder))
                 continue;
             int seconds = drop.Competetive
                 ? system.m_definition.CompetetiveContainerGridTimeOut

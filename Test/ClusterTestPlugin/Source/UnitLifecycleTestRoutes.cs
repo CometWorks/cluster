@@ -530,7 +530,6 @@ internal static class UnitLifecycleTestRoutes
             unitGrids = unit != 0 ? UnitService.GridIdsOf(unit) : Array.Empty<long>(),
             isNew = UnitService.NewGrids().Contains(id),
             adoptedBy = GhostGrids.Adopted.TryGetValue(id, out long by) ? by : 0,
-            partition = ClusterControlServer.PartitionOfEntity(id),
             group = entity is MyCubeGrid grid
                 ? MyCubeGridGroups
                     .Static.Physical.GetGroupNodes(grid)

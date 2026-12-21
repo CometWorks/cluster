@@ -57,7 +57,9 @@ internal static class MyProxyAntennaScanPatch
     private static readonly ConcurrentDictionary<long, long> m_lastScan =
         new ConcurrentDictionary<long, long>();
 
-    /// <summary>Enclosing spheres of this node's partitions, republished by PartitionManager.Evaluate.</summary>
+    /// <summary>Enclosing spheres of this node's content. PartitionManager.Evaluate published them; SE-2946 removed the
+    /// partitions and nothing publishes any yet, so this node counts as owning nothing: no proxy is throttled and
+    /// AntennaGraphService hides no proxy for co-location. Units publishing their spheres here would bring both back.</summary>
     private static BoundingSphereD[] m_localSpheres = new BoundingSphereD[0];
 
     /// <summary>
@@ -96,16 +98,9 @@ internal static class MyProxyAntennaScanPatch
     internal static void PublishLocalSpheres(BoundingSphereD[] spheres) =>
         Volatile.Write(ref m_localSpheres, spheres ?? new BoundingSphereD[0]);
 
-    /// <summary>True when this node holds no partitions - the World Authority always, a dormant
+    /// <summary>True when this node has published no spheres - the World Authority always, a dormant
     /// hot spare while it waits. Such a node must not throttle: T-0140.</summary>
-    internal static bool OwnsNothing =>
-        Volatile.Read(ref m_localSpheres).Length == 0 && !KeepThrottleWhenEmpty;
-
-    /// <summary>T-0193: set once this node has taken a partition offline. A regular node whose content all
-    /// went offline is not a spare waiting to become joinable - it is an emptied node, and without the
-    /// throttle it would pay the full T-0138 scan cost for every proxy in the cluster (every proxy then
-    /// lands in the distant band, since the node has no spheres to be near).</summary>
-    internal static volatile bool KeepThrottleWhenEmpty;
+    internal static bool OwnsNothing => Volatile.Read(ref m_localSpheres).Length == 0;
 
     internal static void Reset()
     {

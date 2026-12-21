@@ -14,7 +14,7 @@ using VRageMath;
 namespace ClusterPlugin;
 
 /// <summary>
-/// #1390: removes small wreckage made of cheap blocks, periodically and right before its partition is saved for good.
+/// #1390: removes small wreckage made of cheap blocks, periodically.
 ///
 /// WRECKAGE = a physical group (every grid joined by rotors, pistons, hinges, connectors or landing gear) that is dynamic
 /// throughout, holds at most <c>cleanup.wreckMaxBlocks</c> blocks, and of those at most <c>cleanup.wreckMaxOtherBlocks</c>
@@ -26,17 +26,14 @@ namespace ClusterPlugin;
 /// terminal block while it has power (stored energy on a battery, or any other functional power producer); a group
 /// with a grid of a kept owner (<c>npc.sweepKeepFactions</c>, trade stations, #1379); a seated pilot or a player
 /// controlling it; a grid of a live global encounter (SE-2152, vanilla's removal timer ends it); a grid mid-handover,
-/// inside its import grace or in a partition this node does not own wholly.
+/// inside its import grace or in a unit this node does not simulate wholly.
 ///
-/// THE REGIME, per node, from the node's own simulation ratio (the 1 s sample PartitionPersistence takes, so the save-test
-/// seam drives it too) averaged over the last <see cref="WindowSamples"/> seconds: below
+/// THE REGIME, per node, from the node's own simulation ratio (sampled every second; the save-test seam overrides it,
+/// <see cref="SimulationRatioOverride"/>) averaged over the last <see cref="WindowSamples"/> seconds: below
 /// <c>cleanup.wreckAggressiveSimSpeed</c> (0.95) the node is AGGRESSIVE until the mean is back at the threshold plus
 /// <see cref="Hysteresis"/>. Normal: a wreck goes once no player or viewed camera has been within the sync distance of it
 /// for <c>cleanup.wreckSeconds</c>. Aggressive: once none has been within <c>cleanup.wreckTouchMeters</c> (50 m: standing on
 /// it, building on it) for as long, so wreckage inside a player's sync range goes too.
-///
-/// BEFORE OFFLINE (<c>cleanup.wreckBeforeOffline</c>): the offline sweep and the drain call <see cref="BeforeOffline"/> on the
-/// partition they are about to save, which removes its wreckage at once, without the wait, so the save never holds it.
 /// </summary>
 internal static class WreckageCleaner
 {
@@ -58,7 +55,6 @@ internal static class WreckageCleaner
     private static bool m_aggressive;
     private static int m_removed,
         m_removedNear,
-        m_removedBeforeOffline,
         m_regimeChanges;
     private static string m_lastSkip;
     private static string m_cheapList;
@@ -87,15 +83,18 @@ internal static class WreckageCleaner
         double limitSeconds
     ) => limitSeconds > 0 && (aggressive ? nearSeconds : farSeconds) >= limitSeconds;
 
-    internal static void Update(PartitionManager partitions, PartitionPersistence persistence)
+    /// <summary>The save-test seam's simulation ratio, which stands in for the node's own; null = the node's.</summary>
+    internal static double? SimulationRatioOverride;
+
+    internal static void Update()
     {
-        if (MySession.Static?.Ready != true || partitions == null || persistence == null)
+        if (MySession.Static?.Ready != true)
             return;
         double now = ClusterRuntime.LocalMilliseconds;
         if (double.IsNaN(m_lastSample) || now - m_lastSample >= SampleMilliseconds)
         {
             m_lastSample = now;
-            Sample(persistence.SimulationRatio);
+            Sample(SimulationRatioOverride ?? Sandbox.Game.Multiplayer.Sync.ServerSimulationRatio);
         }
         if (!double.IsNaN(m_lastTrack) && now - m_lastTrack < TrackMilliseconds)
             return;
@@ -148,34 +147,20 @@ internal static class WreckageCleaner
             due = due.OrderByDescending(x => x.Clear).Take(MaxRemovalsPerPass).ToList();
         }
         Dictionary<long, ulong> holders = UnitHolders.With(
-            partitions.Holders(),
             due.SelectMany(x => x.Group).Select(x => x.EntityId)
         );
         foreach (
-            var byPartition in due.GroupBy(x =>
-                holders.TryGetValue(x.Root.EntityId, out ulong holder) ? holder : 0
+            var byHolder in due.GroupBy(x =>
+                holders.TryGetValue(x.Root.EntityId, out ulong found) ? found : 0
             )
         )
         {
-            ulong partition = byPartition.Key;
-            var list = byPartition.ToList();
-            string blocker = PartitionBlocker(
-                partition,
-                list.Select(x => x.Group),
-                holders,
-                persistence
-            );
+            ulong holder = byHolder.Key;
+            var list = byHolder.ToList();
+            string blocker = HolderBlocker(holder, list.Select(x => x.Group), holders);
             if (blocker != null)
             {
                 skips[blocker] = skips.GetValueOrDefault(blocker) + list.Count;
-                continue;
-            }
-            bool emptied =
-                !UnitHolders.IsUnit(partition)
-                && Empties(partitions, partition, list.SelectMany(x => x.Group));
-            if (emptied && persistence.EmptyReleaseBlocker(partition) is { } release)
-            {
-                skips["empties partition and " + release] = list.Count;
                 continue;
             }
             foreach (var wreck in list)
@@ -187,18 +172,11 @@ internal static class WreckageCleaner
                     wreck.Root,
                     wreck.Group,
                     wreck.Other,
-                    partition,
+                    holder,
                     nearPlayer ? "near a player" : "away from players",
                     wreck.Clear
                 );
             }
-            if (emptied && persistence.ReleaseEmptied(partition, "wreckage cleanup") is { } failed)
-                Console.WriteLine(
-                    "[ClusterPlugin] wreck cleanup emptied partition "
-                        + partition
-                        + " but could not release it: "
-                        + failed
-                );
         }
         string skipped = string.Join(
             ", ",
@@ -207,74 +185,6 @@ internal static class WreckageCleaner
         if (skipped.Length != 0 && skipped != m_lastSkip)
             Console.WriteLine("[ClusterPlugin] wreck cleanup kept due wreck(s): " + skipped);
         m_lastSkip = skipped;
-    }
-
-    /// <summary>
-    /// Removes the wreckage of a partition that is about to be saved and unloaded (offline sweep, drain), at once: no
-    /// wait, but every safety rule and the regime's player radius. Not when it would empty the partition and
-    /// <paramref name="mayEmpty"/> is false (a drain releases a memberless partition with its older save as the newest,
-    /// #1334), nor when the empty release is not possible now. Game thread. The number of groups removed.
-    /// </summary>
-    internal static int BeforeOffline(
-        PartitionManager.Partition partition,
-        PartitionPersistence persistence,
-        string cause,
-        bool mayEmpty
-    )
-    {
-        if (!ClusterConfig.GetBool("cleanup.wreckBeforeOffline") || MySession.Static?.Ready != true)
-            return 0;
-        Settings settings = Settings.Read();
-        List<Vector3D> players = UnvisitedNpcSweeper.PlayerPositions();
-        double radius = m_aggressive ? settings.TouchMeters : settings.SyncMeters;
-        var wrecks = new List<(MyCubeGrid Root, List<MyCubeGrid> Group, int Other)>();
-        var grouped = new HashSet<long>();
-        foreach (long member in partition.Members)
-        {
-            if (
-                !MyEntities.TryGetEntityById(member, out MyEntity entity)
-                || entity is not MyCubeGrid grid
-                || !IsRoot(grid)
-            )
-                continue;
-            List<MyCubeGrid> group = Group(grid);
-            if (
-                !FirstVisit(group, grouped)
-                || Wreck(group, settings, out int other) != null
-                || group.Any(x => !partition.Members.Contains(x.EntityId))
-            )
-                continue;
-            if (Near(group, radius, players) || Blocker(grid, group) != null)
-                continue;
-            wrecks.Add((grid, group, other));
-        }
-        if (wrecks.Count == 0)
-            return 0;
-        bool emptied = partition.Members.All(
-            wrecks.SelectMany(x => x.Group).Select(x => x.EntityId).ToHashSet().Contains
-        );
-        if (emptied && (!mayEmpty || persistence.EmptyReleaseBlocker(partition.Id) != null))
-            return 0;
-        foreach (var wreck in wrecks)
-        {
-            m_removedBeforeOffline++;
-            Remove(
-                wreck.Root,
-                wreck.Group,
-                wreck.Other,
-                partition.Id,
-                cause,
-                m_clear.TryGetValue(wreck.Root.EntityId, out var clear) ? clear.Far : 0
-            );
-        }
-        if (emptied && persistence.ReleaseEmptied(partition.Id, "wreckage cleanup") is { } failed)
-            Console.WriteLine(
-                "[ClusterPlugin] wreck cleanup emptied partition "
-                    + partition.Id
-                    + " but could not release it: "
-                    + failed
-            );
-        return wrecks.Count;
     }
 
     private static void Sample(double ratio)
@@ -477,40 +387,29 @@ internal static class WreckageCleaner
         return null;
     }
 
-    private static string PartitionBlocker(
-        ulong partition,
+    private static string HolderBlocker(
+        ulong holder,
         IEnumerable<List<MyCubeGrid>> groups,
-        Dictionary<long, ulong> holders,
-        PartitionPersistence persistence
+        Dictionary<long, ulong> holders
     )
     {
-        if (!UnitHolders.Owns(persistence, partition))
-            return "partition not owned here";
+        if (!UnitHolders.Owns(holder))
+            return "unit not simulated here";
         foreach (List<MyCubeGrid> group in groups)
             if (
                 group.Any(member =>
-                    !holders.TryGetValue(member.EntityId, out ulong other) || other != partition
+                    !holders.TryGetValue(member.EntityId, out ulong other) || other != holder
                 )
             )
-                return "group spans partitions";
+                return "group spans units";
         return null;
-    }
-
-    private static bool Empties(
-        PartitionManager partitions,
-        ulong partition,
-        IEnumerable<MyCubeGrid> closing
-    )
-    {
-        HashSet<long> ids = closing.Select(x => x.EntityId).ToHashSet();
-        return partitions.Peek(partition).Members.All(ids.Contains);
     }
 
     private static void Remove(
         MyCubeGrid root,
         List<MyCubeGrid> group,
         int other,
-        ulong partition,
+        ulong holder,
         string cause,
         double clearSeconds
     )
@@ -527,7 +426,7 @@ internal static class WreckageCleaner
             string.Format(
                 CultureInfo.InvariantCulture,
                 "[ClusterPlugin] wreck cleanup removed grid {0} '{1}' ({2} grid(s), {3} blocks, {4} not cheap, kind {5}) at {6:F0},{7:F0},{8:F0} "
-                    + "in {9}: {10}, regime {11}, clear {12:F0}s; {13} removed since start, {14} near players, {15} before offline",
+                    + "in {9}: {10}, regime {11}, clear {12:F0}s; {13} removed since start, {14} near players",
                 root.EntityId,
                 name,
                 group.Count,
@@ -537,13 +436,12 @@ internal static class WreckageCleaner
                 position.X,
                 position.Y,
                 position.Z,
-                UnitHolders.Label(partition),
+                UnitHolders.Label(holder),
                 cause,
                 m_aggressive ? "aggressive" : "normal",
                 clearSeconds,
                 m_removed,
-                m_removedNear,
-                m_removedBeforeOffline
+                m_removedNear
             )
         );
     }
@@ -551,13 +449,12 @@ internal static class WreckageCleaner
     public static string Describe() =>
         string.Format(
             CultureInfo.InvariantCulture,
-            "wreckCleanup regime={0} simMean={1:F3} tracked={2} removed={3} removedNear={4} removedBeforeOffline={5} regimeChanges={6}",
+            "wreckCleanup regime={0} simMean={1:F3} tracked={2} removed={3} removedNear={4} regimeChanges={5}",
             m_aggressive ? "aggressive" : "normal",
             m_samples.Count == 0 ? 1 : m_sampleSum / m_samples.Count,
             m_clear.Count,
             m_removed,
             m_removedNear,
-            m_removedBeforeOffline,
             m_regimeChanges
         );
 }

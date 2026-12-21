@@ -3141,30 +3141,6 @@ internal static class MovedRoutes
         );
         TestRoutes.Add(
             "POST",
-            "/conceal-test-wake",
-            (context, path) =>
-            {
-                ulong wakePartition = ulong.Parse(
-                    context.Request.QueryString["partition"]
-                        ?? throw new ArgumentException("Missing partition query parameter"),
-                    System.Globalization.CultureInfo.InvariantCulture
-                );
-                string wakeCause = context.Request.QueryString["cause"] ?? "explicit";
-                string result = Invoke(() =>
-                    JsonSerializer.Serialize(
-                        new
-                        {
-                            partition = wakePartition,
-                            woken = m_persistence.WakePartition(wakePartition, wakeCause),
-                        }
-                    )
-                );
-                Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
-                return;
-            }
-        );
-        TestRoutes.Add(
-            "POST",
             "/save-test",
             (context, path) =>
             {
@@ -3177,31 +3153,13 @@ internal static class MovedRoutes
                             ratioValue,
                             System.Globalization.CultureInfo.InvariantCulture
                         );
-                int delay = int.Parse(
-                    context.Request.QueryString["writeDelayMs"] ?? "0",
-                    System.Globalization.CultureInfo.InvariantCulture
-                );
-                double sample = double.Parse(
-                    context.Request.QueryString["sampleSeconds"] ?? "0",
-                    System.Globalization.CultureInfo.InvariantCulture
-                );
-                int drop = int.Parse(
-                    context.Request.QueryString["dropTransferAfterBytes"] ?? "0",
-                    System.Globalization.CultureInfo.InvariantCulture
-                );
-                if (drop < 0)
-                    throw new ArgumentOutOfRangeException(nameof(drop));
-                Interlocked.Exchange(ref m_dropTransferAfterBytes, drop);
-                bool suppressRecovery =
-                    bool.TryParse(
-                        context.Request.QueryString["suppressRecovery"],
-                        out bool suppress
-                    ) && suppress;
+                if (ratio is < 0 or > 2)
+                    throw new ArgumentOutOfRangeException(nameof(ratio));
+                // SE-2946: the save scheduler this also slowed down was the partitions'. The wreckage cleaner reads
+                // the ratio.
                 Invoke(() =>
                 {
-                    m_persistence.ConfigureSaveTest(ratio, delay, sample);
-                    if (suppressRecovery)
-                        TestSeams.SuppressRecovery(m_persistence);
+                    WreckageCleaner.SimulationRatioOverride = ratio;
                     return 0;
                 });
                 WriteText(context, 200, "configured\n");
@@ -3248,7 +3206,6 @@ internal static class MovedRoutes
                         entity.Physics.LinearVelocity = VRageMath.Vector3.Zero;
                         entity.Physics.AngularVelocity = VRageMath.Vector3.Zero;
                     }
-                    m_partitions.Evaluate();
                     return 0;
                 });
                 WriteText(context, 200, "positioned\n");

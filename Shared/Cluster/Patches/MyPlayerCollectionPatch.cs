@@ -1229,15 +1229,6 @@ public static class MyPlayerCollectionPatch
         PlayerEntitlements.Detach(clientId);
     }
 
-    /// <summary>The identities of every client attached to this node, joined or still joining. The attach
-    /// binding arrives with the gateway link, seconds before the client asks for its MyPlayer, and leaves only
-    /// on detach - so unlike GetOnlinePlayers it already names a client that is mid-join (T-0233).</summary>
-    internal static HashSet<long> AttachedIdentities()
-    {
-        lock (SnapshotSync)
-            return PendingAttach.Values.Select(ready => ready.Identity.IdentityId).ToHashSet();
-    }
-
     /// <summary>
     /// SE-1100: the name an identity takes when its player logs in as <paramref name="joined"/>, or null to keep
     /// <paramref name="current"/>. Vanilla renames the identity on every world request, but on a cluster that

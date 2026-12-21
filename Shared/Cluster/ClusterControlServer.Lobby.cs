@@ -120,41 +120,8 @@ internal sealed partial class ClusterControlServer
             || partition == 0
         )
             return new("invalid", "Specify the recorded character and its owned partition.");
-        if (
-            m_persistence.OwnedGeneration(partition) != request.Generation
-            || m_persistence.ClaimPending(partition)
-            || m_persistence.Offlining(partition)
-            || m_partitions.IsStartupFenced(partition)
-            || m_partitions.HoldTopology
-        )
-            return new("pending", "Character home ownership is changing.");
-        var layout = m_partitions.Peek(partition);
-        if (layout.HasPending || layout.Members.Any(ClusterRuntime.IsFrozen))
-            return new("pending", "Character home is loading or moving.");
-
-        // FindCharacter also checks cockpit pilots, which may be outside the scene entity set.
-        static bool Living(MyCharacter body) =>
-            body is { IsDead: false, Closed: false, MarkedForClose: false };
-        if (
-            Living(PlayerStateService.FindCharacter(request.Character))
-            || MySession.Static.Players.TryGetIdentity(request.Identity) is { } identity
-                && (
-                    Living(identity.Character)
-                    || identity.SavedCharacters.Any(id =>
-                        id != request.Character && Living(PlayerStateService.FindCharacter(id))
-                    )
-                )
-        )
-            return new("living", null);
-        // A live instance reported elsewhere, or still converging after a move, is not absence.
-        if (
-            CharacterRegistryService.LiveBodyOfIdentity(request.Identity) != null
-            || CharacterRegistryService.LiveInstanceOf(request.Character)
-                is { OwningNode: { } other }
-                && other != request.Node
-        )
-            return new("pending", "The character registry still reports a living body.");
-        return new("absent", null);
+        // SE-2946: a character home is still recorded in a partition, and no node owns one any more.
+        return new("pending", "Character home ownership is changing.");
     }
 
     private static LobbyResult ApplyLobbyAnchor(LobbyRequest request)
@@ -244,21 +211,8 @@ internal sealed partial class ClusterControlServer
             return new("invalid", "Moving a station requires its grid entity ID.");
         else
         {
-            var candidates = MyEntities
-                .GetEntities()
-                .OfType<MyCubeGrid>()
-                .Where(x =>
-                    x.IsStatic
-                    && !x.MarkedForClose
-                    && m_partitions.Holder(x.EntityId) == request.Partition
-                )
-                .Take(2)
-                .ToArray();
-            if (candidates.Length == 0)
-                return new("missing", "No station found in this partition.");
-            if (candidates.Length != 1)
-                return new("invalid", "Multiple stations are present. Select an explicit grid.");
-            grid = candidates[0];
+            // SE-2946: no node holds a partition any more.
+            return new("missing", "No station found in this partition.");
         }
 
         if (grid == null || grid.Closed || grid.MarkedForClose || grid.GetTopMostParent() != grid)
@@ -269,59 +223,21 @@ internal sealed partial class ClusterControlServer
         // lobbyUnit=v1: a grid of a unit takes the unit path.
         if (UnitService.UnitOf(grid.EntityId) is var unit and not 0)
             return ApplyUnitLobby(grid, unit, request);
-        var position = grid.PositionComp.GetPosition();
-        ulong partition = m_partitions.Holder(grid.EntityId);
-        if (request.Partition != 0 && partition != request.Partition)
-            return new("conflict", "The station no longer belongs to the observed partition.");
-        uint generation = m_persistence.OwnedGeneration(partition);
-        bool stableOwner =
-            generation != 0
-            && !m_persistence.ClaimPending(partition)
-            && !m_persistence.Offlining(partition)
-            && !ClusterRuntime.IsFrozen(grid.EntityId);
+        // SE-2946: a station outside the units was a partition's grid, and no node owns a partition any more. The lobby
+        // still creates its station outside the units (CreateLobbyStation), so such a station stays pending.
         if (request.Mode == "move")
-        {
-            if (
-                !stableOwner
-                || request.Partition == 0
-                || request.Generation != generation
-                || m_partitions.HoldTopology
-                || m_partitions.Peek(partition).HasPending
-            )
-                return new(
-                    "conflict",
-                    "The station needs a stable, owned partition before moving."
-                );
-            return MoveLobbyStation(grid, request);
-        }
-        string status = "pending",
-            reason = "Waiting for the station's owned partition and registered save.";
-        // A dedicated lobby partition holds the station alone: the membership pass splits it off after a move.
-        if (
-            stableOwner
-            && request.Dedicated
-            && m_partitions.Peek(partition).Members.Any(member => member != grid.EntityId)
-        )
-            reason = "Waiting for the station to split into its own partition.";
-        else if (
-            stableOwner
-            && m_persistence.LobbyAnchorSaved(grid.EntityId, partition, generation, position)
-        )
-        {
-            status = "ready";
-            reason = null;
-        }
+            return new("conflict", "The station needs a stable, owned partition before moving.");
+        var position = grid.PositionComp.GetPosition();
         return new(
-            status,
-            reason,
+            "pending",
+            "Waiting for the station's owned partition and registered save.",
             grid.EntityId,
-            partition,
-            generation,
+            0,
+            0,
             grid.DisplayName,
             position.X,
             position.Y,
-            position.Z,
-            Spawn: status == "ready" ? AdminSafeZones.EvaluateLobbySpawn(grid) : null
+            position.Z
         );
     }
 
@@ -382,12 +298,9 @@ internal sealed partial class ClusterControlServer
         && MyCubeGridGroups.Static.Physical.GetGroupNodes(grid).All(linked => linked == grid);
 
     /// <summary>Game thread: this node owns the lobby station and it is not moving: it simulates the station's unit
-    /// (lobbyUnit=v1), or owns the station's partition and the station is not frozen for a handover.</summary>
+    /// (lobbyUnit=v1).</summary>
     internal static bool OwnsLobbyStation(MyCubeGrid grid) =>
-        UnitService.UnitOf(grid.EntityId) is var unit and not 0
-            ? SimulatesSettled(unit)
-            : !ClusterRuntime.IsFrozen(grid.EntityId)
-                && OwnedGeneration(StandingPartitionOfEntity(grid.EntityId)) != 0;
+        UnitService.UnitOf(grid.EntityId) is var unit and not 0 && SimulatesSettled(unit);
 
     // Leave room for characters standing on the station or flying alongside it.
     private const double MoveClearanceMetres = 250;
@@ -553,27 +466,8 @@ internal sealed partial class ClusterControlServer
                 UnitEpoch: UnitService.StateOf(unit).Epoch
             );
         }
-        ulong partition = m_partitions.Holder(grid.EntityId);
-        uint generation = partition == 0 ? 0 : m_persistence.OwnedGeneration(partition);
-        if (generation == 0)
-            return new("missing", "This node does not own the grid.");
-        var position = grid.PositionComp.GetPosition();
-        bool busy =
-            m_persistence.ClaimPending(partition)
-            || m_persistence.Offlining(partition)
-            || ClusterRuntime.IsFrozen(grid.EntityId);
-        return new(
-            busy ? "busy" : "owned",
-            busy ? "The grid's partition is changing owner." : null,
-            grid.EntityId,
-            partition,
-            generation,
-            grid.DisplayName,
-            position.X,
-            position.Y,
-            position.Z,
-            grid.IsStatic
-        );
+        // SE-2946: a grid outside the units was a partition's, and no node owns a partition any more.
+        return new("missing", "This node does not own the grid.");
     }
 
     private static MyCubeGrid CreateLobbyStation(LobbyRequest request)
@@ -688,40 +582,5 @@ internal sealed partial class ClusterControlServer
         // SE-2939: the lobby station stays a partition's grid; its anchor save and readiness are the partition's.
         GhostGrids.AddOutsideUnits(grid);
         return grid;
-    }
-}
-
-internal sealed partial class PartitionPersistence
-{
-    // One mutation can be outstanding per cluster. Hold its Final until the writer confirms catalog registration.
-    private PendingSave m_lobbySave;
-    private (long Grid, ulong Partition, uint Generation, Vector3D Position) m_lobbySaveKey;
-    private bool m_lobbySaveConfirmed;
-
-    internal bool LobbyAnchorSaved(long grid, ulong partition, uint generation, Vector3D position)
-    {
-        // A lone relocated station can retain both its partition and its ownership generation.
-        var key = (grid, partition, generation, position);
-        if (m_lobbySaveKey != key)
-        {
-            m_lobbySave = null;
-            m_lobbySaveKey = key;
-            m_lobbySaveConfirmed = false;
-        }
-        if (m_lobbySaveConfirmed)
-            return true;
-        if (m_lobbySave != null)
-        {
-            if (!m_lobbySave.Completed.IsSet)
-                return false;
-            m_lobbySaveConfirmed = m_lobbySave.Succeeded && !m_lobbySave.LocalOnly;
-            m_lobbySave = null;
-            if (m_lobbySaveConfirmed)
-                return true;
-        }
-        var station = m_partitions.Peek(partition);
-        if (!station.HasPending && !m_fenced && !m_localStop && !GetState(partition).Pending)
-            m_lobbySave = QueueCapture(station, "Final", waitForSlot: false);
-        return false;
     }
 }

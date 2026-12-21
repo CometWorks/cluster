@@ -357,12 +357,9 @@ internal static class VoxelResetService
             if (entity is not MyFloatingObject || entity.MarkedForClose || entity.Closed)
                 continue;
             (ulong partition, bool owned) = ClusterRuntime.PluginEntityPartition(entity.EntityId);
-            // Only what this node owns and no transfer is moving: another node removes its own.
-            if (
-                !owned
-                || ClusterRuntime.PartitionClaimPending(partition)
-                || ClusterRuntime.PartitionOfflining(partition)
-            )
+            // Only what this node owns: another node removes its own.
+            // SE-2946: a floating object is in no partition any more, so this skips every one (owned is always false).
+            if (!owned)
                 continue;
             BoundingSphereD sphere = BoundingSphereD.CreateFromBoundingBox(
                 entity.PositionComp.WorldAABB

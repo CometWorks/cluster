@@ -71,13 +71,6 @@ internal static class ClientLayerRefresh
     internal static long MotionRefreshes;
     internal static long ImportRefreshes;
 
-    /// <summary>Any thread: a partition's entities (its members) were just created on this node.</summary>
-    internal static void NoteImport(IEnumerable<long> members)
-    {
-        if (OnImport)
-            m_importsNoted.Enqueue(System.Linq.Enumerable.ToArray(members));
-    }
-
     /// <summary>Game thread, every tick.</summary>
     internal static void Update()
     {

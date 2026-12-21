@@ -76,7 +76,6 @@ internal static class TestRoutes
         PluginStorageRoutes.Register();
         PluginStoreRoutes.Register(); // SE-2282 the shared store through the storage service
         PluginBroadcastRoutes.Register();
-        PartitionFreezeRoutes.Register();
         PluginViewRoutes.Register();
         PluginHandoverRoutes.Register();
         PluginOfflineRoutes.Register();
@@ -106,9 +105,6 @@ internal static class TestRoutes
         ContractTestRoutes.Register(); // SE1-0232 contract offers across handover and restart
         GridDeleteFaultRoutes.Register(); // #1295 a grid whose BeforeDelete throws in a cluster close
         CollisionFilterFaultRoutes.Register(); // SE-1491 a stale collision filter refresh left by a drain's close
-        PinVanishRoutes.Register(); // SE-1552 a member gone when its handover commits (a pinned member)
-        EmptyReleaseStallRoutes.Register(); // SE-897 a slow frame right after an admin delete empties a partition
-        VoxelBehindRoutes.Register(); // SE-2412 recovery claims see a voxel replica that is behind
         CommandResponseDropRoutes.Register(); // #1271 World Authority answers lost on the way back
         SettleTransitionHoldRoutes.Register(); // SE-2209 a slow transition after an async settlement was queued
         EarlyMirrorPassHarness.Register(); // SE-732 a member message sent before the world request
@@ -122,8 +118,6 @@ internal static class TestRoutes
         HandDrillTestRoutes.Register(); // SE-1940 a character holding a hand drill across a handover
         JumpTestRoutes.Register(); // SE-1871 a jump started on the server, no client
         OfflineTestRoutes.Register(); // SE-347 shared LoadRecovery apply/crash boundary and real production
-        RespawnFaultRoutes.Register(); // SE-1124 a split or a refusal at a respawn switch target
-        RespawnSwitchFaultRoutes.Register(); // SE-1189 a held or refused spawn preview switch at its source
         StaleMemberRoutes.Register(); // SE-1156 a member with no session, injected or through the leave-before-login race
         AccountingInterlockObserver.Register();
         GameThreadLoadRoutes.Register(); // SE-1134 real game-thread time: a busy node, a single hitch
@@ -140,7 +134,6 @@ internal static class TestRoutes
         AdminSyncRoutes.Register(); // SE-1596 Alt-F10 trash settings and admin weather changes made on a node
         HelmetTestRoutes.Register(); // SE-1976 the server's copy of a client's helmet
         VoxelFenceRoutes.Register(); // SE-2263 a grid in a fresh pit under a planet surface across a handover
-        PartitionPlanetRoutes.Register(); // SE-2580 the partition world terrain gate around an edited planet
         DockHandoverRoutes.Register(); // SE-2432 docked, gear-locked and resting grids in a planet pit across a handover
         AddAsyncResultRoute(); // SE-2096 the outcome of a route started with async=1
     }

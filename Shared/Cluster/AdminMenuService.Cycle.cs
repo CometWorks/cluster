@@ -191,9 +191,7 @@ internal static partial class AdminMenuService
     internal static bool CyclesHere(MyEntity entity)
     {
         PluginEntityPlacement placement = PluginServices.Instance.LocateEntity(entity.EntityId);
-        return placement.Residence != PluginEntityResidence.Unowned
-            || placement.Partition == 0
-            || ClusterRuntime.PartitionClaimPending(placement.Partition);
+        return placement.Residence != PluginEntityResidence.Unowned || placement.Partition == 0;
     }
 
     // Game thread, on every other node: this node's candidates among the entities it owns

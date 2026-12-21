@@ -106,7 +106,6 @@ internal sealed class FastMotionTracker
 
     public static double EnterMps => Threshold().Mps;
     public static double EnterMarginMps => EnterMps * Fraction("fast.enterMarginFraction");
-    public static double ExitMps => EnterMps * Fraction("fast.exitFraction");
 
     /// <summary>The fast threshold in m/s and where it came from (see the remarks).</summary>
     public static (double Mps, string Source) Threshold()
@@ -165,8 +164,6 @@ internal sealed class FastMotionTracker
                 ? state.TickSpeed
                 : state.Speed
             : 0;
-
-    public int FastCount => m_states.Values.Count(state => state.IsFast);
 
     private static double LoggedThreshold()
     {

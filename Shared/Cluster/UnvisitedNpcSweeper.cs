@@ -53,8 +53,7 @@ namespace ClusterPlugin;
 /// group) or to a kept static ownerless one, an ownerless grid attached to an NPC grid (that one has its own, slower
 /// rule), a grid of a live global encounter or attached to one (SE-2152: vanilla's removal timer ends those, and the
 /// sweep took the stations and their Prototech Modules long before a player could get there), a grid mid-handover or
-/// inside its import grace, a grid of a partition this node does not own. A sweep that
-/// would empty a partition releases it the way an admin grid delete does (#1334), or waits a pass.
+/// inside its import grace, a grid of a unit this node does not simulate.
 /// </summary>
 internal static class UnvisitedNpcSweeper
 {
@@ -117,9 +116,9 @@ internal static class UnvisitedNpcSweeper
         bool inGap
     ) => unvisitedMinutes * 60.0 / (inGap ? Math.Max(1.0, gapRemovalFactor) : 1.0);
 
-    internal static void Update(PartitionManager partitions, PartitionPersistence persistence)
+    internal static void Update()
     {
-        if (MySession.Static?.Ready != true || partitions == null || persistence == null)
+        if (MySession.Static?.Ready != true)
             return;
         double now = ClusterRuntime.LocalMilliseconds;
         if (!double.IsNaN(m_lastTrack) && now - m_lastTrack < TrackMilliseconds)
@@ -142,7 +141,7 @@ internal static class UnvisitedNpcSweeper
         if (interval <= 0 || now < m_nextSweep)
             return;
         m_nextSweep = now + interval * 1000.0;
-        Sweep(grids, radius, players, partitions, persistence);
+        Sweep(grids, radius, players);
     }
 
     /// <summary>Every player and viewed camera the cluster position registry knows, plus this node's own players
@@ -276,9 +275,7 @@ internal static class UnvisitedNpcSweeper
     private static void Sweep(
         List<(MyCubeGrid Grid, NpcCensusService.GridKind Kind)> grids,
         double radius,
-        List<Vector3D> players,
-        PartitionManager partitions,
-        PartitionPersistence persistence
+        List<Vector3D> players
     )
     {
         int npcMinutes = ClusterConfig.GetInt("npc.unvisitedMinutes"),
@@ -296,7 +293,7 @@ internal static class UnvisitedNpcSweeper
         Dictionary<long, ulong> holders = null;
         var due =
             new List<(
-                ulong Partition,
+                ulong Holder,
                 double Overdue,
                 (
                     MyCubeGrid Root,
@@ -354,17 +351,17 @@ internal static class UnvisitedNpcSweeper
                 keepBlocks,
                 out List<MyCubeGrid> group
             );
-            holders ??= UnitHolders.With(partitions.Holders());
-            ulong partition = holders.TryGetValue(grid.EntityId, out ulong holder) ? holder : 0;
-            if (blocker == null && !UnitHolders.Owns(persistence, partition))
-                blocker = "partition not owned here";
+            holders ??= UnitHolders.With();
+            ulong holder = holders.TryGetValue(grid.EntityId, out ulong found) ? found : 0;
+            if (blocker == null && !UnitHolders.Owns(holder))
+                blocker = "unit not simulated here";
             if (
                 blocker == null
                 && group.Any(member =>
-                    !holders.TryGetValue(member.EntityId, out ulong other) || other != partition
+                    !holders.TryGetValue(member.EntityId, out ulong other) || other != holder
                 )
             )
-                blocker = "group spans partitions";
+                blocker = "group spans units";
             if (blocker != null)
             {
                 skips[blocker] = skips.TryGetValue(blocker, out int count) ? count + 1 : 1;
@@ -372,8 +369,8 @@ internal static class UnvisitedNpcSweeper
             }
             due.Add(
                 byInstallation
-                    ? (partition, close / closeLimit, (grid, kind, group, gap, close, true))
-                    : (partition, seconds / limit, (grid, kind, group, gap, seconds, false))
+                    ? (holder, close / closeLimit, (grid, kind, group, gap, close, true))
+                    : (holder, seconds / limit, (grid, kind, group, gap, seconds, false))
             );
         }
         // #1379: a backlog (the Octahedron's ~400 drops at the first pass) goes over several passes, most overdue first,
@@ -384,24 +381,11 @@ internal static class UnvisitedNpcSweeper
             skips["over npc.sweepMaxRemovals, next pass"] = due.Count - max;
             due = due.OrderByDescending(x => x.Overdue).Take(max).ToList();
         }
-        var doomed = due.GroupBy(x => x.Partition)
+        var doomed = due.GroupBy(x => x.Holder)
             .ToDictionary(x => x.Key, x => x.Select(y => y.Grid).ToList());
-        foreach ((ulong partition, var list) in doomed)
+        // SE-2941: the unit service keeps a unit's grids, also when the last one closes.
+        foreach ((ulong holder, var list) in doomed)
         {
-            HashSet<long> closing = list.SelectMany(x => x.Group)
-                .Select(x => x.EntityId)
-                .ToHashSet();
-            // SE-2941: a unit has no partition to empty; the unit service keeps its grids.
-            bool emptied =
-                !UnitHolders.IsUnit(partition)
-                && partitions.Peek(partition).Members.All(closing.Contains);
-            // An emptied partition is never saved again, so its newest save would still hold the grids: it has to be
-            // released with an empty Final, as GridDeleteService does. Not possible right now: the next pass.
-            if (emptied && persistence.EmptyReleaseBlocker(partition) is { } release)
-            {
-                skips["empties partition and " + release] = list.Count;
-                continue;
-            }
             foreach (
                 (
                     MyCubeGrid root,
@@ -438,7 +422,7 @@ internal static class UnvisitedNpcSweeper
                         position.X,
                         position.Y,
                         position.Z,
-                        UnitHolders.Label(partition),
+                        UnitHolders.Label(holder),
                         seconds,
                         gap.ToString().ToLowerInvariant(),
                         m_removedTotal,
@@ -450,16 +434,6 @@ internal static class UnvisitedNpcSweeper
                     )
                 );
             }
-            if (
-                emptied
-                && persistence.ReleaseEmptied(partition, "the unvisited NPC sweep") is { } failed
-            )
-                Console.WriteLine(
-                    "[ClusterPlugin] npc sweep emptied partition "
-                        + partition
-                        + " but could not release it: "
-                        + failed
-                );
         }
         string skipped = string.Join(
             ", ",

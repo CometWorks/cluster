@@ -50,7 +50,7 @@ internal static class OfflineCompensation
                 ["nativeEpoch"] = (Func<string>)(() => AccountingClock.NativeEpoch),
                 ["authorityClock"] =
                     (Func<(string Epoch, long Frame, long Generation, long SunTicks)>)
-                        AuthorityClock,
+                        AccountingClock.ReadFresh,
                 ["sunPath"] = (Func<string, string, long, long, byte[]>)AccountingClock.SunPath,
                 ["sunClock"] = (Func<long>)(() => AccountingClock.SunTicks(MySession.Static)),
                 ["setting"] = (Func<string, string>)ClusterConfig.Get,
@@ -59,21 +59,12 @@ internal static class OfflineCompensation
                         (scope, generation) =>
                             !ClusterRuntime.IsClustered
                             || AccountingClock.Ready
-                                && (
-                                    UnitService.IsUnitScope(scope)
-                                        ? UnitService.CanProfile(scope, generation)
-                                        : ClusterRuntime.CanProfile(scope, generation)
-                                )
+                                && UnitService.IsUnitScope(scope)
+                                && UnitService.CanProfile(scope, generation)
                     ),
                 ["generation"] =
                     (Func<ulong, uint>)(
-                        scope =>
-                            UnitService.IsUnitScope(scope) ? UnitService.Generation(scope)
-                            : ClusterRuntime
-                                .PluginOwnershipSnapshot()
-                                .TryGetValue(scope, out long g)
-                                ? checked((uint)g)
-                            : 0
+                        scope => UnitService.IsUnitScope(scope) ? UnitService.Generation(scope) : 0
                     ),
                 ["observe"] =
                     (Func<bool>)(
@@ -122,44 +113,6 @@ internal static class OfflineCompensation
 
     internal static string Readiness(MyCubeGrid grid) => (string)Call("Readiness", grid);
 
-    private static MyCubeGrid[] Occluders(PartitionManager.Partition partition) =>
-        partition
-            .Members.Select(id => MyEntities.GetEntityById(id))
-            .OfType<MyCubeGrid>()
-            .OrderBy(g => g.EntityId)
-            .ToArray();
-
-    private static MyCubeGrid[][] Groups(PartitionManager.Partition partition)
-    {
-        var remaining = Occluders(partition).ToDictionary(g => g.EntityId);
-        var result = new List<MyCubeGrid[]>();
-        foreach (var grid in remaining.Values.ToArray())
-        {
-            if (!remaining.ContainsKey(grid.EntityId))
-                continue;
-            var logical = MyCubeGridGroups.Static.Logical.GetGroup(grid);
-            var group =
-                logical == null
-                    ? new[] { grid }
-                    : logical.Nodes.Select(n => n.NodeData).OrderBy(g => g.EntityId).ToArray();
-            if (group.Any(g => !partition.Members.Contains(g.EntityId)))
-                throw new InvalidOperationException("Logical group crosses partition boundary");
-            foreach (var member in group)
-                remaining.Remove(member.EntityId);
-            result.Add(group);
-        }
-        return result.ToArray();
-    }
-
-    internal static bool Prepare(PartitionManager.Partition partition, bool quick = false) =>
-        !ClusterConfig.GetBool("offline.compensate")
-        || (bool)Call("Prepare", partition.Id, Groups(partition), Occluders(partition), quick);
-
-    internal static byte[] CaptureFor(PartitionManager.Partition partition, bool quick = false) =>
-        !ClusterConfig.GetBool("offline.compensate")
-            ? null
-            : (byte[])Call("Capture", partition.Id, Groups(partition), Occluders(partition), quick);
-
     /// <summary>SE-2880: the offline profiles of a parked unit, scope = the unit id (its epoch is the generation the
     /// admit callback checks). Game thread.</summary>
     internal static byte[] CaptureForUnit(long unit, List<MyCubeGrid> grids, bool quick)
@@ -170,8 +123,8 @@ internal static class OfflineCompensation
         return (byte[])Call("Capture", (ulong)unit, groups, occluders, quick);
     }
 
-    /// <summary>SE-2880: one profiling step of a unit about to park, as a partition's grace runs <see cref="Prepare"/>;
-    /// true once every group's profile is complete. Game thread.</summary>
+    /// <summary>SE-2880: one profiling step of a unit about to park; true once every group's profile is complete. Game
+    /// thread.</summary>
     internal static bool PrepareUnit(long unit, List<MyCubeGrid> grids)
     {
         if (!ClusterConfig.GetBool("offline.compensate") || grids.Count == 0)
@@ -180,7 +133,7 @@ internal static class OfflineCompensation
         return (bool)Call("Prepare", (ulong)unit, groups, occluders, false);
     }
 
-    /// <summary>The unit's logical groups, as Groups makes them for a partition; a unit holds whole physical groups.</summary>
+    /// <summary>The unit's logical groups; a unit holds whole physical groups.</summary>
     private static (MyCubeGrid[][] Groups, MyCubeGrid[] Occluders) UnitGroups(
         List<MyCubeGrid> grids
     )
@@ -195,68 +148,6 @@ internal static class OfflineCompensation
             .Select(group => group.ToArray())
             .ToArray();
         return (groups, occluders);
-    }
-
-    internal static byte[] CaptureForDrain(PartitionManager.Partition partition) =>
-        DrainCapture(partition.Id, () => CaptureFor(partition, true));
-
-    // SE-1091: the drain runs on the game thread inside ClusterRuntime.Update, where nothing catches, and its Final is the
-    // partition's last save. A capture that threw there (the World Authority's answer to the fresh clock read never came)
-    // ended the node with its Finals unwritten, and the stop ended dirty. So the drain falls back to the durable clock the
-    // last heartbeat brought, at most one heartbeat older than a fresh read, and with no clock or any other capture
-    // failure it saves the Final without offline profiles: the partition then only misses compensation. Game thread only.
-    internal static Func<(string Epoch, long Frame, long Generation, long SunTicks)> FreshClock =
-            AccountingClock.ReadFresh,
-        LastKnownClock = AccountingClock.Read;
-    private static bool s_drainCapture;
-
-    // Once lost, lost for the rest of this node's drains: every later capture would hold the game thread for the full
-    // command timeout again. A drained node exits.
-    internal static bool DrainClockLost;
-
-    internal static (string Epoch, long Frame, long Generation, long SunTicks) AuthorityClock()
-    {
-        if (!s_drainCapture)
-            return FreshClock();
-        if (!DrainClockLost)
-        {
-            try
-            {
-                return FreshClock();
-            }
-            catch (Exception e) when (e is TimeoutException or InvalidOperationException)
-            {
-                DrainClockLost = true;
-                MyLog.Default?.WriteLineAndConsole(
-                    "[ClusterPlugin] drain offline capture uses the last durable clock, the fresh read failed: "
-                        + e.Message
-                );
-            }
-        }
-        return LastKnownClock();
-    }
-
-    internal static byte[] DrainCapture(ulong partition, Func<byte[]> capture)
-    {
-        s_drainCapture = true;
-        try
-        {
-            return capture();
-        }
-        catch (Exception e)
-        {
-            MyLog.Default?.WriteLineAndConsole(
-                "[ClusterPlugin] drain offline capture of partition "
-                    + partition
-                    + " failed, its Final is saved without offline profiles: "
-                    + SecretRedactor.Redact(e.Message)
-            );
-            return null;
-        }
-        finally
-        {
-            s_drainCapture = false;
-        }
     }
 
     internal static void Apply(
@@ -304,38 +195,9 @@ internal static class OfflineCompensation
         );
     }
 
-    internal static object DryRun(PartitionSaveFile.Parsed save, double hours) =>
-        Call("DryRun", save.Profiles, hours);
-
-    internal static long? FrozenFrame(byte[] profiles) =>
-        profiles == null ? null : (long?)Call("FrozenFrame", profiles);
-
-    internal static object Summary(byte[] profiles) =>
-        profiles == null ? null : Call("Summary", profiles);
-
     internal static object Status() => Call("Status");
 
-    internal static object Profiles(ulong partition, PartitionManager manager) =>
-        Call("Profiles", (object)manager.Peek(partition).Members.ToArray());
-
-    internal static object AdminRead(
-        ulong partition,
-        PartitionManager manager,
-        byte[] offline = null
-    ) =>
-        Call(
-            "AdminRead",
-            offline == null ? manager.Peek(partition).Members.ToArray() : Array.Empty<long>(),
-            offline
-        );
-
     internal static void UpdateObservations() => Call("UpdateObservations");
-
-    internal static void CancelScope(ulong partition)
-    {
-        if (api != null)
-            Call("CancelScope", partition);
-    }
 
     internal static object BeginMeasurement(MyProductionBlock block, uint frames) =>
         Call("BeginMeasurement", block, frames);

@@ -26,23 +26,20 @@ namespace ClusterPlugin;
 /// camera too) or one of its owner bots stands within <c>cleanup.botShipUseRadius</c> metres of it; other bots passing by
 /// don't count (SE-1528). Every <see cref="TrackMilliseconds"/> the node stamps a bot
 /// ship in use with the time (unix seconds). The stamp rides the grid's object builder (<see cref="BlockBuilderEntry"/>,
-/// <see cref="Key"/>), so a handover, a partition save, an offline partition and a node restart all keep it. A ship
+/// <see cref="Key"/>), so a unit's save, flip and a node restart all keep it. A ship
 /// first seen without one counts as used then: switching the cleanup on starts every ship's clock.
 ///
 /// A bot ship is ABANDONED when the newest finished registry backup (<see cref="NpcCensusService.Snapshot.BackupAt"/>,
 /// the Gateway's census) was taken <c>cleanup.botShipIdleMinutes</c> or more after its last use. That backup holds the
-/// ship unused, so it can be restored from there. It is removed:
-/// - right after each backup: the first pass that sees a new backup time takes at most <c>cleanup.botShipsMaxPerRun</c>
-///   on this node, the longest unused first;
-/// - right before its partition goes offline (the offline sweep), so an offline partition keeps none, at most the same
-///   cap per partition.
+/// ship unused, so it can be restored from there. It is removed right after each backup: the first pass that sees a new
+/// backup time takes at most <c>cleanup.botShipsMaxPerRun</c> on this node, the longest unused first.
 ///
 /// NEVER removed: a ship in use right now, a ship attached (docked, landed, on rotors) to any grid that is not a bot
 /// ship or its own ownerless subgrid, a ship with a human player (no bot of the list, or a viewed camera) within the
 /// sync distance (the removal waits for a backup with none there; the idle clock keeps running), a grid mid-handover or whose links are still settling after an arrival
-/// (<c>gridDelete.linkSettleSeconds</c>), a group spanning partitions or in a
-/// partition this node does not own. <c>cleanup.botShips</c> = dryrun logs each ship it would remove and keeps it.
-/// Every removal is logged with the grid's id, name, owners, position, partition and the reason.
+/// (<c>gridDelete.linkSettleSeconds</c>), a group spanning units or in a
+/// unit this node does not simulate. <c>cleanup.botShips</c> = dryrun logs each ship it would remove and keeps it.
+/// Every removal is logged with the grid's id, name, owners, position, unit and the reason.
 /// </summary>
 internal static class BotShipCleaner
 {
@@ -60,7 +57,6 @@ internal static class BotShipCleaner
     private static string m_botsText;
     private static SteamIdRanges m_bots;
     private static int m_removed,
-        m_removedBeforeOffline,
         m_wouldRemove;
     private static readonly HashSet<long> m_dryRunLogged = new HashSet<long>();
     private static readonly Dictionary<long, long> m_missingSince = new Dictionary<long, long>();
@@ -277,9 +273,9 @@ internal static class BotShipCleaner
     }
 
     /// <summary>Game thread, from ClusterRuntime: track use, and run once for each new backup.</summary>
-    internal static void Update(PartitionManager partitions, PartitionPersistence persistence)
+    internal static void Update()
     {
-        if (MySession.Static?.Ready != true || partitions == null || persistence == null)
+        if (MySession.Static?.Ready != true)
             return;
         if (!Active)
         {
@@ -299,7 +295,7 @@ internal static class BotShipCleaner
             return;
         m_lastBackupRun = backupAt;
         m_dryRunLogged.Clear();
-        Run(ships, backupAt, partitions, persistence);
+        Run(ships, backupAt);
     }
 
     /// <summary>
@@ -377,11 +373,10 @@ internal static class BotShipCleaner
         List<(ulong Steam, Vector3D At)> people,
         List<Vector3D> humans,
         Dictionary<long, ulong> holders,
-        PartitionPersistence persistence,
-        out ulong partition
+        out ulong holder
     )
     {
-        partition = holders.TryGetValue(root.EntityId, out ulong holder) ? holder : 0;
+        holder = holders.TryGetValue(root.EntityId, out ulong found) ? found : 0;
         if (!CleanupGroup.Whole(group))
             return "incomplete grid group";
         HashSet<MyCubeGrid> mechanical =
@@ -411,8 +406,8 @@ internal static class BotShipCleaner
                 && grid.SmallOwners.Count == 0;
             if (grid != root && !ownSubgrid && !IsBotShip(grid, bots))
                 return "attached to another grid";
-            if (!holders.TryGetValue(grid.EntityId, out ulong other) || other != partition)
-                return "group spans partitions";
+            if (!holders.TryGetValue(grid.EntityId, out ulong other) || other != holder)
+                return "group spans units";
         }
         if (InUse(group, radius, people, bots) is { } use)
             return use;
@@ -421,17 +416,12 @@ internal static class BotShipCleaner
         foreach (MyCubeGrid grid in group)
             if (UnvisitedNpcSweeper.Visited(grid, sync, humans))
                 return "human player within sync distance";
-        if (!UnitHolders.Owns(persistence, partition))
-            return "partition not owned here";
+        if (!UnitHolders.Owns(holder))
+            return "unit not simulated here";
         return null;
     }
 
-    private static void Run(
-        List<MyCubeGrid> ships,
-        long backupAt,
-        PartitionManager partitions,
-        PartitionPersistence persistence
-    )
+    private static void Run(List<MyCubeGrid> ships, long backupAt)
     {
         Mode mode = Current;
         long idle = ClusterConfig.GetInt("cleanup.botShipIdleMinutes") * 60L;
@@ -441,11 +431,9 @@ internal static class BotShipCleaner
         List<(ulong Steam, Vector3D At)> people = People();
         List<Vector3D> humans = HumanPositions(bots);
         Dictionary<long, ulong> holders = UnitHolders.With(
-            partitions.Holders(),
             ships.SelectMany(Group).Select(x => x.EntityId)
         );
-        var due =
-            new List<(MyCubeGrid Root, List<MyCubeGrid> Group, ulong Partition, long LastUse)>();
+        var due = new List<(MyCubeGrid Root, List<MyCubeGrid> Group, ulong Holder, long LastUse)>();
         var kept = new Dictionary<string, int>();
         foreach (MyCubeGrid root in ships)
         {
@@ -456,24 +444,14 @@ internal static class BotShipCleaner
                 continue;
             List<MyCubeGrid> group = Group(root);
             if (
-                Blocker(
-                    root,
-                    group,
-                    bots,
-                    radius,
-                    people,
-                    humans,
-                    holders,
-                    persistence,
-                    out ulong partition
-                ) is
+                Blocker(root, group, bots, radius, people, humans, holders, out ulong holder) is
                 { } blocker
             )
             {
                 kept[blocker] = kept.GetValueOrDefault(blocker) + 1;
                 continue;
             }
-            due.Add((root, group, partition, lastUse));
+            due.Add((root, group, holder, lastUse));
         }
         int found = due.Count;
         if (max > 0 && due.Count > max)
@@ -481,17 +459,7 @@ internal static class BotShipCleaner
             kept["over cleanup.botShipsMaxPerRun, next backup"] = due.Count - max;
             due = due.OrderBy(x => x.LastUse).Take(max).ToList();
         }
-        int removed = 0;
-        foreach (var byPartition in due.GroupBy(x => x.Partition))
-            removed += Remove(
-                byPartition.ToList(),
-                UnitHolders.IsUnit(byPartition.Key) ? null : partitions.Peek(byPartition.Key),
-                persistence,
-                mode,
-                backupAt,
-                "after backup",
-                kept
-            );
+        int removed = Remove(due, mode, backupAt, "after backup");
         Console.WriteLine(
             string.Format(
                 CultureInfo.InvariantCulture,
@@ -513,102 +481,14 @@ internal static class BotShipCleaner
         );
     }
 
-    /// <summary>
-    /// The offline sweep, right before <paramref name="partition"/> is saved for good: its abandoned bot ships go first, so
-    /// the offline save never holds them. Returns how many went (the sweep then waits a pass, as for wreckage).
-    /// </summary>
-    internal static int BeforeOffline(
-        PartitionManager.Partition partition,
-        PartitionPersistence persistence,
-        PartitionManager partitions
-    )
-    {
-        if (!Active || MySession.Static?.Ready != true)
-            return 0;
-        long backupAt = NpcCensusService.Current?.BackupAt ?? 0;
-        long idle = ClusterConfig.GetInt("cleanup.botShipIdleMinutes") * 60L;
-        if (backupAt == 0)
-            return 0;
-        SteamIdRanges bots = Bots();
-        double radius = ClusterConfig.GetInt("cleanup.botShipUseRadius");
-        List<(ulong Steam, Vector3D At)> people = People();
-        List<Vector3D> humans = HumanPositions(bots);
-        Dictionary<long, ulong> holders = partitions.Holders();
-        var due =
-            new List<(MyCubeGrid Root, List<MyCubeGrid> Group, ulong Partition, long LastUse)>();
-        foreach (long member in partition.Members)
-        {
-            if (
-                !MyEntities.TryGetEntityById(member, out MyEntity entity)
-                || entity is not MyCubeGrid root
-                || !IsRoot(root)
-                || !m_lastUse.TryGetValue(root.EntityId, out long lastUse)
-                || !Abandoned(lastUse, backupAt, idle)
-                || !IsBotShip(root, bots)
-            )
-                continue;
-            List<MyCubeGrid> group = Group(root);
-            if (
-                Blocker(
-                    root,
-                    group,
-                    bots,
-                    radius,
-                    people,
-                    humans,
-                    holders,
-                    persistence,
-                    out ulong holder
-                ) != null
-                || holder != partition.Id
-            )
-                continue;
-            due.Add((root, group, holder, lastUse));
-        }
-        int max = ClusterConfig.GetInt("cleanup.botShipsMaxPerRun");
-        if (max > 0)
-            due = due.OrderBy(x => x.LastUse).Take(max).ToList();
-        if (due.Count == 0)
-            return 0;
-        int removed = Remove(
-            due,
-            partition,
-            persistence,
-            Current,
-            backupAt,
-            "before offline",
-            new Dictionary<string, int>()
-        );
-        m_removedBeforeOffline += Current == Mode.On ? removed : 0;
-        return Current == Mode.On ? removed : 0; // a dry run never holds the partition online
-    }
-
-    /// <summary>Removes (or, in a dry run, logs) the ships of one partition; an emptied partition is released as a grid delete does.</summary>
+    /// <summary>Removes (or, in a dry run, logs) the ships; the unit service keeps a unit's grids (SE-2941).</summary>
     private static int Remove(
-        List<(MyCubeGrid Root, List<MyCubeGrid> Group, ulong Partition, long LastUse)> ships,
-        PartitionManager.Partition partition,
-        PartitionPersistence persistence,
+        List<(MyCubeGrid Root, List<MyCubeGrid> Group, ulong Holder, long LastUse)> ships,
         Mode mode,
         long backupAt,
-        string cause,
-        Dictionary<string, int> kept
+        string cause
     )
     {
-        HashSet<long> closing = ships.SelectMany(x => x.Group).Select(x => x.EntityId).ToHashSet();
-        // SE-2941: a unit has no partition (null): the unit service keeps its grids.
-        bool emptied = partition != null && partition.Members.All(closing.Contains);
-        // An emptied partition is never saved again, so its newest save would still hold the ships: it is released with an
-        // empty Final (GridDeleteService, #1334). Not possible right now: they wait for the next run.
-        if (
-            mode == Mode.On
-            && emptied
-            && persistence.EmptyReleaseBlocker(partition.Id) is { } release
-        )
-        {
-            kept["empties partition and " + release] =
-                kept.GetValueOrDefault("empties partition and " + release) + ships.Count;
-            return 0;
-        }
         long now = Now;
         int count = 0;
         foreach ((MyCubeGrid root, List<MyCubeGrid> group, ulong id, long lastUse) in ships)
@@ -647,18 +527,6 @@ internal static class BotShipCleaner
             count++;
             Console.WriteLine(line);
         }
-        if (
-            mode == Mode.On
-            && emptied
-            && count > 0
-            && persistence.ReleaseEmptied(partition.Id, "bot ship cleanup") is { } failed
-        )
-            Console.WriteLine(
-                "[ClusterPlugin] bot ship cleanup emptied partition "
-                    + partition.Id
-                    + " but could not release it: "
-                    + failed
-            );
         return count;
     }
 
@@ -717,7 +585,6 @@ internal static class BotShipCleaner
             lastRun = m_lastBackupRun,
             idleSeconds = idle,
             removed = m_removed,
-            removedBeforeOffline = m_removedBeforeOffline,
             wouldRemove = m_wouldRemove,
             ships,
         };
@@ -726,11 +593,10 @@ internal static class BotShipCleaner
     public static string Describe() =>
         string.Format(
             CultureInfo.InvariantCulture,
-            "botShipCleanup mode={0} tracked={1} removed={2} removedBeforeOffline={3} wouldRemove={4} lastBackup={5}",
+            "botShipCleanup mode={0} tracked={1} removed={2} wouldRemove={3} lastBackup={4}",
             ClusterConfig.Get("cleanup.botShips"),
             m_lastUse.Count,
             m_removed,
-            m_removedBeforeOffline,
             m_wouldRemove,
             m_lastBackupRun
         );

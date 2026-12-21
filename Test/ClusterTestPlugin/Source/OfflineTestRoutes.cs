@@ -52,12 +52,10 @@ internal static class OfflineTestRoutes
     private static long ClockFrame =>
         checked((long)Math.Floor(ClusterRuntime.AuthorityClockMilliseconds / 16));
 
-    private static JsonElement[] CaptureFor(
-        PartitionManager.Partition partition,
-        bool quick = false
-    ) =>
+    /// <summary>SE-2946: the offline profiles of a unit simulated here (a partition's, before SE-2946).</summary>
+    private static JsonElement[] CaptureFor(long unit, bool quick = false) =>
         JsonSerializer.Deserialize<JsonElement[]>(
-            OfflineCompensation.CaptureFor(partition, quick),
+            OfflineCompensation.CaptureForUnit(unit, GhostGrids.UnitGrids(unit), quick),
             OfflineCompensation.Json
         );
 
@@ -76,26 +74,6 @@ internal static class OfflineTestRoutes
     private static System.Threading.Tasks.Task[] rememberedSunTasks;
     private static CancellationToken rememberedSunToken;
     private static readonly List<object> CycleTrace = new();
-    private static ulong legacyClockScope;
-    private static JsonElement? legacyClockProfile;
-
-    private static void LegacyClockCaptured(
-        PartitionManager.Partition partition,
-        ref byte[] __result
-    )
-    {
-        if (__result == null || partition.Id != legacyClockScope)
-            return;
-        var profiles = System.Text.Json.Nodes.JsonNode.Parse(__result).AsArray();
-        foreach (var profile in profiles)
-        {
-            profile["Schema"] = 1;
-            profile["ClockFrameSeconds"] = .016;
-        }
-        __result = JsonSerializer.SerializeToUtf8Bytes(profiles);
-        legacyClockProfile = JsonSerializer.Deserialize<JsonElement>(__result);
-        legacyClockScope = 0;
-    }
 
     internal static void ObserveGasCycle()
     {
@@ -121,12 +99,7 @@ internal static class OfflineTestRoutes
         cycleWaiting = false;
         cycleStart = MySession.Static.GameplayFrameCounter;
         CycleTrace.Clear();
-        cycleProfile = CaptureFor(
-                ClusterRuntime.m_partitions.Get(
-                    ClusterRuntime.PluginEntityPartition(cycleGrid).Partition
-                ),
-                quick: true
-            )
+        cycleProfile = CaptureFor(UnitService.UnitOf(cycleGrid), quick: true)
             .Single(p =>
                 p.GetProperty("Members").EnumerateArray().Any(id => id.GetInt64() == cycleGrid)
             );
@@ -173,18 +146,6 @@ internal static class OfflineTestRoutes
     private static object applied;
     private static bool patched;
     private static JsonElement? reference;
-    private static long capturePartition;
-    private static int captureEntered;
-    private static readonly ManualResetEventSlim CaptureRelease = new(true);
-    private static long adminPreflightPartition,
-        adminReleasePartition;
-    private static int adminPreflightEntered,
-        adminReleaseEntered;
-    private static object adminReleaseProof;
-    private static readonly ManualResetEventSlim AdminPreflightRelease = new(true),
-        AdminSourceRelease = new(true);
-    private static long tracedGrid;
-    private static readonly ConcurrentQueue<object> TransferTrace = new();
     private static long watchedZoneGrid;
     private static readonly ConcurrentQueue<object> ZoneRestoreTrace = new();
     private static long cancelRestoredZoneGrid;
@@ -229,26 +190,6 @@ internal static class OfflineTestRoutes
                         }
                     })
                 )
-        );
-        TestRoutes.Add(
-            "POST",
-            "/offline-test-legacy-clock",
-            context =>
-                TestRoutes.Json(
-                    context,
-                    200,
-                    TestRoutes.OnGameThread(() =>
-                    {
-                        legacyClockScope = checked((ulong)TestRoutes.Long(context, "partition"));
-                        legacyClockProfile = null;
-                        return new { partition = legacyClockScope };
-                    })
-                )
-        );
-        TestRoutes.Add(
-            "GET",
-            "/offline-test-legacy-clock",
-            context => TestRoutes.Json(context, 200, legacyClockProfile)
         );
         TestRoutes.Add(
             "POST",
@@ -316,44 +257,8 @@ internal static class OfflineTestRoutes
         );
         var traceHarmony = new Harmony("ClusterTestPlugin.offline-transfer-observer");
         traceHarmony.Patch(
-            AccessTools.Method(typeof(OfflineCompensation), "CaptureFor"),
-            postfix: new HarmonyMethod(typeof(OfflineTestRoutes), nameof(LegacyClockCaptured))
-        );
-        traceHarmony.Patch(
             AccessTools.Method(typeof(BlockSafeZones), "Restore"),
             prefix: new HarmonyMethod(typeof(OfflineTestRoutes), nameof(CancelRestoredZone))
-        );
-        traceHarmony.Patch(
-            AccessTools.Method(typeof(ClusterRuntime), "MarkFrozen"),
-            postfix: new HarmonyMethod(typeof(OfflineTestRoutes), nameof(TraceFrozen))
-        );
-        traceHarmony.Patch(
-            AccessTools.Method(
-                typeof(ClusterRuntime),
-                "ClearFrozen",
-                new[] { typeof(long), typeof(Guid) }
-            ),
-            postfix: new HarmonyMethod(typeof(OfflineTestRoutes), nameof(TraceCleared))
-        );
-        TestRoutes.Add(
-            "POST",
-            "/offline-test-transfer-trace",
-            context =>
-            {
-                Interlocked.Exchange(ref tracedGrid, TestRoutes.Long(context, "grid"));
-                TransferTrace.Clear();
-                TestRoutes.Json(context, 200, new { frequency = Stopwatch.Frequency });
-            }
-        );
-        TestRoutes.Add(
-            "GET",
-            "/offline-test-transfer-trace",
-            context =>
-                TestRoutes.Json(
-                    context,
-                    200,
-                    new { frequency = Stopwatch.Frequency, entries = TransferTrace.ToArray() }
-                )
         );
         TestRoutes.Add(
             "POST",
@@ -421,202 +326,6 @@ internal static class OfflineTestRoutes
                             broadcasters = relays.Select(b => b.Entity.EntityId).ToArray(),
                         };
                     })
-                );
-            }
-        );
-        // Hold the HTTP request after the Gateway's source report/presync, before
-        // game-thread Capture. A real client can acquire a pin during this gap.
-        // The production dispatcher and capture then run unchanged.
-        ClusterControlServer.AddRouteExtension(
-            (context, path) =>
-            {
-                bool preflight = path.EndsWith(
-                    "/offline/admin",
-                    StringComparison.OrdinalIgnoreCase
-                );
-                bool release = path.EndsWith("/release", StringComparison.OrdinalIgnoreCase);
-                long held =
-                    preflight ? Interlocked.Read(ref adminPreflightPartition)
-                    : release ? Interlocked.Read(ref adminReleasePartition)
-                    : 0;
-                if (
-                    held > 0
-                    && (
-                        preflight
-                        || context.Request.QueryString["partition"]
-                            == held.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                    )
-                )
-                {
-                    if (preflight)
-                    {
-                        Interlocked.Exchange(ref adminPreflightPartition, 0);
-                        Volatile.Write(ref adminPreflightEntered, 1);
-                    }
-                    else
-                    {
-                        adminReleaseProof = TestRoutes.OnGameThread(() =>
-                        {
-                            var persistence = (PartitionPersistence)
-                                AccessTools
-                                    .Field(typeof(ClusterRuntime), "m_persistence")
-                                    .GetValue(null);
-                            var partitions = (PartitionManager)
-                                AccessTools
-                                    .Field(typeof(ClusterRuntime), "m_partitions")
-                                    .GetValue(null);
-                            var members = partitions.Peek((ulong)held).Members;
-                            bool frozen = members.Any(ClusterRuntime.IsFrozen);
-                            uint generation = persistence.OwnedGeneration((ulong)held);
-                            bool refused = false;
-                            try
-                            {
-                                MaintenanceTriggers.Run(
-                                    "profile",
-                                    partitions,
-                                    persistence,
-                                    (ulong)held
-                                );
-                            }
-                            catch (InvalidOperationException error)
-                            {
-                                refused = error.Message.Contains("non-frozen ownership");
-                            }
-                            return new
-                            {
-                                frozen,
-                                generation,
-                                refused,
-                            };
-                        });
-                        Volatile.Write(ref adminReleaseEntered, 1);
-                    }
-                    ThreadPool.QueueUserWorkItem(_ =>
-                    {
-                        (preflight ? AdminPreflightRelease : AdminSourceRelease).Wait(
-                            TimeSpan.FromSeconds(25)
-                        );
-                        if (!preflight)
-                            Interlocked.Exchange(ref adminReleasePartition, 0);
-                        ClusterControlServer.Handle(context);
-                    });
-                    return true;
-                }
-                long expected = Interlocked.Read(ref capturePartition);
-                if (
-                    expected > 0
-                    && context.Request.HttpMethod == "GET"
-                    && path.EndsWith("/capture", StringComparison.OrdinalIgnoreCase)
-                    && context.Request.QueryString["partition"]
-                        == expected.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                    && Interlocked.CompareExchange(ref capturePartition, 0, expected) == expected
-                )
-                {
-                    Volatile.Write(ref captureEntered, 1);
-                    // The control listener is serial. Hold this one request on a worker so
-                    // status/release requests and the Gateway's heartbeats keep flowing.
-                    ThreadPool.QueueUserWorkItem(_ =>
-                    {
-                        CaptureRelease.Wait(TimeSpan.FromSeconds(20));
-                        ClusterControlServer.Handle(context);
-                    });
-                    return true;
-                }
-                return false;
-            }
-        );
-        TestRoutes.Add(
-            "POST",
-            "/offline-test-capture-hold",
-            context =>
-            {
-                long partition = long.Parse(
-                    TestRoutes.Query(context, "partition", "0"),
-                    System.Globalization.CultureInfo.InvariantCulture
-                );
-                if (partition < 0)
-                    throw new ArgumentOutOfRangeException(nameof(partition));
-                if (partition == 0)
-                    CaptureRelease.Set();
-                else
-                {
-                    CaptureRelease.Reset();
-                    Volatile.Write(ref captureEntered, 0);
-                }
-                Interlocked.Exchange(ref capturePartition, partition);
-                TestRoutes.Json(context, 200, new { partition });
-            }
-        );
-        TestRoutes.Add(
-            "GET",
-            "/offline-test-capture-hold",
-            context =>
-            {
-                long grid = TestRoutes.Long(context, "grid");
-                TestRoutes.Json(
-                    context,
-                    200,
-                    new
-                    {
-                        partition = Interlocked.Read(ref capturePartition),
-                        entered = Volatile.Read(ref captureEntered) != 0,
-                        frozen = ClusterRuntime.IsFrozen(grid),
-                    }
-                );
-            }
-        );
-        TestRoutes.Add(
-            "POST",
-            "/offline-test-admin-hold",
-            context =>
-            {
-                long partition = long.Parse(TestRoutes.Query(context, "partition", "0"));
-                if (partition < 0)
-                    throw new ArgumentOutOfRangeException(nameof(partition));
-                bool preflight = TestRoutes.Query(context, "phase", "preflight") == "preflight";
-                var signal = preflight ? AdminPreflightRelease : AdminSourceRelease;
-                if (partition == 0)
-                    signal.Set();
-                else
-                    signal.Reset();
-                if (preflight)
-                {
-                    Volatile.Write(ref adminPreflightEntered, 0);
-                    Interlocked.Exchange(ref adminPreflightPartition, partition);
-                }
-                else
-                {
-                    Volatile.Write(ref adminReleaseEntered, 0);
-                    Interlocked.Exchange(ref adminReleasePartition, partition);
-                }
-                TestRoutes.Json(context, 200, new { partition, preflight });
-            }
-        );
-        TestRoutes.Add(
-            "GET",
-            "/offline-test-admin-hold",
-            context =>
-            {
-                long grid = TestRoutes.Long(context, "grid");
-                ulong partition = ulong.Parse(TestRoutes.Query(context, "partition", "0"));
-                TestRoutes.Json(
-                    context,
-                    200,
-                    TestRoutes.OnGameThread(() =>
-                        new
-                        {
-                            preflightEntered = Volatile.Read(ref adminPreflightEntered) != 0,
-                            releaseEntered = Volatile.Read(ref adminReleaseEntered) != 0,
-                            proof = Volatile.Read(ref adminReleaseProof),
-                            frozen = ClusterRuntime.IsFrozen(grid),
-                            generation = (
-                                (PartitionPersistence)
-                                    AccessTools
-                                        .Field(typeof(ClusterRuntime), "m_persistence")
-                                        .GetValue(null)
-                            ).OwnedGeneration(partition),
-                        }
-                    )
                 );
             }
         );
@@ -756,20 +465,6 @@ internal static class OfflineTestRoutes
                     200,
                     TestRoutes.OnGameThread(() =>
                     {
-                        var persistence = (PartitionPersistence)
-                            AccessTools
-                                .Field(typeof(ClusterRuntime), "m_persistence")
-                                .GetValue(null);
-                        var online =
-                            (Dictionary<ulong, DateTime>)
-                                AccessTools
-                                    .Field(typeof(PartitionPersistence), "m_onlineSince")
-                                    .GetValue(persistence);
-                        var quiet =
-                            (Dictionary<ulong, DateTime>)
-                                AccessTools
-                                    .Field(typeof(PartitionPersistence), "m_offlineQuietSince")
-                                    .GetValue(persistence);
                         return new
                         {
                             utc = DateTime.UtcNow,
@@ -780,15 +475,6 @@ internal static class OfflineTestRoutes
                             observeSeconds = ClusterConfig.GetInt("offline.observeSeconds"),
                             policy = ClusterConfig.Get("offline.longObservation"),
                             offlineEnabled = ClusterConfig.GetBool("offline.enabled"),
-                            minOnlineSeconds = ClusterConfig.GetInt("offline.minOnlineSeconds"),
-                            graceSeconds = ClusterConfig.GetInt("offline.graceSeconds"),
-                            online = online
-                                .Select(p => new { partition = p.Key, sinceUtc = p.Value })
-                                .ToArray(),
-                            quiet = quiet
-                                .Select(p => new { partition = p.Key, sinceUtc = p.Value })
-                                .ToArray(),
-                            owner = persistence.OfflineStatus(),
                             phase = MySector.DirectionToSunNormalized,
                             status = OfflineCompensation.Status(),
                         };
@@ -996,17 +682,19 @@ internal static class OfflineTestRoutes
             "/offline-test-reference",
             context =>
             {
-                ulong partition = ulong.Parse(TestRoutes.Query(context, "partition"));
+                long unit = TestRoutes.Long(context, "unit");
                 bool prepare = TestRoutes.Query(context, "prepare", "false") == "true";
                 TestRoutes.Json(
                     context,
                     200,
                     TestRoutes.OnGameThread(() =>
                     {
-                        var candidate = ClusterRuntime.m_partitions.Get(partition);
-                        if (prepare && !OfflineCompensation.Prepare(candidate))
+                        if (
+                            prepare
+                            && !OfflineCompensation.PrepareUnit(unit, GhostGrids.UnitGrids(unit))
+                        )
                             return JsonSerializer.SerializeToElement(new { complete = false });
-                        reference = CaptureFor(candidate).Single();
+                        reference = CaptureFor(unit).Single();
                         if (prepare)
                             return JsonSerializer.SerializeToElement(
                                 new { complete = true, profile = reference },
@@ -1025,7 +713,7 @@ internal static class OfflineTestRoutes
             "/offline-test-reference",
             context =>
             {
-                ulong partition = ulong.Parse(TestRoutes.Query(context, "partition"));
+                long unit = TestRoutes.Long(context, "unit");
                 TestRoutes.Json(
                     context,
                     200,
@@ -1033,11 +721,7 @@ internal static class OfflineTestRoutes
                     {
                         // The live endpoint may have emptied a queue since the starting census. Read
                         // stocks/working state without requiring the old profiling signature to survive.
-                        var actual = CaptureFor(
-                                ClusterRuntime.m_partitions.Get(partition),
-                                quick: true
-                            )
-                            .Single();
+                        var actual = CaptureFor(unit, quick: true).Single();
                         var modeled = JsonSerializer.Deserialize<JsonElement>(
                             (byte[])
                                 OfflineCompensation.Call(
@@ -1516,30 +1200,6 @@ internal static class OfflineTestRoutes
                 working = block.IsWorking,
             }
         );
-    }
-
-    private static void TraceFrozen(long __0, Guid __1) => TraceTransfer(__0, __1, "frozen");
-
-    private static void TraceCleared(long __0, Guid __1) => TraceTransfer(__0, __1, "cleared");
-
-    private static void TraceTransfer(long grid, Guid transfer, string phase)
-    {
-        if (grid != Interlocked.Read(ref tracedGrid))
-            return;
-        bool live =
-            MyEntities.TryGetEntityById(grid, out MyEntity entity) && !entity.MarkedForClose;
-        TransferTrace.Enqueue(
-            new
-            {
-                phase,
-                transfer,
-                ticks = Stopwatch.GetTimestamp(),
-                live,
-                physicsEnabled = live && entity.Physics?.Enabled == true,
-            }
-        );
-        while (TransferTrace.Count > 128)
-            TransferTrace.TryDequeue(out _);
     }
 
     private static object LargeStation(long owner)

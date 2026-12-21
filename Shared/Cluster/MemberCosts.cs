@@ -37,33 +37,4 @@ internal static class MemberCosts
         }
         return next;
     }
-
-    /// <summary>The report's "cost" rows: the <paramref name="top"/> costliest members at 1 us/s or more, costliest
-    /// first, as <c>{"id":..,"us":..}</c>.</summary>
-    internal static string TopJson(
-        IEnumerable<long> members,
-        Dictionary<long, double> costs,
-        int top
-    )
-    {
-        if (top <= 0)
-            return string.Empty;
-        return string.Join(
-            ',',
-            members
-                .Select(id => (Id: id, Us: costs.TryGetValue(id, out double us) ? us : 0))
-                .Where(x => x.Us >= 1)
-                .OrderByDescending(x => x.Us)
-                .ThenBy(x => x.Id)
-                .Take(top)
-                .Select(x =>
-                    string.Format(
-                        CultureInfo.InvariantCulture,
-                        "{{\"id\":{0},\"us\":{1}}}",
-                        x.Id,
-                        (long)Math.Round(x.Us)
-                    )
-                )
-        );
-    }
 }

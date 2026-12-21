@@ -49,7 +49,6 @@ public static class PcuLedgerService
     internal const string OfflineOrigin = "offline:partitions";
 
     private static PcuUsageEntry[] m_offline = Array.Empty<PcuUsageEntry>();
-    private static int m_offlineUnknown;
 
     private sealed record StampedReport(double Received, PcuUsageEntry[] Pools);
 
@@ -90,11 +89,9 @@ public static class PcuLedgerService
         m_nextReport = ClusterRuntime.LocalMilliseconds + 1000;
         if (ClusterRuntime.IsWorldAuthority)
         {
-            // The World Authority loads no grids, so it contributes no usage of its own.
-            (OfflinePartitionService.BuilderUsage[] usage, int unknown) =
-                OfflinePartitionService.Usage();
-            // SE-2941: the offline units' grids are loaded on no node either.
-            PcuUsageEntry[] offline = Pools(usage.Concat(OfflineUnitService.Usage()));
+            // The World Authority loads no grids, so it contributes no usage of its own. SE-2941: the offline units'
+            // grids are loaded on no node either.
+            PcuUsageEntry[] offline = Pools(OfflineUnitService.Usage());
             lock (Sync)
             {
                 Reports[Node] = new StampedReport(
@@ -102,7 +99,6 @@ public static class PcuLedgerService
                     Array.Empty<PcuUsageEntry>()
                 );
                 m_offline = offline;
-                m_offlineUnknown = unknown;
             }
             PublishMerged();
         }
@@ -125,10 +121,10 @@ public static class PcuLedgerService
     /// counted a ghosted ship twice. The node's report leaves them out, and its own verdicts take them off the remote
     /// usage. Game thread; a grid's usage is computed again only when its block count changes.
     /// </summary>
-    private static IEnumerable<OfflinePartitionService.BuilderUsage> CopyUsage()
+    private static IEnumerable<OfflineUnitService.BuilderUsage> CopyUsage()
     {
         var seen = new HashSet<long>();
-        var usage = new List<OfflinePartitionService.BuilderUsage>();
+        var usage = new List<OfflineUnitService.BuilderUsage>();
         foreach (
             Sandbox.Game.Entities.MyCubeGrid grid in Sandbox
                 .Game.Entities.MyEntities.GetEntities()
@@ -144,7 +140,7 @@ public static class PcuLedgerService
             )
                 m_copyUsage[grid.EntityId] = cached = (
                     grid.BlocksCount,
-                    JsonSerializer.Deserialize<OfflinePartitionService.BuilderUsage[]>(
+                    JsonSerializer.Deserialize<OfflineUnitService.BuilderUsage[]>(
                         JsonSerializer.Serialize(
                             OfflineGridRows.Usage(
                                 grid.GetBlocks()
@@ -168,7 +164,7 @@ public static class PcuLedgerService
 
     private static readonly Dictionary<
         long,
-        (int Blocks, OfflinePartitionService.BuilderUsage[] Usage)
+        (int Blocks, OfflineUnitService.BuilderUsage[] Usage)
     > m_copyUsage = new();
 
     /// <summary>This node's copies' usage per pool, taken off the remote usage of its verdicts.</summary>
@@ -269,7 +265,6 @@ public static class PcuLedgerService
                 key,
                 remotePcuBuilt = remotePcu,
                 remoteBlocksBuilt = remoteBlocks,
-                offlineRowsWithoutUsage = m_offlineUnknown,
                 nodes = m_merged
                     .Select(entry => new
                     {
@@ -290,10 +285,10 @@ public static class PcuLedgerService
     /// read factions and identities. Usage of a builder whose pool is node-local (an NPC) or unknown counts nowhere, as for a
     /// loaded grid.
     /// </summary>
-    internal static PcuUsageEntry[] Pools(IEnumerable<OfflinePartitionService.BuilderUsage> usage)
+    internal static PcuUsageEntry[] Pools(IEnumerable<OfflineUnitService.BuilderUsage> usage)
     {
         var pools = new Dictionary<long, PcuUsageEntry>();
-        foreach (OfflinePartitionService.BuilderUsage builder in usage)
+        foreach (OfflineUnitService.BuilderUsage builder in usage)
         {
             if (!TryResolveKey(builder.Builder, out long key))
                 continue;

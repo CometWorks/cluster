@@ -80,10 +80,7 @@ internal static partial class GhostGrids
     /// time and physics share, ~10 s EMA) summed over its grids. 0 before the first sample.</summary>
     private static double UnitLoadUs(long unit)
     {
-        if (
-            AppDomain.CurrentDomain.GetData(PartitionManager.GridCostSlot)
-            is not Func<long, double> cost
-        )
+        if (AppDomain.CurrentDomain.GetData(NodeLoad.GridCostSlot) is not Func<long, double> cost)
             return 0;
         double sum = 0;
         foreach (MyCubeGrid grid in UnitGrids(unit))

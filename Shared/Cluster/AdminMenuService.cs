@@ -300,14 +300,12 @@ internal static partial class AdminMenuService
         return placement.Residence switch
         {
             PluginEntityResidence.Local or PluginEntityResidence.Frozen => true,
-            PluginEntityResidence.Unowned => placement.Partition != 0
-                && ClusterRuntime.PartitionClaimPending(placement.Partition),
             _ => false,
         };
     }
 
     /// <summary>Game thread: a row action on this id belongs to this node. Not when the entity is missing here, or is
-    /// a copy of something in a partition this node doesn't own. Synthetic GPS rows (negative ids) stay vanilla's,
+    /// a copy of a unit another node simulates. Synthetic GPS rows (negative ids) stay vanilla's,
     /// which ignores them.</summary>
     internal static bool ActsHere(long entityId)
     {
@@ -316,9 +314,7 @@ internal static partial class AdminMenuService
         if (!MyEntities.TryGetEntityById(entityId, out MyEntity entity) || entity.MarkedForClose)
             return false;
         PluginEntityPlacement placement = PluginServices.Instance.LocateEntity(entityId);
-        return placement.Residence != PluginEntityResidence.Unowned
-            || placement.Partition == 0
-            || ClusterRuntime.PartitionClaimPending(placement.Partition);
+        return placement.Residence != PluginEntityResidence.Unowned || placement.Partition == 0;
     }
 
     // ---- Entity List -------------------------------------------------------------------------------------------------

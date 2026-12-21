@@ -107,12 +107,6 @@ internal static class LaserCallUpService
                 }
                 if (OfflineUnitService.IsUnitOrigin(peer.Origin))
                     OfflineUnitService.RequestLoad(peer.Origin, Node, "laser"); // SE-2941
-                else
-                    OfflinePartitionService.RequestLoad(
-                        OfflinePartitionService.PartitionOfOrigin(peer.Origin),
-                        Node,
-                        "laser"
-                    );
                 request.NextLoad = now + 15000;
             }
         }

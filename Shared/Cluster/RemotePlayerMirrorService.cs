@@ -427,11 +427,7 @@ public static class RemotePlayerMirrorService
         foreach (
             ulong gone in Exported
                 .Where(pair =>
-                    !attached.Contains(pair.Key)
-                    || (
-                        !ClusterControlServer.IsLeavingByHandover(pair.Key)
-                        && now - pair.Value.At >= ExportedHoldMilliseconds
-                    )
+                    !attached.Contains(pair.Key) || now - pair.Value.At >= ExportedHoldMilliseconds
                 )
                 .Select(pair => pair.Key)
                 .ToArray()
@@ -457,9 +453,6 @@ public static class RemotePlayerMirrorService
                 m_seededByArrival++;
                 continue;
             }
-            // Ready before its adopt noted what it carries: wait for the note rather than guess.
-            if (ClusterControlServer.IsArrivingByHandover(target))
-                continue;
             // A FRESH LOGIN, its world loaded: it holds this node's checkpoint, and needs its own member message.
             Held[target] = new Holdings(present);
             AnnounceSelf(target);
@@ -670,7 +663,6 @@ public static class RemotePlayerMirrorService
                     out MyClient state
                 )
                 && state.IsReady
-                && !ClusterControlServer.IsLeavingByHandover(steamId)
             )
             .ToArray();
     }

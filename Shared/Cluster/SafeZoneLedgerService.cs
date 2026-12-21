@@ -12,7 +12,7 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-2477: every safe zone block on the cluster whose zone is on, so a plugin can cap them per player or faction. A node
 /// sees only the blocks it simulates. Regular nodes report theirs once a second, the World Authority adds the zones the
-/// offline partitions held at their freeze (<see cref="OfflinePartitionService.SafeZones"/>) and replicates the merge, the
+/// offline units held when they were unloaded (<see cref="OfflineUnitService.SafeZones"/>) and replicates the merge, the
 /// way the PCU ledger does for block limits.
 /// <para>
 /// A zone is on while its block has a zone entity (<c>MySafeZoneComponent.SafeZoneEntityId</c>), whether it is still
@@ -77,11 +77,8 @@ public static class SafeZoneLedgerService
         m_nextReport = ClusterRuntime.LocalMilliseconds + 1000;
         if (ClusterRuntime.IsWorldAuthority)
         {
-            // SE-2941: and the offline units'.
-            Zone[] offline = OfflinePartitionService
-                .SafeZones()
-                .Concat(OfflineUnitService.SafeZones())
-                .ToArray();
+            // SE-2941: the offline units'.
+            Zone[] offline = OfflineUnitService.SafeZones();
             lock (Sync)
             {
                 Reports[Node] = new StampedReport(

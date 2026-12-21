@@ -61,11 +61,11 @@ internal sealed class PluginServices
                 ),
         };
 
-    /// <summary>SE-2945: the partitions this node owns and the units it simulates, a unit by its id at its epoch, so
-    /// plugins built on the partition API see units as owned partitions (PartitionAcquired/PartitionLost, fences).</summary>
+    /// <summary>SE-2945: the units this node simulates, a unit by its id at its epoch, so plugins built on the
+    /// partition API see units as owned partitions (PartitionAcquired/PartitionLost, fences).</summary>
     private static Dictionary<ulong, long> PluginOwnership()
     {
-        Dictionary<ulong, long> owned = ClusterRuntime.PluginOwnershipSnapshot();
+        var owned = new Dictionary<ulong, long>();
         foreach (var (unit, epoch) in UnitService.Owned())
             owned[(ulong)unit] = epoch;
         return owned;

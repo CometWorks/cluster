@@ -28,7 +28,7 @@ public static class RespawnRegistryService
 {
     private const string Subsystem = "respawns";
 
-    // SE-1869: the offline partitions' points go out on their own subsystem, only when they change. Republishing all of
+    // SE-1869: the offline points (offline units' medbays, UnitRespawns) go out on their own subsystem, only when they change. Republishing all of
     // them with every change of a live point was 94% of each 357 KB `respawns` snapshot on the live cluster.
     private const string OfflineSubsystem = "respawns-offline";
     private static readonly object Sync = new object();
@@ -62,8 +62,6 @@ public static class RespawnRegistryService
     // SE-1865: the last published snapshot with positions and oxygen levels left out, and when a change of only those may go out.
     private static string m_publishedShape;
     private static double m_nextMotionPublish;
-    private static PartitionManager m_partitions;
-    private static PartitionPersistence m_persistence;
     private static double m_nextReport;
     private static int m_testDelayMilliseconds;
     private static int m_testHeldCount;
@@ -77,7 +75,6 @@ public static class RespawnRegistryService
         new RespawnArbitrationWindow(10000);
 
     // SE-1150: repaired or dropped points are logged once, not on every report. m_receivedProblems under Sync.
-    private static readonly RespawnProblemLog m_capturedProblems = new RespawnProblemLog();
     private static readonly RespawnProblemLog m_receivedProblems = new RespawnProblemLog();
     private static ClusterRespawnPoint[] m_testRawPoints = Array.Empty<ClusterRespawnPoint>();
     private static double m_testRawPointsUntil;
@@ -110,10 +107,8 @@ public static class RespawnRegistryService
         }
     }
 
-    internal static void Install(PartitionManager partitions, PartitionPersistence persistence)
+    internal static void Install()
     {
-        m_partitions = partitions ?? throw new ArgumentNullException(nameof(partitions));
-        m_persistence = persistence ?? throw new ArgumentNullException(nameof(persistence));
         ClusterRuntime.AuthorizeRegistryClient(Gateway);
         UnitRespawns.Install();
         CharacterUnits.Install();
@@ -269,18 +264,6 @@ public static class RespawnRegistryService
                     m_nextPendingAttempt = 0;
                 return false;
             }
-            if (OfflinePartitionService.IsOfflineOrigin(decision.Origin))
-            {
-                // T-0193 spawn trigger: the medical room is in an offline partition. Load it onto this node
-                // and hold the request pending - the client keeps its spinner, and the retry re-arbitrates
-                // once the loaded partition reports the room live, which routes it like any other respawn.
-                OfflinePartitionService.RequestLoad(decision.PartitionId, Node, "spawn");
-                QueuePendingRespawn(operationId, userId, msg);
-                Console.WriteLine(
-                    $"[ClusterPlugin] respawn operation={operationId:D} waits for offline partition {decision.PartitionId} to load"
-                );
-                return false;
-            }
             // T-0350: the switch is a 30 s registry request on the game thread, made after the client's view is
             // detached. While the registry is unreachable fail BEFORE the dispatch: the request stays pending
             // (below) and completes once the registry answers, instead of the wait and the disconnect.
@@ -350,7 +333,7 @@ public static class RespawnRegistryService
     }
 
     /// <summary>
-    /// WA-6 pod placement: a respawn-ship spawn creates its own fresh partition, so the WA-arbitrated
+    /// WA-6 pod placement: a respawn-ship spawn is anchored to nothing that exists yet, so the WA-arbitrated
     /// choice is WHERE it executes - the gateway names the least-loaded node. Same node (or any
     /// pre-dispatch failure): fall back to the vanilla local spawn, which a pod always supports.
     /// </summary>
@@ -1097,12 +1080,6 @@ public static class RespawnRegistryService
                     );
                     return;
                 }
-                if (OfflinePartitionService.IsOfflineOrigin(decision.Origin))
-                {
-                    // Still offline (or loading): re-assert the demand and stay pending until the deadline.
-                    OfflinePartitionService.RequestLoad(decision.PartitionId, Node, "spawn");
-                    return;
-                }
                 // T-0350: a remote completion ends in the registry switch on the game thread; stay pending while it cannot answer.
                 if (decision.Origin != Node && ClusterRuntime.RegistryUnreachable)
                     throw new InvalidOperationException(
@@ -1336,8 +1313,8 @@ public static class RespawnRegistryService
                 throw new InvalidOperationException("Respawn operation payload changed");
             return executed.Result;
         }
-        // A pod has no medbay anchor: it creates its own fresh partition here, claimed by the ordinary
-        // ownership protocol after the spawn - there is no pre-existing ownership to validate.
+        // A pod has no medbay anchor: it spawns here and the unit placement takes it from there; there is no
+        // pre-existing ownership to validate.
         if (!pod)
         {
             string refusal = MedbayRefusal(request);
@@ -1443,30 +1420,15 @@ public static class RespawnRegistryService
     }
 
     /// <summary>
-    /// SE-1124: why this node will not execute at the medbay's grid, or null when it holds the grid. The Gateway resolved
-    /// the request's partition a moment ago, but a split or merge on this node renumbers that partition without moving the
-    /// grid: a ship leaving the station splits it off (4448 into 4475/4476, octahedron-test 2026-11-05). Any partition
-    /// this node owns will do. "partition-moving" while the grid is here but its new partition is not owned yet, so the
-    /// Gateway's ready loop asks again instead of failing the switch.
+    /// SE-1124: why this node will not execute at the medbay's grid, or null when it holds the grid. SE-2946: a medbay
+    /// grid was held here by an owned partition, and no node owns one any more: a unit's medbay respawns through
+    /// UnitRespawns. "partition-moving" while the grid is here, so the Gateway's ready loop asks again instead of
+    /// failing the switch.
     /// </summary>
-    private static string MedbayRefusal(ClusterRespawnExecution request)
-    {
-        if (request.GridEntityId == AdminSafeZones.LobbyRespawnGrid)
-            return "lobby-grid";
-        if (
-            m_partitions.EntityPartitions().TryGetValue(request.GridEntityId, out ulong partition)
-            && m_persistence.OwnedGeneration(partition) != 0
-        )
-        {
-            if (partition != request.PartitionId)
-                Console.WriteLine(
-                    $"[ClusterPlugin] respawn execute operation={request.OperationId:D} grid={request.GridEntityId}"
-                        + $" partition-moved from={request.PartitionId} to={partition}"
-                );
-            return null;
-        }
-        return MyEntities.EntityExists(request.GridEntityId) ? "partition-moving" : "grid-absent";
-    }
+    private static string MedbayRefusal(ClusterRespawnExecution request) =>
+        request.GridEntityId == AdminSafeZones.LobbyRespawnGrid ? "lobby-grid"
+        : MyEntities.EntityExists(request.GridEntityId) ? "partition-moving"
+        : "grid-absent";
 
     /// <summary>
     /// Gives a client that the Gateway switched to this node without a join handshake its replication view and its
@@ -1553,7 +1515,8 @@ public static class RespawnRegistryService
         m_nextReport = ClusterRuntime.LocalMilliseconds + 1000;
         UnitRespawns.Update();
         CharacterUnits.Update();
-        ClusterRespawnPoint[] local = CaptureLocal();
+        // SE-2946: the node reports no points of its own; a unit's come from UnitRespawns.
+        ClusterRespawnPoint[] local = Array.Empty<ClusterRespawnPoint>();
         if (ClusterRuntime.IsWorldAuthority)
         {
             lock (Sync)
@@ -1661,15 +1624,15 @@ public static class RespawnRegistryService
     }
 
     /// <summary>
-    /// SE-1869 test knob, World Authority: <paramref name="points"/> join the offline partitions' respawn points, each
+    /// SE-1869 test knob, World Authority: <paramref name="points"/> join the offline respawn points, each
     /// <paramref name="copies"/> times with consecutive respawn entity ids, until the next call; an empty array clears
-    /// them. A bench has few offline partitions, the live cluster about 935 offline points. Dies with the process.
+    /// them. A bench has few offline points, the live cluster had about 935. Dies with the process.
     /// </summary>
     public static object ConfigureTestOfflinePoints(ClusterRespawnPoint[] points, int copies = 1)
     {
         if (!ClusterRuntime.IsClustered || !ClusterRuntime.IsWorldAuthority)
             throw new InvalidOperationException(
-                "Only the World Authority keeps the offline partitions' respawn points"
+                "Only the World Authority keeps the offline respawn points"
             );
         if (copies is < 1 or > 4096)
             throw new ArgumentOutOfRangeException(nameof(copies));
@@ -1712,44 +1675,6 @@ public static class RespawnRegistryService
         );
     }
 
-    private static ClusterRespawnPoint[] CaptureLocal()
-    {
-        IReadOnlyDictionary<long, ulong> partitions = m_partitions.EntityPartitions();
-        var points = new List<ClusterRespawnPoint>();
-        var problems = new List<RespawnPointProblem>();
-        foreach (MyRespawnComponent respawn in MyRespawnComponent.GetAllRespawns())
-        {
-            var entity = respawn.Entity;
-            if (
-                entity == null
-                || entity.Closed
-                || entity.CubeGrid == null
-                || !partitions.TryGetValue(entity.CubeGrid.EntityId, out ulong partition)
-            )
-                continue;
-            uint generation = m_persistence.OwnedGeneration(partition);
-            if (generation == 0)
-                continue;
-            // SE-1150: one misreporting block must not cost the node its whole list at the World Authority.
-            ClusterRespawnPoint point = RespawnRegistryCodec.Sanitize(
-                PointOf(respawn, Node, partition, generation),
-                out RespawnPointProblem? problem
-            );
-            if (problem.HasValue)
-                problems.Add(problem.Value);
-            if (point != null)
-                points.Add(point);
-        }
-        lock (m_capturedProblems)
-            foreach (RespawnPointProblem problem in m_capturedProblems.Fresh("capture", problems))
-                Console.WriteLine(RespawnProblemLog.Line("capture", Node, problem));
-        return points
-            .GroupBy(x => x.RespawnEntityId)
-            .Select(x => x.First())
-            .OrderBy(x => x.RespawnEntityId)
-            .ToArray();
-    }
-
     /// <summary>A respawn block as a point of <paramref name="origin"/>, its power and working state brought up to date.
     /// Game thread.</summary>
     internal static ClusterRespawnPoint PointOf(
@@ -1781,11 +1706,6 @@ public static class RespawnRegistryService
             position.Z
         );
     }
-
-    /// <summary>T-0193: the respawn points of one partition as this node reports them now - what an offline
-    /// partition keeps on every respawn screen while no node hosts it.</summary>
-    internal static ClusterRespawnPoint[] CaptureFor(ulong partition) =>
-        CaptureLocal().Where(x => x.PartitionId == partition).ToArray();
 
     private static void ReceiveReport(string origin, string payload)
     {
@@ -1898,11 +1818,9 @@ public static class RespawnRegistryService
                     .ToArray()
             )
                 Reports.Remove(origin);
-            // SE-2911: a unit's points before the offline partitions', which may still list a room a converted
-            // registry moved into the unit.
+            // SE-2911: a unit's points.
             m_offline = UnitRespawns
-                .Points.Concat(OfflinePartitionService.RespawnPoints())
-                .Concat(Volatile.Read(ref m_testOfflinePoints))
+                .Points.Concat(Volatile.Read(ref m_testOfflinePoints))
                 .GroupBy(x => x.RespawnEntityId)
                 .Select(x => x.First())
                 .OrderBy(x => x.RespawnEntityId)
@@ -1920,9 +1838,9 @@ public static class RespawnRegistryService
             string offlineNow = RespawnRegistryCodec.Write(m_offline);
             if (offlineNow != m_offlineSnapshot)
             {
-                // A point that moves from a live report into an offline partition (the partition was put to sleep) must
-                // reach the replicas in its new list before it leaves the old one, and the other way round when a
-                // partition loads. The global queue is ordered, so publish the list that gains points first.
+                // A point that moves from a live report into the offline list (its unit went offline) must reach the
+                // replicas in its new list before it leaves the old one, and the other way round when the unit
+                // loads. The global queue is ordered, so publish the list that gains points first.
                 offlineFirst = m_offline.Any(x =>
                     !m_publishedOfflineIds.Contains(x.RespawnEntityId)
                 );
@@ -1978,8 +1896,8 @@ public static class RespawnRegistryService
         }
     }
 
-    /// <summary>T-0193: the offline partitions' points under the live ones, so a live report of the same medbay (its
-    /// partition loaded) wins.</summary>
+    /// <summary>T-0193: the offline points under the live ones, so a live report of the same medbay (its unit loaded)
+    /// wins.</summary>
     private static ClusterRespawnPoint[] Merge(
         ClusterRespawnPoint[] offline,
         ClusterRespawnPoint[] live

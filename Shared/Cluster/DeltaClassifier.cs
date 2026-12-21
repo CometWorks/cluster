@@ -159,24 +159,6 @@ internal static class DeltaClassifier
         return Tier.Rebuild;
     }
 
-    /// <summary>The tier an entity needs: the worst tier among its diffs (Rebuild dominates).</summary>
-    internal static Tier ClassifyEntity(
-        IEnumerable<string> residuals,
-        out Dictionary<Tier, int> counts
-    )
-    {
-        counts = new Dictionary<Tier, int>();
-        Tier worst = Tier.Unchanged;
-        foreach (string residual in residuals)
-        {
-            Tier tier = Classify(residual);
-            counts[tier] = counts.TryGetValue(tier, out int n) ? n + 1 : 1;
-            if (tier > worst)
-                worst = tier;
-        }
-        return worst;
-    }
-
     /// <summary>The leaf element name of a residual path, for the rebuild-cause histogram.</summary>
     internal static string Leaf(string residual)
     {

@@ -15,10 +15,9 @@ using VRageMath;
 namespace ClusterPlugin;
 
 /// <summary>
-/// SE-2941: offline units in the World Authority's ledgers. An offline partition's row carries the block-limit usage,
-/// the safe zones that were on and the antennas of its grids, and the World Authority keeps them in the PCU ledger, the
-/// safe zone ledger, the antenna graph and the jump obstacles while no node has the grids (OfflinePartitionService). A
-/// unit's grids are in no partition, so an unloaded unit dropped out of all four.
+/// SE-2941: offline units in the World Authority's ledgers: the block-limit usage, the safe zones that were on and the
+/// antennas of an unloaded unit's grids stay in the PCU ledger, the safe zone ledger, the antenna graph and the jump
+/// obstacles while no node has the grids.
 ///
 /// - The node that simulates a unit reports the unit's facts to the Registry (<see cref="Report"/>,
 ///   <c>POST /registry/unit-ledgers?node=</c>): usage per builder, safe zones that are on, the antennas' proxies and the
@@ -52,8 +51,7 @@ internal static class OfflineUnitService
     > m_reported = new();
 
     // World Authority: the offline units' facts from the last poll.
-    private static OfflinePartitionService.BuilderUsage[] m_usage =
-        Array.Empty<OfflinePartitionService.BuilderUsage>();
+    private static BuilderUsage[] m_usage = Array.Empty<BuilderUsage>();
     private static SafeZoneLedgerService.Zone[] m_safeZones =
         Array.Empty<SafeZoneLedgerService.Zone>();
     private static AntennaGraphEntry[] m_antennas = Array.Empty<AntennaGraphEntry>();
@@ -67,6 +65,15 @@ internal static class OfflineUnitService
         m_polls,
         m_loads,
         m_failures;
+
+    /// <summary>SE-2021: one builder's blocks in one offline unit, the registry's OfflineUsage.</summary>
+    internal sealed record BuilderUsage(
+        [property: System.Text.Json.Serialization.JsonPropertyName("i")] long Builder,
+        [property: System.Text.Json.Serialization.JsonPropertyName("p")] int Pcu,
+        [property: System.Text.Json.Serialization.JsonPropertyName("b")] int Blocks,
+        [property: System.Text.Json.Serialization.JsonPropertyName("t")]
+            Dictionary<string, int> Types
+    );
 
     internal sealed record Ledger(
         long Unit,
@@ -93,14 +100,13 @@ internal static class OfflineUnitService
     internal static string OriginOf(long unit) =>
         OriginPrefix + unit.ToString(CultureInfo.InvariantCulture);
 
-    /// <summary>An antenna graph origin that no node simulates: an offline partition or an offline unit.</summary>
-    internal static bool IsOffline(string origin) =>
-        OfflinePartitionService.IsOfflineOrigin(origin) || IsUnitOrigin(origin);
+    /// <summary>An antenna graph origin that no node simulates: an offline unit.</summary>
+    internal static bool IsOffline(string origin) => IsUnitOrigin(origin);
 
     internal static void Install() => ClusterRuntime.AuthorizeRegistryClient(Gateway);
 
     /// <summary>World Authority: the offline units' block-limit usage.</summary>
-    internal static OfflinePartitionService.BuilderUsage[] Usage()
+    internal static BuilderUsage[] Usage()
     {
         lock (Sync)
             return m_usage;
@@ -251,7 +257,6 @@ internal static class OfflineUnitService
                 // the Registry, so the graph doesn't blink. A flip's new owner reports them itself.
                 if (UnitService.StateOf(gone).Role == UnitNodeState.Parked)
                     AntennaGraphService.RetainOffline(
-                        0,
                         JsonSerializer.Deserialize<AntennaGraphEntry[]>(
                             m_reported[gone].Ledger.Antennas
                         )
@@ -357,7 +362,7 @@ internal static class OfflineUnitService
                     .GetAwaiter()
                     .GetResult();
                 Row[] rows = JsonSerializer.Deserialize<Row[]>(payload, Json) ?? Array.Empty<Row>();
-                var usage = new List<OfflinePartitionService.BuilderUsage>();
+                var usage = new List<BuilderUsage>();
                 var zones = new List<SafeZoneLedgerService.Zone>();
                 var antennas = new List<AntennaGraphEntry>();
                 var spheres = new List<double[]>();
@@ -368,9 +373,8 @@ internal static class OfflineUnitService
                     {
                         if (row.Usage is { Length: > 2 })
                             usage.AddRange(
-                                JsonSerializer.Deserialize<OfflinePartitionService.BuilderUsage[]>(
-                                    row.Usage
-                                ) ?? Array.Empty<OfflinePartitionService.BuilderUsage>()
+                                JsonSerializer.Deserialize<BuilderUsage[]>(row.Usage)
+                                    ?? Array.Empty<BuilderUsage>()
                             );
                         if (row.SafeZones is { Length: > 2 })
                             zones.AddRange(

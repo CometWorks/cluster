@@ -48,22 +48,6 @@ internal static partial class ContractLedger
     // Regular node: acceptance times (cluster milliseconds) of the published ledger; null before the first snapshot.
     private static Dictionary<long, long> m_granted;
 
-    /// <summary>PartitionPersistence.LoadRecovery, game thread: a character read from a save with this capture time.</summary>
-    internal static void CharacterRecovered(long identity, long entity, long savedClusterTime)
-    {
-        if (!RegularNode || identity == 0 || savedClusterTime <= 0)
-            return;
-        RecoveredCharacters.RemoveAll(seen => seen.Entity == entity);
-        RecoveredCharacters.Add(
-            new RecoveredCharacter(
-                identity,
-                entity,
-                savedClusterTime,
-                ClusterRuntime.LocalMilliseconds
-            )
-        );
-    }
-
     /// <summary>Regular node, game thread: checks the recovered characters once the character and the ledger are here.</summary>
     private static void RestorePackages()
     {

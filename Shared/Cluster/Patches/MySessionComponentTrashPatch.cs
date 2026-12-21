@@ -76,14 +76,6 @@ public static class MySessionComponentTrashPatch
     // ImportGraceSeconds after the partition's commit or recovery load. A single server never trashes a grid mid-load.
     private const double ImportGraceSeconds = 60;
 
-    // A recovery load follows a node death, and the death is what took the partition's players away: the
-    // gateway ends their sessions, and they come back through the menu and a rejoin. 60 s was not enough.
-    // On 2026-09-27 node-1 recovery-loaded the Earth base (258 grids) at 02:56:09 after node-5 was killed;
-    // the grace ended at 02:57:09.77, and 67 ms later the sweep removed 32 grids under 20 blocks with no
-    // player within 500 m. Viktor, the only player there, was back at 02:57:52, 103 s after the load. 300 s
-    // covers that with margin. A player who does not come back leaves the grids to the world's own trash
-    // settings, as a single server would.
-    public const double RecoveryGraceSeconds = 300;
     private static readonly object s_graceLock = new object();
     private static readonly Dictionary<long, DateTime> s_graceUntil =
         new Dictionary<long, DateTime>();

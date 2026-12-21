@@ -223,9 +223,6 @@ public static class CharacterRegistryService
             .Where(player => player.Identity != null)
             .Select(player => player.Identity.IdentityId)
             .ToHashSet();
-        // One member -> partition map for the whole capture: asking per character walked every partition
-        // per character, which is O(characters x partitions) once a second on the game thread.
-        Dictionary<long, ulong> holders = ClusterControlServer.StandingPartitionsOfEntities();
         // A body neither list names still belongs to somebody: its own owner module says which
         // identity (MyCharacter.GetPlayerIdentityId). That is the seated copy a grid save carries
         // after a fork - loaded with the ship on a node where the identity's SavedCharacters never
@@ -242,7 +239,7 @@ public static class CharacterRegistryService
         // and only RemovePilot adds it back. Enumerating MyEntities alone therefore never reported a
         // pilot in a seat - the live player's while flying, and the ghost copy forever - which is
         // how the seated ghost stayed outside the election even once it had an owner. Walk the
-        // cockpits too; a seated body's partition is its grid's (no standing-layout row of its own).
+        // cockpits too.
         IEnumerable<MyCharacter> seated = MyEntities
             .GetEntities()
             .OfType<MyCubeGrid>()
@@ -251,13 +248,6 @@ public static class CharacterRegistryService
             .SelectMany(grid => grid.GetFatBlocks<MyCockpit>())
             .Select(cockpit => cockpit.Pilot)
             .Where(pilot => pilot != null);
-        ulong PartitionOf(MyCharacter character) =>
-            holders.TryGetValue(character.EntityId, out ulong holder) ? holder
-            : character.GetTopMostParent() is { } top
-            && top != character
-            && holders.TryGetValue(top.EntityId, out ulong grid)
-                ? grid
-            : 0;
         return MyEntities
             .GetEntities()
             .OfType<MyCharacter>()
@@ -267,7 +257,7 @@ public static class CharacterRegistryService
             .Select(character => new Entry(
                 OwnerOf(character),
                 character.EntityId,
-                PartitionOf(character),
+                0, // SE-2946: a body is in no partition any more
                 character.IsDead,
                 online.Contains(OwnerOf(character)),
                 Capture(OwnerOf(character), character),
@@ -307,18 +297,6 @@ public static class CharacterRegistryService
     /// every pass. Bounded by the despawn order set and pruned with it. See ApplyPending.</summary>
     private static readonly Dictionary<long, string> m_despawnLogged =
         new Dictionary<long, string>();
-
-    /// <summary>Game thread, at the start of a handover import: the characters it brings in keep their helmet.</summary>
-    internal static void NoteHandedOver(IEnumerable<MyObjectBuilder_EntityBase> entities)
-    {
-        if (entities == null)
-            return;
-        double until = ClusterRuntime.LocalMilliseconds + HandedOverMilliseconds;
-        foreach (
-            MyObjectBuilder_Character character in entities.OfType<MyObjectBuilder_Character>()
-        )
-            HandedOver[character.EntityId] = until;
-    }
 
     private static void ApplyPending()
     {

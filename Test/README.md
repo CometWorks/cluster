@@ -1,13 +1,5 @@
 # Cluster scenario suite
 
-`dotnet run -c Release --project Test/PartitionPhysics/PartitionPhysicsChecks.csproj`
-checks predictive placement on overlapping native VRage worlds with stub activation handlers and
-no terrain. An unscoped prediction rebuilds the residents' world and reactivates all 120 bodies.
-With the shuttle's partition available to the prediction, both worlds keep their identity.
-The same fixture freezes two children with entity ID zero under a registered parent.
-It checks their individual velocities and update flags after thaw, cancellation cleanup,
-and that closing entities stay inactive.
-
 Steam skin ownership can be checked without a game process or Steam login:
 `dotnet run -c Release --project Test/PlayerSkins/PlayerSkins.csproj` patches a stand-in game
 with the production Harmony patch and runs the production ownership service against a scripted HTTP
@@ -137,20 +129,13 @@ a live backup's, through main, the ghosts build, main and the ghosts build again
 no table is lost or changed beyond what a start on main changes by itself. Run it inside `unshare -rn` so the Gateway
 cannot reach the hosts the database names.
 
-The partition report's per-grid cost and bridges (SE-2483) have three checks without a game process:
-`dotnet run -c Release --project Test/PartitionBridges/PartitionBridgesChecks.csproj` runs the bridge search on
-the SE-2456 Moon partition (`moon-153666.csv`, 224 members from a live report: the cut is the two parked drones
-CCP LRD 5 and CCP LRD 11 at 4000 m) and on synthetic layouts, checks the per-member cost smoothing and rows, and
-prints their timings. Given a file of partition reports (a `post-commit partitions` JSON, or an object of them by
-node) it prints the bridge of every partition over 150 members or 300k sim-us/s instead.
+The per-grid cost of the load report (SE-2483) has two checks without a game process:
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/SimCostCharge/SimCostChargeChecks.csproj` runs
 `MyEntitySimCostPatch`'s wrapper on real `MyEntity` objects: a block's and a subpart's update time goes to the
 grid, and it prints what the parent walk costs per update. `--self-test partition-cost-bridge` of the registry
 binds the report fields as the node writes them. In a real cluster, `python Test/partition_cost_scenario.py`
 (P2-PARTITION-COST) spawns five stations, two of them with busy PBs, and checks the `cost` rows, the
-`members` and `load` bridges and the two AppDomain slots. The kind-aware cut (SE-2484: removable grids first, a
-player's only when it has to be) is in the same offline checks, on synthetic layouts and on the Moon partition with its
-owners (`moon-153666-kinds.csv`). `python Test/bridge_cleanup_scenario.py` (P2-BRIDGE-CLEANUP) runs the removal on a
+`members` and `load` bridges and the two AppDomain slots. `python Test/bridge_cleanup_scenario.py` (P2-BRIDGE-CLEANUP) runs the removal on a
 real node with seconds for the timers: with player moves enabled, a player's bridge grid is a move. With
 `bridge.cleanup` off nothing goes, a person within 200 m holds it, then it goes, the BeforeBridgeRemove hook sees it
 first and the partition splits. It runs with the balancer's saturated-node shed off (`SaturatedNodeLoad=0`). Given a
@@ -351,7 +336,7 @@ A scenario is a function taking a `Bench`. It starts what it needs (`bench.start
 `bench.start_client`), records evidence (`bench.record`, `bench.screenshot`), asserts with
 `bench.check`, and states what it exercised (`bench.exercised`). Function attributes select the
 deployment: `regular_nodes`, `world_template`, `split_step` (a MagnetarWorld fixture such as
-`to-handover`) and `administrators`. Register it in a module's `SCENARIOS_*` table under its
+`to-proximity`) and `administrators`. Register it in a module's `SCENARIOS_*` table under its
 `TestPlan.md` id; `run_suite.py` refuses to run while any plan id has neither a runner nor a
 recorded reason.
 
@@ -362,12 +347,9 @@ The detached check runs without a package or game:
 
 ```sh
 dotnet run --project Tools/OfflineCompensationCheck -c Release -p:RunPostBuildEvent=Never
-python3 Test/OfflineAdminRead/run.py /absolute/path/to/new/admin-read-output
 ```
 
-Run these checks from the repository root.
-The admin-read check compiles the exact facade with inert collaborators: an offline replica
-needs no live partition, while live reads still require one. It does not launch the game.
+Run it from the repository root.
 
 Registry policy sections are `remote-use` and
 `offline-partitions`. Native `P2-OFF-CALL-TERMINAL`, `P2-OFF-CALL-RC` and

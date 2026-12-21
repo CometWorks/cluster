@@ -596,11 +596,6 @@ public static class AntennaGraphService
             )
                 Reports.Remove(origin);
             var next = new Dictionary<long, AntennaGraphEntry>();
-            // A durable offline row is authoritative over the source's retained bridge
-            // report. Only its admitted load target may replace it with a live report.
-            var offline = OfflinePartitionService.AntennaEntries(out var loadTargets);
-            foreach (AntennaGraphEntry entry in offline)
-                next[entry.AntennaEntityId] = entry;
             // SE-2941: an offline unit's antennas. A live report of the same antenna (the node that loaded the unit) wins.
             foreach (AntennaGraphEntry entry in OfflineUnitService.AntennaEntries())
                 next.TryAdd(entry.AntennaEntityId, entry);
@@ -612,11 +607,7 @@ public static class AntennaGraphService
                     .ThenBy(x => x.Key, StringComparer.Ordinal)
                     .SelectMany(x => x.Value.Antennas.Values)
             )
-                if (
-                    !loadTargets.TryGetValue(entry.AntennaEntityId, out string target)
-                    || target == entry.Origin
-                )
-                    next[entry.AntennaEntityId] = entry;
+                next[entry.AntennaEntityId] = entry;
             Diff(
                 m_entries.ToDictionary(x => x.AntennaEntityId),
                 next,
@@ -1035,7 +1026,8 @@ public static class AntennaGraphService
     private const double ColocationCheckMilliseconds = 2000;
 
     /// <summary>
-    /// SE-2294: a remote antenna within SyncDistance of a partition this node holds belongs to a grid that should be on
+    /// SE-2294: a remote antenna within SyncDistance of this node's content (MyProxyAntennaScanPatch's spheres, none
+    /// published since SE-2946) belongs to a grid that should be on
     /// this node (the co-location invariant). A client here does not get that grid streamed, so its proxy is a HUD
     /// signal marker over empty space: on the live octahedron-test (2026-12-05) "LRD Drone" 116.5 m from Viktor, the
     /// drone itself on another node because co-location was blocked on both sides (SE-2291). Such a proxy is closed
@@ -1270,14 +1262,14 @@ public static class AntennaGraphService
     }
 
     /// <summary>
-    /// T-0193 requirement 6: the antenna state a partition goes offline with - exactly the entries this
+    /// T-0193 requirement 6: the antenna state a unit goes offline with - exactly the entries this
     /// node's report carries for those grids at the moment of the freeze.
     /// </summary>
     internal static AntennaGraphEntry[] CaptureFor(HashSet<long> gridEntityIds) =>
         CaptureLocal().Where(entry => gridEntityIds.Contains(entry.GridEntityId)).ToArray();
 
-    /// <summary>Entries of a partition this node just took offline, still reported until the World Authority
-    /// has had time to pick the same entries up from the offline table (see OfflinePartitionService): the
+    /// <summary>Entries of a unit this node just took offline, still reported until the World Authority
+    /// has had time to pick the same entries up from the offline table (see OfflineUnitService): the
     /// authority's merge then swaps the origin without the entry ever leaving the graph, so no node's proxy
     /// - and no client's HUD marker - blinks across the switch.</summary>
     private static readonly Dictionary<
@@ -1286,7 +1278,7 @@ public static class AntennaGraphService
     > m_retainedOffline = new Dictionary<long, (AntennaGraphEntry, double)>();
     private const double RetainedOfflineMilliseconds = 20000;
 
-    internal static void RetainOffline(ulong partition, AntennaGraphEntry[] entries)
+    internal static void RetainOffline(AntennaGraphEntry[] entries)
     {
         if (entries == null || entries.Length == 0)
             return;

@@ -217,30 +217,6 @@ internal sealed partial class VoxelJournalService
         return wait;
     }
 
-    /// <summary>
-    /// Control thread: an operator restore or repair waits for its recovery fence the way a transfer waits for its
-    /// fence, with the sync loop on its short interval and a dormant node kept awake to apply.
-    /// </summary>
-    internal void AwaitRecoveryFence(RecoveryFence wait)
-    {
-        if (wait == null)
-            return;
-        Interlocked.Increment(ref m_fenceWaiters);
-        try
-        {
-            m_syncWake.Set();
-            while (!wait.Ready())
-            {
-                ClusterRuntime.Wake(5);
-                Thread.Sleep(10);
-            }
-        }
-        finally
-        {
-            Interlocked.Decrement(ref m_fenceWaiters);
-        }
-    }
-
     internal sealed class RecoveryFence(
         VoxelJournalService service,
         ulong partition,
@@ -282,96 +258,6 @@ internal sealed partial class VoxelJournalService
             );
             return true;
         }
-    }
-
-    /// <summary>Target, prepare-import handler thread: keeps the transfer's fence for its import.</summary>
-    public void ExpectFence(Guid transfer, byte[] fence)
-    {
-        DateTime now = DateTime.UtcNow;
-        foreach (KeyValuePair<Guid, (DateTime Utc, byte[] Fence)> stale in m_fences)
-            if (now - stale.Value.Utc > FenceLifetime)
-                m_fences.TryRemove(stale.Key, out _);
-        if (fence != null)
-            m_fences[transfer] = (now, fence);
-    }
-
-    /// <summary>
-    /// Target, import handler thread, after the import and before the answer that lets the Gateway commit: waits
-    /// until this replica has applied the transfer's fence, at most <c>voxel.fenceSeconds</c>. Fails open: a World
-    /// Authority that cannot be reached must not hold the handover, so it commits and logs what was missing.
-    /// </summary>
-    public void WaitForFence(Guid transfer, ulong partition)
-    {
-        if (ClusterRuntime.IsWorldAuthority || !m_fences.TryRemove(transfer, out var held))
-            return;
-        int seconds = ClusterConfig.GetInt("voxel.fenceSeconds");
-        Dictionary<string, FenceEntry> fence;
-        try
-        {
-            fence = JsonSerializer.Deserialize<Dictionary<string, FenceEntry>>(held.Fence);
-        }
-        catch (Exception exception)
-        {
-            Console.WriteLine(
-                "[ClusterPlugin] voxel_fence unreadable=true transfer="
-                    + transfer
-                    + " error="
-                    + exception.Message
-            );
-            return;
-        }
-        // A storage this node does not track (a procedural asteroid it never generated) is not fetched here at all;
-        // it is replayed when it appears (ReplayAppearedStorages).
-        string[] untracked = fence
-            .Keys.Where(storage => !m_storages.ContainsKey(storage))
-            .ToArray();
-        foreach (string storage in untracked)
-            fence.Remove(storage);
-        Stopwatch waited = Stopwatch.StartNew();
-        string[] behind = FenceBehind(fence);
-        if (behind.Length > 0 && seconds > 0)
-        {
-            Interlocked.Increment(ref m_fenceWaits);
-            Interlocked.Increment(ref m_fenceWaiters);
-            try
-            {
-                m_syncWake.Set();
-                while (behind.Length > 0 && waited.Elapsed.TotalSeconds < seconds)
-                {
-                    // The apply runs in Update; a dormant node would take it at 4 Hz.
-                    ClusterRuntime.Wake(5);
-                    Thread.Sleep(10);
-                    behind = FenceBehind(fence);
-                }
-            }
-            finally
-            {
-                Interlocked.Decrement(ref m_fenceWaiters);
-            }
-            if (behind.Length > 0)
-                Interlocked.Increment(ref m_fenceTimeouts);
-        }
-        long ms = waited.ElapsedMilliseconds;
-        long max;
-        while ((max = Interlocked.Read(ref m_fenceWaitMsMax)) < ms)
-            if (Interlocked.CompareExchange(ref m_fenceWaitMsMax, ms, max) == max)
-                break;
-        Console.WriteLine(
-            string.Format(
-                CultureInfo.InvariantCulture,
-                "[ClusterPlugin] voxel_fence transfer={0} partition={1} storages={2} untracked={3} waited_ms={4} met={5} behind={6} limit_s={7}",
-                transfer,
-                partition,
-                fence.Count,
-                untracked.Length,
-                ms,
-                behind.Length == 0,
-                behind.Length == 0
-                    ? "-"
-                    : string.Join(",", behind.Select(item => Describe(item, fence))),
-                seconds
-            )
-        );
     }
 
     private string[] FenceBehind(Dictionary<string, FenceEntry> fence) =>

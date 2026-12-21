@@ -229,25 +229,6 @@ internal static class ImportAddDiag
 #endif
     }
 
-    /// <summary>Counts the entity's kind and size into the slice (after its Add; not timed).</summary>
-    public static void CountEntity(ImportAddSlice slice, MyEntity entity)
-    {
-        if (slice == null)
-            return;
-        if (entity is MyCubeGrid grid)
-        {
-            slice.Grids++;
-            int blocks = grid.BlocksCount;
-            slice.BlocksSum += blocks;
-            slice.BlocksMax = Math.Max(slice.BlocksMax, blocks);
-            slice.FatBlocksSum += grid.GetFatBlocks().Count;
-        }
-        else
-        {
-            slice.Others++;
-        }
-    }
-
     /// <summary>The slice being timed on this thread, if it is of the given kind (Add or Release).</summary>
     private static ImportAddSlice Timed(bool release) =>
         t_slice is ImportAddSlice slice && slice.Release == release ? slice : null;
