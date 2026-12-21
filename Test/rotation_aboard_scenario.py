@@ -18,8 +18,8 @@ simulates the ship, the client still stands on the ship and its row names that n
 check and PASS or FAIL.
 
 ``--case station`` (partitions off only; SE-2947 found it on a restored live backup): the client stands on a static
-station with client 2's offline body aboard. Before the conversion both clients stand on a station spawned on the
-client's node and log off; after it only client 1 joins. While A drains, the rig asks for the station on A for remote
+station with client 2's offline body aboard. After the conversion and client 1's join, a station is spawned on its
+node, client 1 is moved onto it, client 2 joins, is moved beside it and logs off. While A drains, the rig asks for the station on A for remote
 use every 30 s (``POST /registry/units/summon``), as a node does for a client using a unit it is not aboard (on live, a
 dead player's respawn screen). On 0.3.109 the summons held the station on A for the drain's whole patience, and A
 closed with the player's body. Extra checks: no ``summoned to A`` line after the recycle, and client 2's offline body
@@ -244,15 +244,13 @@ def join_converted(bench):
 
 
 def setup_station(bench):
-    """Both clients stand on a static station on client 1's node and log off; the world is converted; client 1 joins."""
-    bench.start_cluster()
-    bench.start_client(CLIENT_ID)
-    bench.wait_spawned(CLIENT_ID)
-    bench.start_client(OFFLINE_CLIENT, remote_port=24159)
-    bench.wait_spawned(OFFLINE_CLIENT)
-    node = wait_until(
-        lambda: node_at(bench, session(bench).get("backend")), 60, "the client's node"
-    )
+    """On the converted cluster: client 1 stands on a static station of its node, client 2 stands beside it and logs
+    off, its body staying aboard. (A station spawned before the conversion became a unit at once, and the converter
+    found neither body aboard it.)"""
+    api, ship = setup_off(bench)
+    if not api or not ship or not stand_up(bench, api, ship):
+        return None, 0
+    node = owner(bench, ship)
     x, y, z = (bench.living_character(CLIENT_ID) or {})["position"]
     at = (x + 250.0, y, z + 100.0)
     station = bench.cluster.node(
@@ -260,57 +258,69 @@ def setup_station(bench):
         f"/shadow-test-spawn?x={at[0]}&y={at[1]}&z={at[2]}&owner=0&pb=0&name=se2947-station",
         "POST",
     )["grid"]
+    if not _poll(lambda: owner(bench, station) == node, 30):
+        bench.cluster.post(f"/registry/units/create?unit={station}&node={node}")
+    wait_until(
+        lambda: owner(bench, station) == node, 60, f"the station is a unit of {node}"
+    )
     bench.record("station", {"grid": station, "node": node, "at": at})
-    # Feet on the armor row (block centers at the grid's y, 2.5 m blocks), in columns with nothing on top.
-    for client, column in ((CLIENT_ID, 12), (OFFLINE_CLIENT, 9)):
-        here = wait_until(
-            lambda: node_at(bench, session(bench, client).get("backend")),
+
+    def put(client: int, column: int) -> None:
+        # Feet on the armor row (block centers at the grid's y, 2.5 m blocks), in a column with nothing on top.
+        body = wait_until(
+            lambda: row(bench, client).get("Node") and row(bench, client),
             60,
-            f"client {client}'s node",
+            f"client {client}'s row",
         )
-        body = bench.cluster.node(here, f"/respawn-test-player?userId={client}")[
-            "character"
-        ]
         px, py, pz = (bench.living_character(client) or {})["position"]
-        target = (at[0] + 2.5 * column, at[1] + 1.3, at[2])
         bench.cluster.node(
-            here,
-            f"/test-position?entity={body}&relativeTo={body}"
-            f"&x={target[0] - px}&y={target[1] - py}&z={target[2] - pz}",
+            body["Node"],
+            f"/test-position?entity={body['Character']}&relativeTo={body['Character']}"
+            f"&x={at[0] + 2.5 * column - px}&y={at[1] + 1.3 - py}&z={at[2] - pz}",
             "POST",
         )
-    time.sleep(
-        20
-    )  # the bodies' reports reach the Registry, the station's partition its save
-    bench.record(
-        "setup-before-stop",
-        {
-            "characters": {
-                c: bench.living_character(c) for c in (CLIENT_ID, OFFLINE_CLIENT)
-            },
-            "rows": (_try(bench.cluster.get, "/registry/character-units") or {}).get(
-                "rows"
-            ),
-        },
+
+    put(CLIENT_ID, 12)
+    bench.start_client(OFFLINE_CLIENT, remote_port=24159)
+    bench.wait_spawned(OFFLINE_CLIENT)
+    put(OFFLINE_CLIENT, 9)
+
+    def aboard(client: int, where: str) -> bool:
+        body = row(bench, client)
+        return (
+            body.get("Carrier") == station
+            and body.get("Node") == where
+            and not body.get("Transit")
+        )
+
+    # A body is aboard only a unit its own node simulates: on two nodes, the station goes to client 2's.
+    other = row(bench, OFFLINE_CLIENT).get("Node") or node
+    if other != node:
+        bench.cluster.post(f"/registry/units/pin?unit={station}&node={other}")
+    together = _poll(
+        lambda: aboard(CLIENT_ID, other) and aboard(OFFLINE_CLIENT, other), 120
     )
-    for client in (CLIENT_ID, OFFLINE_CLIENT):
-        bench.kill_client(client)
-    time.sleep(10)
-    counts = convert(bench)
-    if counts is None:
-        return None, 0
+    bench.cluster.post(f"/registry/units/pin?unit={station}&node=")
     bench.check(
-        "setup: the converter put both bodies aboard the station",
-        counts.get("charactersAboard", 0) >= 2,
-        json.dumps(counts),
+        "setup: both clients stand on the station, on one node",
+        bool(together),
+        json.dumps(
+            {
+                "station": station,
+                "owner": owner(bench, station),
+                "rows": [row(bench, c) for c in (CLIENT_ID, OFFLINE_CLIENT)],
+            }
+        )[:500],
     )
-    api, carrier = join_converted(bench)
+    time.sleep(10)  # the station's save with both bodies aboard
+    bench.kill_client(OFFLINE_CLIENT)
+    time.sleep(20)  # client 2's session ends, its body stays
     bench.check(
-        "setup: client 2's offline body is aboard the same unit",
-        bool(carrier) and row(bench, OFFLINE_CLIENT).get("Carrier") == carrier,
+        "setup: client 2's offline body stays aboard the station",
+        row(bench, OFFLINE_CLIENT).get("Carrier") == station,
         json.dumps(row(bench, OFFLINE_CLIENT)),
     )
-    return api, carrier
+    return api, station
 
 
 def summoning(bench, unit: int, node: str, stop: threading.Event) -> None:
@@ -336,11 +346,12 @@ def scenario(bench, partitions: str, case: str = "ship") -> None:
         api, unit = (setup_on if partitions == "on" else setup_off)(bench)
         if not api or not unit or not stand_up(bench, api, unit):
             return
+    thing = "station" if case == "station" else "ship"
     time.sleep(10)  # its saves
     node = owner(bench, unit)
     start = session(bench)
     bench.check(
-        "setup: the client's session is on the ship's node",
+        f"setup: the client's session is on the {thing}'s node",
         node_at(bench, start.get("backend")) == node,
         json.dumps({"owner": node, "session": start})[:300],
     )
@@ -420,7 +431,7 @@ def scenario(bench, partitions: str, case: str = "ship") -> None:
         },
     )
     bench.check(
-        f"the ship and the body left {node} for one node, the session with them",
+        f"the {thing} and the body left {node} for one node, the session with them",
         bool(receiver),
         json.dumps(
             {
@@ -441,20 +452,20 @@ def scenario(bench, partitions: str, case: str = "ship") -> None:
     )
     simulating = owner(bench, unit)
     bench.check(
-        "the session ends on the node that simulates the ship",
+        f"the session ends on the node that simulates the {thing}",
         bool(simulating) and node_at(bench, end.get("backend")) == simulating,
         json.dumps(
             {"owner": simulating, "session": node_at(bench, end.get("backend"))}
         ),
     )
     bench.check(
-        "the client still stands on the ship",
+        f"the client still stands on the {thing}",
         body.get("Carrier") == unit
         and (character or {}).get("state") not in (None, "sitting", "dead"),
         json.dumps({"row": body, "character": character})[:400],
     )
     bench.check(
-        "the character row names the ship's node",
+        f"the character row names the {thing}'s node",
         bool(simulating) and body.get("Node") == simulating,
         json.dumps(body),
     )
