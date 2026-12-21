@@ -194,6 +194,14 @@ internal static class UnitService
                 : (UnitNodeState.Ghost, 0);
     }
 
+    internal static bool IsParking(long unit, long unload)
+    {
+        lock (Lock)
+            return States.TryGetValue(unit, out UnitNodeState state)
+                && state.Role == UnitNodeState.Parked
+                && state.Unload == unload;
+    }
+
     private static string Self => Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? "node";
 
     private static UnitNodeState Get(long unit)
