@@ -406,10 +406,7 @@ internal sealed partial class GatewayRegistry
                 throw new RegistryConflictException(
                     $"unit {unit} has a pending grant at {row.Grant.Epoch}"
                 );
-            UnitNode to =
-                LiveUnitNode(target)
-                ?? throw new RegistryConflictException($"node {target} is not live");
-            RefuseUncounted(target);
+            UnitNode to = RequireUnitTarget(target);
             if (to.Node == row.Owner.Node)
                 throw new RegistryConflictException($"node {target} already owns unit {unit}");
             if (UnitNodeLost(row.Owner))
@@ -765,10 +762,7 @@ internal sealed partial class GatewayRegistry
             UnitRow row = UnitRowOf(unit);
             if (!row.Offline)
                 throw new RegistryConflictException($"unit {unit} is not offline");
-            UnitNode owner =
-                LiveUnitNode(node)
-                ?? throw new RegistryConflictException($"node {node} is not live");
-            RefuseUncounted(node);
+            UnitNode owner = RequireUnitTarget(node);
             RefuseLinkHeld(unit, node);
             row.Offline = false;
             SetUnitOwner(row, owner, row.Next, []);
@@ -878,7 +872,7 @@ internal sealed partial class GatewayRegistry
     /// region while the region has a live node, so its players stay near it. Among those, a node on a host that holds a
     /// copy of the unit's current save (it loads from a local file), then one on the lost owner's host, then the fewest
     /// units. A region with no live node left (its host was lost) hands its units to the rest of the cluster by the
-    /// same order. Hot spares and retiring nodes are passed over while another node will do. During a maintenance pause
+    /// same order. Skip retiring nodes. Use hot spares only as a fallback. During a maintenance pause
     /// no node takes one (SE-2943, Models/Maintenance <c>Reassign</c>): the unit rows stay as the held nodes simulate
     /// them, so the swap hands over, and a backup takes, rows that match the world. A node the pause does not wait for
     /// could also start simulating behind the barrier, or hold the pause for its world load. The unit waits for the
@@ -900,11 +894,13 @@ internal sealed partial class GatewayRegistry
             .Units.Values.GroupBy(u => u.Owner.Node)
             .ToDictionary(g => g.Key, g => g.Count());
         return _state
-            .Nodes.Values.Where(x => x.Role == NodeRole.Regular && x.State == NodeState.Active)
-            .OrderBy(x => UnitNodeRegion(x.Node) == region ? 0 : 1)
-            .ThenBy(x =>
-                _state.SpareNodes.Contains(x.Node) || _state.Scale.Retiring.Contains(x.Node) ? 1 : 0
+            .Nodes.Values.Where(x =>
+                x.Role == NodeRole.Regular
+                && x.State == NodeState.Active
+                && !_state.Scale.Retiring.Contains(x.Node)
             )
+            .OrderBy(x => UnitNodeRegion(x.Node) == region ? 0 : 1)
+            .ThenBy(x => _state.SpareNodes.Contains(x.Node) ? 1 : 0)
             .ThenBy(x =>
                 save != null
                 && HostOfNode(x.Node) is { } host
@@ -953,12 +949,17 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>SE-2943: no grant or load to a node the maintenance pause does not wait for, until it has acknowledged
     /// (Models/Maintenance <c>Claim</c>, as ClaimRecoveries and ReassignTarget). Caller holds _lock.</summary>
-    private void RefuseUncounted(string node)
+    private UnitNode RequireUnitTarget(string node)
     {
+        UnitNode target =
+            LiveUnitNode(node) ?? throw new RegistryConflictException($"node {node} is not live");
+        if (_state.Scale.Retiring.Contains(node))
+            throw new RegistryConflictException($"node {node} is retiring");
         if (UncountedDuringPause(_state.Nodes[node]))
             throw new RegistryConflictException(
                 $"node {node} has not acknowledged the maintenance pause"
             );
+        return target;
     }
 
     /// <summary>The grant's target becomes the owner at the grant's epoch (the model's Commit).</summary>
