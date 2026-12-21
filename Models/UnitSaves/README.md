@@ -17,7 +17,8 @@ host's disk is covered by no model here. A unit here is one fixed thing: merges 
 too. The final pass waits for a regroup on its way and saves the adopted entities with the unit;
 the rig `Test/unit_final_scenario.py` (P2-UNIT-FINAL) checks both, and the self-test section
 `unit-save-import-regroup` checks that the import of host copies follows a merge and a split
-after the backup.
+after the backup. The unit index the hosts keep for a rebuild of a lost Registry is outside the model
+as well: `unit-index-rebuild` and the rig `Test/unit_rebuild_scenario.py` (P2-UNIT-REBUILD) cover it.
 
 ## Properties
 

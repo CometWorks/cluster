@@ -619,6 +619,180 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>
+    /// The loss of the Registry with no backup: the host's unit index and unit copies alone rebuild every unit row, ledger,
+    /// respawn point list, ended unit and character row with its body alone, into an empty registry directory. A merge
+    /// after the index ends the merged unit, a unit made after it gets a row owned by its node, and a copy left behind
+    /// by an ended unit stays out. The index is handed out before the unit copies, once per host and interval.
+    /// </summary>
+    private static void TestUnitIndexRebuild()
+    {
+        using var bed = new UnitBed();
+        string root = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
+        try
+        {
+            string empty = Path.Combine(root, "empty"),
+                copies = Path.Combine(root, "copies");
+            Directory.CreateDirectory(empty);
+            Directory.CreateDirectory(copies);
+            NodeRegistration one = bed.Nodes["one"],
+                two = bed.Nodes["two"];
+            const long A = 9201,
+                B = 9202,
+                C = 9203,
+                E = 9205,
+                F = 9206;
+            const ulong Aboard = 77001,
+                Alone = 77002;
+            void Copy(long unit, long stamp) =>
+                File.WriteAllText(
+                    Path.Combine(copies, $"U-{unit}-{stamp}.json"),
+                    JsonSerializer.Serialize(bed.Registry.UnitSaveForCopy(unit, stamp)!)
+                );
+            Regroup(
+                bed,
+                "one",
+                [RegroupPart(A, 0, 100, 1), RegroupPart(B, 0, 100, 1), RegroupPart(E, 0, 100, 1)]
+            );
+            bed.Registry.CreateUnit(C, "two");
+            DurabilityAssert(SaveOf(bed.Registry, C, two, 120), "C saved");
+            DurabilityAssert(
+                bed.Registry.ReportUnitLedger(
+                    "one",
+                    new UnitLedgerReport(
+                        A,
+                        "[{\"b\":1}]",
+                        "[]",
+                        "[{\"a\":2}]",
+                        [
+                            [1, 2, 3, 4],
+                        ]
+                    )
+                ),
+                "A's ledger kept"
+            );
+            DurabilityAssert(
+                bed.Registry.ReportUnitRespawns("one", A, "[{\"Name\":\"room\"}]"),
+                "A's respawn points kept"
+            );
+            bed.Registry.ReportCharacters(
+                "one",
+                one.Epoch,
+                [
+                    new CharacterUnitReport(
+                        Aboard,
+                        501,
+                        601,
+                        A,
+                        true,
+                        false,
+                        false,
+                        1000,
+                        0,
+                        0,
+                        0,
+                        0,
+                        false
+                    ),
+                    new CharacterUnitReport(
+                        Alone,
+                        502,
+                        602,
+                        0,
+                        true,
+                        false,
+                        false,
+                        1000,
+                        5,
+                        5,
+                        5,
+                        0,
+                        false,
+                        Body: Convert.ToBase64String([9, 9, 9])
+                    ),
+                ]
+            );
+            Copy(E, 100);
+            Regroup(bed, "one", [], [new UnitRegroupEnd(E, 1)]);
+            DurabilityAssert(bed.Registry.UnitOwner(E) == null, "E ended");
+
+            ReplicaDirective? first = bed.Registry.NextUnitCopy(one.Node, one.Epoch);
+            DurabilityAssert(
+                first is { Index: true },
+                "the index is handed out before the unit copies"
+            );
+            UnitIndex index = bed.Registry.BuildUnitIndex();
+            File.WriteAllText(
+                Path.Combine(copies, $"I-{index.Revision}.json"),
+                JsonSerializer.Serialize(index)
+            );
+            bed.Registry.RegisterUnitIndexCopy(index.Revision, one.Node, one.Epoch, 1000);
+            DurabilityAssert(
+                bed.Registry.NextUnitCopy(one.Node, one.Epoch) is { Index: false, Unit: not 0 },
+                "a host that holds the index gets unit copies until the interval passes"
+            );
+            DurabilityAssert(SaveOf(bed.Registry, TestUnit, one, 50), "the bed's unit saved");
+            foreach (long unit in new[] { A, B, C, TestUnit })
+                Copy(unit, bed.Registry.UnitSaveOf(unit)!.Stamp);
+            string Row(UnitIndex of, long unit) =>
+                JsonSerializer.Serialize(of.Units.Single(x => x.Unit == unit));
+            // After the index: B merges into A, and F is built.
+            Regroup(
+                bed,
+                "one",
+                [RegroupPart(A, 1, 300, 2) with { From = [A, B] }],
+                [new UnitRegroupEnd(B, 1)]
+            );
+            Copy(A, 300);
+            Regroup(bed, "one", [RegroupPart(F, 0, 310, 1)]);
+            Copy(F, 310);
+
+            DurabilityAssert(
+                GatewayRegistry.ImportUnitCopies([empty, copies]) == 0,
+                "the index and the copies rebuild an empty registry"
+            );
+            using var restored = new GatewayRegistry(empty, Admission);
+            UnitIndex after = restored.BuildUnitIndex();
+            DurabilityAssert(
+                Row(after, C) == Row(index, C),
+                "an untouched unit's row comes back as the index has it"
+            );
+            UnitIndexRow a = after.Units.Single(x => x.Unit == A);
+            UnitIndexRow before = index.Units.Single(x => x.Unit == A);
+            DurabilityAssert(
+                a.Stamp == 300
+                    && a.Owner == before.Owner
+                    && a.RespawnPoints == before.RespawnPoints
+                    && JsonSerializer.Serialize(a.Ledger)
+                        == JsonSerializer.Serialize(before.Ledger),
+                "the survivor takes its newest copy and keeps its ledger and respawn points"
+            );
+            DurabilityAssert(
+                restored.UnitOwner(B) == null
+                    && after.Ended.ContainsKey(B)
+                    && after.Ended.ContainsKey(E),
+                "the unit merged after the index and the one ended before it stay ended"
+            );
+            DurabilityAssert(
+                restored.UnitOwner(F) is { } f
+                    && f.Owner.Node == one.Node
+                    && restored.UnitSaveOf(F)?.Stamp == 310,
+                "a unit made after the index gets a row owned by the node that saved it"
+            );
+            DurabilityAssert(
+                JsonSerializer.Serialize(after.Characters)
+                    == JsonSerializer.Serialize(index.Characters)
+                    && restored.CharacterSaveOf(Alone)?.Body == Convert.ToBase64String([9, 9, 9])
+                    && restored.CharacterUnitOf(Aboard)?.Carrier == A,
+                "every character row and the body alone come back"
+            );
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
     /// <summary>A registry backup taken from a running cluster and opened as a fresh cluster's registry brings every unit
     /// back: each row with its newest save, and the nodes of the fresh cluster take them over.</summary>
     private static void TestUnitSaveBackupRestore()

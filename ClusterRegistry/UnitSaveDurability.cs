@@ -15,8 +15,8 @@ namespace ClusterRegistry;
 /// its store (GET /registry/unit-copies/next), so a unit loads from a local file on any host and the saves outlive
 /// the Registry host. Each host keeps the newest <c>UnitCopies.Keep</c> (10) copies per unit. The copies are paced
 /// per host by their own byte budget and stop while the node is in a unit flip or its simulation lags.
-/// <c>--import-unit-copies</c> puts copies newer than a restored registry back after the loss of the Registry
-/// host.</item>
+/// Beside them each host keeps the unit index (UnitIndex.cs). <c>--import-unit-copies</c> rebuilds the units and the
+/// characters from both after the loss of the Registry, into a restored backup or an empty registry.</item>
 /// <item>The clean stop. A Closed node writes a final save of every unit it simulates before it reports Empty
 /// (GhostGrids.Final.cs). The stop's dirty list names a unit without one, its manifest and snapshot list every unit's
 /// save, and the next start is warm only when every unit's save is the one the manifest names.</item>
@@ -142,7 +142,7 @@ internal sealed partial class GatewayRegistry
             NodeRegistration requester = RequireLiveNode(node, epoch);
             DateTimeOffset now = _clock();
             if (
-                _state.UnitSaves.Count == 0
+                _state.UnitSaves.Count + _state.CharacterUnits.Count == 0
                 || requester.State != NodeState.Active
                 || requester.Role != NodeRole.Regular
                 || InUnitFlip(node)
@@ -154,6 +154,27 @@ internal sealed partial class GatewayRegistry
             {
                 _unitCopyBudgets[host] = budget;
                 return null;
+            }
+            // The unit index first: it is small, and a host that holds copies without it can't rebuild the rows.
+            if (
+                UnitIndexDue(host, now)
+                && !(
+                    _unitCopyReservations.TryGetValue((0, host), out var indexing)
+                    && indexing.Node != node
+                    && indexing.Until > now
+                )
+            )
+            {
+                budget.Spend(_unitIndexBytes);
+                _unitCopyBudgets[host] = budget;
+                _unitCopyReservations[(0, host)] = (node, now + ReplicaReservation);
+                return new ReplicaDirective(
+                    new SaveId(0, 0, _state.StateSequence),
+                    _unitIndexBytes,
+                    "",
+                    [],
+                    Index: true
+                );
             }
             UnitSave? next = null;
             foreach (UnitSave save in _state.UnitSaves.Values)
@@ -229,6 +250,10 @@ internal sealed partial class GatewayRegistry
             Sha256 = save.Sha256,
             Profiles = save.Profiles,
             Sphere = save.Sphere,
+            Box = save.Box,
+            GridBoxes = save.GridBoxes,
+            AtRest = save.AtRest,
+            Static = save.Static,
             Received = save.Received,
             Lineage = save.Lineage,
         };
@@ -388,13 +413,20 @@ internal sealed partial class GatewayRegistry
     // ------------------------------------------------------------------ import after a lost Registry host
 
     /// <summary>
-    /// <c>--import-unit-copies REGISTRY_DIR COPY_DIR...</c>, on a stopped cluster's registry directory: every unit copy
-    /// (<c>U-&lt;unit&gt;-&lt;stamp&gt;.json</c>, found under the directories) newer than the registry's save of that
-    /// unit replaces it, after its body's SHA-256 is checked. For the loss of the Registry host: restore the newest
-    /// registry backup, then import the copies the other hosts' node stores hold. The import follows the merges and
-    /// splits since the backup through the lineage on the saves: a unit merged into another ends, and a unit split off
-    /// gets a row owned like its source's. A copy of any other unit the registry has no row for is reported, not
-    /// imported.
+    /// <c>--import-unit-copies REGISTRY_DIR COPY_DIR...</c>, on a stopped cluster: rebuilds the units and the characters
+    /// from the host copies after the loss of the Registry, into a restored registry backup or into an empty directory.
+    /// <list type="bullet">
+    /// <item>The newest unit index (<c>I-&lt;revision&gt;.json</c>, UnitIndex.cs) newer than the registry replaces its
+    /// unit rows, ended units, ledgers, far riders, respawn points and character rows with the bodies alone.</item>
+    /// <item>Every unit copy (<c>U-&lt;unit&gt;-&lt;stamp&gt;.json</c>) newer than the save the registry holds of that
+    /// unit replaces it, after its body's SHA-256 is checked.</item>
+    /// <item>The merges and splits since then are followed through the lineage on the saves: a unit merged into another
+    /// ends, a unit split off gets a row owned like its source's, and a unit split off from a source whose save still
+    /// holds its grids is left out. A unit made since then gets a row owned by the node that saved it, so a live node
+    /// takes it over at the start. A copy of a unit that ended is skipped.</item>
+    /// </list>
+    /// Rows owned by a node keep that owner: its incarnation is gone at the start, so live nodes take the units over
+    /// and resume them from these saves. Exit code 1 when anything was left out or unreadable, or a row has no save.
     /// </summary>
     internal static int ImportUnitCopies(string[] args)
     {
@@ -403,19 +435,29 @@ internal sealed partial class GatewayRegistry
             Console.Error.WriteLine("usage: --import-unit-copies REGISTRY_DIR COPY_DIR...");
             return 2;
         }
+        if (!Directory.Exists(args[0]))
+            throw new DirectoryNotFoundException("No registry directory " + args[0]);
+        string[] dirs = args[1..];
         using var store = new RegistryStore(args[0], typeof(RegistryState));
-        if (!store.HasState())
-            throw new InvalidOperationException("No registry in " + args[0]);
-        RegistryState state = store.Load<RegistryState>();
+        RegistryState state;
+        if (store.HasState())
+            state = store.Load<RegistryState>();
+        else
+        {
+            state = new RegistryState();
+            Console.WriteLine("no registry in " + args[0] + ": rebuilding from the copies alone");
+        }
         store.Attach(state);
         int imported = 0,
             older = 0,
-            unknown = 0,
+            ended = 0,
+            made = 0,
             created = 0,
             refused = 0,
-            corrupt = 0;
+            corrupt = 0,
+            missing = 0;
         var newest = new Dictionary<long, UnitSave>();
-        foreach (string dir in args[1..])
+        foreach (string dir in dirs)
         foreach (
             string file in Directory.EnumerateFiles(dir, "U-*.json", SearchOption.AllDirectories)
         )
@@ -438,6 +480,20 @@ internal sealed partial class GatewayRegistry
             if (!newest.TryGetValue(copy.Unit, out UnitSave? seen) || seen.Stamp < copy.Stamp)
                 newest[copy.Unit] = copy;
         }
+        UnitIndex? index = NewestUnitIndex(dirs);
+        if (index != null && index.Revision > state.StateSequence)
+        {
+            ApplyUnitIndex(state, index);
+            Console.WriteLine(
+                $"unit index {index.Revision} of {new DateTime(index.WallTicks, DateTimeKind.Utc):u}: {index.Units.Length} units, {index.Ended.Count} ended, {index.Characters.Length} characters"
+            );
+        }
+        else
+            Console.WriteLine(
+                index == null
+                    ? "no unit index in the copies: the registry's rows stand"
+                    : $"unit index {index.Revision} is not newer than the registry ({state.StateSequence}): the registry's rows stand"
+            );
         // Each unit's pick: the registry's save, or a newer copy. Copies of units without a row wait in `newcomers`.
         var pick = new Dictionary<long, UnitSave>();
         var newcomers = new Dictionary<long, UnitSave>();
@@ -447,7 +503,13 @@ internal sealed partial class GatewayRegistry
         foreach (UnitSave copy in newest.Values)
         {
             if (!state.Units.ContainsKey(copy.Unit))
-                newcomers[copy.Unit] = copy;
+            {
+                // A copy left behind by a unit whose row ended later than it was saved.
+                if (state.UnitsEnded.TryGetValue(copy.Unit, out long next) && copy.Epoch < next)
+                    ended++;
+                else
+                    newcomers[copy.Unit] = copy;
+            }
             else if (
                 pick.TryGetValue(copy.Unit, out UnitSave? stored)
                 && stored.Stamp >= copy.Stamp
@@ -456,10 +518,10 @@ internal sealed partial class GatewayRegistry
             else
                 pick[copy.Unit] = copy;
         }
-        // Follow the merges and splits since the backup (SE-2939's lineage on the saves). A save's lineage says its
-        // grids are what each source held in its save at the source's stamp. A pick no newer than that stamp holds
-        // grids that moved on: a merged source ended (its grids are in the survivor), and a unit split off from a
-        // source whose pick still holds its grids would count them twice, so it is left out.
+        // Follow the merges and splits since then (SE-2939's lineage on the saves). A save's lineage says its grids are
+        // what each source held in its save at the source's stamp. A pick no newer than that stamp holds grids that
+        // moved on: a merged source ended (its grids are in the survivor), and a unit split off from a source whose pick
+        // still holds its grids would count them twice, so it is left out.
         var merged = new Dictionary<long, long>();
         bool changed = true;
         while (changed)
@@ -506,39 +568,41 @@ internal sealed partial class GatewayRegistry
                 state.UnitsEnded[unit] = row.Next;
                 state.UnitSaves.Remove(unit);
                 state.UnitRiders.Remove(unit);
-                Console.WriteLine(
-                    $"unit {unit}: merged into unit {into} after the backup, its row ends"
-                );
+                state.UnitLedgers.Remove(unit);
+                Console.WriteLine($"unit {unit}: merged into unit {into}, its row ends");
             }
-        // A unit split off after the backup gets a row like its source's: the same owner, so it is taken over with it.
+        // A unit split off gets a row like its source's: the same owner, so it is taken over with it. A unit made since
+        // (built, pasted, spawned) gets a row owned by the node that saved it.
         foreach (UnitSave copy in newcomers.Values)
         {
             UnitRow? source = (copy.Lineage?.From ?? [])
                 .Select(from => state.Units.GetValueOrDefault(from.Unit))
                 .FirstOrDefault(row => row != null);
-            if (source == null)
-            {
-                unknown++;
-                Console.Error.WriteLine($"problem: unit {copy.Unit}: no row in the registry");
-                continue;
-            }
-            long epoch = state.UnitsEnded.TryGetValue(copy.Unit, out long next)
-                ? Math.Max(1, next)
-                : 1;
+            UnitNode owner = source?.Owner ?? new UnitNode(copy.Node, 0);
+            long epoch = Math.Max(
+                copy.Epoch + 1,
+                state.UnitsEnded.TryGetValue(copy.Unit, out long next) ? next : 1
+            );
             state.UnitsEnded.Remove(copy.Unit);
             state.Units[copy.Unit] = new UnitRow
             {
                 Unit = copy.Unit,
-                Owner = source.Owner,
-                Previous = source.Owner,
+                Owner = owner,
+                Previous = owner,
                 Epoch = epoch,
                 Next = epoch + 1,
             };
             pick[copy.Unit] = copy;
-            created++;
-            Console.WriteLine(
-                $"unit {copy.Unit}: split off after the backup, a row owned like its source's"
-            );
+            if (source != null)
+            {
+                created++;
+                Console.WriteLine($"unit {copy.Unit}: split off, a row owned like its source's");
+            }
+            else
+            {
+                made++;
+                Console.WriteLine($"unit {copy.Unit}: made since, a row owned by {copy.Node}");
+            }
         }
         foreach ((long unit, UnitSave save) in pick)
             if (!ReferenceEquals(state.UnitSaves.GetValueOrDefault(unit), save))
@@ -547,12 +611,64 @@ internal sealed partial class GatewayRegistry
                 state.UnitSaves[unit] = save;
                 imported++;
             }
+        foreach (UnitRow row in state.Units.Values)
+            if (!state.UnitSaves.ContainsKey(row.Unit))
+            {
+                missing++;
+                Console.Error.WriteLine($"problem: unit {row.Unit}: no save and no copy of one");
+            }
+        // A body aboard a unit merged away rides the survivor.
+        foreach (CharacterUnitRow character in state.CharacterUnits.Values)
+            while (merged.TryGetValue(character.Carrier, out long into))
+                character.Carrier = into;
+        if (state.Units.Count > 0 && state.UnitFormat < UnitFormatKnown)
+            state.UnitFormat = UnitFormatKnown;
         store.Write(state);
         store.Checkpoint();
         Console.WriteLine(
-            $"unit copies: {imported} imported, {older} not newer than the registry's, {merged.Count} merged away, {created} split off, {refused} left out, {unknown} of unknown units, {corrupt} unreadable"
+            $"unit copies: {imported} imported, {older} not newer than the registry's, {merged.Count} merged away, {created} split off, {made} made since, {refused} left out, {ended} of ended units, {corrupt} unreadable, {missing} units without a save"
         );
-        return unknown + refused + corrupt == 0 ? 0 : 1;
+        return refused + corrupt + missing == 0 ? 0 : 1;
+    }
+
+    /// <summary>The index's unit and character state replaces the registry's. A save the registry holds stays, for the
+    /// copies to beat; the rows' grants, probes and pending messages are gone with the Registry that made them.</summary>
+    private static void ApplyUnitIndex(RegistryState state, UnitIndex index)
+    {
+        Dictionary<long, UnitSave> saves = state.UnitSaves.ToDictionary(x => x.Key, x => x.Value);
+        state.Units.Clear();
+        state.UnitSaves.Clear();
+        state.UnitLedgers.Clear();
+        state.UnitRiders.Clear();
+        state.UnitsEnded.Clear();
+        foreach (UnitIndexRow row in index.Units)
+        {
+            state.Units[row.Unit] = row.ToRow();
+            if (saves.TryGetValue(row.Unit, out UnitSave? save))
+                state.UnitSaves[row.Unit] = save;
+            if (row.Ledger != null)
+                state.UnitLedgers[row.Unit] = row.Ledger;
+            if (row.Riders != null)
+                state.UnitRiders[row.Unit] = row.Riders;
+        }
+        foreach ((long unit, long next) in index.Ended)
+            state.UnitsEnded[unit] = next;
+        state.CharacterUnits.Clear();
+        state.CharacterSaves.Clear();
+        foreach (UnitIndexCharacter character in index.Characters)
+        {
+            state.CharacterUnits[character.Client] = new CharacterUnitRow
+            {
+                Identity = character.Identity,
+                Character = character.Character,
+                Carrier = character.Carrier,
+                Dead = character.Dead,
+            };
+            if (character.Save != null)
+                state.CharacterSaves[character.Client] = character.Save;
+        }
+        if (index.NextEntityIdRange > state.NextEntityIdRange)
+            state.NextEntityIdRange = index.NextEntityIdRange;
     }
 
     /// <summary>The copy's body is the bytes its hash names.</summary>

@@ -478,6 +478,7 @@ internal static partial class SelfTest
         ("unit-empty-holds", TestUnitEmptyHolds),
         ("unit-save-copies", TestUnitSaveCopies),
         ("unit-save-import-regroup", TestUnitSaveImportRegroup),
+        ("unit-index-rebuild", TestUnitIndexRebuild),
         ("unit-save-backup-restore", TestUnitSaveBackupRestore),
         ("unit-owner-row", TestUnitOwnerRow),
         ("unit-regroup-create", TestUnitRegroupCreate),
