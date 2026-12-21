@@ -90,6 +90,15 @@ internal sealed partial class GatewayRegistry
         return nodes;
     }
 
+    /// <summary>SE-2943: <paramref name="node"/>'s current incarnation simulates something (<see cref="WorkingNodes"/>): the
+    /// pause waits for it, and a retiring node does not close on it (ScaleInPass).</summary>
+    internal bool Working(string node)
+    {
+        lock (_lock)
+            return _state.Nodes.TryGetValue(node, out NodeRegistration? row)
+                && WorkingNodes().Contains(new(node, row.Epoch));
+    }
+
     // A node the barrier does not count takes no partition and no unit while the pause holds.
     private bool UncountedDuringPause(NodeRegistration node) =>
         _maintenanceId != null

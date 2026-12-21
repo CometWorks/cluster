@@ -478,7 +478,8 @@ froze for the player. No unit goes to a retiring node. A retiring node's unit go
 `unit.wakeMeters` and unloads otherwise; one near a player of the retiring node itself waits for that player's partition
 to move. With partitions off (see "Units only") that unit goes to the node's drain receiver instead, with the player
 in it. The node closes once its units are gone, or after 5 minutes; units left on it then count as lost and the
-Registry reassigns them.
+Registry reassigns them. It also waits for the bodies on it, the body moves off it, and the sessions on it of clients
+whose bodies live (`RetiringNodeHolds`, self-test `retiring-session-holds`).
 
 Units that rest on each other end up on one node (SE-2943, `ClusterRegistry/UnitRestPlacement.cs`). A node joins
 grids at rest within `unit.restJoinMeters` into one unit (see "Every grid a unit"), but only grids it simulates, so a
