@@ -11,7 +11,6 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | Model | Covers |
 | --- | --- |
 | [NodeLifecycle](NodeLifecycle/README.md) | Node registration and epochs, heartbeats and leases, the lease sweep and a Registry stall, fencing of a node the Registry gave up on, close and drain, respawn |
-| [SaveCatalog](SaveCatalog/README.md) | Save registration and its write fence, lineage, the covering set of a recovery, retention, and the release of a partition whose members left the census |
 | [WaLedger](WaLedger/README.md) | The World Authority's banking ledger, store payments and contracts, with blocking and with asynchronous node commands |
 | [ClusterPhases](ClusterPhases/README.md) | Cluster phases, warm and recovery start, graceful and emergency stop with the clean-shutdown marker, and a Gateway restart on the Registry's last flush |
 | [OfflinePartitions](OfflinePartitions/README.md) | The offline lifecycle of a partition (freeze, offline row, directed load, wake) and the accounting clock its settlement reads |
@@ -24,7 +23,7 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | [CharacterUnits](CharacterUnits/README.md) | SE-2940 (`ClusterRegistry/CharacterUnits.cs`, `DirectGateway.CharacterUnits.cs`, `Shared/Cluster/CharacterUnits.cs`): a player's character as a unit of its own, the Registry's row by the nodes' body reports, the join's route, the client following its body through a carrier's flip, log-off, death and respawn |
 
 SE-2946 deleted the partition code and retired the models that covered only partitions: Handover,
-with the trace validation of handover rig results in `Traces/`. The last commit that has them is
+with the trace validation of handover rig results in `Traces/`, and SaveCatalog. The last commit that has them is
 `f8be0742` (for example `git show f8be0742:Models/Handover/README.md`).
 
 ## Running
