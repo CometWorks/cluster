@@ -26,8 +26,11 @@ CONSTANTS
                      \* FALSE: it simulates on until it exits.
     MaxReturns,      \* SE-2943: grants out of the owner whose target is lost while the stop drains:
                      \* the Registry gives the unit back to the owner at a new unit epoch
-    ResendAtNewEpoch \* TRUE: the owner sends its final state again at the new epoch.
+    ResendAtNewEpoch,\* TRUE: the owner sends its final state again at the new epoch.
                      \* FALSE: a final save once answered is never sent again.
+    Fenced           \* TRUE: SaveUnit refuses a save from a node that is not the row's owner or the
+                     \* owner before the last flip at a live epoch. FALSE: a lost owner's late save is
+                     \* kept when its stamp is newer.
 
 VARIABLES
     state,      \* the version the owner simulates
@@ -52,13 +55,21 @@ VARIABLES
     sentEpoch,  \* the unit epoch the owner last sent its final state at, 0 for none
     memEpoch,   \* the row's epoch when the Registry received regMem (UnitSave.Epoch)
     diskEpoch,
+    epoch,      \* the owner's process generation: a takeover starts the next one
+    resumed,    \* the version the current owner resumed from (1 before any takeover)
+    stale,      \* a save of a lost owner still on its way to the Registry, 0 for none
+    writer,     \* the owner generation that wrote the Registry's save in memory
+    diskWriter, \* the same for registry.db
     cnt         \* budgets used
 
 vars == << state, sim, believed, inflight, final, waiting, waitFinal, regMem, memFinal,
            regDisk, diskFinal, acked, finalAcked, closed, linkUp, phase, manifest, uepoch, sentEpoch,
-           memEpoch, diskEpoch, cnt >>
+           memEpoch, diskEpoch, epoch, resumed, stale, writer, diskWriter, cnt >>
 
-ev == << uepoch, sentEpoch, memEpoch, diskEpoch >>
+\* The variables the fence adds; actions before it leave them alone.
+fv == << epoch, resumed, stale, writer, diskWriter >>
+
+ev == << uepoch, sentEpoch, memEpoch, diskEpoch, epoch, resumed, stale, writer, diskWriter >>
 
 Max(a, b) == IF a >= b THEN a ELSE b
 
@@ -73,6 +84,7 @@ TypeOK ==
     /\ regMem \in 1..MaxTicks /\ regDisk \in 1..MaxTicks /\ acked \in 1..MaxTicks
     /\ phase \in {"run", "stopping", "down"}
     /\ manifest \in 0..MaxTicks
+    /\ epoch \in 1..(1 + MaxLosses + MaxCuts) /\ stale \in 0..MaxTicks
 
 Init ==
     /\ state = 1 /\ sim = "region" /\ believed = 1
@@ -80,6 +92,7 @@ Init ==
     /\ regMem = 1 /\ memFinal = FALSE /\ regDisk = 1 /\ diskFinal = FALSE
     /\ acked = 1 /\ finalAcked = FALSE /\ closed = FALSE /\ linkUp = TRUE /\ phase = "run" /\ manifest = 0
     /\ uepoch = 1 /\ sentEpoch = 0 /\ memEpoch = 1 /\ diskEpoch = 1
+    /\ epoch = 1 /\ resumed = 1 /\ stale = 0 /\ writer = 1 /\ diskWriter = 1
     /\ cnt = [crash |-> 0, loss |-> 0, cut |-> 0, ret |-> 0]
 
 \* The world simulates the unit until its owner closed it for the final save.
@@ -110,6 +123,7 @@ Send ==
     /\ UNCHANGED << state, sim, believed, waiting, waitFinal, regMem, memFinal, regDisk,
                     diskFinal, acked, linkUp, phase, manifest, cnt >>
     /\ UNCHANGED << uepoch, memEpoch, diskEpoch >>
+    /\ UNCHANGED fv
 
 Answer(v, isFinal) ==
     /\ believed' = Max(believed, v)
@@ -123,6 +137,7 @@ Receive ==
     /\ memFinal' = IF inflight >= regMem THEN final ELSE memFinal
     \* SaveUnit stores the row's epoch at the time it receives the save.
     /\ memEpoch' = IF inflight >= regMem THEN uepoch ELSE memEpoch
+    /\ writer' = IF inflight >= regMem THEN epoch ELSE writer
     /\ inflight' = 0 /\ final' = FALSE
     /\ IF AckAfterCommit
           THEN /\ waiting' = inflight /\ waitFinal' = final
@@ -131,24 +146,27 @@ Receive ==
                /\ UNCHANGED << waiting, waitFinal >>
     /\ UNCHANGED << state, sim, regDisk, diskFinal, closed, linkUp, phase, manifest, cnt >>
     /\ UNCHANGED << uepoch, sentEpoch, diskEpoch >>
+    /\ UNCHANGED << epoch, resumed, stale, diskWriter >>
 
 \* A flush commits registry.db; the saves that waited for it are answered (CommitUnitSave).
 Flush ==
-    /\ regDisk' = regMem /\ diskFinal' = memFinal /\ diskEpoch' = memEpoch
+    /\ regDisk' = regMem /\ diskFinal' = memFinal /\ diskEpoch' = memEpoch /\ diskWriter' = writer
     /\ IF waiting # 0 /\ Reach
           THEN Answer(waiting, waitFinal) /\ waiting' = 0 /\ waitFinal' = FALSE
           ELSE UNCHANGED << believed, acked, finalAcked, waiting, waitFinal >>
     /\ UNCHANGED << state, sim, inflight, final, regMem, memFinal, closed, linkUp, phase, manifest, cnt >>
     /\ UNCHANGED << uepoch, sentEpoch, memEpoch >>
+    /\ UNCHANGED << epoch, resumed, stale, writer >>
 
 \* The Registry process dies and restarts on registry.db; open requests fail and are sent again.
 RegistryCrash ==
     /\ cnt.crash < MaxCrashes
-    /\ regMem' = regDisk /\ memFinal' = diskFinal /\ memEpoch' = diskEpoch
+    /\ regMem' = regDisk /\ memFinal' = diskFinal /\ memEpoch' = diskEpoch /\ writer' = diskWriter
     /\ inflight' = 0 /\ final' = FALSE /\ waiting' = 0 /\ waitFinal' = FALSE
     /\ cnt' = [cnt EXCEPT !.crash = @ + 1]
     /\ UNCHANGED << state, sim, believed, regDisk, diskFinal, acked, finalAcked, closed, linkUp,
                     phase, manifest, uepoch, sentEpoch, diskEpoch >>
+    /\ UNCHANGED << epoch, resumed, stale, diskWriter >>
 
 \* The unit goes to a main-host node, which resumes from the Registry's save (ReconcileUnits,
 \* ReassignTarget). What the lost owner simulated since is rolled back, by design. The new owner
@@ -157,7 +175,8 @@ TakeOver ==
     /\ sim' = "main" /\ state' = regMem /\ believed' = 0
     /\ inflight' = 0 /\ final' = FALSE /\ waiting' = 0 /\ waitFinal' = FALSE
     /\ finalAcked' = FALSE /\ closed' = FALSE
-    /\ UNCHANGED ev
+    /\ epoch' = epoch + 1 /\ resumed' = regMem /\ stale' = state
+    /\ UNCHANGED << uepoch, sentEpoch, memEpoch, diskEpoch, writer, diskWriter >>
 
 NodeLoss ==
     /\ sim # "none" /\ phase = "run" /\ cnt.loss < MaxLosses
@@ -202,9 +221,11 @@ Complete ==
     /\ FinalSaves => (memFinal /\ memEpoch = uepoch)
     /\ phase' = "down" /\ sim' = "none"
     /\ regDisk' = regMem /\ diskFinal' = memFinal /\ manifest' = regMem /\ diskEpoch' = memEpoch
+    /\ diskWriter' = writer
     /\ UNCHANGED << state, believed, inflight, final, waiting, waitFinal, regMem, memFinal,
                     acked, finalAcked, closed, linkUp, cnt >>
     /\ UNCHANGED << uepoch, sentEpoch, memEpoch >>
+    /\ UNCHANGED << epoch, resumed, stale, writer >>
 
 \* SE-2943: the unit was in a grant out of its owner when the stop began, and the grant's target is
 \* lost (ReconcileUnits): the row goes back to the owner at a new epoch. No node simulated the unit
@@ -216,10 +237,22 @@ GrantLost ==
     /\ UNCHANGED << state, sim, believed, inflight, final, waiting, waitFinal, regMem, memFinal,
                     regDisk, diskFinal, acked, finalAcked, closed, linkUp, phase, manifest >>
     /\ UNCHANGED << sentEpoch, memEpoch, diskEpoch >>
+    /\ UNCHANGED fv
+
+\* The lost owner's late save reaches SaveUnit. Fenced, it is refused (its process epoch is lost,
+\* and it is neither the owner nor the owner before the last flip). Unfenced, a newer stamp is kept.
+StaleReceive ==
+    /\ stale # 0 /\ stale' = 0
+    /\ IF ~Fenced /\ stale > regMem
+          THEN regMem' = stale /\ memFinal' = FALSE /\ writer' = epoch - 1
+          ELSE UNCHANGED << regMem, memFinal, writer >>
+    /\ UNCHANGED << state, sim, believed, inflight, final, waiting, waitFinal, regDisk, diskFinal,
+                    acked, finalAcked, closed, linkUp, phase, manifest, cnt >>
+    /\ UNCHANGED << uepoch, sentEpoch, memEpoch, diskEpoch, epoch, resumed, diskWriter >>
 
 Next ==
     \/ Tick \/ Send \/ Receive \/ Flush \/ RegistryCrash
-    \/ NodeLoss \/ Cut \/ Return \/ Expire \/ Stop \/ Complete \/ GrantLost
+    \/ NodeLoss \/ Cut \/ Return \/ Expire \/ Stop \/ Complete \/ GrantLost \/ StaleReceive
 
 Spec == Init /\ [][Next]_vars
 
@@ -232,6 +265,11 @@ FairSpec == Spec /\ WF_vars(Send) /\ WF_vars(Receive) /\ WF_vars(Flush) /\ WF_va
 \* least every version the owner was told is saved. Without it a crash leaves the owner believing
 \* a save the Registry lost, and it does not save the unit again until it changes.
 NoAckedLoss == acked <= regMem /\ believed <= regMem
+
+\* SaveCatalog's FencedWrites for units: a save a lost owner wrote is never newer than the state the
+\* current owner resumed from. Without it the Registry keeps a state from a timeline that was rolled
+\* back, and the new owner's saves of its own, older-stamped states are refused.
+FencedWrites == writer < epoch => regMem <= resumed
 
 \* A clean stop loses nothing: registry.db and the manifest hold the state the unit stopped in.
 CleanStopLosesNothing == phase = "down" => (regDisk = state /\ manifest = state)
