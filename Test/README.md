@@ -114,7 +114,8 @@ names the unit of a unit grid.
 `python Test/convert_units_scenario.py` (P2-UNIT-CONVERT, SE-2882) stops a cluster with two such stations, one with a
 rotor, converts it (plan, a dry run, `to-units`, apply) and starts it again: both stations are offline units that no
 node holds, a second conversion is refused, and a load builds both grids of the rotor station on node-2, which runs on
-from the count it stopped with. `python Test/ghost_hits_scenario.py`
+from the count it stopped with. The build under test can't make a partition world (SE-2946), so the rig makes it with
+an earlier build, `CONVERT_SOURCE_BUILD` (see `host.env.example`), and fails at once without one. `python Test/ghost_hits_scenario.py`
 (P2-GHOST-HITS, SE-2853) shoots at a ghost: node-2 shows node-1's armor wall as a ghost and fires a fixed gatling gun and
 a gatling turret at it, then fires again after node-1 moved the wall out of the line while node-2's pose feed was held
 back. It checks that node-1 applies the hits, that the block damage is equal on both nodes, and that the shots beyond

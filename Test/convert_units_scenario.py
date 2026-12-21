@@ -1,8 +1,15 @@
 """SE-2882, SE-2944: the offline unit converter on a stopped cluster (P2-UNIT-CONVERT).
 
-    python Test/convert_units_scenario.py   (Test/'s virtualenv, host.env done)
+    CONVERT_SOURCE_BUILD=/path/to/ClusterForLinux-0.3.107 python Test/convert_units_scenario.py
+    (Test/'s virtualenv, host.env done; CONVERT_SOURCE_BUILD may be set in host.env too)
 
-WA + node-1 + node-2, no client. On the nodes, in partitions:
+The build under test has no partitions any more (SE-2946), so it can't make the world the converter reads. The source
+phase runs an earlier build, CONVERT_SOURCE_BUILD: an unpacked release package from before SE-2946, laid out like the
+package under test (plugins/, registry/, tools/MagnetarWorld/), plus that build's test plugin in its test-plugin/
+folder, made with that build's checkout: ``Test/ClusterTestPlugin/build.sh <package> <package>/test-plugin``. The
+converter and the warm start after it run the build under test. The rig fails at once without CONVERT_SOURCE_BUILD.
+
+WA + node-1 + node-2, no client. On the source build's nodes, in partitions:
 
 - a station with a rotor (ShadowTestHarness: a programmable block counts its runs in Storage), so its unit has two
   grids, and a plain station;
@@ -50,11 +57,79 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import bench as bench_module
 from cluster import wait_until
 
 N1, N2 = "node-1", "node-2"
+#: The folders of a release package that the source phase takes from CONVERT_SOURCE_BUILD.
+SOURCE_PARTS = (
+    "plugins/ClusterNode/ClusterNode.dll",
+    "plugins/WorldAuthority/WorldAuthority.dll",
+    "registry/ClusterRegistry.dll",
+    "tools/MagnetarWorld/MagnetarWorld.dll",
+    "test-plugin/ClusterTestNode/ClusterTestNode.dll",
+    "test-plugin/ClusterTestWA/ClusterTestWA.dll",
+)
+TEST_PLUGINS = {"node": "ClusterTestNode", "wa": "ClusterTestWA"}
+
+
+def source_build() -> Path:
+    """CONVERT_SOURCE_BUILD, checked: a pre-SE-2946 package with its test plugin."""
+    value = os.environ.get("CONVERT_SOURCE_BUILD", "").strip()
+    if not value:
+        raise SystemExit(
+            "P2-UNIT-CONVERT needs CONVERT_SOURCE_BUILD: an unpacked release package from before SE-2946 (the build"
+            " under test can't make a partition world), with its test plugin in test-plugin/"
+        )
+    build = Path(value).expanduser().resolve()
+    missing = [part for part in SOURCE_PARTS if not (build / part).is_file()]
+    if missing:
+        raise SystemExit(
+            f"CONVERT_SOURCE_BUILD {build} lacks {', '.join(missing)}; the test plugin comes from that build's"
+            " checkout: Test/ClusterTestPlugin/build.sh <package> <package>/test-plugin"
+        )
+    return build
+
+
+BUILD_ENV = ("MAGNETAR_GATEWAY_DLL", "MAGNETAR_WORLD_TOOL")
+
+
+def use_source_build(bench, package: Path):
+    """Points the next start, and the world split of a fresh one, at ``package``'s cluster binaries and its test
+    plugin. Other extra plugins of the host stay. Returns what puts the build under test back.
+    """
+    config = bench.cluster.config
+    saved = (
+        {key: os.environ.get(key) for key in BUILD_ENV},
+        config.plugin_binaries,
+        dict(config.extra_plugins),
+    )
+
+    def restore() -> None:
+        for key, value in saved[0].items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        config.plugin_binaries, config.extra_plugins = saved[1], saved[2]
+        bench.record("build-under-test", {"package": str(bench_module.HOST.package)})
+
+    test_plugin = package / "test-plugin"
+    os.environ["MAGNETAR_GATEWAY_DLL"] = str(package / "registry/ClusterRegistry.dll")
+    os.environ["MAGNETAR_WORLD_TOOL"] = str(
+        package / "tools/MagnetarWorld/MagnetarWorld.dll"
+    )
+    config = bench.cluster.config
+    config.plugin_binaries = package / "plugins"
+    config.extra_plugins = {
+        role: [p for p in config.extra_plugins.get(role, []) if p.name != name]
+        + [test_plugin / name]
+        for role, name in TEST_PLUGINS.items()
+    }
+    bench.record("build-source", {"package": str(package)})
+    return restore
 
 
 def node(bench, name: str, path: str, method: str = "GET"):
@@ -230,6 +305,7 @@ def character_rows(registry) -> tuple[dict, dict]:
 
 
 def scenario(bench) -> None:
+    under_test = use_source_build(bench, source_build())
     bench.start_cluster()
     # A world from before SE-2939: grids stay in their partitions unless made units below.
     bench.cluster.handover_config({"unit.lifecycle": "false"})
@@ -299,6 +375,8 @@ def scenario(bench) -> None:
         "the cluster stops cleanly", bench.cluster.stop(grace=120), "graceful stop"
     )
     registry = bench.cluster.config.root / "gateway-registry"
+    # The converter and everything after it run the build under test.
+    under_test()
     stamp_format_1(registry)
     # The lone body's client has a home, and so has a client whose body no save holds.
     add_homes(
@@ -581,9 +659,8 @@ def scenario(bench) -> None:
     values = got.get("values") or got.get("Values") or got
     bench.cluster.handover_config({"unit.lifecycle": "true"})
     bench.check(
-        "the converted world starts with partitions.enabled false and unit.placement on (SE-2943)",
-        str(values.get("partitions.enabled", "")).lower() == "false"
-        and str(values.get("unit.placement", "")).lower() == "true",
+        "the converted world starts with unit.placement on (SE-2943)",
+        str(values.get("unit.placement", "")).lower() == "true",
         json.dumps(values)[:400],
     )
     every = bench.cluster.get("/registry/units")
@@ -660,9 +737,8 @@ def scenario(bench) -> None:
         "the station runs on node-2",
     )
     bench.check("simulated again", later > resumed, f"{resumed} -> {later}")
-    # SE-2943: a node refuses a partition with partitions off; the world's leftover catalog seed is skipped. And no
-    # join goes looking for a partition a character home named.
-    stale = ("PARTITIONS OFF", "character home partition", "is routed to client")
+    # No join goes looking for a partition a character home named.
+    stale = ("character home partition", "is routed to client")
     refused = {
         path.name: n
         for path in sorted(
@@ -674,7 +750,7 @@ def scenario(bench) -> None:
         if (n := sum(path.read_text(errors="replace").count(x) for x in stale))
     }
     bench.check(
-        "no PARTITIONS OFF, stale home partition or route pin line in the Gateway's or any node's log",
+        "no stale home partition or route pin line in the Gateway's or any node's log",
         not refused,
         json.dumps(refused),
     )
@@ -684,6 +760,7 @@ scenario.regular_nodes = 2
 
 
 def main() -> int:
+    source_build()
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-convert")
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
