@@ -1375,6 +1375,10 @@ def archive_identity(archive: Path | None) -> str | None:
         return None
 
 
+#: SE-2946: seed_registry marks the registry it made for a fresh world, so the first start takes it.
+FRESH_SEED_MARKER = "fresh-seed"
+
+
 class ClusterError(RuntimeError):
     pass
 
@@ -1526,6 +1530,9 @@ class Cluster:
         if done.returncode:
             raise ClusterError(f"the registry could not be made from {seed}: "
                                + (done.stderr or done.stdout).strip()[-2000:])
+        # Not a previous session's registry: require_clean_run_root lets the first start take it.
+        registry.mkdir(parents=True, exist_ok=True)
+        (registry / FRESH_SEED_MARKER).touch()
 
     def _registry_command(self) -> list[str]:
         """The Registry: MAGNETAR_GATEWAY_DLL runs a packaged build; the default builds and runs from source."""
@@ -1709,7 +1716,7 @@ class Cluster:
         registry = self.config.root / "gateway-registry"
         stale = [candidate for candidate in (registry / "registry.db", registry / "registry.wal", registry / "registry.json")
                  if candidate.exists()]
-        if not stale:
+        if not stale or (registry / FRESH_SEED_MARKER).exists():
             return
         if any(self.config.node_data(node).exists() for node in self.config.nodes) or self.node_data_dirs():
             print(f"[cluster] reusing run root {self.config.root} (warm restart)")
@@ -1776,6 +1783,7 @@ class Cluster:
     def start(self, nodes: list[str] | None = None) -> None:
         self.require_plugin_sdk()
         self.require_clean_run_root()
+        (self.config.root / "gateway-registry" / FRESH_SEED_MARKER).unlink(missing_ok=True)
         multi = self.config.multi_host
         if multi:
             if nodes is not None or not self.config.node_control:

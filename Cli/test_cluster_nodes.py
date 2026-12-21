@@ -168,6 +168,19 @@ class UnitsSeedTest(Fixture):
         self.assertEqual(["dotnet", "/package/registry/ClusterRegistry.dll", "--convert-units", "apply", "--fresh",
                           str(self.root / "gateway-registry"), str(seed)], run.call_args.args[0])
 
+    def test_the_first_start_takes_the_seeded_registry(self):
+        instance = self.make(regular=1, spares=0)
+        (instance.config.split_world / "units-seed").mkdir(parents=True)
+        registry = self.root / "gateway-registry"
+        with patch.object(cluster.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            instance.seed_registry()
+        (registry / "registry.db").write_bytes(b"seeded")
+        instance.require_clean_run_root()  # no node data, but the registry is the seed's, not a previous session's
+        (registry / cluster.FRESH_SEED_MARKER).unlink()
+        with self.assertRaisesRegex(cluster.ClusterError, "previous session's registry"):
+            instance.require_clean_run_root()
+
     def test_a_split_without_a_seed_refuses_to_start(self):
         instance = self.make(regular=1, spares=0)
         with patch.object(cluster.subprocess, "run") as run, \
