@@ -541,12 +541,9 @@ def p2_prs_04(bench) -> None:
         bench.check("the F3 of the player already online lists the newcomer", sorted(rows1) == expected,
                     json.dumps(rows1))
 
-        # Client 3 stays on node-2, unspawned: its medical screen previews the first respawn row at once, and the
-        # preview switches it to the kit's node, which is client 1's: that node refuses the switches (SE-1124's test
-        # knob), so client 3 stays put.
+        # Client 3 stays on node-2, unspawned: a spawn point preview no longer moves the session (SE-2946).
         first = player(CLIENT_ID)
         admin_node = first["node"]
-        record["previewRefusal"] = bench.cluster.node(admin_node, "/respawn-execute-fault?mode=refuse&count=1000", "POST")
         start_second_client(bench, route_node="node-2", client_id=CLIENT3_ID, remote_port=CLIENT3_PORT)
         third = player(CLIENT3_ID)
         names[CLIENT3_ID] = third["name"]
@@ -663,9 +660,8 @@ def p2_prs_05(bench) -> None:
         # The LOCAL row: spawned, so its own F3 opens for the non-admin checks (a medical screen holds the keys), and
         # its spawn puts it at the kit, on the admin's node.
         api2 = join(CLIENT2_ID, CLIENT2_PORT, admin_node, spawn=True)
-        # Later joiners stay unspawned where they are routed: their medical screens preview the first respawn row,
-        # and a preview switches them to the kit's node, which is the admin's; that node refuses the switches (SE-1124).
-        record["previewRefusal"] = bench.cluster.node(admin_node, "/respawn-execute-fault?mode=refuse&count=1000", "POST")
+        # Later joiners stay unspawned where they are routed: a spawn point preview no longer moves the session
+        # (SE-2946).
         join(CLIENT3_ID, CLIENT3_PORT, other_node)  # the REMOTE row
         record["placement"] = {"admin": admin_node, "local": player(CLIENT2_ID), "remote": player(CLIENT3_ID),
                                "names": names}

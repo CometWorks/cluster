@@ -709,6 +709,13 @@ public static class RespawnRegistryService
         });
     }
 
+    /// <summary>Read by the test plugin's <c>/unit-respawn-test-pending</c> (P2-UNIT-RESPAWN) through reflection.</summary>
+    private static bool HasPendingRespawn(ulong userId)
+    {
+        lock (Sync)
+            return m_pendingRespawns.Any(x => x.UserId == userId);
+    }
+
     private static ClusterRespawnExecutionResult PostSwitch(ClusterRespawnExecution request)
     {
         using StringContent content = new StringContent(
