@@ -721,6 +721,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `unit.saveMoveMeters` | 10 | a move of more than this counts as a change |
 | `unit.savesPerSecond` | 4 | periodic saves per second per node |
 | `unit.saveBytesPerSecond` | 2097152 | periodic save bytes per second per node |
+| `unit.arrivalGraceSeconds` | 60 | the trash and the cleaners keep a unit's grids and loose entities this long after a flip, load or resume starts them on a node, while their mechanical links form again (SE-2961) |
 | `flip.leadMs` | 500 | the owner announces T this far ahead; at least the ack's round trip with jitter (see "Near-field bench") |
 | `flip.attempts` | 3 | announcements before the owner gives the grant back |
 | `flip.queryMs` | 5000 | a frozen unit's nodes ask the Registry after this long |

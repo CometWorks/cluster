@@ -746,6 +746,20 @@ internal static partial class GhostGrids
         });
     }
 
+    /// <summary>
+    /// SE-2961: until a rotor, piston or hinge link of grids just added forms again, a base or a head reads as a lone
+    /// grid to the trash, which removed a rotor base 1.34 s after a partition recovery added it. Every start of a unit
+    /// here (a flip, a resume from a save or a parked state, a refused unload) gets the arrival grace a partition import
+    /// had, <c>unit.arrivalGraceSeconds</c>.
+    /// </summary>
+    private static void ProtectStart(
+        IEnumerable<VRage.ObjectBuilders.MyObjectBuilder_EntityBase> builders
+    ) =>
+        MySessionComponentTrashPatch.ProtectArrivals(
+            builders.Select(builder => builder.EntityId),
+            ClusterConfig.GetInt("unit.arrivalGraceSeconds")
+        );
+
     /// <summary>The Registry's auto-save of the unit; (null, 0) when it has none.</summary>
     private static (
         MyObjectBuilder_CubeGrid[] Builders,
@@ -885,6 +899,7 @@ internal static partial class GhostGrids
             if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is MyEntity entity)
                 created.Add(entity);
         List<MyCubeGrid> neighbors = SleepingNeighbors(created);
+        ProtectStart(builders);
         // SE-2939: the unit's own grids, not new ones for the unit pass.
         Building(() =>
         {

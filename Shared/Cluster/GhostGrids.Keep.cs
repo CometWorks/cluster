@@ -218,6 +218,7 @@ internal static partial class GhostGrids
         Shadows.Remove(unit);
         // The ghosts' bodies are out of the world: only the grids already here count as neighbors.
         List<MyCubeGrid> neighbors = SleepingNeighbors(entities);
+        ProtectStart(builders);
         for (int i = 0; i < ghosts.Count; i++)
         {
             MyCubeGrid grid = ghosts[i].Entity;
