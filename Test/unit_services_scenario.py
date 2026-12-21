@@ -33,8 +33,9 @@ plain ghost the withdrawn grant leaves.
   voxel-loose      loose iron ore 250 m and 2 km from an edited asteroid: the World Authority resets the asteroid on
                    every node and node-1 removes the near ore, which rides no partition; the far ore stays
 
---partitions-off sets partitions.enabled false before the first case, a world on units alone (SE-2943's switch). The
-last three cases are SE-2941's units-only gaps: with partitions off the census answered 503 (no NPC spawns, no bot
+--partitions-off runs on a world on units alone: the fixture world starts in partitions, stops, and is converted
+(SE-2944's converter: plan, to-units, apply), which removes its partition rows and sets partitions.enabled false
+(SE-2943's switch); the cluster then starts again on units. The last three cases are SE-2941's units-only gaps: with partitions off the census answered 503 (no NPC spawns, no bot
 ship cleanup, unvisited counts restarting after a flip), every proxy scanned at the vanilla rate, and the voxel reset
 occupancy stayed incomplete, so no reset ran and no loose ore was removed.
 
@@ -50,6 +51,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import subprocess
 import time
 from datetime import datetime, timezone
 
@@ -949,12 +951,75 @@ def case_voxel_loose(bench, fx: Fixture, index: int) -> None:
     )
 
 
-def run(bench, selected: list[str], partitions_off: bool = False) -> None:
+def tool(bench, arguments: list[str], label: str) -> subprocess.CompletedProcess:
+    package = bench_module.HOST.package
+    executable = {
+        "registry": ["dotnet", str(package / "registry/ClusterRegistry.dll")],
+        "world": ["dotnet", str(package / "tools/MagnetarWorld/MagnetarWorld.dll")],
+    }[label]
+    done = subprocess.run(
+        executable + arguments,
+        capture_output=True,
+        text=True,
+        env=bench.cluster._tool_env(),
+        timeout=1800,
+    )
+    step = arguments[1] if arguments[0] == "--convert-units" else arguments[0]
+    bench.record(
+        f"convert-{label}-{step}.log",
+        f"$ {' '.join(executable + arguments)}\nexit {done.returncode}\n{done.stdout}{done.stderr}",
+    )
+    return done
+
+
+def start_units_only(bench) -> None:
+    """The fixture world converted to units (units_only_region_scenario.py's setup, one host, no clients)."""
     bench.start_cluster()
-    config = dict(CONFIG, **{"voxelReset.enabled": "false"})
+    bench.cluster.handover_config({"unit.lifecycle": "false"})
+    bench.cluster.post("/automatic/pause")
+    time.sleep(10)
+    if not bench.check(
+        "setup: the partition cluster stops cleanly", bench.cluster.stop(grace=240)
+    ):
+        raise RuntimeError("the partition cluster did not stop cleanly")
+    registry = bench.cluster.config.root / "gateway-registry"
+    work = bench.run_root.parent / f"{bench.run_root.name}-convert"
+    subprocess.run(["rm", "-rf", str(work)], check=False)
+    work.mkdir(parents=True)
+    plan = work / "plan.json"
+    for arguments, label in (
+        (["--convert-units", "plan", str(registry), str(plan)], "registry"),
+        (["to-units", str(plan), str(work / "out")], "world"),
+        (["--convert-units", "apply", str(registry), str(work / "out")], "registry"),
+    ):
+        done = tool(bench, arguments, label)
+        if not bench.check(
+            f"setup: {label} {arguments[0]} {arguments[1]}",
+            done.returncode == 0,
+            (done.stdout + done.stderr).strip()[-400:],
+        ):
+            raise RuntimeError(f"{label} {arguments[0]} {arguments[1]} failed")
+    bench.cluster.start()
+    bench.cluster.wait_ready(serving=True)
+    bench.cluster.post("/automatic/resume")
+    got = bench.cluster.handover_config()
+    values = got.get("values") or got.get("Values") or got
+    bench.check(
+        "setup: the converted world runs with partitions.enabled false",
+        str(values.get("partitions.enabled", "")).lower() == "false",
+        json.dumps(values)[:300],
+    )
+
+
+def run(bench, selected: list[str], partitions_off: bool = False) -> None:
     if partitions_off:
-        config["partitions.enabled"] = "false"
-    bench.record("config", bench.cluster.handover_config(config))
+        start_units_only(bench)
+    else:
+        bench.start_cluster()
+    bench.record(
+        "config",
+        bench.cluster.handover_config(dict(CONFIG, **{"voxelReset.enabled": "false"})),
+    )
     # The balancer keeps the fixtures where they are (flip_scenario.py).
     bench.cluster.post(
         "/balance/cost-model?BalanceRiskTolerance=1000&ColocationEngageFraction=0.1"
