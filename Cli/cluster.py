@@ -973,6 +973,11 @@ class Config:
     # or one of the tool's fixture variants (`to-handover`, `to-proximity`, `to-clientless`,
     # `to-counters`, `to-fidelity`), which take the same two arguments (CLUSTER_SPLIT_STEP).
     split_step: str = field(default_factory=lambda: os.environ.get("CLUSTER_SPLIT_STEP", "to-split"))
+    # SE-2946: a fresh world starts on units. The split writes units-seed/ beside the world, and the new registry is
+    # made from it before the first Gateway start. Off (CLUSTER_UNITS_SEED=0) only for a split made by a build from
+    # before SE-2946, whose own registry starts it in partitions (the converter rig's source world).
+    units_seed: bool = field(default_factory=lambda: os.environ.get("CLUSTER_UNITS_SEED", "1").lower()
+                             not in ("0", "false", "no"))
     # Host port plan: Steam frontend 27016, Direct Transport frontend 27116 + port_base, Gateway
     # control 29416 + port_base, node-i backend 28416 + port_base + i and control 29416 + port_base + i.
     # port_base (CLUSTER_PORT_BASE) lets a second cluster share the host. DT stays on loopback -
@@ -1435,10 +1440,8 @@ class Cluster:
         stamp = (str(sdk), sdk.stat().st_mtime_ns, sdk.stat().st_size)
         if getattr(self, "_verified_sdk", None) == stamp:
             return
-        gateway_dll = os.environ.get("MAGNETAR_GATEWAY_DLL")
-        command = (["dotnet", str(Path(gateway_dll).expanduser())] if gateway_dll else
-                   ["dotnet", "run", "--project", str(self.config.gateway_repo / "ClusterRegistry"), "--"])
-        checked = subprocess.run(command + ["--check-plugin-sdk", str(sdk)], capture_output=True, text=True, timeout=60)
+        checked = subprocess.run(self._registry_command() + ["--check-plugin-sdk", str(sdk)], capture_output=True,
+                                 text=True, timeout=60)
         if checked.returncode:
             raise ClusterError("Magnetar SDK is incompatible: " + (checked.stderr or checked.stdout).strip())
         self._verified_sdk = stamp
@@ -1507,6 +1510,28 @@ class Cluster:
         subprocess.run(["dotnet", str(self.config.world_tool), self.config.split_step,
                         str(self.config.world_template), str(self.config.split_world)],
                        check=True, env=self._tool_env())
+        if self.config.units_seed:
+            self.seed_registry()
+
+    def seed_registry(self) -> None:
+        """SE-2946: the new registry of a freshly split world, in unit format 2, made from the split's units-seed/.
+        The registry refuses a folder that holds anything, so this runs only right after prepare() wiped it."""
+        seed = self.config.split_world / "units-seed"
+        if not seed.is_dir():
+            raise ClusterError(f"the split world has no units-seed/ ({seed}): `{self.config.split_step}` of"
+                               f" {self.config.world_tool} predates SE-2946, and a cluster starts only on units")
+        registry = self.config.root / "gateway-registry"
+        done = subprocess.run(self._registry_command() + ["--convert-units", "apply", "--fresh", str(registry),
+                                                          str(seed)], capture_output=True, text=True, timeout=1800)
+        if done.returncode:
+            raise ClusterError(f"the registry could not be made from {seed}: "
+                               + (done.stderr or done.stdout).strip()[-2000:])
+
+    def _registry_command(self) -> list[str]:
+        """The Registry: MAGNETAR_GATEWAY_DLL runs a packaged build; the default builds and runs from source."""
+        gateway_dll = os.environ.get("MAGNETAR_GATEWAY_DLL")
+        return (["dotnet", str(Path(gateway_dll).expanduser())] if gateway_dll else
+                ["dotnet", "run", "--project", str(self.config.gateway_repo / "ClusterRegistry"), "--"])
 
     def _tool_env(self) -> dict[str, str]:
         """The world tool resolves the game assemblies from the DedicatedServer64 and reads the
@@ -1700,10 +1725,7 @@ class Cluster:
         self._launch_gateway(self.config.multi_host)
 
     def _launch_gateway(self, multi: bool) -> None:
-        # MAGNETAR_GATEWAY_DLL runs a packaged gateway build; the default builds and runs from source.
-        gateway_dll = os.environ.get("MAGNETAR_GATEWAY_DLL")
-        gateway = (["dotnet", str(Path(gateway_dll).expanduser())] if gateway_dll else
-                   ["dotnet", "run", "--project", str(self.config.gateway_repo / "ClusterRegistry"), "--"])
+        gateway = self._registry_command()
         # The legacy two-node arguments; a multi-host ledger may hold fewer than two local nodes.
         first, second = (self.config.nodes[:2] if len(self.config.nodes) >= 2 or not multi
                          else [self.config.node_spec("node-1", 1), self.config.node_spec("node-2", 2)])

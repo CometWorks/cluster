@@ -154,6 +154,36 @@ class WarmUpSeedTest(Fixture):
         self.assertTrue(any("no hub snapshot on this host" in str(call) for call in printed.call_args_list))
 
 
+class UnitsSeedTest(Fixture):
+    """SE-2946: a freshly split world's registry is made from the split's units-seed/ before the first start."""
+
+    def test_the_registry_is_made_from_the_seed(self):
+        instance = self.make(regular=1, spares=0)
+        seed = instance.config.split_world / "units-seed"
+        seed.mkdir(parents=True)
+        with patch.dict(os.environ, {"MAGNETAR_GATEWAY_DLL": "/package/registry/ClusterRegistry.dll"}), \
+                patch.object(cluster.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            instance.seed_registry()
+        self.assertEqual(["dotnet", "/package/registry/ClusterRegistry.dll", "--convert-units", "apply", "--fresh",
+                          str(self.root / "gateway-registry"), str(seed)], run.call_args.args[0])
+
+    def test_a_split_without_a_seed_refuses_to_start(self):
+        instance = self.make(regular=1, spares=0)
+        with patch.object(cluster.subprocess, "run") as run, \
+                self.assertRaisesRegex(cluster.ClusterError, "no units-seed"):
+            instance.seed_registry()
+        run.assert_not_called()
+
+    def test_a_failed_seed_says_why(self):
+        instance = self.make(regular=1, spares=0)
+        (instance.config.split_world / "units-seed").mkdir(parents=True)
+        with patch.object(cluster.subprocess, "run") as run, \
+                self.assertRaisesRegex(cluster.ClusterError, "refused: not empty"):
+            run.return_value.returncode, run.return_value.stderr = 1, "refused: not empty"
+            instance.seed_registry()
+
+
 class HostsFileTest(Fixture):
     def test_parse_file_and_request_body(self):
         text = json.dumps({"version": 1, "gateway": HERE, "worldAuthority": HERE,

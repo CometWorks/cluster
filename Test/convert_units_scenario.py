@@ -105,6 +105,7 @@ def use_source_build(bench, package: Path):
         {key: os.environ.get(key) for key in BUILD_ENV},
         config.plugin_binaries,
         dict(config.extra_plugins),
+        config.units_seed,
     )
 
     def restore() -> None:
@@ -113,7 +114,7 @@ def use_source_build(bench, package: Path):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-        config.plugin_binaries, config.extra_plugins = saved[1], saved[2]
+        config.plugin_binaries, config.extra_plugins, config.units_seed = saved[1:]
         bench.record("build-under-test", {"package": str(bench_module.HOST.package)})
 
     test_plugin = package / "test-plugin"
@@ -121,8 +122,9 @@ def use_source_build(bench, package: Path):
     os.environ["MAGNETAR_WORLD_TOOL"] = str(
         package / "tools/MagnetarWorld/MagnetarWorld.dll"
     )
-    config = bench.cluster.config
     config.plugin_binaries = package / "plugins"
+    # The source build's split has no units-seed/: its own registry starts the world in partitions.
+    config.units_seed = False
     config.extra_plugins = {
         role: [p for p in config.extra_plugins.get(role, []) if p.name != name]
         + [test_plugin / name]
