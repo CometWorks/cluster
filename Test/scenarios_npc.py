@@ -53,11 +53,8 @@ One regular node + WA, no client. Probes far out, each alone in its partition (t
   grid with a charged one go after 30 s with nobody within the sync distance; wreckage 1500 m from a viewed camera (a
   player position) stays. Aggressive (sim ratio 0.5): that wreckage goes too, "near a player"; never removed in either:
   a player grid with a charged battery (functional and powered, far and near), 60 blocks, 3 batteries (not cheap), a
-  static grid, a kept faction's grid, armor 20 m from the camera (cleanup.wreckTouchMeters). Before offline
-  (wreckSeconds 0, wreckBeforeOffline): a wreck beside a powered player grid is removed by the offline sweep's hook and
-  the partition goes offline holding only the player grid; a wreck alone is removed and its emptied partition released;
-  no offline row holds a wreck probe. Before the drain: a graceful cluster stop removes a wreck from the partition it
-  drains into an offline Final; after a warm restart no offline save holds a wreck probe and every kept grid is in one.
+  static grid, a kept faction's grid, armor 20 m from the camera (cleanup.wreckTouchMeters). The unit save and a graceful restart must preserve
+  protected grids and never bring back wrecks removed by the timed sweep.
 
 #1381, a meteor's vanilla lifetime (~111 s at rest) across loads (MeteorLifetime). Handovers are the path that
 matters: a meteor's body never sleeps, so its partition never goes offline while the meteor lives.
@@ -82,6 +79,7 @@ Octahedron template. A probe mod (a made-up Workshop id, staged into every proce
      the founder-owned grid is not.
   3. A fresh cluster with node-1 up first: its load waits for the WA's first global save, then takes the same set.
 """
+
 from __future__ import annotations
 
 import json
@@ -475,19 +473,23 @@ def _wreck_removals(bench) -> dict[int, dict]:
     """grid id -> its first removal line: cause, regime, clear seconds."""
     removed = {}
     for line in _lines(bench, NODE, r"wreck cleanup removed grid "):
-        m = re.search(r"removed grid (-?\d+) .* in partition (\d+): (.+?), regime (\w+), clear (\d+)s", line)
+        m = re.search(
+            r"removed grid (-?\d+) .* in unit (\d+): (.+?), regime (\w+), clear (\d+)s",
+            line,
+        )
         if m and int(m.group(1)) not in removed:
-            removed[int(m.group(1))] = {"partition": int(m.group(2)), "cause": m.group(3), "regime": m.group(4), "clear": int(m.group(5))}
+            removed[int(m.group(1))] = {
+                "unit": int(m.group(2)),
+                "cause": m.group(3),
+                "regime": m.group(4),
+                "clear": int(m.group(5)),
+            }
     return removed
 
 
 def p2_wreck_cleanup(bench) -> None:
     bench.start_cluster(nodes=STARTED)
-    # Nothing is spawned before node-1 has loaded and claimed the world's saves: a camera spawned inside that window
-    # was gone a moment later (20261021-230710Z).
-    loaded = _poll(lambda: (lambda n: n if n and len(_lines(bench, NODE, r"startup partition claimed: ")) >= n else None)(
-        len(_lines(bench, NODE, r"assigned save loaded: "))), 120)
-    _require(bench, "setup: node-1 claimed every save it loaded at startup", loaded)
+    bench.cluster.wait_ready(nodes=STARTED, serving=True)
     selftest = bench.cluster.node(NODE, "/self-test?section=wreck-cleanup")
     bench.check("node self-test wreck-cleanup (regime hysteresis, wreck shape, due rule, cleanup.wreck* knobs)",
                 selftest.get("ok") is True, json.dumps(selftest)[:300])
@@ -586,9 +588,13 @@ def p2_wreck_cleanup(bench) -> None:
     left = _poll_line(bench, r"wreck cleanup regime normal", 90)
     bench.check("the regime returns to normal within 90 s of sim speed 1.0", left is not None, left or "")
 
-    # C: before offline. No periodic removal any more (wreckSeconds 0), so only the hook can take these: D (a wreck
-    # beside a protected grid) and E (a wreck alone: its partition is emptied and released, never offlined).
-    bench.record("config-offline-hook", bench.cluster.handover_config({"cleanup.wreckSeconds": "0", "cleanup.wreckBeforeOffline": "true"}))
+    # The timed sweep replaces the old partition hooks. Exercise its effect on saves and a warm restart.
+    bench.record(
+        "config-offline",
+        bench.cluster.handover_config(
+            {"cleanup.wreckSeconds": "5", "offline.observeSeconds": "5"}
+        ),
+    )
     offline_probes = {
         "D_WRECK": bench.cluster.node(NODE, f"/trash-test-spawn?x={WRECK_X}&y=-200000&z=0&blocks=8&builtBy=0", "POST"),
         "D_POWERED": bench.cluster.node(NODE, f"/trash-test-spawn?x={WRECK_X + 60}&y=-200000&z=0&blocks=8&npc=true&owner={owners['player']}&charge=1", "POST"),
@@ -596,72 +602,87 @@ def p2_wreck_cleanup(bench) -> None:
     }
     bench.record("offline-probes", offline_probes)
     grids.update({name: int(probe["grid"]) for name, probe in offline_probes.items()})
-    home_d = _home(bench, grids["D_WRECK"])
-    _require(bench, "setup: D_WRECK and D_POWERED share a partition", _members(bench).get(grids["D_POWERED"]) == home_d,
-             json.dumps({"D_WRECK": home_d, "D_POWERED": _members(bench).get(grids["D_POWERED"])}))
-    home_e = _home(bench, grids["E_WRECK"])
-    bench.record(
-        "config-offline",
-        bench.cluster.handover_config(
-            {"offline.enabled": "true", "unit.idleSeconds": "5"}
-        ),
+    home_d = _home(bench, grids["D_POWERED"])
+    removed = {"D_WRECK", "E_WRECK"}
+    _require(
+        bench,
+        "the timed sweep removed both wrecks before parking",
+        _poll(lambda: removed.isdisjoint(present()), 120),
     )
-    table = wait_until(
-        lambda: (lambda t: t if home_d in t else None)(_offline_grids(bench)),
-        180,
-        "D's partition offline",
-    )
-    released = _poll_line(bench, rf"partition {home_e} generation \d+ is empty after", 60)
-    time.sleep(10)
-    table = _offline_grids(bench)
     removed_c = _wreck_removals(bench)
-    bench.record("phase-c", {"offline": {str(k): v for k, v in table.items()}, "removed": {n: removed_c.get(g) for n, g in grids.items()}})
-    rd, re_ = removed_c.get(grids["D_WRECK"]), removed_c.get(grids["E_WRECK"])
-    bench.check("before offline: D_WRECK is removed by the hook (no periodic rule is on)",
-                rd is not None and rd["cause"] == "before offline" and rd["partition"] == home_d, json.dumps(rd))
-    bench.check("before offline: D's partition goes offline holding D_POWERED and not D_WRECK",
-                grids["D_POWERED"] in table.get(home_d, []) and grids["D_WRECK"] not in table.get(home_d, []), json.dumps(table.get(home_d)))
-    bench.check("before offline: E_WRECK, alone, is removed and its emptied partition released instead of offlined",
-                re_ is not None and re_["cause"] == "before offline" and released is not None and home_e not in table,
-                json.dumps({"removed": re_, "released": released, "offline": home_e in table}))
-    wreck_ids = {grids[n] for n in grids if n.startswith("W_") or n.endswith("_WRECK")}
-    offline_ids = {member for members in table.values() for member in members}
-    bench.check("no offline partition carries a wreck probe in its save", not (wreck_ids & offline_ids),
-                json.dumps(sorted(wreck_ids & offline_ids)))
-    kept_ids = {grids[n] for n in never} | {grids["D_POWERED"]}
-    online_ids = set(_members(bench))
-    bench.check("every protected and kept grid still exists, online or in an offline save",
-                kept_ids <= offline_ids | online_ids, json.dumps(sorted(kept_ids - offline_ids - online_ids)))
-
-    # D: before the drain. The quiet sweep can no longer take F (minOnline 1 h); a graceful cluster stop drains every
-    # partition into an offline Final, and F's must not hold F_WRECK. The warm restart's offline table shows the Finals.
-    bench.record(
-        "config-drain", bench.cluster.handover_config({"unit.idleSeconds": "3600"})
+    for name in removed:
+        event = removed_c.get(grids[name])
+        bench.check(
+            f"{name} was swept away from players",
+            event and event["cause"] == "away from players",
+            json.dumps(event),
+        )
+    bench.cluster.post(f"/registry/units/unload?unit={home_d}")
+    table = wait_until(
+        lambda: (t := _offline_grids(bench))
+        and grids["D_POWERED"] in t.get(home_d, [])
+        and t,
+        120,
+        "the protected grid in its offline unit",
     )
+    bench.record("phase-c", {"offline": table, "removed": removed_c})
+    wreck_ids = {grids[n] for n in due_a | due_b | removed}
+    offline_ids = {member for members in table.values() for member in members}
+    bench.check(
+        "no offline save contains a removed wreck",
+        wreck_ids.isdisjoint(offline_ids),
+        str(wreck_ids & offline_ids),
+    )
+
     drain_probes = {
         "F_WRECK": bench.cluster.node(NODE, f"/trash-test-spawn?x={WRECK_X}&y=0&z=300000&blocks=8&builtBy=0", "POST"),
         "F_POWERED": bench.cluster.node(NODE, f"/trash-test-spawn?x={WRECK_X + 60}&y=0&z=300000&blocks=8&npc=true&owner={owners['player']}&charge=1", "POST"),
     }
     bench.record("drain-probes", drain_probes)
     grids.update({name: int(probe["grid"]) for name, probe in drain_probes.items()})
-    home_f = _home(bench, grids["F_WRECK"])
-    graceful = bench.cluster.stop(grace=240)
+    home_f = _home(bench, grids["F_POWERED"])
+    _require(
+        bench,
+        "the timed sweep removed the last wreck before the drain",
+        _poll(lambda: "F_WRECK" not in present(), 120),
+    )
     removed_d = _wreck_removals(bench).get(grids["F_WRECK"])
-    drained = _lines(bench, NODE, rf"drain took partition {home_f} OFFLINE")
+    bench.check(
+        "the last wreck was swept away from players",
+        removed_d and removed_d["cause"] == "away from players",
+        json.dumps(removed_d),
+    )
+    graceful = bench.cluster.stop(grace=240)
+    drained = _lines(bench, NODE, rf"final state of unit {home_f} saved ")
+    bench.check(
+        "the graceful stop saved the protected grid's unit",
+        graceful and bool(drained),
+        str(drained),
+    )
     bench.cluster.start(STARTED)
-    bench.cluster.wait_ready(nodes=STARTED)
+    bench.cluster.wait_ready(nodes=STARTED, serving=True)
     table = _offline_grids(bench)
-    bench.record("phase-d", {"graceful": graceful, "removed": removed_d, "drained": drained, "offline": table.get(home_f)})
-    bench.check("before the drain: F_WRECK is removed by the drain's hook at the cluster stop",
-                removed_d is not None and removed_d["cause"] == "before drain" and removed_d["partition"] == home_f, json.dumps(removed_d))
-    bench.check("the drained partition went offline with F_POWERED and without F_WRECK (offline table after the restart)",
-                graceful and bool(drained) and grids["F_POWERED"] in table.get(home_f, []) and grids["F_WRECK"] not in table.get(home_f, []),
-                json.dumps({"graceful": graceful, "drained": drained[:1], "members": table.get(home_f)}))
-    offline_ids = {member for members in table.values() for member in members}
-    wrecks_saved = {grids[n] for n in grids if n.startswith("W_") or n.endswith("_WRECK")} & offline_ids
-    kept_missing = ({grids[n] for n in never} | {grids["D_POWERED"], grids["F_POWERED"]}) - offline_ids
-    bench.check("after the stop no offline save holds a wreck probe, and every kept grid is in one",
-                not wrecks_saved and not kept_missing, json.dumps({"wrecks": sorted(wrecks_saved), "keptMissing": sorted(kept_missing)}))
+    live = _members(bench)
+    bench.record(
+        "phase-d",
+        {
+            "graceful": graceful,
+            "removed": removed_d,
+            "drained": drained,
+            "offline": table,
+            "live": live,
+        },
+    )
+    saved_ids = set(live) | {member for members in table.values() for member in members}
+    wrecks_saved = (wreck_ids | {grids["F_WRECK"]}) & saved_ids
+    kept_missing = {grids[n] for n in never | {"D_POWERED", "F_POWERED"}} - saved_ids
+    bench.check(
+        "after the restart no swept wreck returned and every protected grid remains",
+        not wrecks_saved and not kept_missing,
+        json.dumps(
+            {"wrecks": sorted(wrecks_saved), "keptMissing": sorted(kept_missing)}
+        ),
+    )
     bench.exercised(grids=grids, removed={n: _wreck_removals(bench).get(g) for n, g in grids.items()}, spawnedAt=spawned_at)
 
 
@@ -827,8 +848,24 @@ def _meteor(bench, node: str, entity: int) -> dict:
 
 
 SCENARIOS_NPC = {
-    "P2-NPC-FACTIONS": (p2_npc_factions, "#1365: a node takes the mods' NPC factions from the WA at load and founds none itself; grids of unknown owners are reported", "3"),
-    "P2-NPC-CENSUS": (p2_npc_census, "#1354: the NPC census counts offline partitions, and the sweep removes unvisited and gap-band NPC grids", "3"),
-    "P2-GRID-CLEANUP": (p2_grid_cleanup, "#1379: the cleanup policy keeps OCT, player and static ownerless grids and removes NPC and ownerless grids on their own timers", "3"),
-    "P2-WRECK-CLEANUP": (p2_wreck_cleanup, "#1390: small cheap wreckage goes away from players, near them under low sim speed, and before its partition is saved offline; working player grids never", "3"),
+    "P2-NPC-FACTIONS": (
+        p2_npc_factions,
+        "#1365: a node takes the mods' NPC factions from the WA at load and founds none itself; grids of unknown owners are reported",
+        "3",
+    ),
+    "P2-NPC-CENSUS": (
+        p2_npc_census,
+        "#1354: the NPC census counts offline partitions, and the sweep removes unvisited and gap-band NPC grids",
+        "3",
+    ),
+    "P2-GRID-CLEANUP": (
+        p2_grid_cleanup,
+        "#1379: the cleanup policy keeps OCT, player and static ownerless grids and removes NPC and ownerless grids on their own timers",
+        "3",
+    ),
+    "P2-WRECK-CLEANUP": (
+        p2_wreck_cleanup,
+        "#1390: small cheap wreckage goes away from players, near them under low sim speed, and stays gone across a warm restart; working player grids never",
+        "3",
+    ),
 }
