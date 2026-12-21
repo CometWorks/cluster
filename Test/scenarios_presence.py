@@ -52,7 +52,6 @@ from cluster import ClusterError, ClusterHttpError, wait_until
 from scenarios_core import CLIENT_ID, _client_partition, _move_unit, _lines, _nodes, _partitions
 from scenarios_core import _wait_line
 from scenarios_wa import CLIENT2_ID, CLIENT2_PORT, CLIENT3_ID, CLIENT3_PORT, _session, start_second_client
-from scenarios_wa_ops import _medical_click
 
 #: Waited out before concluding that a traversal announced nothing. Must exceed the announcer's
 #: CLUSTER_PRESENCE_GRACE (default 45 s since SE-1590), or the silence proves only that we asked too early.
@@ -182,11 +181,6 @@ def p2_prs_01(bench) -> None:
         # (RemotePlayerMirrorService.Targets = Sync.Clients with replication data), so on a node
         # with no clients Mirrored stays empty by construction and this wait could never succeed.
         # Without this the leg timed out after 60 s on every run it has ever had (2026-09-19).
-        # SE-1201: the unspawned client's medical screen previews the first respawn row at once, and the
-        # preview switches it to that row's node, client 1's (SE-1124). That left node-2 clientless.
-        # node-2 holds client 2's switches (a test seam), so it stays put. Refusing them on node-1
-        # instead takes the client through the switch's rollback, which drops or strands it (SE-1215).
-        record["previewHold"] = bench.cluster.node("node-2", f"/preview-switch-hold?clients={CLIENT2_ID}", "POST")
         start_second_client(bench, route_node="node-2")
         # Chat-ready is NOT the same as mirror-ready: the mirror's targets are the node's clients
         # that already carry replication data, which arrives a moment after admission. Sampled

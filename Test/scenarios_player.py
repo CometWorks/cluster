@@ -36,7 +36,7 @@ from scenarios_core import _lines, _owners, _character_rows, _enter_nearest_cock
 from scenarios_saves import capture_units, unit_stamp
 
 CLIENT_ID = 76561199500009001
-REMOTE_PORT = 24158 + 43   # the bench maps it onto the host's Remote API port range
+REMOTE_PORT = 24158
 RECOVERY_SECONDS = float(os.environ.get("CLUSTER_TEST_PLR_RECOVERY_SECONDS", "60"))
 
 TOOLBAR_MARKS = {
@@ -342,7 +342,7 @@ p3_plr_01.regular_nodes = 3
 p3_plr_01.administrators = [CLIENT_ID]
 
 PASTE_CLIENT_ID = 76561199500009003
-PASTE_REMOTE_PORT = 24158 + 45
+PASTE_REMOTE_PORT = 24158
 PASTE_BLUEPRINT = Path(os.environ.get("CLUSTER_TEST_PASTE_BLUEPRINT",
                                       str(Path.home() / "ws/se/se1/cluster-regression/blueprints/Space Test Platform/bp.sbc")))
 UNIQUE_MASK = 0xFFFFFFFFFFFFFF

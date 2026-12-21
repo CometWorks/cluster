@@ -170,6 +170,8 @@ class Bench:
         self.result.exercised.update(facts)
 
     def screenshot(self, client_id: int, name: str) -> str | None:
+        if not HOST.render:
+            return None
         api = self.apis.get(client_id)
         if api is None:
             return None

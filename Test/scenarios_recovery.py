@@ -11,6 +11,7 @@ import signal
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime
 
 from bench import HOST
 from cluster import ClusterError, wait_until
@@ -77,22 +78,25 @@ def _drain(bench, seconds: int, direct: bool = False) -> None:
         if direct
         else f"/close-node?node={source}"
     )
-    asked = time.monotonic()
+    asked = time.time()
     closed = bench.cluster.post(f"{path}&forceAfterSeconds={seconds}", timeout=120)
+    answered = time.time()
     bench.record("drain-close", closed)
+    # ForceDrainAt bounds the outbox wait. A clean final save can finish earlier.
+    deadline = datetime.fromisoformat(
+        closed["ForceDrainAt"].replace("Z", "+00:00")
+    ).timestamp()
     bench.check(
-        "the Registry set the drain deadline",
-        closed.get("ForceDrainAt") is not None,
-        str(closed)[:240],
-    )
-
-    while time.monotonic() - asked < seconds:
-        if _lines(bench, source, rf"final state of unit {unit} taken at epoch"):
-            break
-        time.sleep(0.1)
-    bench.check(
-        "the forced drain did not start before its deadline",
-        time.monotonic() - asked >= seconds,
+        "the Registry set the requested outbox deadline",
+        asked + seconds - 0.1 <= deadline <= answered + seconds + 0.1,
+        str(
+            {
+                "asked": asked,
+                "answered": answered,
+                "deadline": deadline,
+                "seconds": seconds,
+            }
+        ),
     )
 
     def arrived():
@@ -108,7 +112,12 @@ def _drain(bench, seconds: int, direct: bool = False) -> None:
             return now
 
     target = wait_until(arrived, 180, "the session and player to follow the ship")
-    _wait_exit(bench, source)
+    exited = _wait_exit(bench, source)
+    bench.check(
+        "the source exited within the recovery budget",
+        exited <= deadline + RECOVERY_TIMEOUT,
+        str(exited - deadline),
+    )
     bench.check(
         "the drained node reached Empty",
         bool(_lines(bench, source, "drain finals registered; node Empty")),
@@ -186,6 +195,10 @@ def p1_rec_05a(bench) -> None:
     from rotation_aboard_scenario import scenario
 
     scenario(bench)
+
+
+p1_rec_05a.node_control = True
+p1_rec_05a.spare_nodes = 1
 
 
 def p1_rec_05b(bench) -> None:
