@@ -72,6 +72,7 @@ import bench as bench_module
 from cluster import wait_until
 from scenarios_offline import _put_config
 from unit_lifecycle_scenario import LOBBY_BLUEPRINT
+from unit_services_scenario import census_row, log_lines
 
 N1, N2 = "node-1", "node-2"
 #: The folders of a release package that the source phase takes from CONVERT_SOURCE_BUILD.
@@ -922,6 +923,20 @@ def scenario(bench) -> None:
         ),
         json.dumps(rows),
     )
+    # The format 1 units had no partition census. Only their saved grids can supply the missing rows.
+    for grid in (old, held):
+        npc = wait_until(
+            lambda: (g := census_row(bench, grid)) and g.get("o") and g,
+            45,
+            f"offline census row for {grid}",
+        )
+        source = f"NPC census backfill: unit {grid} (save {new_stamps[grid]}): 1 rows"
+        readers = [name for name in (N1, N2) if log_lines(bench, name, source)]
+        bench.check(
+            f"a node read unit {grid}'s ownerless grid from its offline save",
+            bool(readers) and npc["k"] == "unowned" and row(bench, grid)["Offline"],
+            json.dumps({"readers": readers, "row": npc}),
+        )
     time.sleep(10)
     held = {
         grid: {name: station(bench, name, grid) for name in (N1, N2)}
