@@ -1,137 +1,31 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Globalization;
 using System.Linq;
-using System.Text.Json;
 using System.Threading;
 using Sandbox.Game.Entities;
 using Sandbox.Game.World;
-using VRage.Game.Entity;
 using VRageMath;
 
 namespace ClusterPlugin;
 
 /// <summary>
-/// SE-2263: the voxel fence of a handover. A ship that mines right up to a handover leaves its newest cuts in the
-/// source's dirty ranges and outbox, and the target fetches them from the World Authority up to a few hundred ms later,
-/// or as late as the World Authority lags. Until then the target simulates the ship in rock that is not cut on that node:
-/// the ship is pushed out or falls through the planet (DIS-0125), and the target's own drill captures snapshot the
-/// uncut rock and journal it after the source's cuts, undoing them everywhere.
-/// <para>
-/// At capture the source publishes the dirty ranges of the storages its grids touch and names, per storage, the
-/// sequence it has applied or had acknowledged and the operation id of its last entry still in the outbox. After the
-/// import, before the commit thaws the grids, the target waits until its replica has applied all of that.
-/// </para>
+/// SE-2263: the voxel fence of a unit load (<c>voxel.fenceSeconds</c>). Before the node builds a unit's saved grids, it
+/// waits for a new World Authority journal snapshot of the voxel storages around them with no pending append, and for
+/// its replica to apply the tails that snapshot reports. Without the wait the grids could land in rock whose newest
+/// cuts have not reached this node yet.
 /// </summary>
 internal sealed partial class VoxelJournalService
 {
-    /// <summary>A voxel map within this distance of a leaving member's box is in the fence.</summary>
+    /// <summary>A voxel map within this distance of a saved grid's sphere is in the fence.</summary>
     private const double FenceMarginMeters = 50;
 
-    /// <summary>Source: the last operation each storage has in the outbox, until the World Authority acknowledges it.</summary>
-    private readonly ConcurrentDictionary<string, Guid> m_lastQueued = new(StringComparer.Ordinal);
-
-    /// <summary>Source: the highest sequence the World Authority assigned to this node's own entries, per storage.</summary>
-    private readonly ConcurrentDictionary<string, long> m_ownAcknowledged = new(
-        StringComparer.Ordinal
-    );
-
     private readonly AutoResetEvent m_syncWake = new(false);
-    private int m_fenceWaiters;
-    private long m_fencesSent;
     private long m_fenceWaits;
     private long m_fenceTimeouts;
-    private long m_fenceWaitMsMax;
 
-    private sealed class FenceEntry
-    {
-        public long Sequence { get; set; }
-        public Guid Operation { get; set; }
-    }
-
-    /// <summary>Outbox entries left from a previous session count as queued too.</summary>
-    private void LoadQueuedOperations()
-    {
-        foreach ((long _, long _, byte[] envelope) in m_outbox.Pending())
-        {
-            try
-            {
-                VoxelJournalCodec.Entry entry = VoxelJournalCodec.Read(envelope);
-                m_lastQueued[entry.StorageName] = entry.OperationId;
-            }
-            catch (Exception exception)
-            {
-                Console.WriteLine(
-                    "[ClusterPlugin] voxel_fence outbox_entry_unreadable=true error="
-                        + exception.Message
-                );
-            }
-        }
-    }
-
-    /// <summary>Sync loop: the World Authority appended an outbox entry and answered its sequence.</summary>
-    private void NoteAcknowledged(VoxelJournalCodec.Entry entry, string answer)
-    {
-        // The sequence before the queued id goes: a fence read in between sees one or the other.
-        if (
-            long.TryParse(
-                answer?.Trim(),
-                NumberStyles.Integer,
-                CultureInfo.InvariantCulture,
-                out long sequence
-            )
-        )
-            m_ownAcknowledged.AddOrUpdate(
-                entry.StorageName,
-                sequence,
-                (_, old) => Math.Max(old, sequence)
-            );
-        ((ICollection<KeyValuePair<string, Guid>>)m_lastQueued).Remove(
-            new KeyValuePair<string, Guid>(entry.StorageName, entry.OperationId)
-        );
-    }
-
-    /// <summary>Sync loop pause: 250 ms, 25 ms while a handover waits on a fence, cut short by a capture.</summary>
-    private void WaitForNextPass() =>
-        m_syncWake.WaitOne(Volatile.Read(ref m_fenceWaiters) > 0 ? 25 : 250);
-
-    /// <summary>
-    /// Source, game thread, at capture with the members frozen: the fence of the storages the leaving entities touch,
-    /// as JSON {storage: {Sequence, Operation}}, or null when they touch none. Publishes those storages' dirty ranges
-    /// first, so the fence covers the last cuts too.
-    /// </summary>
-    public byte[] CaptureFence(IReadOnlyCollection<MyEntity> entities)
-    {
-        if (ClusterRuntime.IsWorldAuthority || MySession.Static == null || entities.Count == 0)
-            return null;
-        BoundingBoxD[] boxes = entities
-            .Select(entity => entity.PositionComp.WorldAABB.GetInflated(FenceMarginMeters))
-            .ToArray();
-        HashSet<string> touched = TouchedStorages(boxes);
-        if (touched.Count == 0)
-            return null;
-        FlushDirty(touched);
-        m_syncWake.Set();
-        Dictionary<string, FenceEntry> fence = new(StringComparer.Ordinal);
-        foreach (string storage in touched)
-        {
-            Guid queued = m_lastQueued.TryGetValue(storage, out Guid operation)
-                ? operation
-                : Guid.Empty;
-            fence[storage] = new FenceEntry
-            {
-                Sequence = Math.Max(
-                    m_applied.GetValueOrDefault(storage),
-                    m_ownAcknowledged.GetValueOrDefault(storage)
-                ),
-                Operation = queued,
-            };
-        }
-        Interlocked.Increment(ref m_fencesSent);
-        return JsonSerializer.SerializeToUtf8Bytes(fence);
-    }
+    /// <summary>Sync loop pause: 250 ms, cut short when a fence starts or a storage is installed.</summary>
+    private void WaitForNextPass() => m_syncWake.WaitOne(250);
 
     private static HashSet<string> TouchedStorages(BoundingBoxD[] boxes)
     {
@@ -231,10 +125,7 @@ internal sealed partial class VoxelJournalService
     private object FenceStatus() =>
         new
         {
-            sent = Interlocked.Read(ref m_fencesSent),
             waits = Interlocked.Read(ref m_fenceWaits),
             timeouts = Interlocked.Read(ref m_fenceTimeouts),
-            waitMsMax = Interlocked.Read(ref m_fenceWaitMsMax),
-            queuedStorages = m_lastQueued.Count,
         };
 }

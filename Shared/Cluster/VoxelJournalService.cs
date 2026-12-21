@@ -342,7 +342,6 @@ internal sealed partial class VoxelJournalService
         else
         {
             m_outbox = new VoxelOutbox(Path.Combine(m_root, "outbox"));
-            LoadQueuedOperations();
             LoadCatalogBases();
             PrefetchBases();
             new Thread(SyncLoop) { IsBackground = true, Name = "ClusterVoxelJournal" }.Start();
@@ -578,7 +577,7 @@ internal sealed partial class VoxelJournalService
     /// would destroy the local snapshot before the next read.
     /// </para>
     /// </summary>
-    private void FlushDirty(ISet<string> force = null, VoxelJournalCodec.Entry overwrite = null)
+    private void FlushDirty(VoxelJournalCodec.Entry overwrite = null)
     {
         (string Storage, DirtyRange Range)[] pending;
         lock (m_dirty)
@@ -594,7 +593,6 @@ internal sealed partial class VoxelJournalService
             }
             else
                 pending = m_dirty
-                    .Where(entry => force == null || force.Contains(entry.Key))
                     .SelectMany(entry => entry.Value.Select(range => (entry.Key, range)))
                     .ToArray();
         }
@@ -638,14 +636,9 @@ internal sealed partial class VoxelJournalService
             // the foreign one across the whole range.
             if (overwrite != null)
                 VoxelJournalCoverage.KeepBothCuts(min, max, content, material, overwrite);
-            // SE-2263: a handover capture publishes the ranges under the leaving grids now, settled or not.
             bool due =
-                settled
-                || ticks >= MaxDirtyTicks
-                || count >= MaxDirtyVoxels
-                || overwrite != null
-                || force?.Contains(storage) == true;
-            // A forced snapshot may already have won a sequence. Repeating it under
+                settled || ticks >= MaxDirtyTicks || count >= MaxDirtyVoxels || overwrite != null;
+            // An unsettled snapshot published early may already have won a sequence. Repeating it under
             // another id could overwrite a later edit from a different node.
             if (due && hash != published)
             {
@@ -805,7 +798,6 @@ internal sealed partial class VoxelJournalService
                 VoxelJournalCodec.Write(entry),
                 Interlocked.Read(ref ClusterRuntime.RegistryNodeEpoch)
             );
-            m_lastQueued[entry.StorageName] = entry.OperationId;
         }
         catch (Exception exception)
         {
@@ -3264,20 +3256,10 @@ internal sealed partial class VoxelJournalService
                                 );
                                 m_outbox.Acknowledge(id);
                                 m_liveSelfEdits.TryRemove(outbound.OperationId, out _);
-                                ((ICollection<KeyValuePair<string, Guid>>)m_lastQueued).Remove(
-                                    new KeyValuePair<string, Guid>(
-                                        outbound.StorageName,
-                                        outbound.OperationId
-                                    )
-                                );
                                 continue;
                             }
                         }
                         response.EnsureSuccessStatusCode();
-                        NoteAcknowledged(
-                            outbound,
-                            response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-                        );
                     }
                     catch
                     {
