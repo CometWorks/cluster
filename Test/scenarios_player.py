@@ -257,17 +257,31 @@ def p3_plr_02(bench) -> None:
         # session is live, the single-flight guard refuses the new one as a duplicate - transport
         # "ConnectionRejected" 5 ms after connecting, no "Rejected client" line at all - and that
         # refusal is not the one this scenario is about (T-0197, 2026-09-21).
-        def unavailable():
+        def stranded():
+            # With no reassignment target the unit retains its dead owner until a replacement is ready.
+            dead = {
+                n["Node"]
+                for n in bench.cluster.get("/registry/nodes")
+                if n["State"] in ("Dead", 2)
+            }
             carrier = next((r for r in _owners(bench) if r["Unit"] == unit), {})
+            if (
+                {"node-1", "node-2"} <= dead
+                and carrier
+                and (not carrier["Node"] or carrier["Node"] in dead)
+            ):
+                return {"carrier": carrier, "dead": sorted(dead)}
+
+        def unavailable():
             sessions = bench.cluster.get("/transport/status").get("sessions") or []
             return (
-                carrier
-                and not carrier.get("Node")
-                and not any(s.get("client") == CLIENT_ID for s in sessions)
+                not any(s.get("client") == CLIENT_ID for s in sessions) and stranded()
             )
 
-        wait_until(
-            unavailable, 90, "the Registry to release both the old session and the ship"
+        record["beforeReconnect"] = wait_until(
+            unavailable,
+            90,
+            "the old session to close and both regular nodes to be declared dead",
         )
         record["disconnects"] = _lines(
             bench, "gateway", rf"Force reconnect client {CLIENT_ID}"
@@ -281,7 +295,7 @@ def p3_plr_02(bench) -> None:
         while time.time() < deadline:
             held = _lines(bench, "gateway", rf"Holding join for client {CLIENT_ID}")[held_before:]
             if held:
-                registry_view = [row for row in _owners(bench) if row["Unit"] == unit]
+                registry_view = stranded()
                 break
             time.sleep(1)
         record["held"] = held[:5]
@@ -293,8 +307,8 @@ def p3_plr_02(bench) -> None:
                      "no 'Holding join' line for this client within 120 s of the reconnect; "
                      f"rejections={rejected_now}"))
         bench.check(
-            "the carrier had no owner while the join was held",
-            bool(registry_view) and all(not row["Node"] for row in registry_view),
+            "the carrier had no live owner while the join was held",
+            bool(registry_view),
             str(registry_view)[:300],
         )
 
