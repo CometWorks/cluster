@@ -459,8 +459,27 @@ def p2_wa_04(bench) -> None:
 
     # The preceding remote use already summoned the grid. Keep the fixture pinned until a new
     # demand is observed so that the old summons alone cannot satisfy this leg.
-    accepted_before = accepted_pulls()
-    cross = _try(api.take_remote_control, grid, block, timeout=8)
+    def request_pull(action, label):
+        before = accepted_pulls()
+        responses = []
+        # The antenna graph can still list the departed station on its old node at the first click.
+        for _ in range(5):
+            responses.append(action())
+            if _poll(lambda: accepted_pulls() > before, 3):
+                break
+        bench.record(label + "-attempts", responses)
+        _require(
+            bench,
+            f"{label} requested a fresh remote pull",
+            accepted_pulls() > before,
+            json.dumps(responses[-1]),
+        )
+        return responses[-1]
+
+    cross = request_pull(
+        lambda: _try(api.take_remote_control, grid, block, timeout=8),
+        "rc-control-cross-take",
+    )
     bench.record("rc-control-cross-take", cross)
     bench.check(
         "the cross-node take sent the replication request",
@@ -471,11 +490,6 @@ def p2_wa_04(bench) -> None:
         "the cross-node take cannot reach the station while it is pinned elsewhere",
         cross.get("found") is False and _owned_by(bench, rc_partition, "node-2"),
         json.dumps(cross),
-    )
-    _require(
-        bench,
-        "node-1 requested a fresh remote pull",
-        _poll(lambda: accepted_pulls() > accepted_before, 30),
     )
     _unpin(bench, rc_partition)
     bench.check(
@@ -518,13 +532,8 @@ def p2_wa_04(bench) -> None:
     bench.check("the cross-node station is in the client HUD signal set", bool(seen), json.dumps(signals.get("last"))[:300])
 
     accepted_before = accepted_pulls()
-    opening = _try(api.open_remote_terminal, grid, timeout=8)
-    bench.record("rc-terminal-demand", opening)
-    _require(
-        bench,
-        "the terminal requested a fresh pull while the station was away",
-        _poll(lambda: accepted_pulls() > accepted_before, 30),
-        json.dumps(opening),
+    request_pull(
+        lambda: _try(api.open_remote_terminal, grid, timeout=8), "rc-terminal-demand"
     )
     _unpin(bench, rc_partition)
     terminal = {}

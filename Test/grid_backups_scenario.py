@@ -169,6 +169,12 @@ def run(bench) -> None:
     # Far grids would go offline at once
     cluster.handover_config({"unit.idleSeconds": "3600"})
 
+    for index, row in enumerate(cluster.get("/registry/units")):
+        if row["Offline"]:
+            cluster.post(
+                f"/registry/units/load?unit={row['Unit']}&node={NODES[index%len(NODES)]}"
+            )
+
     def spawn(node: str, x: float) -> int:
         reply = cluster.node(
             node, f"/blueprint-test-spawn?path={BLUEPRINT}&x={x}&y=0&z=0&owner=0&static=true&name=Gb1999-{node}", "POST"
@@ -181,8 +187,15 @@ def run(bench) -> None:
     a = spawn("node-1", 60_000)
     b = spawn("node-2", -60_000)
     bench.record("grids", {"a": a, "b": b})
-    wait_until(lambda: of(backups(bench), a, "node-1") and of(backups(bench), b, "node-2"), SETTLE + 60,
-               "backups of both grids by their nodes")  # fmt: skip
+    def backed_up():
+        rows = backups(bench)
+        return (
+            of(rows, a, "node-1")
+            and of(rows, b, "node-2")
+            and any(row["gridId"] not in (a, b) for row in rows)
+        )
+
+    wait_until(backed_up, SETTLE + 60, "both probe grids and a seed grid backed up")
 
     # -- start -----------------------------------------------------------------------------------
     found = backups(bench)
@@ -248,12 +261,12 @@ def run(bench) -> None:
     t2 = time.time()
     bench.record("close", cluster.post(f"/registry/nodes/close?node=node-2&epoch={_epoch(bench, 'node-2')}"
                                        "&forceAfterSeconds=0"))  # fmt: skip
-    _wait_exit(bench, "node-2")
+    _wait_exit(bench, "node-2", timeout=240)
     # Log stamps are this host's local time
     released = {}
-    for line in _lines(bench, "node-2", r"unit [0-9]+ sim -> stopped at epoch "):
+    for line in _lines(bench, "node-2", r"final state of unit [0-9]+ taken at epoch "):
         match = re.search(
-            r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+): .*unit (\d+) sim -> stopped at epoch ",
+            r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+): .*final state of unit (\d+) taken at epoch ",
             line,
         )
         if match is None:

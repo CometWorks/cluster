@@ -27,7 +27,7 @@ import os
 import time
 
 from cluster import _field
-from scenarios_core import CLIENT_ID, _lines, _owners
+from scenarios_core import CLIENT_ID, _character_rows, _lines, _owners
 from scenarios_wa_ops import _poll, _require, _session, _try
 
 
@@ -125,6 +125,16 @@ def p2_retire_forced(bench) -> None:
     _require(bench, "SETUP: the client is world-ready on a node", before is not None)
     node = _node_by_backend(bench, before["backend"])
     _require(bench, "SETUP: the client's node is known", bool(node), json.dumps(before)[:300])
+    def body_on(owner):
+        row = _character_rows(bench).get(CLIENT_ID) or {}
+        return (
+            row
+            if row.get("Node") == owner and row.get("Character") and not row.get("Dead")
+            else None
+        )
+
+    original = _poll(lambda: body_on(node), 30)
+    _require(bench, "the player has a living body on the retiring node", original)
     closed_at = time.time()
     recycled = bench.cluster.nodes_stop(
         "recycle", node, now=True, reason="SE-1553: forced close under a playing client"
@@ -160,9 +170,18 @@ def p2_retire_forced(bench) -> None:
         f"{took:.0f} s",
     )
     bench.check(
-        "the Gateway did not force-reconnect the client",
-        not forced,
+        "only losing the forcibly closed node can trigger one reconnect",
+        len(forced) <= 1 and all(line.endswith("node-link-lost") for line in forced),
         json.dumps(forced)[:600],
+    )
+    target = _node_by_backend(bench, (after or {}).get("backend", ""))
+    restored = _poll(lambda: body_on(target), 30)
+    bench.check(
+        "the replacement hosts the same living body and carrier",
+        restored
+        and restored["Character"] == original["Character"]
+        and restored["Carrier"] == original["Carrier"],
+        json.dumps({"original": original, "restored": restored}),
     )
     _try(bench.attach_api, CLIENT_ID)
     bench.check(

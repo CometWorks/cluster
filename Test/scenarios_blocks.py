@@ -314,10 +314,11 @@ class Fixtures:
         self.results: dict[str, dict[str, str]] = {key: {} for key in self.rows}
         self.extra: list[int] = []   # head grids
         self.partition: dict[str, int] = {}
+        self.units: dict[str, set[int]] = {}
         self.owner = 0
 
     def group(self, key: str) -> list[int]:
-        """The key's grid, its partners and its head: one fixture, one partition."""
+        """The grid, its partners and its head. A radio link does not join physical groups."""
         row = self.rows[key]
         return [row["grid"], *row["partners"], *self.heads_of.get(key, [])]
 
@@ -326,15 +327,25 @@ class Fixtures:
         return {key: [owners.get(grid) for grid in self.group(key)] for key in self.rows}
 
     def assign_partitions(self, timeout: float = 180) -> list[str]:
-        """key -> partition for every fixture that sits whole in one partition of its own; returns the
-        keys that never did (a fixture that shares or splits its partition cannot be moved alone)."""
+        """The laser partner is a separate physical group. Save and restart both units."""
         def assignment(final: bool = False):
-            result, shared = {}, {}
+            result, shared, groups = {}, {}, {}
             for key, places in self.layout().items():
-                if None not in places and len({place[1] for place in places}) == 1:
-                    result[key] = places[0][1]
-                    shared[places[0][1]] = shared.get(places[0][1], 0) + 1
-            result = {key: part for key, part in result.items() if shared[part] == 1}
+                if None in places or len({node for node, _ in places}) != 1:
+                    continue
+                units = {unit for _, unit in places}
+                if len(units) > 1 and key != "LaserAntenna":
+                    continue
+                result[key] = places[0][1]
+                groups[key] = units
+                for unit in units:
+                    shared[unit] = shared.get(unit, 0) + 1
+            self.units = groups
+            result = {
+                key: part
+                for key, part in result.items()
+                if all(shared[u] == 1 for u in groups[key])
+            }
             return result if final or len(result) == len(self.rows) else None
         self.partition = _poll(assignment, timeout, 5) or assignment(final=True)
         return sorted(set(self.rows) - set(self.partition))
@@ -512,23 +523,42 @@ def _light(bench, node: str, grid: int, light: int):
 
 
 def respawn_points(bench, fixtures: Fixtures, leg: str, snapshot: dict, keys: list[str] | None = None) -> None:
-    """A respawn block is offered cluster-wide from the node that holds it now (RespawnRegistryService)."""
+    """Each working room is listed once by its unit, wherever that unit is simulated."""
     keys = [key for key in (keys if keys is not None else fixtures.rows)
             if FAMILY.get(key) == "respawn" and snapshot.get(key, {}).get("block")]
     if not keys:
         return
-
+    rows = {}
     def converged():
         points = bench.cluster.node("wa-1", "/respawn-points").get("points") or []
-        rows = {key: [p for p in points if p.get("RespawnEntityId") == fixtures.rows[key]["block"]] for key in keys}
-        return rows if all(len(rows[key]) == 1 and rows[key][0].get("Origin") == snapshot[key]["node"] for key in keys) else None
-    rows = _poll(converged, 60, 3)
-    points = bench.cluster.node("wa-1", "/respawn-points").get("points") or []
+        owners = _all_partitions(bench)
+        for key in keys:
+            mine = [
+                p
+                for p in points
+                if p.get("RespawnEntityId") == fixtures.rows[key]["block"]
+            ]
+            unit = fixtures.partition.get(key)
+            rows[key] = (
+                len(mine) == 1
+                and mine[0].get("Origin") == f"unit:{unit}"
+                and mine[0].get("Working")
+                and owners.get(unit) == snapshot[key]["node"],
+                mine,
+            )
+        return all(ok for ok, _ in rows.values())
+    _poll(converged, 60, 3)
     for key in keys:
-        mine = [p for p in points if p.get("RespawnEntityId") == fixtures.rows[key]["block"]]
-        ok = rows is not None or (len(mine) == 1 and mine[0].get("Origin") == snapshot[key]["node"])
-        fixtures.note(key, leg, [] if ok else [f"respawn registry rows {[(p.get('Origin'), p.get('Working')) for p in mine]},"
-                                               f" block on {snapshot[key]['node']}"])
+        ok, mine = rows[key]
+        fixtures.note(
+            key,
+            leg,
+            (
+                []
+                if ok
+                else [f"respawn registry rows {mine}, block on {snapshot[key]['node']}"]
+            ),
+        )
 
 
 # -- the table ---------------------------------------------------------------------------------
@@ -572,6 +602,9 @@ def _setup(bench):
     wanted, skipped = in_scope(catalog)
     bench.start_cluster()
     bench.cluster.post("/automatic/pause")
+    bench.cluster.handover_config(
+        {"unit.idleSeconds": "3600", "dormant.enabled": "false"}
+    )
     owner = _identity(bench, "se1-0163-owner")
     answer = spawn(bench, [{"key": key, **row} for key, row in wanted.items()], owner)
     failed = {row["key"]: row["error"] for row in answer["failed"]}
@@ -584,10 +617,13 @@ def _setup(bench):
     links = link_fixtures(bench, fixtures)
     fixtures.heads(fixtures.snapshot(ob=False))
     unplaced = fixtures.assign_partitions()
-    bench.check("every fixture is in a partition of its own", not unplaced,
-                json.dumps({key: fixtures.layout()[key] for key in unplaced})[:600])
+    bench.check(
+        "every fixture has its own units",
+        not unplaced,
+        json.dumps({key: fixtures.layout()[key] for key in unplaced})[:600],
+    )
     for key in unplaced:
-        fixtures.note(key, "spawned", ["the fixture never settled into a partition of its own"])
+        fixtures.note(key, "spawned", ["the fixture never acquired its own units"])
     bench.exercised(blockTypes=len(fixtures.rows), grids=len(fixtures.grids), failedSpawns=len(failed))
     return catalog, skipped, fixtures, failed, links
 
@@ -618,7 +654,11 @@ def p3_blk_03(bench) -> None:
     catalog, skipped, fixtures, failed, links = _setup(bench)
     exercise(bench, fixtures, "spawned", fixtures.snapshot(), links)
     keys = sorted(fixtures.partition)
+    for unit in fixtures.units.get("LaserAntenna", set()):
+        _move_unit(bench, unit, "node-1")
     before = _save_and_restart(bench, fixtures, "restart", keys, "node-1")
+    for unit in fixtures.units.get("LaserAntenna", set()):
+        _move_unit(bench, unit, "node-1")
     _leg(bench, fixtures, "restart", before, links, keys)
     table(bench, catalog, fixtures, skipped, ["spawned", "restart"], failed)
 
@@ -627,12 +667,13 @@ def _save_and_restart(bench, fixtures: Fixtures, leg: str, keys: list[str], node
     """A save of every key's partition (that state is what the restart must bring back), then SIGKILL and a
     restart of ``node`` on its retained data root."""
     saved = _quiet_snapshot(bench, fixtures)
-    capture_units(bench, node, [fixtures.partition[key] for key in keys], timeout=180)
+    groups = {key: fixtures.units.get(key, {fixtures.partition[key]}) for key in keys}
+    partitions = {unit for group in groups.values() for unit in group}
+    capture_units(bench, node, sorted(partitions), timeout=180)
 
     bench.cluster.restart_node(node)
     bench.cluster.wait_ready(nodes=[node], serving=True, timeout=SERVER_TIMEOUT)
 
-    partitions = {fixtures.partition[key] for key in keys}
     def missing():
         live = {n: bench.node_units(n) for n in _regular_nodes(bench)}
         owners = _all_partitions(bench)
@@ -645,7 +686,7 @@ def _save_and_restart(bench, fixtures: Fixtures, leg: str, keys: list[str], node
     if not _poll(lambda: not missing(), 300, 5):
         absent = missing()
         for key in keys:
-            if fixtures.partition[key] in absent:
+            if groups[key] & absent:
                 fixtures.note(key, leg, ["unit not served again after the restart"])
     return saved
 

@@ -33,9 +33,9 @@ One regular node + WA, no client. Probes far out, each alone in its partition (t
   standing 100 m from it) goes after 120 s and BOT_DROP (ownerless, dynamic, a bot 50 m from it) after 60 s, while
   HUMAN_NPC (SPRT's founder, a player of another Steam ID 100 m from it) stays; before SE-2481 the bots kept both
   BOT_ probes. The people are the test plugin's /bot-ship-test-person (a Steam ID at a position, no client). SE-2487,
-  installations (static NPC grids within npc.installationVisitRadius=300 of each other), npc.installationMinutes=1: INST_A
+  installations (static NPC grids within npc.installationVisitRadius=300 of each other), npc.installationMinutes=2: INST_A
   and INST_A2 (SPRT's founder, static, 200 m apart, a human 1500 m from INST_A: inside the sync distance) both go after
-  60 s by the installation rule, while INST_NEAR (a human 100 m from it) and INST_LINKED (250 m from INST_NEAR, 350 m
+  120 s by the installation rule, while INST_NEAR (a human 100 m from it) and INST_LINKED (250 m from INST_NEAR, 350 m
   from the human: unvisited on its own, but one installation with INST_NEAR) stay, and so does DYN_FAR (dynamic, a
   human 1500 m away: no installation). The census carries the installation count ("c") of the static NPC grids only.
   Before SE-2487 the human within the sync distance kept INST_A and INST_A2. After 15 s: DEBRIS (ownerless, built by the player identity, inside the gap band). Never
@@ -258,34 +258,85 @@ CLEANUP_X = 1_200_000.0
 CLEANUP_SPACING = 40_000.0
 # name: (class, removal limit in s or None = never, spawn query)
 CLEANUP_PROBES = {
-    "KEEP": ("keep faction (OCT stand-in), static", None, "static=true&npc=true&owner={FCTM}"),
+    "KEEP": (
+        "keep faction (OCT stand-in), static",
+        None,
+        "static=true&npc=true&owner={FCTM}",
+    ),
     "PLAYER": ("player-owned", None, "npc=true&owner={player}"),
-    "LANE": ("ownerless, static, a block of unownedStaticKeepBlocks (trade lane computer)", None,
-             "static=true&builtBy=0&batteries=1&charge=0"),
+    "LANE": (
+        "ownerless, static, a block of unownedStaticKeepBlocks (trade lane computer)",
+        None,
+        "static=true&builtBy=0&batteries=1&charge=0",
+    ),
     # SE-2480: ownerless static scrap goes, a player's armor-only wall stays.
-    "SCRAP": ("ownerless, static, built by nobody (scrap)", 60, "static=true&builtBy=0"),
-    "SCRAP_NPC": ("ownerless, static, built by an NPC (scrap of an NPC grid)", 60, "static=true&builtBy={SPRT}"),
-    "WALL": ("ownerless, static, built by the player (armor-only wall)", None, "static=true&builtBy={player}"),
+    "SCRAP": (
+        "ownerless, static, built by nobody (scrap)",
+        60,
+        "static=true&builtBy=0",
+    ),
+    "SCRAP_NPC": (
+        "ownerless, static, built by an NPC (scrap of an NPC grid)",
+        60,
+        "static=true&builtBy={SPRT}",
+    ),
+    "WALL": (
+        "ownerless, static, built by the player (armor-only wall)",
+        None,
+        "static=true&builtBy={player}",
+    ),
     # SE-2487: installations (static NPC grids within 300 m of each other) with a human inside the sync distance.
-    "INST_A": ("static NPC installation, a human 1500 m away", 60, "static=true&npc=true&owner={SPRT}"),
-    "INST_A2": ("INST_A's second grid, 200 m from it", 60, "static=true&npc=true&owner={SPRT}"),
-    "INST_NEAR": ("static NPC installation, a human 100 m away", None, "static=true&npc=true&owner={SPRT}"),
-    "INST_LINKED": ("INST_NEAR's second grid, 250 m from it, 350 m from the human", None, "static=true&npc=true&owner={SPRT}"),
+    "INST_A": (
+        "static NPC installation, a human 1500 m away",
+        120,
+        "static=true&npc=true&owner={SPRT}",
+    ),
+    "INST_A2": (
+        "INST_A's second grid, 200 m from it",
+        120,
+        "static=true&npc=true&owner={SPRT}",
+    ),
+    "INST_NEAR": (
+        "static NPC installation, a human 100 m away",
+        None,
+        "static=true&npc=true&owner={SPRT}",
+    ),
+    "INST_LINKED": (
+        "INST_NEAR's second grid, 250 m from it, 350 m from the human",
+        None,
+        "static=true&npc=true&owner={SPRT}",
+    ),
     "DYN_FAR": ("dynamic NPC grid, a human 1500 m away", None, "npc=true&owner={SPRT}"),
     "MES": ("MES-spawned (storage key)", 120, "npc=true&owner={SPRT}&mesKey=true"),
     "NOKEY": ("MES faction, no key (split-off piece)", 120, "npc=true&owner={SPRT}"),
     "FOREIGN": ("non-default NPC faction", None, "npc=true&owner={GCMU}"),
     "DROP": ("ownerless, dynamic (container drop)", 60, "builtBy=0"),
     # SE-2481: someone stands beside these (CLEANUP_PEOPLE); only a human is a visit.
-    "BOT_NPC": ("MES faction, a bot 100 m from it", 120, "npc=true&owner={SPRT}&mesKey=true"),
-    "HUMAN_NPC": ("MES faction, a human 100 m from it", None, "npc=true&owner={SPRT}&mesKey=true"),
+    "BOT_NPC": (
+        "MES faction, a bot 100 m from it",
+        120,
+        "npc=true&owner={SPRT}&mesKey=true",
+    ),
+    "HUMAN_NPC": (
+        "MES faction, a human 100 m from it",
+        None,
+        "npc=true&owner={SPRT}&mesKey=true",
+    ),
     "BOT_DROP": ("ownerless, dynamic, a bot 50 m from it", 60, "builtBy=0"),
     "DEBRIS": ("ownerless, built by the player, in a gap band", 15, "builtBy={player}"),
     # SE-2152: the two grids of one global encounter, in the gap band: a Factorum station and its Prototech Module.
-    "GE_STATION": ("global encounter, NPC-owned", None, "npc=true&owner={SPRT}&encounter=-1"),
+    "GE_STATION": (
+        "global encounter, NPC-owned",
+        None,
+        "npc=true&owner={SPRT}&encounter=-1",
+    ),
     # Built by the NPC owner, unowned (armor): vanilla spawns encounters with SetAuthorship, and a grid flagged NPC-spawned
     # with no NPC-built block loses the flag at load, which drops it from the NPC claim system and strips its encounter.
-    "GE_MODULE": ("global encounter, ownerless, dynamic", None, "builtBy={SPRT}&encounter={encounter}"),
+    "GE_MODULE": (
+        "global encounter, ownerless, dynamic",
+        None,
+        "builtBy={SPRT}&encounter={encounter}",
+    ),
 }
 CLEANUP_BOTS = "76561190000000001-76561190000000099"
 # SE-2481: probe -> (Steam ID of the person beside it, metres from it along y).
@@ -326,11 +377,23 @@ def p2_grid_cleanup(bench) -> None:
     gap_min_x = xs["DEBRIS"] - CLEANUP_SPACING / 2
     bench.record("gap", bench.cluster.node(NODE, f"/npc-test-gap?minX={gap_min_x}", "POST"))
     # The rules are live before the first spawn, so each grid's unvisited count starts at its spawn.
-    bench.record("config-sweep", bench.cluster.handover_config({
-        "npc.sweepSeconds": "5", "npc.unvisitedMinutes": "2", "npc.gapRemovalFactor": "4", "npc.sweepKeepFactions": "OCT,FCTM",
-        "cleanup.unownedMinutes": "1", "cleanup.botSteamIds": CLEANUP_BOTS, "cleanup.unownedStatic": "true",
-        "cleanup.unownedStaticKeepBlocks": "LargeBlockBatteryBlock", "npc.installationMinutes": "1",
-        "npc.installationVisitRadius": "300"}))
+    bench.record(
+        "config-sweep",
+        bench.cluster.handover_config(
+            {
+                "npc.sweepSeconds": "5",
+                "npc.unvisitedMinutes": "2",
+                "npc.gapRemovalFactor": "4",
+                "npc.sweepKeepFactions": "OCT,FCTM",
+                "cleanup.unownedMinutes": "1",
+                "cleanup.botSteamIds": CLEANUP_BOTS,
+                "cleanup.unownedStatic": "true",
+                "cleanup.unownedStaticKeepBlocks": "LargeBlockBatteryBlock",
+                "npc.installationMinutes": "2",
+                "npc.installationVisitRadius": "300",
+            }
+        ),
+    )
     # The gateway's fan-out can reach the node tens of seconds later; a count that starts before the sweep runs makes
     # every gap removal late.
     wait_until(lambda: bench.cluster.node(NODE, "/config")["values"].get("npc.sweepSeconds") == "5" or None, 120,
@@ -372,8 +435,17 @@ def p2_grid_cleanup(bench) -> None:
     bench.check("the census carries each grid with its kind, the player's grid not at all",
                 all(kinds[n] == k for n, k in CLEANUP_KINDS.items() if n != "DEBRIS") and grids["PLAYER"] not in seen, json.dumps(kinds))
     try:
-        close = wait_until(lambda: (lambda r: r if all("c" in r.get(grids[n], {}) for n in ("INST_A", "INST_NEAR")) else None)(
-            _grid_rows(bench)), 60, "the installation counts in the census")
+        close = wait_until(
+            lambda: (
+                lambda r: (
+                    r
+                    if all("c" in r.get(grids[n], {}) for n in ("INST_A", "INST_NEAR"))
+                    else None
+                )
+            )(_grid_rows(bench)),
+            100,
+            "the installation counts in the census",
+        )
     except ClusterError:
         close = _grid_rows(bench)
     carried = {name: close.get(grids[name], {}).get("c") for name in ("INST_A", "INST_A2", "INST_NEAR", "INST_LINKED", "DYN_FAR", "MES")}

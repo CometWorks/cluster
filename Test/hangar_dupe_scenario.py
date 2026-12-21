@@ -49,6 +49,7 @@ from scenarios_core import (
     _lines,
     _partitions,
     _character_rows,
+    _enter_nearest_cockpit,
     _owners,
     _offline_grids,
 )  # noqa: E402
@@ -185,8 +186,22 @@ def run(bench) -> None:
         if case == "seated":
             api.character_teleport(*spot)
             # A ship with seats, and the player in one of them when the store closes it
-            probe = cluster.node(SOURCE, f"/rich-test-spawn?kind=lounge&x={spot[0] + 30}&y=0&z=0", "POST")["grids"][0]
-            cluster.node(SOURCE, f"/rich-test-act?grid={probe['grid']}&action=seat&target={character}", "POST")
+            probe = cluster.node(
+                SOURCE, f"/rich-test-spawn?kind=lounge&x={spot[0] + 6}&y=0&z=0", "POST"
+            )["grids"][0]
+            wait_until(
+                lambda: any(
+                    block["gridId"] == probe["grid"]
+                    for block in api.find_nearby_blocks(
+                        block_type="Cockpit", max_distance=10
+                    )
+                ),
+                60,
+                "the client to receive the lounge before taking a seat",
+            )
+            seat = _enter_nearest_cockpit(bench, api)
+            if seat["gridId"] != probe["grid"]:
+                raise ClusterError(f"Seated on the wrong grid: {seat}")
         else:
             probe = cluster.node(SOURCE, f"/trash-test-spawn?x={spot[0] + 30}&y=0&z=0&static=false&blocks=27", "POST")
         grid, name = int(probe["grid"]), probe["name"]
@@ -262,6 +277,7 @@ def run(bench) -> None:
     watch("left", partitions, SETTLE)
 
     # -- absorbed ----------------------------------------------------------------------------------
+    cluster.seed_sources(next(n for n in cluster.config.nodes if n.node_id == TARGET))
     cluster.start_node(TARGET)
     cluster.wait_ready(nodes=[TARGET], serving=True)
     bench.record("close", cluster.post(

@@ -178,6 +178,9 @@ def p3_plr_01(bench) -> None:
             record["waProfiles"] = {"error": str(error)[:200]}
 
         # -- leg 1: the node rotates out from under a connected client --
+        bench.cluster.seed_sources(
+            next(n for n in bench.cluster.config.nodes if n.node_id == "node-2")
+        )
         bench.cluster.start_node("node-2")
         bench.cluster.wait_ready(nodes=["node-2"])
         record["copiesBeforeKill"] = {"node-1": wait_for_offsite_copy(bench, "node-1")}
@@ -194,6 +197,9 @@ def p3_plr_01(bench) -> None:
                     admin_state_ok(record["rotated"]["node"]), json.dumps(record["rotated"]["node"].get("row")))
 
         # -- leg 2: a relog onto a node that has never hosted this player --
+        bench.cluster.seed_sources(
+            next(n for n in bench.cluster.config.nodes if n.node_id == "node-3")
+        )
         bench.cluster.start_node("node-3")
         bench.cluster.wait_ready(nodes=["node-3"])
         record["copiesBeforeKill"]["node-2"] = wait_for_offsite_copy(bench, "node-2")
