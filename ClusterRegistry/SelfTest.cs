@@ -271,6 +271,7 @@ internal static partial class SelfTest
         ("convert-unit-grid-lists", TestConvertedUnitGridLists),
         ("node-report-legacy-rows", TestNodeReportLegacyRows),
         ("admin-character-reset", TestAdminCharacterReset),
+        ("admin-units-characters", TestAdminUnitsCharacters),
         ("json-streaming", TestJsonStreaming),
         ("json-keepalive-latency", TestJsonKeepAliveLatency),
         ("http-nodelay-latency", TestHttpNoDelayLatency),
