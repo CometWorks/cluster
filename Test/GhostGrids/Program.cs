@@ -615,5 +615,22 @@ foreach (
     );
 }
 
+// SE-2939 gap 12: a unit keeps its node out of dormancy; a node left with ghosts only may sleep again.
+{
+    var unit = new UnitNodeState(8);
+    bool ghost = !unit.KeepsNodeAwake;
+    unit.OnDecision(1, "one", "one", true);
+    bool owner = unit.KeepsNodeAwake;
+    unit.OnDecision(2, "two", "one", true);
+    bool dropped = !unit.KeepsNodeAwake;
+    var shadow = new UnitNodeState(9) { Role = UnitNodeState.Shadow };
+    var parked = new UnitNodeState(10) { Role = UnitNodeState.Parked };
+    Check(
+        "a ghost lets the node sleep; an owned, shadowed or parked unit keeps it awake; dropped, it may sleep again",
+        ghost && owner && dropped && shadow.KeepsNodeAwake && parked.KeepsNodeAwake,
+        $"{ghost} {owner} {dropped}"
+    );
+}
+
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");
 return failed == 0 ? 0 : 1;
