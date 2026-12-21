@@ -2178,8 +2178,8 @@ internal sealed partial class GatewayRegistry : IDisposable
     ///
     /// The oldest-registered spare on the dead node's host goes first (the warmest, as the rotator's activate_spare picks), and
     /// the dead node with the most partitions gets it when two die at once and spares run short; the
-    /// rest recover the old way. Nothing is promoted during a cluster shutdown. Caller holds _lock and
-    /// persists.
+    /// rest recover the old way. Nothing is promoted during a cluster shutdown. SE-2943: a dead node that held units or
+    /// bodies and no partition is replaced too, last. Caller holds _lock and persists.
     /// </summary>
     private void PromoteSparesForDeadNodes(
         HashSet<(string Node, long Epoch)> dead,
@@ -2320,7 +2320,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                 ["reason"] = "restarted",
             }
         );
-        if (owned.Length == 0)
+        // SE-2943: units and bodies count as partitions do; an incarnation that held nothing restarts serving.
+        if (owned.Length == 0 && !WorkingNodes().Contains(new(old.Node, old.Epoch)))
             return;
         foreach (PartitionOwnership owner in owned)
         {
@@ -2617,6 +2618,12 @@ internal sealed partial class GatewayRegistry : IDisposable
                         lostByDeadNode.GetValueOrDefault(deadNode)?.Length ?? 0,
                         now
                     );
+            // SE-2943: a dead regular node that held units or bodies is replaced as one that held partitions; with
+            // partitions off it holds no partition. ReconcileUnits below may give its units to the promoted spare.
+            HashSet<UnitNode> working = WorkingNodes();
+            foreach ((string deadNode, long deadEpoch) in dead)
+                if (working.Contains(new(deadNode, deadEpoch)))
+                    lostByDeadNode.TryAdd(deadNode, []);
             PromoteSparesForDeadNodes(dead, lostByDeadNode, now);
             PruneSpareRecoveries(now);
             int reaped = ReapUnrecoverable(now);

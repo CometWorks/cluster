@@ -728,6 +728,9 @@ as the lost owner, fewest units, name. A region whose last node is gone hands it
 While a region's link is down its nodes keep their leases for the hold window (`LinkLossHeld`), and `ReconcileUnits`
 leaves their units alone. The Registry refuses grants into or out of a held node and loads onto one, and placement
 leaves its units be. Once the window runs out the node is Dead, and its units are reassigned from their saves as above.
+A hot spare replaces a dead node that held units or bodies, before its units are reassigned, so they may land on the
+spare (the promotion was keyed on the dead node's partitions, so with partitions off it never ran). Node control or a
+managed deployment then starts a new spare. Self-test: `spare-promotion-units`.
 Self-tests: `unit-control-switch`, `unit-control-reassign`, `unit-control-closed-previous`, `unit-control-link-hold`,
 `unit-control-drain`, `unit-control-region`, `unit-save-link-loss`.
 
