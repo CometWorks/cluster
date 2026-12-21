@@ -1,9 +1,10 @@
 namespace ClusterRegistry;
 
 /// <summary>
-/// P2-REC-04, <c>POST /registry/rebuild</c>: a lost registry gets its global saves and voxel catalog back from the
-/// headers scanned off the surviving node roots (<c>MagnetarWorld catalog-scan</c>). SE-2946: partition saves and
-/// partition rows are no longer rebuilt.
+/// <c>POST /registry/rebuild</c>: a lost registry gets its global saves and voxel catalog back from the headers scanned
+/// off the surviving node roots (<c>MagnetarWorld catalog-scan</c>). The units come back before it, from the hosts'
+/// copies (<c>--import-unit-copies</c>, SE-2942); P2-UNIT-REBUILD runs both. Partition saves and partition rows are not
+/// rebuilt (SE-2946).
 /// </summary>
 internal sealed partial class GatewayRegistry
 {
@@ -11,11 +12,10 @@ internal sealed partial class GatewayRegistry
     {
         lock (_lock)
         {
-            // P2-REC-04: reconstruct a lost registry's global saves and voxel catalog from the headers scanned off the
-            // surviving node roots. Only an empty registry may be rebuilt: a populated one is authoritative.
+            // Only a registry without nodes, global saves or a voxel catalog may be rebuilt: a populated one is
+            // authoritative. Its units are allowed, since --import-unit-copies puts them in first.
             if (
                 _state.Nodes.Count != 0
-                || _state.Units.Count != 0
                 || _state.GlobalSaves.Count != 0
                 || _state.VoxelBases.Count != 0
                 || _state.VoxelJournals.Count != 0

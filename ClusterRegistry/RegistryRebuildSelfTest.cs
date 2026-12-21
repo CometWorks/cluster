@@ -1,8 +1,8 @@
 namespace ClusterRegistry;
 
-/// <summary>P2-REC-04 (RegistryRebuild.cs): an empty registry gets the scanned global saves and voxel catalog back, a
-/// copy found on two roots becomes two locations, the entity-range floor holds, partition save headers are ignored and a
-/// populated registry refuses.</summary>
+/// <summary>RegistryRebuild.cs: an empty registry gets the scanned global saves and voxel catalog back, a copy found on
+/// two roots becomes two locations, the entity-range floor holds, partition save headers are ignored and a populated
+/// registry refuses. A registry with the imported units only is rebuilt too (TestUnitIndexRebuild).</summary>
 internal static partial class SelfTest
 {
     private static void TestRegistryRebuild()

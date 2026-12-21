@@ -981,6 +981,26 @@ internal static partial class SelfTest
                     && JsonSerializer.Serialize(restored.AccountingSun(clockEpoch, 25, 75)) == sun,
                 "the accounting clock and its sun history come back"
             );
+            // The documented recovery imports the units first and then rebuilds the global saves and the voxel
+            // catalog (POST /registry/rebuild) on the Gateway, which has no node yet.
+            string rebuilt = Path.Combine(root, "rebuilt");
+            Directory.CreateDirectory(rebuilt);
+            DurabilityAssert(
+                GatewayRegistry.ImportUnitCopies([rebuilt, copies]) == 0,
+                "a second import for the catalog rebuild"
+            );
+            using (var catalog = new GatewayRegistry(rebuilt, Admission))
+                DurabilityAssert(
+                    catalog.RebuildCatalog(
+                        new RebuildRequest(
+                            null,
+                            [new(3, 2, SaveKind.Periodic, 100, "g", 7, "wa/global-3-2.mps", "wa")]
+                        )
+                    )
+                        is { GlobalSaves: 1 }
+                        && catalog.UnitOwner(F) != null,
+                    "the global saves come back into the registry the unit copies rebuilt"
+                );
             restored.ExpireLeases();
             NodeRegistration authority = restored.RegisterNode(
                 Join("wa", "wa", Guid.NewGuid()) with
