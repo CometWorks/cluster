@@ -38,16 +38,7 @@ from scenarios_planet import _earthlike, _hash, _node, _query, _require, _try, p
 NODES = ("node-1", "node-2")
 PIT = 24
 DEPTH = 20
-APPEND_DELAY_MS = int(os.environ.get("SE2263_APPEND_DELAY_MS", "4000"))
 WATCH_S = float(os.environ.get("SE2263_WATCH_S", "8"))
-# Directions from the planet's center, one fresh pit per leg.
-# (name, voxel.fenceSeconds, World Authority append delay ms, direction)
-LEGS = (
-    ("off", "0", APPEND_DELAY_MS, (1.0, 0.25, 0.0)),
-    ("on", "5", APPEND_DELAY_MS, (0.0, 0.25, 1.0)),
-    ("steady", "5", 0, (-1.0, 0.25, 0.0)),
-)
-STEADY_WAIT_MS = 2000
 FENCE = re.compile(r"voxel_fence transfer=\S+ partition=(\d+) .*waited_ms=(\d+) met=(True|False)")
 
 
@@ -137,72 +128,6 @@ def _leg(bench, storage: str, name: str, seconds: str, delay_ms: int, direction)
     return result
 
 
-def p2_vox_fence(bench) -> None:
-    planet_template(bench)
-    bench.start_cluster(nodes=["wa-1", *NODES])
-    bench.cluster.post("/automatic/pause")
-    for node in NODES:
-        _put_config(bench, node, {"offline.enabled": "false"})
-    selftest = _try(lambda: node_self_test(bench, "fast-motion-tracker"), {}) or {}
-    bench.check(
-        "node self-test `fast-motion-tracker` passes (the fence in the handover map)",
-        bool(selftest.get("ok")),
-        json.dumps(selftest)[:400],
-    )
-    storage, _, _ = _earthlike(bench)
-    results = {leg[0]: _leg(bench, storage, *leg) for leg in LEGS}
-
-    off, on = results["off"], results["on"]
-    inside = off["cutToCommitS"] * 1000 < APPEND_DELAY_MS
-    bench.check(
-        "off: the handover committed inside the World Authority's append delay",
-        inside,
-        json.dumps({"cutToCommitS": off["cutToCommitS"], "delayMs": APPEND_DELAY_MS}),
-    )
-    bench.check(
-        "off: node-2 thawed the ship in uncut rock (the race this fixes)",
-        off["node2AtCommit"] == off["pristine"],
-        json.dumps({k: off[k] for k in ("node2AtCommit", "pristine", "cut")}),
-    )
-    bench.check(
-        "on: node-2 held the pit when the handover committed",
-        on["node2AtCommit"] == on["cut"],
-        json.dumps({k: on[k] for k in ("node2AtCommit", "pristine", "cut")}),
-    )
-    met = [FENCE.search(line) for line in on["fence"]]
-    bench.check(
-        "on: node-2 logged the fence met after waiting for the cut",
-        bool(met) and met[-1].group(3) == "True" and int(met[-1].group(2)) > 0,
-        json.dumps(on["fence"])[:400],
-    )
-    bench.check(
-        "on: the ship stayed in the pit (moved under 5 m)",
-        on["maxMovedM"] is not None and on["maxMovedM"] < 5,
-        json.dumps(on["track"])[:600],
-    )
-    steady = results["steady"]
-    waited = [FENCE.search(line) for line in steady["fence"]]
-    bench.check(
-        f"steady: without a lagging World Authority the fence is met within {STEADY_WAIT_MS} ms and node-2 holds the pit",
-        bool(waited)
-        and waited[-1].group(3) == "True"
-        and int(waited[-1].group(2)) < STEADY_WAIT_MS
-        and steady["node2AtCommit"] == steady["cut"],
-        json.dumps({"fence": steady["fence"], "handoverS": steady["handoverS"]})[:400],
-    )
-    bench.check("every leg: node-2 ends with the pit", all(result["converged"] for result in results.values()), "")
-    bench.exercised(
-        offMovedM=off["maxMovedM"],
-        onMovedM=on["maxMovedM"],
-        offCutToCommitS=off["cutToCommitS"],
-        onCutToCommitS=on["cutToCommitS"],
-        onHandoverS=on["handoverS"],
-        offHandoverS=off["handoverS"],
-        steadyHandoverS=steady["handoverS"],
-        steadyFence=steady["fence"][-1:] if steady["fence"] else [],
-    )
-
-
 def p2_vox_recovery(bench) -> None:
     """Kill a source with an append in flight. Its saved grid must reappear with the cut."""
     from scenarios_core import _wait_line
@@ -269,11 +194,6 @@ SCENARIOS_VOXEL_FENCE = {
     "P2-VOX-RECOVERY": (
         p2_vox_recovery,
         "Hold a recovered grid until the replica applies the dead node's last cut at the World Authority",
-        "2",
-    ),
-    "P2-VOX-FENCE": (
-        p2_vox_fence,
-        "SE-2263: a grid handed over right after its node cut the planet around it is thawed on the target only once the target holds the cut",
         "2",
     ),
 }

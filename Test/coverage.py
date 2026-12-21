@@ -35,6 +35,30 @@ RETIRED: dict[str, str] = {
                       "runs one release package. Its one earned red is run 20260929-090354Z. Retired 2026-10-02.",
 }
 
+# SE-2946 deleted the partitions: the cluster runs on units only (Docs/GhostGrids.md), and the scenarios that drove
+# partition handovers, membership, recovery, lineage, offline partitions and the balancer went with them.
+_PARTITIONS_GONE = "SE-2946: the cluster has no partitions any more (units only, Docs/GhostGrids.md); "
+RETIRED.update({
+    **{scenario: _PARTITIONS_GONE + "it handed partitions between nodes. Unit flips are P2-UNIT-FLIP, character "
+       "flips P2-CHAR-UNITS. Retired 2026-12-21."
+       for scenario in ("P1-CHR-02", "P1-CHR-04", "P1-HND-01", "P1-HND-02", "P1-HND-03", "P1-HND-04", "P1-HND-05",
+                        "P1-SAV-06", "P3-BLK-01", "P3-CLU-01", "P3-CLU-02", "P3-CST-01", "P3-HND-01", "P3-HND-02",
+                        "P3-HND-03")},
+    **{scenario: _PARTITIONS_GONE + "it checked partition membership (flood fill, merge and split). Units are "
+       "P2-UNIT-LIFECYCLE. Retired 2026-12-21."
+       for scenario in ("P1-MEM-01", "P1-MEM-02", "P1-MEM-03", "P1-MEM-04", "P1-MEM-05", "P1-SAV-07", "P2-SAV-01a")},
+    **{scenario: _PARTITIONS_GONE + "it recovered, rolled back, quarantined or rebuilt partition saves. Unit saves "
+       "are P2-UNIT-DURABLE. Retired 2026-12-21."
+       for scenario in ("P1-REC-01", "P1-SAV-01", "P1-SAV-05", "P2-REC-02", "P2-REC-03", "P2-REC-04")},
+    **{scenario: _PARTITIONS_GONE + "it drove offline partitions. Offline units are in P2-UNIT-FLIP. "
+       "Retired 2026-12-21."
+       for scenario in ("P2-OFF-CALL-CONFLICT", "P2-OFF-CALL-DENY", "P2-OFF-CALL-IGC", "P2-OFF-CALL-LASER",
+                        "P2-OFF-CALL-RATE", "P2-OFF-CALL-RC", "P2-OFF-CALL-TERMINAL", "P3-BLK-02", "T-OC-07",
+                        "T-OC-08", "T-OC-09", "T-OC-10", "T-OC-11", "T-OC-12", "T-OC-13")},
+    "P1-BAL-01": _PARTITIONS_GONE + "the partition balancer is gone. Unit placement is P2-UNIT-FLIP's "
+                 "placement cases. Retired 2026-12-21.",
+})
+
 # Plan gaps: the plan asks for something no working copy provides (a fixture, a mod, a Phase 5
 # baseline), or the deployment has no such failure mode. Fixed text; no host changes them.
 PLAN_GAPS: dict[str, str] = {

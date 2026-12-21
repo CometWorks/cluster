@@ -227,14 +227,6 @@ def p1_server_details(bench) -> None:
     bench.exercised(mod=PROBE_ID, steam=config.steam_listen, rules=len(rules))
 
 
-def p1_mod_storage_00(bench) -> None:
-    """Tier 1: the handover gate's normalisation self-test, incl. the mod storage key (w33 2026-09-29):
-    a mod storage component keyed by its base type on the source and by its own type after the import is
-    no residual; changed storage data still is."""
-    from scenarios_ext import assert_node_sections
-    assert_node_sections(bench, "round-trip normalisation incl. the mod storage key", "round-trip-normalize")
-
-
 # T-0242 (#260): mod classification, placement and the per-mod load record. Three probe mods with made-up
 # Workshop ids, staged like the T-0290 probe, and an admin placement file in every process's Mods folder.
 COMPAT_PROBES = {
@@ -712,7 +704,6 @@ def p2_mod_v1(bench) -> None:
 
 
 SCENARIOS_MODS = {
-    "P1-MOD-STORAGE-00": (p1_mod_storage_00, "T-0290: handover gate - mod storage key base/own type is no residual, data is", "1"),
     "P1-MOD-LOCAL": (p1_mod_local, "T-0290: world mods load from each process's staged folder, no download", "3"),
     "P1-MOD-LOCAL-RED": (p1_mod_local_red, "T-0290: a process whose mod folder is missing fails its load, no download", "3"),
     "P1-MOD-COMPAT": (p1_mod_compat, "T-0242: per-mod class/placement record on every process, WA-only skip, overrides, write counters", "3"),

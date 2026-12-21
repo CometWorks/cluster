@@ -49,10 +49,11 @@ from scenarios_blocks import _identity
 from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _handover_url, _lines, _nodes, _partitions
 from scenarios_ext import _wait_arrival, _wait_partition
 from scenarios_recovery import RECOVERY_TIMEOUT
-from scenarios_redeliver import CLIENT2_ID, CLIENT2_PORT
 from scenarios_wa_ops import _poll, _require, _try, _wa_failover
 
 REGULAR = ("node-1", "node-2")
+#: The second client of the two-client scenario.
+CLIENT2_ID, CLIENT2_PORT = 1234567891, 24160
 #: Rewards and collaterals of the contracts, small enough that no balance runs out.
 REWARD, COLLATERAL = 1000, 200
 FUNDS = 100000

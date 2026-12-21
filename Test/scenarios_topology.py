@@ -39,12 +39,6 @@ from scenarios_offline import _put_config
 
 #: SERVER_TIMEOUT of the shell lanes: a (re)started node reaches "Game ready" within this.
 SERVER_TIMEOUT = 300
-#: The to-proximity fixture's target ship (ship_b's grid) and the client ship it is positioned
-#: relative to in the SAV-07 choreography.
-TARGET_GRID = 128014564749527617
-CLIENT_SHIP_GRID = 128014564749527614
-#: D, the cross-node distance the §7.1 co-location must beat.
-SYNC_DISTANCE = 3000
 #: P2-CON-01 concealment on the regular nodes only (the WA loads no entities). A short grace keeps
 #: the reconcealment cycles inside the scenario budget. Pre-wake 3500: the camera-view leg needs a
 #: demand position outside the 3000 m intra-node merge reach yet inside the pre-wake margin; every
@@ -78,10 +72,6 @@ def _poll(predicate, timeout: float, interval: float = 1.0):
         return None
 
 
-def _sphere_gap(a: dict, b: dict) -> float:
-    return math.dist((a["x"], a["y"], a["z"]), (b["x"], b["y"], b["z"])) - a["radius"] - b["radius"]
-
-
 def _clients(partition: dict) -> list:
     return partition.get("clients") or []
 
@@ -91,23 +81,6 @@ def _field(row: dict, name: str):
     if not isinstance(row, dict):
         return None
     return next((value for key, value in row.items() if key.lower() == name.lower()), None)
-
-
-def _enter_cockpit(bench, api, max_distance: float = 15) -> dict:
-    """scenarios_core._enter_nearest_cockpit with the shell lane's 15 m search radius (the core
-    helper searches 10 m)."""
-    cockpit = next(iter(api.find_nearby_blocks(block_type="Cockpit", max_distance=max_distance, limit=1)), None)
-    _require(bench, "the cockpit-ready barrier found a cockpit", cockpit is not None)
-    x, y, z = cockpit["worldPosition"]
-    bench.record("cockpit-move", api.character_move_to(x, y, z, speed="walk", timeout=30))
-    for _ in range(5):
-        api.character_look_at(x, y, z)
-        api.character_use()
-        if _poll(lambda: (_character(api) or {}).get("state") == "sitting", 8):
-            break
-    state = (_character(api) or {}).get("state")
-    _require(bench, "the cockpit-ready barrier was reached (client seated)", state == "sitting", f"state={state}")
-    return cockpit
 
 
 def _start_client(bench):
@@ -120,272 +93,6 @@ def _start_client(bench):
 
 
 # -- P1-HND-02 / P1-SAV-07 ------------------------------------------------------------------
-
-
-def _proximity(bench, lineage: bool) -> None:
-    api = _join(bench)
-    node1_report = bench.cluster.node("node-1", "/partitions")
-    node2_report = bench.cluster.node("node-2", "/partitions")
-    ship_a = next((p for p in node1_report["partitions"]
-                   if p.get("anchored") is False and -1000 < p["sphere"]["z"] < 1000), None)
-    ship_b = next((p for p in node2_report["partitions"]
-                   if p.get("anchored") is False and -6000 < p["sphere"]["z"] < -4000), None)
-    bench.record("proximity-initial", {"node1": node1_report, "node2": node2_report})
-    _require(bench, "the proximity fixture produced two movable ships on opposite nodes",
-             ship_a is not None and ship_b is not None)
-    a, b = ship_a["id"], ship_b["id"]
-    owners = _owners(bench)
-    _require(bench, "the proximity ships have different initial ownership",
-             any(r["Partition"] == a and r["Node"] == "node-1" for r in owners)
-             and any(r["Partition"] == b and r["Node"] == "node-2" for r in owners), json.dumps(owners)[:300])
-    initial_gap = _sphere_gap(ship_a["sphere"], ship_b["sphere"])
-    _require(bench, "the initial raw ship gap is above 4000 m", initial_gap > 4000, f"{initial_gap:.1f} m")
-    print(f"  initial ownership ship {a}=node-1 ship {b}=node-2 raw-gap={initial_gap:.1f} m")
-
-    _enter_cockpit(bench, api)
-    integrity_url = f"/block-integrity?grid={TARGET_GRID}&x=0&y=0&z=2"
-    before_integrity = bench.cluster.node("node-2", integrity_url)
-    _require(bench, "the target block integrity is available before co-location",
-             before_integrity.get("exists") and before_integrity.get("integrity") is not None,
-             json.dumps(before_integrity))
-    before_integrity = before_integrity["integrity"]
-
-    gaps = bench.dir / "proximity-gaps.jsonl"
-    gaps.write_text("")
-    bench.result.artifacts.append(gaps.name)
-    trigger_pattern = rf"Automatic partition handover triggered for {b}, .*direction target->source"
-    api.set_input_state(keys=["W"], mode="override")
-    try:
-        triggered = False
-        for _ in range(HANDOVER_TIMEOUT):
-            source = _try(lambda: _partitions(bench, "node-1"))
-            destination = _try(lambda: _partitions(bench, "node-2"))
-            if source is None or destination is None:
-                time.sleep(1)
-                continue
-            x = next((p for p in source if p["id"] == a), None)
-            y = next((p for p in destination if p["id"] == b), None)
-            raw = None
-            if x and y:
-                raw = _sphere_gap(x["sphere"], y["sphere"])
-                sample = {"rawGap": raw,
-                          "envelopeGap": raw - min(x["maxMemberSpeed"], 100) * 5 - min(y["maxMemberSpeed"], 100) * 5,
-                          "sourceSpeed": x["maxMemberSpeed"], "targetSpeed": y["maxMemberSpeed"]}
-                with gaps.open("a") as stream:
-                    stream.write(json.dumps(sample) + "\n")
-            if _lines(bench, "gateway", trigger_pattern):
-                triggered = True
-                break
-            if raw is not None:
-                _require(bench, "the raw cross-node gap never reached D before the handover", raw > SYNC_DISTANCE,
-                         f"{raw:.1f} m")
-            time.sleep(1)
-        # 7.1 direction: both ships are unanchored and only ship_a carries a client, so the
-        # clientless ship_b is PULLED to node-1 - the client never switches backends.
-        _require(bench, "the proximity envelope triggered the 7.1 reverse pull", triggered)
-        trigger = _lines(bench, "gateway", rf"Automatic partition handover triggered for {b}\b")[-1]
-        trigger_gap = float(re.search(r"raw gap ([0-9.-]+)m", trigger).group(1))
-        bench.check("the handover triggered before the raw gap reached D", trigger_gap > SYNC_DISTANCE,
-                    f"{trigger_gap} m")
-        _wait_line(bench, "gateway", r"state=committed")
-        _wait_line(bench, "node-1", r"topology Merge committed")
-        bench.check("node-1 committed the atomic local merge", True)
-        node2 = _nodes(bench)["node-2"]
-        bench.check("the client never switched backends during the 7.1 reverse pull",
-                    not _lines(bench, "gateway", rf"Connected backend {re.escape(node2.backend)} as client {CLIENT_ID}"))
-        if lineage:
-            api.clear_input_state()
-            _save_lineage(bench, api)
-            return
-
-        battery = _poll(lambda: next((block for block in api.find_nearby_blocks(
-            block_type="BatteryBlock", max_distance=250, limit=10) if block.get("gridId") == TARGET_GRID), None),
-            HANDOVER_TIMEOUT)
-    finally:
-        api.clear_input_state()
-    _require(bench, "the target ship entered the exact client view after the handover", battery is not None)
-    gun = next(iter(api.find_nearby_blocks(block_type="LargeGatlingTurret", max_distance=50, limit=1)), None)
-    _require(bench, "a functional gatling gun is available after the handover", gun is not None)
-    shot = _grid_ops(api, {"sets": [{"type": "action", "gridId": gun["gridId"], "min": gun["min"],
-                                     "actionId": "ShootOnce"}]})
-    bench.record("shoot-once", shot)
-    _require(bench, "the gatling ShootOnce action succeeds", bool(shot["sets"][0].get("success")), json.dumps(shot)[:300])
-    after_integrity = before_integrity
-
-    def damaged():
-        nonlocal after_integrity
-        row = bench.cluster.node("node-1", integrity_url)
-        after_integrity = row["integrity"] if row.get("exists") else 0
-        return after_integrity < before_integrity
-
-    _poll(damaged, 20)
-    bench.check("the target block integrity decreased after the weapon action", after_integrity < before_integrity,
-                f"{before_integrity} -> {after_integrity}")
-    bench.check("the client character survived the proximity handover and fight", _character(api) is not None)
-    bench.screenshot(CLIENT_ID, "99-after")
-    bench.exercised(shipA=a, shipB=b, initialGap=round(initial_gap, 1), triggerGap=trigger_gap,
-                    integrity=[before_integrity, after_integrity])
-
-
-def _save_lineage(bench, api) -> None:
-    """P1-SAV-07: split/merge lineage, GC-stable cover, crash, exactly-once recovery."""
-    bench.cluster.post("/pause")
-    # The shell lane predates the load balancer (T-0141). A balance migration of a split output
-    # captures behind the 60 s write delay below and holds node-1's game thread for 30 s, so the
-    # deterministic merge never runs (bench run 20260917-031742Z). Splits and merges are node-local
-    # and keep running; only the Gateway's automatic moves stop.
-    bench.cluster.post("/automatic/pause")
-    merges = [row for row in bench.cluster.get("/registry/lineage") if row.get("Kind") in (1, "Merge")]
-    _require(bench, "the SAV-07 merged client partition is available", bool(merges))
-    merged = merges[-1]["Outputs"][0]["Partition"]
-    # The 7.1 reverse pull leaves the merged client partition on NODE 1 - the whole SAV-07
-    # choreography runs there and recovery lands on node 2.
-    for _ in range(3):
-        _poll(lambda: any(row["partition"] == merged and row.get("pending") is False
-                          for row in bench.cluster.node("node-1", "/save-status")["partitions"]), HANDOVER_TIMEOUT)
-        bench.cluster.node("node-1", f"/save-capture?partition={merged}", method="POST")
-    parent = {}
-
-    def three_saves():
-        nonlocal parent
-        parent = bench.cluster.get(f"/registry/saves/newest?partition={merged}")
-        return parent["SaveId"]["Sequence"] >= 3
-
-    _poll(three_saves, HANDOVER_TIMEOUT)
-    bench.record("sav07-parent-save", parent)
-    parent_verify = _world_tool("verify-mps", parent["Locations"][0])
-    bench.record("sav07-parent-verify", parent_verify)
-    expected = sorted(parent_verify["entityIds"])
-    bench.cluster.node("node-1", "/save-test?simRatio=actual&writeDelayMs=60000", method="POST")
-    # T-0319: the default split distance is 4 x D (12 km); this lane moves the target 6 km and is about
-    # lineage, not the distance - pin the pre-T-0319 5000 m on node-1 before the deterministic split.
-    bench.record("sav07-config", _put_config(bench, "node-1", {"partition.splitDistance": "5000"}))
-    bench.cluster.node("node-1", f"/test-position?entity={TARGET_GRID}&relativeTo={CLIENT_SHIP_GRID}&z=6000",
-                       method="POST")
-
-    def split_of_merged():
-        splits = [row for row in bench.cluster.get("/registry/lineage") if row.get("Kind") in (0, "Split")]
-        return splits[-1] if splits and splits[-1]["Inputs"][0]["Partition"] == merged else None
-
-    split = _poll(split_of_merged, HANDOVER_TIMEOUT)
-    _require(bench, "the SAV-07 deterministic split committed", split is not None)
-    bench.record("sav07-split", split)
-    # Conservation and disjointness, NOT equality. The parent save is a point-in-time snapshot and
-    # this census is live, so a proximity merge landing between the two legitimately ADDS members -
-    # the Start Beacon did exactly that, sitting in its own partition when the save was taken and
-    # joining partition 3 before the split. Demanding equality made an ordinary merge a failure.
-    # What must still hold: nothing the save recorded may vanish, and nothing may land in two
-    # outputs at once.
-    members = [entity for ids in (split.get("Members") or {}).values() for entity in ids]
-    bench.check("the SAV-07 split filters neither lost nor duplicated a member",
-                len(members) == len(set(members)) and not set(expected) - set(members),
-                f"expected superset of {expected}, got {json.dumps(split.get('Members'))}"[:400])
-    time.sleep(11)  # the shell lane's fixed settle between the split and the merge move
-    bench.cluster.node("node-1", f"/test-position?entity={TARGET_GRID}&relativeTo={CLIENT_SHIP_GRID}&x=100",
-                       method="POST")
-    # T-0339 design C: the target leaves its partition at the split distance while already within D
-    # of the client ship's partition, so with transfers on it moves there in ONE change - a Split row
-    # with two inputs [source, target] -> [source, target] - instead of split + merge. Either op is
-    # the lane's join; a transfer must put TARGET_GRID in its target output (Outputs[1]).
-    def joined():
-        for row in reversed(bench.cluster.get("/registry/lineage")):
-            if row["ClusterTime"] <= split["ClusterTime"]:
-                continue
-            if row.get("Kind") in (1, "Merge"):
-                return row
-            inputs, outputs = row.get("Inputs") or [], row.get("Outputs") or []
-            if row.get("Kind") in (0, "Split") and len(inputs) == 2 and len(outputs) == 2 \
-                    and TARGET_GRID in ((row.get("Members") or {}).get(str(outputs[1]["Partition"])) or []):
-                return row
-        return None
-
-    merge = _poll(joined, HANDOVER_TIMEOUT)
-    _require(bench, "the SAV-07 deterministic merge (or design C transfer) committed", merge is not None)
-    bench.record("sav07-join", merge)
-    if merge.get("Kind") in (0, "Split"):
-        ship_partition = bench.cluster.node("node-1", f"/partition-of?entity={CLIENT_SHIP_GRID}").get("partition")
-        bench.check("the SAV-07 transfer put the target grid in the client ship's partition",
-                    ship_partition == merge["Outputs"][1]["Partition"],
-                    f"transfer target {merge['Outputs'][1]['Partition']}, client ship in {ship_partition}")
-    # The lane's subject is the ENTITY, not a partition id: the partitioner keeps splitting and
-    # merging after the sampled operations, so any pinned output id is stale by the time it is
-    # used (this lane once waited 90 s for partition 5 while node-2 recovered 7 and 8). Resolve
-    # "the partition currently holding the target grid" at each step instead.
-    subject = bench.cluster.node("node-1", f"/partition-of?entity={TARGET_GRID}").get("partition")
-    _require(bench, "the SAV-07 target grid is in a node-1 partition before the crash", bool(subject))
-    cover_before = bench.cluster.get(f"/registry/saves/resolve?partition={subject}")
-    bench.record("sav07-cover-before", cover_before)
-    bench.record("sav07-gc", bench.cluster.post("/registry/retention?keep=1&snapshots=0"))
-    cover_after = bench.cluster.get(f"/registry/saves/resolve?partition={subject}")
-    bench.check("the SAV-07 cover did not change across GC planning",
-                json.dumps(cover_before, sort_keys=True) == json.dumps(cover_after, sort_keys=True))
-    bench.cluster.kill(slot="node-1")
-
-    # Recovery is complete for the subject when node-2 holds the target grid LIVE - whatever
-    # partition id it lives under by then.
-    def recovered():
-        bench.cluster.post("/registry/leases/expire")
-        return bench.cluster.node("node-2", f"/partition-of?entity={TARGET_GRID}").get("partition")
-
-    recovered_partition = _poll(recovered, RECOVERY_TIMEOUT)
-    _require(bench, "SAV-07 recovery brought the target grid live on node-2", bool(recovered_partition))
-    loads = _lines(bench, "node-2", r"recovery loaded partition [0-9]+ generation [0-9]+ with")
-    _require(bench, "node-2 recorded a recovery load for the target", bool(loads))
-    claimed, claimed_generation = map(int, re.search(r"recovery loaded partition ([0-9]+) generation ([0-9]+)",
-                                                     loads[-1]).groups())
-    _wait_line(bench, "node-2", rf"partition save registered: partition {claimed} generation {claimed_generation} "
-                                r"sequence 1 kind Final", RECOVERY_TIMEOUT)
-    bench.check("node-2 catalogued the SAV-07 recovery Final", True)
-    # Exactly-once, asserted on the recovered WORLD: every entity the parent save recorded is
-    # live exactly once across node-2's partitions. Equality against one partition's save was
-    # wrong twice over - proximity merges legitimately ADD members, and post-recovery topology
-    # moves them between partitions. POLLED, because the entities need not arrive together:
-    # the moving transport legitimately splits into its own partition before the kill, and
-    # that partition recovers on its own claim - asserting the full set the instant the
-    # SUBJECT partition became ready failed on exactly that (seen live twice on 2026-07-28).
-    census = []
-
-    def all_live():
-        nonlocal census
-        bench.cluster.post("/registry/leases/expire")
-        census = [m["id"] for p in _partitions(bench, "node-2") for m in p.get("members") or []]
-        return all(census.count(entity) == 1 for entity in expected)
-
-    live = _poll(all_live, RECOVERY_TIMEOUT)
-    bench.record("sav07-node2-census", census)
-    bench.check("SAV-07 recovery restored every expected entity exactly once", bool(live),
-                f"expected {expected}, live {census}"[:400])
-    # The recovery Final itself: valid, internally duplicate-free, catalogued under the claim.
-    final = next((row for row in bench.cluster.get(f"/registry/saves?partition={claimed}")
-                  if row["SaveId"]["Generation"] == claimed_generation and row["SaveId"]["Sequence"] == 1), None)
-    _require(bench, f"the SAV-07 recovery Final g{claimed_generation}/s1 of partition {claimed} is catalogued",
-             final is not None)
-    final_verify = _world_tool("verify-mps", final["Locations"][0])
-    bench.record("sav07-final-verify", final_verify)
-    ids = final_verify.get("entityIds") or []
-    bench.check("the SAV-07 recovery Final is valid and duplicate-free",
-                bool(final_verify.get("valid")) and len(ids) == len(set(ids)), json.dumps(final_verify)[:300])
-    lineage_after = bench.cluster.get("/registry/lineage")
-    bench.record("sav07-lineage-after", lineage_after)
-    operations = [row for row in lineage_after if row.get("OpId") in (split["OpId"], merge["OpId"])]
-    bench.check("the SAV-07 lineage converged to Collapsed", all(row.get("Collapsed") for row in operations),
-                json.dumps(operations)[:300])
-    bench.exercised(mergedPartition=merged, split=split["OpId"], merge=merge["OpId"], subject=subject,
-                    recovered=[claimed, claimed_generation], entities=len(expected))
-
-
-def p1_hnd_02(bench) -> None:
-    """Proximity reverse pull, atomic merge and a cross-node fire on the pulled ship."""
-    _proximity(bench, lineage=False)
-
-
-def p1_sav_07(bench) -> None:
-    """Split/merge lineage, GC-stable cover and exactly-once recovery after a node kill."""
-    _proximity(bench, lineage=True)
-
-
-p1_hnd_02.split_step = "to-proximity"
-p1_sav_07.split_step = "to-proximity"
 
 
 # -- P2-WA-06a ------------------------------------------------------------------------------
@@ -1085,10 +792,6 @@ def p2_con_01(bench) -> None:
 
 
 SCENARIOS_TOPOLOGY = {
-    "P1-HND-02": (p1_hnd_02, "proximity merge and cross-node fire", "3"),
-    "P1-SAV-07": (p1_sav_07, "split/merge lineage and exact-once cover", "4"),
     "P2-WA-06a": (p2_wa_06a, "teleport ownership arbitration", "3"),
-    "P2-REC-03": (p2_rec_03, "host loss with capacity shortfall; triage order", "4"),
-    "P2-REC-03l": (p2_rec_03l, "projected-load triage against a member ceiling", "4"),
     "P2-CON-01": (p2_con_01, "concealment, demand wake and reconceal", "3"),
 }

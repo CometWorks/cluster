@@ -766,89 +766,13 @@ def p2_npc_factions(bench) -> None:
     bench.exercised(factions=before, guard=guard[0][-200:], waited=waited[:1])
 
 
-METEOR_LIFE = 10000 / 90          # s, vanilla MyMeteor at rest (MAX_TRAJECTORY_LENGTH / SPEED)
-METEOR_GRACE = 30                 # s, MeteorLifetime.LoadGraceMilliseconds
-METEOR_SLACK = 12                 # s, UpdateBeforeSimulation100 cadence, polling and sim speed
-METEOR_HOPS = ((20, "node-2"), (55, "node-1"), (95, "node-2"))   # (age in s, target) of HOP's handovers
-
-
 def _meteor(bench, node: str, entity: int) -> dict:
     return bench.cluster.node(node, f"/meteor-test-state?entityId={entity}")
 
-
-def _meteor_gone(bench, node: str, entity: int, deadline: float) -> float | None:
-    """When the meteor was first seen gone from ``node``, None if it was still there at ``deadline``."""
-    while time.time() < deadline:
-        if not _meteor(bench, node, entity).get("exists"):
-            return time.time()
-        time.sleep(1)
-    return None
-
-
-def p2_meteor_lifetime(bench) -> None:
-    from scenarios import _force_handover
-    from scenarios_ext import _gate_residuals, _wait_arrival
-
-    bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
-    bench.cluster.post("/automatic/pause")   # only the scenario's own handovers move a partition
-    loaded = _poll(lambda: (lambda n: n if n and len(_lines(bench, NODE, r"startup partition claimed: ")) >= n else None)(
-        len(_lines(bench, NODE, r"assigned save loaded: "))), 120)
-    _require(bench, "setup: node-1 claimed every save it loaded at startup", loaded)
-    selftest = bench.cluster.node(NODE, "/self-test?section=meteor-lifetime")
-    bench.check("node self-test meteor-lifetime (vanilla lifetime by speed, carried age, load grace, builder entry)",
-                selftest.get("ok") is True and selftest.get("ran") == ["meteor-lifetime"], json.dumps(selftest)[:300])
-    bench.record("config-setup", bench.cluster.handover_config({"npc.sweepSeconds": "0", "offline.enabled": "false"}))
-
-    spawned, probes = {}, {}
-    for name, x in (("HOP", FAR), ("STAY", FAR + 50_000)):
-        probes[name] = bench.cluster.node(NODE, f"/meteor-test-spawn?x={x}&y=0&z=0&speed=0", "POST")
-        spawned[name] = time.time()
-    bench.record("probes", probes)
-    _require(bench, "setup: both probes are meteors", all(p.get("meteor") and p.get("entityId") for p in probes.values()), json.dumps(probes))
-    ids = {name: int(p["entityId"]) for name, p in probes.items()}
-    births = {name: _meteor(bench, NODE, entity).get("birth") for name, entity in ids.items()}
-    bench.record("births", births)
-    homes = {name: _home(bench, entity) for name, entity in ids.items()}
-    _require(bench, "setup: each meteor alone in its own partition", len(set(homes.values())) == 2, json.dumps(homes))
-
-    hop, holder, loaded_at, hops = homes["HOP"], NODE, None, []
-    for age, target in METEOR_HOPS:
-        wait = spawned["HOP"] + age - time.time()
-        if wait > 0:
-            time.sleep(wait)
-        _force_handover(bench, holder, target, hop)
-        _wait_arrival(bench, hop, target, 60)
-        loaded_at, holder = time.time(), target
-        state = _meteor(bench, holder, ids["HOP"])
-        hops.append({"target": target, "ageAtLoad": round(loaded_at - spawned["HOP"], 1), "residuals": _gate_residuals(bench, target, hop),
-                     "state": state})
-        bench.record("hops", hops)
-    bench.check("HOP: every handover passed the round-trip gate with no residual",
-                all(h["residuals"] == 0 for h in hops), json.dumps(hops))
-    bench.check("HOP is there after every load, with the birth it was spawned with",
-                all(h["state"].get("exists") is True and h["state"].get("birth") == births["HOP"] is not None for h in hops), json.dumps(hops))
-
-    due = {"HOP": max(spawned["HOP"] + METEOR_LIFE, loaded_at + METEOR_GRACE), "STAY": spawned["STAY"] + METEOR_LIFE}
-    where = {"HOP": holder, "STAY": NODE}
-    gone = {}
-    for name in sorted(due, key=due.get):
-        gone[name] = _meteor_gone(bench, where[name], ids[name], due[name] + METEOR_SLACK)
-    bench.record("gone", {name: {"sinceSpawn": gone[name] and round(gone[name] - spawned[name], 1),
-                                 "due": round(due[name] - spawned[name], 1)} for name in gone})
-    for name, label in (("STAY", f"STAY (never moved, the control) closes {METEOR_LIFE:.0f} s after its spawn"),
-                        ("HOP", f"HOP closes at max(spawn + {METEOR_LIFE:.0f} s, last load + {METEOR_GRACE} s), not {METEOR_LIFE:.0f} s after its last load")):
-        bench.check(label + f" (+-{METEOR_SLACK} s)", gone[name] is not None and gone[name] >= due[name] - METEOR_SLACK,
-                    f"gone {gone[name] - spawned[name]:.0f} s after spawn, due {due[name] - spawned[name]:.0f} s" if gone[name]
-                    else f"still there {due[name] + METEOR_SLACK - spawned[name]:.0f} s after spawn")
-    bench.exercised(meteors=ids, homes=homes, hops=len(hops))
-
-
-p2_meteor_lifetime.regular_nodes = 2
 
 SCENARIOS_NPC = {
     "P2-NPC-FACTIONS": (p2_npc_factions, "#1365: a node takes the mods' NPC factions from the WA at load and founds none itself; grids of unknown owners are reported", "3"),
     "P2-NPC-CENSUS": (p2_npc_census, "#1354: the NPC census counts offline partitions, and the sweep removes unvisited and gap-band NPC grids", "3"),
     "P2-GRID-CLEANUP": (p2_grid_cleanup, "#1379: the cleanup policy keeps OCT, player and static ownerless grids and removes NPC and ownerless grids on their own timers", "3"),
-    "P2-METEOR-LIFETIME": (p2_meteor_lifetime, "#1381: a meteor keeps its vanilla lifetime across handovers instead of starting it over at every load", "3"),
     "P2-WRECK-CLEANUP": (p2_wreck_cleanup, "#1390: small cheap wreckage goes away from players, near them under low sim speed, and before its partition is saved offline; working player grids never", "3"),
 }

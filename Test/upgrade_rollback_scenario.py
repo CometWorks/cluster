@@ -122,7 +122,7 @@ def world_mods(bench) -> list[str]:
 
 
 def stage_mods(bench) -> None:
-    """Links the world's Workshop mods into every process's current data root (round_trip_sweep.py's stage_mods)."""
+    """Links the world's Workshop mods into every process's current data root."""
     if WORKSHOP is None:
         return
     mods = world_mods(bench)

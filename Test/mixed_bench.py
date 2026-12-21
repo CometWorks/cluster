@@ -177,16 +177,6 @@ def assign(bench, builds: dict[str, str]) -> dict[str, str]:
     return builds
 
 
-def _mixed(scenario, builds: dict[str, str]):
-    """An existing scenario, run with the nodes on the given builds."""
-
-    def run(bench) -> None:
-        assign(bench, builds)
-        scenario(bench)
-
-    return run
-
-
 def _balance(bench, node: str, owner: int):
     try:
         return bench.cluster.node(node, f"/banking-test-status?ownerId={owner}").get("balance")
@@ -665,16 +655,7 @@ def refused(bench) -> None:
     bench.check("a client still plays on the old node", _character(api) is not None)
 
 
-def _pair(first: str) -> dict[str, str]:
-    """Source node-1 on ``first``, target node-2 on the other build; the WA stays on the old one."""
-    return {"wa-1": OLD, "node-1": first, "node-2": NEW if first == OLD else OLD}
-
-
 SCENARIOS = {
-    "MIX-HND-FWD": (_mixed(p1_manual, _pair(OLD)), "Handover of a client's partition, old -> new", "mix"),
-    "MIX-HND-BACK": (_mixed(p1_manual, _pair(NEW)), "Handover of a client's partition, new -> old", "mix"),
-    "MIX-REC-FWD": (_mixed(p1_sav_05, _pair(OLD)), "A new node recovers the saves of a dead old node", "mix"),
-    "MIX-REC-BACK": (_mixed(p1_sav_05, _pair(NEW)), "An old node recovers the saves of a dead new node", "mix"),
     "MIX-WA-ROLL": (_wa_swap(OLD, NEW), "Old WA with new nodes, then the WA restarts on the new build", "mix"),
     "MIX-WA-BACK": (_wa_swap(NEW, OLD), "New WA with old nodes, then the WA restarts on the old build", "mix"),
     "MIX-WA-STANDBY": (wa_standby, "The WA swaps to a warm standby on the new build and back, under load", "mix"),
