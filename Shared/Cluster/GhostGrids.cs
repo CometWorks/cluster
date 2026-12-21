@@ -260,6 +260,62 @@ internal static partial class GhostGrids
         TickShadows();
     }
 
+    internal static bool NearZone(BoundingSphereD zone)
+    {
+        double range =
+            zone.Radius
+            + Math.Max(
+                VRage.Network.MyLayers.GetSyncDistance(),
+                ClusterConfig.GetInt("unit.wakeMeters")
+            );
+        foreach (MyPlayer player in MySession.Static.Players.GetOnlinePlayers())
+            if (
+                (player.Character != null || player.Controller?.ControlledEntity != null)
+                && Vector3D.DistanceSquared(player.GetPosition(), zone.Center) <= range * range
+            )
+                return true;
+        if (
+            TestViewer() is Vector3D viewer
+            && Vector3D.DistanceSquared(viewer, zone.Center) <= range * range
+        )
+            return true;
+        foreach (UnitPlace place in Places.Values)
+            if (
+                Vector3D.DistanceSquared(new Vector3D(place.X, place.Y, place.Z), zone.Center)
+                <= (range + place.Radius) * (range + place.Radius)
+            )
+                return true;
+        return false;
+    }
+
+    private static Vector3D? TestViewer()
+    {
+        string[] viewer = ClusterConfig.Get("ghost.testViewerAt").Split(',');
+        if (
+            viewer.Length == 3
+            && double.TryParse(
+                viewer[0],
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out double vx
+            )
+            && double.TryParse(
+                viewer[1],
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out double vy
+            )
+            && double.TryParse(
+                viewer[2],
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out double vz
+            )
+        )
+            return new Vector3D(vx, vy, vz);
+        return null;
+    }
+
     private static void TickReceiver(long now, long wall)
     {
         // The knobs and the players are read once a second: parsing them per frame costs more than the ghosts at rest.
@@ -280,29 +336,8 @@ internal static partial class GhostGrids
                 if (player?.Character != null || player?.Controller?.ControlledEntity != null)
                     m_players.Add(player.GetPosition());
             // Tests (SE-2916): a viewer at this point counts as a player on this node.
-            string[] viewer = ClusterConfig.Get("ghost.testViewerAt").Split(',');
-            if (
-                viewer.Length == 3
-                && double.TryParse(
-                    viewer[0],
-                    NumberStyles.Float,
-                    CultureInfo.InvariantCulture,
-                    out double vx
-                )
-                && double.TryParse(
-                    viewer[1],
-                    NumberStyles.Float,
-                    CultureInfo.InvariantCulture,
-                    out double vy
-                )
-                && double.TryParse(
-                    viewer[2],
-                    NumberStyles.Float,
-                    CultureInfo.InvariantCulture,
-                    out double vz
-                )
-            )
-                m_players.Add(new Vector3D(vx, vy, vz));
+            if (TestViewer() is Vector3D viewer)
+                m_players.Add(viewer);
         }
         while (Incoming.TryPeek(out (long Due, GhostPose Pose) item) && item.Due <= now)
         {

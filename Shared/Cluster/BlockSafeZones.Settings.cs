@@ -110,6 +110,7 @@ internal static partial class BlockSafeZones
             && MyEntities.TryGetEntityById(zoneId, out zone, false)
             && zone.SafeZoneBlockId != 0
             && MyEntities.TryGetEntityById(zone.SafeZoneBlockId, out MySafeZoneBlock block, false)
+            && !GhostGrids.IsGhost(block.CubeGrid)
             ? block
             : null;
     }
@@ -201,6 +202,7 @@ internal static partial class BlockSafeZones
                     out MySafeZoneBlock block,
                     false
                 )
+                && !GhostGrids.IsGhost(block.CubeGrid)
             )
                 CheckSettings(block, zone, (MyObjectBuilder_SafeZone)zone.GetObjectBuilder(), at);
     }

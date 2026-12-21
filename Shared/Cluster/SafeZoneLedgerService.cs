@@ -53,14 +53,23 @@ public static class SafeZoneLedgerService
         [property: JsonPropertyName("b")] long Builder
     );
 
-    public sealed record NodeZones(string Origin, Zone[] Zones);
+    public sealed record NodeZones(string Origin, Zone[] Zones)
+    {
+        [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        internal BlockZoneReplicas.Image[] Copies { get; init; }
+    }
 
     public sealed record Snapshot(NodeZones[] Nodes);
 
-    private sealed record StampedReport(double Received, Zone[] Zones);
+    private sealed record StampedReport(
+        double Received,
+        Zone[] Zones,
+        BlockZoneReplicas.Image[] Copies = null
+    );
 
     internal static void Install()
     {
+        BlockZoneReplicas.Install();
         GlobalStateChannel.RegisterAuthorityHandler(Subsystem, ReceiveReport);
         GlobalStateChannel.RegisterReplicaHandler(Subsystem, ApplySnapshot);
         GlobalStateChannel.RegisterSnapshot(Subsystem, CurrentSnapshot, ApplySnapshot);
@@ -68,12 +77,13 @@ public static class SafeZoneLedgerService
 
     public static void Update()
     {
-        if (
-            !ClusterRuntime.IsClustered
-            || MySession.Static?.Ready != true
-            || ClusterRuntime.LocalMilliseconds < m_nextReport
-        )
+        if (!ClusterRuntime.IsClustered || MySession.Static?.Ready != true)
             return;
+        if (!ClusterRuntime.IsWorldAuthority)
+            BlockZoneReplicas.Update();
+        if (ClusterRuntime.LocalMilliseconds < m_nextReport && !BlockZoneReplicas.Changed)
+            return;
+        BlockZoneReplicas.Changed = false;
         m_nextReport = ClusterRuntime.LocalMilliseconds + 1000;
         if (ClusterRuntime.IsWorldAuthority)
         {
@@ -95,7 +105,9 @@ public static class SafeZoneLedgerService
         else
             GlobalStateChannel.SendRequest(
                 Subsystem,
-                JsonSerializer.Serialize(new NodeZones(Node, Local()))
+                JsonSerializer.Serialize(
+                    new NodeZones(Node, Local()) { Copies = BlockZoneReplicas.Capture() }
+                )
             );
     }
 
@@ -120,6 +132,7 @@ public static class SafeZoneLedgerService
             if (
                 zone.SafeZoneBlockId != 0
                 && MyEntities.TryGetEntityById(zone.SafeZoneBlockId, out MySafeZoneBlock block)
+                && !GhostGrids.IsGhost(block.CubeGrid)
                 && block.m_safeZoneManager?.SafeZoneEntityId == zone.EntityId
             )
                 zones.Add(new Zone(block.EntityId, block.OwnerId, block.BuiltBy));
@@ -161,7 +174,11 @@ public static class SafeZoneLedgerService
     {
         NodeZones report = Read(payload);
         lock (Sync)
-            Reports[origin] = new StampedReport(ClusterRuntime.LocalMilliseconds, report.Zones);
+            Reports[origin] = new StampedReport(
+                ClusterRuntime.LocalMilliseconds,
+                report.Zones,
+                report.Copies
+            );
         PublishMerged();
     }
 
@@ -193,7 +210,12 @@ public static class SafeZoneLedgerService
                 new Snapshot(
                     m_merged
                         .OrderBy(entry => entry.Key, StringComparer.Ordinal)
-                        .Select(entry => new NodeZones(entry.Key, entry.Value))
+                        .Select(entry => new NodeZones(entry.Key, entry.Value)
+                        {
+                            Copies = Reports.TryGetValue(entry.Key, out var report)
+                                ? report.Copies
+                                : null,
+                        })
                         .ToArray()
                 )
             );
@@ -209,6 +231,11 @@ public static class SafeZoneLedgerService
         Snapshot snapshot =
             JsonSerializer.Deserialize<Snapshot>(payload)
             ?? throw new InvalidOperationException("Invalid safe zone snapshot");
+        BlockZoneReplicas.Receive(
+            snapshot
+                .Nodes.Where(n => n.Origin != Node && n.Copies != null)
+                .SelectMany(n => n.Copies)
+        );
         lock (Sync)
         {
             m_merged = snapshot.Nodes.ToDictionary(
@@ -220,9 +247,10 @@ public static class SafeZoneLedgerService
         }
     }
 
-    private static NodeZones Read(string payload)
+    internal static NodeZones Read(string payload)
     {
-        if (payload == null || payload.Length > 1024 * 1024)
+        // Active zones now carry their builders in addition to the ledger rows.
+        if (payload == null || payload.Length > 16 * 1024 * 1024)
             throw new InvalidOperationException("Invalid safe zone report");
         NodeZones report =
             JsonSerializer.Deserialize<NodeZones>(payload)
@@ -233,6 +261,11 @@ public static class SafeZoneLedgerService
             || report.Zones == null
             || report.Zones.Length > MaxZonesPerReport
             || report.Zones.Any(zone => zone == null)
+            || report.Copies is { } images
+                && (
+                    images.Length > MaxZonesPerReport
+                    || images.Any(image => image == null || string.IsNullOrEmpty(image.Xml))
+                )
         )
             throw new InvalidOperationException("Invalid safe zone report");
         return report;

@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using ObjectBuilders.SafeZone;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Blocks;
@@ -301,6 +302,8 @@ internal static partial class GhostGrids
             foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
                 switch (block)
                 {
+                    case MyObjectBuilder_SafeZoneBlock:
+                        return "safe zone block";
                     case MyObjectBuilder_Cockpit { Pilot: not null }:
                         return "pilot";
                     case MyObjectBuilder_LandingGear { IsLocked: true }:
