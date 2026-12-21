@@ -38,6 +38,7 @@ internal static partial class GhostGrids
 
     /// <summary>0 no pass yet, 1 a pass is posted or a unit waits for a save still out, 2 every unit's final state taken.</summary>
     private static int m_finalPass;
+    internal static bool FinalPassStarted => Volatile.Read(ref m_finalPass) != 0;
 
     /// <summary>The longest a Closed node waits for its final unit saves before it reports Empty all the same; the
     /// Registry then names the units it misses in the stop's dirty list.</summary>
