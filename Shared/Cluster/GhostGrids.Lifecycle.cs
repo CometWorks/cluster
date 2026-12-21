@@ -264,7 +264,7 @@ internal static partial class GhostGrids
             (plan.Created.Length > 0 ? "new " + string.Join(",", plan.Created) + " " : "")
             + (plan.Changed.Length > 0 ? "changed " + string.Join(",", plan.Changed) + " " : "")
             + (plan.Ended.Length > 0 ? "ended " + string.Join(",", plan.Ended) : "");
-        Task.Run(() => SendRegroup(plan, parts, epochs, stamp, wall, why.Trim()));
+        RegistryWrite(() => SendRegroup(plan, parts, epochs, stamp, wall, why.Trim()));
     }
 
     /// <summary>
@@ -656,7 +656,7 @@ internal static partial class GhostGrids
             // The owner check is by node epoch, like the regroup's (SE-2940 found every report refused with the
             // unit's epoch).
             long nodeEpoch = Volatile.Read(ref ClusterRuntime.RegistryNodeEpoch);
-            Task.Run(() => SendFarRiders(unit, nodeEpoch, json));
+            RegistryWrite(() => SendFarRiders(unit, nodeEpoch, json));
         }
     }
 

@@ -4,3 +4,5 @@ AckBeforeCommit.cfg  UnitSaves.tla violates:NoAckedLoss              ci
 NoFinalSaves.cfg     UnitSaves.tla violates:CleanStopLosesNothing    ci
 SimulateAfterFinal.cfg UnitSaves.tla violates:CleanStopLosesNothing  ci
 ValidatedLarge.cfg   UnitSaves.tla pass                              manual
+GrantLost.cfg        UnitSaves.tla pass                              ci
+GrantLostStuck.cfg   UnitSaves.tla violates:StopCompletes            ci

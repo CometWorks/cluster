@@ -59,7 +59,11 @@ public static class TraversalAnnouncementPatch
             if (!msg.Join)
                 return;
             ulong client = msg.ClientId.Value;
-            if (!ClusterControlServer.IsArrivingByHandover(client))
+            // SE-2940: a body's follow, hop or send moves the session too (CharacterUnits).
+            if (
+                !ClusterControlServer.IsArrivingByHandover(client)
+                && !CharacterUnits.IsArriving(client)
+            )
                 return;
             msg.Join = false;
             MyLog.Default?.WriteLineAndConsole(
@@ -107,6 +111,7 @@ public static class TraversalAnnouncementPatch
                 arg2 == MyChatMemberStateChangeEnum.Kicked
                 || arg2 == MyChatMemberStateChangeEnum.Banned
                 || !ClusterControlServer.IsLeavingByHandover(user)
+                    && !CharacterUnits.IsLeaving(user)
             )
             {
                 RemotePlayerMirrorService.NoteMemberGone(user);

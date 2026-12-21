@@ -225,7 +225,9 @@ Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record 
 1. **Watch.** The viewer fetches `GET /cluster/ghost-snapshot?grid=&detail=` from the source: the grid's builder
    (with its subgrids), gzip'd. Shell detail keeps only the blocks that touch open space outside the grid.
 2. **Install.** The viewer builds the grid with fresh entity ids and no names (a unit's grid keeps the source's,
-   SE-2916), nothing destructible or editable and no pilot, disables the physics of the grid and its children before
+   SE-2916), nothing destructible or editable and no pilot (neither in the cockpit's `Pilot` nor as a child of its
+   hierarchy component, which would build the body with the real body's id: SE-2955), disables the physics of the grid
+   and its children before
    `MyEntities.Add`, and marks it `Save = false`. The orchestrator patches keep the grid and its blocks out of every
    update list. The body still exists, so the client sees
    the same pivot (centre of mass) a real grid has.
@@ -372,6 +374,9 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   units first. An offline unit a joining player is aboard loads the same way when its last node is gone. The load waits until no unit is in a flip, none is left on the lost node, and every serving node has
   sent a heartbeat since the unit owners last changed: the body may have been aboard one of those units after all.
   Without a save the join goes to the default backend and the player gets a fresh body.
+- A session that moves with its body (a flip's follow, a hop, a send) raises no "left" toast on the source and no
+  "joined" toast on the target: the source marks the client leaving at the release, the target arriving at the bind,
+  and `TraversalAnnouncementPatch` drops those announcements for 15 s (T-0179, SE-2946 gap 10).
 - One rule says what is aboard a unit (`CharacterUnits.CarrierOf`): seated in one of its seats, or inside one of its
   grids' boxes grown by 3 m. The flip takes those bodies along, the row names the unit as their carrier, and a unit
   that parks or unloads keeps only those in its save. A logged-off body 20 m from a base is a body alone: it stays in
@@ -682,6 +687,41 @@ characters aboard it, or one body alone. The pass moves at most one group per re
 retiring or held node, in a flip, unloading or offline. Bots don't count. It pauses with the partition tier's pauses
 (link loss, a missing report, a rotation, a scale-in, the network window). Otherwise unit spread stays inside a region.
 
+`GET /admin/v1/regions` reads the unit loop with partitions off: `crossRegionPlayers` and `crossRegionPairs` count the
+connected players whose body (or carrier) is on a node of another region than their relay's, from the character rows,
+and `balancingPaused` is this tier's pause. Self-test: `regions-units`.
+
+### Reports, roll gate and scale-in warning
+
+Each pass of the unit loop keeps the nodes' reports when every node answered, with a sim speed dip counted only once
+it lasted, as the balancer does. The managed roll's sim speed gate reads them (it read the balancer's pass, which never
+runs with partitions off, so a roll stopped after its first step). It leaves out a node no client is connected to:
+with partitions off a node is dormant without players, units or not, and ticks at `dormant.hz`. A scale-in's capacity
+warning sums the nodes' `unitsLoadUs`. Self-tests: `roll-gate-units`, `capacity-warning-units`.
+
+### Maintenance pause
+
+A planned WA or Gateway swap pauses the world (`Gateway/Maintenance.md`). The pause waits for every node that owns or
+is granted a unit or holds a living body, and for the WA; a node with none of them is not waited for, and it gets no
+unit (no grant or load) until it acknowledges. A lost owner's unit goes to no node while the pause holds: the unit rows
+stay as the held nodes simulate them, so the swap hands over, and a backup takes, rows that match the world. The first
+lease sweep after the pause gives it on. A grant whose target is lost still goes back to its owner. While a node is
+held:
+
+- Its game thread runs no frame, so nothing simulates, no unit save, regroup, park or flip step starts, and no body
+  is sampled for a save.
+- It acknowledges only when no unit save, regroup, far riders report or unit load of its own is on its way to the
+  Registry and a heartbeat with its held unit and body reports was answered. From then on none of its writes reaches
+  the Registry until the pause ends.
+- Its heartbeat still applies the Registry's unit messages, so a flip that was under way can still settle in the
+  Registry: a target that started just before the hold commits the grant, a probe is answered. The grids move only
+  after the pause.
+- The Gateway places, drains and moves no unit, and starts no body send, hop or load from a save: the node's control
+  calls run on a held game thread too. A flip follow's carry waits for the end of the pause, and the pause waits for
+  the body moves under way. The follow's 30 s wait for its target leaves the pause out.
+
+Self-test: `maintenance-pause-units`. Rig: `Test/units_pause_scenario.py`.
+
 ### Node loss and link loss
 
 A lost owner's unit goes back to its previous owner, the owner before its last flip, whatever its region, as long as
@@ -695,6 +735,9 @@ as the lost owner, fewest units, name. A region whose last node is gone hands it
 While a region's link is down its nodes keep their leases for the hold window (`LinkLossHeld`), and `ReconcileUnits`
 leaves their units alone. The Registry refuses grants into or out of a held node and loads onto one, and placement
 leaves its units be. Once the window runs out the node is Dead, and its units are reassigned from their saves as above.
+A hot spare replaces a dead node that held units or bodies, before its units are reassigned, so they may land on the
+spare (the promotion was keyed on the dead node's partitions, so with partitions off it never ran). Node control or a
+managed deployment then starts a new spare. Self-test: `spare-promotion-units`.
 Self-tests: `unit-control-switch`, `unit-control-reassign`, `unit-control-closed-previous`, `unit-control-link-hold`,
 `unit-control-drain`, `unit-control-region`, `unit-save-link-loss`.
 

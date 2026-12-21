@@ -8,10 +8,12 @@ cannot clear it during recovery.
 | Model | Implementation |
 | --- | --- |
 | `marker`, `phase` | `DirectGateway.PauseWorld`, `RenewPause`, `ReleaseWorld` in `ClusterRegistry/MaintenancePause.cs`. The file survives process loss. Each phase has a fresh acknowledgment ID. |
-| `Pause(n)`, `held`, `ack` | `Shared/Cluster/MaintenancePause.BeforeFrame`, `ClusterRuntime.RegistrationHeartbeat`, `GatewayRegistry.ObservePause` and `AllPaused`. A node represents a participating slot. Only a ready frame acknowledges. |
-| `content` | The slots `AllPaused` counts: the WA and every node with a partition row (`GatewayRegistry.HoldsPartitions`). SE-2830: a regular node without one is not waited for. |
-| `Idle`, `Loading`, `Load(n)`, `loaded` | Regular slots with no partition row at the request, like a hot spare a rotation just restarted, and those of them still loading the world. `BeforeFrame` holds the first ready frame of a node that has the request. |
-| `Claim(n)` | `GatewayRegistry.ClaimRecoveries` answers nothing to a node that `UncountedDuringPause` says the pause does not wait for, until it acknowledges. |
+| `Pause(n)`, `held`, `ack` | `Shared/Cluster/MaintenancePause.BeforeFrame` and `Acknowledgment`, `ClusterRuntime.RegistrationHeartbeat`, `GatewayRegistry.ObservePause` and `AllPaused`. A node represents a participating slot. Only a ready frame acknowledges. |
+| `content` | The slots `AllPaused` counts: the WA and every node that simulates something (`GatewayRegistry.WorkingNodes`): a partition row, a unit it owns or is granted, a living body it holds (SE-2943). SE-2830: a regular node with none of them is not waited for. |
+| `Idle`, `Loading`, `Load(n)`, `loaded` | Regular slots that simulate nothing at the request, like a hot spare a rotation just restarted, and those of them still loading the world. `BeforeFrame` holds the first ready frame of a node that has the request. |
+| `Claim(n)` | `GatewayRegistry.ClaimRecoveries` answers nothing to a node that `UncountedDuringPause` says the pause does not wait for, until it acknowledges. SE-2943: `GrantUnit` and `LoadUnit` refuse it (`RefuseUncounted`). |
+| `Reassign(n)`, `SweepHolds`, `moved` | SE-2943: the lease sweep gives a lost owner's unit to another node (`UnitOwnership.ReconcileUnits`, `ReassignTarget`). `ReassignTarget` answers no node while the marker is set (`_maintenanceId`); the unit waits for the first sweep after the pause. A grant whose target is lost goes back to its owner, which moves nothing, and a probe's commit records where the unit already is; neither is modelled. `SweepHolds` FALSE is the code before. |
+| `Settled`, `Write(n)`, `Land(n)`, `inflight`, `late` | SE-2943: a node's unit saves, regroups, far riders reports and unit loads run off the game thread (`GhostGrids.RegistryWrite`). `MaintenancePause.Acknowledgment` reports the pause only once none is on its way (`GhostGrids.RegistryWritesSettled`) and a heartbeat built while held, with the held unit and body reports, was answered (`Frozen`, `Answered`). The model folds that report into `inflight`. `Settled` FALSE is the code before SE-2943. |
 | `Seed(n)` | `GatewayRegistry.ClaimPartition`, a startup claim, is not gated: the node got the pause ID with its registration, holds its first ready frame and is counted once it has the row. |
 | `Freeze` | `RunWorldAuthoritySwap` and `RunGatewaySwap` freeze global commands and call `RenewPause`, so every slot acknowledges again. |
 | `Block(n)`, `blocked` | A plugin on a held game thread sends a global command. `GlobalStateChannel.WaitThroughFreeze` waits until the thaw. |
@@ -37,7 +39,14 @@ participants keep exchanging heartbeats. The model abstracts the WA slot as held
 replaced. It omits network timing and storage errors, and models a stalled thread only as one that stops
 acknowledging.
 Handovers into an idle slot are left out: the Gateway refuses moves and pulls during a pause, and a held slot
-starts none. The Registry self-test covers stale reports, stall detection and the idle-slot rule with a simulated
+starts none. The same holds for units: the unit control loop places, drains and moves nothing while the marker is
+set. The Gateway's own body moves (`DirectGateway.BeginBodyMove`, `ReadyToResume`) are left out too: none starts
+while the marker is set, and the barrier waits for those under way.
+`NoMoveBehindBarrier` says no unit changes owner while the marker is set, so the swap hands over, and a backup
+takes, the rows the held slots simulate. `ReassignDuringPause` (`SweepHolds` FALSE) expects TLC to violate it: the
+sweep gave a lost owner's unit to a slot that had acknowledged, which the `Claim` gate alone allows.
+`NoLateWrite` says no write of a slot reaches the Registry after the slot acknowledged. `LateWrite` (`Settled`
+FALSE) expects TLC to violate it: a save sent in the last frame before the hold landed after the acknowledgment. The Registry self-test covers stale reports, stall detection and the idle-slot rule with a simulated
 clock.
 NodeLifecycle covers leases, WaLedger covers command replay and OnlineRoll covers revisions.
 
@@ -45,6 +54,6 @@ NodeLifecycle covers leases, WaLedger covers command replay and OnlineRoll cover
 finished. `SpareCut` expects TLC to violate it, so it fails if the pause waits for an idle slot's world load again.
 With the barrier counting every slot, as before SE-2830, TLC finds no such violation.
 
-Run `Models/check.sh Maintenance --all`. On Linux (2026-12-17) all seven runs ended as expected with three
-participants: Gateway 267 distinct states, Authority 966, Spare 2444, SpareGateway 670, Idle 2122,
-IdleGateway 573, and SpareCut finds its violation within a few hundred.
+Run `Models/check.sh Maintenance --all`. On Linux (2026-12-21) all nine runs ended as expected with three
+participants: Gateway 380 distinct states, Authority 1230, Spare 2916, SpareGateway 858, Idle 2772,
+IdleGateway 804, and SpareCut, LateWrite and ReassignDuringPause find their violations within a few hundred.

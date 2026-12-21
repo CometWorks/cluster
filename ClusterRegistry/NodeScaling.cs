@@ -311,36 +311,40 @@ internal sealed partial class DirectGateway
     private const double ScaleBalanceCooldownSeconds = 15;
 
     /// <summary>A decrease warns (T-0312 refused; T-0320 obeys) when the remaining nodes would each carry more than this
-    /// share of one game thread (sim-us/s over 1e6), measured from the nodes' partition loads.</summary>
+    /// share of one game thread (sim-us/s over 1e6), measured from the nodes' partition and unit loads.</summary>
     private static readonly double ScaleInMaxThreadShare = EnvDouble(
         "CLUSTER_SCALE_IN_MAX_THREAD_SHARE",
         0.7
     );
     private string? _scaleInWarning;
 
-    /// <summary>T-0320: the projected partition work per remaining serving node when it exceeds the thread-share limit,
+    /// <summary>T-0320: the projected simulation work per remaining serving node when it exceeds the thread-share limit,
     /// else null. Only ever a warning: a decrease is obeyed regardless.</summary>
     internal static string? CapacityWarning(double work, int remaining, bool measured, double limit)
     {
         if (remaining <= 0)
-            return "no serving node would remain to carry the partitions";
+            return "no serving node would remain to carry the world";
         if (!measured)
             return null;
         double perNode = work / remaining;
         return perNode > limit * 1_000_000
-            ? $"projected load {perNode / 1e6:F2} game threads of partition work on each of the {remaining} remaining serving node(s) (limit {limit:F2}); obeyed anyway"
+            ? $"projected load {perNode / 1e6:F2} game threads of simulation work on each of the {remaining} remaining serving node(s) (limit {limit:F2}); obeyed anyway"
             : null;
     }
 
-    /// <summary>The capacity warning for a serving total, from the last partition reports (null before the first pass).</summary>
+    /// <summary>The capacity warning for a serving total, from the last complete report pass (null before the first):
+    /// the partitions' and the units' measured load. SE-2943: with partitions off the unit loop's pass, whose nodes
+    /// report their units' load only.</summary>
     private string? CapacityWarningFor(int servingTotal)
     {
-        if (_lastPartitionReports is not { } last || last.Reports.Length == 0)
+        if (NodeReports(TimeSpan.MaxValue) is not { Length: > 0 } reports)
             return null;
         return CapacityWarning(
-            last.Reports.Sum(x => (double)x.Report.Partitions.Sum(p => p.SimLoadUs)),
+            reports.Sum(x =>
+                x.Report.Partitions.Sum(p => (double)p.SimLoadUs) + x.Report.UnitsLoadUs
+            ),
             servingTotal,
-            last.Reports.All(x => x.Report.SimLoadSupported),
+            reports.All(x => x.Report.SimLoadSupported),
             ScaleInMaxThreadShare
         );
     }

@@ -538,10 +538,14 @@ What makes the rows as durable as partition saves were:
   resuming, or one that became live after the pass (a reassignment, a flip that completed since),
   gets its own pass once its grids are there. The Registry answers Empty with 503 ("not yet") while
   the node owns a unit at the row's epoch that it has not saved there, or a flip into it is
-  pending (`UnitsHoldingEmpty`, NodeLifecycle U-F1); the drain asks again. `ShutdownDirtyState` lists a unit as `unit:N`
+  pending (`UnitsHoldingEmpty`, NodeLifecycle U-F1); the drain asks again. A grant out of the node whose target is
+  lost gives the unit back at a new epoch; the node sends the state it took again at that epoch, as no node simulated
+  the unit since (SE-2943, `FinalUnitStep`, Models/UnitSaves `GrantLost.cfg`). `ShutdownDirtyState` lists a unit as `unit:N`
   until its owner has saved it at its current epoch after the stop began. The clean-shutdown
   marker and the CleanShutdown snapshot carry the units' epochs and stamps; a start whose unit
-  rows do not match the marker is a Recovery start, not a Warm one.
+  rows do not match the marker is a Recovery start, not a Warm one. The marker a start consumed
+  stays the last shutdown until the next one is consumed, also across a restart after a kill: a unit
+  whose save and epoch are still the ones it names needs no new final save at the next stop.
 - **Snapshots.** Online snapshots list the saved stamp of every unit, so a restore point says
   which unit state it holds.
 - **Node and link loss.** A lost node's units, or a region's units once its link-loss window runs

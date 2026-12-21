@@ -585,20 +585,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     && DateTime.UtcNow - snapshot.At <= TimeSpan.FromSeconds(15)
                         ? snapshot.Reports
                         : [];
-            // SE-2095: the roll's sim speed gate reads the newest complete report pass (the balancer's view).
-            _registry.SimulationRatios = () =>
-                _lastPartitionReports is { } reports
-                && DateTime.UtcNow - reports.At <= TimeSpan.FromSeconds(30)
-                    ? reports.Reports.ToDictionary(x => x.Node, x => x.Report.SimulationRatio)
-                    : null;
-            _registry.DormantNodes = () =>
-                _lastPartitionReports is { } reports
-                && DateTime.UtcNow - reports.At <= TimeSpan.FromSeconds(30)
-                    ? reports
-                        .Reports.Where(x => x.Report.Partitions.Length == 0)
-                        .Select(x => x.Node)
-                        .ToHashSet()
-                    : null;
+            // SE-2095: the roll's sim speed gate (DirectGateway.UnitControl.cs).
+            _registry.SimulationRatios = RollSimulationRatios;
+            _registry.DormantNodes = RollDormantNodes;
             // T-0321 P4: lease hold for remote nodes inside the configured network windows (off unless configured).
             _registry.LeaseHold = NetworkWindows.FromEnvironment();
             // SE-2197: link-loss windows for the region hosts (relay hosts, CLUSTER_REGION_LINK_HOSTS).

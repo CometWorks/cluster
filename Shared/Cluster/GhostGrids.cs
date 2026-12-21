@@ -20,6 +20,7 @@ using Sandbox.Game.Replication.StateGroups;
 using Sandbox.Game.World;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.Game.ObjectBuilders.ComponentSystem;
 using VRage.Network;
 using VRage.ObjectBuilders;
 using VRageMath;
@@ -651,9 +652,43 @@ internal static partial class GhostGrids
         builder.Editable = false;
         builder.LinearVelocity = default;
         builder.AngularVelocity = default;
+        EmptySeats(builder);
+    }
+
+    /// <summary>
+    /// SE-2955: a ghost's seats are empty. A seat is serialized twice, in the cockpit's <c>Pilot</c> and as a child of
+    /// its hierarchy component, and <c>MyHierarchyComponentBase.Deserialize</c> creates every child that does not exist
+    /// yet (T-0226). A <c>Pilot</c>-only strip built the pilot anyway: in a unit's ghost, which keeps the source's ids,
+    /// with the real body's id, so a node that resumed the unit later found its pilot "already live" and emptied the
+    /// seat of the player's body. Returns how many seat entries it cleared (a pilot field or a hierarchy child each).
+    /// </summary>
+    internal static int EmptySeats(MyObjectBuilder_CubeGrid builder)
+    {
+        int removed = 0;
         foreach (MyObjectBuilder_CubeBlock block in builder.CubeBlocks)
-            if (block is MyObjectBuilder_Cockpit cockpit)
+        {
+            if (block is MyObjectBuilder_Cockpit { Pilot: not null } cockpit)
+            {
                 cockpit.Pilot = null;
+                removed++;
+            }
+            if (block.ComponentContainer?.Components == null)
+                continue;
+            foreach (
+                MyObjectBuilder_ComponentContainer.ComponentData data in block
+                    .ComponentContainer
+                    .Components
+            )
+                if (
+                    data.Component
+                        is VRage.Game.ObjectBuilders.Components.MyObjectBuilder_HierarchyComponentBase hierarchy
+                    && hierarchy.Children != null
+                )
+                    removed += hierarchy.Children.RemoveAll(child =>
+                        child is MyObjectBuilder_Character
+                    );
+        }
+        return removed;
     }
 
     /// <summary>Handler thread: POST /cluster/ghost-feed, a batch of records from a source. Applied in arrival order, after

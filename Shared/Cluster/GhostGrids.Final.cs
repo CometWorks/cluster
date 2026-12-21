@@ -61,12 +61,18 @@ internal static partial class GhostGrids
         // SE-2943 (NodeLifecycle U-F1): a unit that became live here after the pass (a resume that started later, a
         // flip into this node that completed since) gets a pass of its own; the Registry refuses Empty until its
         // final save is in.
+        // SE-2943: so does a unit whose final state was taken at an older epoch: the grant it was in lost its target,
+        // and the Registry gave the unit back here at a new epoch, which needs a save of its own.
         if (
             done
             && UnitService
                 .Owned()
                 .Any(x =>
-                    !FinalSaves.ContainsKey(x.Unit) && UnitService.GridIdsOf(x.Unit).Length > 0
+                    FinalUnitStep.Decide(
+                        FinalSaves.TryGetValue(x.Unit, out FinalSave? taken) ? taken.Epoch : null,
+                        x.Epoch,
+                        UnitService.GridIdsOf(x.Unit).Length
+                    ) != FinalUnitStep.Action.Keep
                 )
             && Interlocked.CompareExchange(ref m_finalPass, 1, 2) == 2
         )
@@ -102,8 +108,34 @@ internal static partial class GhostGrids
         {
             if (waiting)
                 break;
-            if (FinalSaves.ContainsKey(unit))
-                continue;
+            if (FinalSaves.TryGetValue(unit, out FinalSave? taken))
+            {
+                FinalUnitStep.Action step = FinalUnitStep.Decide(
+                    taken.Epoch,
+                    epoch,
+                    UnitService.GridIdsOf(unit).Length
+                );
+                if (step == FinalUnitStep.Action.Keep)
+                    continue;
+                if (step == FinalUnitStep.Action.Resend)
+                {
+                    // Its grids are closed since the state was taken and no node simulated it since (the grant never
+                    // committed): that state is the unit's state at the new epoch too. It goes again once the send
+                    // still out is answered (that one may have landed at the old epoch), with a new stamp, as the
+                    // Registry keeps only a newer save.
+                    if (Volatile.Read(ref taken.Done) != 0 && Volatile.Read(ref taken.Writing) == 0)
+                    {
+                        taken.Epoch = epoch;
+                        taken.Stamp = NextStamp();
+                        Volatile.Write(ref taken.Done, 0);
+                        Log(
+                            "final state of unit " + unit + " sent again at its new epoch " + epoch
+                        );
+                    }
+                    continue;
+                }
+                FinalSaves.TryRemove(unit, out _);
+            }
             // SE-2943 (NodeLifecycle U-F1): a unit still resuming has no grids yet; the pass waits for it. Reporting
             // Empty meanwhile left the resumed unit simulated here while the sweep gave it to another node.
             if (Resuming.Contains(unit))

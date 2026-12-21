@@ -25,6 +25,7 @@ after the backup.
 | --- | --- |
 | `NoAckedLoss` | Every version the owner was told is saved is still in the Registry, after any crash. Otherwise the owner believes a save the Registry lost, and does not save the unit again until it changes |
 | `CleanStopLosesNothing` | After a clean stop, `registry.db` and the shutdown manifest hold the state the unit stopped in |
+| `StopCompletes` | A stop that began completes (`FairSpec`), also when a grant out of the owner lost its target meanwhile |
 
 ## Configurations
 
@@ -35,19 +36,24 @@ after the backup.
 | `AckBeforeCommit.cfg` | violates `NoAckedLoss` | The code before SE-2942: a periodic save (`durable=0`, SE-2893) was answered at once and committed by the next persist. A crash in between loses an answered save |
 | `NoFinalSaves.cfg` | violates `CleanStopLosesNothing` | A clean stop that ignores units completes with the unit's last periodic save, older than its state |
 | `SimulateAfterFinal.cfg` | violates `CleanStopLosesNothing` | An owner that keeps simulating after its final save: the stop keeps a state older than the one the unit ended in |
+| `GrantLost.cfg` | pass | The code (SE-2943): two grants out of the stopping owner lose their target; the owner sends its final state again at each new epoch |
+| `GrantLostStuck.cfg` | violates `StopCompletes` | The code before SE-2943: a final save once answered is not sent again, and the stop waits for a save at the new epoch forever |
 
 ## Code
 
 | Model | Code |
 | --- | --- |
-| `Send` | `GhostGrids.TickUnitSaves` (periodic), `GhostGrids.FinalPass` and `SendFinal` in `Shared/Cluster/GhostGrids.Final.cs` (final, retried every second) |
+| `Send` | `GhostGrids.TickUnitSaves` (periodic), `GhostGrids.FinalPass` and `SendFinal` in `Shared/Cluster/GhostGrids.Final.cs` (final, retried every second); one request per unit at a time (`Saving`, `FinalSave.Writing`) |
+| `sentEpoch`, the `ResendAtNewEpoch` branch of `Send` | `FinalSave.Epoch`; `FinalUnitStep.Decide` (`Shared/Cluster/FinalUnitStep.cs`) answers `Resend` in `FinalPass` and `FinalSavesWritten`, which send the state again once the send still out is answered |
+| `GrantLost` | `ReconcileUnits`: a grant whose target is lost goes back to the owner at a new epoch (`SetUnitOwner(row, row.Owner, row.Next)`) |
+| `uepoch`, `memEpoch`, `diskEpoch` | `UnitRow.Epoch`; `UnitSave.Epoch`, the row's epoch when `SaveUnit` received the save |
 | `closed` | `FinalPass`: `CloseNow(grids)` right after the capture |
 | `Receive` | `GatewayRegistry.SaveUnit` in `ClusterRegistry/UnitOwnership.cs` |
 | `waiting`, `Flush` with `Answer` | `CommitUnitSave` in `ClusterRegistry/UnitSaveDurability.cs`: the group commit, once per `CLUSTER_UNIT_SAVE_COMMIT_MS` |
 | `RegistryCrash` | A Gateway restart on `registry.db` |
 | `TakeOver` (`NodeLoss`, `Expire`) | `ReconcileUnits` and `ReassignTarget`; the new owner's `Saved` is null at its epoch (`believed = 0`) |
 | `memFinal` | `UnitSave.Received` later than `ShutdownStarted`, at the row's epoch (`UnitStopsClean`) |
-| `Complete` guard | `ShutdownDirtyState` lists `unit:N` (`UnitShutdownDirty`); the node reports Empty only after `GhostGrids.FinalSavesWritten` |
+| `Complete` guard | `ShutdownDirtyState` lists `unit:N` (`UnitShutdownDirty`); the node reports Empty only after `GhostGrids.FinalSavesWritten`, and the Registry refuses it until the save at the row's epoch is in (`UnitsHoldingEmpty`) |
 | `manifest` | `ShutdownMarker.Units` (`UnitManifest`), checked at start by `UnitsMatchManifest` in `IsWarmShutdown` |
 
 ## Findings
@@ -63,6 +69,14 @@ after the backup.
 4. **A new owner starts with nothing saved.** The first draft let `TakeOver` keep the old owner's
    belief, which broke `NoAckedLoss`. The code clears `Saved` at a new epoch, and the model now
    does the same.
+5. **A grant that lost its target stalled the stop** (`GrantLostStuck.cfg`, SE-2943). A Closed owner
+   took the unit's final state while a grant out of it was pending; the target died and the unit
+   came back at a new epoch. The owner counted its save of the old epoch as done, the Registry
+   refused its Empty report, and the drain deadline killed it: the stop ended dirty. The final pass
+   now sends that state again at the new epoch. Found while checking the fix: a resend may not go
+   out while a save the Registry holds for the group commit waits, or the answer to that older save
+   ends the resend, and the code sends one save per unit at a time anyway. Self-test section
+   `unit-grant-lost-closed`.
 
 ## Running
 
@@ -71,4 +85,5 @@ Models/check.sh UnitSaves            # the CI runs
 Models/check.sh UnitSaves --all      # with ValidatedLarge
 ```
 
-`Validated.cfg` reaches 13,977 distinct states, `ValidatedLarge.cfg` 169,374.
+`Validated.cfg` reaches 7,830 distinct states, `ValidatedLarge.cfg` 94,910 (fewer since SE-2943: one
+save per unit at a time), `GrantLost.cfg` 2,664.
