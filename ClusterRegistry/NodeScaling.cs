@@ -394,14 +394,12 @@ internal sealed partial class DirectGateway
         // ran out: octahedron-ghosts 2026-12-19 22:56Z, local-node-0 closed with units it still owned.
         // SE-2943: and for the bodies alone on it, which DrainBodiesAlone sends to the node's receiver, and the moves of
         // bodies off it under way (a flip's follow, a send).
+        // SE-2943: also for every body on it and every session whose body lives (RetiringNodeHolds).
         DrainBodiesAlone(registry, reports, retiring);
         foreach (string node in retiring)
         {
-            int units =
-                registry.Units().Count(row => !row.Offline && row.Owner.Node == node)
-                + BodiesAloneOn(registry, node).Length
-                + BodyMovesFrom(registry, node);
-            if (units == 0)
+            string? holds = RetiringNodeHolds(registry, node);
+            if (holds == null)
             {
                 _retiringUnitsSince.Remove(node);
                 continue;
@@ -414,7 +412,7 @@ internal sealed partial class DirectGateway
             owning.Add(node);
             if (PassLogDue(_passFailureLogged, "units|" + node, DateTime.UtcNow))
                 Console.WriteLine(
-                    $"Scale: retiring node {node} owns nothing but still simulates {units} unit(s) or body(ies) alone; it closes once they moved or unloaded"
+                    $"Scale: retiring node {node} owns nothing but still holds {holds}; it closes once they moved or unloaded"
                 );
         }
         foreach (string node in registry.SettleRetiring(owning))

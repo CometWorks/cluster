@@ -30,8 +30,12 @@ control loop (`ScaleInPass` and the drain in `DirectGateway.UnitControl.cs`) dra
 2. placement grants its units to the drain receiver: for a recycle the spare activated in its place, otherwise the
    same-region served node with the fewest units. The players aboard flip with their unit, and the Gateway sends the
    bodies standing alone there (see "Units only" in `Docs/GhostGrids.md`);
-3. a retiring node closes once no client is loading on it and it simulates no unit and holds no body alone, or after
-   5 minutes (SE-2913); a world-ready client still on it switches to the receiver first (SE-1448);
+3. a retiring node closes once nothing the maintenance pause waits for is left on it (a unit it owns or is granted,
+   a living body aboard or alone), no client is loading on it, no body move off it is under way, and no client whose
+   body lives has its session on it (SE-2943): a body that went with its carrier's flip has a follow on its way, which
+   the node may report to the Gateway only after the flip committed. A session without a living body does not hold
+   the node; a world-ready client still on it switches to the receiver first (SE-1448). After 5 minutes the node
+   closes all the same (SE-2913);
 4. the closed node writes the final save of every unit it simulates and reports Empty (SE-2942);
 5. the registry turns the node's plan slot to `Kill`; the launcher stops the process (it usually exits by itself
    first) and reports it `Gone`; the node leaves the live list and goes to the node history.

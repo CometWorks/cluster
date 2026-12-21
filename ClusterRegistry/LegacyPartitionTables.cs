@@ -26,6 +26,12 @@ internal sealed class OfflinePartition
     /// <summary>ClusterRespawnPoint[] JSON as the owner captured it at the freeze.</summary>
     public string? RespawnPoints { get; set; }
 
+    /// <summary>#1354: the NPC grids among the members at the freeze; the converter seeds the units' census rows from them.</summary>
+    public NpcGrid[] Npc { get; set; } = [];
+
+    /// <summary>SE-1921: the global encounters among the members at the freeze, id -> removal deadline (unix s, 0 = none).</summary>
+    public Dictionary<long, long>? Encounters { get; set; }
+
     /// <summary>SE-810: every grid among the members at the freeze; null while not known.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public OfflineGrid[]? Grids { get; set; }

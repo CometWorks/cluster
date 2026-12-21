@@ -649,16 +649,28 @@ internal sealed partial class ClusterControlServer
                 && path.EndsWith("/npc-census", StringComparison.OrdinalIgnoreCase)
             )
             {
-                // SE-2941: this node's census snapshot, and for ?grid= the unvisited seconds it reports for the grid.
+                // SE-2941: this node's census snapshot, for ?grid= the unvisited seconds it reports for the grid, and for
+                // ?unit= the rows and encounters the census backfill reads from the unit's save.
                 long.TryParse(context.Request.QueryString["grid"], out long grid);
+                long.TryParse(context.Request.QueryString["unit"], out long unit);
+                var saved = unit != 0 ? GhostGrids.FetchUnitSave(unit) : default;
                 string result = Invoke(() =>
                     JsonSerializer.Serialize(
                         new
                         {
                             census = NpcCensusService.Describe(),
+                            backfill = OfflineUnitNpc.Describe(),
                             grid,
                             snapshot = NpcCensusService.SnapshotUnvisited(grid),
                             reported = UnvisitedNpcSweeper.UnvisitedSeconds(grid),
+                            unit,
+                            stamp = saved.Stamp,
+                            saved = saved.Builders == null
+                                ? null
+                                : OfflineUnitNpc.SavedRows(saved.Builders),
+                            savedEncounters = saved.Builders == null
+                                ? null
+                                : OfflineUnitNpc.SavedEncounters(saved.Builders),
                         }
                     )
                 );

@@ -305,7 +305,12 @@ The cluster services see units (SE-2941):
   `/registry/npc-census` counts them: online while the unit is loaded, offline as they were at the unload. So the
   mod-mes slots answer a count, the bot ship cleanup gets its backup time, and a node that gets a unit by a flip or a
   load seeds its unvisited count and drop deadline from the census. Unvisited seconds and positions go with the motion
-  reports, once a minute.
+  reports, once a minute. The conversion gives each unit the rows and encounters its grids had in the format 1
+  world's offline partition rows, so the census counts the same before the first unit loads. A unit with no known
+  rows (its grids were in no offline row, or an older build parked it) is listed at
+  `/registry/unit-ledgers/npc/missing`, and every node reads one such unit from its save every
+  `npc.censusBackfillSeconds` (5): the big owners counted from the blocks, unvisited seconds 0, encounter deadlines
+  unknown. The owner's report always wins over that read.
 - Proxy antenna scan throttle and co-location hide (SE-2941). A node publishes the places of the units it simulates,
   once a second, so the throttle (T-0138) bands the proxies by their distance to them and the co-location hide
   (SE-2294) sees them. `/antenna-graph` shows the spheres the scan sees (`scan`).
@@ -375,6 +380,20 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   units first. An offline unit a joining player is aboard loads the same way when its last node is gone. The load waits until no unit is in a flip, none is left on the lost node, and every serving node has
   sent a heartbeat since the unit owners last changed: the body may have been aboard one of those units after all.
   Without a save the join goes to the default backend and the player gets a fresh body.
+- A unit that parks, a retiring node's final save and the close of a unit owned elsewhere close the bodies seated in
+  its grids before the grids (`GhostGrids.CloseWithPilots`). A server's cockpit that closes with its pilot ejects the
+  pilot into the world: on the 0.3.108 test cluster a logged-off pilot's unit unloaded, its save kept the body seated,
+  the node kept an ejected copy alone, and the two copies took turns in the Registry's row once the unit loaded again.
+  Checked for the same kind of side effect: every seat is a `MyCockpit` (cryo chambers, beds and passenger seats too)
+  and goes through `CloseWithPilots`; a body on a ladder or standing aboard is a loose body the unit adopted and closes
+  with it; a connector's and a landing gear's close detaches them, and a rotor's, piston's or wheel's removal detaches
+  its top part, but the unit's builders were taken before the close and its linked grids are in the same unit, so
+  nothing outside the unit changes; a grid's close spills no inventory (only a destroyed block does).
+- When two nodes still report a living copy of one body each, the Registry keeps the row on the copy the client's
+  session is on, else the one aboard the unit's owner, else one aboard a unit, else the first one, and the Gateway
+  tells the other node to close its copy without saving it (`/cluster/character-close`), with one `WARNING: two living
+  copies` line naming both. That also repairs a world that holds such a copy already. A move is no copy: its source
+  reports the body in transit, and the guard holds off while a send or a hop runs.
 - A session that moves with its body (a flip's follow, a hop, a send) raises no "left" toast on the source and no
   "joined" toast on the target: the source marks the client leaving at the release, the target arriving at the bind,
   and `TraversalAnnouncementPatch` drops those announcements for 15 s (T-0179, SE-2946 gap 10).
@@ -447,7 +466,8 @@ nodes with shadow streams and flips; the old node missed its lease and the world
 a retiring node. A retiring node's unit goes to the node of a player within `unit.wakeMeters` and unloads otherwise;
 one near a player of the retiring node itself goes to the node's drain receiver (see "Drains"), with the player in
 it. The node closes once its units are gone, or after 5 minutes; units left on it then count as lost and the
-Registry reassigns them.
+Registry reassigns them. It also waits for the bodies on it, the body moves off it, and the sessions on it of clients
+whose bodies live (`RetiringNodeHolds`, self-test `retiring-session-holds`).
 
 Units that rest on each other end up on one node (SE-2943, `ClusterRegistry/UnitRestPlacement.cs`). A node joins
 grids at rest within `unit.restJoinMeters` into one unit (see "Every grid a unit"), but only grids it simulates, so a

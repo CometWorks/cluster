@@ -579,6 +579,7 @@ internal static class CharacterUnits
                     or "character-drop"
                     or "character-send"
                     or "character-keep"
+                    or "character-close"
                 )
         )
             return false;
@@ -713,6 +714,18 @@ internal static class CharacterUnits
                 answer = "{\"kept\":" + (kept ? "true" : "false") + "}";
                 break;
             }
+            case "character-close":
+            {
+                long character = long.Parse(
+                    context.Request.QueryString["character"]
+                        ?? throw new ArgumentException("Missing character query parameter"),
+                    CultureInfo.InvariantCulture
+                );
+                answer = ClusterControlServer.Invoke(() => CloseCopy(client, character));
+                if (answer.StartsWith("{\"error\"", StringComparison.Ordinal))
+                    status = 409;
+                break;
+            }
             case "character-arrive":
             {
                 string encoded = new StreamReader(context.Request.InputStream).ReadToEnd();
@@ -752,6 +765,37 @@ internal static class CharacterUnits
         }
         Write(context, status, answer);
         return true;
+    }
+
+    /// <summary>
+    /// Game thread: the Registry found a second living copy of the client's body and this node holds the one that goes
+    /// (GatewayRegistry.DuplicateIgnored). It closes without a save; a seated copy leaves its seat as it closes. The body
+    /// the client's session controls here never goes this way.
+    /// </summary>
+    private static string CloseCopy(ulong client, long character)
+    {
+        if (MyEntities.GetEntityById(character) is not MyCharacter copy || copy.MarkedForClose)
+            return "{\"closed\":false,\"gone\":true}";
+        if (
+            ReplicationServerPatch.HasClient(client)
+            && MySession.Static.Players.GetPlayerById(new MyPlayer.PlayerId(client, 0))
+                is MyPlayer { Character: MyCharacter controlled }
+            && controlled == copy
+        )
+            return "{\"error\":\"the client's session is on this body\"}";
+        Sent.TryRemove(client, out _);
+        Saves.Remove(client);
+        bool seated = copy.Parent != null;
+        ClusterCloseScope.Run(() => copy.Close());
+        Log(
+            "WARNING: closed the second copy of client "
+                + client
+                + "'s body, entity "
+                + character
+                + (seated ? " (seated)" : "")
+                + ": the Registry keeps the body on another node"
+        );
+        return "{\"closed\":true}";
     }
 
     /// <summary>Game thread: the Gateway's follow is done; this node lets go of the body it kept.</summary>

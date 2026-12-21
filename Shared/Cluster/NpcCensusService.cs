@@ -392,12 +392,14 @@ public static class NpcCensusService
     /// in a protected faction (custom, has human members, or explicitly kept). Npc: other NPC-owned grids, MES spawned
     /// or not. Unowned: no big owner at all (container drops, debris, cut-off pieces).
     /// </summary>
-    internal static GridKind KindOf(MyCubeGrid grid)
+    internal static GridKind KindOf(MyCubeGrid grid) => KindOf(grid.EntityId, grid.BigOwners);
+
+    /// <summary>The kind of a grid with these big owners (a saved grid's, see <see cref="SavedRows"/>).</summary>
+    internal static GridKind KindOf(long entityId, List<long> owners)
     {
         (HashSet<string> tags, HashSet<long> stations) = Keep();
-        if (stations.Contains(grid.EntityId))
+        if (stations.Contains(entityId))
             return GridKind.Keep;
-        List<long> owners = grid.BigOwners;
         if (owners == null || owners.Count == 0)
             return GridKind.Unowned;
         foreach (long owner in owners)

@@ -171,6 +171,13 @@ internal static partial class SelfTest
             dormant != null && dormant.SetEquals(["one"]),
             $"the node nobody plays on is dormant, not [{string.Join(",", dormant ?? new HashSet<string>())}]"
         );
+        // SE-2946: a node that simulates a unit never ticks at dormant.hz, players or not.
+        bed.Registry.CreateUnit(9101, "one");
+        dormant = bed.Registry.DormantNodes!();
+        UnitsOnlyAssert(
+            dormant != null && dormant.Count == 0,
+            $"a node that owns a unit and has no client is not dormant, not [{string.Join(",", dormant ?? new HashSet<string>())}]"
+        );
     }
 
     /// <summary>The scale-in capacity warning summed the partitions' loads only, none with partitions off: a decrease

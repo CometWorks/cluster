@@ -93,13 +93,17 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>SE-2944: what the World Authority's ledgers need of a converted unit while it is offline, from the
     /// offline partition rows' per-grid facts (SE-2941's UnitLedger). Null fields are unknown: the owner reports them
-    /// once the unit is loaded.</summary>
+    /// once the unit is loaded. SE-2941: Npc and Encounters are the unit's NPC census rows and the encounters of the
+    /// rows they came from, known when every grid of the unit was a member of an offline row; a node reads the
+    /// unknown ones from the unit's save (the census backfill).</summary>
     internal sealed record ConvertedLedger(
         long Unit,
         string? Usage,
         string? SafeZones,
         string? Antennas,
-        double[][] Spheres
+        double[][] Spheres,
+        NpcGrid[]? Npc = null,
+        Dictionary<long, long>? Encounters = null
     );
 
     private static readonly JsonSerializerOptions ConvertJson = new()
@@ -333,9 +337,25 @@ internal sealed partial class GatewayRegistry
     private static ConvertedLedger UnitLedgerOf(
         ConvertedUnit unit,
         Dictionary<long, (OfflineGrid? Grid, double[]? Sphere)> grids,
-        Dictionary<long, List<JsonNode>> antennas
+        Dictionary<long, List<JsonNode>> antennas,
+        Dictionary<long, (NpcGrid Grid, OfflinePartition Row)> npc
     )
     {
+        // SE-2941: the census rows of the unit's grids. Every grid a member of an offline row: the rows are the whole
+        // truth (a unit without NPC grids has none). Otherwise unknown, and a node reads them from the save.
+        NpcGrid[]? census = null;
+        Dictionary<long, long>? encounters = null;
+        if (unit.Grids.All(grids.ContainsKey))
+        {
+            var mine = unit.Grids.Where(npc.ContainsKey).Select(id => npc[id]).ToArray();
+            census = [.. mine.Select(x => x.Grid with { Offline = false })];
+            encounters = [];
+            foreach (
+                OfflinePartition row in mine.Where(x => x.Grid.IsNpc).Select(x => x.Row).Distinct()
+            )
+            foreach (var (id, deadline) in row.Encounters ?? [])
+                DirectGateway.MergeEncounter(encounters, id, deadline);
+        }
         OfflineGrid[]? known = unit.Grids.All(id => grids.GetValueOrDefault(id).Grid != null)
             ? [.. unit.Grids.Select(id => grids[id].Grid!)]
             : null;
@@ -357,7 +377,9 @@ internal sealed partial class GatewayRegistry
                     .Grids.Select(id => grids.GetValueOrDefault(id).Sphere)
                     .Where(sphere => sphere is { Length: 4 })
                     .Select(sphere => sphere!),
-            ]
+            ],
+            census,
+            encounters
         );
     }
 
@@ -424,8 +446,11 @@ internal sealed partial class GatewayRegistry
         var captured = new Dictionary<long, JsonNode>();
         var grids = new Dictionary<long, (OfflineGrid? Grid, double[]? Sphere)>();
         var antennas = new Dictionary<long, List<JsonNode>>();
+        var npc = new Dictionary<long, (NpcGrid Grid, OfflinePartition Row)>();
         foreach (OfflinePartition row in state.OfflinePartitions.Values)
         {
+            foreach (NpcGrid grid in row.Npc)
+                npc[grid.Id] = (grid, row);
             if (
                 row.RespawnPoints is { Length: > 2 }
                 && JsonNode.Parse(row.RespawnPoints) is JsonArray points
@@ -549,7 +574,7 @@ internal sealed partial class GatewayRegistry
                 withProfiles++;
             if (unit.Grids.Length != 0)
             {
-                ConvertedLedger ledger = UnitLedgerOf(unit, grids, antennas);
+                ConvertedLedger ledger = UnitLedgerOf(unit, grids, antennas, npc);
                 if (ledger.Usage != null)
                     ledgersKnown++;
                 ledgers.Add(ledger);
@@ -580,6 +605,8 @@ internal sealed partial class GatewayRegistry
             state.Units.Touch(boxes.Unit);
         }
         KeepLedgers(state, ledgers);
+        int npcPlaced = ledgers.Sum(x => x.Npc?.Length ?? 0);
+        int npcUnknown = ledgers.Count(x => x.Npc == null);
         ConvertedCharacter[] characters =
         [
             .. File.ReadLines(Path.Combine(output, "characters.jsonl"))
@@ -610,7 +637,7 @@ internal sealed partial class GatewayRegistry
         store.Checkpoint();
         Console.WriteLine(
             $"applied (unit format {from} -> 2): {added} offline units added ({withProfiles} with offline profiles, "
-                + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, {listed}/{added + replaced} with grid lists, {parked} owned units parked, {boxed}/{state.Units.Count} units with grid boxes, "
+                + $"{ledgersKnown}/{ledgers.Count} grid units with known usage; NPC census rows: {npcPlaced} of {npc.Count} placed, {npcUnknown} units left to the backfill), {replaced} format 1 units extended, {listed}/{added + replaced} with grid lists, {parked} owned units parked, {boxed}/{state.Units.Count} units with grid boxes, "
                 + $"{characters.Length} bodies, {rows} character rows of {clients} clients ({state.CharacterSaves.Count} bodies alone; {unclaimed} bodies no client names), {homes} character homes cleared, {partitions} partition rows removed, "
                 + $"{archived} partition saves archived, unit.placement on"
                 + (fresh ? ", fresh registry" : "")
@@ -734,6 +761,8 @@ internal sealed partial class GatewayRegistry
                 SafeZones = ledger.SafeZones,
                 Antennas = ledger.Antennas,
                 Spheres = ledger.Spheres,
+                Npc = ledger.Npc,
+                Encounters = ledger.Encounters,
             };
     }
 
