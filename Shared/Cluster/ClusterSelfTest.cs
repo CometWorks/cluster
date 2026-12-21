@@ -85,8 +85,7 @@ internal static partial class ClusterSelfTest
         ("inventory-message-ids", InventoryMessageIds),
         ("suspended-client-sends", SuspendedClientSends),
         ("inventory-held", InventoryHeldItems),
-        ("activate-slices", ActivateSlices),
-        ("activate-pacing", ActivatePacing),
+        ("physical-groups", PhysicalGroupRules),
         ("plain-build", PlainBuildPatches),
         ("residual-shape", ResidualShapeRules),
         ("admin-safezone-retry", AdminSafeZoneRetry),
@@ -353,12 +352,12 @@ internal static partial class ClusterSelfTest
     }
 
     /// <summary>
-    /// T-0392 import.activatePerFrame: the staged activate's slice plan. Whole physical groups per
-    /// slice (rotor/piston/hinge base-top from either side, connector, landing gear), at most N
-    /// entities unless one group is larger, groups in first-member order, members in input order,
-    /// every entity exactly once. Pure: builders only.
+    /// The physical groups the unit converter keeps together (PhysicalGroups.Of): rotor, piston and hinge
+    /// base and top from either side, connected connectors and a landing gear with what it is locked to, joined
+    /// transitively; groups in first-member order, members in input order, every entity exactly once. Pure: builders
+    /// only.
     /// </summary>
-    private static void ActivateSlices()
+    private static void PhysicalGroupRules()
     {
         MyObjectBuilder_CubeGrid Grid(long id, params MyObjectBuilder_CubeBlock[] blocks) =>
             new MyObjectBuilder_CubeGrid
@@ -366,56 +365,44 @@ internal static partial class ClusterSelfTest
                 EntityId = id,
                 CubeBlocks = new List<MyObjectBuilder_CubeBlock>(blocks),
             };
-        string Shape(List<List<int>> slices) =>
-            string.Join("|", slices.Select(slice => string.Join(",", slice)));
-        string Plan(int perFrame, params MyObjectBuilder_EntityBase[] builders)
+        string Groups(params MyObjectBuilder_EntityBase[] builders)
         {
-            List<List<int>> slices = ImportActivateSlices.Plan(builders, perFrame);
-            List<int> all = slices.SelectMany(x => x).OrderBy(x => x).ToList();
+            List<List<int>> groups = PhysicalGroups.Of(builders);
+            List<int> all = groups.SelectMany(x => x).OrderBy(x => x).ToList();
+            string shape = string.Join("|", groups.Select(group => string.Join(",", group)));
             Assert(
                 all.SequenceEqual(Enumerable.Range(0, builders.Length)),
-                "every entity is in exactly one slice: " + Shape(slices)
+                "every entity is in exactly one group: " + shape
             );
-            return Shape(slices);
+            return shape;
         }
 
-        Assert(Plan(2) == "", "no entities, no slices");
+        Assert(Groups() == "", "no entities, no groups");
+        Assert(Groups(Grid(100), Grid(200), Grid(300)) == "0|1|2", "loose grids are groups of one");
         Assert(
-            Plan(2, Grid(100), Grid(200), Grid(300), Grid(400), Grid(500)) == "0,1|2,3|4",
-            "loose grids fill slices of N in order"
-        );
-        Assert(
-            Plan(10, Grid(100), Grid(200), Grid(300)) == "0,1,2",
-            "N at least the partition: one slice"
-        );
-        Assert(
-            Plan(1, new MyObjectBuilder_Character { EntityId = 100 }, Grid(200)) == "0|1",
+            Groups(new MyObjectBuilder_Character { EntityId = 100 }, Grid(200)) == "0|1",
             "a character is a group of its own"
         );
         // Rotor: base on grid 100 names its head 21 on grid 300; grid 200 between them in the input.
         Assert(
-            Plan(
-                2,
+            Groups(
                 Grid(100, new MyObjectBuilder_MotorStator { EntityId = 10, TopBlockId = 21 }),
                 Grid(200),
                 Grid(300, new MyObjectBuilder_MotorRotor { EntityId = 21 })
             ) == "0,2|1",
-            "a rotor base and its head stay in one slice"
+            "a rotor base and its head are one group"
         );
         // The same link seen only from the head (ParentEntityId), and a piston.
         Assert(
-            Plan(
-                1,
+            Groups(
                 Grid(100, new MyObjectBuilder_PistonBase { EntityId = 10 }),
                 Grid(200),
                 Grid(300, new MyObjectBuilder_PistonTop { EntityId = 21, ParentEntityId = 10 })
             ) == "0,2|1",
-            "a top that names its base joins the base's slice"
+            "a top that names its base joins the base's group"
         );
-        // Connector pair: a group larger than N is one oversized slice, never split.
         Assert(
-            Plan(
-                1,
+            Groups(
                 Grid(100),
                 Grid(
                     200,
@@ -427,12 +414,11 @@ internal static partial class ClusterSelfTest
                     new MyObjectBuilder_ShipConnector { EntityId = 40, ConnectedEntityId = 20 }
                 )
             ) == "0|1,3|2",
-            "connected connectors are one slice even when the group exceeds N"
+            "connected connectors are one group"
         );
         // Landing gear locked to a grid by its entity id; a chain gear -> grid -> rotor -> grid.
         Assert(
-            Plan(
-                3,
+            Groups(
                 Grid(
                     100,
                     new MyObjectBuilder_LandingGear { EntityId = 11, AttachedEntityId = 300 }
@@ -441,13 +427,12 @@ internal static partial class ClusterSelfTest
                 Grid(300, new MyObjectBuilder_MotorStator { EntityId = 31, TopBlockId = 51 }),
                 Grid(400),
                 Grid(500, new MyObjectBuilder_MotorRotor { EntityId = 51 })
-            ) == "0,2,4|1,3",
+            ) == "0,2,4|1|3",
             "a landing gear and a rotor chain form one transitive group"
         );
-        // Links to ids outside the import (a grid already on the node, a voxel) join nothing.
+        // Links to ids outside the input (a grid elsewhere, a voxel) join nothing.
         Assert(
-            Plan(
-                1,
+            Groups(
                 Grid(
                     100,
                     new MyObjectBuilder_LandingGear { EntityId = 11, AttachedEntityId = 999 }
@@ -456,172 +441,6 @@ internal static partial class ClusterSelfTest
                 Grid(300, new MyObjectBuilder_ShipConnector { EntityId = 31 })
             ) == "0|1|2",
             "an unresolved or empty link joins nothing"
-        );
-        // Groups go in first-member order and fill greedily with whole groups.
-        Assert(
-            Plan(
-                3,
-                Grid(
-                    100,
-                    new MyObjectBuilder_ShipConnector { EntityId = 11, ConnectedEntityId = 41 }
-                ),
-                Grid(200),
-                Grid(300),
-                Grid(
-                    400,
-                    new MyObjectBuilder_ShipConnector { EntityId = 41, ConnectedEntityId = 11 }
-                ),
-                Grid(500)
-            ) == "0,1,3|2,4",
-            "whole groups fill a slice; the next group that does not fit opens the next slice"
-        );
-        AssertThrows(
-            () => ImportActivateSlices.Plan(new MyObjectBuilder_EntityBase[0], 0),
-            "perFrame 0 is refused (0 = one-frame activate, never planned)"
-        );
-
-        // import.activateBudgetMs: budget 0, or no estimate yet, is the count-cap plan exactly.
-        string Budgeted(
-            int perFrame,
-            double budgetMs,
-            double msPerEntity,
-            out int over,
-            params MyObjectBuilder_EntityBase[] builders
-        )
-        {
-            List<List<int>> slices = ImportActivateSlices.Plan(
-                builders,
-                perFrame,
-                budgetMs,
-                msPerEntity,
-                out over
-            );
-            List<int> all = slices.SelectMany(x => x).OrderBy(x => x).ToList();
-            Assert(
-                all.SequenceEqual(Enumerable.Range(0, builders.Length)),
-                "budgeted: every entity is in exactly one slice: " + Shape(slices)
-            );
-            return Shape(slices);
-        }
-        MyObjectBuilder_EntityBase[] Loose(int n) =>
-            Enumerable.Range(1, n).Select(i => (MyObjectBuilder_EntityBase)Grid(i * 100)).ToArray();
-        // 0,2 connected; 1; 3,5,7 a gear -> rotor chain; 4; 6; 8.
-        MyObjectBuilder_EntityBase[] Mixed() =>
-            new MyObjectBuilder_EntityBase[]
-            {
-                Grid(
-                    100,
-                    new MyObjectBuilder_ShipConnector { EntityId = 11, ConnectedEntityId = 31 }
-                ),
-                Grid(200),
-                Grid(
-                    300,
-                    new MyObjectBuilder_ShipConnector { EntityId = 31, ConnectedEntityId = 11 }
-                ),
-                Grid(
-                    400,
-                    new MyObjectBuilder_LandingGear { EntityId = 41, AttachedEntityId = 600 }
-                ),
-                Grid(500),
-                Grid(600, new MyObjectBuilder_MotorStator { EntityId = 61, TopBlockId = 81 }),
-                Grid(700),
-                Grid(800, new MyObjectBuilder_MotorRotor { EntityId = 81 }),
-                Grid(900),
-            };
-        foreach (int perFrame in new[] { 1, 2, 3, 4, 20 })
-        {
-            foreach (MyObjectBuilder_EntityBase[] builders in new[] { Loose(7), Mixed() })
-            {
-                string capped = Plan(perFrame, builders);
-                Assert(
-                    Budgeted(perFrame, 0, 50, out int over0, builders) == capped && over0 == 0,
-                    "budget 0 is the count-cap plan (perFrame " + perFrame + ")"
-                );
-                Assert(
-                    Budgeted(perFrame, 100, 0, out int overNone, builders) == capped
-                        && overNone == 0,
-                    "no estimate yet is the count-cap plan (perFrame " + perFrame + ")"
-                );
-                Assert(
-                    Budgeted(perFrame, 1000, 0.5, out int overCheap, builders) == capped
-                        && overCheap == 0,
-                    "a budget the estimate never reaches is the count-cap plan (perFrame "
-                        + perFrame
-                        + ")"
-                );
-            }
-        }
-        Assert(Plan(20, Mixed()) == "0,1,2,3,4,5,6,7,8", "Mixed at the default cap is one slice");
-        Assert(
-            Budgeted(20, 100, 30, out int overLoose, Loose(10)) == "0,1,2|3,4,5|6,7,8|9"
-                && overLoose == 0,
-            "a high per-entity cost makes slices of budget/cost entities"
-        );
-        Assert(
-            Budgeted(2, 100, 10, out int overCap, Loose(5)) == "0,1|2,3|4" && overCap == 0,
-            "the budget never makes a slice larger than the count cap"
-        );
-        // Mixed at 40 ms/entity, 100 ms: groups {0,2} {1} {3,5,7} {4} {6} {8}; {0,2}+{1} = 120 ms > 100.
-        Assert(
-            Budgeted(20, 100, 40, out int overMixed, Mixed()) == "0,2|1|3,5,7|4,6|8"
-                && overMixed == 1,
-            "whole groups only; the 3-entity chain (120 ms > 100) is one over-budget slice of its own"
-        );
-        Assert(
-            Budgeted(20, 100, 500, out int overAll, Loose(3)) == "0|1|2" && overAll == 3,
-            "at least one group per slice, each one flagged over budget"
-        );
-        Assert(
-            ImportActivateSlices.Take(new[] { 2, 1, 3 }, 0, 20, 100, 60, out bool takeOver) == 1
-                && takeOver,
-            "Take: a 2-entity group at 60 ms is over a 100 ms budget, alone"
-        );
-        Assert(
-            ImportActivateSlices.Take(new[] { 2, 1, 3 }, 1, 20, 100, 25, out takeOver) == 2
-                && !takeOver,
-            "Take: 1 + 3 entities at 25 ms fit 100 ms"
-        );
-        Assert(
-            ImportActivateSlices.Take(new[] { 2, 1, 3 }, 3, 20, 100, 25, out takeOver) == 0
-                && !takeOver,
-            "Take: nothing left, nothing taken"
-        );
-        Assert(
-            ImportActivateSlices.Take(new[] { 25 }, 0, 20, 0, 0, out takeOver) == 1 && !takeOver,
-            "Take: a group larger than the cap is a slice of its own, not over budget without a budget"
-        );
-
-        // SE-1908: the budget counts blocks. Live 2026-11-25 (partition 3890 on node 5) a 20-entity slice put a
-        // 17,373-block grid with 19 small ones: per entity the estimate was 3.83 ms (planned 76.5 ms), Add took
-        // 238 ms. At the previous slice's 49.4 ms for 13 entities of 5,090 blocks the unit cost is 49.4 / 6,065.
-        Assert(
-            ImportActivateSlices.Cost(Grid(1)) == ImportActivateSlices.EntityCostInBlocks
-                && ImportActivateSlices.Cost(
-                    Grid(2, new MyObjectBuilder_ShipConnector { EntityId = 21 })
-                )
-                    == ImportActivateSlices.EntityCostInBlocks + 1,
-            "Cost: an entity's share plus one unit per block"
-        );
-        int[] ones = Enumerable.Repeat(1, 20).ToArray();
-        long[] costs = Enumerable.Repeat(75L + 280, 20).ToArray();
-        costs[5] = 75 + 17373;
-        double perUnit = 49.4 / (13 * 75 + 5090);
-        List<int> takes = new List<int>();
-        List<bool> overs = new List<bool>();
-        for (int next = 0; next < ones.Length; )
-        {
-            int t = ImportActivateSlices.Take(ones, next, 20, 50, perUnit, out bool o, costs);
-            takes.Add(t);
-            overs.Add(o);
-            next += t;
-        }
-        Assert(
-            string.Join(",", takes) == "5,1,14" && string.Join(",", overs) == "False,True,False",
-            "Take by cost: the 17,373-block grid is a slice of its own: " + string.Join(",", takes)
-        );
-        Assert(
-            ImportActivateSlices.Take(ones, 0, 20, 50, 5, out _) == 10,
-            "Take without costs still counts entities"
         );
     }
 

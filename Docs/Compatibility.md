@@ -21,7 +21,7 @@ this build writes and the range it reads:
 | `handover-client` | the client state carried with a character (`ClientHandoverCodec`) |
 | `handover-plugins` | plugin states carried by a partition handover (`PluginHandoverService`); nothing carries them since SE-2946 |
 | `partition-save` | the save container (`PartitionSaveFile`): unit saves, shadow states and the World Authority's global save use it |
-| `partition-delta` | the delta body of a partition snapshot (`DeltaCodec`); nothing writes it since SE-2946 |
+| `partition-delta` | the delta body of a partition snapshot; nothing writes or reads it since SE-2946, the surface stays in the contract |
 | `global-state` | the global state envelope and the payloads of the cluster's own subsystems and commands |
 | `global-brotli` | Reader for Brotli-compressed global snapshots and broadcasts (writes 0, never refuses a peer) |
 | `global-journal` | the global command journal entries the Gateway holds |
@@ -79,7 +79,11 @@ and [registry](Gateway/GatewayAPI.md) request formats.
 
 Bump the surface's version in the pull request that changes what is written or how it is read. The
 `node-admission` self test ties the contract to the constants it describes where there is one
-(`HandoverCapture.Format`, the plugin bus protocol).
+(the plugin bus protocol).
+
+A surface that nothing writes or reads any more stays in the list with its versions. Dropping it would make every
+older build that still declares it a mismatch ("does not know the surface"), so it goes only once no such build can be
+in the cluster, the same as raising `ReadsFrom`.
 
 A change that old builds can read anyway (a new optional JSON field that old readers ignore, a new
 trailing section an old reader skips) needs no bump. Check that the old reader really ignores it: an

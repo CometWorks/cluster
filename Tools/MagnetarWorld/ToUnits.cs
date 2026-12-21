@@ -256,7 +256,7 @@ internal static class ToUnits
                     continue;
                 }
             }
-            foreach (List<int> group in ImportActivateSlices.Groups(entities))
+            foreach (List<int> group in PhysicalGroups.Of(entities))
             {
                 MyObjectBuilder_EntityBase[] members = group.Select(i => entities[i]).ToArray();
                 MyObjectBuilder_CubeGrid[] grids = members
