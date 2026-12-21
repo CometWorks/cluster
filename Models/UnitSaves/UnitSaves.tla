@@ -250,7 +250,17 @@ StaleReceive ==
                     acked, finalAcked, closed, linkUp, phase, manifest, cnt >>
     /\ UNCHANGED << uepoch, sentEpoch, memEpoch, diskEpoch, epoch, resumed, diskWriter >>
 
+\* A delayed unload used to capture the already closed grids and commit an empty save.
+\* Collapse its send, receive and durable commit into one step. Zero denotes no grids.
+AllowLatePark == FALSE
+LatePark ==
+    /\ AllowLatePark /\ phase = "stopping" /\ closed /\ finalAcked /\ Reach
+    /\ regMem' = 0 /\ regDisk' = 0
+    /\ UNCHANGED << state, sim, believed, inflight, final, waiting, waitFinal, memFinal,
+                    diskFinal, acked, finalAcked, closed, linkUp, phase, manifest, cnt, ev >>
+
 Next ==
+    \/ LatePark
     \/ Tick \/ Send \/ Receive \/ Flush \/ RegistryCrash
     \/ NodeLoss \/ Cut \/ Return \/ Expire \/ Stop \/ Complete \/ GrantLost \/ StaleReceive
 

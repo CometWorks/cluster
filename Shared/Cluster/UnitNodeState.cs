@@ -272,7 +272,8 @@ internal sealed class UnitNodeState
         Action<string> onGrant = null,
         Action<long> onUnload = null,
         Action onRefuse = null,
-        Func<long, bool> mayPark = null
+        Func<long, bool> mayPark = null,
+        bool finalPassStarted = false
     )
     {
         bool probed = false;
@@ -280,6 +281,9 @@ internal sealed class UnitNodeState
             switch (type)
             {
                 case "unload":
+                    // After the final pass closes the grids, a late park would overwrite their save with an empty one.
+                    if (finalPassStarted)
+                        break;
                     // The owner may hold the park back (its offline profile still observes the unit); the Registry
                     // repeats the unload, which the model's OnUnload allows to be taken late.
                     if (

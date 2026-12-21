@@ -7,3 +7,4 @@ Unfenced.cfg         UnitSaves.tla violates:FencedWrites             ci
 ValidatedLarge.cfg   UnitSaves.tla pass                              manual
 GrantLost.cfg        UnitSaves.tla pass                              ci
 GrantLostStuck.cfg   UnitSaves.tla violates:StopCompletes            ci
+LatePark.cfg         UnitSaves.tla violates:NoAckedLoss              ci

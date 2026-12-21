@@ -82,7 +82,7 @@ variant constants keep the other readings checkable. The code follows the decide
 | `OnDecision`, `RegResend` | A node acts on a newer owner decision; the Registry repeats a lost one to the owner | |
 | `Lose` | A link drop loses a message | "Lost announcement, lost ack, link drop at each step" |
 | `Crash`, `RegLost`, `RegReassign` | A node is lost; the Registry declares it once its lease lapsed and gives its group to another node | "Node loss", decision 2 |
-| `RegUnload`, `OnUnload` | Placement unloads the unit; the owner parks it unless it is in a flip | SE-2880 |
+| `RegUnload`, `OnUnload` | Placement unloads the unit; the owner parks it unless it is in a flip or has started its final pass (see UnitSaves, LatePark) | SE-2880 |
 | `ParkSave`, `Offer` | The parked owner saves its final state, then offers the unit with the saved version | SE-2880 |
 | `RegOnOffer`, `OnRefuse` | The Registry takes the unit offline from its owner with no grant pending and a save at least as new, else refuses; a refused owner simulates on | SE-2880 |
 | `RegLoad` | Demand loads an offline unit on a node at a new epoch; it resumes from the save | SE-2880 |
