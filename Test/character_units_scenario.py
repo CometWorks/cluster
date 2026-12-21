@@ -8,6 +8,7 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
   seated    the client sits in the ship's cockpit; the ship flips to node-2. The client's session must follow to
             node-2 without a reconnect, still seated (SE-2861: the flip used to wait for the pilot to leave, and the
             seated player stayed in partition 0, invisible to placement)
+  pilotkill     run alone. Board after the first save, then lose the node before the next periodic save.
   lostpilot     run alone. Remove the target pilot before a failed adoption.
   failedfollow  run alone. Hold adoption on the return flip and verify the source stops reporting transit.
   standing  the client stands up in the ship; the ship flips back to node-1 and the session follows again
@@ -1242,8 +1243,52 @@ def case_nodekillaboard(run: Run) -> None:
         killed.get("Carrier") == run.grid,
         json.dumps(killed)[:300],
     )
+    recover_aboard(run, here, killed, carried, seated=False)
+
+
+def case_pilotkill(run: Run) -> None:
+    bench = run.bench
+    cockpit = next(
+        iter(run.api.find_nearby_blocks(block_type="Cockpit", max_distance=10, limit=1))
+    )
+    run.grid = cockpit["gridId"]
+    if unit_owner(bench, run.grid) is None:
+        bench.cluster.post(f"/registry/units/create?unit={run.grid}&node={N1}")
+    wait_until(lambda: unit_owner(bench, run.grid) == N1, 30, "the ship has an owner")
+
+    def stamp():
+        units = bench.cluster.get("/admin/v1/units")["data"]
+        return next(
+            (
+                (u.get("save") or {}).get("stamp", 0)
+                for u in units
+                if u["unit"] == run.grid
+            ),
+            0,
+        )
+
+    wait_until(stamp, 20, "initial ship save")
+    before = stamp()
+    carried = (marked(bench, N1) or 0) + MARK[2]
+    give_mark(bench, N1)
+    run.cockpit = _enter_nearest_cockpit(bench, run.api)
+    wait_until(lambda: body_row(bench).get("Carrier") == run.grid, 15, "pilot aboard")
+    after = _poll(lambda: stamp() > before, 10)
+    run.check(
+        "pilotkill: boarding triggers a save before the periodic deadline",
+        bool(after),
+        f"{before} -> {stamp()}",
+    )
+    if after:
+        recover_aboard(run, N1, body_row(bench), carried, seated=True)
+
+
+def recover_aboard(
+    run: Run, here: str, killed: dict, carried: float, seated: bool
+) -> None:
+    label = "pilotkill" if seated else "nodekillaboard"
     pid = node_pid(run.bench, here)
-    run.check(f"nodekillaboard: {here} has a process", pid is not None)
+    run.check(f"{label}: {here} has a process", pid is not None)
     if pid is None:
         return
     # The away check's reconnects (the kill's own node-link-lost is expected). On live a world loads in 80-100 s, past
@@ -1265,10 +1310,10 @@ def case_nodekillaboard(run: Run) -> None:
         spawned = True
     except Exception as error:
         spawned = False
-        run.bench.record("nodekillaboard-spawn", str(error)[:300])
+        run.bench.record(f"{label}-spawn", str(error)[:300])
     took = time.time() - started
     run.check(
-        "nodekillaboard: the client plays again (its body back, or a respawn)",
+        f"{label}: the client plays again (its body back, or a respawn)",
         spawned and _character(run.api) is not None,
         f"{took:.0f} s, row {json.dumps(body_row(run.bench))[:300]}",
     )
@@ -1276,41 +1321,42 @@ def case_nodekillaboard(run: Run) -> None:
     time.sleep(60)
     row = body_row(run.bench)
     run.check(
-        "nodekillaboard: the session stays for 60 s, no reconnect by the away check",
+        f"{label}: the session stays for 60 s, no reconnect by the away check",
         connected is not None
         and connected_at(run.bench) == connected
         and len(_lines(run.bench, "gateway", reconnects)) == before,
         json.dumps(_lines(run.bench, "gateway", reconnects)[before:][-4:])[:600],
     )
     run.check(
-        "nodekillaboard: the row left the killed epoch for the session's node",
+        f"{label}: the row left the killed epoch for the session's node",
         row.get("Node") == node_of(run.bench)
         and (row.get("Node"), row.get("NodeEpoch"))
         != (killed.get("Node"), killed.get("NodeEpoch")),
         json.dumps({"killed": killed, "row": row})[:600],
     )
     run.check(
-        "nodekillaboard: the client got the same body back from the ship's save",
+        f"{label}: the client got the same body back from the ship's save",
         row.get("Character") == killed.get("Character") and not row.get("Dead"),
         json.dumps({"killed": killed.get("Character"), "row": row})[:400],
     )
     run.check(
-        "nodekillaboard: the body stands on the ship again",
+        f"{label}: the body returns to its position aboard",
         row.get("Carrier") == run.grid
-        and (_character(run.api) or {}).get("state") not in (None, "sitting"),
+        and (_character(run.api) or {}).get("state") is not None
+        and ((_character(run.api) or {}).get("state") == "sitting") == seated,
         json.dumps({"row": row, "state": (_character(run.api) or {}).get("state")})[
             :400
         ],
     )
     back = marked(run.bench, node_of(run.bench))
     run.check(
-        "nodekillaboard: the body's inventory is as saved",
+        f"{label}: the body's inventory is as saved",
         back is not None and abs(back - carried) < 0.001,
         f"{MARK[1]} {back} (saved {carried})",
     )
     # The sweep's line, or none when the unit's new owner reported the body (or the player without one) first.
     run.bench.record(
-        "nodekillaboard-sweep",
+        f"{label}-sweep",
         _lines(run.bench, "gateway", r"Character unit of client .*gone")[-3:],
     )
 
@@ -1368,7 +1414,10 @@ def node_pid(bench, name: str) -> int | None:
 def run(bench, selected: list[str]) -> None:
     state = Run(bench)
     state.api = _join(bench)
-    bench.record("config", bench.cluster.handover_config(CONFIG))
+    config = CONFIG.copy()
+    if "pilotkill" in selected:
+        config.update({"unit.saveSeconds": "120", "unit.saveMaxSeconds": "600"})
+    bench.record("config", bench.cluster.handover_config(config))
     _poll(lambda: body_row(bench).get("Node") == N1, 30)
     state.snapshot("joined")
     route = _try(bench.cluster.get, f"/registry/client-routes?client={CLIENT_ID}")
@@ -1401,7 +1450,7 @@ def main() -> int:
     unknown = [
         name
         for name in selected
-        if name not in CASES and name not in ("failedfollow", "lostpilot")
+        if name not in CASES and name not in ("failedfollow", "lostpilot", "pilotkill")
     ]
     if unknown:
         parser.error(f"unknown cases {unknown}")

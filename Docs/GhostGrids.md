@@ -83,8 +83,10 @@ the last flip.
 
 Periodic saves (SE-2893) are paced so that hundreds of owned units don't flood the Registry's lock:
 
-- The owner looks at each unit once per `unit.saveSeconds`, which is also the shortest period between two of its
-  periodic saves.
+- The owner checks each unit every `unit.saveSeconds`. Boarding, leaving or changing seats brings the affected
+  ships to the front of the queue on the next character sample, normally within a second. These saves still
+  respect the new owner's initial delay and the node's write budget. Changes can roll back until the save commits.
+  A failed passenger save retries after a second if the owner still holds the same epoch.
 - It saves the unit only when it changed since its last save at this epoch, or that save is `unit.saveMaxSeconds` old.
   A change is a grid that came or went, a changed block count or integrity (damage, building), a move of more than
   `unit.saveMoveMeters`, stored energy or gas off by more than 5 % of capacity, an item type whose amount moved by

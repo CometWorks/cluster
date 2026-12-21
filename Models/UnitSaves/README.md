@@ -41,10 +41,25 @@ as well: `unit-index-rebuild` and the rig `Test/unit_rebuild_scenario.py` (P2-UN
 | `GrantLost.cfg` | pass | The code (SE-2943): two grants out of the stopping owner lose their target; the owner sends its final state again at each new epoch |
 | `GrantLostStuck.cfg` | violates `StopCompletes` | The code before SE-2943: a final save once answered is not sent again, and the stop waits for a save at the new epoch forever |
 
+## Carrier saves
+
+`CarrierSave.tla` checks the interval between ordinary saves. The position represents the
+sampled passenger list of one ship, including seat changes. A sample can arrive during an
+older write. `Covered` requires either a pending save or a matching snapshot in flight or
+on disk. Losing the node before commit can still roll back the latest change.
+
+| Configuration | Expected result |
+| --- | --- |
+| `CarrierSave.cfg` | `Covered` holds across changes, retries and late completions |
+| `PeriodicOnly.cfg` | `Covered` fails on boarding without scheduling a save |
+| `LostRetry.cfg` | `Covered` fails if a failed write clears the request |
+
 ## Code
 
 | Model | Code |
 | --- | --- |
+| `CarrierSave.Sample` | `CharacterUnits.Update` compares the carrier, character and seat per client. `GhostGrids.CarrierChanged` schedules the affected units. |
+| `CarrierSave.Capture`, `Commit`, `Fail` | `GhostGrids.TickUnitSaves` clears the request only after capture. The `SaveUnitNow` callback requeues a failed passenger save in the same epoch. |
 | Plugin state in `Send` | `SaveUnitNow` snapshots only the built-in timers. `FinalPass` captures the plugin states once before close. `SendFinal` reuses them on retries and `GhostGrids.Resume` restores them after materialization. |
 | `Send` | `GhostGrids.TickUnitSaves` (periodic), `GhostGrids.FinalPass` and `SendFinal` in `Shared/Cluster/GhostGrids.Final.cs` (final, retried every second); one request per unit at a time (`Saving`, `FinalSave.Writing`) |
 | `LatePark` | `UnitNodeState.Apply` rejects unloads once the final pass starts. The heartbeat checks under the same lock that `UnitService.Owned` takes for the final pass. An earlier park leaves the simulated set before the pass takes its snapshot. `LatePark.cfg` reproduces an empty park overwriting the final save. |
