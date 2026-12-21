@@ -151,6 +151,8 @@ internal static class ToUnits
                 ? null
                 : Path.Combine(Path.GetDirectoryName(planPath)!, plan.UnitsFile);
         var existing = new Dictionary<long, PlanUnit>();
+        // Every grid read, from the saves and the format 1 units: each must end in exactly one unit.
+        var read = new HashSet<long>();
         if (unitsFile != null)
             foreach (string line in File.ReadLines(unitsFile))
             {
@@ -163,6 +165,7 @@ internal static class ToUnits
                     unit.Entities
                 );
                 MyObjectBuilder_CubeGrid[] held = body.OfType<MyObjectBuilder_CubeGrid>().ToArray();
+                read.UnionWith(held.Select(grid => grid.EntityId));
                 units.Add(
                     new UnitOut
                     {
@@ -219,6 +222,14 @@ internal static class ToUnits
                     continue;
                 }
             }
+            long[] gridIds =
+            [
+                .. entities
+                    .OfType<MyObjectBuilder_CubeGrid>()
+                    .Select(grid => grid.EntityId)
+                    .Order(),
+            ];
+            read.UnionWith(gridIds);
             foreach (List<int> group in ImportActivateSlices.Groups(entities))
             {
                 MyObjectBuilder_EntityBase[] members = group.Select(i => entities[i]).ToArray();
@@ -243,6 +254,7 @@ internal static class ToUnits
                     id = save.Id,
                     partition = save.Partition,
                     entities = entities.Length,
+                    grids = gridIds,
                 }
             );
         }
@@ -438,8 +450,14 @@ internal static class ToUnits
         using StreamWriter boxLines = dryRun
             ? StreamWriter.Null
             : new StreamWriter(Path.Combine(output, "boxes.jsonl"));
+        var unitOf = new Dictionary<long, long>();
         foreach (UnitOut unit in units)
         {
+            foreach (MyObjectBuilder_CubeGrid grid in unit.Grids)
+                if (!unitOf.TryAdd(grid.EntityId, unit.Id))
+                    problems.Add(
+                        $"grid {grid.EntityId} is in two units, {unitOf[grid.EntityId]} and {unit.Id}"
+                    );
             if (unit.Existing && !unit.Gained)
             {
                 boxLines.WriteLine(
@@ -447,6 +465,7 @@ internal static class ToUnits
                         new
                         {
                             unit = unit.Id,
+                            grids = unit.Grids.Select(grid => grid.EntityId).ToArray(),
                             box = UnitBox(unit.Grids),
                             gridBoxes = unit
                                 .Grids.Select(grid => Round(WorldBox(grid, 0)))
@@ -520,6 +539,9 @@ internal static class ToUnits
                 )
             );
         }
+        // No grid is lost: the ids read are the ids in the units.
+        foreach (long lost in read.Where(id => !unitOf.ContainsKey(id)).Order())
+            problems.Add($"grid {lost} was read but is in no unit");
         if (!dryRun)
             File.WriteAllLines(
                 Path.Combine(output, "characters.jsonl"),
@@ -539,6 +561,7 @@ internal static class ToUnits
                 format1UnitsExtended = extended,
                 format1Units = existing.Count,
                 grids = gridCount,
+                gridsRead = read.Count,
                 restJoins,
                 restUnits,
                 seatedGroups = characters

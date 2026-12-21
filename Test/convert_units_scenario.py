@@ -335,6 +335,35 @@ def scenario(bench) -> None:
         json.loads(line) for line in (work / "out/units.jsonl").read_text().splitlines()
     ]
     units = {line["unit"]: line for line in lines}
+    # No grid is lost or doubled, by ids: every grid the saves and the format 1 units held is in exactly one unit, and
+    # so is every grid the scenario made.
+    result = json.loads((work / "out/result.json").read_text())
+    kept = [
+        json.loads(line)
+        for line in (work / "out/boxes.jsonl").read_text().splitlines()
+        if line
+    ]
+    out_ids = [g for u in lines for g in u["grids"]] + [
+        g for u in kept for g in u["grids"]
+    ]
+    saved_ids = {g for save in result["saves"] for g in save["grids"]}
+    made = {rotor, plain, lounge, old, held, pad, landed, apart}
+    bench.check(
+        "grid ids: the grids read are the grids in the units, each once, the scenario's own among them",
+        len(out_ids) == len(set(out_ids)) == result["counts"]["gridsRead"]
+        and saved_ids <= set(out_ids)
+        and made <= set(out_ids)
+        and not result["problems"],
+        json.dumps(
+            {
+                "out": len(out_ids),
+                "distinct": len(set(out_ids)),
+                "read": result["counts"].get("gridsRead"),
+                "savedNotOut": sorted(saved_ids - set(out_ids)),
+                "madeNotOut": sorted(made - set(out_ids)),
+            }
+        ),
+    )
     characters = {
         c["Entity"]: c
         for c in map(
