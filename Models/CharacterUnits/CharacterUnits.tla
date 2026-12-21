@@ -472,6 +472,7 @@ SendAlone(t) ==
 
 \* CarryBody: release on the source, arrive on the target, bind and switch the session there, drop on the source.
 \* With HoldSendJoin the next join waits for the target's report of the body, as after a logoff.
+\* A source relay can drain ordered traffic before DetachAck. Waiting stutters here; a timeout never acts as an ack.
 Arrive ==
     /\ send # NoSend /\ body = Transit /\ alive[send.from] /\ alive[send.to]
     /\ body' = send.to

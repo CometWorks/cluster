@@ -6857,8 +6857,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             session.DetachingLink = null;
                 }
                 else if (
-                    SendDetach(source, session)
-                    && !WaitForSwitchSignal(session, session.DetachCompleted, timeout, abandon)
+                    SendDetach(source, session) && !WaitForDetach(session, source, timeout, abandon)
                 )
                     throw new DetachTimeoutException(
                         "Timed out detaching source backend " + source.Endpoint

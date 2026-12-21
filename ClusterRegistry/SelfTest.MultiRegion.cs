@@ -22,14 +22,15 @@ internal static partial class SelfTest
     /// each relay, lands on both nodes over its own relay's links, and survives handovers; the region
     /// relay keeps forwarding through a short IPC loss and ends its clients after a long one.
     /// </summary>
-    private static void TestMultiRegionExternal()
+    private static void TestMultiRegionExternal() => RunMultiRegionExternal(false);
+
+    private static void RunMultiRegionExternal(bool loadedDetach)
     {
+        string section = loadedDetach ? "multi-region-detach" : "multi-region-external";
         string? binary = Environment.GetEnvironmentVariable("GATEWAY_RS_BIN");
         if (string.IsNullOrEmpty(binary))
         {
-            Console.WriteLine(
-                "self-test section multi-region-external: SKIPPED (GATEWAY_RS_BIN is not set)"
-            );
+            Console.WriteLine($"self-test section {section}: SKIPPED (GATEWAY_RS_BIN is not set)");
             return;
         }
         Assert(File.Exists(binary));
@@ -196,6 +197,48 @@ internal static partial class SelfTest
         RoundTrip(visitor, 202, RegionRelayId, 0);
         Pass("data both ways for both clients on node 0");
 
+        void Finish()
+        {
+            Assert(gatewayFailure == null);
+            foreach (string line in results)
+                Console.WriteLine(section + ": " + line);
+            gateway.Stop();
+            gatewayThread.Join(2000);
+            foreach (RegionFakeNode node in nodes)
+                node.Dispose();
+            Directory.Delete(relayDirectory, true);
+        }
+
+        if (loadedDetach)
+        {
+            // SE-2947: the source sends DetachAck after the data already queued on this ordered channel.
+            TimeSpan timeout = TimeSpan.FromSeconds(2);
+            TimeSpan? previous = DirectGateway.SwitchTimeoutOverride;
+            try
+            {
+                DirectGateway.SwitchTimeoutOverride = timeout;
+                nodes[0].QueueWindow(RegionRelayId, 202);
+                Stopwatch elapsed = Stopwatch.StartNew();
+                Task<HttpResponseMessage> move = http.PostAsync(
+                    $"http://127.0.0.1:{controlPort}/switch?client=202&backend=127.0.0.1:{nodes[1].Port}",
+                    null
+                );
+                Pump(() => move.IsCompleted);
+                using HttpResponseMessage answer = move.GetAwaiter().GetResult();
+                answer.EnsureSuccessStatusCode();
+                Assert(elapsed.Elapsed > timeout);
+                Assert(nodes[0].Attached(202) == null && nodes[1].Attached(202) == RegionRelayId);
+                Pass($"regional detach drained the source in {elapsed.ElapsedMilliseconds} ms");
+                RoundTrip(visitor, 202, RegionRelayId, 1);
+            }
+            finally
+            {
+                DirectGateway.SwitchTimeoutOverride = previous;
+            }
+            Finish();
+            return;
+        }
+
         var random = new Random(0x2194);
         var switchMs = new List<double>();
         int[] at = [0, 0];
@@ -303,14 +346,7 @@ internal static partial class SelfTest
         );
         Pass("region relay back: a new client joins through it");
 
-        Assert(gatewayFailure == null);
-        foreach (string line in results)
-            Console.WriteLine("multi-region-external: " + line);
-        gateway.Stop();
-        gatewayThread.Join(2000);
-        foreach (RegionFakeNode node in nodes)
-            node.Dispose();
-        Directory.Delete(relayDirectory, true);
+        Finish();
     }
 
     /// <summary>
@@ -889,6 +925,16 @@ internal static partial class SelfTest
                         );
                 }
             );
+        }
+
+        public void QueueWindow(string relayId, ulong clientId)
+        {
+            // Delay the reliable send window itself. Later alone delays only the application callbacks.
+            _manager.UpdateTime = 150;
+            byte[] data = new byte[1090];
+            GameFrame(7, 1).CopyTo(data, 0);
+            for (int i = 0; i < 950; i++)
+                Send(relayId, clientId, NodeLinkMessage.Relay, data);
         }
 
         public void Reply(string relayId, ulong clientId, byte value) =>

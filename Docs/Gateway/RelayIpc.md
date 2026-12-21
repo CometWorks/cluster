@@ -116,6 +116,11 @@ C# sets it with `SessionUpdate`. The per-packet rules read it:
   The route timeout restarts on release. State keeps its original arrival time.
 - Detach and link loss clear node credit. The registry grants a fresh window on AttachAck.
   Refunding an old session's packets after a rejoin would enlarge the new window.
+- A source node sends `DetachAck` after the client's queued reliable packets on the same ordered channel.
+  After 10 seconds, the Gateway checks the owning relay's `Status`. It waits another 10 seconds only if the
+  same client and session are still switching on that source link and received a packet from it in the last
+  five seconds. It allows up to three extensions. Each status query has a two-second timeout. The target
+  still needs the source acknowledgment before it can attach.
 - LiteNetLib allows 8,192 datagrams per channel including fragments and the send window. A Direct
   client that overflows its reliable channel disconnects. Reliable overflow and timeout on a
   shared node channel reset that link for all its players. The client whose send hit the limit
