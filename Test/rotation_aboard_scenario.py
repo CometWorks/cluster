@@ -56,14 +56,10 @@ def nodes(bench) -> list:
 
 
 def node_at(bench, backend: str | None) -> str | None:
-    return next(
-        (
-            str(_field(r, "node"))
-            for r in nodes(bench)
-            if backend and _field(r, "endpoint") == backend
-        ),
-        None,
-    )
+    # A restart reuses the slots' ports: a gone node of the history can share the endpoint, so a serving one wins.
+    rows = [r for r in nodes(bench) if backend and _field(r, "endpoint") == backend]
+    rows.sort(key=lambda r: str(_field(r, "state")) not in ("Active", "0"))
+    return str(_field(rows[0], "node")) if rows else None
 
 
 def state_of(bench, node: str) -> str | None:
@@ -122,8 +118,9 @@ def tool(bench, arguments: list[str], label: str) -> subprocess.CompletedProcess
         env=bench.cluster._tool_env(),
         timeout=1800,
     )
+    step = arguments[1] if arguments[0] == "--convert-units" else arguments[0]
     bench.record(
-        f"convert-{label}-{arguments[0].lstrip('-')}-{arguments[1]}.log",
+        f"convert-{label}-{step}.log",
         f"$ {' '.join(executable + arguments)}\nexit {done.returncode}\n{done.stdout}{done.stderr}",
     )
     return done
