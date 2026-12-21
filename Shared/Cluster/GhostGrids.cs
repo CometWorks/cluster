@@ -211,6 +211,8 @@ internal static partial class GhostGrids
 
     internal static bool Any => Volatile.Read(ref m_count) != 0;
 
+    internal static bool IsGhostGrid(long gridId) => ByEntity.ContainsKey(gridId);
+
     /// <summary>True for a ghost grid and anything in its hierarchy (blocks, subparts).</summary>
     internal static bool IsGhost(MyEntity entity)
     {
