@@ -435,6 +435,13 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
 - A simulated unit with no player within 1.5 x `unit.wakeMeters` for `unit.idleSeconds` is unloaded.
 - A unit with a player seated in it is granted like any other, and the player goes with it. One with only a
   logged-off player's body aboard unloads, the body with it.
+- A unit a player comes back to is held (SE-2943, `unit.joinHoldSeconds`): its row names the player's living body
+  aboard, the player has no fresh place, and its client has a session (joining) or ended one within the hold
+  (reconnecting, away). Such a unit is not unloaded for idleness and not granted away; an offline one loads on the
+  node a join would load it on, ahead of every other load (still one of the node's paced loads). A drain moves it as
+  usual and a pin wins. The hold ends `unit.joinHoldSeconds` after the body's last report. Two players stood on a
+  station when their node was killed (SE-2947); placement unloaded the station while their clients reconnected, and
+  they joined dead. Self-test `units-held-aboard`.
 - A fast player counts for none of these until it slows down (SE-2899): one moving at `unit.fastMps` (500 m/s) or
   more, on foot or riding (a seated or standing player moves with its ship). Until SE-2913 this used the
   partitions' `fast.enterMps`, so a ship at 360 m/s past a station pulled none of the units it could hit. A ship in a trade lane so wakes no
@@ -793,6 +800,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `unit.placement` | false | the Gateway places units (see "Placement"); the owners flip what it grants |
 | `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
+| `unit.joinHoldSeconds` | 300 | placement holds a unit with the living body of a joining or reconnecting player aboard at most this long after the body's last report |
 | `unit.maxPendingMoves` | 8 | placement's grants in flight to one node, and loads on one node per pass, at most |
 | `unit.spread` | true | send units beyond a player's near range away from an overloaded player's node (SE-2917) |
 | `unit.nearMeters` | 500 | the smallest near range of a player |

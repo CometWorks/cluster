@@ -257,7 +257,15 @@ internal sealed partial class DirectGateway
             _unitAsked[unit] = now;
             return true;
         }
-        foreach (UnitRow row in rows.OrderBy(row => PlayerGap(registry, row, players)))
+        // SE-2943: units a player comes back to (a node kill, a reconnect) are held and load first, within the pacer.
+        Dictionary<long, string> aboard = registry.HeldCarriers(
+            _clients.Keys.ToHashSet(),
+            TimeSpan.FromSeconds(OfflineConfig("unit.joinHoldSeconds", 300))
+        );
+        foreach (
+            UnitRow row in rows.OrderBy(row => aboard.ContainsKey(row.Unit) ? 0 : 1)
+                .ThenBy(row => PlayerGap(registry, row, players))
+        )
         {
             if (
                 _unitAsked.TryGetValue(row.Unit, out DateTime asked)
@@ -311,7 +319,8 @@ internal sealed partial class DirectGateway
                         },
                         spread,
                         DrainTo,
-                        Load
+                        Load,
+                        aboard
                     ) is
                     { } decision
                 )
@@ -489,13 +498,15 @@ internal sealed partial class DirectGateway
         Func<UnitDecision, bool> admit,
         UnitSpread? spread,
         Func<string, string?> drainTo,
-        Func<UnitRow, string, string> load
+        Func<UnitRow, string, string> load,
+        IReadOnlyDictionary<long, string> aboard
     )
     {
         TimeSpan? idleFor = _unitIdleSince.TryGetValue(row.Unit, out DateTime since)
             ? now - since
             : null;
-        UnitDecision decision = PinOf(row.Unit, now, served, retiring) is { } pin
+        string? pinned = PinOf(row.Unit, now, served, retiring);
+        UnitDecision decision = pinned is { } pin
             ? DecidePinned(row, pin, registry.UnitGrantAge(row.Unit), served)
             : DecideUnit(
                 row,
@@ -510,6 +521,22 @@ internal sealed partial class DirectGateway
                 spread,
                 retiring.Contains(row.Owner.Node) ? drainTo(row.Owner.Node) : null
             );
+        // SE-2943: a unit a player comes back to (HeldCarriers, unit.joinHoldSeconds) loads on the node the player goes
+        // to, and stays there: no unload for idleness, no grant away. A drain still moves it, a pin still wins.
+        if (pinned == null && aboard.TryGetValue(row.Unit, out string? goingTo))
+        {
+            if (row.Offline)
+                decision = new UnitDecision(
+                    UnitMove.Load,
+                    goingTo,
+                    "a living body of a returning player is aboard"
+                );
+            else if (
+                !retiring.Contains(row.Owner.Node)
+                && decision.Move is UnitMove.Unload or UnitMove.Idle or UnitMove.Grant
+            )
+                decision = default;
+        }
         // SE-2943: a retiring node is never a load or grant target. Its players move to its drain's receiver, so the unit
         // goes there instead; without a receiver it stays where it is (the pacer refused such a move and the unit
         // waited, offline or on its node, while its player was drained away).

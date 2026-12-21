@@ -157,6 +157,9 @@ public static class ClusterConfig
         ["unit.placement"] = "false",
         ["unit.wakeMeters"] = "3000",
         ["unit.idleSeconds"] = "120",
+        // SE-2943: placement holds a unit with the living body of a joining or reconnecting player aboard (no idle unload,
+        // no grant away, an offline one loads first) at most this long after the body's last report.
+        ["unit.joinHoldSeconds"] = "300",
         // SE-2940: how long a join waits for a body alone whose node stopped reporting before it loads the body's save.
         ["character.lostNodeSeconds"] = "120",
         // SE-2940: an online body alone within this many meters of a unit another node simulates moves to that node,
