@@ -274,6 +274,13 @@ internal static partial class SelfTest
             [5000, 0, 0],
             [-3000, 10, 2.5],
         ];
+        // SE-2940 found the node reporting with the unit's epoch, refused every time: the check is by node epoch.
+        long unitEpoch = bed.Registry.UnitOwner(9001)!.Epoch;
+        long wrongEpoch = unitEpoch != one.Epoch ? unitEpoch : one.Epoch + 1;
+        UnitAssert(
+            UnitRefused(() => bed.Registry.SetUnitRiders(9001, one.Node, wrongEpoch, riders)),
+            "a report with the unit's epoch, not the node's, is refused"
+        );
         bed.Registry.SetUnitRiders(9001, one.Node, one.Epoch, riders);
         UnitAssert(
             UnitRefused(() =>
