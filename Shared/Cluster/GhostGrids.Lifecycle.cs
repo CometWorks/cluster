@@ -205,6 +205,16 @@ internal static partial class GhostGrids
         UnitRegroupPlanner.Plan plan = UnitRegroupPlanner.Make(components, label, holding);
         if (plan == null)
             return;
+        SubmitRegroup(plan, byId, label, nowMs);
+    }
+
+    private static void SubmitRegroup(
+        UnitRegroupPlanner.Plan plan,
+        Dictionary<long, MyCubeGrid> byId,
+        Dictionary<long, long> label,
+        long nowMs
+    )
+    {
         // A grant on a unit the pass changes: the owner gives it back first (the model's GiveBack); the Registry
         // refuses a regroup of a unit with a grant pending.
         bool waiting = false;

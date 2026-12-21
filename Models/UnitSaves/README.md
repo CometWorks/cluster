@@ -93,3 +93,7 @@ Models/check.sh UnitSaves --all      # with ValidatedLarge
 
 `Validated.cfg` reaches 63,425 distinct states, `ValidatedLarge.cfg` 1,840,694 (6 s), `GrantLost.cfg`
 9,793 (fewer than with the fence alone since SE-2943: one save per unit at a time).
+
+### Last grid removed just before shutdown
+
+`FinalEnd.tla` models a single unit with a save at its current epoch. `Delete` removes its last held grid before `Close` stops the regular unit pass. `FinalPass` waits for `Resume`, takes and closes a live grid in `Capture`, or submits an end-only regroup in `End`. The Registry accepts that end from the Closed owner at its current epoch. The row then no longer blocks `Empty`. The old behavior (`AllowEnd = FALSE`) leaves a saved row that can neither end nor receive a final save. The GhostFlip model covers the regroup's ownership checks.
