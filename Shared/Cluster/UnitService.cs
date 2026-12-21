@@ -217,12 +217,19 @@ internal static class UnitService
                 && state.Epoch == epoch;
     }
 
-    /// <summary>The units this node simulates (role sim), with their epochs.</summary>
-    internal static List<(long Unit, long Epoch)> Owned()
+    /// <summary>The units this node simulates, optionally including units waiting for the game thread to park their grids.</summary>
+    internal static List<(long Unit, long Epoch)> Owned(bool includeParking = false)
     {
         lock (Lock)
             return States
-                .Values.Where(state => state.Role == UnitNodeState.Sim)
+                .Values.Where(state =>
+                    state.Role == UnitNodeState.Sim
+                    || (
+                        includeParking
+                        && state.Role == UnitNodeState.Parked
+                        && GridsByUnit.ContainsKey(state.Unit)
+                    )
+                )
                 .Select(state => (state.Unit, state.Epoch))
                 .ToList();
     }
@@ -312,6 +319,17 @@ internal static class UnitService
         Apply(messages);
     }
 
+    private static void QueuePark(long unit, long number)
+    {
+        void Post() => GhostGrids.Post(() => GhostGrids.ParkUnit(unit, number));
+
+        int delay = System.Threading.Volatile.Read(ref UnitFaults.ParkDelayMs);
+        if (delay > 0)
+            System.Threading.Tasks.Task.Delay(delay).ContinueWith(_ => Post());
+        else
+            Post();
+    }
+
     /// <summary>Applies the Registry's messages, then brings the shadow stream and the shadow in line with each state.</summary>
     internal static void Apply(
         IEnumerable<(long Unit, string Type, long Epoch, string Node, long Number)> messages
@@ -341,7 +359,7 @@ internal static class UnitService
                         UnitNodeState.Parked => GhostGrids.ParkedSaved(id),
                         _ => true,
                     },
-                    onUnload: number => GhostGrids.Post(() => GhostGrids.ParkUnit(id, number)),
+                    onUnload: number => QueuePark(id, number),
                     onRefuse: () => GhostGrids.Post(() => GhostGrids.ThawUnit(id)),
                     mayPark: number => GhostGrids.ReadyToPark(id, number)
                 );

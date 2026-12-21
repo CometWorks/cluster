@@ -1163,6 +1163,7 @@ internal static class UnitFaults
     internal static int AckDelayMs;
     internal static int Cut;
     internal static int MessageDelayMs;
+    internal static int ParkDelayMs = 0;
 
     /// <summary>SE-2880: a parked owner holds its offer back (1): the test kills it between the park and the offer.</summary>
     internal static int HoldOffer;
