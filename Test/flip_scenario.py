@@ -194,30 +194,12 @@ class Case:
             60,
             f"{name}: the station runs",
         )
-        partition = node(bench, N1, f"/partition-of?entity={self.grid}")["partition"]
         bench.cluster.post(f"/registry/units/create?unit={self.grid}&node={N1}")
         wait_until(
             lambda: units(bench, N1, self.grid)["role"] == "sim",
             30,
             f"{name}: node-1 owns the unit",
         )
-        # The grid leaves its partition, whose empty Final releases it: no recovery loads the station again.
-        wait_until(
-            lambda: node(bench, N1, f"/partition-of?entity={self.grid}")["partition"]
-            == 0,
-            30,
-            f"{name}: the station leaves partition {partition}",
-        )
-        if partition:
-            wait_until(
-                lambda: partition
-                not in {
-                    int(r["Partition"])
-                    for r in bench.cluster.get("/registry/partitions")
-                },
-                60,
-                f"{name}: partition {partition} is released",
-            )
 
     def check(self, label: str, ok: bool, detail: str = "") -> bool:
         self.bench.check(f"{self.name}: {label}", ok, detail)
@@ -434,8 +416,8 @@ def lobby_move(bench, case: Case) -> None:
         json.dumps(operation),
     )
     case.check(
-        "the result names the unit and partition 0",
-        result.get("unit") == str(unit) and result.get("partition") == "0",
+        "the result names the unit",
+        result.get("unit") == str(unit),
         json.dumps(result),
     )
     position = site["position"]
@@ -454,10 +436,9 @@ def lobby_move(bench, case: Case) -> None:
     )
     anchor = lobby.get("anchor") or {}
     case.check(
-        "GET /lobby: the dedicated station in the unit, partition 0, owner node-1, assigned",
+        "GET /lobby: the dedicated station in the unit, owner node-1, assigned",
         anchor.get("gridId") == unit
         and anchor.get("unit") == unit
-        and anchor.get("partition") == 0
         and anchor.get("dedicated") is True
         and lobby.get("owner") == N1
         and lobby.get("state") == "assigned",

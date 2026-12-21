@@ -115,12 +115,6 @@ class Case:
             30,
             f"{name}: node-1 owns the unit",
         )
-        wait_until(
-            lambda: node(bench, N1, f"/partition-of?entity={self.grid}")["partition"]
-            == 0,
-            30,
-            f"{name}: the station leaves its partition",
-        )
         try:
             wait_until(
                 lambda: any(

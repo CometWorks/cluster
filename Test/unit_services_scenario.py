@@ -149,12 +149,6 @@ class Fixture:
             30,
             f"{name}: node-1 owns the unit",
         )
-        wait_until(
-            lambda: node(self.bench, N1, f"/partition-of?entity={grid}")["partition"]
-            == 0,
-            30,
-            f"{name}: the station leaves its partition",
-        )
         return spawned
 
     def unload(self, name: str, grid: int) -> None:
@@ -571,12 +565,7 @@ def case_cleaner_unit(bench, fx: Fixture, index: int) -> None:
         30,
         "cleaner-unit: node-1 owns the unit",
     )
-    wait_until(
-        lambda: node(bench, N1, f"/partition-of?entity={grid}")["partition"] == 0,
-        30,
-        "cleaner-unit: the wreck leaves its partition",
-    )
-    # Only now: in its partition the wreck would go before it is a unit.
+    # Only now: before it is a unit the wreck would go.
     bench.record(
         "cleaner-unit-config",
         bench.cluster.handover_config({"cleanup.wreckSeconds": str(WRECK_SECONDS)}),
@@ -611,8 +600,8 @@ def case_remote_pull(bench, fx: Fixture, index: int) -> None:
     of = node(bench, N1, f"/partition-of?entity={grid}")
     bench.record("remote-pull", of)
     bench.check(
-        "remote-pull: node-1's partition-of answers the unit of a unit grid (no partition)",
-        of.get("partition") == 0 and of.get("unit") == grid,
+        "remote-pull: node-1's partition-of answers the unit of a unit grid",
+        of.get("unit") == grid,
         json.dumps(of),
     )
 

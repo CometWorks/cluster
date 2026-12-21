@@ -4,9 +4,8 @@
 
 WA + node-1 + node-2, no client, unit.lifecycle on with a 500 ms unit pass and 2 s unit saves. Every case makes its
 grids on node-1 through the server path the game action runs (Test/ClusterTestPlugin UnitLifecycleTestRoutes and the
-node's own routes) and checks that each new grid ends up in a unit: a Registry row owned by node-1, the grid counted
-in that unit on node-1, partition-of 0, and no partition of node-1 listing it as a member. After every case no
-floating object or bag on node-1 is a partition member.
+node's own routes) and checks that each new grid ends up in a unit: a Registry row owned by node-1 and the grid counted
+in that unit on node-1.
 
   built         one armor block placed in space, static and dynamic (MyCubeBuilder.SpawnStaticGrid/SpawnDynamicGrid,
                 what a client's build request runs)
@@ -26,8 +25,8 @@ floating object or bag on node-1 is a partition member.
   resting       a small ship resting unlocked on a static pad in a gravity generator's field: one unit with the pad;
                 unloaded and loaded, the ship is back where it rested and stays at rest; moved 40 m away, it splits
                 into its own unit
-  loose         a floating object, a bag and a logged-off body next to a unit are adopted by it and leave the
-                partitions; unloaded and loaded again, the unit brings them back
+  loose         a floating object, a bag and a logged-off body next to a unit are adopted by it; unloaded and loaded
+                again, the unit brings them back
 
 Prints a line per check and PASS or FAIL.
 """
@@ -72,7 +71,6 @@ CONFIG = {
     "unit.saveMaxSeconds": "2",
     "offline.observeSeconds": "5",
 }
-LOOSE_TYPES = {"MyFloatingObject", "MyInventoryBagEntity"}
 PREFABS = {
     "npc": "C00_Builder_Hauler",
     "encounter": "GE_Ambush",
@@ -122,15 +120,6 @@ def rows(bench) -> dict[int, dict]:
     return {r["Unit"]: r for r in bench.cluster.get("/registry/units")}
 
 
-def members(bench, name: str = N1) -> dict[int, str]:
-    """Every partition member of the node: id -> type."""
-    found = {}
-    for partition in node(bench, name, "/partitions").get("partitions") or []:
-        for member in partition.get("members") or []:
-            found[int(member["id"])] = member.get("type", "")
-    return found
-
-
 def result(bench, token: str, timeout: float = 30) -> list[int]:
     grids = wait_until(
         lambda: (r := node(bench, N1, f"/lifecycle-test-result?token={token}"))["done"]
@@ -159,8 +148,8 @@ class Case:
         self.bench.record(f"{self.name}-{label}", data)
 
     def units_of(self, grids: list[int], timeout: float = 30) -> dict[int, int]:
-        """Waits until each grid counts in a unit of node-1 with a Registry row owned by node-1; then checks the
-        grid is in no partition. Returns grid -> unit (0 for a grid that never got one).
+        """Waits until each grid counts in a unit of node-1 with a Registry row owned by node-1. Returns grid -> unit
+        (0 for a grid that never got one).
         """
 
         def ready():
@@ -186,7 +175,6 @@ class Case:
             found = None
         seen = state(self.bench, grids)
         table = rows(self.bench)
-        listed = members(self.bench)
         self.record(
             "units",
             {
@@ -210,20 +198,7 @@ class Case:
                 grid in (entry["unitGrids"] or []),
                 json.dumps(entry["unitGrids"]),
             )
-            self.check(
-                f"grid {grid} is in no partition",
-                entry["partition"] == 0 and grid not in listed,
-                f"partition-of {entry['partition']}, member {grid in listed}",
-            )
         return {grid: seen[grid]["unit"] for grid in grids}
-
-    def no_loose_in_partitions(self) -> None:
-        loose = {i: t for i, t in members(self.bench).items() if t in LOOSE_TYPES}
-        self.check(
-            "no floating object or bag is a partition member on node-1",
-            not loose,
-            json.dumps(loose),
-        )
 
 
 # ---------------------------------------------------------------------------- cases
@@ -802,22 +777,15 @@ def case_loose(bench, case: Case) -> None:
     case.record("far-bag", {"entry": far_entry, "riders": riders})
     case.check(
         f"a bag 1.5 km away is adopted by unit {unit} and listed in /registry/units/riders",
-        far_ok and far_entry["partition"] == 0,
+        far_ok,
         json.dumps({"entry": far_entry, "riders": riders})[:400],
     )
-    listed = members(bench)
     for kind in ("MyFloatingObject", "MyInventoryBagEntity", "MyCharacter"):
         rows_of = [e for e in loose if e["type"] == kind]
         case.check(
             f"the {kind} is adopted by unit {unit}",
             bool(rows_of) and all(e["adoptedBy"] == unit for e in rows_of),
             json.dumps(rows_of)[:300],
-        )
-        case.check(
-            f"the {kind} is in no partition",
-            bool(rows_of)
-            and all(e["partition"] == 0 and e["id"] not in listed for e in rows_of),
-            json.dumps([(e["id"], e["partition"], e["id"] in listed) for e in rows_of]),
         )
     case.check("the bag is the one spawned", bag in {e["id"] for e in loose})
     # Let a periodic save carry the adopted entities, then park the unit and load it again.
@@ -874,7 +842,6 @@ def run(bench, selected: list[str]) -> None:
         case = Case(bench, name, index)
         try:
             globals()["case_" + name](bench, case)
-            case.no_loose_in_partitions()
         except (
             Exception
         ) as exception:  # noqa: BLE001 - one case failing must not hide the others

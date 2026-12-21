@@ -8,7 +8,7 @@ to --changing of them, more each pass so it stays over 5 % of what they hold. On
 battery off in --toggled of the others, a setting change. The rest stay as they are. While this runs for --seconds, the scenario times a Registry read
 every 0.2 s, which waits for the same lock as the node heartbeats.
 
-PASS when the Registry stays fast (no read over 250 ms, no heartbeat_slow line, no lease expiry), no save fails,
+PASS when the Registry stays fast (no read over 250 ms, no heartbeat_slow line), no save fails,
 the changing units are saved about once per pass and the toggled ones once more, the unchanged ones are skipped, and node-1 reports the age of its
 units' saves.
 """
@@ -70,7 +70,6 @@ def run(bench, units: int, changing: int, toggled: int, seconds: float) -> None:
     moving = grids[:changing]
     switched = grids[changing : changing + toggled]
     before = counters(bench)
-    expired_before = len(_lines(bench, "gateway", r"lease expired partition="))
     slow_before = len(_lines(bench, NODE, r"heartbeat_slow ms="))
 
     latencies: list[float] = []
@@ -109,9 +108,6 @@ def run(bench, units: int, changing: int, toggled: int, seconds: float) -> None:
     saves = after["unitSaves"] - before["unitSaves"]
     unchanged = after["unitSavesUnchanged"] - before["unitSavesUnchanged"]
     errors = after["unitSaveErrors"] - before["unitSaveErrors"]
-    expired = (
-        len(_lines(bench, "gateway", r"lease expired partition=")) - expired_before
-    )
     slow = len(_lines(bench, NODE, r"heartbeat_slow ms=")) - slow_before
     latencies.sort()
     summary = {
@@ -128,7 +124,6 @@ def run(bench, units: int, changing: int, toggled: int, seconds: float) -> None:
         "readP99Ms": round(latencies[int(len(latencies) * 0.99)], 1),
         "readMaxMs": round(latencies[-1], 1),
         "heartbeatSlow": slow,
-        "leasesExpired": expired,
         "ownedUnits": after["ownedUnits"],
         "oldestSaveAgeS": after["oldestUnitSaveAgeS"],
         "p95SaveAgeS": after["p95UnitSaveAgeS"],
@@ -142,9 +137,9 @@ def run(bench, units: int, changing: int, toggled: int, seconds: float) -> None:
         json.dumps(summary),
     )
     bench.check(
-        "no heartbeat_slow, no lease expired",
-        slow == 0 and expired == 0,
-        f"{slow} {expired}",
+        "no heartbeat_slow",
+        slow == 0,
+        str(slow),
     )
     bench.check(
         "the changing units are saved about once per pass, the toggled ones once",

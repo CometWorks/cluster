@@ -3,7 +3,7 @@
     python Test/near_field_bench.py [--parts area,flip,course,combat] [--quick]   (Test/'s virtualenv, host.env done)
 
 Run it alone, never beside other tests or benchmarks. WA + node-1 + node-2, no client. Every grid is a unit of its node
-(SE-2850): units leave the partitions, so nothing hands them over and two nodes can simulate grids side by side.
+(SE-2850), so two nodes can simulate grids side by side.
 
 1. area: N small ships (game prefab, driven by thrust and gyro overrides) in one area, all on node-1, then half on each
    node with each node showing the other half as full ghosts. Per node: sim speed, game-thread busy time per frame,
@@ -58,7 +58,7 @@ CONTACT_M = 50.0
 PASS_M = 40.0
 TARGET_SPEED = 20.0
 TURRET_S = 8.0
-# Each part in its own area, far from the others and from the origin (new grids near it join node-1's partitions).
+# Each part in its own area, far from the others and from the origin.
 AREA_AT = (0.0, 0.0, 40000.0)
 FLIP_AT = (0.0, 0.0, 60000.0)
 COURSE_AT = (0.0, 0.0, 80000.0)
@@ -103,11 +103,10 @@ def committed(bench, grid: int, owner: str) -> None:
 
 
 def make_unit(bench, name: str, grid: int) -> None:
-    """Makes ``grid`` a unit of ``name``; it leaves its partition, so no handover moves it."""
+    """Makes ``grid`` a unit of ``name``, simulated there."""
     bench.cluster.post(f"/registry/units/create?unit={grid}&node={name}")
     wait_until(
-        lambda: node(bench, name, f"/partition-of?entity={grid}")["partition"] == 0
-        and units(bench, name, grid)["role"] == "sim",
+        lambda: units(bench, name, grid)["role"] == "sim",
         60,
         f"{grid} is a unit of {name}",
     )
