@@ -344,7 +344,11 @@ def _offline_phase(bench, label: str, timings: dict) -> dict:
         started = time.monotonic()
         back = _poll(lambda: bench.entity_owner(bench.diag("entities"), grid) or None, 180, 2)
         timings["wakeS"] = round(time.monotonic() - started, 2)
-        bench.check(f"{label}: the grid woke on node-1", bool(back))
+        bench.check(
+            f"{label}: the grid woke on node-1",
+            back == [("node-1", partition)],
+            json.dumps(back),
+        )
         bench.check(f"{label}: the offline row was removed by the wake",
                     bool(_poll(lambda: _offline_row(bench, partition) is None or None, 60, 2)))
     waits = _waits(bench)

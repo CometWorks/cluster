@@ -210,8 +210,14 @@ def run(bench, units: int) -> None:
     time.sleep(5)  # the saves of the stone go out at 2 s
     bench.cluster.handover_config({"unit.saveSeconds": "600"})
     time.sleep(5)
+    # Logging off saves a body alone even with periodic saves paused.
+    online_stamp = body_save(bench)["At"]
     bench.kill_client(CLIENT_ID)
-    time.sleep(5)
+    wait_until(
+        lambda: body_save(bench).get("At", 0) > online_stamp or None,
+        120,
+        "the body alone has its logout save before we compare the indexes",
+    )
 
     def caught_up():
         if "unitCopiesBehind" in json.dumps(

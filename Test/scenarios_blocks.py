@@ -236,7 +236,7 @@ def where(bench, grids: list[int]) -> dict[int, list[str]]:
 
 
 def partitions_of(bench, grids: list[int]) -> dict[int, tuple[str, int]]:
-    """grid -> (node, partition), from one diag entity table; grids with no single owner are left out."""
+    """grid -> (node, unit), omitting grids with no single owner."""
     snapshot = bench.diag("entities")
     owners = {}
     for grid in grids:
@@ -247,7 +247,7 @@ def partitions_of(bench, grids: list[int]) -> dict[int, tuple[str, int]]:
 
 
 def wait_settled(bench, grids: list[int], timeout: float = 240) -> dict[int, list[str]]:
-    """Every grid on exactly one node and in a partition; returns where they are."""
+    """Return where the grids are once each is seen on exactly one node."""
     def settled():
         places = where(bench, grids)
         return places if all(len(nodes) == 1 for nodes in places.values()) else None
@@ -785,20 +785,30 @@ def _kill_authority(bench, old: str, new: str) -> None:
 
 
 def _storage_fixtures(bench, ships: list[str], owner: int) -> Fixtures:
-    """The Services terminal and a cargo container grid per name in ``ships``, all in the terminal's partition."""
+    """The Services terminal and a cargo container grid per name in ``ships``, all on the terminal's node."""
     catalog = block_catalog()
     items = {TERMINAL: catalog[TERMINAL], **{ship: catalog["CargoContainer"] for ship in ships}}
     answer = spawn(bench, [{"key": key, **row} for key, row in items.items()], owner, spacing=60)
     _require(bench, "the terminal and the ships spawned", not answer["failed"], json.dumps(answer["failed"]))
     fixtures = Fixtures(bench, answer["built"])
     wait_settled(bench, fixtures.grids)
-    group = _poll(lambda: (lambda owners: owners if len(owners) == len(fixtures.grids)
-                           and len(set(owners.values())) == 1 else None)(partitions_of(bench, fixtures.grids)), 180, 5) \
-        or partitions_of(bench, fixtures.grids)
-    _require(bench, "the terminal and its ships share one partition",
-             len({place for place in group.values()}) == 1 and len(group) == len(fixtures.grids), json.dumps(
-                 {str(grid): place for grid, place in group.items()}))
-    fixtures.partition = {TERMINAL: next(iter(group.values()))[1]}
+
+    def colocated():
+        owners = partitions_of(bench, fixtures.grids)
+        if (
+            len(owners) == len(fixtures.grids)
+            and len({node for node, _ in owners.values()}) == 1
+        ):
+            return owners
+
+    group = _poll(colocated, 180, 5)
+    _require(
+        bench,
+        "one node simulates the terminal and its ships",
+        bool(group),
+        json.dumps(group or partitions_of(bench, fixtures.grids)),
+    )
+    fixtures.partition = {TERMINAL: group[fixtures.rows[TERMINAL]["grid"]][1]}
     return fixtures
 
 
