@@ -104,10 +104,13 @@ internal sealed partial class GatewayRegistry
 
     internal static int ConvertUnits(string[] args)
     {
+        if (args.Length >= 3 && args[0] == "cleanup")
+            return ConvertCleanup(args[1], args[2], args[3..]);
         if (args.Length != 3 || args[0] is not ("plan" or "apply"))
         {
             Console.Error.WriteLine(
                 "usage: --convert-units plan REGISTRY_DIR PLAN_JSON | apply REGISTRY_DIR OUTPUT_DIR"
+                    + " | cleanup REGISTRY_DIR LIST_JSON [--min-hours H] [--delete]"
             );
             return 2;
         }
@@ -550,6 +553,8 @@ internal sealed partial class GatewayRegistry
         state.HandoverConfig[GatewayRegistry.PartitionsEnabledKey] = "false";
         int from = state.UnitFormat;
         state.UnitFormat = 2;
+        // The cleanup of the archived partition save files waits for a later run (UnitConverterCleanup.cs).
+        state.UnitConversion = new UnitConversionRecord(DateTimeOffset.UtcNow);
         store.Write(state);
         store.Checkpoint();
         Console.WriteLine(

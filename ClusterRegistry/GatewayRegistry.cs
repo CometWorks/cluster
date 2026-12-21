@@ -10094,6 +10094,10 @@ internal sealed partial class GatewayRegistry : IDisposable
         /// <summary>SE-2882: the world's storage format; 1 once its grids were converted into offline units
         /// (<see cref="UnitFormatKnown"/>). A build that knows a lower format refuses to open the registry.</summary>
         public int UnitFormat { get; set; }
+
+        /// <summary>SE-2944: when the converter applied, and when its cleanup deleted the archived partition save files
+        /// (UnitConverterCleanup.cs); null on a registry no converter of this build applied.</summary>
+        public UnitConversionRecord? UnitConversion { get; set; }
         public Dictionary<string, NodeSlotPlan> NodePlan { get; set; } = [];
         public Dictionary<string, AdminOperationRecord> AdminOperations { get; set; } = [];
 
