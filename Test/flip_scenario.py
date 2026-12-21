@@ -198,7 +198,14 @@ class Case:
             f"{name}: the station runs",
         )
         partition = node(bench, N1, f"/partition-of?entity={self.grid}")["partition"]
-        bench.cluster.post(f"/registry/units/create?unit={self.grid}&node={N1}")
+        # SE-2939: the unit pass may have made the station a unit of node-1 already.
+        try:
+            bench.cluster.post(f"/registry/units/create?unit={self.grid}&node={N1}")
+        except (
+            Exception
+        ) as exception:  # noqa: BLE001 - only an existing row is expected
+            if "already has an owner row" not in str(exception):
+                raise
         wait_until(
             lambda: units(bench, N1, self.grid)["role"] == "sim",
             30,
