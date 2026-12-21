@@ -422,22 +422,42 @@ class Bench:
         return {node["nodeId"]: node["section"] for node in snapshot["nodes"] if node.get("section")}
 
     def quiesce(self, timeout: float = 60) -> dict:
-        """Barrier on no in-flight handovers, so cross-node facts are class E (TestPlan §1.3)."""
+        """Barrier on no unit in a flip (no pending grant in the Registry), so cross-node facts are class E
+        (TestPlan §1.3). Returns a diag snapshot taken after that."""
         def settled():
-            snapshot = self.diag("partitions")
-            incomplete = snapshot["registry"]["handovers"]
-            return snapshot if not incomplete else None
+            granted = [row["Unit"] for row in self.cluster.get("/registry/units") if row.get("Grant")]
+            return self.diag("partitions") if not granted else None
 
-        return wait_until(settled, timeout, "no in-flight handovers")
+        return wait_until(settled, timeout, "no unit in a flip")
+
+    def node_units(self, node_id: str) -> dict[int, dict]:
+        """Unit id -> the node's state of it (role sim, shadow, stopped, parked), from GET /cluster/units; empty when
+        the node does not answer."""
+        try:
+            return {row["unit"]: row for row in self.cluster.node(node_id, "/units", timeout=10) or []}
+        except ClusterError:
+            return {}
 
     def entity_owner(self, snapshot: dict, entity_id: int) -> list[tuple[str, int]]:
-        """Every (node, partition) that claims an entity. More than one violates invariant 1."""
+        """Every (node, unit) that simulates an entity: for a grid, each node that simulates the grid's unit; for a
+        character, each node that holds the body, with the unit it rides (0 alone). More than one violates
+        invariant 1."""
         found = []
+        carriers = None
         for node_id, section in self.sections(snapshot).items():
-            for partition in section["partitions"]:
-                for entity in partition["entities"] or []:
-                    if entity["entityId"] == entity_id:
-                        found.append((node_id, partition["partitionId"]))
+            census = (section.get("characters") or {}).get("characters") or []
+            if any(row.get("entityId") == entity_id and not row.get("dead") for row in census):
+                if carriers is None:
+                    rows = (self.cluster.get("/registry/character-units").get("rows") or {}).values()
+                    carriers = {row["Character"]: row["Carrier"] for row in rows}
+                found.append((node_id, carriers.get(entity_id, 0)))
+                continue
+            try:
+                unit = self.cluster.node(node_id, f"/partition-of?entity={entity_id}", timeout=10).get("unit") or 0
+            except ClusterError:
+                continue
+            if unit and self.node_units(node_id).get(unit, {}).get("role") == "sim":
+                found.append((node_id, unit))
         return found
 
     # -- standing audits (Partitioning.md §10) -----------------------------
@@ -446,23 +466,15 @@ class Bench:
         sections = self.sections(snapshot)
         ok = True
 
-        # 1. Single owner: an entity belongs to exactly one partition on one node.
-        seen: dict[int, list[str]] = {}
-        for node_id, section in sections.items():
-            for partition in section["partitions"]:
-                for entity in partition["entities"] or []:
-                    seen.setdefault(entity["entityId"], []).append(f"{node_id}/{partition['partitionId']}")
-        duplicated = {entity: places for entity, places in seen.items() if len(places) > 1}
+        # 1. Single owner: one node simulates a unit (its grids).
+        simulating: dict[int, list[str]] = {}
+        for node_id in sections:
+            for unit, state in self.node_units(node_id).items():
+                if state.get("role") == "sim":
+                    simulating.setdefault(unit, []).append(node_id)
+        duplicated = {unit: nodes for unit, nodes in simulating.items() if len(nodes) > 1}
         ok &= self.check(f"{label}: single owner (invariant 1)", not duplicated,
-                         f"{len(duplicated)} entity ids in more than one partition: {list(duplicated)[:5]}")
-
-        # 3. ID uniqueness: no partition id claimed by two nodes.
-        owners: dict[int, list[str]] = {}
-        for node_id, section in sections.items():
-            for partition in section["partitions"]:
-                owners.setdefault(partition["partitionId"], []).append(node_id)
-        contested = {pid: nodes for pid, nodes in owners.items() if len(nodes) > 1}
-        ok &= self.check(f"{label}: one owner per partition (invariant 3)", not contested, str(contested))
+                         f"{len(duplicated)} units simulated on more than one node: {list(duplicated.items())[:5]}")
 
         # 7. Character uniqueness: one body per identity, cluster-wide.
         bodies: dict[int, list[str]] = {}
@@ -641,13 +653,8 @@ class Bench:
         return None
 
     def _server_row(self, entity_id: int) -> dict | None:
-        snapshot = self.diag("entities", entity=entity_id)
-        for section in self.sections(snapshot).values():
-            for partition in section["partitions"]:
-                for entity in partition["entities"] or []:
-                    if entity["entityId"] == entity_id:
-                        return entity
-        return None
+        """The character's census row (position, speed), from whichever node holds it."""
+        return self._server_census(entity_id)
 
     def _server_position(self, entity_id: int) -> tuple[float, float, float] | None:
         row = self._server_row(entity_id)
@@ -655,9 +662,7 @@ class Bench:
 
     def _server_speed(self, entity_id: int) -> float | None:
         row = self._server_row(entity_id)
-        if not row or not row.get("velocity"):
-            return None
-        return math.dist((0.0, 0.0, 0.0), row["velocity"])
+        return None if not row or row.get("speed") is None else float(row["speed"])
 
     def _wait_at_rest(self, entity_id: int, timeout: float = 30, still: float = 0.5) -> float | None:
         """Coast to a stop before measuring.
