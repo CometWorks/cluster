@@ -1,7 +1,7 @@
 # CharacterUnits model
 
 `CharacterUnits.tla` models a player's character as a unit of its own
-([SE-2940](https://tasks.cometworks.se/tasks/SE-2940)): no partition holds it. The body lives on one node, the node of
+([SE-2940](https://tasks.cometworks.se/tasks/SE-2940)). The body lives on one node, the node of
 the unit it sits in or stands on (its carrier) or, alone, the node it is on. Nodes report the bodies they hold, the
 Registry keeps a row per client, and the Gateway routes the client's session by that row. A carrier's flip takes the
 body to the flip's target, and the Gateway moves the session after it

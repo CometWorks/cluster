@@ -260,8 +260,15 @@ internal static partial class SelfTest
             "the Gateway posts the save to a serving node once"
         );
         UnitAssert(bed.Registry.CharacterLoadsDue().Length == 0, "and only once");
-        Report(bed, due[0].Node, Body(bed.NowMs, online: false));
+        Report(bed, due[0].Node, Body(bed.NowMs, online: false) with { Body = "body-3" });
         UnitAssert(RouteNode(bed) == due[0].Node, "the join goes where the body arrived");
+
+        UnitAssert(bed.Registry.ForgetCharacter(CharacterClient), "forget-player removes the row");
+        UnitAssert(
+            RouteNode(bed) == null && bed.Registry.CharacterSaveOf(CharacterClient) == null,
+            "and the lone body's save: the next join starts as a new player's"
+        );
+        UnitAssert(!bed.Registry.ForgetCharacter(CharacterClient), "a second forget finds nothing");
     }
 
     /// <summary>SE-2943: a saved body alone of a lost node loads on a serving node in its player's region, else on any

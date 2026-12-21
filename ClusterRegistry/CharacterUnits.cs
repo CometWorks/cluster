@@ -178,6 +178,26 @@ internal sealed partial class GatewayRegistry
         return answer;
     }
 
+    /// <summary>
+    /// Forget-player of an offline client: its character row and the save of a body alone go, so the next join starts
+    /// as a new player's. True when there was a row or a save. A body aboard a unit stays in that unit's save.
+    /// </summary>
+    internal bool ForgetCharacter(ulong client)
+    {
+        lock (_lock)
+        {
+            bool removed = _state.CharacterUnits.Remove(client) | _state.CharacterSaves.Remove(client);
+            if (!removed)
+                return false;
+            _characterPlaces.TryRemove(client, out _);
+            _characterNear.TryRemove(client, out _);
+            _characterLoads.TryRemove(client, out _);
+            Persist();
+            Flush();
+            return true;
+        }
+    }
+
     /// <summary>The Gateway ended the client's session (HoldStaleJoin): its next join waits for a newer body report.</summary>
     internal void CharacterSessionEnded(ulong client)
     {

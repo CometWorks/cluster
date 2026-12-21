@@ -1,6 +1,6 @@
 ---------------------------- MODULE Maintenance ----------------------------
 EXTENDS Naturals
-\* Idle: regular slots with no partition row at the request. Loading: those of them still loading the world.
+\* Idle: regular slots that own nothing at the request. Loading: those of them still loading the world.
 CONSTANTS Nodes, Gateway, Idle, Loading
 VARIABLES phase, held, ack, marker, serving, up, changed, frozen, blocked, drained,
           standby, asked, lost, blind, content, loaded
@@ -8,7 +8,7 @@ v == <<phase, held, ack, marker, serving, up, changed, frozen, blocked, drained,
        content, loaded>>
 \* The standby World Authority (WA swaps only): alive, asked since the freeze, died before it asked.
 sv == <<standby, asked, lost, blind>>
-\* The slots the barrier counts (the WA and every slot with a partition row), and the slots past their world load.
+\* The slots the barrier counts (the WA and every slot that owns content), and the slots past their world load.
 lv == <<content, loaded>>
 
 Init == /\ phase = "prepare" /\ held = {} /\ ack = {} /\ marker = TRUE
@@ -67,13 +67,13 @@ Finish == /\ up = TRUE /\ serving = TRUE /\ marker = TRUE
 Load(n) == /\ n \notin loaded /\ loaded' = loaded \cup {n}
            /\ held' = IF marker THEN held \cup {n} ELSE held
            /\ UNCHANGED <<phase, ack, marker, serving, up, changed, frozen, blocked, drained, content>> /\ UNCHANGED sv
-\* An idle slot that runs gains a partition row (ClaimRecoveries). During a pause it gets none until it has
+\* An idle slot that runs gains content (a unit row). During a pause it gets none until it has
 \* acknowledged this phase, as the barrier does not wait for it.
 Claim(n) == /\ up = TRUE /\ n \in Idle \ content /\ n \in loaded /\ (marker => n \in ack)
             /\ content' = content \cup {n}
             /\ UNCHANGED <<phase, held, ack, marker, serving, up, changed, frozen, blocked, drained, loaded>>
             /\ UNCHANGED sv
-\* A startup claim (ClaimPartition) before the first ready frame: it is not gated, and the slot is counted from now on.
+\* Content taken before the first ready frame: it is not gated, and the slot is counted from now on.
 Seed(n) == /\ up = TRUE /\ n \in Idle \ content /\ n \notin loaded /\ content' = content \cup {n}
            /\ UNCHANGED <<phase, held, ack, marker, serving, up, changed, frozen, blocked, drained, loaded>>
            /\ UNCHANGED sv

@@ -45,3 +45,9 @@ MainLiveSameIdReconcileNoRecharge.cfg WaLedger.tla violates:SettledIsCharged ci
 AsyncLiveSameIdNoWait.cfg   WaLedger.tla pass                 ci
 Zones.cfg             WaZones.tla pass                  ci
 ZonesFullReplies.cfg  WaZones.tla violates:Fits         ci
+RateBurst.cfg             RateBroadcast.tla    violates:Bounded              ci
+RateBroadcast.cfg         RateBroadcast.tla    pass                          ci
+RatePlain.cfg             RateFanout.tla      violates:Fits                ci
+RatePacked.cfg            RateFanout.tla      pass                         ci
+RateTrimmed.cfg           RateFanout.tla      pass                         ci
+RateBoth.cfg              RateFanout.tla      pass                         ci
