@@ -201,7 +201,7 @@ internal sealed partial class VoxelJournalService
     );
 
     /// <summary>Game thread. Cover the saved bounds before any entity has been created.</summary>
-    internal RecoveryFence BeginRecoveryFence(ulong partition, IEnumerable<BoundingSphereD> saves)
+    internal RecoveryFence BeginRecoveryFence(long unit, IEnumerable<BoundingSphereD> saves)
     {
         int seconds = ClusterConfig.GetInt("voxel.fenceSeconds");
         if (seconds <= 0 || ClusterRuntime.IsWorldAuthority || MySession.Static == null)
@@ -212,14 +212,14 @@ internal sealed partial class VoxelJournalService
         HashSet<string> touched = TouchedStorages(boxes);
         if (touched.Count == 0)
             return null;
-        var wait = new RecoveryFence(this, partition, touched, seconds);
+        var wait = new RecoveryFence(this, unit, touched, seconds);
         m_syncWake.Set();
         return wait;
     }
 
     internal sealed class RecoveryFence(
         VoxelJournalService service,
-        ulong partition,
+        long unit,
         HashSet<string> touched,
         int seconds
     )
@@ -254,7 +254,7 @@ internal sealed partial class VoxelJournalService
             if (!met)
                 Interlocked.Increment(ref service.m_fenceTimeouts);
             Console.WriteLine(
-                $"[ClusterPlugin] voxel_recovery_fence partition={partition} storages={touched.Count} waited_ms={waited.ElapsedMilliseconds} met={met} limit_s={seconds}"
+                $"[ClusterPlugin] voxel_recovery_fence unit={unit} storages={touched.Count} waited_ms={waited.ElapsedMilliseconds} met={met} limit_s={seconds}"
             );
             return true;
         }

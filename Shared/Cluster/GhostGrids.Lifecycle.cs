@@ -821,7 +821,7 @@ internal static partial class GhostGrids
         {
             try
             {
-                fence = voxels.BeginRecoveryFence(unchecked((ulong)unit), spheres);
+                fence = voxels.BeginRecoveryFence(unit, spheres);
             }
             finally
             {
