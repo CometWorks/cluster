@@ -16,6 +16,14 @@ receiver with the body aboard, the session follows the flip, and A closes.
 Checks: no ``Force reconnect`` of the client and the same session throughout, the session ends on the node that
 simulates the ship, the client still stands on the ship and its row names that node, and A closed. Prints a line per
 check and PASS or FAIL.
+
+``--case station`` (partitions off only; SE-2947 found it on a restored live backup): the client stands on a static
+station with client 2's offline body aboard. Before the conversion both clients stand on a station spawned on the
+client's node and log off; after it only client 1 joins. While A drains, the rig asks for the station on A for remote
+use every 30 s (``POST /registry/units/summon``), as a node does for a client using a unit it is not aboard (on live, a
+dead player's respawn screen). On 0.3.109 the summons held the station on A for the drain's whole patience, and A
+closed with the player's body. Extra checks: no ``summoned to A`` line after the recycle, and client 2's offline body
+ends on the receiver too.
 """
 
 from __future__ import annotations
@@ -23,6 +31,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -42,12 +51,14 @@ CONFIG = {
     "character.lostNodeSeconds": "45",
 }
 FORCED = rf"Force reconnect client {CLIENT_ID}:"
+# --case station: the player whose offline body stays aboard the station.
+OFFLINE_CLIENT = CLIENT_ID + 1
 
 
-def session(bench) -> dict:
+def session(bench, client: int = CLIENT_ID) -> dict:
     sessions = _try(bench.cluster.get, "/transport/status") or {}
     return next(
-        (s for s in sessions.get("sessions") or [] if s.get("client") == CLIENT_ID), {}
+        (s for s in sessions.get("sessions") or [] if s.get("client") == client), {}
     )
 
 
@@ -69,9 +80,9 @@ def state_of(bench, node: str) -> str | None:
     )
 
 
-def row(bench) -> dict:
+def row(bench, client: int = CLIENT_ID) -> dict:
     units = _try(bench.cluster.get, "/registry/character-units") or {}
-    return (units.get("rows") or {}).get(str(CLIENT_ID)) or {}
+    return (units.get("rows") or {}).get(str(client)) or {}
 
 
 def owner(bench, unit: int) -> str | None:
@@ -169,10 +180,23 @@ def setup_off(bench):
     time.sleep(15)  # the body's report reaches the Registry
     bench.kill_client(CLIENT_ID)
     time.sleep(10)
+    counts = convert(bench)
+    if counts is None:
+        return None, 0
+    bench.check(
+        "setup: the converter seated the client in its ship",
+        counts.get("charactersSeated", 0) >= 1,
+        json.dumps(counts),
+    )
+    return join_converted(bench)
+
+
+def convert(bench) -> dict | None:
+    """Stops the partition cluster cleanly and turns its world into units; the converter's counts, None on a failure."""
     if not bench.check(
         "setup: the partition cluster stops cleanly", bench.cluster.stop(grace=240)
     ):
-        return None, 0
+        return None
     registry = bench.cluster.config.root / "gateway-registry"
     work = bench.run_root.parent / f"{bench.run_root.name}-convert"
     subprocess.run(["rm", "-rf", str(work)], check=False)
@@ -189,15 +213,15 @@ def setup_off(bench):
             done.returncode == 0,
             (done.stdout + done.stderr).strip()[-400:],
         ):
-            return None, 0
+            return None
     counts = json.loads((work / "out/result.json").read_text())["counts"]
     bench.record("convert-counts", counts)
-    bench.check(
-        "setup: the converter seated the client in its ship",
-        counts.get("charactersSeated", 0) >= 1,
-        json.dumps(counts),
-    )
     subprocess.run(["rm", "-rf", str(work)], check=False)
+    return counts
+
+
+def join_converted(bench):
+    """Starts the converted cluster on units alone; client 1 joins aboard its carrier, a unit."""
     bench.cluster.start()
     bench.cluster.wait_ready(serving=True)
     bench.record(
@@ -212,17 +236,106 @@ def setup_off(bench):
         120,
     )
     bench.check(
-        "setup: the client joined in its ship, a unit",
+        "setup: the client joined aboard its carrier, a unit",
         bool(found),
         json.dumps(row(bench)),
     )
     return api, (found or {}).get("Carrier") or 0
 
 
-def scenario(bench, partitions: str) -> None:
-    api, unit = (setup_on if partitions == "on" else setup_off)(bench)
-    if not api or not unit or not stand_up(bench, api, unit):
-        return
+def setup_station(bench):
+    """Both clients stand on a static station on client 1's node and log off; the world is converted; client 1 joins."""
+    bench.start_cluster()
+    bench.start_client(CLIENT_ID)
+    bench.wait_spawned(CLIENT_ID)
+    bench.start_client(OFFLINE_CLIENT, remote_port=24159)
+    bench.wait_spawned(OFFLINE_CLIENT)
+    node = wait_until(
+        lambda: node_at(bench, session(bench).get("backend")), 60, "the client's node"
+    )
+    x, y, z = (bench.living_character(CLIENT_ID) or {})["position"]
+    at = (x + 250.0, y, z + 100.0)
+    station = bench.cluster.node(
+        node,
+        f"/shadow-test-spawn?x={at[0]}&y={at[1]}&z={at[2]}&owner=0&pb=0&name=se2947-station",
+        "POST",
+    )["grid"]
+    bench.record("station", {"grid": station, "node": node, "at": at})
+    # Feet on the armor row (block centers at the grid's y, 2.5 m blocks), in columns with nothing on top.
+    for client, column in ((CLIENT_ID, 12), (OFFLINE_CLIENT, 9)):
+        here = wait_until(
+            lambda: node_at(bench, session(bench, client).get("backend")),
+            60,
+            f"client {client}'s node",
+        )
+        body = bench.cluster.node(here, f"/respawn-test-player?userId={client}")[
+            "character"
+        ]
+        px, py, pz = (bench.living_character(client) or {})["position"]
+        target = (at[0] + 2.5 * column, at[1] + 1.3, at[2])
+        bench.cluster.node(
+            here,
+            f"/test-position?entity={body}&relativeTo={body}"
+            f"&x={target[0] - px}&y={target[1] - py}&z={target[2] - pz}",
+            "POST",
+        )
+    time.sleep(
+        20
+    )  # the bodies' reports reach the Registry, the station's partition its save
+    bench.record(
+        "setup-before-stop",
+        {
+            "characters": {
+                c: bench.living_character(c) for c in (CLIENT_ID, OFFLINE_CLIENT)
+            },
+            "rows": (_try(bench.cluster.get, "/registry/character-units") or {}).get(
+                "rows"
+            ),
+        },
+    )
+    for client in (CLIENT_ID, OFFLINE_CLIENT):
+        bench.kill_client(client)
+    time.sleep(10)
+    counts = convert(bench)
+    if counts is None:
+        return None, 0
+    bench.check(
+        "setup: the converter put both bodies aboard the station",
+        counts.get("charactersAboard", 0) >= 2,
+        json.dumps(counts),
+    )
+    api, carrier = join_converted(bench)
+    bench.check(
+        "setup: client 2's offline body is aboard the same unit",
+        bool(carrier) and row(bench, OFFLINE_CLIENT).get("Carrier") == carrier,
+        json.dumps(row(bench, OFFLINE_CLIENT)),
+    )
+    return api, carrier
+
+
+def summoning(bench, unit: int, node: str, stop: threading.Event) -> None:
+    """Asks for the unit on node for remote use every 30 s, as the node's OfflineUnitService does, until stopped."""
+    while not stop.is_set():
+        bench.record(
+            f"summon-{int(time.time())}",
+            _try(
+                bench.cluster.post,
+                f"/registry/units/summon?unit={unit}&node={node}",
+                body="remote use",
+            ),
+        )
+        stop.wait(30)
+
+
+def scenario(bench, partitions: str, case: str = "ship") -> None:
+    if case == "station":
+        api, unit = setup_station(bench)
+        if not api or not unit:
+            return
+    else:
+        api, unit = (setup_on if partitions == "on" else setup_off)(bench)
+        if not api or not unit or not stand_up(bench, api, unit):
+            return
     time.sleep(10)  # its saves
     node = owner(bench, unit)
     start = session(bench)
@@ -233,6 +346,15 @@ def scenario(bench, partitions: str) -> None:
     )
     snapshot(bench, "before", unit)
     forced_before = len(_lines(bench, "gateway", FORCED))
+    summoned = rf"summoned to {node} "
+    stop = threading.Event()
+    if case == "station":
+        # The node's remote use asks before the rotation and keeps asking while A drains.
+        threading.Thread(
+            target=summoning, args=(bench, unit, node, stop), daemon=True
+        ).start()
+        time.sleep(5)
+    summoned_before = len(_lines(bench, "gateway", summoned))
     asked = time.time()
     bench.record(
         "recycle",
@@ -276,6 +398,7 @@ def scenario(bench, partitions: str) -> None:
     for _ in range(60):
         _try(bench.cluster.actualize_step)
         time.sleep(1)
+    stop.set()
     snapshot(bench, "after", unit)
     end, body, character = session(bench), row(bench), _character(api)
     forced = _lines(bench, "gateway", FORCED)[forced_before:]
@@ -336,31 +459,50 @@ def scenario(bench, partitions: str) -> None:
         json.dumps(body),
     )
     bench.check(f"{node} closed", bool(closed), f"state {state_of(bench, node)}")
+    if case == "station":
+        late = _lines(bench, "gateway", summoned)[summoned_before:]
+        bench.check(
+            f"no summons of the station to {node} after the recycle",
+            not late,
+            json.dumps(late[-5:])[:500],
+        )
+        offline = row(bench, OFFLINE_CLIENT)
+        bench.check(
+            "client 2's offline body is aboard the station on its node",
+            offline.get("Carrier") == unit
+            and bool(simulating)
+            and offline.get("Node") == simulating,
+            json.dumps(offline),
+        )
     bench.exercised(
         route=f"standing on unit {unit} on {node} -> recycle -> {receiver}",
         partitions=partitions,
+        case=case,
     )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--partitions", choices=("on", "off"), default="on")
+    parser.add_argument("--case", choices=("ship", "station"), default="ship")
     args = parser.parse_args()
+    if args.case == "station" and args.partitions != "off":
+        parser.error("--case station runs with --partitions off")
     label = datetime.now(timezone.utc).strftime(
-        f"%Y%m%d-%H%M%SZ-rotation-aboard-{args.partitions}"
+        f"%Y%m%d-%H%M%SZ-rotation-aboard-{args.case}-{args.partitions}"
     )
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
 
     def run(bench):
-        scenario(bench, args.partitions)
+        scenario(bench, args.partitions, args.case)
 
     run.node_control = True
     run.spare_nodes = 1
     outcome = bench_module.run_scenario(
         run,
         "P2-ROTATION-ABOARD",
-        f"SE-2943: rotation under a standing player, partitions {args.partitions}",
+        f"SE-2943: rotation under a standing player ({args.case}), partitions {args.partitions}",
         "2",
         results,
     )
