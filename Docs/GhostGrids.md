@@ -315,7 +315,9 @@ The services that learned about grids from partitions and offline partitions see
   before its node began retiring counts as none. A rotation once stalled for the drain's whole patience because a
   remote use renewed the summons of a station to the retiring node every 30 s; placement kept the station there
   instead of granting it to the drain's receiver with the player standing on it, and the node closed with the body.
-  Self-test `retiring-summon`.
+  A retiring node is no load or grant target either: placement sends a unit it would load or grant there (a player of
+  that node is near) to the node's drain receiver, and a join loads the parked unit its body is aboard, or its saved
+  body, on that receiver or another node that stays. Self-test `retiring-summon`.
 ### Save durability
 
 A unit's auto-save is committed to `registry.db` before the owner's post is answered, every host keeps copies of every unit's save

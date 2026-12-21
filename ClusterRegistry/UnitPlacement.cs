@@ -510,6 +510,23 @@ internal sealed partial class DirectGateway
                 spread,
                 retiring.Contains(row.Owner.Node) ? drainTo(row.Owner.Node) : null
             );
+        // SE-2943: a retiring node is never a load or grant target. Its players move to its drain's receiver, so the unit
+        // goes there instead; without a receiver it stays where it is (the pacer refused such a move and the unit
+        // waited, offline or on its node, while its player was drained away).
+        if (
+            decision.Move is UnitMove.Load or UnitMove.Grant
+            && decision.Node is { } to
+            && retiring.Contains(to)
+        )
+            decision =
+                drainTo(to) is { } receiver
+                && (decision.Move == UnitMove.Load || receiver != row.Owner.Node)
+                    ? decision with
+                    {
+                        Node = receiver,
+                        Why = $"{decision.Why}; {to} retires, to its drain's receiver",
+                    }
+                    : default;
         // SE-2913: a unit is spread away only once it has stayed beyond its player's near range for unit.spreadSeconds.
         // The near range follows the player's speed, so a unit a flying player passes at a steady distance went back and
         // forth with every change of speed.

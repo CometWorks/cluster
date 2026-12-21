@@ -706,16 +706,20 @@ internal sealed partial class GatewayRegistry
     /// <summary>Where a join loads the offline unit its body is aboard, or its saved body alone: the node it was on,
     /// else a serving node in the client's region (SE-2943: a body alone of a lost node loaded on whichever node had the
     /// fewest units, so a player of one region could wake up in another), else any serving node; the fewest units
-    /// first.</summary>
+    /// first. SE-2943: never a retiring node; a body of one loads on its drain's receiver when that one serves.</summary>
     private string CharacterLoadNode(string preferred, ulong client)
     {
-        if (LiveUnitNode(preferred) != null && RoutableNode(0, preferred) != null)
+        bool Loadable(string node) =>
+            LiveUnitNode(node) != null
+            && RoutableNode(0, node) != null
+            && !_state.Scale.Retiring.Contains(node);
+        if (Loadable(preferred))
             return preferred;
+        if (PreferredDrainReceiver(preferred) is { } receiver && Loadable(receiver))
+            return receiver;
         string? region = ClientRegion?.Invoke(client);
         return _state
-                .Nodes.Values.Where(x =>
-                    LiveUnitNode(x.Node) != null && RoutableNode(0, x.Node) != null
-                )
+                .Nodes.Values.Where(x => Loadable(x.Node))
                 .OrderBy(x => region != null && UnitNodeRegion(x.Node) == region ? 0 : 1)
                 .ThenBy(x => _state.Units.Values.Count(u => u.Owner.Node == x.Node))
                 .ThenBy(x => x.Node, StringComparer.Ordinal)
