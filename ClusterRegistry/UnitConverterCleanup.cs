@@ -17,7 +17,7 @@ internal sealed record UnitConversionRecord(
 /// <c>--convert-units cleanup REGISTRY_DIR LIST_JSON [--min-hours H] [--delete]</c> lists every file the archived save
 /// rows still name: after the conversion no partition is left, so the archive is the whole pre-conversion world, and
 /// nothing deletes those files any more (archive retention is gone with the partitions, SE-2946). With
-/// <c>--delete</c> it deletes the listed files that are on this machine and records the cleanup; the other hosts'
+/// <c>--delete</c> removes only local node saves under this deployment and records the cleanup. Other hosts'
 /// files are in the list for the caller to delete there. Only files named like a partition save
 /// (<c>P-…/g…-s….mps</c>) are deleted.
 ///
@@ -29,9 +29,72 @@ internal sealed record UnitConversionRecord(
 internal sealed partial class GatewayRegistry
 {
     private static readonly Regex PartitionSaveName = new(
-        @"[/\\]P-[0-9A-Fa-f]+[/\\]g\d+-s\d+\.mps$",
+        @"[/\\]P-[0-9A-Fa-f]+[/\\]g[0-9]+-s[0-9]+\.mps\z",
         RegexOptions.CultureInvariant
     );
+
+    private static (string Root, Regex Layout) CleanupLayout(string registry)
+    {
+        var directory = new DirectoryInfo(registry);
+        if (directory is { Name: "registry", Parent: { Name: "gateway", Parent: { } runtime } })
+            return (
+                runtime.FullName,
+                new Regex(
+                    @"\Anodes/[A-Za-z0-9_-]+/data/cluster/saves/P-[0-9A-Fa-f]+/g[0-9]+-s[0-9]+\.mps\z"
+                )
+            );
+        if (directory is { Name: "gateway-registry", Parent: { } cli })
+            return (
+                cli.FullName,
+                new Regex(
+                    @"\A(node|wa)-[0-9]+-data/cluster/saves/P-[0-9A-Fa-f]+/g[0-9]+-s[0-9]+\.mps\z"
+                )
+            );
+        throw new InvalidOperationException("Unknown cleanup layout for " + registry);
+    }
+
+    // A restore can retain absolute locations from another deployment. Never probe those paths.
+    private static bool ExistingUnlinkedPath(string path)
+    {
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Refusing cleanup through a link: " + path);
+            return true;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    private static List<FileInfo> LocalPartitionFiles(
+        string root,
+        Regex layout,
+        IEnumerable<string> files
+    )
+    {
+        var local = new List<FileInfo>();
+        string prefix = root + Path.DirectorySeparatorChar;
+        foreach (string file in files)
+        {
+            if (!file.StartsWith(prefix, StringComparison.Ordinal))
+                continue;
+            string relative = file[prefix.Length..].Replace(Path.DirectorySeparatorChar, '/');
+            if (!layout.IsMatch(relative))
+                continue;
+            string path = root;
+            foreach (string part in relative.Split('/'))
+            {
+                path = Path.Combine(path, part);
+                if (!ExistingUnlinkedPath(path))
+                    break;
+                if (path == file)
+                    local.Add(new FileInfo(file));
+            }
+        }
+        return local;
+    }
 
     private static int ConvertCleanup(string registry, string listPath, string[] options)
     {
@@ -55,6 +118,7 @@ internal sealed partial class GatewayRegistry
         store.Attach(state);
         DateTimeOffset now = DateTimeOffset.UtcNow;
 
+        string? cleanupRoot = null;
         int Answer(string reason, IReadOnlyCollection<string> files)
         {
             File.WriteAllText(
@@ -65,6 +129,7 @@ internal sealed partial class GatewayRegistry
                         eligible = files.Count != 0 || reason == "",
                         reason,
                         conversion = state.UnitConversion,
+                        cleanupRoot,
                         files,
                     },
                     new JsonSerializerOptions { WriteIndented = true }
@@ -110,20 +175,23 @@ internal sealed partial class GatewayRegistry
                 foreach (string location in save.Locations)
                     if (PartitionSaveName.IsMatch(location))
                         files.Add(location);
+        var (root, layout) = CleanupLayout(registry);
+        cleanupRoot = root;
+        for (
+            var directory = new DirectoryInfo(registry);
+            directory != null;
+            directory = directory.Parent
+        )
+            if (!ExistingUnlinkedPath(directory.FullName))
+                throw new DirectoryNotFoundException(directory.FullName);
+        var local = LocalPartitionFiles(root, layout, files);
         if (!delete)
             return Answer("", files);
 
         long deleted = 0,
-            bytes = 0,
-            elsewhere = 0;
-        foreach (string file in files)
+            bytes = 0;
+        foreach (FileInfo info in local)
         {
-            var info = new FileInfo(file);
-            if (!info.Exists)
-            {
-                elsewhere++;
-                continue;
-            }
             bytes += info.Length;
             info.Delete();
             deleted++;
@@ -141,7 +209,7 @@ internal sealed partial class GatewayRegistry
         store.Checkpoint();
         Answer("", files);
         Console.WriteLine(
-            $"cleanup: deleted {deleted} partition save files ({bytes} bytes) here; {elsewhere} listed are not on this machine"
+            $"cleanup: deleted {deleted} partition save files ({bytes} bytes) here; {files.Count - local.Count} absent or outside this deployment"
         );
         return 0;
     }

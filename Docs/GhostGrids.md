@@ -599,9 +599,13 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
 - `cleanup` deletes the partition save files the conversion archived. Nothing else does: archive retention went with
   the partitions (SE-2946), so without it the whole pre-conversion world stays on every host for good.
   `--convert-units cleanup REGISTRY_DIR LIST_JSON [--min-hours H] [--delete]` lists every `P-…/g…-s….mps` file the
-  archived save rows still name, and with `--delete` deletes the ones on this machine, removes emptied partition
-  folders and records the cleanup in the Registry (`UnitConversion`). The other hosts' files are in the list for the
-  caller to delete there. It answers "not yet" (exit 0, an empty list) until the converted cluster has run and
+  archived save rows still name. An eligible list also identifies the local deployment in `cleanupRoot`.
+  The deploy hook checks that root against the active deployment and removes each region's archived saves
+  before calling the Registry with `--delete`. An interrupted cleanup can retry. The Registry removes the
+  remaining local files and empty partition folders and records the cleanup in `UnitConversion`.
+  Only the node save directories beside `gateway/registry` (Quasar) or `gateway-registry` (CLI) qualify.
+  Restored archive paths to other deployments are ignored. A symbolic link in a selected path blocks cleanup.
+  The Registry answers "not yet" (exit 0, an empty list) until the converted cluster has run and
   stopped cleanly since apply and `H` hours have passed (24 by default). That is the rollback window: the run that
   converts never deletes a file, so a rollback in that run, or from the Quasar backup taken before the conversion,
   still has the world. A deploy hook calls it at the start of every later update.
