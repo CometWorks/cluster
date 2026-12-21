@@ -31,7 +31,7 @@ from scenarios_offline import _put_config  # noqa: E402
 from scenarios_core import (  # noqa: E402
     CLIENT_ID,
     _client_partition,
-    _handover_url,
+    _move_unit,
     _partitions,
 )
 
@@ -137,7 +137,7 @@ def run(bench) -> None:
         )
         grid = reply["grids"][0]
         wait_until(
-            lambda: cluster.node(node, f"/partition-of?entity={grid}").get("partition"),
+            lambda: cluster.node(node, f"/partition-of?entity={grid}").get("unit"),
             60,
             f"{name} in a partition of {node}",
         )
@@ -238,9 +238,7 @@ def run(bench) -> None:
     partition = _client_partition(_partitions(bench, home))
     bench.record(
         "handover",
-        cluster.post(
-            _handover_url(bench, partition, source=home, target=other), timeout=300
-        ),
+        _move_unit(bench, partition, other, timeout=300),
     )
     wait_until(lambda: client_node() == other, 120, f"the client on {other}")
     markers, ok = settle(expected)
@@ -343,7 +341,7 @@ def run(bench) -> None:
     # On any node: the gateway can aim the load elsewhere
     wait_until(
         lambda: any(
-            cluster.node(node, f"/partition-of?entity={new_grid}").get("partition")
+            cluster.node(node, f"/partition-of?entity={new_grid}").get("unit")
             for node in NODES
         ),
         120,

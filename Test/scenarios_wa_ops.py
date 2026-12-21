@@ -41,7 +41,7 @@ import uuid
 
 from bench import survival_template
 from cluster import ClusterError, wait_until
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _grid_ops, _handover_url, _join, \
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _grid_ops, _move_unit, _join, \
     _lines, _log_files, _no_reconnect, _nodes, _owners, _partitions
 from scenarios_recovery import RECOVERY_TIMEOUT
 
@@ -134,7 +134,7 @@ def _authority(bench) -> dict:
 
 
 def _owned_by(bench, partition: int, node_id: str) -> bool:
-    return any(row["Partition"] == partition and row["Node"] == node_id for row in _owners(bench))
+    return any(row["Unit"] == partition and row["Node"] == node_id for row in _owners(bench))
 
 
 def _medical_click(bench, api, row_text: str, timeout: float = HANDOVER_TIMEOUT) -> int:
@@ -237,8 +237,8 @@ def _rc_ready(bench):
     def settled():
         station = _try(bench.cluster.node, "node-1", f"/partition-of?entity={grid}")
         relayed = _try(bench.cluster.node, "node-1", f"/partition-of?entity={relay}")
-        partition = station.get("partition")
-        return partition if partition and relayed.get("partition") == client_partition else None
+        partition = station.get("unit")
+        return partition if partition and relayed.get("unit") == client_partition else None
 
     rc_partition = _poll(settled, RECOVERY_TIMEOUT)
     _require(bench, "the rc station partition settled and the relay merged into the client partition",
@@ -306,18 +306,9 @@ def p2_wa_rc_home(bench) -> None:
     bench.check("the remote grid's partition reports the client as a remote user",
                 CLIENT_ID in (where.get("remoteUsers") or []), json.dumps(where))
 
-    # The body's partition must not move without its client: the old placement let a clientless
-    # handover close the body under a player who was flying the remote grid.
-    body_move = _try(bench.cluster.post, _handover_url(bench, client_partition, clientless=True), timeout=120)
-    bench.record("rc-home-body-move", body_move)
-    bench.check("a clientless handover of the body's partition is refused",
-                isinstance(body_move, dict) and "error" in body_move, json.dumps(body_move)[:300])
-    bench.check("the body's partition stayed on node-1", _owned_by(bench, client_partition, "node-1"))
-
     # Co-location's move of the remote grid while it is controlled (allowRemoteUse, as the gateway's
     # co-location sends it). The session stays with the body and control returns to it.
-    moved = _try(bench.cluster.post, _handover_url(bench, rc_partition, clientless=True) + "&allowRemoteUse=true",
-                 timeout=300)
+    moved = _try(_move_unit, bench, rc_partition, "node-2", timeout=300)
     bench.record("rc-home-remote-move", moved)
     _require(bench, "the remote grid's partition moved to node-2",
              _poll(lambda: _owned_by(bench, rc_partition, "node-2"), HANDOVER_TIMEOUT) is not None, json.dumps(moved)[:300])
@@ -406,11 +397,10 @@ def p2_wa_04(bench) -> None:
     # The client still pins the station for a few seconds after the release (vanilla drops the pin when the
     # release reaches it), and a pinned partition is remote-used: move it as co-location does, at once, while
     # the client still has the grid to send the frozen-window take against (DIS-0205).
-    url = _handover_url(bench, rc_partition, clientless=True) + "&pauseAfterCapture=true&allowRemoteUse=true"
     request: dict = {}
 
     def fire():
-        request["result"] = _try(bench.cluster.post, url, timeout=300)
+        request["result"] = _try(_move_unit, bench, rc_partition, "node-2", timeout=300)
 
     def paused():
         rows = _try(bench.cluster.get, "/handover/paused")
@@ -519,7 +509,7 @@ def p2_wa_04(bench) -> None:
     def terminal_handover():
         try:
             # Wrapped: an empty answer must not read as "not yet" and trigger a second handover.
-            return {"response": bench.cluster.post(_handover_url(bench, rc_partition, clientless=True), timeout=300)}
+            return {"response": _move_unit(bench, rc_partition, "node-2", timeout=300)}
         except ClusterError as error:
             # "remote-use": the client's pin on the station outlives the release by a few seconds (DIS-0205).
             if "routed to a connected client" in str(error) or "remote-use" in str(error):
@@ -627,7 +617,7 @@ def p2_wa_06b(bench) -> None:
     bench.record("pod-spawn-partitions-before", before)
     old_partition = _client_partition(before)
     _require(bench, "node-1 reports the client partition", old_partition is not None)
-    known = {row["Partition"] for row in _owners(bench)}
+    known = {row["Unit"] for row in _owners(bench)}
     # Count only arbitration DECISION lines (target=/partition=); the shared switch-completion line
     # (success=) is emitted for pod spawns too and is not arbitration.
     route_pattern = r"respawn route operation=.* partition="
@@ -684,7 +674,7 @@ def p2_wa_06b(bench) -> None:
             and route.get("Node") == target
 
     _require(bench, "the registry and the client route followed the pod spawn", bool(_poll(followed, RECOVERY_TIMEOUT)),
-             json.dumps({"owners": [r for r in _owners(bench) if r["Partition"] == new_partition],
+             json.dumps({"owners": [r for r in _owners(bench) if r["Unit"] == new_partition],
                          "route": _try(bench.cluster.get, f"/registry/client-routes?client={CLIENT_ID}")})[:400])
 
     # The pod grid itself is there with the character (client-visible evidence).
@@ -700,7 +690,7 @@ def p2_wa_06b(bench) -> None:
     bench.record("pod-spawn-grids", grids.get("last"))
     _require(bench, "the client sees the pod grid", pod_grid is not None)
     membership = bench.cluster.node(target, f"/partition-of?entity={pod_grid}")
-    bench.check("the pod grid is a member of the fresh partition", membership.get("partition") == new_partition,
+    bench.check("the pod grid is a member of the fresh partition", membership.get("unit") == new_partition,
                 json.dumps(membership))
 
     # The fresh partition is capturable into the catalog like any other.
@@ -836,7 +826,7 @@ def p2_wa_06c(bench) -> None:
 
     medbay_partition = _poll(separated, HANDOVER_TIMEOUT)
     _require(bench, "the medbay partition became clientless after the separation move", medbay_partition is not None)
-    bench.record("respawn-chaos-handover", bench.cluster.post(_handover_url(bench, medbay_partition, clientless=True), timeout=300))
+    bench.record("respawn-chaos-handover", _move_unit(bench, medbay_partition, "node-2", timeout=300))
     _require(bench, "the respawn registry followed the medbay to node-2",
              bool(_poll(lambda: _point(_points(bench, "wa-1"), entity, "node-2"), HANDOVER_TIMEOUT)))
 
@@ -1238,7 +1228,7 @@ def p2_chr_04(bench) -> None:
     _require(bench, "node-1 reports the client partition", client_partition is not None)
     bench.record("duplicate-capture", bench.cluster.node("node-1", f"/duplicate-test?entity={entity}&op=capture", "POST"))
 
-    moved = _try(bench.cluster.post, _handover_url(bench, client_partition), timeout=300)
+    moved = _try(_move_unit, bench, client_partition, "node-2", timeout=300)
     bench.record("client-handover", moved)
     _require(bench, "the client partition moved to node-2",
              bool(_poll(lambda: _owned_by(bench, client_partition, "node-2"), HANDOVER_TIMEOUT)), json.dumps(moved)[:300])
@@ -1257,7 +1247,7 @@ def p2_chr_04(bench) -> None:
              bool(_poll(lambda: _owned_by(bench, stale, "node-1"), 60)))
 
     duplicates_before = _game_count(bench, "node-2", r"Duplicate incarnation")
-    handover = _try(bench.cluster.post, _handover_url(bench, stale, clientless=True), timeout=300)
+    handover = _try(_move_unit, bench, stale, "node-2", timeout=300)
     bench.record("stale-handover", handover)
     bench.check("the stale copy's handover completes", "error" not in handover, json.dumps(handover)[:300])
     bench.check("node-2 dropped the arriving stale copy",
@@ -1266,16 +1256,16 @@ def p2_chr_04(bench) -> None:
     # The commit moves the live body into the arriving partition, and the next pass usually merges it
     # straight back into the client's partition (the two are metres apart): retired is as good as owned.
     def settled():
-        row = next((r for r in _owners(bench) if r["Partition"] == stale), None)
+        row = next((r for r in _owners(bench) if r["Unit"] == stale), None)
         return row is not None and (row.get("Retired") or row.get("Node") == "node-2")
 
     bench.check("the stale copy's partition left node-1 (owned by node-2 or retired)",
                 bool(_poll(settled, 60)),
-                json.dumps(next((r for r in _owners(bench) if r["Partition"] == stale), None)))
-    node1 = _poll(lambda: _try(bench.cluster.node, "node-1", f"/partition-of?entity={entity}").get("partition") == 0, 30)
+                json.dumps(next((r for r in _owners(bench) if r["Unit"] == stale), None)))
+    node1 = _poll(lambda: _try(bench.cluster.node, "node-1", f"/partition-of?entity={entity}").get("unit") == 0, 30)
     bench.check("node-1 no longer holds the character", bool(node1))
     held = _try(bench.cluster.node, "node-2", f"/partition-of?entity={entity}")
-    bench.check("node-2 holds the character", bool(held.get("partition")), json.dumps(held))
+    bench.check("node-2 holds the character", bool(held.get("unit")), json.dumps(held))
     bench.check("the client still controls the same character", bench._server_character(CLIENT_ID) == entity,
                 f"{entity} -> {bench._server_character(CLIENT_ID)}")
     _no_reconnect(bench, "stale duplicate")
@@ -1372,11 +1362,9 @@ def p2_drop_gps(bench) -> None:
     # 2. A strong drop handed over to the other node despawns there.
     source, grid, marker = strong_drop("leg2")
     target = "node-2" if source == "node-1" else "node-1"
-    partition = bench.cluster.node(source, f"/partition-of?entity={grid}").get("partition")
+    partition = bench.cluster.node(source, f"/partition-of?entity={grid}").get("unit")
     _require(bench, "leg2: the drop grid is in a partition", bool(partition))
-    clientless = partition != _client_partition(_partitions(bench, source))
-    bench.record("leg2-handover", bench.cluster.post(
-        _handover_url(bench, partition, clientless=clientless, source=source, target=target), timeout=300))
+    bench.record("leg2-handover", _move_unit(bench, partition, target, timeout=300))
     moved = _poll(lambda: _owned_by(bench, partition, target) and grid in grids(target), HANDOVER_TIMEOUT)
     _require(bench, f"leg2: the drop moved from {source} to {target}", bool(moved))
     entry = _poll(lambda: next((row for row in _try(bench.cluster.node, target, "/drop-container-removals").get("removals") or []

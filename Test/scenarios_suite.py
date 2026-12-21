@@ -436,7 +436,7 @@ def suite_sdk_06(bench) -> None:
         CONTROL: after subscribing and the seeding poll, a quiet cluster raises NO node events (the seed is
         silent) - so the later NodeDown/NodeUp are the restart, not the subscription.
     """
-    from scenarios_core import _handover_url, _wait_line
+    from scenarios_core import _move_unit, _wait_line
 
     bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
     _plugin_services_ready(bench, ["node-1", "node-2", "wa-1"])
@@ -459,7 +459,7 @@ def suite_sdk_06(bench) -> None:
     acquired = wait_until(lambda: next((e for e in events("node-1")["events"] if e["kind"] == "PartitionAcquired"
                                         and e["partition"] == str(partition)), None), 30, "PartitionAcquired on node-1")
     bench.check("node-1 raised PartitionAcquired for the new partition", acquired["node"] == "node-1", json.dumps(acquired))
-    bench.record("clientless-handover", bench.cluster.post(_handover_url(bench, partition, clientless=True), timeout=300))
+    bench.record("clientless-handover", _move_unit(bench, partition, "node-2", timeout=300))
     _wait_line(bench, "gateway", rf"partition={partition} state=released")
     lost = wait_until(lambda: next((e for e in events("node-1")["events"] if e["kind"] == "PartitionLost"
                                     and e["partition"] == str(partition)), None), 30, "PartitionLost on node-1")

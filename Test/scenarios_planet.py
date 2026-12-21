@@ -65,7 +65,7 @@ from bench import HOST
 from clients import REMOTE_PASSWORD, REMOTE_USER, Client
 from cluster import CRASH_ENV, MAGNETAR_GITHUB_CACHE, ClusterError, port_open, share_github_cache, split_endpoint, \
     wait_until
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _grid_ops, _handover_url, _join, _lines, _nodes, _owners, \
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _grid_ops, _move_unit, _join, _lines, _nodes, _owners, \
     _partitions, _wait_line
 from scenarios_recovery import RECOVERY_TIMEOUT
 from se_remote import RemoteAPI
@@ -485,15 +485,15 @@ def _start_second_client(bench, spawn: bool, route_node: str = "node-2", partiti
     """Client 2 on a registry route to ``route_node``. ``spawn=False`` stops at chat-ready."""
     backend = _nodes(bench)[route_node].backend
     if partition is None:
-        partition = next((row["Partition"] for row in _owners(bench) if row["Node"] == route_node), None)
+        partition = next((row["Unit"] for row in _owners(bench) if row["Node"] == route_node), None)
     if partition is None:
         if route_node != "node-2":
             raise ClusterError(f"{route_node} has no partition for the second client route")
         seed = next((p["id"] for p in _partitions(bench, "node-1") if not p.get("clients")), None)
         if seed is None:
             raise ClusterError("node 1 has no clientless partition to seed node 2")
-        bench.record("client2-seed-handover", bench.cluster.post(_handover_url(bench, seed, clientless=True), timeout=300))
-        partition = next((row["Partition"] for row in _owners(bench)
+        bench.record("client2-seed-handover", _move_unit(bench, seed, "node-2", timeout=300))
+        partition = next((row["Unit"] for row in _owners(bench)
                           if row["Partition"] == seed and row["Node"] == "node-2"), None)
     if partition is None:
         raise ClusterError(f"{route_node} has no partition for the second client route")

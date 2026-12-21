@@ -32,7 +32,7 @@ import time
 import remote as multiregion
 from cluster import wait_until
 from rigconfig import load
-from scenarios_core import CLIENT_ID, _handover_url, _lines
+from scenarios_core import CLIENT_ID, _move_unit, _lines
 from scenarios_region_link_loss import FENCE, in_game
 from scenarios_admin_economy import _identity
 from scenarios_wa import _post, _wa_balance
@@ -214,8 +214,7 @@ def p2_region_soak(bench) -> None:
             target = regular[(regular.index(where[0]) + 1) % len(regular)] if where[0] in regular else regular[0]
             known = {row["TransferId"] for row in history()}
             try:
-                bench.cluster.post(_handover_url(bench, where[1], source=where[0], target=target, client=client_id),
-                                   timeout=180)
+                _move_unit(bench, where[1], target, timeout=180)
             except Exception as error:  # noqa: BLE001 - counted; a busy partition is the next cycle's
                 samples["moveErrors"].append({"t": round(time.time() - started), "client": client_id,
                                               "error": str(error)[:200]})

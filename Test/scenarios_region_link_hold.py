@@ -36,7 +36,7 @@ import time
 
 from cluster import wait_until
 from scenarios_bodyless import _suicide
-from scenarios_core import _handover_url, _lines
+from scenarios_core import _move_unit, _lines
 from scenarios_region_link_loss import in_game
 
 import netem
@@ -125,9 +125,7 @@ def p2_region_link_hold(bench) -> None:
     for client_id, node in ((2, "node-2"), (3, "node-1")):
         where = wait_until(lambda: character_place(client_id), 120, f"client {client_id}'s character owner")
         if where[0] != node:
-            bench.cluster.post(
-                _handover_url(bench, where[1], source=where[0], target=node, client=client_id), timeout=300
-            )
+            _move_unit(bench, where[1], node, timeout=300)
             wait_until(
                 lambda: (character_place(client_id) or ("",))[0] == node or None,
                 300,
@@ -234,9 +232,7 @@ def p2_region_link_hold(bench) -> None:
 
     def hand():
         try:
-            answers["ok"] = bench.cluster.post(
-                _handover_url(bench, where[1], source=where[0], target="node-2", client=3), timeout=300
-            )
+            answers["ok"] = _move_unit(bench, where[1], "node-2", timeout=300)
         except Exception as error:  # noqa: BLE001 - the cut may fail it; recorded
             answers["error"] = str(error)[:300]
 
@@ -321,7 +317,7 @@ def p2_region_link_hold(bench) -> None:
     _quietly(lambda: bench.wait_spawned(3))
     where = wait_until(lambda: character_place(3), 120, "client 3's character owner")
     if where[0] != "node-1":
-        bench.cluster.post(_handover_url(bench, where[1], source=where[0], target="node-1", client=3), timeout=300)
+        _move_unit(bench, where[1], "node-1", timeout=300)
         wait_until(lambda: (character_place(3) or ("",))[0] == "node-1" or None, 300, "client 3's character on node-1")
     reshown0 = len(_lines(bench, "node-1", RESHOWN))
     ended0 = len(_lines(bench, "gateway", ENDED))

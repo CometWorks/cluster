@@ -338,7 +338,7 @@ def snapshot(bench) -> None:
     may change owners meanwhile (the balancer co-locates the world's own grids): ask its owner again then.
     """
     for row in _owners(bench):
-        partition = row["Partition"]
+        partition = row["Unit"]
         if row.get("Node") not in (N1, N2):
             continue
         before = _sequence(
@@ -346,7 +346,7 @@ def snapshot(bench) -> None:
         )
         for attempt in range(3):
             owner = next(
-                (r.get("Node") for r in _owners(bench) if r["Partition"] == partition),
+                (r.get("Node") for r in _owners(bench) if r["Unit"] == partition),
                 None,
             )
             if owner not in (N1, N2):
@@ -404,7 +404,7 @@ def leg_main(bench, main: Path) -> dict:
     def members():
         partitions = {
             ship: max(
-                node(bench, name, f"/partition-of?entity={ship}")["partition"]
+                node(bench, name, f"/partition-of?entity={ship}")["unit"]
                 for name in (N1, N2)
             )
             for ship in ships
@@ -461,7 +461,7 @@ def leg_ghosts(bench, ghosts: Path, before: dict) -> dict:
         lambda: units(bench, owner, unit)["role"] == "sim", 60, f"{owner} owns the unit"
     )
     wait_until(
-        lambda: node(bench, owner, f"/partition-of?entity={unit}")["partition"] == 0,
+        lambda: node(bench, owner, f"/partition-of?entity={unit}")["unit"] == 0,
         60,
         "the unit's ship leaves its partition",
     )

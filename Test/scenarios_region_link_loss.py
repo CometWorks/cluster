@@ -26,7 +26,7 @@ import threading
 import time
 
 from cluster import ClusterError, wait_until
-from scenarios_core import _handover_url, _lines
+from scenarios_core import _move_unit, _lines
 
 import base64
 import urllib.request
@@ -104,8 +104,7 @@ def p2_region_link_loss(bench) -> None:
     for client_id in (1, 2):
         where = wait_until(lambda: character_place(client_id), 120, f"client {client_id}'s character owner")
         if where[0] != "node-2":
-            bench.cluster.post(_handover_url(bench, where[1], source=where[0], target="node-2", client=client_id),
-                               timeout=300)
+            _move_unit(bench, where[1], "node-2", timeout=300)
             wait_until(lambda: (character_place(client_id) or ("",))[0] == "node-2" or None, 300,
                        f"client {client_id}'s character on node-2")
     bench.quiesce(timeout=120)
@@ -248,8 +247,7 @@ def p2_region_link_loss(bench) -> None:
 
     def hand():
         try:
-            answers["ok"] = bench.cluster.post(_handover_url(bench, partition, clientless=True, source="node-1",
-                                                             target="node-2"), timeout=300)
+            answers["ok"] = _move_unit(bench, partition, "node-2", timeout=300)
         except ClusterError as error:
             answers["error"] = str(error)
 

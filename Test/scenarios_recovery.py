@@ -97,8 +97,8 @@ def _setup_rotation(bench) -> tuple[int, int]:
     partition = _client_partition(_partitions(bench, "node-1"))
     if partition is None:
         raise ClusterError("node-1 did not report the connected client's partition")
-    generation = next(row["Generation"] for row in _owners(bench)
-                      if row["Partition"] == partition and row["Node"] == "node-1")
+    generation = next(row["Epoch"] for row in _owners(bench)
+                      if row["Unit"] == partition and row["Node"] == "node-1")
     bench.check("node-2 is active before the rotation",
                 any(row["Node"] == "node-2" and row.get("State") in (0, "Active") for row in _registry_nodes(bench)),
                 json.dumps(_registry_nodes(bench))[:300])
@@ -131,7 +131,7 @@ def p1_drain_01(bench) -> None:
     wait_until(lambda: len(_lines(bench, "node-1", SAVE_LINE)) > before, RECOVERY_TIMEOUT,
                "a durable node-1 partition save after the join")
     partition, generation, sequence = map(int, re.search(SAVE_LINE, _lines(bench, "node-1", SAVE_LINE)[-1]).groups())
-    owner = next((row for row in _owners(bench) if row["Partition"] == partition and row["Node"] == "node-1"), None)
+    owner = next((row for row in _owners(bench) if row["Unit"] == partition and row["Node"] == "node-1"), None)
     if owner is None:
         raise ClusterError(f"the durably saved partition {partition} is not owned by node-1")
     bench.record("drain-owner-before", owner)
@@ -163,7 +163,7 @@ def p1_drain_01(bench) -> None:
     owners_after = _owners(bench)
     bench.record("drain-partitions-after", owners_after)
     bench.check("node-2 owns the partition at the single advanced generation",
-                any(row["Partition"] == partition and row["Node"] == "node-2" and row["Generation"] == new_generation
+                any(row["Unit"] == partition and row["Node"] == "node-2" and row["Epoch"] == new_generation
                     for row in owners_after))
     census = []
 
@@ -396,8 +396,8 @@ def _crash_and_recover(bench, variant: str) -> None:
     def moved():
         nonlocal expired
         expired += bench.cluster.post("/registry/leases/expire")["expired"]
-        row = next((r for r in _owners(bench) if r["Partition"] == partition), None)
-        return row if row and row.get("Node") != "node-1" and row["Generation"] > generation else None
+        row = next((r for r in _owners(bench) if r["Unit"] == partition), None)
+        return row if row and row.get("Node") != "node-1" and row["Epoch"] > generation else None
 
     owner = wait_until(moved, RECOVERY_TIMEOUT, "node-1's partition lease to expire")
     second = bench.cluster.post("/registry/leases/expire")["expired"]
@@ -600,7 +600,7 @@ def _settle_partitions(bench, node: str = "node-1") -> None:
     settled = {"set": None, "since": time.time()}
 
     def stable() -> bool:
-        owned = sorted(row["Partition"] for row in _owners(bench) if row["Node"] == node)
+        owned = sorted(row["Unit"] for row in _owners(bench) if row["Node"] == node)
         if owned != settled["set"]:
             settled.update(set=owned, since=time.time())
         return bool(owned) and time.time() - settled["since"] >= 10
@@ -612,7 +612,7 @@ def _save_writers(bench):
     """node-1's partition, the newest global and partition save sequences, and a capture of both."""
     cluster = bench.cluster
     partition = wait_until(
-        lambda: next((row["Partition"] for row in _owners(bench) if row["Node"] == "node-1"), None),
+        lambda: next((row["Unit"] for row in _owners(bench) if row["Node"] == "node-1"), None),
         180,
         "node-1 to own a partition",
     )
@@ -682,7 +682,7 @@ def p2_war_02(bench) -> None:
             _settle_partitions(bench)
 
         def owned() -> list[int]:
-            return sorted(row["Partition"] for row in _owners(bench) if row["Node"] == "node-1")
+            return sorted(row["Unit"] for row in _owners(bench) if row["Node"] == "node-1")
 
         def unregistered() -> list[str]:
             return _lines(bench, "node-1", r"partition save written but not registered") + _lines(

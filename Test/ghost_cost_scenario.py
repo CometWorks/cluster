@@ -161,7 +161,7 @@ def unwatch(bench) -> None:
 
 def placed(bench, name: str, grids: list[int]) -> bool:
     return all(
-        node(bench, name, f"/partition-of?entity={g}").get("partition") for g in grids
+        node(bench, name, f"/partition-of?entity={g}").get("unit") for g in grids
     )
 
 

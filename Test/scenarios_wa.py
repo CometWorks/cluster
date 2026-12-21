@@ -77,7 +77,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 from cluster import ClusterError
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _handover_url, _lines, _nodes, _owners, _partitions, \
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _move_unit, _lines, _nodes, _owners, _partitions, \
     _wait_line
 from scenarios_recovery import RECOVERY_TIMEOUT, _status
 
@@ -363,15 +363,15 @@ def start_second_client(bench, route_node: str = "node-2", partition: int | None
     nodes = _nodes(bench)
     backend = nodes[route_node].backend
     if partition is None:
-        partition = next((row["Partition"] for row in _owners(bench) if row["Node"] == route_node), None)
+        partition = next((row["Unit"] for row in _owners(bench) if row["Node"] == route_node), None)
     if partition is None:
         if route_node != "node-2":
             raise LegFailed(f"{route_node} has no partition for the second client route")
         seed = next((p["id"] for p in _partitions(bench, "node-1") if not p.get("clients")), None)
         if seed is None:
             raise LegFailed("node-1 has no clientless partition to seed node-2")
-        bench.record(("client2" if client_id == CLIENT2_ID else f"client{client_id}") + "-seed-handover.txt", bench.cluster.post(_handover_url(bench, seed, clientless=True), timeout=300))
-        partition = next((row["Partition"] for row in _owners(bench)
+        bench.record(("client2" if client_id == CLIENT2_ID else f"client{client_id}") + "-seed-handover.txt", _move_unit(bench, seed, "node-2", timeout=300))
+        partition = next((row["Unit"] for row in _owners(bench)
                           if row["Partition"] == seed and row["Node"] == "node-2"), None)
     if partition is None:
         raise LegFailed(f"{route_node} has no partition for the second client route")
@@ -626,7 +626,7 @@ def _cross_node_respawn(bench, ctx) -> None:
     session_before = _session(bench, CLIENT_ID)
     _require(bench, "the client session exists before the cross-node respawn", session_before)
     bench.record("respawn-medbay-handover.txt",
-                 bench.cluster.post(_handover_url(bench, ctx.respawn_partition, clientless=True), timeout=300))
+                 _move_unit(bench, ctx.respawn_partition, "node-2", timeout=300))
 
     def medbay_moved():
         points = (_try(bench, "wa-1", "/respawn-points") or {}).get("points") or []
@@ -1804,7 +1804,7 @@ def _encounters(bench, ctx) -> None:
     The WA decides which encounter is due and near whom; the owning node runs vanilla's own position
     pickers and spawn helpers, because that is where the planets, the player and a partition are."""
     before = _counts(bench, "/encounter-count", "count")
-    partitions_before = {row["Partition"] for row in _owners(bench)}
+    partitions_before = {row["Unit"] for row in _owners(bench)}
     # Vanilla's position pickers legitimately refuse now and then, and a dispatch can 500 transiently
     # ("No cluster player to spawn an encounter near") while the position registry catches up with a
     # control change; the real generator just tries again next timer tick. Mirror that.
@@ -1832,11 +1832,11 @@ def _encounters(bench, ctx) -> None:
     # invisible to handover and lost on the first node crash.
     grid = _poll(lambda: ((_node(bench, node, "/encounter-grids").get("grids") or [{}])[0]).get("entityId"), HANDOVER_TIMEOUT)
     _require(bench, f"the spawned global encounter exposed grids on {node}", grid)
-    partition = _poll(lambda: _node(bench, node, f"/partition-of?entity={grid}").get("partition") or None, HANDOVER_TIMEOUT)
+    partition = _poll(lambda: _node(bench, node, f"/partition-of?entity={grid}").get("unit") or None, HANDOVER_TIMEOUT)
     _require(bench, f"the global encounter grid {grid} joined a partition on {node}", partition)
     branch = "joined-existing" if partition in partitions_before else "fresh-partition"
     _require(bench, f"the registry shows encounter partition {partition} owned by {node}",
-             _poll(lambda: any(r["Partition"] == partition and r["Node"] == node for r in _owners(bench)), HANDOVER_TIMEOUT))
+             _poll(lambda: any(r["Unit"] == partition and r["Node"] == node for r in _owners(bench)), HANDOVER_TIMEOUT))
 
     def sequence():
         # saves/newest answers 404 until the fresh partition's FIRST save is catalogued.
@@ -3092,14 +3092,13 @@ def p2_mod_02(bench) -> None:
     _post(bench, "node-1", f"/igc-test-listen?address={pb1}&tag=cluster-ho-bcast")
     _require(bench, "the listener registry carried the frozen-window broadcast tag",
              _poll(lambda: _listener_carried(bench, "node-2", "node-1", "cluster-ho-bcast"), 30))
-    partition = _node(bench, "node-1", f"/partition-of?entity={hosts.grid1}").get("partition") or 0
+    partition = _node(bench, "node-1", f"/partition-of?entity={hosts.grid1}").get("unit") or 0
     _require(bench, "the node-1 IGC host grid belongs to a partition", partition, f"grid={hosts.grid1}")
     outcome = {}
 
     def handover():
         try:
-            outcome["result"] = bench.cluster.post(_handover_url(bench, partition, clientless=True) + "&pauseAfterCapture=true",
-                                                   timeout=120)
+            outcome["result"] = _move_unit(bench, partition, "node-2", timeout=120)
         except Exception as error:  # noqa: BLE001
             outcome["error"] = str(error)
     thread = threading.Thread(target=handover, daemon=True)

@@ -39,7 +39,7 @@ import re
 import time
 
 from cluster import ClusterError, wait_until
-from scenarios_core import _handover_url, _lines, _partitions
+from scenarios_core import _move_unit, _lines, _partitions
 from scenarios_grid_delete import _gone_for_good, _homes, _members, _offline_members, _require
 
 NODE = "node-1"
@@ -246,7 +246,7 @@ def _move(bench, grid: int, source: str, target: str, nodes) -> tuple[dict | str
     """A clientless handover of the grid's partition; the answer and whether the grid then sits on the target."""
     _, partition = _holder(bench, grid, nodes)
     try:
-        answer = bench.cluster.post(_handover_url(bench, partition, clientless=True, source=source, target=target), timeout=300)
+        answer = _move_unit(bench, partition, target, timeout=300)
     except ClusterError as error:
         answer = str(error)
     try:

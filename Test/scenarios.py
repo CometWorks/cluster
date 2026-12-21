@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from cluster import ClusterError, wait_until  # noqa: E402
-from scenarios_core import _lines  # noqa: E402
+from scenarios_core import _lines, _move_unit, _owners  # noqa: E402
 from bench import survival_template  # noqa: E402
 from scenarios_offline import _put_config  # noqa: E402
 
@@ -32,18 +32,15 @@ CLIENT2_ID = 1234567891
 SETTLE_SECONDS = 11
 
 
-def _partition_of(section: dict, entity_id: int) -> int | None:
-    for partition in section["partitions"]:
-        for entity in partition["entities"] or []:
-            if entity["entityId"] == entity_id:
-                return partition["partitionId"]
-    return None
+def _partition_of(bench, node_id: str, entity_id: int) -> int | None:
+    """The unit of a grid when `node_id` simulates it, else None."""
+    return next((unit for node, unit in bench.entity_owner(bench.diag("entities", node=node_id), entity_id)
+                 if node == node_id and unit), None)
 
 
 def _all_partitions(bench) -> dict[int, str]:
-    """partition id -> owning node, from the registry (transactional, class E)."""
-    return {int(row["Partition"]): row["Node"] for row in bench.cluster.get("/registry/partitions")
-            if row.get("Node")}
+    """unit id -> owning node of every unit a node simulates, from the Registry (transactional, class E)."""
+    return {row["Unit"]: row["Node"] for row in _owners(bench) if row["Node"]}
 
 
 # ---------------------------------------------------------------------------
@@ -290,10 +287,7 @@ def _comparable(settings: dict | None) -> dict | None:
 
 
 def _node_of_entity(bench, entity_id: int) -> str | None:
-    for node, section in bench.sections(bench.diag("entities")).items():
-        if _partition_of(section, entity_id) is not None:
-            return node
-    return None
+    return next((node for node, _ in bench.entity_owner(bench.diag("entities"), entity_id)), None)
 
 
 # ---------------------------------------------------------------------------
@@ -688,15 +682,9 @@ def p2_chr_03(bench) -> None:
 # ---------------------------------------------------------------------------
 
 def _force_handover(bench, source: str, target: str, partition: int, client: int | None = None) -> None:
-    """Drive the Gateway's forced-handover route the way the lanes do.
-
-    The route resolves nodes by their registered CONTROL endpoints, never by node id - passing
-    `node-1` reads as "endpoints do not match the configured source and target nodes"."""
-    nodes = {node.node_id: node for node in bench.cluster.config.nodes}
-    query = (f"/handover?source={nodes[source].control}&target={nodes[target].control}"
-             f"&backend={nodes[target].backend}&partition={partition}"
-             + (f"&client={client}" if client is not None else "&clientless=true"))
-    bench.cluster.post(query, timeout=300)
+    """Moves the unit `partition` from `source` to `target` (_move_unit: a pin, so placement flips it there and keeps
+    it). Players aboard go with it; `client` is no longer needed and kept for the callers."""
+    _move_unit(bench, partition, target, timeout=300)
 
 
 def _released_pairs(history: list) -> set[tuple[str, str]]:
@@ -729,11 +717,7 @@ def p3_clu_01(bench) -> None:
     grid = spawned["grid"]
     bench.record("probe-grid", spawned)
 
-    def placed():
-        section = bench.sections(bench.diag("entities")).get("node-1")
-        return _partition_of(section, grid) if section else None
-
-    wait_until(placed, 120, "the probe grid to get a partition on node-1")
+    wait_until(lambda: _partition_of(bench, "node-1", grid), 120, "the probe grid to become a unit of node-1")
 
     # Hold the balancer still: the circuit is choreography, and an automatic move mid-hop would
     # make the source assertion race its own subject.

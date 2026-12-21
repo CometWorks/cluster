@@ -46,7 +46,7 @@ import time
 from cluster import wait_until
 from scenarios import _all_partitions, _force_handover
 from scenarios_blocks import _identity
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _handover_url, _lines, _nodes, _partitions
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _move_unit, _lines, _nodes, _partitions
 from scenarios_ext import _wait_arrival, _wait_partition
 from scenarios_recovery import RECOVERY_TIMEOUT
 from scenarios_wa_ops import _poll, _require, _try, _wa_failover
@@ -138,7 +138,7 @@ def _hand_over(bench, partition: int, target: str, client: int | None = None) ->
     if client is None:
         _force_handover(bench, source, target, partition)
     else:
-        bench.cluster.post(_handover_url(bench, partition, source=source, target=target, client=client), timeout=300)
+        _move_unit(bench, partition, target, timeout=300)
     _wait_arrival(bench, partition, target)
 
 

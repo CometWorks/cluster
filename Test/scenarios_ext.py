@@ -457,33 +457,25 @@ def _dump_node_stacks(bench, node: str, tag: str) -> None:
 
 
 def _wait_partition(bench, node: str, entity: int, timeout: float = 120) -> int:
+    """Waits until `node` simulates the grid `entity` in a unit, and returns the unit."""
     from scenarios import _partition_of
 
-    def placed():
-        section = bench.sections(bench.diag("entities")).get(node)
-        return _partition_of(section, entity) if section else None
-
     try:
-        return wait_until(placed, timeout, f"entity {entity} to get a partition on {node}")
+        return wait_until(lambda: _partition_of(bench, node, entity), timeout, f"entity {entity} to be in a unit of {node}")
     except ClusterError:
-        # DUMP THE REGISTRY, NOT ONLY THE STACKS. "last=None" says the entity had no partition and
-        # nothing else; the question it leaves - does the NODE have a usable partition at all - is
-        # answered by the registry table, which this scenario family records only on the passing
-        # path. 2026-09-20 (T-0207) that gap cost a whole diagnosis: two scenarios timed out here
-        # and the state that explained it (a partition nobody owned, the node re-offering a fenced
-        # save every 6 s) had to be reconstructed from three logs in a run directory afterwards.
-        # A timeout is exactly when the table is worth its two HTTP calls.
+        # Dump the Registry's tables, not only the stacks: "last=None" says only that the grid has no unit on the
+        # node, and the unit rows say whether another node or nobody owns it (T-0207).
         try:
             bench.record(f"wait-partition-{entity}-registry", {
-                "partitions": bench.cluster.get("/registry/partitions"),
+                "units": bench.cluster.get("/registry/units"),
                 "nodes": bench.cluster.get("/registry/nodes"),
             })
         except Exception as exception:      # the gateway may be the thing that is down
             bench.record(f"wait-partition-{entity}-registry-error", {"error": str(exception)})
         try:
-            bench.record(f"wait-partition-{entity}-entities", bench.sections(bench.diag("entities")))
+            bench.record(f"wait-partition-{entity}-units", bench.node_units(node))
         except Exception as exception:
-            bench.record(f"wait-partition-{entity}-entities-error", {"error": str(exception)})
+            bench.record(f"wait-partition-{entity}-units-error", {"error": str(exception)})
         # AND THE EVENT LOG, WHICH IS THE ONLY THING THAT SAYS HOW A ROW GOT ITS STATE. Everything
         # above is a SNAPSHOT: it answers "what is the registry now", and for T-0207's race the
         # question is "what advanced partition N to generation 1 before the only node that could
@@ -505,7 +497,7 @@ def _wait_partition(bench, node: str, entity: int, timeout: float = 120) -> int:
 def _wait_arrival(bench, partition: int, target: str, timeout: float = 180) -> None:
     from scenarios import _all_partitions
     wait_until(lambda: target if _all_partitions(bench).get(partition) == target else None,
-               timeout, f"partition {partition} to arrive on {target}")
+               timeout, f"unit {partition} to arrive on {target}")
 
 
 def _gate_residuals(bench, node: str, partition: int) -> int | None:

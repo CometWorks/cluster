@@ -43,7 +43,7 @@ import threading
 import time
 
 from cluster import wait_until
-from scenarios_core import _handover_url, _lines, _log
+from scenarios_core import _move_unit, _lines, _log
 from scenarios_region_link_loss import FENCE, in_game
 
 import netem
@@ -181,7 +181,7 @@ def p2_region_link_flap(bench) -> None:
     bench.cluster.post("/automatic/pause")
     where = wait_until(lambda: _place(bench, bench._server_character(2)), 120, "client 2's character owner")
     if where[0] != "node-2":
-        bench.cluster.post(_handover_url(bench, where[1], source=where[0], target="node-2", client=2), timeout=300)
+        _move_unit(bench, where[1], "node-2", timeout=300)
         wait_until(
             lambda: (_place(bench, bench._server_character(2)) or ("",))[0] == "node-2" or None,
             300,
@@ -273,9 +273,7 @@ def _claimed_cut(bench, config, partition: int, timeout: float = 120) -> dict:
 
     def hand():
         try:
-            answers["ok"] = bench.cluster.post(
-                _handover_url(bench, partition, clientless=True, source="node-1", target="node-2"), timeout=600
-            )
+            answers["ok"] = _move_unit(bench, partition, "node-2", timeout=600)
         except Exception as error:  # noqa: BLE001 - the cut may fail it; recorded
             answers["error"] = str(error)[:300]
 
@@ -551,7 +549,7 @@ def p2_region_link_window_flap(bench) -> None:
     bench.cluster.post("/automatic/pause")
     where = wait_until(lambda: _place(bench, bench._server_character(2)), 120, "client 2's character owner")
     if where[0] != "node-2":
-        bench.cluster.post(_handover_url(bench, where[1], source=where[0], target="node-2", client=2), timeout=300)
+        _move_unit(bench, where[1], "node-2", timeout=300)
         wait_until(
             lambda: (_place(bench, bench._server_character(2)) or ("",))[0] == "node-2" or None,
             300,

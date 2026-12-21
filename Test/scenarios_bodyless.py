@@ -28,7 +28,7 @@ import json
 import threading
 import time
 
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _handover_url, _join, _lines, _nodes, \
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _move_unit, _join, _lines, _nodes, \
     _partitions
 from scenarios_retire_loading import _node_by_backend
 from scenarios_wa_ops import _owned_by, _poll, _require, _session, _try
@@ -80,11 +80,7 @@ def _relog(bench) -> dict:
 def _move(bench, partition: int, source: str, target: str, leg: str) -> None:
     before = _session(bench) or {}
     forced_before = len(_forced(bench))
-    answer = _try(
-        bench.cluster.post,
-        _handover_url(bench, partition, source=source, target=target, client=CLIENT_ID),
-        timeout=300,
-    )
+    answer = _try(_move_unit, bench, partition, target, timeout=300)
     backend = _nodes(bench)[target].backend
     after = _poll(
         lambda: (lambda s: s if s and s.get("worldReady") and s.get("backend") == backend else None)(_session(bench)),

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 
-from scenarios_core import CLIENT_ID, _handover_url, _join, _lines, _nodes, _partitions
+from scenarios_core import CLIENT_ID, _move_unit, _join, _lines, _nodes, _partitions
 from scenarios_wa import CLIENT2_ID, CLIENT3_ID, CLIENT3_PORT, CLIENT_TIMEOUT, start_second_client
 from scenarios_wa_ops import _poll, _require, _session, _try
 
@@ -45,16 +45,8 @@ def _ready_on(bench, client: int, node: str):
 
 
 def _handover(bench, partition: int, source: str, target: str):
-    """The handover's answer. The Gateway refuses one while a client placed in the partition joined under 10 s ago
-    (PostReadySettle), and the lane asks right after its clients joined: asked again until it settles."""
-    url = _handover_url(bench, partition, source=source, target=target, client=CLIENT_ID)
-    answers = []
-
-    def answered():
-        answers.append(_try(bench.cluster.post, url, timeout=300))
-        return None if "still joining" in str(answers[-1]) else (answers[-1] or "answered")
-
-    return _poll(answered, 60, 2) or answers[-1]
+    """The move's answer: the unit's Registry row once `target` simulates it, or the error."""
+    return _try(_move_unit, bench, partition, target, timeout=300)
 
 
 def p2_member_limit(bench) -> None:

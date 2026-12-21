@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 
 from cluster import ClusterError, wait_until
-from scenarios_core import CLIENT_ID, _handover_url, _lines
+from scenarios_core import CLIENT_ID, _move_unit, _lines
 from scenarios_grid_delete import _capture, _newest_entities
 from scenarios_planet import _earthlike, _hash, _node, _query, _write, planet_template
 
@@ -302,9 +302,7 @@ def p2_vox_reset(bench) -> None:
     bench.cluster.post("/automatic/pause")
     bench.record(
         "handover",
-        bench.cluster.post(
-            _handover_url(bench, partition, clientless=True), timeout=120
-        ),
+        _move_unit(bench, partition, "node-2", timeout=120),
     )
     check_grid("node-2")
     bench.exercised(

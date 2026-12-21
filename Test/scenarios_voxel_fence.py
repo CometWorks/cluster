@@ -30,7 +30,7 @@ import re
 import time
 
 from cluster import ClusterError, wait_until
-from scenarios_core import _handover_url, _lines
+from scenarios_core import _move_unit, _lines
 from scenarios_ext import node_self_test
 from scenarios_offline import _put_config
 from scenarios_planet import _earthlike, _hash, _node, _query, _require, _try, planet_template
@@ -86,7 +86,7 @@ def _leg(bench, storage: str, name: str, seconds: str, delay_ms: int, direction)
         before = _grid(bench, "node-1", ship)
         lines_before = len(_lines(bench, "node-2", r"voxel_fence "))
         handover_at = time.monotonic()
-        answer = bench.cluster.post(_handover_url(bench, partition, clientless=True), timeout=120)
+        answer = _move_unit(bench, partition, "node-2", timeout=120)
         committed_at = time.monotonic()
         at_commit = _hash(bench, "node-2", query)
         bench.record(f"{name}-handover", answer)

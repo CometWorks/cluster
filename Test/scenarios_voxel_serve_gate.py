@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from cluster import ClusterError, wait_until
 
-from scenarios_core import _handover_url
+from scenarios_core import _move_unit
 
 WRITER, REPLAY = "node-1", "node-2"
 ORIGIN = 2_000_000
@@ -143,7 +143,7 @@ def _run(bench) -> None:
     )["grid"]
     partition = _try(
         lambda: wait_until(
-            lambda: _try(lambda: _node(bench, WRITER, f"/partition-of?entity={probe}"), {}).get("partition"),
+            lambda: _try(lambda: _node(bench, WRITER, f"/partition-of?entity={probe}"), {}).get("unit"),
             60,
             "the probe's partition",
         )
@@ -212,9 +212,7 @@ def _run(bench) -> None:
     owner = None
     if partition is not None:
         _try(
-            lambda: bench.cluster.post(
-                _handover_url(bench, partition, clientless=True, source=WRITER, target=REPLAY), timeout=180
-            )
+            lambda: _move_unit(bench, partition, REPLAY, timeout=180)
         )
         deadline = time.time() + 60
         while owner != REPLAY and time.time() < deadline:

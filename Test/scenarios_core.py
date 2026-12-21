@@ -1,16 +1,13 @@
-"""Phase 1 core: the former run-cluster.sh lanes `control`, `manual`, `clientless`, `handover` and
-`automatic`, as native scenarios.
+"""Phase 1 core: the control run and the shared helpers of the scenario modules.
 
-Every one of them boots node-1, node-2 and the World Authority on a split world, joins one headless
-client on node-1 and ends with the same client-side proof: the client's character is alive, the
-survival kit near it is replicated, and a power change the client makes to it replicates back. What
-differs is the move in between:
+``P1-CTL`` boots node-1, node-2 and the World Authority on a split world, joins one headless client on
+node-1 and ends with the client-side proof the other scenarios reuse: the client's character is alive,
+the survival kit near it is replicated, and a power change the client makes to it replicates back.
+``p1_manual`` (the mixed-build bench's MIX-HND) moves the unit the client rides to node-2 in between.
 
-* ``P1-CTL``     - nothing moves (the control run);
-* ``P1-MANUAL``  - the Gateway hands the client's own partition to node-2 on request;
-* ``P1-HND-03``  - a clientless partition outside the client's view moves to node-2; the client stays;
-* ``P1-HND-01``  - the client flies a cockpit, and the Gateway hands the moving ship over mid-flight;
-* ``P1-AUTO``    - the client flies a cockpit, and the automatic §7.1 co-location moves a partition.
+The cluster is units only (SE-2946). The helpers keep their partition-era names where the meaning
+carried over: ``_owners`` reads the Registry's unit rows, ``_partitions`` the units a node simulates,
+``_client_partition`` the unit a client rides, and ``_move_unit`` replaces the forced handover.
 """
 
 from __future__ import annotations
@@ -61,29 +58,66 @@ def _wait_line(bench, name: str, pattern: str, timeout: float = HANDOVER_TIMEOUT
                       f"{name}.log line /{pattern}/")
 
 
-def _handover_url(bench, partition: int, clientless: bool = False, source: str = "node-1",
-                  target: str = "node-2", target_control: str | None = None,
-                  client: int | None = None) -> str:
-    """`client` names the session whose partition moves. The gateway only infers it when EXACTLY
-    one client is connected (DirectGateway.ResolveSession), so a scenario that starts a second one
-    must name it or the call comes back 400 Missing query parameter 'client'."""
-    nodes = _nodes(bench)
-    return (f"/handover?source={nodes[source].control}&target={target_control or nodes[target].control}"
-            f"&backend={nodes[target].backend}&partition={partition}"
-            + (f"&client={client}" if client is not None else "")
-            + ("&clientless=true" if clientless else ""))
+def _move_unit(bench, unit: int, target: str = "node-2", timeout: float = HANDOVER_TIMEOUT) -> dict:
+    """Moves a unit to `target` and keeps it there: pins it (POST /registry/units/pin), so placement grants it to
+    `target`, the owner flips it and placement never moves it on. Needs unit.placement on, the default. Players
+    aboard go with it. Returns the Registry's row once `target` owns the unit and simulates it."""
+    bench.cluster.post(f"/registry/units/pin?unit={unit}&node={target}")
+
+    def moved():
+        row = next((r for r in _owners(bench) if r["Unit"] == unit), None)
+        if not row or row["Node"] != target or row["Grant"]:
+            return None
+        return row if bench.node_units(target).get(unit, {}).get("role") == "sim" else None
+
+    return wait_until(moved, timeout, f"unit {unit} to move to {target}")
+
+
+def _unpin(bench, unit: int) -> None:
+    """Gives a unit moved by _move_unit back to placement."""
+    bench.cluster.post(f"/registry/units/pin?unit={unit}&node=")
+
+
+def _unit_of(bench, node_id: str, entity: int) -> int:
+    """The unit a grid belongs to as `node_id` knows it (GET /cluster/partition-of), 0 when none."""
+    return bench.cluster.node(node_id, f"/partition-of?entity={entity}").get("unit") or 0
+
+
+def _character_rows(bench) -> dict[int, dict]:
+    """Client id -> its character row in the Registry: Node (the body's node), Character, Carrier (the unit the
+    body rides, 0 alone), Dead."""
+    rows = bench.cluster.get("/registry/character-units").get("rows") or {}
+    return {int(client): row for client, row in rows.items()}
+
+
+def _client_node(bench, client: int = CLIENT_ID) -> str | None:
+    """The node that holds the client's body, as it last reported it."""
+    return (_character_rows(bench).get(client) or {}).get("Node") or None
 
 
 def _partitions(bench, node_id: str) -> list[dict]:
-    return bench.cluster.node(node_id, "/partitions")["partitions"]
+    """The units `node_id` simulates, as {"id", "epoch", "clients"}: clients are the players whose body rides the
+    unit there."""
+    riders: dict[int, list[int]] = {}
+    for client, row in _character_rows(bench).items():
+        if row.get("Carrier") and row.get("Node") == node_id:
+            riders.setdefault(row["Carrier"], []).append(client)
+    return [{"id": unit, "epoch": state.get("epoch"), "clients": riders.get(unit, [])}
+            for unit, state in bench.node_units(node_id).items() if state.get("role") == "sim"]
 
 
 def _owners(bench) -> list[dict]:
-    return bench.cluster.get("/registry/partitions")
+    """The Registry's unit rows as {"Unit", "Node", "Epoch", "Offline", "Grant"}: Node is the owner (None while the
+    unit is offline), Grant the target of a flip in progress (None without one)."""
+    return [{"Unit": row["Unit"], "Node": None if row.get("Offline") else (row.get("Owner") or {}).get("Node"),
+             "Epoch": row.get("Epoch"), "Offline": bool(row.get("Offline")),
+             "Grant": ((row.get("Grant") or {}).get("Target") or {}).get("Node")}
+            for row in bench.cluster.get("/registry/units")]
 
 
-def _client_partition(partitions: list[dict]) -> int | None:
-    return next((p["id"] for p in partitions if CLIENT_ID in (p.get("clients") or [])), None)
+def _client_partition(partitions: list[dict], client: int = CLIENT_ID) -> int | None:
+    """The unit of `partitions` (from _partitions) the client rides, None when it rides none of them."""
+    return next((p["id"] for p in partitions if client in (p.get("clients") or [])), None)
 
 
 def _character(api) -> dict | None:
@@ -137,12 +171,15 @@ def _survival_kit_round_trip(bench, api) -> None:
 
 def _client_moved_to_node2(bench) -> None:
     node2 = _nodes(bench)["node-2"]
+    try:
+        wait_until(lambda: _client_node(bench) == "node-2", HANDOVER_TIMEOUT, "the client's body on node-2")
+        bench.check("node-2 holds the client's body", True)
+    except ClusterError as error:
+        bench.check("node-2 holds the client's body", False, str(error))
     for label, name, pattern in (
             ("the Gateway connected the client's backend on node-2", "gateway",
              rf"Connected backend {re.escape(node2.backend)} as client {CLIENT_ID}"),
-            ("node-2 accepted the client", "node-2", rf"Accepted client {CLIENT_ID}"),
-            ("the Gateway committed the transfer", "gateway", r"state=committed"),
-            ("node-2 adopted the client view", "node-2", rf"client-view adopt client={CLIENT_ID}")):
+            ("node-2 accepted the client", "node-2", rf"Accepted client {CLIENT_ID}")):
         try:
             line = _wait_line(bench, name, pattern)
             bench.check(label, True, line[-200:])
@@ -188,22 +225,23 @@ def p1_ctl(bench) -> None:
     """Control run: the client joins node-1 and stays there."""
     api = _join(bench)
     _survival_kit_round_trip(bench, api)
-    bench.check("the client stayed on node-1", _client_partition(_partitions(bench, "node-1")) is not None)
+    bench.check("the client stayed on node-1", _client_node(bench) == "node-1",
+                json.dumps(_character_rows(bench).get(CLIENT_ID)))
     _no_reconnect(bench, "control")
     bench.exercised(route="node-1 only")
 
 
 def p1_manual(bench) -> None:
-    """The Gateway hands the client's own partition to node-2 on request."""
+    """The unit the client rides moves to node-2 on request, and the client goes with it."""
     api = _join(bench)
-    partitions = _partitions(bench, "node-1")
-    partition = _client_partition(partitions) or next((p["id"] for p in partitions if not p.get("anchored")), None)
-    if partition is None:
-        raise ClusterError("no client or movable partition on node-1: " + json.dumps(partitions)[:300])
-    bench.record("handover", bench.cluster.post(_handover_url(bench, partition), timeout=300))
+    unit = _client_partition(_partitions(bench, "node-1"))
+    if unit is None:
+        raise ClusterError("the client rides no unit on node-1: "
+                           + json.dumps(_character_rows(bench).get(CLIENT_ID))[:300])
+    bench.record("move", _move_unit(bench, unit, "node-2"))
     _client_moved_to_node2(bench)
     _survival_kit_round_trip(bench, api)
-    bench.exercised(route="node-1 -> node-2 (manual)", partition=partition)
+    bench.exercised(route="node-1 -> node-2 (manual)", unit=unit)
 
 
 SCENARIOS_CORE = {

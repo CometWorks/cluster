@@ -26,7 +26,7 @@ import random
 import re
 
 from cluster import wait_until
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _handover_url, _join, _lines, _nodes
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _move_unit, _join, _lines, _nodes
 from scenarios_core import _partitions, _wait_line
 from scenarios_presence import _cluster_players, _mirror_passes, _mirrored_keys
 from scenarios_wa import CLIENT2_ID, CLIENT3_ID, CLIENT3_PORT, start_second_client
@@ -111,7 +111,7 @@ def _medbay_to_node2(bench) -> None:
 
     medbay = _poll(separated, HANDOVER_TIMEOUT)
     _require(bench, "SETUP: the medbay partition became clientless", medbay is not None)
-    bench.record("medbay-handover", bench.cluster.post(_handover_url(bench, medbay, clientless=True), timeout=300))
+    bench.record("medbay-handover", _move_unit(bench, medbay, "node-2", timeout=300))
     _require(
         bench,
         "SETUP: the respawn registry followed the medbay to node-2",
@@ -218,9 +218,7 @@ def _transit_leg(bench, api1, mode: str, source: str, target: str, subject: int,
     _require(bench, f"SETUP {mode}: {source} reports client 1's partition", partition is not None)
     bench.record(
         f"transit-{mode}-handover",
-        bench.cluster.post(
-            _handover_url(bench, partition, source=source, target=target, client=CLIENT_ID), timeout=300
-        ),
+        _move_unit(bench, partition, target, timeout=300),
     )
     arrived = _poll(
         lambda: (_session(bench, CLIENT_ID) or {}).get("backend") == nodes[target].backend or None, HANDOVER_TIMEOUT

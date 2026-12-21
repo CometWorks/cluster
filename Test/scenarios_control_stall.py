@@ -18,7 +18,7 @@ import os
 import socket
 import time
 
-from scenarios_core import _handover_url, _lines
+from scenarios_core import _move_unit, _lines
 
 STALL_S = 5
 ANSWER_S = 3 * STALL_S
@@ -56,7 +56,7 @@ def _run(bench) -> None:
     deadline = time.time() + 60
     while not partition and time.time() < deadline:
         # 0 is "not in a partition yet": the probe settles into its own registered partition a moment later.
-        found = (_quietly(lambda: bench.cluster.node("node-1", f"/partition-of?entity={probe}")) or {}).get("partition")
+        found = (_quietly(lambda: bench.cluster.node("node-1", f"/partition-of?entity={probe}")) or {}).get("unit")
         rows = _quietly(lambda: bench.cluster.get("/registry/partitions")) or []
         if found and any(
             isinstance(r, dict) and r.get("Partition") == found and r.get("Node") == "node-1" for r in rows
@@ -82,9 +82,7 @@ def _run(bench) -> None:
         answer = _quietly(lambda: bench.cluster.node("node-2", "/voxel-journal-status", timeout=ANSWER_S + 5))
         answered_after = round(time.time() - sent, 1)
         moved = _quietly(
-            lambda: bench.cluster.post(
-                _handover_url(bench, partition, clientless=True, source="node-1", target="node-2"), timeout=120
-            )
+            lambda: _move_unit(bench, partition, "node-2", timeout=120)
         )
         moved_after = round(time.time() - sent, 1)
     finally:

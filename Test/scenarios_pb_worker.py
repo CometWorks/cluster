@@ -23,7 +23,7 @@ from pathlib import Path
 import bench as bench_module
 from cluster import ClusterError
 from scenarios_ai import _post_json
-from scenarios_core import _handover_url, _partitions
+from scenarios_core import _move_unit, _partitions
 from scenarios_offline import _put_config
 from scenarios_saves import _poll
 from scenarios_wa import _founder
@@ -260,10 +260,7 @@ def handover(bench, grid: int) -> tuple[str, float]:
     source, partition = partition_of(bench, grid)
     target = next(node for node in NODES if node != source)
     started = time.time()
-    bench.cluster.post(
-        _handover_url(bench, partition, clientless=True, source=source, target=target),
-        timeout=300,
-    )
+    _move_unit(bench, partition, target, timeout=300)
     if not _poll(lambda: (partition_of(bench, grid) or (None,))[0] == target, 120):
         raise ClusterError(f"grid {grid} did not reach {target}")
     return target, time.time() - started

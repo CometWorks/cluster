@@ -31,7 +31,7 @@ import time
 import remote as multiregion
 
 from cluster import ClusterError, wait_until
-from scenarios_core import _character, _enter_nearest_cockpit, _handover_url, _lines
+from scenarios_core import _character, _enter_nearest_cockpit, _move_unit, _lines
 
 HOLD_SECONDS = 30
 CLIENT = 1
@@ -70,8 +70,7 @@ def _dead_rejoin(bench, in_flight: bool, seated: bool = False) -> None:
 
     source, partition = wait_until(place, 120, "the client's character owner")
     if source != REGION_NODE:
-        bench.cluster.post(_handover_url(bench, partition, source=source, target=REGION_NODE, client=CLIENT),
-                           timeout=300)
+        _move_unit(bench, partition, REGION_NODE, timeout=300)
         source, partition = wait_until(lambda: (lambda p: p if p and p[0] == REGION_NODE else None)(place()), 120,
                                        "the character on the region node")
     cockpit = None
@@ -81,8 +80,7 @@ def _dead_rejoin(bench, in_flight: bool, seated: bool = False) -> None:
         time.sleep(5)
         placed = wait_until(place, 60, "the seated character's owner")
         if placed[0] != REGION_NODE:
-            bench.cluster.post(_handover_url(bench, placed[1], source=placed[0], target=REGION_NODE, client=CLIENT),
-                               timeout=300)
+            _move_unit(bench, placed[1], REGION_NODE, timeout=300)
             placed = wait_until(lambda: (lambda p: p if p and p[0] == REGION_NODE else None)(place()), 120,
                                 "the seated character on the region node")
         source, partition = placed
@@ -107,8 +105,7 @@ def _dead_rejoin(bench, in_flight: bool, seated: bool = False) -> None:
 
         def hand():
             try:
-                handover["answer"] = bench.cluster.post(
-                    _handover_url(bench, partition, source=REGION_NODE, target="node-1", client=CLIENT), timeout=600)
+                handover["answer"] = _move_unit(bench, partition, "node-1", timeout=600)
             except Exception as error:  # noqa: BLE001 - the rollback is expected
                 handover["error"] = str(error)[:300]
 

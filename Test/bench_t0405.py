@@ -35,7 +35,7 @@ from pathlib import Path
 from bench import run_scenario
 from cluster import ClusterError, wait_until
 from scenarios import CLIENT2_ID, _all_partitions
-from scenarios_core import CLIENT_ID, _client_partition, _handover_url, _lines, _partitions
+from scenarios_core import CLIENT_ID, _client_partition, _move_unit, _lines, _partitions
 
 LABEL = sys.argv[1] if len(sys.argv) > 1 else "run"
 RED = os.environ.get("T0405_EXPECT", "green").lower() == "red"
@@ -153,8 +153,7 @@ def smoke(bench) -> None:
         count_before = len(_lines(bench, "gateway", committed_pattern))
         started = time.time()
         try:
-            bench.cluster.post(_handover_url(bench, partition, source=source, target=target, client=CLIENT_ID),
-                               timeout=300)
+            _move_unit(bench, partition, target, timeout=300)
             error = None
         except ClusterError as failure:
             error = str(failure)[:200]

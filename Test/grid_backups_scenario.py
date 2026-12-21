@@ -36,7 +36,7 @@ sys.path[:0] = [str(TEST_DIR), str(TEST_DIR.parent / "Cli")]
 
 import bench as bench_module  # noqa: E402  (loads host.env, sets MAGNETAR_HOME)
 from cluster import ClusterError, wait_until  # noqa: E402
-from scenarios_core import _handover_url, _lines  # noqa: E402
+from scenarios_core import _move_unit, _lines  # noqa: E402
 from scenarios_recovery import _epoch, _wait_exit  # noqa: E402
 
 _TEST_ROOT = bench_module.HOST.test_root
@@ -174,7 +174,7 @@ def run(bench) -> None:
             node, f"/blueprint-test-spawn?path={BLUEPRINT}&x={x}&y=0&z=0&owner=0&static=true&name=Gb1999-{node}", "POST"
         )
         grid = reply["grids"][0]
-        wait_until(lambda: cluster.node(node, f"/partition-of?entity={grid}").get("partition"), 60,
+        wait_until(lambda: cluster.node(node, f"/partition-of?entity={grid}").get("unit"), 60,
                    f"the grid in a partition of {node}")  # fmt: skip
         return grid
 
@@ -217,11 +217,11 @@ def run(bench) -> None:
                 nodes_of.get(a) == {"node-1"} and nodes_of.get(b) == {"node-2"}, str(nodes_of))  # fmt: skip
 
     # -- handover --------------------------------------------------------------------------------
-    partition = cluster.node("node-1", f"/partition-of?entity={a}")["partition"]
+    partition = cluster.node("node-1", f"/partition-of?entity={a}")["unit"]
     t0 = time.time()
-    bench.record("handover", cluster.post(_handover_url(bench, partition, clientless=True), timeout=300))
+    bench.record("handover", _move_unit(bench, partition, "node-2", timeout=300))
     t1 = time.time()
-    wait_until(lambda: cluster.node("node-2", f"/partition-of?entity={a}").get("partition"), 60, "A on node-2")
+    wait_until(lambda: cluster.node("node-2", f"/partition-of?entity={a}").get("unit"), 60, "A on node-2")
     wait_until(lambda: of(backups(bench), a, "node-2"), SETTLE + 60, "node-2's first backup of A")
     time.sleep(3)
     found = backups(bench)
@@ -244,7 +244,7 @@ def run(bench) -> None:
                 str(sorted(map(str, folders))))  # fmt: skip
 
     # -- drain -----------------------------------------------------------------------------------
-    partitions = {name: cluster.node("node-2", f"/partition-of?entity={grid}")["partition"] for name, grid in (("A", a), ("B", b))}
+    partitions = {name: cluster.node("node-2", f"/partition-of?entity={grid}")["unit"] for name, grid in (("A", a), ("B", b))}
     t2 = time.time()
     bench.record("close", cluster.post(f"/registry/nodes/close?node=node-2&epoch={_epoch(bench, 'node-2')}"
                                        "&forceAfterSeconds=0"))  # fmt: skip

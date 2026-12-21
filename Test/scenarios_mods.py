@@ -562,7 +562,7 @@ def p2_mod_v1(bench) -> None:
     the node the player is attached to (player-nodes, to-node); a reset when node-2 restarts. Its #260 record says
     D adapted on every process."""
     from scenarios import _partition_of
-    from scenarios_core import CLIENT_ID, _handover_url
+    from scenarios_core import CLIENT_ID, _move_unit
     from scenarios_wa import SERVER_TIMEOUT, _poll, _post, _q, _require
 
     processes = ["wa-1", "node-1", "node-2"]
@@ -643,9 +643,9 @@ def p2_mod_v1(bench) -> None:
     # WA's ping lands on node-2 only, where the state is.
     grid = grids["node-1"]
     op = next(e["op"] for e in events("act") if e["grid"] == grid)
-    partition = _partition_of(bench.sections(bench.diag("entities"))["node-1"], int(grid))
+    partition = _partition_of(bench, "node-1", int(grid))
     _require(bench, f"station {grid} has a node-1 partition", partition, str(partition))
-    bench.record("handover", bench.cluster.post(_handover_url(bench, partition, clientless=True), timeout=300))
+    bench.record("handover", _move_unit(bench, partition, "node-2", timeout=300))
 
     def moved():
         names = {(e["process"], e["event"]) for e in events() if e.get("grid") == grid}

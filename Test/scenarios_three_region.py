@@ -24,7 +24,7 @@ import threading
 import time
 
 from cluster import ClusterError, wait_until
-from scenarios_core import _handover_url, _lines
+from scenarios_core import _move_unit, _lines
 from scenarios_region_link_loss import in_game
 
 import netem
@@ -74,8 +74,7 @@ def p2_three_region(bench) -> None:
         if source == target:
             return
         try:
-            bench.cluster.post(_handover_url(bench, partition, source=source, target=target, client=client_id),
-                               timeout=300)
+            _move_unit(bench, partition, target, timeout=300)
             wait_until(lambda: (character(client_id) or ("",))[0] == target or None, 120,
                        f"client {client_id}'s character on {target}")
         except Exception as error:  # noqa: BLE001 - recorded and checked below

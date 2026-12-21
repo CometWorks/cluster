@@ -27,7 +27,7 @@ def _state(bench, node_id: str) -> dict | None:
 
 
 def _row(bench, partition: int) -> dict | None:
-    return next((row for row in _owners(bench) if row["Partition"] == partition), None)
+    return next((row for row in _owners(bench) if row["Unit"] == partition), None)
 
 
 def p1_self_fence(bench) -> None:
@@ -48,12 +48,12 @@ def p1_self_fence(bench) -> None:
     if not grid:
         raise ClusterError(f"the station was not created: {station}")
     partition = wait_until(
-        lambda: int(bench.cluster.node("node-1", f"/partition-of?entity={grid}").get("partition") or 0) or None,
+        lambda: int(bench.cluster.node("node-1", f"/partition-of?entity={grid}").get("unit") or 0) or None,
         60, "the station in a partition on node-1")
     wait_until(lambda: (_row(bench, partition) or {}).get("Node") == "node-1", 60,
                f"the registry assigning partition {partition} to node-1")
     _wait_new_save(bench, partition)
-    generation = _row(bench, partition)["Generation"]
+    generation = _row(bench, partition)["Epoch"]
     before = _state(bench, "node-1")
     time.sleep(2)
     running = _state(bench, "node-1")
@@ -75,7 +75,7 @@ def p1_self_fence(bench) -> None:
                 samples.append((now, state["frame"], state["simulationHeld"], row and row.get("Node")))
                 if state["simulationHeld"] and held_at is None:
                     held_at = now
-            if released_at is None and row and (row.get("Node") != "node-1" or row["Generation"] != generation):
+            if released_at is None and row and (row.get("Node") != "node-1" or row["Epoch"] != generation):
                 released_at = now
                 frame_at_release = state and state["frame"]
             if row and row.get("Node") == "node-2":

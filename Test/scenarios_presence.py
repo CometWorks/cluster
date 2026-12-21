@@ -54,7 +54,7 @@ import json
 import time
 
 from cluster import ClusterError, ClusterHttpError, wait_until
-from scenarios_core import CLIENT_ID, _client_partition, _handover_url, _lines, _nodes, _partitions
+from scenarios_core import CLIENT_ID, _client_partition, _move_unit, _lines, _nodes, _partitions
 from scenarios_core import _owners, _wait_line
 from scenarios_spawn_preview import _kill, _kit_on_node1, _own_partition_on
 from scenarios_wa import CLIENT2_ID, CLIENT2_PORT, CLIENT3_ID, CLIENT3_PORT, _session, start_second_client
@@ -326,7 +326,7 @@ def p2_prs_01(bench) -> None:
         # (PostReadySettle, T-0296): asked again until it settles.
         def handover():
             try:
-                return bench.cluster.post(_handover_url(bench, partition, client=CLIENT_ID), timeout=300)
+                return _move_unit(bench, partition, "node-2", timeout=300)
             except ClusterHttpError as error:
                 if error.status == 409 and "still joining" in str(error):
                     return None
@@ -581,8 +581,7 @@ def p2_prs_04(bench) -> None:
         if partition is None:
             raise ClusterError("client 1's partition was not reported before its handover")
         passes = _mirror_passes(bench, target)
-        record["handover"] = {"partition": partition, "result": bench.cluster.post(
-            _handover_url(bench, partition, source=admin_node, target=target, client=CLIENT_ID), timeout=300)}
+        record["handover"] = {"partition": partition, "result": _move_unit(bench, partition, target, timeout=300)}
         player(CLIENT_ID, target)
         wait_until(lambda: _mirror_passes(bench, target) >= passes + 3 or None, 60,
                    f"three mirror passes on {target} after the arrival")
@@ -666,7 +665,7 @@ def p2_prs_05(bench) -> None:
 
         def refused(client: int, port: int, node: str, reason: str) -> str | None:
             """Start ``client`` again, routed to ``node``; the Gateway's refusal line, or None if it got in."""
-            partition = next(row["Partition"] for row in _owners(bench) if row["Node"] == node)
+            partition = next(row["Unit"] for row in _owners(bench) if row["Node"] == node)
             bench.cluster.post(f"/registry/client-routes?client={client}&partition={partition}")
             bench.apis.pop(client, None)
             bench.launch_client(client, port, label=f"rejoin-{client}", render=False)

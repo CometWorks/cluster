@@ -38,7 +38,7 @@ import json
 import re
 import time
 
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _handover_url, _join, _lines, _nodes, _owners, _partitions
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _move_unit, _join, _lines, _nodes, _owners, _partitions
 from scenarios_offline import _put_config
 from scenarios_wa import CLIENT2_ID, start_second_client
 from scenarios_wa import _session as _session_of
@@ -152,7 +152,7 @@ def p2_wa_06d(bench) -> None:
 
     row = _poll(kit_partition, HANDOVER_TIMEOUT)
     _require(bench, "the kit's partition holds client 2 and not client 1", row is not None)
-    bench.record("aboard-handover.txt", bench.cluster.post(_handover_url(bench, row["id"], client=CLIENT2_ID), timeout=300))
+    bench.record("aboard-handover.txt", _move_unit(bench, row["id"], "node-2", timeout=300))
     moved = _poll(lambda: _point(_points(bench, "node-1"), entity, "node-2", working=True), HANDOVER_TIMEOUT)
     _require(bench, "the respawn registry followed the kit to node-2", moved is not None)
     _require(bench, "client 2 went to node-2 with the kit", _node_of(bench, CLIENT2_ID) == "node-2")
@@ -225,8 +225,7 @@ def p2_wa_06d(bench) -> None:
 
     row = _poll(own_partition, HANDOVER_TIMEOUT)
     _require(bench, "client 1 has a partition of its own on node-2, away from the kit", row is not None)
-    bench.record("race-handover.txt", bench.cluster.post(
-        _handover_url(bench, row["id"], source="node-2", target="node-1", client=CLIENT_ID), timeout=300))
+    bench.record("race-handover.txt", _move_unit(bench, row["id"], "node-1", timeout=300))
     _require(bench, "client 1 went to node-1", _poll(lambda: _node_of(bench, CLIENT_ID) == "node-1", HANDOVER_TIMEOUT) is not None)
     _require(bench, "the kit stayed on node-2", _point(_points(bench, "node-1"), entity, "node-2", working=True) is not None)
     race_node = _kill(bench, CLIENT_ID)
@@ -256,8 +255,7 @@ def _own_partition_on(bench, grid: int, target: str) -> None:
 
     row = _poll(own_partition, HANDOVER_TIMEOUT)
     _require(bench, f"client 1 has a partition of its own on {source}, away from the kit", row is not None)
-    bench.record(f"to-{target}-handover.txt", bench.cluster.post(
-        _handover_url(bench, row["id"], source=source, target=target, client=CLIENT_ID), timeout=300))
+    bench.record(f"to-{target}-handover.txt", _move_unit(bench, row["id"], target, timeout=300))
     _require(bench, f"client 1 went to {target}",
              _poll(lambda: _node_of(bench, CLIENT_ID) == target, HANDOVER_TIMEOUT) is not None)
 

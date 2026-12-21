@@ -24,7 +24,7 @@ import json
 import threading
 import time
 
-from scenarios_core import CLIENT_ID, _client_partition, _handover_url, _join, _lines, _partitions
+from scenarios_core import CLIENT_ID, _client_partition, _join, _lines, _partitions
 from scenarios_wa_ops import _owned_by, _poll, _require, _try
 
 NODES = ("node-1", "node-2")
