@@ -43,7 +43,6 @@ CONFIG = {
     "unit.lifecycleMs": "500",
     "unit.saveSeconds": "2",
     "unit.saveMaxSeconds": "2",
-    "unit.placement": "true",
     "unit.spread": "false",
     "unit.idleSeconds": "3600",
     # The nodes' unit pass would join the ship and the pad at once; the cases turn it back on.

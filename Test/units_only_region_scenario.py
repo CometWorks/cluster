@@ -47,7 +47,6 @@ CASES = [c for c in os.environ.get("SE2943_CASES", "region,rotate,nodekill,linkc
 SHORT_CUT_S = int(os.environ.get("SE2943_SHORT_CUT_S", "30"))
 SHIP_CLIENT, ALONE_CLIENT = 1, 2
 CONFIG = {
-    "unit.placement": "true",
     "unit.lifecycle": "true",
     "unit.saveSeconds": "5",
     "unit.saveMaxSeconds": "30",

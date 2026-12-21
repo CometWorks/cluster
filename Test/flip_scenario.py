@@ -105,6 +105,9 @@ CONFIG = {
     "flip.queryMs": "3000",
     # SE-2880: an unloaded unit is profiled this long before it parks (Concealment's observation).
     "offline.observeSeconds": "5",
+    # The flips and grants are the rig's own: placement would move the units on its own. The placement and lobby cases
+    # turn it on for their run.
+    "unit.placement": "false",
 }
 LEASE_SECONDS = "6"
 NODE_TIMEOUT = 600
@@ -1020,7 +1023,7 @@ def case_placement_idle(bench, case: Case) -> None:
         )
     finally:
         bench.cluster.handover_config(
-            {"unit.placement": None, "unit.idleSeconds": None}
+            {"unit.placement": CONFIG["unit.placement"], "unit.idleSeconds": None}
         )
 
 
@@ -1059,7 +1062,7 @@ def case_placement_pin(bench, case: Case) -> None:
     finally:
         bench.cluster.post(f"/registry/units/pin?unit={case.grid}&node=")
         bench.cluster.handover_config(
-            {"unit.placement": None, "unit.idleSeconds": None}
+            {"unit.placement": CONFIG["unit.placement"], "unit.idleSeconds": None}
         )
 
 

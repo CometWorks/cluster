@@ -59,7 +59,6 @@ CONFIG = {
     "unit.saveSeconds": "2",
     "unit.saveMaxSeconds": "2",
     "flip.leadMs": "300",
-    "unit.placement": "true",
     # The station of the respawn case has no player near: keep placement from unloading it while the run goes on.
     "unit.idleSeconds": "3600",
     "unit.summonSeconds": "60",
