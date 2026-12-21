@@ -46,7 +46,7 @@ if PERFORMANCE:
 import bench as bench_module  # noqa: E402  (loads host.env, sets MAGNETAR_HOME)
 from cluster import ClusterError  # noqa: E402
 from scenarios_ai import _post_json  # noqa: E402
-from scenarios_offline import _offline_row  # noqa: E402
+from scenarios_core import _owners, _unpin  # noqa: E402
 from scenarios_pb_worker import NODES, set_offline, handover, log_text, partition_of, state  # noqa: E402
 from scenarios_wa import _founder  # noqa: E402
 
@@ -228,8 +228,9 @@ class Rig:
         found = {}
         for grid in self.grids[group]:
             where = partition_of(self.bench, grid)
-            if where:
-                found[where[1]] = where[0]
+            if not where:
+                raise ClusterError(f"{group} grid {grid} has no simulator")
+            found[where[1]] = where[0]
         return found
 
     def event(self, label: str, group: str | None, action) -> dict:
@@ -286,11 +287,15 @@ class Rig:
     def offline(self) -> dict:
         """Both groups' partitions offline; remembers where each was"""
         self.sources = {group: self.partitions(group) for group in self.grids}
-        wanted = [p for parts in self.sources.values() for p in parts]
+        wanted = {p for parts in self.sources.values() for p in parts}
+        for unit in wanted:
+            _unpin(self.bench, unit)
         set_offline(self.bench, True, False)
         deadline = time.monotonic() + 180
         try:
-            while not all(_offline_row(self.bench, p) for p in wanted):
+            while not wanted <= {
+                row["Unit"] for row in _owners(self.bench) if row["Offline"]
+            }:
                 if time.monotonic() > deadline:
                     raise ClusterError(f"partitions {wanted} did not go offline")
                 time.sleep(1)
@@ -303,12 +308,14 @@ class Rig:
         loaded = {p: next(n for n in NODES if n != source) for p, source in self.sources[group].items()}
         deadline = time.monotonic() + 180
         while True:
+            asleep = {row["Unit"] for row in _owners(self.bench) if row["Offline"]}
             for partition, target in loaded.items():
-                if _offline_row(self.bench, partition):
+                if partition in asleep:
                     self.bench.cluster.post(
                         f"/registry/units/load?unit={partition}&node={target}"
                     )
-            if all(name in probes(self.bench) for name in self.names[group]):
+            active = probes(self.bench)
+            if all(name in active for name in self.names[group]):
                 return {"loaded": loaded}
             if time.monotonic() > deadline:
                 raise ClusterError(f"wake {group}: the probes did not come back")
