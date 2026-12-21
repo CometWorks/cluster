@@ -15543,9 +15543,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 return false;
             }
             session.DetachCompleted.Reset();
+            // SE-2943: through the session's own relay. A session that ended is no longer in _clients, and the
+            // lookup by client id sent a region relay client's detach through the main relay.
             SendNodeLink(
                 link,
-                new(NodeLinkMessage.Detach, session.ClientId, 0, [], DeliveryMethod.ReliableOrdered)
+                new(
+                    NodeLinkMessage.Detach,
+                    session.ClientId,
+                    0,
+                    [],
+                    DeliveryMethod.ReliableOrdered
+                ),
+                session.Relay?.Server
             );
             session.DetachingLink = link;
             session.AttachedLink = null;
@@ -15554,11 +15563,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
     }
 
-    private static void SendNodeLink(NodeLink link, NodeLinkPacket packet)
+    private static void SendNodeLink(
+        NodeLink link,
+        NodeLinkPacket packet,
+        RelayIpcServer? via = null
+    )
     {
         if (link.External)
         {
-            SendExternalNodeLink(link, packet);
+            SendExternalNodeLink(link, packet, via);
             return;
         }
         NetPeer? peer = link.Peer;

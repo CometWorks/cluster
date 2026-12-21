@@ -502,6 +502,7 @@ internal static partial class SelfTest
         ("unit-control-drain", TestUnitControlDrain),
         ("rotation-aboard-switch", TestRotationAboardSwitch),
         ("character-closed-epoch", TestCharacterClosedEpoch),
+        ("node-kill-aboard", TestNodeKillAboard),
         ("unit-control-region", TestUnitControlRegion),
         ("unit-rest-pair", TestUnitRestPair),
         ("character-units", TestCharacterUnits),

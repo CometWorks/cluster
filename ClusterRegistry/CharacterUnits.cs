@@ -339,6 +339,14 @@ internal sealed partial class GatewayRegistry
         route = RoutableNode(client, node, epoch);
         if (route != null)
             return true;
+        // SE-2943: a body aboard a unit whose owner is lost waits for the unit's next owner: the Registry gives a lost
+        // owner's units to a live node, or takes them offline, which loads them for the join. Falling back after
+        // character.lostNodeSeconds put the client on a node that held only the ghost of its ship, before the ship was
+        // reassigned (units-only region rig r8, node kill).
+        if (row.Carrier != 0 && _state.Units.ContainsKey(row.Carrier))
+            throw new RegistryBusyException(
+                $"Client {client} character is aboard unit {row.Carrier} on {node}, which is not serving: waiting for the unit's next owner"
+            );
         double lostHoldMs =
             (
                 HandoverConfig().Values.TryGetValue("character.lostNodeSeconds", out string? held)
