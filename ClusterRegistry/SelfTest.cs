@@ -253,6 +253,8 @@ internal static partial class SelfTest
         ("capacity-warning-units", TestCapacityWarningUnits),
         ("regions-units", TestRegionsUnits),
         ("retiring-session-holds", TestRetiringSessionHolds), // SE-2943
+        ("retiring-summon", TestRetiringSummon), // SE-2943
+        ("units-held-aboard", TestHeldAboard), // SE-2943
         ("spare-promotion-units", TestSparePromotionUnits),
         ("thaw-disconnected-link", TestThawDisconnectedLink),
         ("client-placement", TestClientPlacement),
@@ -509,6 +511,7 @@ internal static partial class SelfTest
         ("units-only-occupancy", TestUnitsOnlyOccupancy),
         ("unit-respawn-moved-points", TestUnitRespawnMovedPoints),
         ("unit-placement", TestUnitPlacement),
+        ("units-blocked-place", TestBlockedPlace), // SE-2945
         ("unit-control-switch", TestUnitControlSwitch),
         ("unit-control-reassign", TestUnitControlReassign),
         ("unit-control-closed-previous", TestUnitControlClosedPrevious),
@@ -516,6 +519,7 @@ internal static partial class SelfTest
         ("unit-control-drain", TestUnitControlDrain),
         ("rotation-aboard-switch", TestRotationAboardSwitch),
         ("character-closed-epoch", TestCharacterClosedEpoch),
+        ("character-lost-epoch", TestCharacterLostEpoch),
         ("node-kill-aboard", TestNodeKillAboard),
         ("rescue-kick-node", TestRescueKickNode),
         ("unit-control-region", TestUnitControlRegion),

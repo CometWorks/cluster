@@ -126,6 +126,86 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>
+    /// SE-2947 (single region, node kill on 0.3.108): the node holding a player standing on a station was killed, its
+    /// slot came back at a new epoch and loaded the station, and the row kept naming the killed epoch: every session was
+    /// force-reconnected 30 s in, for good, also after a Gateway restart. The sweep puts a body aboard back on its unit,
+    /// says dead for a body alone without a save once the lost node hold passed, and leaves one with a save to the join.
+    /// </summary>
+    private static void TestCharacterLostEpoch()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, "one", Body(bed.NowMs, carrier: TestUnit));
+        NodeRegistration killed = bed.Nodes["one"];
+        bed.Nodes["one"] = Register(bed.Registry, "one", "ep-one", Guid.NewGuid());
+        bed.Registry.ExpireLeases();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        string owner = bed.Row.Owner.Node;
+        UnitAssert(
+            !bed.Row.Offline && (bed.Row.Owner.Node != "one" || bed.Row.Owner.Epoch != killed.Epoch),
+            $"the killed node's unit has a new owner: {bed.Row.Owner.Node} {bed.Row.Owner.Epoch} offline={bed.Row.Offline} grant={bed.Row.Grant} killed={killed.Epoch}"
+        );
+        UnitAssert(RouteNode(bed) == owner, "the join goes to the unit's new owner");
+        bed.Registry.SweepLostCharacterRows();
+        UnitAssert(
+            bed.Registry.CharacterSessionNode(CharacterClient) == owner,
+            $"a session on the unit's owner stays there, not reconnected for the killed epoch: {bed.Registry.CharacterSessionNode(CharacterClient)}"
+        );
+        bed.Reopen();
+        UnitAssert(
+            bed.Registry.CharacterUnits()[CharacterClient] is { Carrier: TestUnit } row
+                && row.Node == owner
+                && row.NodeEpoch == bed.Row.Owner.Epoch,
+            "the row names the unit's owner, also after a Gateway restart"
+        );
+        // The owner holds no body (the unit's save had none of an online player standing on it): it reports the
+        // player without one, and the player respawns.
+        Report(bed, owner, Body(bed.NowMs + 1, dead: true));
+        UnitAssert(
+            bed.Registry.CharacterSessionNode(CharacterClient) == null,
+            "a player without a body stays where its session is"
+        );
+
+        // A body alone without a save: dead once the lost node hold passed, so no session is reconnected for it.
+        using var alone = new UnitBed();
+        alone.Pass(TimeSpan.FromSeconds(1));
+        Report(alone, "two", Body(alone.NowMs));
+        alone.Lose("two");
+        alone.Registry.SweepLostCharacterRows();
+        UnitAssert(
+            !alone.Registry.CharacterUnits()[CharacterClient].Dead,
+            "within the lost node hold the row stays"
+        );
+        alone.Pass(GatewayRegistry.CharacterLostNodeHold);
+        alone.Registry.SweepLostCharacterRows();
+        UnitAssert(
+            alone.Registry.CharacterUnits()[CharacterClient].Dead
+                && alone.Registry.CharacterSessionNode(CharacterClient) == null,
+            "past it, the body is gone with its node: the row says dead"
+        );
+
+        // A body alone with a save: the join loads the save, the sweep leaves the row.
+        using var saved = new UnitBed();
+        saved.Pass(TimeSpan.FromSeconds(1));
+        Report(saved, "two", Body(saved.NowMs) with { Body = "c2F2ZQ==" });
+        saved.Lose("two");
+        saved.Pass(GatewayRegistry.CharacterLostNodeHold);
+        saved.Registry.SweepLostCharacterRows();
+        UnitAssert(
+            !saved.Registry.CharacterUnits()[CharacterClient].Dead,
+            "a body alone with a save is left to the join"
+        );
+
+        // The last resort.
+        UnitAssert(
+            saved.Registry.ResetCharacterRow(CharacterClient) != null
+                && !saved.Registry.CharacterUnits().ContainsKey(CharacterClient)
+                && saved.Registry.CharacterSessionNode(CharacterClient) == null,
+            "an admin reset drops the row"
+        );
+    }
+
     private static string RouteNodeOrHeld(UnitBed bed)
     {
         try

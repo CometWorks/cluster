@@ -500,18 +500,7 @@ internal sealed partial class GatewayRegistry
             throw new RegistryBusyException(
                 $"Client {client} character is aboard unit {row.Carrier} on {node}, which is not serving: waiting for the unit's next owner"
             );
-        double lostHoldMs =
-            (
-                HandoverConfig().Values.TryGetValue("character.lostNodeSeconds", out string? held)
-                && double.TryParse(
-                    held,
-                    System.Globalization.NumberStyles.Float,
-                    System.Globalization.CultureInfo.InvariantCulture,
-                    out double seconds
-                )
-                    ? seconds
-                    : CharacterLostNodeHold.TotalSeconds
-            ) * 1000;
+        double lostHoldMs = LostNodeHoldMs();
         if (nowMs - row.At < lostHoldMs)
             throw new RegistryBusyException(
                 $"Client {client} character is on {node}, which is not serving"
@@ -717,22 +706,157 @@ internal sealed partial class GatewayRegistry
     /// <summary>Where a join loads the offline unit its body is aboard, or its saved body alone: the node it was on,
     /// else a serving node in the client's region (SE-2943: a body alone of a lost node loaded on whichever node had the
     /// fewest units, so a player of one region could wake up in another), else any serving node; the fewest units
-    /// first.</summary>
+    /// first. SE-2943: never a retiring node; a body of one loads on its drain's receiver when that one serves.</summary>
     private string CharacterLoadNode(string preferred, ulong client)
     {
-        if (LiveUnitNode(preferred) != null && RoutableNode(0, preferred) != null)
+        bool Loadable(string node) =>
+            LiveUnitNode(node) != null
+            && RoutableNode(0, node) != null
+            && !_state.Scale.Retiring.Contains(node);
+        if (Loadable(preferred))
             return preferred;
+        if (PreferredDrainReceiver(preferred) is { } receiver && Loadable(receiver))
+            return receiver;
         string? region = ClientRegion?.Invoke(client);
         return _state
-                .Nodes.Values.Where(x =>
-                    LiveUnitNode(x.Node) != null && RoutableNode(0, x.Node) != null
-                )
+                .Nodes.Values.Where(x => Loadable(x.Node))
                 .OrderBy(x => region != null && UnitNodeRegion(x.Node) == region ? 0 : 1)
                 .ThenBy(x => _state.Units.Values.Count(u => u.Owner.Node == x.Node))
                 .ThenBy(x => x.Node, StringComparer.Ordinal)
                 .Select(x => x.Node)
                 .FirstOrDefault()
             ?? throw new RegistryBusyException("no serving node to load the unit on");
+    }
+
+    private double LostNodeHoldMs() =>
+        (
+            HandoverConfig().Values.TryGetValue("character.lostNodeSeconds", out string? held)
+            && double.TryParse(
+                held,
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out double seconds
+            )
+                ? seconds
+                : CharacterLostNodeHold.TotalSeconds
+        ) * 1000;
+
+    /// <summary>The node no longer runs at that epoch: missing, Empty, Dead, or registered again under the same name.</summary>
+    private bool EpochGone(string node, long epoch) =>
+        !_state.Nodes.TryGetValue(node, out NodeRegistration? registration)
+        || registration.Epoch != epoch
+        || registration.State is NodeState.Empty or NodeState.Dead;
+
+    /// <summary>
+    /// SE-2947 (single region, node kill on 0.3.108): a row whose node epoch is gone must not outlive it. The killed
+    /// node's slot came back at a new epoch and loaded the player's carrier unit, but the row still named the old
+    /// epoch, so <see cref="CharacterSessionNode"/> answered "gone" for every session while the join routed the client
+    /// to the carrier's new owner: each session was force-reconnected 30 s in, before its world loaded and the node
+    /// could report it, for good (also across a stop, a start and an update). Run by the Gateway's loop, so the first
+    /// pass after a start sweeps too:
+    /// - a body aboard a unit goes back to the unit: the row names the unit's owner once it serves the unit and no flip
+    ///   of it runs (an offline unit loads at the join; the owner's report, or its report of a player without a body,
+    ///   takes the row on from there);
+    /// - a body alone with a save of it stays for the join to load the save (<see cref="LoadSavedBody"/>);
+    /// - a body alone without one is gone with its node: past <c>character.lostNodeSeconds</c> the row says dead and the
+    ///   player respawns.
+    /// Answers the number of rows changed.
+    /// </summary>
+    internal int SweepLostCharacterRows()
+    {
+        lock (_lock)
+        {
+            long nowMs = _clock().ToUnixTimeMilliseconds();
+            double lostHoldMs = LostNodeHoldMs();
+            int changed = 0;
+            foreach ((ulong client, CharacterUnitRow row) in _state.CharacterUnits.ToArray())
+            {
+                if (
+                    row.Dead
+                    || row.NodeEpoch == 0
+                    || !EpochGone(row.Node, row.NodeEpoch)
+                    || _characterMoves.ContainsKey(client)
+                    || _characterLoads.ContainsKey(client)
+                )
+                    continue;
+                CharacterUnitRow updated;
+                string why;
+                if (row.Carrier != 0 && _state.Units.TryGetValue(row.Carrier, out UnitRow? carrier))
+                {
+                    if (
+                        carrier.Offline
+                        || carrier.Grant != null
+                        || RoutableNode(client, carrier.Owner.Node, carrier.Owner.Epoch) == null
+                    )
+                        continue;
+                    updated = row.Copy();
+                    (updated.Node, updated.NodeEpoch, updated.Transit) = (
+                        carrier.Owner.Node,
+                        carrier.Owner.Epoch,
+                        false
+                    );
+                    why =
+                        $"back aboard unit {carrier.Unit} on {carrier.Owner.Node} epoch {carrier.Owner.Epoch}";
+                }
+                else
+                {
+                    if (
+                        nowMs - row.At < lostHoldMs
+                        || _state.CharacterSaves.TryGetValue(client, out CharacterSave? save)
+                            && save.Character == row.Character
+                    )
+                        continue;
+                    updated = row.Copy();
+                    (updated.Character, updated.Carrier, updated.Dead, updated.Transit) = (
+                        0,
+                        0,
+                        true,
+                        false
+                    );
+                    why = "the body went with it (no save of it), the player respawns";
+                }
+                _state.CharacterUnits[client] = updated;
+                changed++;
+                Console.WriteLine(
+                    $"Character unit of client {client}: its node {row.Node} epoch {row.NodeEpoch} is gone; {why}"
+                );
+            }
+            if (changed > 0)
+                Persist();
+            return changed;
+        }
+    }
+
+    /// <summary>
+    /// The last resort for a client its row locks out: drops the row, the Registry's save of its body alone and any
+    /// move, load or duplicate close of it under way. The next join takes the path of a client without a row, and the
+    /// node that still holds a living body of it reports it again. Admin route
+    /// <c>POST /registry/character-units/reset?client=</c>. Answers the dropped row, or null.
+    /// </summary>
+    internal CharacterUnitRow? ResetCharacterRow(ulong client)
+    {
+        lock (_lock)
+        {
+            _state.CharacterUnits.Remove(client, out CharacterUnitRow? row);
+            bool save = _state.CharacterSaves.Remove(client);
+            _characterMoves.TryRemove(client, out _);
+            _characterLoads.TryRemove(client, out _);
+            _characterLoadMarks.Remove(client);
+            _characterDuplicates.TryRemove(client, out _);
+            _characterReporters.Remove(client);
+            _characterNear.TryRemove(client, out _);
+            _characterPlaces.TryRemove(client, out _);
+            if (row != null || save)
+            {
+                Persist();
+                Console.WriteLine(
+                    $"WARNING: character unit of client {client} reset by an admin: dropped "
+                        + (row == null ? "no row" : $"its row on {row.Node} epoch {row.NodeEpoch}")
+                        + (save ? " and the save of its body alone" : "")
+                );
+            }
+            return row;
+        }
     }
 
     /// <summary>The node a connected client's session belongs on by its row, or null to leave it where it is: no row,

@@ -112,6 +112,12 @@ internal sealed partial class DirectGateway
                 move.Group.Carrier != 0
                     ? $"unit {move.Group.Carrier} with client(s) {string.Join(" ", move.Group.Clients)}"
                     : $"client {move.Group.Clients[0]}'s body alone";
+            // SE-2945: a blocked unit stays on its node (placement's rule, DecideUnit).
+            if (
+                move.Group.Carrier != 0
+                && NoteBlocked(move.Group.Carrier, registry.UnitPlaceOf(move.Group.Carrier))
+            )
+                continue;
             try
             {
                 if (move.Group.Carrier != 0)

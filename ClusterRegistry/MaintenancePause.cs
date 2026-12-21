@@ -99,6 +99,26 @@ internal sealed partial class GatewayRegistry
                 && WorkingNodes().Contains(new(node, row.Epoch));
     }
 
+    /// <summary>SE-2943 (found by SE-2946): the nodes a unit keeps awake, as the node's own rule has it
+    /// (UnitService.KeepsAwake): the owner of an online unit (simulating or parking it) and a grant's target (shadowing
+    /// it). Such a node never ticks at dormant.hz, so the roll's sim speed gate must not count it dormant. A living body
+    /// alone does not keep a node awake, so it is not counted here.</summary>
+    internal HashSet<string> UnitAwakeNodes()
+    {
+        lock (_lock)
+        {
+            HashSet<string> nodes = [];
+            foreach (UnitRow row in _state.Units.Values)
+            {
+                if (!row.Offline)
+                    nodes.Add(row.Owner.Node);
+                if (row.Grant != null)
+                    nodes.Add(row.Grant.Target.Node);
+            }
+            return nodes;
+        }
+    }
+
     // A node the barrier does not count takes no partition and no unit while the pause holds.
     private bool UncountedDuringPause(NodeRegistration node) =>
         _maintenanceId != null
