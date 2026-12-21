@@ -17,3 +17,4 @@ LostDrop.cfg             FollowCleanup.tla violates:RouteSettles ci
 SettledFollow.cfg        FollowCleanup.tla pass                  ci
 MissingPilot.cfg         FollowCleanup.tla violates:RouteSettles ci
 SettledMissingPilot.cfg  FollowCleanup.tla pass                  ci
+LateTransit.cfg          FollowCleanup.tla violates:RouteSettles ci
