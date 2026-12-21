@@ -34,7 +34,7 @@ public static class MyIGCSystemSessionComponentPatch
         }
         // ClusterPlugin patch point: MyIntergridCommunicationContextPatch.SendRemoteBroadcast
         // Listeners on other nodes are invisible to the local dispatch loop, so without this a broadcast stops at
-        // the partition boundary. The hook only reaches nodes that report a listener for this tag.
+        // the node's edge. The hook only reaches nodes that report a listener for this tag.
         hook(
             message.Source.ProgrammableBlock,
             message.Tag,

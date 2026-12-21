@@ -18,7 +18,7 @@ public static class MySessionComponentContainerDropSystemSeams
 
     // ClusterPlugin patch point: MySessionComponentContainerDropSystemPatch.ExecuteDrop
     // Harmony migration: reverse patch on SpawnContainerDropInternal, or a publicized call to it.
-    // The World Authority decides which player is due a drop, but it hosts no clients and owns no partitions, so
+    // The World Authority decides which player is due a drop, but it hosts no clients and owns no units, so
     // it cannot run the spawn: the grid, its MyContainerDropComponent, its GPS and its removal timer all have to
     // live on the node that owns the player. DropContainerDirectorService dispatches the decision here, to that
     // node, where the player really is online and the vanilla base-position lookup resolves normally.

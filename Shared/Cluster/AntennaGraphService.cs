@@ -148,7 +148,7 @@ public static class AntennaGraphService
             return;
         lock (Sync)
             Local[broadcaster.AntennaEntityId] = broadcaster;
-        // T-0166: a broadcaster arriving with an imported partition is a handover the rest of the cluster
+        // T-0166: a broadcaster arriving with a unit is a handover the rest of the cluster
         // is waiting on (its proxies elsewhere point at the old origin); report it on the next update
         // instead of up to ReportMilliseconds later.
         m_nextReport = 0;
@@ -173,7 +173,7 @@ public static class AntennaGraphService
                 && ReferenceEquals(current, broadcaster)
             )
                 Local.Remove(broadcaster.AntennaEntityId);
-        // T-0166: the partition left (or the antenna died). The graph this node last applied may already
+        // T-0166: the unit left (or the antenna died). The graph this node last applied may already
         // name the new origin - it was skipped only because the antenna was still local - so apply it again
         // on the next update (not inside the entity close that called us), and tell the authority now.
         m_reapply = true;
@@ -281,7 +281,7 @@ public static class AntennaGraphService
 
     /// <summary>
     /// SE1-0235: the far half of vanilla's <c>ConnectTo</c> for links made on another node. A laser there,
-    /// on a live (not offline) partition, newly linking to a laser hosted here gets this one pointed back
+    /// on a live (not offline) unit, newly linking to a laser hosted here gets this one pointed back
     /// through <see cref="MyLaserAntennaSeams.PointBack"/>, which takes only an idle one.
     /// Every node remembers every pair with both ends online, not only the target's node, so a laser
     /// handed over to another node is not pointed back again there. A pair with an offline end waits
@@ -818,7 +818,7 @@ public static class AntennaGraphService
         // Installing or closing a proxy replaces the broadcaster a client's HUD signal marker hangs off,
         // and the far-broadcaster replicable behind the old one dies with it. The server would otherwise
         // only notice on the outermost update layer's 960-frame timer, leaving the marker dark for ~16 s
-        // after a partition arrives on this node and its proxy is dropped.
+        // after a unit arrives on this node and its proxy is dropped.
         if (closed.Count > 0 || installed.Count > 0)
         {
             // NOT part of the log line - see ClusterControlServer's copy of this note. The invalidation is

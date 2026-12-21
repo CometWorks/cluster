@@ -24,9 +24,9 @@ namespace ClusterPlugin;
 /// Vanilla keeps them in <see cref="MySessionComponentContractSystem"/>, which is per node and filled
 /// from the world at load. A posted contract therefore stayed on the node it was posted on: a handover
 /// or a restart of that node dropped it, and with it the reward a player-made one had already taken from
-/// the poster. Like a store block's items (WorldAuthority.md §6.2), the offers are partition state, so
+/// the poster. Like a store block's items (WorldAuthority.md §6.2), the offers are unit state, so
 /// they are written into the block's builder as a mod storage entry (<see cref="Key"/>, through
-/// <see cref="BlockBuilderEntry"/>). Handover, partition saves, offline partitions and recovery all move
+/// <see cref="BlockBuilderEntry"/>). Flips, unit saves, offline units and recovery all move
 /// the builder, so they all carry the offers with no change to any of them.
 /// </para>
 /// <para>
@@ -152,7 +152,7 @@ internal static class ContractOffers
             {
                 if (system.m_inactiveContracts.ContainsKey(contract.Id))
                     continue;
-                // An entry from before the acceptance (a partition rolled back to an older save, F30): the offer is
+                // An entry from before the acceptance (a unit rolled back to an older save, F30): the offer is
                 // accepted or settled already, and the entry is rewritten without it below.
                 bool active = system.m_activeContracts.ContainsKey(contract.Id);
                 if (active || ContractLedger.IsSettled(contract.Id))

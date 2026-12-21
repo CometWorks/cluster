@@ -139,7 +139,7 @@ public static class PositionRegistryService
     }
 
     /// <summary>World Authority only: every reported player and viewed camera WITH the node that reported it -
-    /// the node a T-0193 offline partition should load onto when that player approaches it.</summary>
+    /// the node an offline unit should load onto when that player approaches it.</summary>
     public static (string Origin, ClusterPlayerPosition Player)[] PlayersWithOrigin()
     {
         lock (Sync)
@@ -166,7 +166,7 @@ public static class PositionRegistryService
         var character = player.Character;
         if (controlled == null && character == null && player.Identity != null)
         {
-            // After a partition import moves a character to this node, MyIdentity.Character stays null
+            // After a flip moves a character to this node, MyIdentity.Character stays null
             // until the client controller re-attaches (nothing calls ChangeCharacter), which starved
             // encounter targeting of eligible players for minutes. The identity's SavedCharacters set
             // still names the character's entity id, and the import keeps entity ids stable.

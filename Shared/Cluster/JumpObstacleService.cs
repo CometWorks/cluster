@@ -26,7 +26,7 @@ namespace ClusterPlugin;
 /// arrival off every entity in a box around the target (the ship's group bounds plus 1 km, times eleven), each
 /// entity's bounds inflated by that group box's half size. It reads them from the node's own pruning structure, so
 /// on a cluster it saw only what the jumping node hosts: a jump onto a station on another node, or in an offline
-/// partition, ended inside it.
+/// unit, ended inside it.
 ///
 /// The charge takes 10 s. When it starts (<c>Jump</c>, on the server), this node asks every node over the plugin
 /// bus for the bounds of the entities it owns in that box, and the World Authority for the offline members in it

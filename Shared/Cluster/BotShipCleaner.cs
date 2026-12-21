@@ -388,7 +388,7 @@ internal static class BotShipCleaner
             if (grid.Closed || grid.MarkedForClose)
                 return "closing";
             // The link-settle part of the import grace only (SE-1317), as grid-delete: an offline wake is a recovery load whose
-            // trash grace outlasts the woken partition's time online, and its ships go right before it goes offline again.
+            // trash grace outlasts the woken unit's time online, and its ships go right before it goes offline again.
             if (MySessionComponentTrashPatch.LinksSettling(grid.EntityId))
                 return "import grace";
             bool ownSubgrid =

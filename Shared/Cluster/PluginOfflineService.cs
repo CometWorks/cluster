@@ -7,10 +7,10 @@ using VRage.Utils;
 namespace ClusterPlugin;
 
 /// <summary>
-/// SE-903: plugins keeping partitions online (PluginSdk <c>RegisterOfflineBlocker</c>). Asked from
-/// <see cref="PartitionPersistence.OfflineMemberBlocker"/> on the game thread, per member of every partition the
-/// node might take offline. Nothing here outlives the process or follows a partition: each node asks the
-/// blockers of its own plugins, which know their jobs.
+/// SE-903: plugins keeping grids online (PluginSdk <c>RegisterOfflineBlocker</c>). The partitions asked
+/// <see cref="Blocker"/> on the game thread, per member, before they went offline; nothing asks it since SE-2946, and
+/// SE-2945 replaces the SDK surface. Nothing here outlives the process: each node holds the blockers of its own
+/// plugins.
 /// </summary>
 internal static class PluginOfflineService
 {

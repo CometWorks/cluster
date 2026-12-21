@@ -64,7 +64,7 @@ public static class IgcEndpointRegistryService
         m_nextReport = ClusterRuntime.LocalMilliseconds + 1000;
         if (ClusterRuntime.IsWorldAuthority)
         {
-            // The World Authority owns no partitions, so it contributes no endpoints of its own.
+            // The World Authority owns no units, so it contributes no endpoints of its own.
             lock (Sync)
                 Reports[Node] = new Report(
                     ClusterRuntime.LocalMilliseconds,

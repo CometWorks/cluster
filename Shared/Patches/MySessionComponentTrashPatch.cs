@@ -17,7 +17,7 @@ namespace Shared.Patches;
 /// makes a far grid "not close" (#1307), as one server with that player online would answer. Otherwise
 /// the original runs unchanged.</item>
 /// <item>UpdateAfterSimulation gates (transpiler): grid trash, voxel revert and forageable revert act on
-/// partition-owned state and run only where <see cref="MySessionComponentTrashSeams.ClusterRunsGridTrash"/>
+/// unit-owned state and run only where <see cref="MySessionComponentTrashSeams.ClusterRunsGridTrash"/>
 /// allows (regular nodes), and the voxel revert also only where <see cref="MySessionComponentTrashSeams.VoxelRevertorUpdate"/>
 /// allows (never in a cluster, SE-1595); identity cleanup is WA-owned global state and runs only where
 /// <see cref="MySessionComponentTrashSeams.ClusterRunsIdentityTrash"/> allows. Both gates read true while

@@ -7,7 +7,7 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-2939: the decision of the node's unit pass, without the game: the UnitLifecycle model's <c>Regroup</c>
 /// (Models/GhostFlip/UnitLifecycle.tla). It takes the node's grids as connected components (physical groups), the unit
-/// each grid counts in (0 for a new grid, or a partition grid docked to a unit), and the units the node holds: owns
+/// each grid counts in (0 for a new grid), and the units the node holds: owns
 /// and held the grids of at this epoch. A component belongs to the unit whose root grid (the grid with the unit's id)
 /// is in it, the lowest one when several are (a merge), else to a new unit named after its lowest grid (a new grid, a
 /// split-off part, the rest of a unit whose root grid is gone). A unit the node holds that keeps no grid ends.

@@ -267,7 +267,7 @@ public static class ClusterRuntime
             // Environment.Exit runs the process exit handlers, and the dedicated server's shutdown
             // handler performs a FULL graceful session unload - on a fenced node that took 20
             // minutes (node-4, w14, 2026-08-18 09:33-09:53), which is 20 minutes of a dead-to-the-
-            // registry node still simulating its partitions while their recoveries wait. The
+            // registry node still simulating its units while their recoveries wait. The
             // watchdog exists to bound exactly that, so it has to bound its own exit path too:
             // if Exit has not killed the process shortly, bypass the handlers outright.
             new Thread(() =>
@@ -470,11 +470,10 @@ public static class ClusterRuntime
         Stopwatch.GetTimestamp() * 1000d / Stopwatch.Frequency;
 
     /// <summary>
-    /// Cluster time for durable catalog records (saves, topology). Before the first gateway clock
-    /// sample, ClusterMilliseconds falls back to the host uptime clock - stamping that into the
-    /// catalog places the record days into the cluster's future, and lineage resolution
-    /// (ClusterTime-before-split/merge cuts) then hides the partition's real anchor save. A zero
-    /// stamp is always in the past, which is the safe direction for every causality comparison.
+    /// Cluster time for durable records (global saves, contract grants). Before the first gateway clock sample,
+    /// ClusterMilliseconds falls back to the host uptime clock - stamping that places the record days into the cluster's
+    /// future, ahead of every record stamped with the real clock. A zero stamp is always in the past, which is the safe
+    /// direction for every causality comparison.
     /// </summary>
     public static long CatalogClusterMilliseconds() =>
         m_clock.IsInitialized ? checked((long)ClusterMilliseconds()) : 0;
@@ -676,7 +675,7 @@ public static class ClusterRuntime
         };
         // The control server binds BEFORE registration (Orchestration §4.2): it must stay responsive
         // through any registration failure, so a Failed node is diagnosable from one /cluster/node-state
-        // probe instead of from a wedged half-dead process. Routes needing the partition services answer
+        // probe instead of from a wedged half-dead process. Routes needing the unit services answer
         // 503 until Attach below.
         m_control = new ClusterControlServer(null, null, null);
         m_control.Start(port);
@@ -724,7 +723,7 @@ public static class ClusterRuntime
         MySandboxGameSeams.ClusterSaveFolder = () =>
             Environment.GetEnvironmentVariable("CLUSTER_SAVE_FOLDER");
         // T-0345: nothing reads the vanilla world save back. Every role starts with -ignorelastsession from the
-        // premade world; partitions come from the cluster saves, the World Authority from its catalogued global
+        // premade world; units come from the cluster saves, the World Authority from its catalogued global
         // save, voxels from the journal. The autosave still rewrote Saves/<world> every 5 min on every node
         // (46-68 MB plus a Backup copy: ~330 kB/s per serving node, the top disk writer on r85).
         // CLUSTER_VANILLA_AUTOSAVE=1 keeps it.
@@ -1784,7 +1783,7 @@ public static class ClusterRuntime
             return;
         if (MySession.Static?.Ready == true)
         {
-            // WA has no partition loader to announce Serving. Its checkpoint/ledger restore
+            // WA has no unit loader to announce Serving. Its checkpoint/ledger restore
             // completes before vanilla session readiness; registration alone is insufficient.
             // #1318: and not before the commands journaled since its restored save are replayed (GlobalStateChannel.Update).
             if (

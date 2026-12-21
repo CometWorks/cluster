@@ -17,7 +17,7 @@ namespace ClusterPlugin;
 /// <para>
 /// Vanilla resolves an addressee with <c>MyIGCSystemSessionComponent.GetContextForPB</c>, which only sees blocks
 /// loaded on the calling node, and drops a broadcast that has no local listener. Both are correct on one server
-/// and wrong in a cluster: a programmable block one partition away is indistinguishable from one that does not
+/// and wrong in a cluster: a programmable block on another node is indistinguishable from one that does not
 /// exist. <see cref="IgcEndpointRegistryService"/> already answers "where does this address live"; this service
 /// carries the message there.
 /// </para>
@@ -284,7 +284,7 @@ public static class IgcDeliveryService
         PumpScopedRetries();
         if (ClusterRuntime.IsWorldAuthority)
         {
-            // The World Authority owns no partitions and runs no scripts, so it listens for nothing.
+            // The World Authority owns no units and runs no scripts, so it listens for nothing.
             lock (Sync)
                 Reports[Node] = new ClusterIgcListeners(Node, Array.Empty<string>());
             PublishMerged();

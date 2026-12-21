@@ -796,7 +796,7 @@ public static class ReplicationClientViewPatch
                 //
                 // The same holds for every other way an entry can fail to check out here - an id
                 // the drop ledger never saw (the source pruned it as unresolved, or it belonged to
-                // an entity that moved partitions between export and import), a duplicate entry, a
+                // an entity that moved units between export and import), a duplicate entry, a
                 // replicable not yet ready. Throwing turned each of those into a detached player
                 // (world-6 NetworkId 22027136, world-7 NetworkId 5247492 - both cost the client its
                 // session); a skipped entry costs at most one re-replication from this node. The

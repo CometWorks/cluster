@@ -14,15 +14,15 @@ namespace ClusterPlugin;
 /// <summary>
 /// #1354: removes NPC grids nobody visits, periodically.
 ///
-/// MES spawns its encounters along the players' flight paths, and the ones nobody comes back to chain pockets of
-/// NPCs into partitions the balancer cannot split or take offline (#1321, Viktor 2026-10-21: "need to remove
-/// unvisited NPCs blocking partitioning"). Every <see cref="TrackMilliseconds"/> this node counts, per census grid it
+/// MES spawns its encounters along the players' flight paths, and the ones nobody comes back to pile up as pockets of
+/// NPCs that cost simulation for nobody (#1321; before SE-2946 they also held partitions together). Every
+/// <see cref="TrackMilliseconds"/> this node counts, per census grid it
 /// holds (<see cref="NpcCensusService.TopLevelKind"/>: every top-level grid but a player's), the seconds it has been
 /// ONLINE with no player or viewed camera within <c>npc.visitRadius</c> of it: a visit or a fresh spawn counts from zero. The bots of
 /// <c>cleanup.botSteamIds</c> are no visitors (SE-2481): the fleets park at the stations and fly the trade lanes all day,
-/// so every NPC grid near a parking spot or a lane had its count reset for good. The count rides the partition
-/// report and the offline offer into the registry's NPC census, so the node that gets the grid next - by a handover
-/// or by loading its offline partition - seeds the count from there instead of starting over. Offline time does not
+/// so every NPC grid near a parking spot or a lane had its count reset for good. The count rides the unit
+/// reports into the registry's NPC census, so the node that gets the grid next - by a flip or by loading its offline
+/// unit - seeds the count from there instead of starting over. Offline time does not
 /// count: an offline pocket costs nothing.
 ///
 /// Every <c>npc.sweepSeconds</c> a grid unvisited for <c>npc.unvisitedMinutes</c> is closed - after
@@ -39,7 +39,7 @@ namespace ClusterPlugin;
 /// distance reset most of them every few minutes (#1379, 57 % of the Octahedron's drops within 5 min). A static one
 /// only with <c>cleanup.unownedStatic</c>, and never one a player built a block of (an armor-only wall or landing pad has
 /// no owner either) or one holding a block of <c>cleanup.unownedStaticKeepBlocks</c> (the world's trade lane computers,
-/// static and ownerless; SE-2480: without the rule, ownerless static scrap stayed for good and held partitions together).
+/// static and ownerless; SE-2480: without the rule, ownerless static scrap stayed for good).
 ///
 /// SE-2487, installations: a STATIC NPC grid (MES's planetary installations and stations, the Abandoned Settlements and
 /// Wasteland groups MES itself never removes) also goes after <c>npc.installationMinutes</c> with no player or viewed

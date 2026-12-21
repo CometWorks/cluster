@@ -208,7 +208,7 @@ internal sealed partial class VoxelJournalService
     /// <summary>
     /// Entries fetched per storage per sync pass and the queue depth the fetch keeps ahead of the apply.
     /// T-0053: a fresh node used to fetch ONE entry per 250 ms pass, so a 3536-entry EarthLike journal
-    /// took ~15 min to replay while the node was already importing partitions from ~1 min after Game
+    /// took ~15 min to replay while the node was already loading units from ~1 min after Game
     /// ready. Grids handed to it that stood on edited terrain (the platform cuts at ground3/ground4)
     /// were placed against the un-edited voxels and fell through to the planet core: all 9 w29
     /// fall-throughs crossed the surface within one census poll of a handover, 7 of 8 onto a node
@@ -3639,8 +3639,8 @@ internal sealed partial class VoxelJournalService
 
     /// <summary>
     /// Blocks (off the game thread) until <see cref="CaughtUp"/> or the deadline; logs either outcome.
-    /// T-0053: a node that starts serving partitions before its voxel replica holds the edits under
-    /// them places imported grids against un-edited terrain, and they fall through to the core. The
+    /// T-0053: a node that starts serving units before its voxel replica holds the edits under
+    /// them places arriving grids against un-edited terrain, and they fall through to the core. The
     /// wait is bounded and fails open - a node that cannot reach the World Authority still serves.
     /// </summary>
     public void WaitForCatchUp(TimeSpan stall, TimeSpan max)

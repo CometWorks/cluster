@@ -22,7 +22,7 @@ namespace ClusterPlugin;
 /// is left running as the no-op it already is; this service supplies the decision from the cluster-wide player set
 /// that <see cref="PositionRegistryService"/> already maintains, and dispatches each due drop to the node owning
 /// that player. Execution has to happen there: the grid, its <c>MyContainerDropComponent</c>, its GPS and its
-/// removal timer all live with the player, and the WA owns no partitions to hold them.
+/// removal timer all live with the player, and the WA owns no units to hold them.
 /// </para>
 /// </summary>
 public static class DropContainerDirectorService
@@ -182,7 +182,7 @@ public static class DropContainerDirectorService
         );
     }
 
-    /// <summary>Dispatches a decided drop to the node owning the target client's partition.</summary>
+    /// <summary>Dispatches a decided drop to the node that holds the target client's character.</summary>
     public static ClusterDropContainerResult Dispatch(ClusterDropContainerRequest request)
     {
         if (!ClusterRuntime.IsClustered || !ClusterRuntime.IsWorldAuthority)
@@ -324,7 +324,7 @@ public static class DropContainerDirectorService
         }
         catch (Exception exception)
         {
-            // A player between partitions has no route yet. The next sweep retries; failing the WA tick would not.
+            // A player between nodes has no route yet. The next sweep retries; failing the WA tick would not.
             Console.WriteLine(
                 "[ClusterPlugin] drop_container dispatch failed identity="
                     + player.IdentityId

@@ -174,7 +174,7 @@ cp -a "$REPO/ClusterRegistry.AdminContract/README.md" "$STAGING/docs/AdminContra
 cp -a "$REPO/Build/release-README.md" "$STAGING/README.md"
 cp -a "$REPO/LICENSE" "$REPO/LICENSE.MIT" "$REPO/LICENSING.md" "$REPO/EXCEPTION.md" "$STAGING/"
 [[ ! -f "$REPO/NOTICE" ]] || cp -a "$REPO/NOTICE" "$STAGING/NOTICE"
-# A ready-made two-partition test world so the cluster can be exercised without game scenarios.
+# A ready-made test world so the cluster can be exercised without game scenarios.
 cp -a "$REPO/Test/Saves/Cluster-Simple" "$STAGING/examples/Cluster-Simple"
 # Archive exact release symbols before trimming the runtime package.
 SYMBOLS="$OUT_DIR/ClusterSymbols-$VERSION"

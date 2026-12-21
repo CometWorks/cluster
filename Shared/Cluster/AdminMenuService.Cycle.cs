@@ -20,7 +20,7 @@ namespace ClusterPlugin;
 /// whole cluster, and the players' distance the Entity List and the cycler measure.
 ///
 /// Vanilla's <c>MyEntityCycling.FindNext</c> walks the admin's node's <c>MyEntities</c>: the biggest grid on another
-/// node or in an offline partition never comes up. Here each node finds its own next entity and its own wrap-around
+/// node or in an offline unit never comes up. Here each node finds its own next entity and its own wrap-around
 /// entity under the same order and metric, the Gateway's offline grids add theirs where the order can be measured
 /// without loading them (block count, static, distance from players, owner login time), and the admin's node picks the global one with
 /// vanilla's own <c>Metric</c> comparison, so the walk is the one a single server with all of them would make.

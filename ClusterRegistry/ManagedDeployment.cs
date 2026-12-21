@@ -406,8 +406,8 @@ internal sealed partial class GatewayRegistry
                                 )
                                 .Select(slot => slot.SlotKey + "@" + slot.Host)
                         )
-                        + " after their start grace; their partitions recover on the hosts that serve, and their nodes "
-                        + "join through balancing when they come back (SE-2663)"
+                        + " after their start grace; their units recover on the hosts that serve, and their nodes "
+                        + "join placement when they come back (SE-2663)"
                 );
             _state.Phase = ClusterPhase.Serving;
             Emit(

@@ -707,10 +707,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     }
 
     /// <summary>
-    /// T-0296 r4: the partition reports of one automatic pass. The loop asked every serving node in turn and the first
+    /// T-0296 r4: the node load reports of one unit pass. The loop asked every serving node in turn and the first
     /// one that did not answer (connection refused while its row is still Active, or /partitions waiting more than the
     /// 10 s timeout for a stalled game thread: the node answers it ON the game thread) threw out of the whole pass:
-    /// no offline wake, no co-location, no drain catch-up for ANY node until it answered or its row left the serving
+    /// no placement, no drain catch-up for ANY node until it answered or its row left the serving
     /// set (live 2026-09-30 20:27:45-20:31:01: 44 passes in a row, "Connection refused"). A node that fails at the
     /// transport is listed in <paramref name="silent"/> and the pass goes on with the others; anything else (a
     /// malformed report) still fails the pass.
@@ -755,7 +755,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             : "no node report from " + string.Join(", ", silent.Order(StringComparer.Ordinal));
 
     /// <summary>
-    /// SE-2512: how long the automatic pass waits for one node's partition report before it counts the node as silent
+    /// SE-2512: how long the automatic pass waits for one node's load report before it counts the node as silent
     /// for that pass (<see cref="CollectReports"/>). The node answers on its game thread, so this is a game-thread stall
     /// bound, not a network one: a region node 300 ms away answers in well under a second. CLUSTER_PARTITION_REPORT_
     /// TIMEOUT_SECONDS, default 3 s; at most 10 s, the HttpClient timeout (<see cref="NodeCallTimeout"/>, which is
@@ -829,7 +829,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>
     /// A join the registry could not route YET, kept until it can be answered properly (T-0197).
     /// The deadline travels with the request so a retry that is still transient does not start the
-    /// clock again - otherwise a partition that stays recovering holds the request forever.
+    /// clock again - otherwise a unit that stays recovering holds the request forever.
     /// </summary>
     private sealed record HeldJoin(
         IJoinRequest Request,

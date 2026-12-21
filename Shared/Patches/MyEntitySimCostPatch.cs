@@ -15,12 +15,12 @@ using VRage.ModAPI;
 namespace ClusterPlugin;
 
 /// <summary>
-/// T-0124. Writes <see cref="MyEntitySeams.SimCostTicks"/>, the balancer's per-entity CPU term.
+/// T-0124. Writes <see cref="MyEntitySeams.SimCostTicks"/>, the per-entity CPU term of the node load (NodeLoad).
 ///
-/// WHY THIS EXISTS. PartitionManager.SampleSimLoad sums `entity.SimCostTicks` deltas over a
-/// partition's members, and that field HAD NO WRITER: nothing charged it from
+/// WHY THIS EXISTS. The load sample (NodeLoad.SampleSimLoad) sums `entity.SimCostTicks` deltas over the
+/// node's grids, and that field HAD NO WRITER: nothing charged it from
 /// MyParallelEntityUpdateOrchestrator's dispatch loops. So the term was identically zero cluster-wide and the
-/// per-partition load was the physics share alone - the whole node's Havok step handed out pro
+/// per-grid load was the physics share alone - the whole node's Havok step handed out pro
 /// rata by active-body count, which tracks MOVEMENT and is close to orthogonal to the cost of
 /// holding content. T-0120 patched around it by charging the unattributed main-thread remainder
 /// spread by member count; that fixed the per-NODE total but left the metric with no per-entity
@@ -67,7 +67,7 @@ internal static class MyEntitySimCostPatch
     internal static void Charge(MyEntity entity, long started)
     {
         // Interlocked inside AddSimCostTicks: the parallel handlers run on worker threads.
-        // SE-2483: to the top of the entity's hierarchy, the partition member. A functional block registers for
+        // SE-2483: to the top of the entity's hierarchy, the grid or character. A functional block registers for
         // updates itself, so a grid's programmable blocks, AI blocks, turrets and thrusters were charged to block
         // entities nobody reads, and the grid's own ticks held only its grid-level update. The parent walk is two
         // or three field reads.

@@ -260,7 +260,7 @@ public static class ClusterConfig
         // rescanning 6x/s - ~9,000 sphere queries a second for antennas the node does not own. A hot
         // spare owning ZERO entities still carried the full 1893-receiver graph.
         //
-        // THE BANDS (Viktor 2026-09-13). Distance is proxy -> nearest SURFACE of this node's partition
+        // THE BANDS (Viktor 2026-09-13). Distance is proxy -> nearest SURFACE of this node's unit
         // spheres, in multiples of the world SyncDistance D (3000 m). Vanilla scans every 10 frames;
         // a multiplier of N means every N-th of those, so N=1 is stock behaviour.
         //     within  10 x D  ->   6x slower  ->  every  60 frames (~1 s)
@@ -375,16 +375,15 @@ public static class ClusterConfig
         // or controlled grid, a grid mid-handover or in its import grace. It goes after wreckSeconds with no player or viewed
         // camera within the sync distance; while the node's sim speed (30 s mean) is below wreckAggressiveSimSpeed (out again
         // at +0.02; 0 = never), after wreckSeconds with none within wreckTouchMeters. wreckSeconds 0 = no periodic removal.
-        // wreckBeforeOffline: the offline sweep and the drain remove a partition's wreckage right before its Final, no wait.
         // Off by default: the regression scenarios' probe grids are cheap armor cubes, wreckage by this rule.
         // SE-1316 (BotShipCleaner): ships the bots of botSteamIds (comma list of Steam IDs, first-last for a range) left
         // behind. botShips: off (default), dryrun (log what would go) or on. A BOT SHIP is a top-level grid whose block
         // owners are all bots; it is IN USE while someone sits in it, controls it, or a human or one of its owner bots stands
         // within botShipUseRadius metres of it (other bots don't count, SE-1528), and the node stamps the time of that use
-        // into the grid's builder, so the stamp moves with handovers and offline partitions (a ship first seen without
+        // into the grid's builder, so the stamp moves with flips and offline units (a ship first seen without
         // one counts as used then). It goes when the newest finished registry backup (the Gateway's NPC census) was taken
         // botShipIdleMinutes or more after that use, so the backup holds it unused: right after each backup, at most
-        // botShipsMaxPerRun per node, and right before its partition goes offline. Never a ship docked or attached to a grid that is not a bot ship, and never while a human player (any
+        // botShipsMaxPerRun per node, and right before its unit goes offline. Never a ship docked or attached to a grid that is not a bot ship, and never while a human player (any
         // player who is no bot, or a viewed camera) is within the sync distance of it.
         ["cleanup.botShips"] = "off",
         ["cleanup.botSteamIds"] = "",
@@ -400,8 +399,8 @@ public static class ClusterConfig
         ["cleanup.wreckTouchMeters"] = "50",
         // #1443 (DropContainerDirectorService), WORLD AUTHORITY: at most maxActive container drops ('Unknown Signal', personal
         // and strong alike) are active cluster-wide; 0 = no cap. Active = an unopened drop container still in the world: online
-        // on any node or in an offline partition (the NPC census rows), until its vanilla removal deadline (an offline drop
-        // keeps the one it had at the freeze and leaves the world at it when its partition loads), plus the drops the WA has
+        // on any node or in an offline unit (the NPC census rows), until its vanilla removal deadline (an offline drop
+        // keeps the one it had at the freeze and leaves the world at it when its unit loads), plus the drops the WA has
         // dispatched that the census does not show yet. A player whose drop falls due while the cluster is at the cap gets
         // none: the drop is skipped, not queued, and the player's next one is due an interval later. While the census is
         // unknown (none yet, or older than 60 s) every due drop is skipped. Read per sweep (5 s). SE-1146: default 5 (was 3), and
@@ -420,8 +419,8 @@ public static class ClusterConfig
         ["gps.cappedNames"] = "Wreck Detector Ping",
         ["gps.maxPerName"] = "5",
         // SE-1595 (VoxelResetService), WORLD AUTHORITY: voxel reset of mined voxels. A planet's 64-voxel cube, or a whole asteroid,
-        // that nobody has edited for ageSeconds goes back to its generated shape and ore, unless a partition member (grid or
-        // character, online or in an offline partition) is within gridMeters of it or an online player within playerMeters.
+        // that nobody has edited for ageSeconds goes back to its generated shape and ore, unless a grid or character
+        // (online or in an offline unit) is within gridMeters of it or an online player within playerMeters.
         // The WA judges every scanSeconds and resets at most cubesPerUpdate cubes per update (4 updates/s). Voxels without a
         // generator (prefab .vx2) and voxel maps players placed never reset. Vanilla's voxel revert stays off in a cluster.
         // SE-1946: game-thread ms per frame a node spends applying the voxel journal entries it fetched from the World
@@ -497,7 +496,7 @@ public static class ClusterConfig
         ["voxelRegions.bytesPerSecond"] = "131072",
         // SE-1317: POST /cluster/grid-delete refuses a grid for this long after its handover commit or recovery load,
         // while its links re-form (T-0254's 60 s). Not the trash's 300 s recovery grace: an offline wake is a recovery
-        // load and the woken partition goes offline again before that ends. A bench sets a few seconds.
+        // load and the woken unit goes offline again before that ends. A bench sets a few seconds.
         ["gridDelete.linkSettleSeconds"] = "60",
     };
     private static readonly object m_lock = new object();

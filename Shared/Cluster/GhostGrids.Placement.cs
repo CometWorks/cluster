@@ -10,7 +10,7 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-2881: what placement needs to know of a unit this node simulates: where it is and whether a player sits in it.
 /// Measured on the game thread once a second; the heartbeat reports it (<see cref="UnitService.Reports"/>). SE-2899:
-/// and whether it is fast, by the same rule as a fast partition member (T-0292, <see cref="FastMotionTracker"/>:
+/// and whether it is fast (T-0292, <see cref="FastMotionTracker"/>:
 /// displacement between the once-a-second samples, over fast.enterMps): a player in a fast unit wakes no other unit.
 /// </summary>
 internal static partial class GhostGrids
@@ -76,8 +76,8 @@ internal static partial class GhostGrids
     private static long m_nextPlaceMs;
     private static readonly FastMotionTracker UnitMotion = new FastMotionTracker();
 
-    /// <summary>SE-2917: a unit's measured sim load, us/s: the partition report's per-member cost (game-thread update
-    /// time and physics share, ~10 s EMA) summed over its grids. 0 before the first sample.</summary>
+    /// <summary>SE-2917: a unit's measured sim load, us/s: the per-grid cost (game-thread update time and physics
+    /// share, ~10 s EMA, MemberCosts) summed over its grids. 0 before the first sample.</summary>
     private static double UnitLoadUs(long unit)
     {
         if (AppDomain.CurrentDomain.GetData(NodeLoad.GridCostSlot) is not Func<long, double> cost)

@@ -18,7 +18,7 @@ internal sealed class UnitLedger
     /// <summary>The owner that reported it.</summary>
     public string Node { get; set; } = "";
 
-    /// <summary>OfflinePartitionService.BuilderUsage[] JSON: the unit's blocks per builder.</summary>
+    /// <summary>OfflineUnitService.BuilderUsage[] JSON: the unit's blocks per builder.</summary>
     public string? Usage { get; set; }
 
     /// <summary>SafeZoneLedgerService.Zone[] JSON: its safe zone blocks whose zone is on.</summary>

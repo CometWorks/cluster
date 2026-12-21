@@ -7,9 +7,9 @@
     <FriendlyName>Cluster Node</FriendlyName>
     <Author>CometWorks</Author>
 
-    <Tooltip>Space Engineers cluster: regular node hosting partitions (dedicated server)</Tooltip>
+    <Tooltip>Space Engineers cluster: regular node simulating units (dedicated server)</Tooltip>
     <Description>Turns this dedicated server into a regular node of a Space Engineers cluster: it
-        registers with the cluster Gateway, hosts the partitions handed to it, serves the
+        registers with the cluster Gateway, simulates the units granted to it, serves the
         loopback control endpoint and follows the World Authority for global state and time.
         Configured entirely by the CLUSTER_* environment variables set by the cluster CLI
         (docs/EnvVars.md of the deployment archive). Requires the Direct Transport plugin.

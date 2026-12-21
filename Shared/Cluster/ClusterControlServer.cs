@@ -3640,8 +3640,7 @@ internal sealed partial class ClusterControlServer
     /// <summary>
     /// Moves a character by position, the way /cluster/teleport and !lobby do; game thread. Returns the seat it left, 0
     /// for none. T-0060: a seated character moved by position alone leaves the cockpit's m_pilot pointing at it. The
-    /// partitioner then splits the far-away character into its own partition and hands it to the destination's owner,
-    /// while the cockpit here keeps saving it as its Pilot - one character id seated in two grids on two nodes
+    /// far-away character then goes to the destination's node, while the cockpit here keeps saving it as its Pilot - one character id seated in two grids on two nodes
     /// (Pilot-029, w29), which the handover validator rejects (T-0051). Leave the seat the way the game does first.
     /// </summary>
     internal static long MoveCharacter(MyCharacter character, Vector3D position)

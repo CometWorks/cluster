@@ -166,7 +166,7 @@ internal static class MyProxyAntennaScanPatch
     {
         // T-0140 ROOT CAUSE. This used to return PositiveInfinity here - "node owns nothing:
         // everything is distant" - and that is exactly backwards for the two roles that own
-        // nothing. The WORLD AUTHORITY holds no partitions ever (measured: wa-1 reports
+        // nothing. The WORLD AUTHORITY simulates no units ever (measured: wa-1 reported
         // partitions 0 / entities 0 for its whole life), and a DORMANT HOT SPARE holds none
         // either, yet both compile and run this patch - WorldAuthorityPlugin imports the whole
         // of Shared. So on wa-1 every proxy fell into the distant band at the 60x multiplier,
@@ -230,7 +230,7 @@ internal static class MyProxyAntennaScanPatch
         if (__instance?.Entity is not MyProxyAntenna proxy || proxy.Closed || proxy.MarkedForClose)
             return true;
 
-        // T-0140. A node holding NO partitions does not throttle at all. See DistanceToLocalContent
+        // T-0140. A node holding NO units does not throttle at all. See DistanceToLocalContent
         // for the full account: the World Authority and a dormant hot spare both own nothing and
         // both run this patch, and banding them as "distant" gave wa-1 a 10-second receiver rescan,
         // which is what made every player admission time out on magnetar-cluster-3a79fe3. Cheap

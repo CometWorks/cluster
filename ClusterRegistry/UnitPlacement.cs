@@ -834,7 +834,7 @@ internal sealed partial class DirectGateway
 
     /// <summary>
     /// SE-2913: of the players <paramref name="which"/> selects within <paramref name="maxGap"/> of the unit, the one with
-    /// the shortest time to contact: the gap over the player's speed (the partition's fastest member, at least
+    /// the shortest time to contact: the gap over the player's speed (its character's reported speed, at least
     /// <see cref="UnitMinClosingSpeed"/>). The reports carry no headings, so this is the time if the player heads
     /// straight for the unit; a tie (both inside the unit's reach) goes to the nearer.
     /// </summary>

@@ -27,7 +27,7 @@ namespace ClusterPlugin;
 /// </para>
 /// <para>
 /// The zone's builder is written into the block's builder as a <see cref="BlockBuilderEntry"/> (<see cref="Key"/>).
-/// Handovers, partition saves, offline partitions and recovery all move the block's builder, so they all
+/// Flips, unit saves, offline units and recovery all move the block's builder, so they all
 /// carry the zone. A node that adds the block to its scene and has no entity under the block's zone id
 /// creates the zone from the entry, with the same id and settings. The zone chips and the upkeep clock
 /// are the block's own state and travel anyway. A node that closes the block still removes its zone, as

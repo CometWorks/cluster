@@ -362,7 +362,7 @@ public static class NpcCensusService
     private static double m_keepAt = double.NaN;
 
     /// <summary>npc.sweepKeepFactions and, with cleanup.keepTradeStations, the faction trade stations' grid ids; rebuilt
-    /// at most once a second (a report pass asks once per partition). Game thread.</summary>
+    /// at most once a second (a report pass asks once per unit). Game thread.</summary>
     private static (HashSet<string> Tags, HashSet<long> Stations) Keep()
     {
         double now = ClusterRuntime.LocalMilliseconds;

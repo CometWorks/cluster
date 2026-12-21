@@ -17,7 +17,7 @@ namespace ClusterPlugin;
 /// <para>
 /// Vanilla puts the delivery package into the accepting character's inventory when it activates the contract
 /// (<c>MyContract.ActivateConditionDeliverPackage</c>). The World Authority keeps the paid acceptance, but the character
-/// is saved with its partition, so a node that dies before its next save restores the character without the package,
+/// is saved with its unit, so a node that dies before its next save restores the character without the package,
 /// and the courier can never be delivered. The World Authority records when each acceptance was granted, on the cluster
 /// clock of the node that granted it (a later time when that is unknown), and publishes it with the ledger. A node that
 /// recovers a character from a save captured before that time, for a package contract still Active, unfinished and held
@@ -27,7 +27,7 @@ namespace ClusterPlugin;
 /// A save captured after the grant is left as it is, whatever the player did with the package: put away in a container,
 /// handed over or delivered. Each recovery checks again, so a second rollback restores it again, never a second copy into
 /// one inventory. A package the player moved out of the character after the grant and before the saved state, into a
-/// container whose own partition was saved meanwhile, comes back once more; delivering either one settles the contract
+/// container whose own unit was saved meanwhile, comes back once more; delivering either one settles the contract
 /// once.
 /// </para>
 /// </summary>

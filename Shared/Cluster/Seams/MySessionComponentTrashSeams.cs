@@ -18,8 +18,8 @@ public static class MySessionComponentTrashSeams
     public static Func<MyEntity, float, bool?> ClusterIsCloseToPlayer;
 
     // ClusterPlugin patch points: role gates for the trash sweeps (see UpdateAfterSimulation).
-    // Grid trash acts on partition-owned entities, which only regular nodes load - the World Authority
-    // hosts no partition grids, and what it does host (proxy antennas, previews) it does not own, so its
+    // Grid trash acts on unit grids, which only regular nodes load - the World Authority
+    // hosts no unit grids, and what it does host (proxy antennas, previews) it does not own, so its
     // sweep must not close anything. Identities are the opposite: WA-owned global state in a cluster; a
     // regular node sees only its own players and would remove identities that are merely on another node.
     public static Func<bool> ClusterRunsGridTrash;

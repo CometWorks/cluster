@@ -17,7 +17,7 @@ namespace ClusterPlugin;
 /// changed without a player changing them.
 /// <para>
 /// The block's builders carry the settings as a second <see cref="BlockBuilderEntry"/> (<see cref="SettingsKey"/>),
-/// so they pass through handover, partition saves, offline partitions, recovery and a keep-world deploy. Unlike the
+/// so they pass through flips, unit saves, offline units, recovery and a keep-world deploy. Unlike the
 /// zone entry and vanilla's <c>SafeZoneOb</c>, which are rewritten from the live zone on every save, this one changes
 /// only when a client's request changed the zone (<see cref="Editing"/>, <see cref="Edited"/>). A block that has none
 /// yet takes the live zone's settings.

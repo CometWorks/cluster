@@ -39,7 +39,7 @@ namespace ClusterPlugin;
 /// </para>
 /// <para>
 /// The ids it settled are kept with the global save too (the newest <see cref="SettledIdsKept"/>), and an offer
-/// with one of them is refused at acceptance: a partition rolled back to a save from before the acceptance
+/// with one of them is refused at acceptance: a unit rolled back to a save from before the acceptance
 /// carries the offer again in its block's entry (F30, #1272). The node that asked removes that offer.
 /// </para>
 /// <para>

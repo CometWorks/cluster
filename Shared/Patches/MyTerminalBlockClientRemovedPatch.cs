@@ -16,8 +16,8 @@ namespace Shared.Patches;
 /// Vanilla MyTerminalBlock.Init does <c>Sync.Clients.ClientRemoved += ClientRemoved</c> on the server and
 /// Closing does <c>-= ClientRemoved</c>. That is a multicast delegate with one entry per terminal block on
 /// the node, so every add and every remove copies the whole invocation list: O(N) time and an N-sized array
-/// (N ~ 10^4 on a cluster node: a large-object-heap allocation per block). A partition going offline or
-/// released closes hundreds of blocks in one frame. On w32 node-1 (CPU trace 2026-09-25 18:31-18:41) the
+/// (N ~ 10^4 on a cluster node: a large-object-heap allocation per block). A unit going offline or
+/// unloaded closes hundreds of blocks in one frame. On w32 node-1 (CPU trace 2026-09-25 18:31-18:41) the
 /// removal (MulticastDelegate.RemoveImpl under MyThrust/MyTerminalBlock.Closing) was ~16% of the game
 /// thread inside the 300-700 ms offline hitches.
 ///

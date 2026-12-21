@@ -96,7 +96,7 @@ export CLUSTER_ROOT=~/cluster-run                                      # run roo
 cli/cluster fresh
 
 cli/cluster status                               # health; exit code 0 = healthy
-cli/cluster-status                               # per-node partitions, grids, players, load (docs/ClusterCLI.md)
+cli/cluster-status                               # per-node grids, players, load (docs/ClusterCLI.md)
 cli/gateway-admin status                         # the same through the versioned admin API
 cli/cluster stop                                 # graceful shutdown with Final saves
 cli/cluster start                                # restart the SAME cluster (warm restart, the default)
@@ -115,7 +115,7 @@ Developers can point `CLUSTER_PLUGIN_SOURCE` at a cluster checkout to have Magne
 as dev folders instead.
 
 To run a different world, pass `--world /path/to/world` (a vanilla save or premade world; it is
-split into partitions on first start) or set `CLUSTER_WORLD_TEMPLATE`. Game scenarios from
+split into units on first start) or set `CLUSTER_WORLD_TEMPLATE`. Game scenarios from
 your install's `Content/CustomWorlds` work as world templates.
 
 ## Environment variables
@@ -150,7 +150,7 @@ plugins/    ClusterNode/ and WorldAuthority/: the compiled node and World Author
 tools/      MagnetarWorld: split, verify and convert cluster worlds
 cli/        cluster CLI (cluster, cluster.py, magnetar_config.py) and the admin CLI (gateway-admin, ClusterRegistry.Cli/)
 docs/       running a cluster, the REST APIs, the CLI tools, environment variables
-examples/   Cluster-Simple: a small two-partition test world
+examples/   Cluster-Simple: a small test world
 manifest.json   version and the exact commit this package was built from
 ```
 

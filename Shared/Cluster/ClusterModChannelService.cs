@@ -682,7 +682,7 @@ public static class ClusterModChannelService
         exception is TaskCanceledException
         || exception is HttpRequestException { InnerException: not SocketException };
 
-    /// <summary>The active regular nodes, this one included, the entity's last owner first. The WA owns no partition.</summary>
+    /// <summary>The active regular nodes, this one included, the entity's last owner first. The WA owns no unit.</summary>
     private static IEnumerable<string> Candidates(long entity)
     {
         string cached;

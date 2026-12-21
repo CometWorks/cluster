@@ -17,7 +17,7 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-2331: which staged builds may overlap each other (import.stagePlainWorkers).
 ///
-/// A big partition's freeze is mostly the target building its entities one after another
+/// A big unit's arrival is mostly the target building its entities one after another
 /// (import.stageWorkers=1). One at a time is the default because an Init can reach static state of a
 /// mod or a plugin that nobody has read (SE-1313). A grid is "plain" when only base-game code runs in
 /// its Init: no mod game logic on the grid or on any of its block types, every block definition from

@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 namespace ClusterRegistry;
 
 /// <summary>
-/// SE-810: one grid of an offline partition as it was at the freeze. Nothing can change it while the partition is offline, so
+/// SE-810: one grid of an offline unit as it was at the freeze. Nothing can change it while the unit is offline, so
 /// plugins can answer "whose grids are where" without loading anything: Essentials' grid list, Octahedron's salvage contracts.
 /// Owners = the grid's big owners. A null fact is unknown: a row read back from a Final has no live blocks to ask.
 /// Group = the smallest entity id of the grid's physical group (connectors and landing gear too). Mechanical = the same of its
@@ -58,7 +58,7 @@ internal sealed record OfflineSafeZone(
 /// <summary>
 /// SE-2021: what one builder's blocks add to the block limits, as MySlimBlock.AddAuthorship counts them: PCU (the definition's
 /// for a functional block, 1 for one under construction), blocks, and the blocks of each type the world limits by type.
-/// The World Authority adds an offline partition's usage to the PCU ledger, since its grids are loaded on no node.
+/// The World Authority adds an offline unit's usage to the PCU ledger, since its grids are loaded on no node.
 /// </summary>
 internal sealed record OfflineUsage(
     [property: JsonPropertyName("i")] long Builder,

@@ -13,7 +13,7 @@ internal static class SaveManifest
     private static readonly object Sync = new object();
 
     /// <summary>Appends <paramref name="line"/> (with its newline) to <paramref name="root"/>/manifest.jsonl; fsyncs it when
-    /// <paramref name="durable"/>. The partition and the World Authority writers of one node share the file, hence the lock.</summary>
+    /// <paramref name="durable"/>. The save deletions and the World Authority writer of one node share the file, hence the lock.</summary>
     public static void Append(string root, string line, bool durable = true)
     {
         string path = Path.Combine(root, "manifest.jsonl");

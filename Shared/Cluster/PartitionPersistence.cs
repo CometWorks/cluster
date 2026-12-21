@@ -178,14 +178,14 @@ internal sealed partial class PartitionPersistence
         child is MyCubeBlock || child is MyEntitySubpart;
 
     /// <summary>
-    /// A registry-driven node owns no content at boot: partitions arrive through recovery claims and
-    /// handover imports, always from catalogued saves. Whatever dynamic entities the node's own world
+    /// A registry-driven node owns no content at boot: units arrive through grants and flips, always from
+    /// catalogued saves or the owner's state. Whatever dynamic entities the node's own world
     /// file accumulated in earlier sessions are stale shadows of content whose truth is the catalog -
     /// left alive they resurface as fenced leftovers (partition 13), phantom duplicates (partitions
     /// 30/31) or stray-adopted brand-new partitions (35/36/37; all 2026-08-10), each a duplicate
     /// incarnation the handover round-trip gate then rightly refuses forever. Drop everything except
     /// the environment before the registry ever hears from this node: the voxels, and the admin safe zones
-    /// (no block). SE1-0251: an admin zone is no partition member, so no save or handover carries it. Every
+    /// (no block). SE1-0251: an admin zone is in no unit, so no save or handover carries it. Every
     /// node keeps its copy from the world file, so every node enforces it, and SE1-0252 brings the copies in
     /// line with the World Authority's set (<see cref="AdminSafeZones"/>). A block's zone goes; it lives with
     /// its block (<see cref="BlockSafeZones"/>).
@@ -698,9 +698,9 @@ internal sealed partial class PartitionPersistence
     /// (MySessionPatch). A regular node holds its simulation once its ownership heartbeat has gone unanswered for
     /// nearly the lease the Registry last named, after a long game-thread stall until a heartbeat sent after it is
     /// answered (LeaseSelfFence), and from a 409 until it exits: after that the Registry may have given its
-    /// partitions to another node, which loads their newest save. A skipped session update is what the dedicated
+    /// units to another node, which loads their newest save. A skipped session update is what the dedicated
     /// server's own pause when empty does; the plugins and the heartbeat threads run on. The World Authority owns no
-    /// partitions and never holds. Rollback: CLUSTER_SELF_FENCE=0.
+    /// units and never holds. Rollback: CLUSTER_SELF_FENCE=0.
     /// </summary>
     internal bool SimulationHeld()
     {

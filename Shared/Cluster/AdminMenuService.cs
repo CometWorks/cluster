@@ -58,7 +58,7 @@ internal static partial class AdminMenuService
 
     internal const string OfflineTag = "offline";
 
-    /// <summary>In a Missing list: offline partitions whose grids the Gateway doesn't know yet (SE-1687).</summary>
+    /// <summary>In a Missing list: offline units whose grids the Gateway doesn't know yet (SE-1687).</summary>
     internal const string UnindexedTag = "unindexed";
     internal const string AllNodes = "all";
 
@@ -291,7 +291,7 @@ internal static partial class AdminMenuService
     // ---- what this node holds ----------------------------------------------------------------------------------------
 
     /// <summary>Game thread: this node hosts the entity as its own, not as a copy of another node's, and it is a
-    /// partition member (planets, asteroids and safe zones are on every node, so only the asking node lists them).</summary>
+    /// grid or character (planets, asteroids and safe zones are on every node, so only the asking node lists them).</summary>
     internal static bool OwnedHere(long entityId)
     {
         if (entityId <= 0)
@@ -524,7 +524,7 @@ internal static partial class AdminMenuService
     /// <summary>
     /// The local list plus the other nodes' rows and the offline grids, each id once. A node's row of an entity it owns
     /// replaces a local row of the same id, which can only be a copy here; an offline row only fills a gap, since a
-    /// partition that just woke can still have its offline row.
+    /// unit that just woke can still have its offline row.
     /// </summary>
     internal static List<MyEntityList.MyEntityListInfoItem> Merge(
         List<MyEntityList.MyEntityListInfoItem> local,
@@ -907,7 +907,7 @@ internal static partial class AdminMenuService
         long Milliseconds
     );
 
-    /// <summary>Any thread: the identity's grids on every node and in offline partitions, in vanilla's order and
+    /// <summary>Any thread: the identity's grids on every node and in offline units, in vanilla's order and
     /// format.</summary>
     internal static async Task<GridsResult> CollectPlayerGridsAsync(
         long identityId,

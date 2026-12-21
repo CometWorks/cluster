@@ -20,8 +20,8 @@ internal static class UnitService
     private static readonly Dictionary<long, List<(long WallMs, string Role, long Epoch)>> History =
         new();
 
-    /// <summary>SE-2852: the grids of the units this node simulates or holds stopped, by grid id. Partitions leave
-    /// them out of their membership, saves, captures and offline unloads (<see cref="IsUnitGrid"/>).</summary>
+    /// <summary>SE-2852: the grids of the units this node simulates or holds stopped, by grid id
+    /// (<see cref="IsUnitGrid"/>).</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
         long,
         long
@@ -34,7 +34,7 @@ internal static class UnitService
     > GridsByUnit = new();
 
     /// <summary>SE-2939: grids that appeared on this node (built, pasted, spawned, split off) and have no unit yet,
-    /// with the wall time they were first seen. The unit pass gives them one; partitions never count them.</summary>
+    /// with the wall time they were first seen. The unit pass gives them one.</summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<
         long,
         long
@@ -44,13 +44,12 @@ internal static class UnitService
     /// early out).</summary>
     internal static bool HasUnits => States.Count > 0 || !NewGridIds.IsEmpty;
 
-    /// <summary>Any thread: <paramref name="entity"/> is a grid of a unit, or a new grid waiting for one (SE-2939), not
-    /// a partition member.</summary>
+    /// <summary>Any thread: <paramref name="entity"/> is a grid of a unit, or a new grid waiting for one (SE-2939).</summary>
     internal static bool IsUnitGrid(long entity) =>
         !UnitGridIds.IsEmpty && UnitGridIds.ContainsKey(entity)
         || !NewGridIds.IsEmpty && NewGridIds.ContainsKey(entity);
 
-    /// <summary>Any thread (SE-2891): the unit <paramref name="entity"/> is a grid of, 0 for a partition member.</summary>
+    /// <summary>Any thread (SE-2891): the unit <paramref name="entity"/> is a grid of, 0 for none.</summary>
     internal static long UnitOf(long entity) =>
         !UnitGridIds.IsEmpty && UnitGridIds.TryGetValue(entity, out long unit) ? unit : 0;
 
@@ -83,7 +82,7 @@ internal static class UnitService
             GridsByUnit[unit] = now.ToArray();
     }
 
-    /// <summary>Any thread (SE-2939): a grid appeared without a unit; partitions stop counting it at once.</summary>
+    /// <summary>Any thread (SE-2939): a grid appeared without a unit.</summary>
     internal static void MarkNew(long grid) =>
         NewGridIds.TryAdd(grid, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 

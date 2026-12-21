@@ -216,8 +216,8 @@ public static class PlayerStateService
                             character.PositionComp.GetPosition().Z,
                         },
                         // A character that can be teleported but cannot walk has lost its Havok character
-                        // controller, which is invisible from every other endpoint - the entity is present, in
-                        // the right partition, at the right position, and simply not self-propelled.
+                        // controller, which is invisible from every other endpoint - the entity is present, on
+                        // the right node, at the right position, and simply not self-propelled.
                         physicsEnabled = character.Physics?.Enabled ?? false,
                         hasProxy = character.Physics?.CharacterProxy != null,
                         inWorld = character.Physics?.IsInWorld ?? false,
@@ -340,7 +340,7 @@ public static class PlayerStateService
     /// Closes a character body that no identity claims. A rejoining player whose old body is on another
     /// node gets a fresh one - MySpaceRespawnComponent.TryFindExistingCharacter walks SavedCharacters and
     /// resolves through MyEntities.GetEntityById, both node-local - and the abandoned body keeps its owner's
-    /// name and shows up as a GPS marker in a partition the player was never in.
+    /// name and shows up as a GPS marker in a unit the player was never in.
     ///
     /// Every refusal below is deliberate: the caller passes entity ids gathered from a report that may
     /// already be stale, so this decides for itself whether a body is claimed rather than trusting that it

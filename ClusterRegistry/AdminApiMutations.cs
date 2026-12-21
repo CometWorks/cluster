@@ -933,9 +933,9 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>One stable operator view of every connected session, with the authoritative
-    /// registry placement (node/partition) when known. Registry values win over transport guesses.
-    /// SE-1241: the node is the partition's current owner, not the session's cached route, which
-    /// only joins and respawns set and handovers leave behind.</summary>
+    /// registry placement (node, character unit) when known. Registry values win over transport guesses.
+    /// SE-1241: the node is the character unit's current owner, not the session's cached route, which
+    /// only joins and respawns set and flips leave behind.</summary>
     private Admin.ClientSummary[] AdminClients()
     {
         // units=v1: the player's character unit, where the Gateway has character units (SE-2940).

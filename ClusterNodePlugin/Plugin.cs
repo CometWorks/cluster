@@ -21,8 +21,8 @@ using System.Reflection;
 namespace ClusterNodePlugin;
 
 /// <summary>
-/// Magnetar plugin turning this dedicated server into a regular cluster node: it hosts partitions
-/// handed to it by the Gateway, serves the loopback control endpoint and follows the World Authority.
+/// Magnetar plugin turning this dedicated server into a regular cluster node: it simulates the units
+/// the Gateway grants it, serves the loopback control endpoint and follows the World Authority.
 /// </summary>
 // ReSharper disable once UnusedType.Global
 public class Plugin : IPlugin, ICommonPlugin

@@ -8,8 +8,7 @@ namespace ClusterRegistry;
 /// Everything travels in the node heartbeat. A node reports the units it holds anything of (<see cref="UnitReport"/>);
 /// the answer carries the messages for it (<see cref="UnitMessage"/>): the decisions the Registry owes it, the pending
 /// grant to its owner and the probe to the grant's target. Each is repeated on every heartbeat until the node has
-/// handled it or the row has moved, which is the model's resend of a lost message. Units live next to the partition
-/// rows for now; nothing creates a unit row outside the self-tests yet (SE-2852 brings the flip that uses them).
+/// handled it or the row has moved, which is the model's resend of a lost message.
 /// </summary>
 internal sealed partial class GatewayRegistry
 {
@@ -1263,7 +1262,7 @@ internal sealed record UnitReport(
 /// <summary>SE-2881: where a simulated unit is (its grids' bounding sphere) and whether a player sits in it, as its owner
 /// measured it.</summary>
 /// <summary>SE-2881: where a simulated unit is and whether a player sits in it. SE-2899: Fast while the owner measures
-/// it over fast.enterMps (T-0292's rule for partition members).</summary>
+/// it over fast.enterMps (T-0292).</summary>
 internal sealed record UnitPlace(
     double X,
     double Y,

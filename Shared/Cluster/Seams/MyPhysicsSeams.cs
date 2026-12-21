@@ -17,8 +17,8 @@ public static class MyPhysicsSeams
     /// CLUSTER-SIM-COST: cumulative <see cref="Stopwatch"/> ticks StepWorlds has held the game thread.
     /// The prefix/postfix pair of Shared.Patches.MyPhysicsPatch on MyPhysics.StepWorlds maintains it
     /// (SimulateInternal calls StepWorlds exactly once per physics step). Written only
-    /// on the game thread, read as deltas by PartitionManager.SampleSimLoad to price the physics share of
-    /// each partition's load. Monotonic; never reset.
+    /// on the game thread, read as deltas by NodeLoad.SampleSimLoad to price the physics share of
+    /// each grid's load. Monotonic; never reset.
     /// </summary>
     public static long StepWallTicks;
 

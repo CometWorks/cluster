@@ -481,7 +481,7 @@ fn a_late_accept_after_the_join_was_refused_releases_the_registry_session() {
 fn a_held_join_keeps_the_login_for_the_accept() {
     let (registry, mut worker, mailbox, fake, shared) = setup_with_hold("held-login", Duration::from_secs(120));
     let t0 = Instant::now();
-    let hold = || JoinAnswer { decision: "hold".into(), reason: Some("character home partition is recovering".into()) };
+    let hold = || JoinAnswer { decision: "hold".into(), reason: Some("character unit is recovering".into()) };
     fake.with(|s| {
         s.callbacks.push(SteamCallback::SessionRequest(USER));
         s.incoming.push_back((USER, 2, game(14, b"ticket")));

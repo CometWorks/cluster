@@ -233,7 +233,7 @@ public static class TimeOfDayService
             if (m_snapshot == snapshot)
                 return;
             m_snapshot = snapshot;
-            // The WA has no partition clients, but publishing locally keeps Status()/TimeOfDay
+            // The WA has no clients, but publishing locally keeps Status()/TimeOfDay
             // coherent on every role through the one code path.
             m_publishPending = true;
         }

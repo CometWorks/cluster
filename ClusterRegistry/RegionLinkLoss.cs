@@ -195,9 +195,9 @@ internal sealed partial class GatewayRegistry
         PersistLinkLoss();
         Console.WriteLine(
             $"link-loss: no heartbeat from any node of region host {host} for a lease TTL; holding their leases and "
-                + $"partitions for {hold:0.#} s from {opened:O}"
+                + $"units for {hold:0.#} s from {opened:O}"
                 + (opened != node.LeaseExpires ? " (the link flapped: the window continues)" : "")
-                + "; balancing paused, no handover into or out of the host"
+                + "; placement paused, no unit moves into or out of the host"
         );
         return LinkLossHeld(node, now);
     }

@@ -289,7 +289,7 @@ internal static class WaOutbox
     }
 
     /// <summary>
-    /// SE-2366: the Registry fenced this node's epoch (declared Dead, its partitions recovered elsewhere). What the
+    /// SE-2366: the Registry fenced this node's epoch (declared Dead, its units recovered elsewhere). What the
     /// outbox holds belongs to a timeline the takeover rolled back: payments, store and contract settlements the
     /// recovered saves do not have. They are dropped, not sent and not journaled, and the journal this epoch wrote is
     /// deleted, so a restart on this data root does not send them either. The Gateway refuses a Dead node's frames

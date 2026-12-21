@@ -15,7 +15,7 @@ namespace ClusterPlugin;
 /// WA-3: global spawners run only on the World Authority, which hosts no clients, so anything that picks targets
 /// from the local online-player list decides nothing in a cluster. The director takes cluster-wide positions from
 /// <see cref="PositionRegistryService"/>, resolves the node that owns the target player through the Gateway
-/// registry, and dispatches the spawn there. The WA owns no partitions, so it must never spawn locally.
+/// registry, and dispatches the spawn there. The WA owns no units, so it must never spawn locally.
 /// </summary>
 public static class SpawnDirectorService
 {
@@ -60,7 +60,7 @@ public static class SpawnDirectorService
     }
 
     /// <summary>
-    /// Dispatches a decided spawn from the World Authority to the node owning the target client's partition.
+    /// Dispatches a decided spawn from the World Authority to the node that holds the target client.
     /// Blocking by design: it runs from the WA's authoritative spawn tick, mirroring the respawn arbitration path.
     /// </summary>
     public static ClusterSpawnResult Dispatch(ClusterSpawnRequest request)
@@ -246,7 +246,7 @@ public static class SpawnDirectorService
     }
 
     /// <summary>
-    /// Resolves the node that owns a client's partition and its control endpoint. Shared with
+    /// Resolves the node that holds a client, and its control endpoint. Shared with
     /// <see cref="DropContainerDirectorService"/>: every WA-decided, owner-executed spawn needs the same lookup.
     /// </summary>
     internal static (string Node, string Control) ResolveOwner(ulong client)

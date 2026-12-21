@@ -73,7 +73,7 @@ The first start compiles the plugins (about a minute per node, in parallel) and 
 compatibility plugins; later starts reuse the per-node cache.
 
 To run a different world, pass `--world /path/to/world` (a vanilla save or premade world; it is
-split into partitions on first start) or set `CLUSTER_WORLD_TEMPLATE`. Game scenarios from your
+split into units on first start) or set `CLUSTER_WORLD_TEMPLATE`. Game scenarios from your
 install's `Content/CustomWorlds` work as world templates.
 
 ## Environment variables
@@ -103,7 +103,7 @@ registry/  cluster Registry (registry, control API, Steam + Direct Transport fro
 tools/     MagnetarWorld: split, verify and convert cluster worlds (server/ is an alias)
 cli/       cluster CLI (cluster.py, magnetar_config.py) and the `cluster` wrapper
 docs/      CLI and HTTP API documentation, environment variables, Magnetar operation
-examples/  Cluster-Simple: a small two-partition test world
+examples/  Cluster-Simple: a small test world
 ```
 
 ## Documentation

@@ -27,7 +27,7 @@ namespace ClusterPlugin;
 /// state. Vanilla keeps the index in the session component and the stored blueprints as <c>gs-&lt;id&gt;*.sbc</c> files
 /// in the session folder, so on a cluster both stayed on the node that stored the ship: a handover hid it and a
 /// restart of that node lost it. Stored ships belong to a player, not to a terminal (any terminal lists them), so
-/// they cannot travel with one partition.
+/// they cannot travel with one unit.
 /// <para>
 /// The World Authority keeps every stored ship (its index entry and its blueprint, gzipped) and persists them in
 /// the global save. It publishes the index without blueprints, and each node writes it into its session component,
@@ -36,7 +36,7 @@ namespace ClusterPlugin;
 /// only one caller can, fetches the blueprint into the files vanilla loads, and then consumes or releases it.
 /// </para>
 /// <para>
-/// Crash windows. A node that dies between a store and the next save of the stored grid's partition brings the grid
+/// Crash windows. A node that dies between a store and the next save of the stored grid's unit brings the grid
 /// back from that save: every node closes a grid whose entity id belongs to a stored (or recently retrieved or
 /// deleted) ship. A node that dies during a retrieval leaves the ship taken; the node releases what it held when it
 /// starts again.
@@ -46,7 +46,7 @@ namespace ClusterPlugin;
 /// World Authority may have admitted it. A node that dies first, or a Release that overtakes its Take, leaves a take
 /// whose blueprint nobody read: the World Authority releases it after <see cref="UnfetchedTakeLife"/>, which is safe
 /// whatever the node does, as the fetch and the release exclude each other under the lock. Once the blueprint was read,
-/// the ship may be pasted and in a partition save, and releasing it could duplicate the ship, so a take held past
+/// the ship may be pasted and in a unit save, and releasing it could duplicate the ship, so a take held past
 /// <see cref="FetchedTakeReport"/> stays taken and is reported once for an admin to decide. #1316: the admin lists the
 /// held takes and settles a stranded one (<see cref="SettleTake"/>) through the Gateway admin API.
 /// </para>
@@ -1558,7 +1558,7 @@ internal static partial class ShipStorageService
 
     /// <summary>
     /// A grid's storage combat cooldown through its handover. Vanilla keeps the time of the last damage per node, by
-    /// the mechanical root's entity id, so a grid that just fought could be stored right after its partition moved.
+    /// the mechanical root's entity id, so a grid that just fought could be stored right after its unit moved.
     /// The timestamp is UTC ticks, like the trash grace's expiry.
     /// </summary>
     internal static readonly IPluginGridHandover CombatHandover = new CombatCooldownHandover();

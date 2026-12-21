@@ -54,7 +54,7 @@ public static class MySessionSeams
     }
 
     // ClusterPlugin seams: block/PCU usage committed on other cluster nodes, joined into every limit verdict
-    // of CheckLimits. Without them each node enforces only against its own partitions and the world-wide caps
+    // of CheckLimits. Without them each node enforces only against its own units and the world-wide caps
     // can be exceeded once per node.
     public static Func<long, (int PcuBuilt, int BlocksBuilt)> ClusterRemoteBlockUsage;
     public static Func<long, string, int> ClusterRemoteTypeBuilt;

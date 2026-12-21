@@ -14,7 +14,7 @@ namespace Shared.Patches;
 /// on the explicit interface implementation
 /// <c>IMyIntergridCommunicationSystem.SendUnicastMessage&lt;TData&gt;</c>. Vanilla resolves the
 /// addressee with GetContextForPB, which knows only blocks loaded on this node, and returns false
-/// for anything else - an addressee one partition away is indistinguishable from one that does not
+/// for anything else - an addressee on another node is indistinguishable from one that does not
 /// exist. The prefix steps in exactly there (a locally resolvable addressee never reaches the hook)
 /// and hands the send to <see cref="MyIntergridCommunicationContextSeams.ClusterSendRemoteUnicast"/>,
 /// which answers false for both cases it cannot route - vanilla's own answer.
@@ -100,7 +100,7 @@ public static class MyIntergridCommunicationContextPatch
             return true;
         }
         // ClusterPlugin patch point: MyIntergridCommunicationContextPatch.SendRemoteUnicast
-        // GetContextForPB only resolves blocks loaded on this node, so an addressee one partition away is
+        // GetContextForPB only resolves blocks loaded on this node, so an addressee on another node is
         // indistinguishable from one that does not exist. The hook answers false for both cases it cannot
         // route, which is exactly what vanilla already returns here.
         __result = hook(__instance.ProgrammableBlock, addressee, tag, data);

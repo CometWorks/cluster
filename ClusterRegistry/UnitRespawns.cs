@@ -3,11 +3,11 @@ using System.Text.Json.Nodes;
 namespace ClusterRegistry;
 
 /// <summary>
-/// SE-2911: the respawn points (medical rooms, survival kits) of units. A unit's grids are in no partition, so no
-/// partition's report or offline row lists them. The node that simulates a unit reports its points here, the converter
-/// seeds them for the units it makes, and the World Authority lists them on every respawn screen with the origin
-/// <c>unit:ID</c>. A respawn there summons the unit to the player's node first (Docs/GhostGrids.md, "Respawning in a
-/// unit"). The points are ClusterRespawnPoint[] JSON; the Registry keeps them as the node sent them.
+/// SE-2911: the respawn points (medical rooms, survival kits) of units. The node that simulates a unit reports its
+/// points here, the converter seeds them for the units it makes, and the World Authority lists them on every respawn
+/// screen with the origin <c>unit:ID</c>. A respawn there summons the unit to the player's node first
+/// (Docs/GhostGrids.md, "Respawning in a unit"). The points are ClusterRespawnPoint[] JSON; the Registry keeps them as
+/// the node sent them.
 /// </summary>
 internal sealed partial class GatewayRegistry
 {

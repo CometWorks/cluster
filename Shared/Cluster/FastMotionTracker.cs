@@ -9,9 +9,8 @@ using VRageMath;
 namespace ClusterPlugin;
 
 /// <summary>
-/// T-0292: which partition members move FAST - faster than any partition machinery can follow.
-/// A fast member gets a partition of its own that is never merged, adopted into, balance-migrated,
-/// pulled, or used as a trigger to load other partitions, until it slows down again.
+/// T-0292: which units move FAST - faster than placement can follow. Until it slows down again, a player in a
+/// fast unit wakes no other unit and placement leaves the player out (SE-2899).
 /// </summary>
 /// <remarks>
 /// SPEED IS MEASURED FROM POSITIONS OVER TIME, never read from Physics.LinearVelocity or from a
@@ -44,14 +43,14 @@ namespace ClusterPlugin;
 /// jitter and of the sim-speed ratio. The World Authority's player positions arrive on its own clock,
 /// so it passes wall time and <c>holdUnchangedSeconds</c>.
 ///
-/// A member here is what PartitionManager.IsMember counts: top-level grids and UNSEATED characters
-/// (a seated pilot is a child of its cockpit and rides its grid). A grid group is fast when any of
-/// its members is fast; attached grids move together, so in practice all of them are.
+/// A member here is a unit the node simulates, sampled at its bounding sphere's center (GhostGrids.Placement);
+/// its grids move together.
 ///
 /// THE TICK DETECTOR (SE1-0084, <see cref="Step"/>). The samples above put a ship that jumps to warp
 /// speed into the fast state 1.8 to 2.7 s late and keep it there ~4.5 s after it stopped, long enough
-/// to wake and merge what it passes. So the node also feeds the members' positions every game tick
-/// (static grids excluded: they do not move, and a base-heavy node holds hundreds of them):
+/// to wake what it passes. So <see cref="Step"/> takes the members' positions every game tick
+/// (static grids excluded: they do not move, and a base-heavy node holds hundreds of them; the partition manager
+/// fed it, nothing does since SE-2946):
 /// a member enters when each of its last <c>fast.tickSteps</c> (K) steps is faster than the threshold
 /// (with the margin), and leaves when each of its last K steps is slower than the exit speed. The
 /// minimum, not the sum: one 10 km teleport and two still ticks average 200 km/s, and a single

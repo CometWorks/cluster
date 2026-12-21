@@ -16,7 +16,7 @@ namespace ClusterPlugin;
 /// <summary>
 /// #1391: vanilla's drop-container removal timer, kept with the grid. Vanilla puts every drop on the spawning
 /// server's <c>m_delayedEntitiesForRemoval</c> (15 min) and, when the time runs out, closes the grid only if
-/// that server still has it - the entry goes either way. A drop whose partition moved to another node never
+/// that server still has it - the entry goes either way. A drop whose unit moved to another node never
 /// despawned: the source dropped the entry with nothing to close, and the target had none. #1378 saw drops pile
 /// up at ~+240/h with ~160 pilots. The handover hook carries the absolute deadline to the node that now owns the
 /// grid, where vanilla's own removal runs; the sweep gives a drop that arrived with no deadline at all (a
@@ -181,7 +181,7 @@ internal static class DropContainerRemovalService
             MyContainerDropComponent drop = DropComponent(grid);
             if (drop == null)
                 continue;
-            // #1443: a drop back from an offline partition keeps the deadline the census holds for it, so it leaves the world
+            // #1443: a drop back from an offline unit keeps the deadline the census holds for it, so it leaves the world
             // when vanilla would have removed it (the World Authority's drop cap stops counting it at that deadline). An
             // offline load is a recovery load, so its grids sit in the 300 s import grace; the census deadline is the one a
             // handover would carry, so it need not wait for the grace (a later Arrived replaces it with the same value).

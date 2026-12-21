@@ -4,9 +4,9 @@ using System;
 namespace ClusterPlugin;
 
 /// <summary>
-/// SE-2340: a node stops simulating before the Registry can give its partitions away. A node that no longer reaches
+/// SE-2340: a node stops simulating before the Registry can give its units away. A node that no longer reaches
 /// the Registry (a cut link, dropped packets, a long stall of its heartbeat loop) used to simulate on until it heard
-/// from the Registry again, while after the lease TTL another node claimed its partitions and loaded their newest
+/// from the Registry again, while after the lease TTL another node took its units and loaded their newest
 /// save: two live copies for as long as the cut lasted (NodeLifecycle model, finding F1).
 ///
 /// Every answered ownership heartbeat names the lease the Registry gave the node at that answer (the TTL, longer
@@ -14,7 +14,7 @@ namespace ClusterPlugin;
 /// safe start on the node's own monotonic clock. Once the lease less a margin has passed without another answer, the
 /// node holds its simulation, checked on every frame; the next answered heartbeat lets it run on.
 ///
-/// The Registry's stall kill (ExpireLeases, SimulationStallKill) releases the partitions of a node that still
+/// The Registry's stall kill (ExpireLeases, SimulationStallKill) releases the units of a node that still
 /// heartbeats, so that lease stays fresh. It needs a game thread that reported no frame for 90 s, so after a frame gap
 /// of <see cref="FrameGapMilliseconds"/> the node holds its simulation until a heartbeat sent after the gap is
 /// answered: a stall-killed node gets 409 for it and never runs again.
@@ -62,7 +62,7 @@ internal sealed class LeaseSelfFence
     }
 
     /// <summary>
-    /// SE-2344: the registry hold (no split, merge or new partition id) is due: half the lease has passed since the
+    /// SE-2344: the registry hold (the node treats the Registry as unreachable) is due: half the lease has passed since the
     /// last answered heartbeat was sent. The hold also sets when a registry request times out, but the heartbeat
     /// client's 10 s timeout came after a lease of 11 s or less had lapsed already.
     /// </summary>

@@ -197,7 +197,7 @@ public static class ControlReassertService
     /// </summary>
     /// <remarks>
     /// Scheduling a repair at the adopt site only fixes the handovers that go through the adopt site. A
-    /// player re-attached by any other route - the balancer moving a partition, a player rebind, a
+    /// player re-attached by any other route - placement moving a unit, a player rebind, a
     /// respawn landing on a different node - loses the mapping just as silently, and the symptom is the
     /// same every time: input dropped without a word while the character keeps falling under gravity.
     ///

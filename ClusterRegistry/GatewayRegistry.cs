@@ -1987,13 +1987,13 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// T-0344: the only reclaim, and it takes every block at once. Network ids live in process memory only: a node's
     /// id map, pending imports and generator, the handover capture this process carries from a source to a target
     /// (DirectGateway), and the replication layer of a client. Saves hold none (a handover tee is the sector alone),
-    /// so a partition loaded from a save mints fresh ids. They DO survive a node's life: a live handover gives the
+    /// so a unit loaded from a save mints fresh ids. They DO survive a node's life: a live handover gives the
     /// source's ids to the target (ReplicationNetworkIdPatch) and to the client's view, and a client keeps ids no
     /// node holds any more (client_view_adopt_dropped) - so the blocks of one ended epoch are never provably free
     /// while anything else runs, and nothing is freed then.
     /// At a start of this process with no node row Active or Closed, nothing that runs from here on can receive an
     /// old id: Empty and Dead are final for an incarnation (it is fenced; a new process takes the next epoch), only
-    /// an Active or Closed node owns a partition and so can be a handover source, the captures the previous process
+    /// an Active or Closed node owns a unit and so can be a handover source, the captures the previous process
     /// carried went with it, and a client reaches a node that registers from now on only by a join (a new
     /// replication layer) or by a handover from such a node. A start that finds a node Active or Closed (a registry
     /// restart under a running cluster, or a crash before the leases ran out) frees nothing; the next clean stop does.
@@ -4122,13 +4122,9 @@ internal sealed partial class GatewayRegistry : IDisposable
             && save.Locations.Count != 0;
     }
 
-    /// <param name="waitable">Only what the shutdown can still wait for. An UNOWNED partition with no
-    /// catalogued save at all can never get one - every node is Closed and nothing owns it - so waiting
-    /// for it only ran the stop to its timeout and SIGKILLed the gateway (T-0223, 2026-09-23 06:57: split
-    /// output 175587 released memberless by a drain before its first save). It stays in the marker's
-    /// dirty list, so the next start is a Recovery start, which recovers it through its lineage cover
-    /// (175587 loaded with 0 members at 07:04:52). Since #1292 a drain's member-less release reaps such a row
-    /// (<see cref="ReapIfMemberlessUnsaved"/>) unless a client or character home still needs its cover.</param>
+    /// <param name="waitable">Only what the shutdown can still wait for. An offline unit, or one whose owner is lost,
+    /// gets no new save, so waiting for it only runs the stop to its timeout, and the gateway gets SIGKILLed (T-0223).
+    /// It stays in the marker's dirty list, so the next start is a Recovery start.</param>
     private string[] ShutdownDirtyState(bool waitable = false)
     {
         List<string> dirty = [];
@@ -4305,9 +4301,7 @@ internal sealed partial class GatewayRegistry : IDisposable
     {
         NodeRegistration current = RequireActiveNode(node, epoch);
         if (current.Role != NodeRole.Regular)
-            throw new RegistryConflictException(
-                $"World Authority node '{node}' cannot own partitions"
-            );
+            throw new RegistryConflictException($"World Authority node '{node}' cannot own units");
         return current;
     }
 
@@ -5160,7 +5154,7 @@ internal sealed record NodeRegistration(
     /// <summary>
     /// SE-2445: the newest earlier epoch of this node that was declared Dead, or was replaced by a restart while still
     /// Active. The World Authority refuses voxel journal entries of this epoch and older ones: they belong to a
-    /// timeline whose partitions were recovered from saves. 0: none.
+    /// timeline whose units were recovered from saves. 0: none.
     /// </summary>
     public long DeadEpoch { get; set; }
 

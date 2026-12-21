@@ -33,8 +33,8 @@ public static class MyGlobalEncountersGeneratorSeams
     // Harmony migration: reverse patch on the spawn tail of UpdateBeforeSimulation, or publicized access to
     // GetSpawnPositionNearPlanet, GetSpawnPositionInSpace, SpawnVoxels, SpawnGrids and the sub-encounter helpers.
     // The World Authority decides that an encounter is due, because only it may run a global spawner, but it hosts
-    // no clients and owns no partitions: the count gate above reads zero there and the encounter's grids, voxels,
-    // GPS and removal timer all have to live on a node that owns a partition. EncounterDirectorService picks the
+    // no clients and owns no units: the count gate above reads zero there and the encounter's grids, voxels,
+    // GPS and removal timer all have to live on a node that simulates units. EncounterDirectorService picks the
     // spawn group and the target player cluster-wide and dispatches here, to the node owning that player, where
     // the planets and the player really are and vanilla's own position pickers work unchanged.
     public static bool ClusterSpawnGlobalEncounter(
@@ -109,9 +109,9 @@ public static class MyGlobalEncountersGeneratorSeams
 
     // ClusterPlugin patch point: MyGlobalEncountersGeneratorPatch.EncounterGrids
     // Harmony migration: publicized read of m_encounterComponents.
-    // Global encounters land on a random sphere around the world center, far from any owned
-    // partition; the cluster needs the grid entity ids to prove the landed encounter joined or
-    // created a partition on the executing node.
+    // Global encounters land on a random sphere around the world center, far from any unit;
+    // the cluster needs the grid entity ids to prove the landed encounter got a unit on the
+    // executing node.
     public static List<(long EncounterId, long EntityId)> ClusterEncounterGrids(
         this MyGlobalEncountersGenerator self
     )
@@ -126,7 +126,7 @@ public static class MyGlobalEncountersGeneratorSeams
         {
             foreach (MyGlobalEncounterComponent component in encounter.Value)
             {
-                // Voxel asteroids carry encounter components too, but only grids join partitions.
+                // Voxel asteroids carry encounter components too, but only grids join units.
                 if (component.Entity is MyCubeGrid)
                 {
                     grids.Add((encounter.Key, component.Entity.EntityId));

@@ -21,7 +21,7 @@ namespace ClusterPlugin;
 /// the last sliver of a cap can still both pass - the same window vanilla accepts between check and build. The
 /// ledger bounds the error to one cycle of building instead of letting the caps diverge without bound.
 /// <para>
-/// SE-2021: grids in offline partitions are loaded on no node, and the game took their blocks off the limits when they
+/// SE-2021: grids in offline units are loaded on no node, and the game took their blocks off the limits when they
 /// closed for the freeze. The World Authority adds the usage the offline rows recorded at the freeze as one more origin,
 /// <see cref="OfflineOrigin"/>, until a load drops the row. While the loading node already reports the grids and the row has
 /// not dropped yet, they count twice for a few seconds: a verdict errs strict, never lets a player past the cap.
@@ -45,7 +45,7 @@ public static class PcuLedgerService
     private static readonly string Node =
         Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? string.Empty;
 
-    /// <summary>The origin of the offline partitions' usage in the merge. Never a node id: those are node names.</summary>
+    /// <summary>The origin of the offline units' usage in the merge (the value is a wire name). Never a node id: those are node names.</summary>
     internal const string OfflineOrigin = "offline:partitions";
 
     private static PcuUsageEntry[] m_offline = Array.Empty<PcuUsageEntry>();

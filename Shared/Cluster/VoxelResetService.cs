@@ -17,14 +17,14 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// SE-1595, World Authority: voxel reset of mined voxels. A planet's 64-voxel cube, or a whole asteroid, that nobody
-/// has edited for <c>voxelReset.ageSeconds</c> goes back to its generated shape and ore, unless a partition member
-/// (grid or character, on any node or in an offline partition) is within <c>voxelReset.gridMeters</c> or an online
+/// has edited for <c>voxelReset.ageSeconds</c> goes back to its generated shape and ore, unless a unit
+/// (on any node or offline) or a character is within <c>voxelReset.gridMeters</c> or an online
 /// player within <c>voxelReset.playerMeters</c>. The World Authority deletes the edits and journals the reset
 /// so each node can remove its own edits in the same order. SE-2728: loose members (floating objects, meteors,
 /// missiles) hold no reset back; each node removes its floating objects near a reset as it applies it (RemoveLoose).
 /// <para>
 /// Vanilla's voxel revert stays off in a cluster (MySessionComponentTrashPatch): it runs per node on that node's
-/// own entities and clock, so it can't see grids on other nodes or in offline partitions.
+/// own entities and clock, so it can't see grids on other nodes or in offline units.
 /// </para>
 /// </summary>
 internal static class VoxelResetService
@@ -312,7 +312,7 @@ internal static class VoxelResetService
             Skip("occupancy stale");
         else if (occupancy.AgeSeconds > 120)
             Skip(
-                "partition report pass "
+                "occupancy "
                     + occupancy.AgeSeconds.ToString("0", CultureInfo.InvariantCulture)
                     + " s old"
             );
@@ -339,7 +339,7 @@ internal static class VoxelResetService
     /// <summary>
     /// SE-2728, game thread, every node as a reset reaches it (the World Authority when it resets): removes the
     /// floating objects this node holds within <c>voxelReset.gridMeters</c> of the reset's box (<see cref="ResetBox"/>).
-    /// Loose ore, stone and items don't hold a reset back (PartitionManager.IsLoose), so they would otherwise end up
+    /// Loose ore, stone and items don't hold a reset back (SE-2728), so they would otherwise end up
     /// inside the restored voxels.
     /// </summary>
     internal static void RemoveLoose(MyVoxelBase voxel, long cube)
