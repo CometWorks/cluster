@@ -132,7 +132,7 @@ public static class ClusterConfig
         ["ghost.hitHistoryMs"] = "2000",
         // SE-2851, unit shadows (GhostGrids.Shadow.cs): the owner of a granted unit sends the grant's target a state of
         // the unit every intervalMs (the headers and changed blocks of its grids). SE-2893: the owner of a unit looks at it
-        // once per unit.saveSeconds (its shortest save period, 0 = no periodic saves) and writes its auto-save to the
+        // once per unit.saveSeconds or sooner on passenger changes (0 disables both) and writes its auto-save to the
         // Registry when it changed (blocks, integrity, a move of unit.saveMoveMeters, cargo mass, 5 % of stored energy)
         // or its last save is unit.saveMaxSeconds old, at most unit.savesPerSecond saves and unit.saveBytesPerSecond
         // bytes per second per node.
