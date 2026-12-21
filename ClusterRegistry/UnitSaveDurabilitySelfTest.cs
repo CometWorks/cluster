@@ -415,9 +415,23 @@ internal static partial class SelfTest
                 bool Behind() =>
                     registry.AdminRecoveryReadiness().Risks.Contains("unitCopiesBehind");
                 DurabilityAssert(Behind(), "an uncopied save is a risk");
+                // The unit index goes first (UnitIndex.cs): a host takes it, then the unit copies.
+                ReplicaDirective? Next(NodeRegistration node)
+                {
+                    ReplicaDirective? directive = registry.NextUnitCopy(node.Node, node.Epoch);
+                    if (directive is not { Index: true })
+                        return directive;
+                    registry.RegisterUnitIndexCopy(
+                        directive.SaveId.Sequence,
+                        node.Node,
+                        node.Epoch,
+                        1000
+                    );
+                    return registry.NextUnitCopy(node.Node, node.Epoch);
+                }
                 string Copy(NodeRegistration node, long stamp)
                 {
-                    ReplicaDirective directive = registry.NextUnitCopy(node.Node, node.Epoch)!;
+                    ReplicaDirective directive = Next(node)!;
                     DurabilityAssert(
                         directive != null
                             && directive.Unit == TestUnit
@@ -439,7 +453,7 @@ internal static partial class SelfTest
                     return file;
                 }
                 DurabilityAssert(
-                    registry.NextUnitCopy(r1.Node, r1.Epoch) != null
+                    Next(r1) is { Index: false }
                         && registry.NextUnitCopy(r2.Node, r2.Epoch) == null,
                     "a second node of a host is not handed the copy its host's first node makes"
                 );
