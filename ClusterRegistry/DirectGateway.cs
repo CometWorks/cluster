@@ -9164,28 +9164,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // T-0340 step 7: the host agents' file move re-keys the catalogue; the admin token only, never a node's join token.
         || path.StartsWith("/registry/host-store", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>T-0237 save stamps, "entity:version,...". Absent = a node build without stamps (null); present but
-    /// empty = a stamped save with no characters in it.</summary>
-    internal static Dictionary<long, long>? ParseHomeStamps(string? value)
-    {
-        if (value == null)
-            return null;
-        var stamps = new Dictionary<long, long>();
-        foreach (string pair in value.Split(',', StringSplitOptions.RemoveEmptyEntries))
-        {
-            string[] parts = pair.Split(':');
-            if (
-                parts.Length != 2
-                || !long.TryParse(parts[0], out long entity)
-                || !long.TryParse(parts[1], out long version)
-                || version <= 0
-            )
-                throw new ArgumentException($"Malformed home stamp '{pair}'");
-            stamps[entity] = version;
-        }
-        return stamps;
-    }
-
     /// <summary>
     /// SE-2850/SE-2851 unit ownership: GET /registry/units (the rows), POST /registry/units/create?unit=&amp;node=,
     /// POST /registry/units/grant?unit=&amp;target=, POST /registry/units/withdraw?unit=, and the auto-saves:

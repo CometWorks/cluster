@@ -518,9 +518,6 @@ internal static partial class SelfTest
             throw new ArgumentException(
                 $"unknown self-test section '{section}'; known: {string.Join(", ", Sections.Select(entry => entry.Name))}"
             );
-        // T-0347: no late-save hold in the fixtures - they reopen a registry and claim at once, with no node there to
-        // report its host's journals as every real node does at registration. late-saves sets the hold it tests.
-        GatewayRegistry.LateSaveHold = TimeSpan.Zero;
         // The fixtures run without a DS install; the admission section reads a real one when it finds one.
         GameVersion.UseForSelfTest("1.211.018");
         // T-0227: every registry write in every section is checked against a reload of the store.

@@ -96,18 +96,6 @@ internal sealed partial class GatewayRegistry : IDisposable
     private readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, DateTime> _arrivals =
         new();
 
-    /// <summary>T-0251: record that <paramref name="partition"/> just arrived on a node.</summary>
-    public void NoteArrival(ulong partition)
-    {
-        DateTime now = DateTime.UtcNow;
-        _arrivals[partition] = now;
-        if (_arrivals.Count > 8192)
-            foreach (
-                var old in _arrivals.Where(x => now - x.Value > TimeSpan.FromHours(1)).ToArray()
-            )
-                _arrivals.TryRemove(old.Key, out _);
-    }
-
     /// <summary>T-0251: when the partition last arrived on a node, if recorded.</summary>
     public DateTime? ArrivedAt(ulong partition) =>
         _arrivals.TryGetValue(partition, out DateTime at) ? at : null;
@@ -523,34 +511,6 @@ internal sealed partial class GatewayRegistry : IDisposable
             ? handovers
             : [];
 
-    /// <summary>
-    /// Whether one recovery candidate beats another: a connected client in it wins, then a character
-    /// that calls it home, then the fresher catalogue entry, then the lower partition id.
-    /// </summary>
-    /// <remarks>
-    /// This is the ordering the OrderByDescending(client).ThenByDescending(home)
-    /// .ThenByDescending(catalogued).ThenBy(id) chain expressed, written out so it can be applied in
-    /// a single pass rather than by sorting the whole candidate set to take one element. Written as
-    /// statements on purpose: the first attempt folded it into a conditional expression and C#'s
-    /// precedence bound the leading `||` into the condition of the first `?:`, which silently skipped
-    /// the first candidate whenever it had no client.
-    /// </remarks>
-    internal static bool OutranksForRecovery(
-        (bool Client, bool Home, long Catalogued) candidate,
-        ulong candidateId,
-        (bool Client, bool Home, long Catalogued) best,
-        ulong bestId
-    )
-    {
-        if (candidate.Client != best.Client)
-            return candidate.Client;
-        if (candidate.Home != best.Home)
-            return candidate.Home;
-        if (candidate.Catalogued != best.Catalogued)
-            return candidate.Catalogued > best.Catalogued;
-        return candidateId < bestId;
-    }
-
     /// <summary>Lineage records by operation id, for the idempotency check both lineage paths do.</summary>
     /// <remarks>
     /// The check was a linear scan of the lineage list on every split and merge - and the list only
@@ -810,7 +770,6 @@ internal sealed partial class GatewayRegistry : IDisposable
         // Only a boot that recovered registrations has stale timestamps to shield; a fresh
         // registry fences on the normal schedule from the first registration on.
         _expiryHoldUntil = _state.Nodes.Count != 0 ? _clock() + _leaseTtl : DateTimeOffset.MinValue;
-        ArmLateSaveHold();
         StartLockSampler();
     }
 
@@ -1522,7 +1481,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 configurationVerified,
                 configurationFailure
             );
-            OwnerAliveForLateSaveHold(current);
             // The registration heartbeat carries no ownership report (it posts an empty list every second next to the
             // persistence heartbeat): read as one, it wiped what the node simulates and the audit went blind.
             if (!LivenessIsNoReport || !liveness)
@@ -6132,22 +6090,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 )
                 .Select(x => x.First() with { Save = Snapshot(x.First().Save) })
                 .ToArray();
-    }
-
-    public SaveRegistration[] Cover(IEnumerable<ulong> partitions)
-    {
-        lock (_lock)
-        {
-            // Snapshot: the only callers serialise this outside the lock (KI-15).
-            SaveRegistration[] saves = partitions
-                .Distinct()
-                .SelectMany(x => ResolveCover(x, long.MaxValue, null, []))
-                .Select(x => x.Save)
-                .DistinctBy(x => x.SaveId)
-                .Select(Snapshot)
-                .ToArray();
-            return saves.Length == 0 && partitions.Any() ? [] : saves;
-        }
     }
 
     public SnapshotRegistration CreateSnapshot(
