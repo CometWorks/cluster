@@ -272,6 +272,7 @@ internal static class UnitService
                                     GridBoxes = place.AtRest ? place.GridBoxes : null,
                                     place.AtRest,
                                     place.Static,
+                                    place.BlockedBy,
                                 }
                                 : null,
                             Offer = report.Offer is { } offer

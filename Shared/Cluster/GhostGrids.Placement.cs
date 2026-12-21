@@ -27,7 +27,8 @@ internal static partial class GhostGrids
         double[] Box,
         double[][] GridBoxes,
         bool AtRest,
-        bool Static
+        bool Static,
+        string BlockedBy = null
     );
 
     /// <summary>SE-2943: what placement needs to keep units that rest on each other on one node: the unit's world box
@@ -91,6 +92,17 @@ internal static partial class GhostGrids
         return sum;
     }
 
+    /// <summary>SE-2945: why a plugin keeps this unit loaded (PluginSdk <c>RegisterOfflineBlocker</c>), as
+    /// "plugin/reason" of the first grid a blocker claims, or null. Placement leaves a blocked unit where it is: no idle
+    /// unload, no spread or region move (a drain or a shutdown still moves it).</summary>
+    private static string UnitBlocker(long unit)
+    {
+        foreach (MyCubeGrid grid in UnitGrids(unit))
+            if (PluginOfflineService.Blocker(grid.EntityId) is { } reason)
+                return reason;
+        return null;
+    }
+
     /// <summary>Any thread: the last measured place of a unit simulated here.</summary>
     internal static UnitPlace? PlaceOf(long unit) =>
         Places.TryGetValue(unit, out UnitPlace place) ? place : null;
@@ -136,7 +148,8 @@ internal static partial class GhostGrids
                 rest.Box,
                 rest.GridBoxes,
                 rest.AtRest,
-                rest.Static
+                rest.Static,
+                UnitBlocker(unit)
             );
             simulated.Add(unit);
         }
