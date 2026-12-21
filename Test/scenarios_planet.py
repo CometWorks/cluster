@@ -68,6 +68,7 @@ from cluster import CRASH_ENV, MAGNETAR_GITHUB_CACHE, ClusterError, port_open, s
 from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _grid_ops, _join, _lines, _nodes, \
     _partitions, _put_client_on, _wait_line
 from scenarios_recovery import RECOVERY_TIMEOUT
+from unit_rebuild_scenario import import_unit_copies
 from se_remote import RemoteAPI
 
 CLIENT2_ID = 1234567891
@@ -1032,7 +1033,16 @@ def _asteroid_and_rebuild(bench, storage: str, size: int, journal: dict) -> None
     _wait_exited(bench, ["node-1", "node-2", wa, "gateway"], "the voxel rebuild wipe")
     bench.kill_client(CLIENT_ID)
     bench.kill_client(CLIENT2_ID)
-    shutil.rmtree(config.root / "gateway-registry", ignore_errors=True)
+    registry = config.root / "gateway-registry"
+    shutil.rmtree(registry)
+    registry.mkdir()
+    imported = import_unit_copies(bench, registry)
+    _require(
+        bench,
+        "the unit copies restore the index before the voxel rebuild",
+        imported.returncode == 0,
+        (imported.stdout + imported.stderr)[-300:],
+    )
 
     # The planet lane's history (fenced captures, retention lag) leaves stale same-id save files on the roots;
     # the operator resolves them by cluster time.

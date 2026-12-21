@@ -94,6 +94,14 @@ def copy_dirs(bench) -> list[Path]:
     return [p for p in found if p.is_dir()]
 
 
+def import_unit_copies(bench, registry: Path) -> subprocess.CompletedProcess:
+    return tool(
+        bench,
+        "registry",
+        ["--import-unit-copies", str(registry), *map(str, copy_dirs(bench))],
+    )
+
+
 def disk_index(bench) -> dict:
     files = [f for d in copy_dirs(bench) for f in d.rglob("I-*.json")]
     newest = max(files, key=lambda f: int(f.stem.split("-")[1]))
@@ -252,11 +260,7 @@ def run(bench, units: int) -> None:
     # 1. units and characters from the hosts' copies
     held = disk_index(bench)
     copies = newest_copies(bench)
-    done = tool(
-        bench,
-        "registry",
-        ["--import-unit-copies", str(registry), *map(str, copy_dirs(bench))],
-    )
+    done = import_unit_copies(bench, registry)
     bench.check(
         "the import rebuilds the units from the copies",
         done.returncode == 0,
