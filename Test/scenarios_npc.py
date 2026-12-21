@@ -661,8 +661,19 @@ def p2_wreck_cleanup(bench) -> None:
     )
     bench.cluster.start(STARTED)
     bench.cluster.wait_ready(nodes=STARTED, serving=True)
-    table = _offline_grids(bench)
-    live = _members(bench)
+    protected = {grids[n] for n in never | {"D_POWERED", "F_POWERED"}}
+
+    def restored():
+        # Serving precedes the game thread resuming the units from their saves.
+        offline = _offline_grids(bench)
+        live = _members(bench)
+        saved = set(live) | {grid for members in offline.values() for grid in members}
+        return (offline, live, saved) if protected <= saved else None
+
+    table, live, saved_ids = wait_until(
+        restored, 60, "all protected grids restored or accounted for offline"
+    )
+    unit_ids = {row["Unit"] for row in bench.cluster.get("/registry/units")}
     bench.record(
         "phase-d",
         {
@@ -673,17 +684,17 @@ def p2_wreck_cleanup(bench) -> None:
             "live": live,
         },
     )
-    saved_ids = set(live) | {member for members in table.values() for member in members}
-    wrecks_saved = (wreck_ids | {grids["F_WRECK"]}) & saved_ids
-    kept_missing = {grids[n] for n in never | {"D_POWERED", "F_POWERED"}} - saved_ids
+    wrecks_saved = (wreck_ids | {grids["F_WRECK"]}) & (saved_ids | unit_ids)
     bench.check(
         "after the restart no swept wreck returned and every protected grid remains",
-        not wrecks_saved and not kept_missing,
-        json.dumps(
-            {"wrecks": sorted(wrecks_saved), "keptMissing": sorted(kept_missing)}
-        ),
+        not wrecks_saved,
+        json.dumps({"wrecks": sorted(wrecks_saved), "protected": sorted(protected)}),
     )
-    bench.exercised(grids=grids, removed={n: _wreck_removals(bench).get(g) for n, g in grids.items()}, spawnedAt=spawned_at)
+    bench.exercised(
+        grids=grids,
+        removed={n: _wreck_removals(bench).get(g) for n, g in grids.items()},
+        spawnedAt=spawned_at,
+    )
 
 
 def _poll(predicate, timeout: float):
