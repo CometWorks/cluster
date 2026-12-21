@@ -2,7 +2,7 @@
 
     python Test/unit_final_scenario.py   (Test/'s virtualenv, host.env done)
 
-WA + node-1 + node-2, no client, unit.lifecycle on. Two things are set up on node-1, then the cluster stops cleanly
+WA + node-1 + node-2, no client, unit.lifecycle on. Three cases run on node-1, then the cluster stops cleanly
 and starts again:
 
   loose    a station unit adopts a floating object and a bag. Only the unit's save carries them, so the stop's final
@@ -13,6 +13,8 @@ and starts again:
            own final save is answered "ended"). The log shows the merge applied before the final state was taken,
            the station's unit resumes with both grids, and each grid is simulated once.
 
+  delete   the last grid of a third unit disappears during the pending merge. Shutdown must end its row before restart.
+
 The start after the stop must be Warm. Prints a line per check and PASS or FAIL.
 """
 
@@ -21,6 +23,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+import urllib.parse
 from datetime import datetime, timezone
 
 import bench as bench_module
@@ -104,6 +107,15 @@ def run(bench) -> None:
         units[station] == station and units[ship] == ship,
         json.dumps(units),
     )
+    delete_case = Case(bench, "delete", 3)
+    token = node(
+        bench, N1, f"/lifecycle-test-build?{delete_case.point()}&static=true", "POST"
+    )["token"]
+    (wreck,) = result(bench, token)
+    wreck_unit = delete_case.units_of([wreck])[wreck]
+    query = urllib.parse.urlencode(
+        {"entityId": wreck, "name": state(bench, [wreck])[wreck]["name"]}
+    )
     bench.cluster.handover_config({"unit.regroupHoldMs": str(HOLD_MS)})
     time.sleep(3)
     keeper, other = min(station, ship), max(station, ship)
@@ -127,6 +139,14 @@ def run(bench) -> None:
         json.dumps(pending),
     )
 
+    # The pending merge blocks the regular pass from ending this unit before the stop.
+    deleted = node(bench, N1, f"/grid-delete?{query}", "POST")
+    delete_case.check(
+        "the last grid is gone while its row is still owned",
+        deleted.get("deleted") is True and wreck_unit in rows(bench),
+        json.dumps(deleted),
+    )
+    bench.cluster.handover_config({"unit.regroupHoldMs": "0"})
     began = time.time()
     bench.check(
         "the cluster stops cleanly",
@@ -142,6 +162,12 @@ def run(bench) -> None:
         "the start after the stop is Warm",
         lifecycle.get("Startup") == 0,
         f"Startup {lifecycle.get('Startup')}, dirty {last.get('Dirty')}",
+    )
+
+    delete_case.check(
+        "the deleted unit and grid stay gone after restart",
+        wreck_unit not in rows(bench) and not present(bench, wreck),
+        str(wreck_unit),
     )
 
     def loose_back() -> dict[str, list[int]]:
