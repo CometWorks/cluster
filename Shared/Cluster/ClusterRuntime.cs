@@ -743,6 +743,8 @@ public static class ClusterRuntime
         ReplicationTypeTablePatch.Enabled = true;
         MyMultiplayerServerBaseSeams.ClusterAdjustUpdateTime = vanilla =>
             MyTimeSpan.FromMilliseconds(ClusterMilliseconds(vanilla.Milliseconds));
+        MyMultiplayerServerBaseSeams.ClusterBeforeWorldRequest =
+            RemotePlayerMirrorService.BeforeWorldRequest;
         MySessionSeams.ClusterAdjustElapsedGameTime = session =>
         {
             if (Maintenance.Held == null)
