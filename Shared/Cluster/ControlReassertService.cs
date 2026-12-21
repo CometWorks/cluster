@@ -325,6 +325,10 @@ public static class ControlReassertService
             : MySession.Static.Settings.EnableSpectator ? "spectator-enabled"
             : HasCreativeRights(client) ? "creative-rights"
             : held is MyCharacter { IsDead: true } ? "dead"
+            // SE-2953: a client still loading the grid it sits in cannot name the seat yet. A big base streams for
+            // minutes (live 2026-12-20: 4726 of 5387 replicables still pending 17 s after the world was sent),
+            // and kicking at 10 s sent such a player through the same join again and again, never in.
+            : !HeldRootReady(client, held) ? "held-streaming"
             // An adopt still settling has its own re-assert in flight.
             : Queue.Any(pending => pending.Client == client) ? "reassert-pending"
             // Packets still arrive (the transport's own timeouts cover a client that went quiet) ...
@@ -367,6 +371,27 @@ public static class ControlReassertService
             held.EntityId,
             "client-controls-nothing gate=" + state.ClusterLastGate
         );
+    }
+
+    /// <summary>
+    /// SE-2953: whether the client has created the top-most parent of what it holds (vanilla
+    /// <c>IsReplicableReady</c>: neither pending nor streaming). Until then the client cannot resolve the
+    /// controlled entity, so its packets name nothing without the client being stuck.
+    /// </summary>
+    private static bool HeldRootReady(ulong client, MyEntity held)
+    {
+        if (
+            MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
+            || !server.m_clientStates.TryGetValue(
+                new Endpoint(new EndpointId(client), 0),
+                out MyClient state
+            )
+        )
+            return true;
+        IMyReplicable root = server.m_callback.GetReplicableByEntityId(
+            (held.GetTopMostParent() ?? held).EntityId
+        );
+        return root == null || state.IsReplicableReady(root);
     }
 
     /// <summary>
