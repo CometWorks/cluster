@@ -65,10 +65,10 @@ CONFIG = {
     "flip.leadMs": "300",
     # Nothing unloads while the run goes on: a station without a player near would otherwise.
     "unit.idleSeconds": "3600",
-    # A join waits this long for a lost node's body before it falls back to the default backend. Above the ~30 s a
-    # killed node's units take to be reassigned: client 1, aboard its ship, must join the ship's new owner, not the
-    # fallback (r8: at 10 s it joined the home node first and that node kept force-reconnecting it for 10 min).
-    "character.lostNodeSeconds": "45",
+    # A join waits this long for a lost node's body alone before it falls back to the default backend. A body aboard
+    # a unit waits for the unit's next owner however long that takes (r8: at 10 s client 1 fell back to the home node,
+    # whose ghost player then force-reconnected it for 10 min).
+    "character.lostNodeSeconds": "10",
     # A respawn at the ship's medical room holds the ship on the respawn node like a pin for 90 s: client 2 joins
     # without a body (the converter keeps no body alone of a logged-off player) and respawns aboard.
     "unit.summonSeconds": "10",
@@ -132,18 +132,20 @@ class Run:
         rows = _try(self.bench.cluster.node, node, "/units", timeout=10)
         return {r["unit"] for r in rows or [] if r.get("role") == "sim"}
 
-    def off_lines(self) -> dict[str, int]:
-        """PARTITIONS OFF lines per log of the run root (the Gateway's and every node's, the remote ones mirrored)."""
+    def off_lines(self, text: str = OFF) -> dict[str, int]:
+        """Lines holding ``text`` (PARTITIONS OFF by default) per log of the run root: the Gateway's and every
+        node's, the remote ones mirrored."""
         if self.bench.log_mirror is not None:
             self.bench.log_mirror.sync()
         counts: dict[str, int] = {}
         for path in sorted(self.bench.run_root.glob("*.log*")):
             name = path.name.split(".log")[0]
-            text = path.read_text(errors="replace")
-            counts[name] = counts.get(name, 0) + sum(OFF in line for line in text.splitlines())
+            content = path.read_text(errors="replace")
+            counts[name] = counts.get(name, 0) + sum(text in line for line in content.splitlines())
         for path in sorted(self.bench.run_root.glob("node-*-data/SpaceEngineersDedicated_*.log")):
             name = path.parent.name.removesuffix("-data") + " (game log)"
-            counts[name] = counts.get(name, 0) + sum(OFF in line for line in path.read_text(errors="replace").splitlines())
+            content = path.read_text(errors="replace")
+            counts[name] = counts.get(name, 0) + sum(text in line for line in content.splitlines())
         return counts
 
     def check_off(self, label: str) -> None:
@@ -423,6 +425,11 @@ def case_nodekill(run: Run) -> None:
     units = [u for u, r in run.units().items() if not r.get("Offline") and (r.get("Owner") or {}).get("Node") == node]
     time.sleep(8)  # every unit has a save of its current state (unit.saveSeconds 5)
     run.snapshot("nodekill-before")
+    fallback = rf"Client {SHIP_CLIENT} character .*falls back to the default backend"
+    rescue = rf"Force reconnect client {SHIP_CLIENT}: control-liveness-reconnect"
+    fallback_before, rescue_before = len(_lines(bench, "gateway", fallback)), len(_lines(bench, "gateway", rescue))
+    alarm = "ALARM control_liveness_failed"
+    alarms_before = sum(run.off_lines(alarm).values())
     killed = multiregion.signal_node(bench, node, signal.SIGKILL)
     asked = time.time()
     region = run.region(node)  # the host's region; the node-control view may drop the dead node
@@ -456,6 +463,18 @@ def case_nodekill(run: Run) -> None:
                 json.dumps({"row": row, "owner": run.owner(run.ship), "character": joined})[:300])
     joined2 = _try(run.join, ALONE_CLIENT, run.far_relay)
     bench.check("nodekill: client 2 joined again", bool(joined2), json.dumps(run.row(ALONE_CLIENT)))
+    time.sleep(30)  # a ghost player on another node would force-reconnect client 1 within this
+    fell = _lines(bench, "gateway", fallback)[fallback_before:]
+    rescues = _lines(bench, "gateway", rescue)[rescue_before:]
+    alarms = {k: v for k, v in run.off_lines(alarm).items() if v}
+    bench.check("nodekill: client 1, aboard its ship, waited for the ship's next owner (no fallback join)",
+                not fell, json.dumps(fell)[:300])
+    bench.check("nodekill: no control-liveness reconnect of client 1 and no control_liveness_failed alarm",
+                not rescues and sum(alarms.values()) == alarms_before,
+                json.dumps({"rescues": rescues[:5], "alarms": alarms, "alarmsBefore": alarms_before})[:400])
+    bench.check("nodekill: client 1 is still seated in its ship 30 s later",
+                (bench.living_character(SHIP_CLIENT) or {}).get("state") == "sitting"
+                and run.row(SHIP_CLIENT).get("Carrier") == run.ship, json.dumps(run.row(SHIP_CLIENT)))
     run.snapshot("nodekill-done")
     bench.record("nodekill", {"node": node, "others": others, "owners": owners, "client2": run.row(ALONE_CLIENT),
                               "timings": run.timings})
