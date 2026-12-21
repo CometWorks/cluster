@@ -212,7 +212,8 @@ internal sealed partial class DirectGateway
             ?.ToDictionary(x => x.Node, x => x.Report.SimulationRatio);
 
     /// <summary>SE-2498: the nodes the gate leaves out, as they tick at dormant.hz by design. A node is dormant when no
-    /// client is connected to it and it holds no unit (ClusterRuntime.UpdateDormancy, UnitService.KeepsAwake).</summary>
+    /// client is connected to it and a unit keeps none awake (<see cref="GatewayRegistry.UnitAwakeNodes"/>: the node
+    /// never ticks slow while it simulates, parks or shadows a unit, SE-2946).</summary>
     private IReadOnlySet<string>? RollDormantNodes()
     {
         if (NodeReports(TimeSpan.FromSeconds(30)) is not { } reports)
@@ -223,14 +224,14 @@ internal sealed partial class DirectGateway
                 .Values.Where(session => session.DisconnectReason == null)
                 .Select(session => session.BackendEndpoint),
         ];
-        HashSet<string?> busy = [.. _registry!.UnitOccupants().Select(x => x.Node)];
+        HashSet<string> awake = _registry!.UnitAwakeNodes();
         Dictionary<string, string?> endpoints = _registry!
             .Nodes()
             .ToDictionary(node => node.Node, node => (string?)node.Endpoint);
         return reports
             .Select(x => x.Node)
             .Where(node =>
-                !busy.Contains(node)
+                !awake.Contains(node)
                 && !(
                     endpoints.GetValueOrDefault(node) is { } endpoint
                     && EndpointParser.TryParse(
