@@ -252,6 +252,7 @@ internal static partial class SelfTest
         ("node-moderation", TestNodeModeration),
         ("admin-artifacts", TestAdminArtifacts),
         ("registry-copy", TestRegistryCopy),
+        ("registry-rebuild", TestRegistryRebuild),
         ("registry-backup-retention", TestRegistryBackupRetention),
         ("registry-backup-time", TestRegistryBackupTime),
         ("packet-queue", TestPacketQueue),
