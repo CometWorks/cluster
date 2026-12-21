@@ -287,6 +287,7 @@ internal static class UnitService
                                     place.AtRest,
                                     place.Static,
                                     place.BlockedBy,
+                                    ViewGrids = GridIdsOf(state.Unit),
                                 }
                                 : null,
                             Offer = report.Offer is { } offer

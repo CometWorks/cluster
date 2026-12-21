@@ -3968,7 +3968,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         ),
                         LeaseMilliseconds: (long)
                             _registry.LeaseGuarantee(node.Node).TotalMilliseconds,
-                        Units: units.Length == 0 ? null : units
+                        Units: units.Length == 0 ? null : units,
+                        NearbyGrids: _nearbyGrids.GetValueOrDefault(node.Node) ?? []
                     )
                 );
                 if (beat.ElapsedMilliseconds >= 1000)
@@ -7638,7 +7639,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         long? LeaseMilliseconds = null,
         string? MaintenanceId = null,
         // SE-2850: decisions, grants and probes for the node's units; null when there are none.
-        UnitMessage[]? Units = null
+        UnitMessage[]? Units = null,
+        GridView[]? NearbyGrids = null
     );
 
     /// <summary>SE-2326: the last voxel replica state each node reported (VoxelBehind in its heartbeat).</summary>

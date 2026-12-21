@@ -68,6 +68,7 @@ CASES = [
 ]
 CONFIG = {
     "shadow.intervalMs": "500",
+    "ghost.leaseSeconds": "5",
     "unit.saveSeconds": "2",
     "unit.saveMaxSeconds": "2",
     "flip.leadMs": "300",
@@ -1021,6 +1022,27 @@ def case_hop(run: Run) -> None:
         f"the outpost is a unit of {other}",
     )
     try:
+
+        def visible():
+            status = _try(run.bench.cluster.node, here, "/ghosts") or {}
+            return next(
+                (
+                    g
+                    for g in status.get("ghosts", [])
+                    if g["grid"] == station
+                    and g["source"] == other
+                    and g["ghost"] == station
+                    and g["poseAgeMs"] >= 0
+                ),
+                None,
+            )
+
+        view = _poll(visible, 20)
+        run.check(
+            "hop: before approach, the viewer receives the remote outpost and its pose automatically",
+            bool(view),
+            json.dumps(view)[:200],
+        )
         character = (
             _try(
                 run.bench.cluster.node, here, f"/respawn-test-player?userId={CLIENT_ID}"
@@ -1068,6 +1090,17 @@ def case_hop(run: Run) -> None:
             unit_owner(run.bench, station) == other,
         )
         run.check("hop: the client is alive", _character(run.api) is not None)
+
+        def gone():
+            status = _try(run.bench.cluster.node, here, "/ghosts")
+            return status is not None and all(
+                g["grid"] != station for g in status["ghosts"]
+            )
+
+        run.check(
+            "hop: the former viewer drops the outpost after its last player leaves",
+            bool(_poll(gone, 20)),
+        )
     finally:
         run.bench.cluster.post(f"/registry/units/pin?unit={station}&node=")
 

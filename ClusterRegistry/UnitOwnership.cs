@@ -1276,7 +1276,8 @@ internal sealed record UnitPlace(
     bool AtRest = false,
     bool Static = false,
     double[][]? GridBoxes = null,
-    string? BlockedBy = null
+    string? BlockedBy = null,
+    long[]? ViewGrids = null
 );
 
 /// <summary>SE-2943: a parked unit's box [minX, minY, minZ, maxX, maxY, maxZ], rest flags and grid boxes, sent with its

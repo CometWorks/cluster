@@ -200,6 +200,7 @@ internal static partial class SelfTest
         ("unit-index-rebuild", TestUnitIndexRebuild),
         ("unit-save-fenced", TestUnitSaveFenced),
         ("unit-cleanup-scope", TestUnitCleanupScope),
+        ("ghost-discovery", TestGhostDiscovery),
         ("unit-offline-credit-once", TestUnitOfflineCreditOnce),
         ("unit-save-backup-restore", TestUnitSaveBackupRestore),
         ("unit-owner-row", TestUnitOwnerRow),
