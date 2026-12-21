@@ -204,21 +204,35 @@ internal sealed partial class DirectGateway
         catch (Exception failure)
         {
             Interlocked.Increment(ref _characterFollowsFailed);
-            if (hopKept && !arrived.Value)
+            // Once the target has the body, even a refused adoption must end the source's Transit reports.
+            if (arrived.Value || hopKept)
+            {
+                string cleanup = arrived.Value
+                    ? $"character-drop?client={follow.Client}"
+                    : $"character-hop?client={follow.Client}&cancel=true";
                 try
                 {
                     await PostNode(
-                        ControlNode(registry, follow.Source),
-                        $"character-hop?client={follow.Client}&cancel=true",
+                        ControlNode(registry, follow.Source, closed: true),
+                        cleanup,
                         null
                     );
+                    if (arrived.Value && follow.Grant > 0)
+                        registry.SettleCarrierFollow(
+                            follow.Client,
+                            follow.Unit,
+                            follow.Grant,
+                            follow.Source,
+                            follow.Target
+                        );
                 }
-                catch (Exception cancel)
+                catch (Exception error)
                 {
                     Console.Error.WriteLine(
-                        $"Character hop of client {follow.Client}: the cancel on {follow.Source} failed: {cancel.Message}"
+                        $"Character follow of client {follow.Client}: {cleanup} on {follow.Source} failed: {error.Message}"
                     );
                 }
+            }
             Console.Error.WriteLine(
                 $"Character follow of client {follow.Client} with unit {follow.Unit} {follow.Source} -> {follow.Target} failed: {failure.Message}"
             );
@@ -305,6 +319,9 @@ internal sealed partial class DirectGateway
             if (arrived != null)
                 arrived.Value = true;
         }
+        else if (!alone && arrived != null)
+            // A seated pilot arrived in the carrier's final state, before the release.
+            arrived.Value = true;
         if (session != null && state != null)
         {
             state = (await PostNode(target, $"character-bind?client={follow.Client}", state))

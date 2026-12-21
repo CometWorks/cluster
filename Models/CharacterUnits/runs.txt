@@ -13,3 +13,7 @@ SendValidatedLive.cfg    CharacterUnits.tla pass            manual
 LostCarrierReport.cfg    CharacterUnits.tla violates:NoFork ci
 StaleCarrier.cfg         CarrierReports.tla violates:NoFalseClose ci
 CurrentCarrier.cfg       CarrierReports.tla pass                  ci
+LostDrop.cfg             FollowCleanup.tla violates:RouteSettles ci
+SettledFollow.cfg        FollowCleanup.tla pass                  ci
+MissingPilot.cfg         FollowCleanup.tla violates:RouteSettles ci
+SettledMissingPilot.cfg  FollowCleanup.tla pass                  ci
