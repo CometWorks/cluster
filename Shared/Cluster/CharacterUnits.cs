@@ -78,6 +78,8 @@ internal static class CharacterUnits
     /// goes with every report until a heartbeat answer acknowledges it (the Registry answers after its commit).</summary>
     private static readonly Dictionary<ulong, (long Character, bool Online, long At)> Saves = new();
 
+    private static Dictionary<ulong, (long Unit, long Character, long Seat)> Aboard = new();
+
     private sealed record Sampled(
         object[] Reports,
         (ulong Client, long Character, bool Online, long At)[] Saves
@@ -162,6 +164,7 @@ internal static class CharacterUnits
                     acknowledged.Online,
                     acknowledged.At
                 );
+        var aboard = new Dictionary<ulong, (long Unit, long Character, long Seat)>();
         var pending = new List<(ulong, long, bool, long)>();
         long at = WallMs;
         double fastMps = ClusterConfig.GetInt("unit.fastMps");
@@ -231,7 +234,10 @@ internal static class CharacterUnits
                 }
             }
             else
+            {
                 Saves.Remove(client);
+                aboard[client] = (carrier, body.EntityId, body.Parent?.EntityId ?? 0);
+            }
             reports[identity] = Report(
                 client,
                 identity,
@@ -279,6 +285,15 @@ internal static class CharacterUnits
             Add(sent.Client, sent.Identity, null, sent.Online, false);
         foreach (ulong gone in Saves.Keys.Where(client => !reported.Contains(client)).ToList())
             Saves.Remove(gone);
+        // A pilot lives in the seat builder, a standing body in the loose entities. Both ends of a
+        // move need a new save, even when the grids and their cargo haven't changed.
+        foreach (var (client, previous) in Aboard)
+            if (!aboard.TryGetValue(client, out var current) || current.Unit != previous.Unit)
+                GhostGrids.CarrierChanged(previous.Unit);
+        foreach (var (client, current) in aboard)
+            if (!Aboard.TryGetValue(client, out var previous) || previous != current)
+                GhostGrids.CarrierChanged(current.Unit);
+        Aboard = aboard;
         Volatile.Write(ref m_reports, new Sampled(reports.Values.ToArray(), pending.ToArray()));
     }
 

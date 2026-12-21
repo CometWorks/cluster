@@ -482,12 +482,21 @@ internal static partial class GhostGrids
     private sealed class UnitSaveState
     {
         public long DueMs;
+        public long EarliestMs;
         public long SinceMs;
         public long Epoch;
         public UnitSnapshot Saved;
     }
 
     private static readonly Dictionary<long, UnitSaveState> UnitSaveStates = new();
+    private static readonly HashSet<long> ChangedCarriers = new();
+
+    /// <summary>Game thread. Keep the request until capture, even if an older write is still in flight.</summary>
+    internal static void CarrierChanged(long unit)
+    {
+        if (ClusterConfig.GetInt("unit.saveSeconds") > 0)
+            ChangedCarriers.Add(unit);
+    }
 
     /// <summary>SE-2893: when each unit's last kept save (periodic, stop or park) was written, any thread.</summary>
     private static readonly ConcurrentDictionary<long, long> LastSavedMs = new();
@@ -508,7 +517,7 @@ internal static partial class GhostGrids
     private static int m_ownedUnits;
 
     /// <summary>Game thread: SE-2893 periodic auto-saves. Each owned unit is looked at once per <c>unit.saveSeconds</c>
-    /// (its shortest save period). It is saved when it changed (<see cref="Changed"/>) since its last save at this
+    /// or sooner when its passengers change. It is saved when it changed (<see cref="Changed"/>) since its last save at this
     /// epoch, or that save is <c>unit.saveMaxSeconds</c> old, within the node's budget of
     /// <c>unit.savesPerSecond</c> and <c>unit.saveBytesPerSecond</c>, a few at a time. A unit the budget defers is
     /// looked at again on the next pass.</summary>
@@ -535,6 +544,11 @@ internal static partial class GhostGrids
         double moveMeters = Math.Max(0.1, ClusterConfig.GetInt("unit.saveMoveMeters"));
 
         List<(long Unit, long Epoch)> owned = UnitService.Owned();
+        if (ChangedCarriers.Count > 0)
+        {
+            ChangedCarriers.IntersectWith(owned.Select(x => x.Unit));
+            owned = owned.OrderByDescending(x => ChangedCarriers.Contains(x.Unit)).ToList();
+        }
         foreach ((long unit, long epoch) in owned)
         {
             if (!UnitSaveStates.TryGetValue(unit, out UnitSaveState state))
@@ -545,14 +559,20 @@ internal static partial class GhostGrids
                 state.Saved = null;
                 // A new owner just loaded the state it would save, and the Registry may not have recorded it as the
                 // owner yet: a save sent at once was refused (409) after many flips on the test cluster.
-                state.DueMs = nowMs + Math.Min(seconds * 1000L, FirstSaveDelayMs);
+                state.EarliestMs = state.DueMs =
+                    nowMs + Math.Min(seconds * 1000L, FirstSaveDelayMs);
             }
-            if (nowMs < state.DueMs)
+            bool carrierChanged = ChangedCarriers.Contains(unit);
+            if (
+                nowMs < (carrierChanged ? state.EarliestMs : state.DueMs)
+                || Saving.ContainsKey(unit)
+            )
                 continue;
             long since = LastSavedMs.TryGetValue(unit, out long saved) ? saved : state.SinceMs;
             UnitSnapshot snapshot = TakeSnapshot(unit);
             if (
-                state.Saved != null
+                !carrierChanged
+                && state.Saved != null
                 && !snapshot.Dirty
                 && !Changed(state.Saved, snapshot, moveMeters)
                 && nowMs - since < maxMs
@@ -573,6 +593,7 @@ internal static partial class GhostGrids
             }
             if (SaveUnitNow(unit, snapshot, state) == 0)
                 continue;
+            ChangedCarriers.Remove(unit);
             m_saveTokens -= 1;
             state.DueMs = nowMs + seconds * 1000L;
         }
@@ -866,6 +887,7 @@ internal static partial class GhostGrids
             DirtyGrids.TryRemove(grid, out _);
         long stamp = NextStamp();
         long epoch = state.Epoch;
+        bool carrierChanged = ChangedCarriers.Contains(unit);
         Interlocked.Increment(ref m_periodicSaves);
         WriteUnitSave(
             unit,
@@ -881,7 +903,14 @@ internal static partial class GhostGrids
                         UnitSaveStates.TryGetValue(unit, out UnitSaveState now)
                         && now.Epoch == epoch
                     )
+                    {
                         now.Saved = kept ? snapshot : null;
+                        if (!kept && carrierChanged)
+                        {
+                            now.EarliestMs = Environment.TickCount64 + 1000;
+                            CarrierChanged(unit);
+                        }
+                    }
                 });
             },
             periodicEpoch: epoch,
