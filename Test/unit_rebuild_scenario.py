@@ -335,10 +335,16 @@ def run(bench, units: int) -> None:
 
     clock_after = clock(bench)
     bench.check(
-        "the accounting clock comes back from the index: its epoch, at most the index interval behind",
+        "the accounting clock comes back as the newest index has it, on the epoch of before the stop",
         clock_after.get("Epoch") == clock_before.get("Epoch")
-        and 0 < clock_after.get("Frame", 0) <= clock_before.get("Frame", 0),
-        json.dumps({"before": clock_before, "after": clock_after}),
+        and clock_after == held.get("AccountingClock"),
+        json.dumps(
+            {
+                "before": clock_before,
+                "index": held.get("AccountingClock"),
+                "after": clock_after,
+            }
+        ),
     )
 
     # 3. the nodes

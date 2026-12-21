@@ -75,4 +75,4 @@ Models/check.sh UnitSaves            # the CI runs
 Models/check.sh UnitSaves --all      # with ValidatedLarge
 ```
 
-`Validated.cfg` reaches 13,977 distinct states, `ValidatedLarge.cfg` 169,374.
+`Validated.cfg` reaches 114,590 distinct states, `ValidatedLarge.cfg` 3,255,394 (8 s).
