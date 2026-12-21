@@ -78,6 +78,7 @@ vars == <<alive, carrier, body, mode, moves, online, session, left, sent, row, s
           send>>
 
 Alive == {n \in Nodes : alive[n]}
+\* Only physical cockpit occupants are seated. A remote control can report the same pilot elsewhere.
 Aboard == mode \in {"seated", "standing"}
 
 Init ==

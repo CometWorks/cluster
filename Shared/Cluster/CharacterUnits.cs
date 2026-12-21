@@ -330,7 +330,8 @@ internal static class CharacterUnits
             if (entity is MyCharacter standing)
                 yield return standing;
             else if (entity is MyCubeGrid grid && !GhostGrids.IsGhost(grid))
-                foreach (MyShipController seat in grid.GetFatBlocks<MyShipController>())
+                // MyRemoteControl.Pilot can be operating the grid from a different unit.
+                foreach (MyCockpit seat in grid.GetFatBlocks<MyCockpit>())
                     if (seat.Pilot is MyCharacter pilot)
                         yield return pilot;
         }
@@ -425,7 +426,7 @@ internal static class CharacterUnits
         }
 
         foreach (MyCubeGrid grid in grids)
-        foreach (MyShipController seat in grid.GetFatBlocks<MyShipController>())
+        foreach (MyCockpit seat in grid.GetFatBlocks<MyCockpit>())
             if (seat.Pilot is MyCharacter pilot)
                 Take(pilot, seated: true);
         List<BoundingBoxD> boxes = grids
@@ -955,7 +956,7 @@ internal static class CharacterUnits
         {
             entity = body.EntityId,
             identity = body.GetPlayerIdentityId(),
-            seated = body.Parent is MyShipController { Pilot: not null } seat && seat.Pilot == body,
+            seated = body.Parent is MyCockpit { Pilot: not null } seat && seat.Pilot == body,
             ghost,
             dead = body.IsDead,
             closing = body.MarkedForClose,

@@ -117,11 +117,7 @@ internal static partial class GhostGrids
 
     /// <summary>A player in a seat of the unit (placement's report). The flip no longer waits for it (SE-2861).</summary>
     private static bool Aboard(long unit) =>
-        UnitGrids(unit)
-            .Any(grid =>
-                grid.GetFatBlocks<Sandbox.Game.Entities.MyShipController>()
-                    .Any(seat => seat.Pilot != null)
-            );
+        UnitGrids(unit).Any(grid => grid.GetFatBlocks<MyCockpit>().Any(seat => seat.Pilot != null));
 
     private static long WallMs => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
@@ -1117,7 +1113,7 @@ internal static partial class GhostGrids
     private static void CloseWithPilots(List<MyCubeGrid> grids) =>
         CloseNow(
             grids
-                .SelectMany(grid => grid.GetFatBlocks<MyShipController>())
+                .SelectMany(grid => grid.GetFatBlocks<MyCockpit>())
                 .Select(seat => seat.Pilot)
                 .Where(pilot => pilot is { MarkedForClose: false })
                 .Cast<MyEntity>()
