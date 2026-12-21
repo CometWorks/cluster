@@ -157,6 +157,15 @@ Withdraw ==
     /\ carrier' = [carrier EXCEPT !.grant = None]
     /\ UNCHANGED <<alive, body, mode, moves, online, session, left, sent, row, saved, heard, hopping, hopped, hopFrom, reports, forked, budget, send>>
 
+\* A heartbeat can run after OnUnload changed the role to Parked but before ParkUnit closes the grids.
+\* A body still aboard stays with the carrier. Its last report must not create a lone body save.
+ParkReport == UNCHANGED <<row, saved>>
+LostCarrierReport ==
+    IF Aboard /\ body = carrier.owner
+    THEN /\ row' = [row EXCEPT !.alone = TRUE]
+         /\ saved' = TRUE
+    ELSE UNCHANGED <<row, saved>>
+
 \* Placement unloads a carrier nobody online is near: an online player aboard keeps it loaded. An unload comes after
 \* the unit's idle time (minutes), so the Registry has had the heartbeats that name a body aboard.
 Unload ==
@@ -170,7 +179,8 @@ Unload ==
             /\ moves' = moves + 1
        ELSE UNCHANGED <<body, moves>>
     /\ Spend("unloads")
-    /\ UNCHANGED <<alive, mode, online, session, left, sent, row, saved, heard, hopping, hopped, hopFrom, reports, forked, send>>
+    /\ ParkReport
+    /\ UNCHANGED <<alive, mode, online, session, left, sent, heard, hopping, hopped, hopFrom, reports, forked, send>>
 
 \* A load on demand: placement, a join of a player whose body is in the carrier's save, or a respawn's summons.
 Load(n) ==

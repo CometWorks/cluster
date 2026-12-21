@@ -140,6 +140,8 @@ public void Main(string argument, UpdateType updateSource) {
                 Set(context, "cut", ref UnitFaults.Cut);
                 Set(context, "messageDelayMs", ref UnitFaults.MessageDelayMs);
                 Set(context, "peerDelayMs", ref UnitFaults.PeerDelayMs);
+                // Delay closure after the role changes so a heartbeat can sample the live grids.
+                Set(context, "parkDelayMs", ref UnitFaults.ParkDelayMs);
                 Set(context, "holdOffer", ref UnitFaults.HoldOffer);
                 Set(context, "resumeHoldMs", ref UnitFaults.ResumeHoldMs);
                 TestRoutes.Json(
@@ -155,6 +157,7 @@ public void Main(string argument, UpdateType updateSource) {
                         cut = UnitFaults.Cut,
                         messageDelayMs = UnitFaults.MessageDelayMs,
                         peerDelayMs = UnitFaults.PeerDelayMs,
+                        parkDelayMs = UnitFaults.ParkDelayMs,
                         holdOffer = UnitFaults.HoldOffer,
                         resumeHoldMs = UnitFaults.ResumeHoldMs,
                     }

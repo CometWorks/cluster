@@ -166,7 +166,7 @@ internal static class CharacterUnits
         long at = WallMs;
         double fastMps = ClusterConfig.GetInt("unit.fastMps");
         long saveMs = ClusterConfig.GetInt("unit.saveSeconds") * 1000L;
-        List<(long Unit, BoundingBoxD Box)> boxes = SimulatedUnitBoxes();
+        List<(long Unit, BoundingBoxD Box)> boxes = CarrierBoxes();
         Dictionary<long, object> reports = new Dictionary<long, object>();
         HashSet<ulong> reported = new HashSet<ulong>();
         MyPlayerCollection players = MySession.Static.Players;
@@ -336,31 +336,31 @@ internal static class CharacterUnits
         }
     }
 
-    /// <summary>The boxes of the unit grids this node simulates.</summary>
-    private static List<(long Unit, BoundingBoxD Box)> SimulatedUnitBoxes()
+    /// <summary>The heartbeat sets Parked before the game thread saves and closes the grids. Until that close,
+    /// reporting a body as alone would let a join restore it separately from the ship that still holds it.</summary>
+    private static List<(long Unit, BoundingBoxD Box)> CarrierBoxes()
     {
         List<(long, BoundingBoxD)> boxes = new List<(long, BoundingBoxD)>();
-        foreach ((long unit, long _) in UnitService.Owned())
+        foreach ((long unit, long _) in UnitService.Owned(includeParking: true))
         foreach (MyCubeGrid grid in GhostGrids.UnitGrids(unit))
             boxes.Add((unit, grid.PositionComp.WorldAABB.GetInflated(StandMeters)));
         return boxes;
     }
 
-    /// <summary>The unit simulated here that the body sits in or stands on, 0 for none.</summary>
     /// <summary>
     /// The unit a body is aboard, or 0: seated in one of its seats, or inside one of its grids' boxes grown by
-    /// <see cref="StandMeters"/>, among the units this node simulates. The one rule for "aboard": the flip takes these
+    /// <see cref="StandMeters"/>, among the live unit grids here. The one rule for "aboard": the flip takes these
     /// bodies along at T, the row names the unit as the carrier, and a unit that parks or unloads may keep only these in
     /// its save. Any other body is a body alone, with a Registry save of its own (game thread).
     /// </summary>
-    internal static long CarrierOf(MyCharacter body) => CarrierOf(body, SimulatedUnitBoxes());
+    internal static long CarrierOf(MyCharacter body) => CarrierOf(body, CarrierBoxes());
 
     private static long CarrierOf(MyCharacter body, List<(long Unit, BoundingBoxD Box)> boxes)
     {
         if (body.GetTopMostParent() is MyCubeGrid seatGrid && seatGrid != (MyEntity)body)
         {
             long unit = UnitService.UnitOf(seatGrid.EntityId);
-            return unit != 0 && UnitService.StateOf(unit).Role == UnitNodeState.Sim ? unit : 0;
+            return unit != 0 && boxes.Exists(box => box.Unit == unit) ? unit : 0;
         }
         Vector3D position = body.PositionComp.GetPosition();
         foreach ((long unit, BoundingBoxD box) in boxes)
@@ -860,7 +860,7 @@ internal static class CharacterUnits
                     );
         if (body == null || body.MarkedForClose)
             return "{\"error\":\"no living body of this client here\"}";
-        if (body.GetTopMostParent() != body || CarrierOf(body, SimulatedUnitBoxes()) != 0)
+        if (body.GetTopMostParent() != body || CarrierOf(body, CarrierBoxes()) != 0)
             return "{\"error\":\"the body is aboard a unit; it goes with the unit\"}";
         long identity = body.GetPlayerIdentityId();
         bool online =

@@ -367,6 +367,35 @@ def case_helmet(run: Run) -> None:
     )
 
 
+def unload_during_report(run: Run, here: str, label: str) -> None:
+    """Hold the grids live for one heartbeat after the owner has changed its role to parked."""
+    bench = run.bench
+    bench.cluster.node(here, "/unit-fault?parkDelayMs=5000", "POST")
+    try:
+        bench.cluster.post(f"/registry/units/unload?unit={run.grid}")
+
+        def parked_at():
+            for unit in bench.cluster.node(here, "/units"):
+                if unit["unit"] == run.grid and unit["role"] == "parked":
+                    return unit["history"][-1]["wallMs"]
+            return None
+
+        start = wait_until(parked_at, 60, "the owner starts parking", interval=0.2)
+        row = wait_until(
+            lambda: (report := body_row(bench)).get("At", 0) > start and report,
+            5,
+            "a body report while parking",
+            interval=0.2,
+        )
+        run.check(
+            f"{label}: while parking, the body stays aboard with no new lone save",
+            row.get("Carrier") == run.grid and body_save(bench).get("At", 0) < start,
+            json.dumps({"parkedAt": start, "row": row, "save": body_save(bench)})[:450],
+        )
+    finally:
+        bench.cluster.node(here, "/unit-fault?parkDelayMs=0", "POST")
+
+
 def case_seatedunload(run: Run) -> None:
     """A player logs off seated in a ship, the ship unloads, the player comes back (SE-2940, the 0.3.108 flapping).
 
@@ -388,7 +417,7 @@ def case_seatedunload(run: Run) -> None:
     )
     # Placement keeps an online player's last place for 10 s: past that, the logged-off pilot doesn't load the ship.
     time.sleep(12)
-    run.bench.cluster.post(f"/registry/units/unload?unit={run.grid}")
+    unload_during_report(run, here, "seatedunload")
     unloaded = _poll(lambda: unit_row(run.bench, run.grid).get("Offline") is True, 60)
     run.check(
         "seatedunload: the ship unloaded with its pilot logged off in it",
@@ -535,7 +564,7 @@ def case_standingunload(run: Run) -> None:
     before = connected_at(run.bench)
     warnings_before = len(_lines(run.bench, "gateway", r"WARNING: two living copies"))
     unloads = unit_row(run.bench, run.grid).get("Unloads") or 0
-    run.bench.cluster.post(f"/registry/units/unload?unit={run.grid}")
+    unload_during_report(run, here, "standingunload")
     # Placement may load it again within a second (the player is near): count the unload, not the offline state.
     unloaded = _poll(
         lambda: (unit_row(run.bench, run.grid).get("Unloads") or 0) > unloads, 60
