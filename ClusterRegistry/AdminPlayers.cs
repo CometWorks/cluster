@@ -280,6 +280,7 @@ internal sealed partial class DirectGateway
                     WriteOperation(context, record);
                     return;
                 }
+                bool homeRemoved = _registry!.ForgetCharacter(userId);
                 var result = JsonSerializer.Deserialize<NodeForgetResult>(
                     PlayerPromotionCommand(
                         "player-forget",
@@ -300,8 +301,9 @@ internal sealed partial class DirectGateway
                         ["identityRemoved"] = result.IdentityRemoved.ToString(),
                         ["promotionRemoved"] = result.PromotionRemoved.ToString(),
                         ["recordRemoved"] = result.RecordRemoved.ToString(),
-                        // wire: partition character homes are gone (SE-2946); always False.
-                        ["homeRemoved"] = false.ToString(),
+                        // The character row (and a lone body's save) of the forgotten player (SE-2946: was its
+                        // partition character home).
+                        ["homeRemoved"] = homeRemoved.ToString(),
                     }
                 );
             }
