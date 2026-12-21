@@ -96,6 +96,28 @@ def unit_owner(bench, grid: int) -> str | None:
     return (row or {}).get("Owner", {}).get("Node")
 
 
+def make_unit(bench, grid: int, node: str) -> None:
+    """Makes the grid a unit of NODE. A fresh world's grids are units from the start (SE-2946) and the nodes' unit
+    pass makes a new grid one within a second, so a grid that has a row is pinned to NODE until NODE owns it.
+    """
+    units = _try(bench.cluster.get, "/registry/units")
+    if not any(
+        isinstance(r, dict) and r.get("Unit") == grid
+        for r in (units if isinstance(units, list) else [])
+    ):
+        bench.cluster.post(f"/registry/units/create?unit={grid}&node={node}")
+        return
+    if unit_owner(bench, grid) == node:
+        return
+    bench.cluster.post(f"/registry/units/pin?unit={grid}&node={node}")
+    try:
+        wait_until(
+            lambda: unit_owner(bench, grid) == node, 60, f"unit {grid} moves to {node}"
+        )
+    finally:
+        bench.cluster.post(f"/registry/units/pin?unit={grid}&node=")
+
+
 def connected_at(bench):
     return (_session_of(bench, CLIENT_ID) or {}).get("connectedAt")
 
@@ -200,7 +222,7 @@ class Run:
 def case_seated(run: Run) -> None:
     run.cockpit = _enter_nearest_cockpit(run.bench, run.api)
     run.grid = run.cockpit["gridId"]
-    run.bench.cluster.post(f"/registry/units/create?unit={run.grid}&node={N1}")
+    make_unit(run.bench, run.grid, N1)
     wait_until(
         lambda: unit_owner(run.bench, run.grid) == N1,
         30,
@@ -306,7 +328,7 @@ def case_respawn(run: Run) -> None:
         N2, "/shadow-test-spawn?x=0&y=0&z=60000&owner=0&medbay=1", "POST"
     )
     station, room = spawned["grid"], spawned["medbay"]
-    run.bench.cluster.post(f"/registry/units/create?unit={station}&node={N2}")
+    make_unit(run.bench, station, N2)
     wait_until(
         lambda: unit_owner(run.bench, station) == N2,
         30,
@@ -417,7 +439,7 @@ def case_parked(run: Run) -> None:
         "POST",
     )
     base = spawned["grid"]
-    run.bench.cluster.post(f"/registry/units/create?unit={base}&node={here}")
+    make_unit(run.bench, base, here)
     wait_until(
         lambda: unit_owner(run.bench, base) == here, 30, f"the base is a unit of {here}"
     )
@@ -484,7 +506,7 @@ def case_hop(run: Run) -> None:
         "POST",
     )
     station = spawned["grid"]
-    run.bench.cluster.post(f"/registry/units/create?unit={station}&node={other}")
+    make_unit(run.bench, station, other)
     run.bench.cluster.post(f"/registry/units/pin?unit={station}&node={other}")
     wait_until(
         lambda: unit_owner(run.bench, station) == other,
