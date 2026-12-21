@@ -310,7 +310,12 @@ The services that learned about grids from partitions and offline partitions see
 - Remote pull and remote use. A pull of a unit grid summons the unit to the puller's node
   (`POST /registry/units/summon`) instead of a partition handover. While a client uses a unit from afar (a remote
   control, a pinned terminal or camera, its body elsewhere), the node summons the unit to itself again, so placement
-  doesn't unload or move it, as a partition in use is kept online by its report.
+  doesn't unload or move it, as a partition in use is kept online by its report. No unit is summoned to a retiring
+  node or one that isn't Active (SE-2943): the Registry refuses such a summons (`until` is null), and a summons made
+  before its node began retiring counts as none. A rotation once stalled for the drain's whole patience because a
+  remote use renewed the summons of a station to the retiring node every 30 s; placement kept the station there
+  instead of granting it to the drain's receiver with the player standing on it, and the node closed with the body.
+  Self-test `retiring-summon`.
 ### Save durability
 
 A unit's auto-save is committed to `registry.db` before the owner's post is answered, every host keeps copies of every unit's save
@@ -822,7 +827,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `GET /registry/character-units` | Registry | the character rows, placement's players, the follows in progress and their counters (`done`, `resumed`, `failed`) and the last ones (`character_follow` in the log) |
 | `POST /registry/character-units/follow?client=&source=&target=&unit=&grant=` | Registry, peer | a body went with a unit at T: the Gateway moves its session once the target started |
 | `GET /cluster/character-units`, `POST /cluster/character-release?client=&online=`, `/character-arrive`, `/character-drop?client=` | node, peer | the bodies sent away at T and the follow's steps on the source and the target |
-| `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room, or a remote use or pull (its reason in the body, for the log): placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}` |
+| `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room, or a remote use or pull (its reason in the body, for the log): placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}`, `until` null when the node retires or isn't Active |
 | `POST /registry/unit-ledgers?node=`, `GET /registry/unit-ledgers` | Registry | the owner's ledger of a unit (`{Unit, Usage, SafeZones, Antennas, Spheres}`), and the offline units' ledgers for the World Authority |
 | `POST /registry/units/respawns?node=`, `GET /registry/units/respawns` | Registry | the owner's respawn points of its units (`[{unit, points}]`, points the ClusterRespawnPoint[] JSON), and every unit's points for the World Authority |
 | `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=&box=&rest=&static=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere, its box (`box=minX,minY,minZ,maxX,maxY,maxZ`) and rest flags (`rest=1`, `static=1`), its grid boxes after the profiles (JSON `[[minX, ..., maxZ], ...]`, `boxes=` their length); 410 once the unit ended |

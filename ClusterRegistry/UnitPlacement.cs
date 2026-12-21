@@ -214,7 +214,7 @@ internal sealed partial class DirectGateway
                     body,
                     offline.Where(other =>
                         !loaded.Contains(other.Unit)
-                        && (PinOf(other.Unit, now) is not { } pin || pin == node)
+                        && (PinOf(other.Unit, now, served, retiring) is not { } pin || pin == node)
                     ),
                     join,
                     pullMax
@@ -270,7 +270,7 @@ internal sealed partial class DirectGateway
                 || restBound.Contains(row.Unit)
                     && row.Grant == null
                     && !retiring.Contains(row.Owner.Node)
-                    && PinOf(row.Unit, now) == null
+                    && PinOf(row.Unit, now, served, retiring) == null
             )
                 continue;
             try
@@ -394,7 +394,7 @@ internal sealed partial class DirectGateway
             }
         foreach (long unit in _unitRestSince.Keys.Where(unit => !together.Contains(unit)).ToArray())
             _unitRestSince.Remove(unit);
-        bool Pinned(long unit) => PinOf(unit, now) != null;
+        bool Pinned(long unit) => PinOf(unit, now, served, retiring) != null;
         bool Busy(long unit) =>
             byUnit.TryGetValue(unit, out UnitRow? row)
             && (row.Grant != null || row.Unload != 0 || row.Probing);
@@ -495,7 +495,7 @@ internal sealed partial class DirectGateway
         TimeSpan? idleFor = _unitIdleSince.TryGetValue(row.Unit, out DateTime since)
             ? now - since
             : null;
-        UnitDecision decision = PinOf(row.Unit, now) is { } pin
+        UnitDecision decision = PinOf(row.Unit, now, served, retiring) is { } pin
             ? DecidePinned(row, pin, registry.UnitGrantAge(row.Unit), served)
             : DecideUnit(
                 row,
@@ -741,8 +741,25 @@ internal sealed partial class DirectGateway
     /// </summary>
     /// <paramref name="reason"/> is the node's, for the log: "remote use" or "remote pull" from OfflineUnitService, none
     /// (a respawn) from UnitRespawns.
-    internal DateTime SummonUnit(long unit, string node, string? reason = null)
+    /// SE-2943: a retiring node or one that is not Active is never a summons target: the call answers null and
+    /// placement leaves the unit to its other rules (a retiring node's unit goes to the drain's receiver with the
+    /// players aboard it).
+    internal DateTime? SummonUnit(long unit, string node, string? reason = null)
     {
+        if (
+            _registry is { } registry
+            && (
+                registry.IsRetiring(node)
+                || !registry.Nodes().Any(row => row.Node == node && row.State == NodeState.Active)
+            )
+        )
+        {
+            Console.WriteLine(
+                $"Unit placement: unit {unit} stays where placement puts it, the summons to {node} for "
+                    + $"{SummonReason(reason)} refused: that node retires or is not active"
+            );
+            return null;
+        }
         DateTime until = DateTime.UtcNow.AddSeconds(OfflineConfig("unit.summonSeconds", 90));
         _unitSummons[unit] = (node, until);
         Console.WriteLine(
@@ -765,8 +782,11 @@ internal sealed partial class DirectGateway
         return text.Length == 0 ? "a respawn" : text;
     }
 
-    /// <summary>The node <paramref name="unit"/> is pinned or summoned to, null for none; drops an expired summons.</summary>
-    private string? PinOf(long unit, DateTime now)
+    /// <summary>The node <paramref name="unit"/> is pinned or summoned to, null for none; drops an expired summons.
+    /// SE-2943: a summons to a retiring node, or one that serves no unit pass, counts as none. A node's remote use
+    /// renewed the summons to the retiring node every 30 s, so placement kept a station there with a player aboard
+    /// instead of granting it to the drain's receiver, and the node closed with the player's body after 5 min.</summary>
+    private string? PinOf(long unit, DateTime now, ISet<string> served, ISet<string> retiring)
     {
         if (_unitPins.TryGetValue(unit, out string? pin))
             return pin;
@@ -776,7 +796,9 @@ internal sealed partial class DirectGateway
         if (!_unitSummons.TryGetValue(unit, out (string Node, DateTime Until) summons))
             return null;
         if (summons.Until > now)
-            return summons.Node;
+            return served.Contains(summons.Node) && !retiring.Contains(summons.Node)
+                ? summons.Node
+                : null;
         _unitSummons.TryRemove(unit, out _);
         return null;
     }
