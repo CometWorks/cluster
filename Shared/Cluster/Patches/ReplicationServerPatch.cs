@@ -123,6 +123,104 @@ public static class ReplicationServerPatch
         }
     }
 
+    public static void PrepareAdoption(ulong clientId, ClientHandoverState state)
+    {
+        MyReplicationServer replication = Server();
+        Endpoint endpoint = Endpoint(clientId);
+        if (replication.GetClientData(endpoint) is not MyClientState clientState)
+            throw new InvalidOperationException("Target replication client is not connected");
+        MyNetworkClient networkClient =
+            clientState.GetClient()
+            ?? throw new InvalidOperationException("Target network client is not ready");
+        MyCharacter character = null;
+        if (state.CharacterEntityId != 0)
+        {
+            if (
+                !MyEntities.TryGetEntityById(state.CharacterEntityId, out MyEntity entity)
+                || entity is not MyCharacter importedCharacter
+            )
+                throw new InvalidOperationException("Transferred character entity is not ready");
+            character = importedCharacter;
+        }
+        MyPlayer player = clientState.GetPlayer();
+        if (player == null && character == null)
+            player = CreateBodylessPlayer(clientId, networkClient);
+        if (player == null && character != null)
+        {
+            long identityId = character.GetPlayerIdentityId();
+            if (identityId == 0)
+                throw new InvalidOperationException("Transferred character has no player identity");
+            MyIdentity identity =
+                MySession.Static.Players.TryGetIdentity(identityId)
+                ?? MySession.Static.Players.CreateNewIdentity(
+                    networkClient.DisplayName,
+                    identityId,
+                    null,
+                    null
+                );
+            if ((ClusterAuthorityGeneration?.Invoke() ?? 0) <= 0)
+                player = MySession.Static.Players.CreateNewPlayer(
+                    identity,
+                    networkClient,
+                    networkClient.DisplayName,
+                    true
+                );
+            else
+            {
+                if (
+                    !MySession.Static.Players.TryGetPlayerId(
+                        identityId,
+                        out MyPlayer.PlayerId playerId
+                    )
+                    || playerId.SteamId != clientId
+                    || MySession.Static.Players.TryGetIdentityId(
+                        playerId.SteamId,
+                        playerId.SerialId
+                    ) != identityId
+                )
+                    throw new InvalidOperationException(
+                        "Transferred player has no canonical World Authority binding"
+                    );
+                player = MySession.Static.Players.CreateNewPlayer(
+                    identity,
+                    playerId,
+                    networkClient.DisplayName,
+                    true,
+                    initialPlayer: false,
+                    newIdentity: false
+                );
+            }
+        }
+        if (player == null)
+            throw new InvalidOperationException("Target player is not ready");
+        if (character != null && player.Identity.Character != character)
+            player.Identity.ChangeCharacter(character);
+        ReplicationClientViewPatch.ValidateBindings(replication, clientState, state);
+    }
+
+    /// <summary>
+    /// SE-1876: a client on the respawn screen carries no character, so nothing above could create its player here.
+    /// Create the player from the client's binding instead, as the node a cross-node respawn switches to does
+    /// (RespawnRegistryService.AdoptSwitchedClient), so the client stays on its respawn screen. Null for a client without
+    /// an identity yet (a first join).
+    /// </summary>
+    private static MyPlayer CreateBodylessPlayer(ulong clientId, MyNetworkClient networkClient)
+    {
+        MyPlayerCollection players = MySession.Static.Players;
+        long identityId = players.TryGetIdentityId(clientId, 0);
+        MyIdentity identity = identityId == 0 ? null : players.TryGetIdentity(identityId);
+        if (identity == null)
+            return null;
+        return players.CreateNewPlayer(
+            identity,
+            new MyPlayer.PlayerId(clientId, 0),
+            networkClient.DisplayName,
+            true,
+            initialPlayer: false,
+            newIdentity: false
+        );
+    }
+
     public static int AddEntities(ulong clientId, IEnumerable<long> entityIds) =>
         ReplicationClientViewPatch.AddEntities(Server(), Endpoint(clientId), entityIds);
 
