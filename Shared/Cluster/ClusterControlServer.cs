@@ -1058,7 +1058,6 @@ internal sealed partial class ClusterControlServer
                         ClusterProtocol.HttpListenerBodyRead.ReadAll(context),
                         new JsonSerializerOptions { PropertyNameCaseInsensitive = true }
                     ) ?? throw new ArgumentException("Request body is required");
-                ClusterSeams.BeforeRespawnExecute?.Invoke(request);
                 string result = Invoke(() =>
                     JsonSerializer.Serialize(RespawnRegistryService.ExecuteExactRespawn(request))
                 );

@@ -618,9 +618,9 @@ def p2_wa_06b(bench) -> None:
     old_partition = _client_partition(before)
     _require(bench, "node-1 reports the client partition", old_partition is not None)
     known = {row["Unit"] for row in _owners(bench)}
-    # Count only arbitration DECISION lines (target=/partition=); the shared switch-completion line
+    # Count only arbitration DECISION lines (target=); the shared switch-completion line
     # (success=) is emitted for pod spawns too and is not arbitration.
-    route_pattern = r"respawn route operation=.* partition="
+    route_pattern = r"respawn route operation=\S+ target="
     routes_before = len(_lines(bench, "node-1", route_pattern))
 
     # Placement's client tiebreak needs the registry to actually map the client - the live route and

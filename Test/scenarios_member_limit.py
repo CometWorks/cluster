@@ -8,7 +8,8 @@
   2. handover: client 1's partition goes to the other node and back. Each client it brings back arrives by a
      vanilla join, so the node's third member is an arrival this time.
 
-The other node refuses spawn preview switches (SE-1124's test knob), so the unspawned clients 2 and 3 stay put.
+A spawn preview summons the medbay's unit instead of switching the client (SE-2946), so the unspawned clients 2 and
+3 stay put.
 No timers: the waits end on the Gateway's session state and the node's member list.
 """
 
@@ -64,7 +65,6 @@ def p2_member_limit(bench) -> None:
         start.get("memberLimit", 0) > start["maxPlayers"],
         json.dumps(start),
     )
-    bench.record("preview-refusal", bench.cluster.node(other, "/respawn-execute-fault?mode=refuse&count=1000", "POST"))
     # node-1 starts with one partition, client 1's: the other clients are routed into it, as P2-PRS-01 does.
     home = next((p["id"] for p in _partitions(bench, node) if CLIENT_ID in (p.get("clients") or [])), None)
     _require(bench, "SETUP: client 1's partition is known", home is not None, json.dumps(_partitions(bench, node)))

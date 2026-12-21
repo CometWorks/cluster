@@ -5154,7 +5154,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     {
         // A pod (respawn ship) has no medbay anchors, so only the target's name is validated here. SE-2946: only a pod
         // switches nodes; a medbay respawn (and its SE1-0122 preview) summons the medbay's unit instead (UnitRespawns).
-        if (string.IsNullOrWhiteSpace(request.RespawnShipId) || request.Preview)
+        // wire: an older node's medbay or preview switch carries no ship and is refused here.
+        if (string.IsNullOrWhiteSpace(request.RespawnShipId))
             throw new RegistryConflictException(
                 "Only a respawn ship switches nodes: a medbay respawn summons its unit"
             );
@@ -5225,8 +5226,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             AttachBackend(session);
 
             // Pods spawn their prefab asynchronously; the target reports not-ready until the
-            // controlled entity exists, so give that path more headroom than the same-frame medbay
-            // spawn - but stay under the routing node's 30s switch-call timeout.
+            // controlled entity exists. Stay under the routing node's 30s switch-call timeout.
             DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(20);
             RespawnExecutionResult result;
             while (true)
@@ -7696,18 +7696,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         ulong UserId,
         int SerialId,
         long IdentityId,
-        long RespawnEntityId,
-        long GridEntityId,
         string Origin,
-        ulong PartitionId,
-        long Generation,
         bool JoinGame,
         string? ModelName,
         uint PackedColor,
         string? ClientState,
         string? RespawnShipId = null,
-        bool NewIdentity = false,
-        bool Preview = false
+        bool NewIdentity = false
     );
 
     private sealed record RespawnExecutionResult(bool Ready, bool Success, long ControlledEntityId);

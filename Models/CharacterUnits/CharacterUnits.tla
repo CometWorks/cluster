@@ -277,9 +277,8 @@ Die ==
     /\ Spend("deaths")
     /\ UNCHANGED <<alive, carrier, mode, online, session, left, sent, row, saved, heard, hopping, hopped, hopFrom, reports, forked, send>>
 
-\* A respawn at the carrier's medical room is local on the node simulating it (the unit was summoned there, or
-\* the spawn point preview moved the session to the carrier's owner, SE-2936); a pod or a suit respawn makes a
-\* body alone on the session's node.
+\* A respawn at the carrier's medical room is local on the node simulating it (the unit was summoned there,
+\* SE-2936); a pod or a suit respawn makes a body alone on the session's node.
 Respawn ==
     /\ online /\ body = Gone /\ session \in Alive
     /\ \/ /\ carrier.owner = session /\ ~carrier.stopped
@@ -288,14 +287,6 @@ Respawn ==
     /\ body' = session
     /\ moves' = moves + 1
     /\ UNCHANGED <<alive, carrier, online, session, left, sent, row, saved, heard, hopping, hopped, hopFrom, reports, forked, budget, send>>
-
-\* SE-2936: the spawn point preview of a carrier simulated elsewhere moves the dead client to the carrier's owner.
-PreviewSwitch ==
-    /\ online /\ body = Gone /\ session \in Alive
-    /\ carrier.owner \in Alive /\ carrier.owner # session /\ ~carrier.stopped
-    /\ session' = carrier.owner
-    /\ sent' = [n \in Nodes |-> FALSE]
-    /\ UNCHANGED <<alive, carrier, body, mode, moves, online, left, row, saved, heard, hopping, hopped, hopFrom, reports, forked, budget, send>>
 
 \* A respawn at the medical room of an offline carrier summons it to the player's node.
 Summon ==
@@ -485,7 +476,7 @@ Next ==
     \/ Arrive \/ KeepBody
     \/ Stop \/ Start \/ Resume \/ Withdraw \/ Unload
     \/ \E n \in Nodes : Load(n) \/ Crash(n) \/ Report(n) \/ Hear(n)
-    \/ Board \/ HopStart \/ HopDone \/ HopFail \/ LeaveCarrier \/ Die \/ Respawn \/ PreviewSwitch \/ Summon
+    \/ Board \/ HopStart \/ HopDone \/ HopFail \/ LeaveCarrier \/ Die \/ Respawn \/ Summon
     \/ RegOnReport \/ LoseReport
     \/ Join \/ Logoff \/ Switch \/ Bodyless
 

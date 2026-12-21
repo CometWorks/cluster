@@ -70,33 +70,6 @@ public static class ClusterSeams
     /// </summary>
     public static volatile Func<bool> AccountingClockHeld;
 
-    /// <summary>
-    /// SE-1124: runs on the control server's request thread before a switch target executes a respawn or a spawn preview
-    /// (/cluster/respawn-execute), outside the game thread. A bench can split the medbay's partition here, between the
-    /// Gateway's ownership check and the target's, or throw to have the target refuse the switch.
-    /// </summary>
-    public static volatile Action<ClusterRespawnExecution> BeforeRespawnExecute;
-
-    /// <summary>
-    /// SE-1189: runs on the source node's worker before it asks the Gateway to switch a dead client for a spawn preview,
-    /// after the client's view was detached. A bench can hold the request here while the medbay's partition is split away,
-    /// or throw to stand for a Gateway that refuses the switch before it moves the client's backend.
-    /// </summary>
-    public static volatile Action<ClusterRespawnExecution> BeforeSwitchPost;
-
-    /// <summary>
-    /// SE-1199: asked on the game thread before a node takes back a client whose switch failed, with the switch's operation
-    /// id. A reason returned here fails that restore, so a bench can reach the last resort that ends the client's session.
-    /// </summary>
-    public static volatile Func<Guid, string> RestoreFault;
-
-    /// <summary>
-    /// SE-1201: answers true for a client whose spawn preview switch the source skips (logged skipped=bench), so a lane
-    /// can keep an unspawned client on the node it routed it to without taking it through the switch at all. Read on
-    /// the game thread each time the client's medical screen previews a remote spawn point.
-    /// </summary>
-    public static volatile Func<ulong, bool> HoldPreviewSwitch;
-
     private static volatile Action m_servicesInstalled;
     private static volatile bool m_servicesWereInstalled;
 

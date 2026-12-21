@@ -91,12 +91,9 @@ public static class RespawnRegistryService
     private static readonly Dictionary<Guid, double> m_refusedSince = new();
     private static readonly Dictionary<Guid, double> m_unitWaitSince = new();
 
-    // SE-1124: clients whose switch failed after this node emptied their view, waiting to be taken in again.
+    // SE-1124: clients whose pod switch failed after this node emptied their view, waiting to be taken in again.
     private static readonly List<Restore> m_restores = new();
     private const double RestoreDeadlineMilliseconds = 20000;
-
-    // A medbay respawn whose switch failed this often is answered as refused instead of retried.
-    private const int MaxSwitchFailures = 3;
 
     public static IReadOnlyList<ClusterRespawnPoint> Points
     {
@@ -217,7 +214,6 @@ public static class RespawnRegistryService
         // SE-2911: a medical room of a unit this node simulates. It is in no partition, so vanilla answers it here.
         if (UnitRespawns.SimulatedUnitOf(msg.RespawnEntityId) != 0)
             return true;
-        bool remote = false;
         Guid operationId = Guid.NewGuid();
         // SE-2193: the arbitration is a World Authority round trip. The request goes to the pending queue at once, whose
         // worker arbitrates and completes it like a respawn whose first arbitration failed; the client keeps its spinner.
@@ -252,48 +248,21 @@ public static class RespawnRegistryService
                 operationId
             );
             Console.WriteLine(
-                $"[ClusterPlugin] respawn route operation={operationId:D} target={decision.Origin} partition={decision.PartitionId} generation={decision.Generation}"
+                $"[ClusterPlugin] respawn route operation={operationId:D} target={decision.Origin}"
             );
             if (decision.Origin == Node)
                 return true;
-            if (UnitRespawns.IsUnitOrigin(decision.Origin))
-            {
-                // SE-2911: the unit is elsewhere or offline. The pending retry summons it and respawns once it is here.
-                QueuePendingRespawn(operationId, userId, msg);
-                lock (Sync)
-                    m_nextPendingAttempt = 0;
-                return false;
-            }
-            // T-0350: the switch is a 30 s registry request on the game thread, made after the client's view is
-            // detached. While the registry is unreachable fail BEFORE the dispatch: the request stays pending
-            // (below) and completes once the registry answers, instead of the wait and the disconnect.
-            if (ClusterRuntime.RegistryUnreachable)
-                throw new InvalidOperationException(
-                    "Registry unreachable: respawn switch not attempted"
-                );
-            remote = true;
-            FinishRemoteRespawn(
-                operationId,
-                userId,
-                msg.PlayerSerialId,
-                player.Identity.IdentityId,
-                decision,
-                msg.JoinGame,
-                msg.ModelName,
-                msg.Color.PackedValue
-            );
+            // SE-2911: the unit is elsewhere or offline. The pending retry summons it and respawns once it is here.
+            QueuePendingRespawn(operationId, userId, msg);
+            lock (Sync)
+                m_nextPendingAttempt = 0;
             return false;
         }
         catch (Exception exception)
         {
-            // Post-dispatch failures already disconnected the client inside FinishRemoteRespawn; the message
-            // stays consumed. A PRE-dispatch failure (the arbitration could not run - a World Authority outage)
-            // must not fall through to the vanilla refusal: the stock medical screen never recovers from a
-            // refused medbay respawn (m_respawning is never reset), so this node keeps the request pending and
-            // completes it itself once arbitration works again. Nothing was spawned and nothing was detached,
-            // so the retry is safe and the client just keeps waiting on its spinner until the spawn arrives.
-            if (remote)
-                return false;
+            // The arbitration could not run (a World Authority outage). That must not fall through to the vanilla
+            // refusal: the stock medical screen never recovers from a refused medbay respawn (m_respawning is never
+            // reset), so this node keeps the request pending and completes it itself once arbitration works again.
             Console.WriteLine(
                 "[ClusterPlugin] remote respawn failed: " + SecretRedactor.Redact(exception.Message)
             );
@@ -377,12 +346,12 @@ public static class RespawnRegistryService
                 $"[ClusterPlugin] pod route operation={operationId:D} target={placement.Node} ship={msg.RespawnShipId}"
             );
             remote = true;
-            FinishRemoteRespawn(
+            FinishPodRespawn(
                 operationId,
                 userId,
                 msg.PlayerSerialId,
                 player.Identity.IdentityId,
-                new ClusterRespawnDecision(0, 0, placement.Node, 0, 0),
+                placement.Node,
                 msg.JoinGame,
                 msg.ModelName,
                 msg.Color.PackedValue,
@@ -393,7 +362,7 @@ public static class RespawnRegistryService
         }
         catch (Exception exception)
         {
-            // Post-dispatch failures already disconnected the client inside FinishRemoteRespawn; the
+            // Post-dispatch failures already restored the client inside FinishPodRespawn; the
             // message stays consumed. Pre-dispatch failures spawn the pod locally like vanilla would.
             if (remote)
                 return false;
@@ -485,12 +454,12 @@ public static class RespawnRegistryService
                         Console.WriteLine(
                             $"[ClusterPlugin] pod route operation={operationId:D} target={target} ship={msg.RespawnShipId}"
                         );
-                        FinishRemoteRespawn(
+                        FinishPodRespawn(
                             operationId,
                             userId,
                             msg.PlayerSerialId,
                             identityId,
-                            new ClusterRespawnDecision(0, 0, target, 0, 0),
+                            target,
                             msg.JoinGame,
                             msg.ModelName,
                             msg.Color.PackedValue,
@@ -514,37 +483,35 @@ public static class RespawnRegistryService
 
     private sealed record PodPlacement(string Node);
 
-    private static void FinishRemoteRespawn(
+    /// <summary>
+    /// WA-6: switches the client to <paramref name="target"/>, the node the Gateway placed the pod on, which spawns it.
+    /// The client keeps its loaded world across the backend switch, so the destination node adopts its replication
+    /// view instead of replaying a join. Everything this node streamed belongs to this node, so the view is emptied
+    /// here and the destination re-streams its own copy plus the newly spawned pod. Game thread.
+    /// </summary>
+    private static void FinishPodRespawn(
         Guid operationId,
         ulong userId,
         int serialId,
         long identityId,
-        ClusterRespawnDecision decision,
+        string target,
         bool joinGame,
         string modelName,
         uint packedColor,
-        string respawnShipId = null,
-        bool newIdentity = false,
-        int failures = 0
+        string respawnShipId,
+        bool newIdentity
     )
     {
         string clientState = null;
         try
         {
-            // The client keeps its loaded world across the backend switch, so the destination node has to adopt its
-            // replication view instead of replaying a join. Everything this node streamed belongs to this node, so the
-            // view is emptied here and the destination re-streams its own copy plus the newly respawned character.
             clientState = ClusterControlServer.DetachClientView(userId);
             var request = new ClusterRespawnExecution(
                 operationId,
                 userId,
                 serialId,
                 identityId,
-                decision.RespawnEntityId,
-                decision.GridEntityId,
-                decision.Origin,
-                decision.PartitionId,
-                decision.Generation,
+                target,
                 joinGame,
                 modelName,
                 packedColor,
@@ -570,12 +537,6 @@ public static class RespawnRegistryService
                             userId,
                             serialId,
                             identityId,
-                            decision,
-                            joinGame,
-                            modelName,
-                            packedColor,
-                            respawnShipId,
-                            failures,
                             detached
                         );
                     }
@@ -586,20 +547,7 @@ public static class RespawnRegistryService
         }
         catch (Exception exception)
         {
-            SwitchFailed(
-                exception,
-                operationId,
-                userId,
-                serialId,
-                identityId,
-                decision,
-                joinGame,
-                modelName,
-                packedColor,
-                respawnShipId,
-                failures,
-                clientState
-            );
+            SwitchFailed(exception, operationId, userId, serialId, identityId, clientState);
             throw;
         }
     }
@@ -618,168 +566,26 @@ public static class RespawnRegistryService
         ulong userId,
         int serialId,
         long identityId,
-        ClusterRespawnDecision decision,
-        bool joinGame,
-        string modelName,
-        uint packedColor,
-        string respawnShipId,
-        int failures,
         string clientState
     )
     {
-        {
-            Console.WriteLine(
-                "[ClusterPlugin] remote respawn failed: " + SecretRedactor.Redact(exception.Message)
+        Console.WriteLine(
+            "[ClusterPlugin] remote respawn failed: " + SecretRedactor.Redact(exception.Message)
+        );
+        // The client's view was already emptied here. It comes back here (the Gateway rolls the switch back), so this
+        // node takes it in again and answers the pod respawn as refused.
+        if (clientState != null)
+            RestoreClient(
+                new Restore(
+                    operationId,
+                    userId,
+                    serialId,
+                    identityId,
+                    clientState,
+                    ClusterRuntime.LocalMilliseconds + RestoreDeadlineMilliseconds
+                )
             );
-            // The client's view was already emptied here. It comes back here (the Gateway rolls the switch back), so
-            // this node takes it in again; a medbay respawn is then retried from the pending queue.
-            if (clientState != null)
-                RestoreClient(
-                    new Restore(
-                        operationId,
-                        userId,
-                        serialId,
-                        identityId,
-                        clientState,
-                        ClusterRuntime.LocalMilliseconds + RestoreDeadlineMilliseconds,
-                        string.IsNullOrEmpty(respawnShipId)
-                            ? new PendingRespawn(
-                                operationId,
-                                userId,
-                                serialId,
-                                decision.RespawnEntityId,
-                                joinGame,
-                                modelName,
-                                packedColor,
-                                ClusterRuntime.LocalMilliseconds + PendingDeadlineMilliseconds,
-                                failures + 1
-                            )
-                            : null,
-                        !string.IsNullOrEmpty(respawnShipId)
-                    )
-                );
-        }
     }
-
-    /// <summary>
-    /// SE1-0122: moves a dead client to the node holding the spawn point it previews, so that node streams it the
-    /// grid (see RemotePullService.Preview). The same Gateway switch as a cross-node respawn, minus the respawn: the
-    /// client keeps its loaded world, this node hands its emptied view over, and the medbay's node adopts it,
-    /// creates the player and replays the preview request. The client's later respawn at that medbay is then a
-    /// local one. Never blocks the game thread: the checks and the detach run there, the switch on a worker.
-    /// </summary>
-    internal static void SwitchForPreview(
-        ulong userId,
-        long medicalRoomId,
-        ClusterRespawnPoint point
-    )
-    {
-        MySandboxGame.Static?.Invoke(
-            () =>
-            {
-                Guid operationId = Guid.NewGuid();
-                string clientState = null;
-                long identityId = 0;
-                ClusterRespawnExecution request;
-                try
-                {
-                    MyPlayer player = MySession.Static?.Players.GetPlayerById(
-                        new MyPlayer.PlayerId(userId, 0)
-                    );
-                    // #1287: "client-detached" - a cross-node respawn already detached the view and is switching the client
-                    // away; it stays connected here until the Gateway moves it, so HasClient alone still says yes.
-                    string refusal =
-                        player?.Identity == null ? "no-player"
-                        : player.Character is { IsDead: false } ? "alive"
-                        : !ReplicationServerPatch.HasClient(userId) ? "client-absent"
-                        : !ReplicationServerPatch.IsClientReady(userId) ? "client-detached"
-                        : MyEntities.EntityExists(point.GridEntityId) ? "grid-local"
-                        : HasPendingRespawn(userId) ? "respawn-pending"
-                        : ClusterRuntime.RegistryUnreachable ? "registry-unreachable"
-                        : ClusterSeams.HoldPreviewSwitch?.Invoke(userId) == true ? "bench"
-                        : null;
-                    if (refusal != null)
-                    {
-                        Console.WriteLine(
-                            $"[ClusterPlugin] spawn preview switch operation={operationId:D} user={userId} skipped={refusal}"
-                        );
-                        return;
-                    }
-                    identityId = player.Identity.IdentityId;
-                    clientState = ClusterControlServer.DetachClientView(userId);
-                    request = new ClusterRespawnExecution(
-                        operationId,
-                        userId,
-                        0,
-                        identityId,
-                        medicalRoomId,
-                        point.GridEntityId,
-                        point.Origin,
-                        point.PartitionId,
-                        point.Generation,
-                        false,
-                        null,
-                        0,
-                        clientState,
-                        Preview: true
-                    );
-                }
-                catch (Exception exception)
-                {
-                    // #1287: an exception out of a game-thread Invoke ends the game loop, and the node quit with every client on it.
-                    Console.WriteLine(
-                        $"[ClusterPlugin] spawn preview switch operation={operationId:D} user={userId} failed before the switch: "
-                            + SecretRedactor.Redact(exception.Message)
-                    );
-                    if (clientState != null)
-                        RestoreClient(PreviewRestore(operationId, userId, identityId, clientState));
-                    return;
-                }
-                Console.WriteLine(
-                    $"[ClusterPlugin] spawn preview switch operation={operationId:D} user={userId} target={point.Origin} partition={point.PartitionId}"
-                );
-                Task.Run(() =>
-                {
-                    try
-                    {
-                        ClusterSeams.BeforeSwitchPost?.Invoke(request);
-                        ClusterRespawnExecutionResult result = PostSwitch(request);
-                        Console.WriteLine(
-                            $"[ClusterPlugin] spawn preview switch operation={operationId:D} success={result.Success}"
-                        );
-                    }
-                    catch (Exception exception)
-                    {
-                        // SE-1124: the Gateway rolled the client back here. It is still in its world on the medical screen, so
-                        // this node takes it in again; disconnecting it stranded a Steam client "Paused".
-                        Console.WriteLine(
-                            $"[ClusterPlugin] spawn preview switch operation={operationId:D} failed: "
-                                + SecretRedactor.Redact(exception.Message)
-                        );
-                        RestoreClient(PreviewRestore(operationId, userId, identityId, clientState));
-                    }
-                });
-            },
-            "ClusterPlugin spawn preview switch"
-        );
-    }
-
-    private static Restore PreviewRestore(
-        Guid operationId,
-        ulong userId,
-        long identityId,
-        string clientState
-    ) =>
-        new Restore(
-            operationId,
-            userId,
-            0,
-            identityId,
-            clientState,
-            ClusterRuntime.LocalMilliseconds + RestoreDeadlineMilliseconds,
-            null,
-            false
-        );
 
     private static void RestoreClient(Restore restore)
     {
@@ -812,8 +618,6 @@ public static class RespawnRegistryService
             string notReady;
             try
             {
-                if (ClusterSeams.RestoreFault?.Invoke(restore.OperationId) is { } fault)
-                    throw new InvalidOperationException(fault);
                 bool ready = ReplicationServerPatch.IsClientReady(restore.UserId);
                 // The planet sectors went with the view; adoption needs an empty sector set.
                 if (!ready)
@@ -854,33 +658,13 @@ public static class RespawnRegistryService
                 continue;
             }
             Console.WriteLine(
-                $"[ClusterPlugin] spawn switch restored operation={restore.OperationId:D} user={restore.UserId}"
-                    + (
-                        restore.Retry != null ? $" failures={restore.Retry.Failures}"
-                        : restore.Pod ? " pod"
-                        : " preview"
-                    )
+                $"[ClusterPlugin] spawn switch restored operation={restore.OperationId:D} user={restore.UserId} pod"
             );
-            if (restore.Retry != null && restore.Retry.Failures < MaxSwitchFailures)
-            {
-                lock (Sync)
-                {
-                    m_pendingRespawns.RemoveAll(x =>
-                        x.UserId == restore.UserId && x.SerialId == restore.SerialId
-                    );
-                    m_pendingRespawns.Add(restore.Retry);
-                }
-                Console.WriteLine(
-                    $"[ClusterPlugin] respawn pending queued operation={restore.OperationId:D} user={restore.UserId}"
-                        + $" respawn={restore.Retry.RespawnEntityId} after failed switch"
-                );
-            }
-            else if (restore.Retry != null || restore.Pod)
-                MyMultiplayer.RaiseStaticEvent(
-                    (IMyEventOwner s) => MyPlayerCollection.OnRespawnRequestFailure,
-                    restore.SerialId,
-                    new EndpointId(restore.UserId)
-                );
+            MyMultiplayer.RaiseStaticEvent(
+                (IMyEventOwner s) => MyPlayerCollection.OnRespawnRequestFailure,
+                restore.SerialId,
+                new EndpointId(restore.UserId)
+            );
         }
     }
 
@@ -923,12 +707,6 @@ public static class RespawnRegistryService
                 );
             }
         });
-    }
-
-    private static bool HasPendingRespawn(ulong userId)
-    {
-        lock (Sync)
-            return m_pendingRespawns.Any(x => x.UserId == userId);
     }
 
     private static ClusterRespawnExecutionResult PostSwitch(ClusterRespawnExecution request)
@@ -1068,7 +846,7 @@ public static class RespawnRegistryService
                     Guid.NewGuid()
                 );
                 Console.WriteLine(
-                    $"[ClusterPlugin] respawn pending arbitrated operation={pending.OperationId:D} target={decision.Origin} partition={decision.PartitionId} generation={decision.Generation}"
+                    $"[ClusterPlugin] respawn pending arbitrated operation={pending.OperationId:D} target={decision.Origin}"
                 );
                 lock (Sync)
                     m_refusedSince.Remove(pending.OperationId);
@@ -1080,10 +858,10 @@ public static class RespawnRegistryService
                     );
                     return;
                 }
-                // T-0350: a remote completion ends in the registry switch on the game thread; stay pending while it cannot answer.
-                if (decision.Origin != Node && ClusterRuntime.RegistryUnreachable)
+                // SE-2946: a point on another node and on no unit has no way here; it counts as a refusal.
+                if (decision.Origin != Node)
                     throw new InvalidOperationException(
-                        "Registry unreachable: respawn switch not attempted"
+                        $"Respawn point {pending.RespawnEntityId} is on {decision.Origin}, on no unit"
                     );
                 lock (Sync)
                     Forget(pending);
@@ -1100,25 +878,7 @@ public static class RespawnRegistryService
                                 )
                             )
                                 return;
-                            if (decision.Origin == Node)
-                                RespawnHere(pending, "local");
-                            else
-                            {
-                                FinishRemoteRespawn(
-                                    pending.OperationId,
-                                    pending.UserId,
-                                    pending.SerialId,
-                                    identityId,
-                                    decision,
-                                    pending.JoinGame,
-                                    pending.ModelName,
-                                    pending.PackedColor,
-                                    failures: pending.Failures
-                                );
-                                Console.WriteLine(
-                                    $"[ClusterPlugin] respawn pending completed operation={pending.OperationId:D} target={decision.Origin}"
-                                );
-                            }
+                            RespawnHere(pending, "local");
                         }
                         catch (Exception exception)
                         {
@@ -1286,9 +1046,12 @@ public static class RespawnRegistryService
         );
     }
 
+    /// <summary>
+    /// WA-6: spawns the pod of a client the Gateway switched here (/cluster/respawn-execute). SE-2946: only a respawn ship
+    /// switches nodes; a medbay respawn summons its unit instead (UnitRespawns), so a medbay execution is refused.
+    /// </summary>
     public static ClusterRespawnExecutionResult ExecuteExactRespawn(ClusterRespawnExecution request)
     {
-        bool pod = !string.IsNullOrEmpty(request?.RespawnShipId);
         if (
             request == null
             || request.OperationId == Guid.Empty
@@ -1297,14 +1060,8 @@ public static class RespawnRegistryService
             || request.IdentityId <= 0
             || request.Origin != Node
             || request.ModelName?.Length > 256
-            || request.RespawnShipId?.Length > 256
-            || !pod
-                && (
-                    request.RespawnEntityId <= 0
-                    || request.GridEntityId <= 0
-                    || request.PartitionId == 0
-                    || request.Generation == 0
-                )
+            || string.IsNullOrEmpty(request.RespawnShipId)
+            || request.RespawnShipId.Length > 256
         )
             throw new InvalidOperationException("Invalid remote respawn execution");
         if (Executions.TryGetValue(request.OperationId, out var executed))
@@ -1312,21 +1069,6 @@ public static class RespawnRegistryService
             if (executed.Request != request)
                 throw new InvalidOperationException("Respawn operation payload changed");
             return executed.Result;
-        }
-        // A pod has no medbay anchor: it spawns here and the unit placement takes it from there; there is no
-        // pre-existing ownership to validate.
-        if (!pod)
-        {
-            string refusal = MedbayRefusal(request);
-            if (refusal == "partition-moving")
-            {
-                Console.WriteLine(
-                    $"[ClusterPlugin] respawn execute operation={request.OperationId:D} ready=false reason={refusal}"
-                );
-                return new ClusterRespawnExecutionResult(false, false, 0);
-            }
-            if (refusal != null)
-                throw new InvalidOperationException("Respawn point unavailable: " + refusal);
         }
         var playerId = new MyPlayer.PlayerId(request.UserId, request.SerialId);
         string notReady = AdoptSwitchedClient(
@@ -1344,43 +1086,19 @@ public static class RespawnRegistryService
             );
             return new ClusterRespawnExecutionResult(false, false, 0);
         }
-        if (request.Preview)
-        {
-            // SE1-0122: the client is here to watch the medbay, not to respawn yet. Replay the preview request its
-            // screen sent to the node it came from; its respawn click comes here and spawns locally.
-            bool granted =
-                (
-                    MyMultiplayer.Static?.ReplicationLayer as MyReplicationServer
-                )?.RequestSpawnPreviewForClient(
-                    request.GridEntityId,
-                    request.RespawnEntityId,
-                    new Endpoint(new EndpointId(request.UserId), 0)
-                ) == true;
-            Console.WriteLine(
-                $"[ClusterPlugin] respawn execute operation={request.OperationId:D} preview granted={granted}"
-            );
-            var previewed = new ClusterRespawnExecutionResult(true, true, 0);
-            Remember(request, previewed);
-            return previewed;
-        }
         if (!InvokedOperations.Contains(request.OperationId))
         {
             Console.WriteLine(
-                $"[ClusterPlugin] respawn execute operation={request.OperationId:D}"
-                    + (
-                        pod
-                            ? $" invoking-ship={request.RespawnShipId}"
-                            : $" invoking={request.RespawnEntityId}"
-                    )
+                $"[ClusterPlugin] respawn execute operation={request.OperationId:D} invoking-ship={request.RespawnShipId}"
             );
             using (
                 MyEventContext.Set(new EndpointId(request.UserId), null, isInvokedLocally: false)
             )
                 MyPlayerCollection.OnRespawnRequest(
                     request.JoinGame,
-                    pod && request.NewIdentity,
-                    pod ? 0 : request.RespawnEntityId,
-                    pod ? request.RespawnShipId : null,
+                    request.NewIdentity,
+                    0,
+                    request.RespawnShipId,
                     null,
                     null,
                     null,
@@ -1400,11 +1118,11 @@ public static class RespawnRegistryService
         Console.WriteLine(
             $"[ClusterPlugin] respawn execute operation={request.OperationId:D} invoked=true controlled={controlledEntity}"
         );
-        if (pod && controlledEntity == 0)
+        if (controlledEntity == 0)
         {
-            // The pod prefab spawns asynchronously over later frames - unlike a medbay respawn there is
-            // no character to report yet. Not ready rather than failed: the Gateway keeps polling and the
-            // invoke guard above makes those polls pure controlled-entity checks, never a second pod.
+            // The pod prefab spawns asynchronously over later frames, so there is no character to report yet. Not
+            // ready rather than failed: the Gateway keeps polling and the invoke guard above makes those polls pure
+            // controlled-entity checks, never a second pod.
             Console.WriteLine(
                 $"[ClusterPlugin] respawn execute operation={request.OperationId:D} ready=false reason=pod-spawn-pending"
             );
@@ -1412,23 +1130,12 @@ public static class RespawnRegistryService
         }
         var result = new ClusterRespawnExecutionResult(
             true,
-            player?.Identity?.IsDead == false && controlledEntity > 0,
+            player?.Identity?.IsDead == false,
             controlledEntity
         );
         Remember(request, result);
         return result;
     }
-
-    /// <summary>
-    /// SE-1124: why this node will not execute at the medbay's grid, or null when it holds the grid. SE-2946: a medbay
-    /// grid was held here by an owned partition, and no node owns one any more: a unit's medbay respawns through
-    /// UnitRespawns. "partition-moving" while the grid is here, so the Gateway's ready loop asks again instead of
-    /// failing the switch.
-    /// </summary>
-    private static string MedbayRefusal(ClusterRespawnExecution request) =>
-        request.GridEntityId == AdminSafeZones.LobbyRespawnGrid ? "lobby-grid"
-        : MyEntities.EntityExists(request.GridEntityId) ? "partition-moving"
-        : "grid-absent";
 
     /// <summary>
     /// Gives a client that the Gateway switched to this node without a join handshake its replication view and its
@@ -1963,20 +1670,16 @@ public static class RespawnRegistryService
         bool JoinGame,
         string ModelName,
         uint PackedColor,
-        double Deadline,
-        int Failures = 0
+        double Deadline
     );
 
-    /// <summary>A client to take in again after a failed switch: <see cref="Retry"/> requeues a medbay respawn, a pod's
-    /// failure is answered as a refused respawn, and a preview needs nothing more.</summary>
+    /// <summary>A client to take in again after a failed pod switch; its respawn is answered as refused.</summary>
     private sealed record Restore(
         Guid OperationId,
         ulong UserId,
         int SerialId,
         long IdentityId,
         string ClientState,
-        double Deadline,
-        PendingRespawn Retry,
-        bool Pod
+        double Deadline
     );
 }

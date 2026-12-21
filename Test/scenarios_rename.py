@@ -90,7 +90,7 @@ def _check_client1_sees(bench, api1, api2, label: str, old: str, new: str) -> No
 def _login(bench, node: str, name: str):
     api = start_second_client(bench, route_node=node, name=name)
     row = wait_until(lambda: _row(bench, CLIENT2_ID, name), 120, f"client 2 listed as {name!r}")
-    # A respawn preview switch moves a client within about 5 s of its login.
+    # Nothing may move the client after its login.
     moved = _poll(lambda: (lambda r: r if r is None or r.get("node") != node else None)(_row(bench, CLIENT2_ID, name)), 15)
     _require(bench, f"SETUP: client 2 stayed on {node} as {name!r}", moved is None, json.dumps(moved))
     bench.record(f"client2-{name}", row)
@@ -111,10 +111,8 @@ def p2_rejoin_rename(bench) -> None:
     bench.cluster.config.node_env["CLUSTER_MIRROR_GRACE"] = "3600"
     api1 = _join(bench)
     bench.cluster.post("/automatic/pause")
-    # Client 2 never spawns: its respawn screen previews the medbay on node-1 and switches it there within seconds,
-    # which hands client 1 vanilla's own join and leave messages. Node-1 refuses those switches (SE-1124's knob, as
-    # in P2-PRS-04), so client 2 stays on node-2 and client 1 sees it only through node-1's remote player mirror.
-    bench.record("preview-refusal", bench.cluster.node("node-1", "/respawn-execute-fault?mode=refuse&count=1000", "POST"))
+    # Client 2 never spawns and stays on node-2: a spawn preview summons the medbay's unit instead of switching the
+    # client (SE-2946), so client 1 sees it only through node-1's remote player mirror.
     old, new, third = "[B] SE1372Old", "SE1372New", "SE1372Third"
 
     _, row = _login(bench, "node-2", old)

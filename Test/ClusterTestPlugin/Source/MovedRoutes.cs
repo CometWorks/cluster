@@ -331,51 +331,6 @@ internal static class MovedRoutes
                 return;
             }
         );
-        // #1287: a cross-node respawn detaches a dead client's view, and a spawn preview queued for the same client runs
-        // a frame later. Detach the view here, queue the preview, then disconnect the client as the switch would move it.
-        TestRoutes.Add(
-            "POST",
-            "/respawn-test-preview-race",
-            (context, path) =>
-            {
-                ulong userId = ulong.Parse(
-                    context.Request.QueryString["userId"]
-                        ?? throw new ArgumentException("Missing userId query parameter"),
-                    CultureInfo.InvariantCulture
-                );
-                long respawnEntityId = long.Parse(
-                    context.Request.QueryString["respawnEntityId"]
-                        ?? throw new ArgumentException("Missing respawnEntityId query parameter"),
-                    CultureInfo.InvariantCulture
-                );
-                string result = Invoke(() =>
-                {
-                    ClusterRespawnPoint point =
-                        RespawnRegistryService.Points.FirstOrDefault(x =>
-                            x.RespawnEntityId == respawnEntityId
-                        )
-                        ?? throw new InvalidOperationException(
-                            "Respawn point is not in this node's registry"
-                        );
-                    DetachClientView(userId);
-                    RespawnRegistryService.SwitchForPreview(userId, respawnEntityId, point);
-                    MySandboxGame.Static.Invoke(
-                        () => MyMultiplayer.Static?.DisconnectClient(userId),
-                        "ClusterTestPlugin preview race cleanup"
-                    );
-                    return JsonSerializer.Serialize(
-                        new
-                        {
-                            detached = true,
-                            origin = point.Origin,
-                            partition = point.PartitionId,
-                        }
-                    );
-                });
-                Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
-                return;
-            }
-        );
         TestRoutes.Add(
             "GET",
             "/respawn-test-player",

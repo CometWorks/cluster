@@ -232,29 +232,13 @@ public static class RemotePullService
                                 && MaySpawnAt(x, demand.Sender.Id.Value)
                             )
                     );
-                    // SE-2936: a unit's room has no partition to preview on another node. Summon the unit here
-                    // instead, like a respawn there does, and replay the demand once it is simulated here.
+                    // SE-2936: a unit's room is previewed where the client is. Summon the unit here, like a respawn
+                    // there does, and replay the demand once it is simulated here.
                     if (
                         point != null
                         && UnitRespawns.UnitOfOrigin(point.Origin) is var unit and not 0
                     )
                         UnitRespawns.Summon(unit);
-                    else if (point != null && point.Origin != Node)
-                    {
-                        await OnGame(
-                            demand,
-                            () =>
-                            {
-                                RespawnRegistryService.SwitchForPreview(
-                                    demand.Sender.Id.Value,
-                                    demand.Medical,
-                                    point
-                                );
-                                return true;
-                            }
-                        );
-                        return;
-                    }
                 }
                 else if (entry != null && OfflineUnitService.IsOffline(entry.Origin))
                 {

@@ -41,30 +41,24 @@ public sealed record ClusterRespawnDecision(
     uint Generation
 );
 
+/// <summary>
+/// WA-6: a pod respawn the Gateway switches to the node it placed the pod on (/registry/respawns/switch, then
+/// /cluster/respawn-execute there). NewIdentity carries vanilla's FirstSpawnDone semantics (the executing node
+/// recreates the identity through the same seams the local pod spawn uses). SE-2946: the medbay anchors and the
+/// preview flag are gone with the medbay switch; JSON ignores them from an older sender.
+/// </summary>
 public sealed record ClusterRespawnExecution(
     Guid OperationId,
     ulong UserId,
     int SerialId,
     long IdentityId,
-    long RespawnEntityId,
-    long GridEntityId,
     string Origin,
-    ulong PartitionId,
-    uint Generation,
     bool JoinGame,
     string ModelName,
     uint PackedColor,
     string ClientState,
-    // WA-6 pod placement: non-empty routes the execution through the vanilla respawn-SHIP path -
-    // no medbay anchors (RespawnEntityId/GridEntityId/PartitionId/Generation may be zero), the pod
-    // creates its own fresh partition on the executing node. NewIdentity carries vanilla's
-    // FirstSpawnDone semantics (the executing node recreates the identity through the same seams
-    // the local pod spawn uses). Both defaulted for wire compatibility.
-    string RespawnShipId = null,
-    bool NewIdentity = false,
-    // SE1-0122 spawn point preview: move the dead client to the node of the medbay it previews, adopt its view
-    // there and stream it the grid, but respawn nothing. JoinGame, ModelName and PackedColor are unused.
-    bool Preview = false
+    string RespawnShipId,
+    bool NewIdentity
 );
 
 public sealed record ClusterRespawnExecutionResult(
