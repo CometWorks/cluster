@@ -22,7 +22,8 @@ out of scope; they do not change who owns a unit.
 - [SE-2837](https://tasks.cometworks.se/tasks/SE-2837), the sections "Design decisions",
   "Tensions between the decisions", "The flip" and "Still open" as of 2026-12-18, and the decisions
   logged on the ticket on 2026-12-18 after this model's first runs.
-- The partition handover the unit flip replaces: `Models/Handover` and its README.
+- The partition handover the unit flip replaced: the Handover model, retired in SE-2946 (`Models/Handover` at
+  `f8be0742`).
 - Node leases and fencing: `Models/NodeLifecycle`, `Models/RegionLinkLoss`.
 
 Where the ticket leaves a step open, the model takes the reading named in the table below; the
@@ -90,7 +91,7 @@ variant constants keep the other readings checkable. The code follows the decide
 ## Code
 
 The Registry's side is `ClusterRegistry/UnitOwnership.cs` (`GatewayRegistry`, one owner row per unit in
-`RegistryState.Units`, written through like the partition rows), with a self-test section per action in
+`RegistryState.Units`, written through), with a self-test section per action in
 `ClusterRegistry/UnitOwnershipSelfTest.cs` (`dotnet run --project ClusterRegistry -- --self-test unit-...`). The
 node's side is `Shared/Cluster/UnitNodeState.cs`, checked by `Test/GhostGrids/GhostGridsChecks.csproj`. Messages travel
 in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `ClusterRegistry/DirectGateway.cs`).
@@ -149,8 +150,8 @@ Where the code differs from the model:
   applies `RegLost` to every row whose grant target or owner is lost, and `RegReassign` in the same pass. Both are
   idempotent: a cleared grant or a set probe is not changed again.
 - A node's role changes the grids it holds: `sim` simulates them, `stopped` holds the final state with the grids closed,
-  `shadow` and `ghost` hold copies that are never simulated. A unit's grids leave the partitions (`UnitService.IsUnitGrid`
-  in the partition census), so no partition save or recovery holds a second copy; the model has no partitions.
+  `shadow` and `ghost` hold copies that are never simulated. Since SE-2946 every grid is in a unit; before, a unit's
+  grids left the partitions (`UnitService.IsUnitGrid`), so no partition save or recovery held a second copy.
 - A node resumes a unit it owns only while it serves: the node's startup clean-up drops grids built before that, and
   `TickFlips` resumes the unit afterwards. A unit whose grids this node held live at its epoch and that are gone since
   (a player deleted them) is not brought back from a copy; the model has no deletion.
@@ -179,7 +180,7 @@ Where the code differs from the model:
 - A lost node does not come back. A restarted process has no memory of the unit, so it would join as
   a fresh ghost.
 - The Registry's writes are durable when made, and the Registry does not crash. Its restart and the
-  coalesced flush are `Models/ClusterPhases` and `Models/Handover`.
+  coalesced flush are in `Models/ClusterPhases`.
 - The heartbeat is abstracted into `Report` (the target's unit report) and `RegResend` (the
   Registry's answer when the owner does not report the unit).
 - Clients, the relay's input switch and the skipped link delay of sim time are left out; they do

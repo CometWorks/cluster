@@ -9,10 +9,10 @@ cannot clear it during recovery.
 | --- | --- |
 | `marker`, `phase` | `DirectGateway.PauseWorld`, `RenewPause`, `ReleaseWorld` in `ClusterRegistry/MaintenancePause.cs`. The file survives process loss. Each phase has a fresh acknowledgment ID. |
 | `Pause(n)`, `held`, `ack` | `Shared/Cluster/MaintenancePause.BeforeFrame`, `ClusterRuntime.RegistrationHeartbeat`, `GatewayRegistry.ObservePause` and `AllPaused`. A node represents a participating slot. Only a ready frame acknowledges. |
-| `content` | The slots `AllPaused` counts: the WA and every node with a partition row (`GatewayRegistry.HoldsPartitions`). SE-2830: a regular node without one is not waited for. |
-| `Idle`, `Loading`, `Load(n)`, `loaded` | Regular slots with no partition row at the request, like a hot spare a rotation just restarted, and those of them still loading the world. `BeforeFrame` holds the first ready frame of a node that has the request. |
-| `Claim(n)` | `GatewayRegistry.ClaimRecoveries` answers nothing to a node that `UncountedDuringPause` says the pause does not wait for, until it acknowledges. |
-| `Seed(n)` | `GatewayRegistry.ClaimPartition`, a startup claim, is not gated: the node got the pause ID with its registration, holds its first ready frame and is counted once it has the row. |
+| `content` | The slots `AllPaused` counts: the WA and every node that owns content. SE-2830: a regular node without any is not waited for. Until SE-2946 the code counted partition rows (`GatewayRegistry.HoldsPartitions`); with units only it has to count the unit rows a node owns. |
+| `Idle`, `Loading`, `Load(n)`, `loaded` | Regular slots that own nothing at the request, like a hot spare a rotation just restarted, and those of them still loading the world. `BeforeFrame` holds the first ready frame of a node that has the request. |
+| `Claim(n)` | A node the pause does not wait for (`UncountedDuringPause`) gets no content until it acknowledges. Until SE-2946 the gate was in `GatewayRegistry.ClaimRecoveries`; for units, placement stops during a pause (`DirectGateway.UnitControl`), and the reassignment of a lost node's units in `ReconcileUnits` must skip such a node too. |
+| `Seed(n)` | Content a node takes before its first ready frame is not gated: the node got the pause ID with its registration, holds its first ready frame and is counted once it owns the row. Until SE-2946 this was the startup claim `GatewayRegistry.ClaimPartition`. |
 | `Freeze` | `RunWorldAuthoritySwap` and `RunGatewaySwap` freeze global commands and call `RenewPause`, so every slot acknowledges again. |
 | `Block(n)`, `blocked` | A plugin on a held game thread sends a global command. `GlobalStateChannel.WaitThroughFreeze` waits until the thaw. |
 | `Stall(n)`, `drained` | `GatewayRegistry` stall detection drains a node whose game thread sends no new pulse. A blocked game thread still acknowledges from `MaintenancePause.WhileWaiting`, called from the wait. |
@@ -24,7 +24,7 @@ cannot clear it during recovery.
 
 `TypeOK` holds the variables' types. `Barrier` checks that every counted slot that runs frames has stopped
 before replacement. Without the gate in `Claim` it fails in `Idle` and `IdleGateway`: a node the pause did not wait
-for takes a partition after the cut and simulates it.
+for takes content after the cut and simulates it.
 `NoStallDrain` requires that a game thread blocked on a frozen command can still acknowledge: without
 `WhileWaiting` the model violated it, as the first mixed bench did when it drained both nodes. `NoBlindCut`
 forbids closing the old WA for a standby that died before it polled after the freeze: without the poll check
@@ -36,7 +36,7 @@ slot. `EventuallyResumes` assumes the Gateway eventually stays up, promotion suc
 participants keep exchanging heartbeats. The model abstracts the WA slot as held while its process is
 replaced. It omits network timing and storage errors, and models a stalled thread only as one that stops
 acknowledging.
-Handovers into an idle slot are left out: the Gateway refuses moves and pulls during a pause, and a held slot
+Flips into an idle slot are left out: placement makes no grants during a pause, and a held slot
 starts none. The Registry self-test covers stale reports, stall detection and the idle-slot rule with a simulated
 clock.
 NodeLifecycle covers leases, WaLedger covers command replay and OnlineRoll covers revisions.

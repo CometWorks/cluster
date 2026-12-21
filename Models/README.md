@@ -1,7 +1,7 @@
 # Models
 
 Formal models of the cluster's protocols, written in TLA+ and checked with TLC. A model describes a
-protocol: partitions, nodes, leases, generations, messages, saves. It has no entities, physics or
+protocol: units, nodes, leases, generations, messages, saves. It has no entities, physics or
 serialization. TLC then walks every reachable state of a small configuration (two or three nodes, one
 or two transfers, a few crashes) and reports the shortest sequence of steps that breaks a property.
 The rigs sample such sequences; TLC enumerates them.
@@ -13,7 +13,7 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | [NodeLifecycle](NodeLifecycle/README.md) | Node registration and epochs, heartbeats and leases, the lease sweep and a Registry stall, fencing of a node the Registry gave up on, close and drain, respawn |
 | [WaLedger](WaLedger/README.md) | The World Authority's banking ledger, store payments and contracts, with blocking and with asynchronous node commands, the ledger cost of safe-zone commands, and the offline rate broadcasts on its ordered link |
 | [ClusterPhases](ClusterPhases/README.md) | Cluster phases, warm and recovery start, graceful and emergency stop with the clean-shutdown marker, and a Gateway restart on the Registry's last flush |
-| [VoxelJournal](VoxelJournal/README.md) | Voxel edit ordering, base installation, compaction, crash recovery and partition import fences |
+| [VoxelJournal](VoxelJournal/README.md) | Voxel edit ordering, base installation, compaction, crash recovery and the voxel fence before a unit's grids load |
 | [RegionLinkLoss](RegionLinkLoss/README.md) | Multi-region link loss: the hold timers of the Registry, the relays and the Gateway, the return inside the window and the takeover from save copies |
 | [Maintenance](Maintenance/README.md) | Planned simulation pause, replacement, Gateway crash and verified resume |
 | [OnlineRoll](OnlineRoll/README.md) | The online roll of a managed deployment: rollback, confirm, the Gateway-only confirm, and the World Authority swap onto the warm standby against the revisions the Registry admits |

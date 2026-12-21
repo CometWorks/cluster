@@ -152,12 +152,12 @@ Where the documents and the code differ (the models follow the code):
   refund after a refused credit is not modeled. Transfers, account creation and removal, factions,
   identities, reputation, ship storage and respawn arbitration (WorldAuthority §11) are not modeled.
 - Goods are not modeled. Whether the inventory leg of a saga worked is a nondeterministic choice,
-  and a partition rollback changes nothing the money protocol reads.
+  and a unit that rolls back to its last save changes nothing the money protocol reads.
 - A command is handled, journaled and answered in one step. The orders the code allows in between
   (applied but not appended, appended but not answered) end in states the model has: not handled,
   or handled with the answer still to be taken.
 - A WA crash and the start of its replacement are one step. A fenced old WA that still runs is
-  Models 2's subject. The warm standby holds no lease, no generation and no state until it is
+  NodeLifecycle's subject. The warm standby holds no lease, no generation and no state until it is
   promoted, so it is not an actor: one WA at a time writes and serves the ledger, and a promotion is
   `WaSwap` (planned) or `WaCrash` (the lease lapsed).
 - A WA swap and a Gateway swap are one step each. Their freeze only delays commands; the commands
@@ -189,7 +189,7 @@ Where the documents and the code differ (the models follow the code):
   waits until the holder's journal reached the WA, and no new grant while a crashed holder's
   journal is not replayed.
 
-Non-goal: the goods-versus-money window of Persistence §8.3. A partition that rolls back keeps or
+Non-goal: the goods-versus-money window of Persistence §8.3. A unit that rolls back keeps or
 loses goods whose payment the WA kept; `txnId` idempotence protects against replay, not rollback.
 The models promise nothing there.
 
@@ -380,7 +380,7 @@ back once no settlement of it is admitted, in flight or unanswered there (`NodeR
 unanswered attempts the node refuses the activation and sends a `Withdraw`. If the WA handles the
 `Withdraw` first, the acceptance that arrives later stays, for a player whose node said no. The
 model's messages can be reordered freely; whether a frame can be delivered after one sent 10 s
-later is a question for the link model (Models 7). The reservation path has an expiry for this
+later is a question for the link model (RegionLinkLoss). The reservation path has an expiry for this
 (`contracts.reservationSeconds`), the non-player path has none.
 
 **By design: two acceptors in async mode.** `ContractsAsyncTwoAcceptors.cfg`, C1. SE-2201 answers
@@ -478,7 +478,7 @@ late credit gets the stored answer. Left out of the report: the rule for a payme
 the restart (it is the newer epoch's only when the report came after its legs).
 
 Left out: a payment none of whose legs reached the WA (nothing moved there; the trade sits in the
-dead node's partition, which goes back to its last save), and a goods move that a partition save
+dead node's unit, which goes back to its last save), and a goods move that a unit save
 kept although the WA refunded the reserve.
 
 ## Safe-zone replies

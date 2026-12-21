@@ -1,7 +1,7 @@
 ---------------------------- MODULE CharacterUnits ----------------------------
 (***************************************************************************)
-(* A player's character as a unit of its own (SE-2837, SE-2940): no       *)
-(* partition holds it. The body lives on one node: the node of the unit   *)
+(* A player's character as a unit of its own (SE-2837, SE-2940).         *)
+(* The body lives on one node: the node of the unit                       *)
 (* (the carrier) it sits in or stands on, or, alone, the node it is on.   *)
 (* The Registry keeps a character unit row per client and routes the      *)
 (* client's session by it. The carrier's flip carries the body to the     *)
