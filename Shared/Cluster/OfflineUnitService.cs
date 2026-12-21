@@ -73,7 +73,9 @@ internal static class OfflineUnitService
         string Usage,
         string SafeZones,
         string Antennas,
-        double[][] Spheres
+        double[][] Spheres,
+        string Npc = "[]",
+        string Encounters = "{}"
     );
 
     internal static bool IsUnitOrigin(string origin) =>
@@ -222,17 +224,39 @@ internal static class OfflineUnitService
                     };
                 })
                 .ToArray();
+            // SE-2941: the unit's NPC census rows and encounters, as an offline partition's row had them, so the census
+            // counts a unit's NPC grids and keeps their unvisited seconds and drop deadlines across flips and unloads.
             ledgers.Add(
                 new Ledger(
                     unit,
                     JsonSerializer.Serialize(usage),
                     JsonSerializer.Serialize(zones),
                     JsonSerializer.Serialize(antennas),
-                    spheres
+                    spheres,
+                    JsonSerializer.Serialize(NpcCensusService.Rows(list)),
+                    JsonSerializer.Serialize(EncounterDirectorService.DeadlinesIn(list))
                 )
             );
         }
         return ledgers;
+    }
+
+    /// <summary>What of the NPC rows doesn't change while the grids only move or wait: the ids, kinds and drop deadlines.
+    /// Unvisited seconds and positions go with the motion reports.</summary>
+    internal static string NpcShape(string npc)
+    {
+        using JsonDocument rows = JsonDocument.Parse(npc);
+        return string.Join(
+            ",",
+            rows.RootElement.EnumerateArray()
+                .Select(row =>
+                    row.GetProperty("id").GetInt64().ToString(CultureInfo.InvariantCulture)
+                    + ":"
+                    + row.GetProperty("k").GetString()
+                    + ":"
+                    + row.GetProperty("e").GetInt64().ToString(CultureInfo.InvariantCulture)
+                )
+        );
     }
 
     private static void Report()
@@ -274,9 +298,19 @@ internal static class OfflineUnitService
                         ).Select(x => x.AntennaEntityId)
                     )
                     + "|"
-                    + ledger.Spheres.Length;
+                    + ledger.Spheres.Length
+                    + "|"
+                    + ledger.Encounters
+                    + "|"
+                    + NpcShape(ledger.Npc);
                 string full =
-                    shape + "|" + ledger.Antennas + "|" + JsonSerializer.Serialize(ledger.Spheres);
+                    shape
+                    + "|"
+                    + ledger.Antennas
+                    + "|"
+                    + JsonSerializer.Serialize(ledger.Spheres)
+                    + "|"
+                    + ledger.Npc;
                 if (
                     !m_reported.TryGetValue(ledger.Unit, out var sent)
                     || sent.Shape != shape
@@ -300,6 +334,8 @@ internal static class OfflineUnitService
                         safeZones = x.Ledger.SafeZones,
                         antennas = x.Ledger.Antennas,
                         spheres = x.Ledger.Spheres,
+                        npc = JsonSerializer.Deserialize<JsonElement>(x.Ledger.Npc),
+                        encounters = JsonSerializer.Deserialize<JsonElement>(x.Ledger.Encounters),
                     })
                 );
                 using HttpResponseMessage response = Gateway

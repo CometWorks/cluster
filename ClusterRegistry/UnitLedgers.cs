@@ -29,6 +29,12 @@ internal sealed class UnitLedger
 
     /// <summary>[x, y, z, r] of each of its grids.</summary>
     public double[][] Spheres { get; set; } = [];
+
+    /// <summary>Its NPC census rows (every top-level grid but the players'), as a partition report carried them.</summary>
+    public NpcGrid[]? Npc { get; set; }
+
+    /// <summary>Its global encounters, id -> removal deadline (unix s, 0 = none).</summary>
+    public Dictionary<long, long>? Encounters { get; set; }
 }
 
 /// <summary>A node's report of one unit, and a row of the World Authority's read.</summary>
@@ -37,7 +43,9 @@ internal sealed record UnitLedgerReport(
     string? Usage,
     string? SafeZones,
     string? Antennas,
-    double[][]? Spheres
+    double[][]? Spheres,
+    NpcGrid[]? Npc = null,
+    Dictionary<long, long>? Encounters = null
 );
 
 internal sealed partial class GatewayRegistry
@@ -63,6 +71,8 @@ internal sealed partial class GatewayRegistry
                 && stored.Antennas == report.Antennas
                 && stored.Spheres.Length == spheres.Length
                 && stored.Spheres.Zip(spheres).All(x => x.First.SequenceEqual(x.Second))
+                && (stored.Npc ?? []).SequenceEqual(report.Npc ?? [])
+                && SameEncounters(stored.Encounters, report.Encounters)
             )
                 return false;
             _state.UnitLedgers[report.Unit] = new UnitLedger
@@ -73,11 +83,17 @@ internal sealed partial class GatewayRegistry
                 SafeZones = report.SafeZones,
                 Antennas = report.Antennas,
                 Spheres = spheres,
+                Npc = report.Npc is { Length: > 0 } ? report.Npc : null,
+                Encounters = report.Encounters is { Count: > 0 } ? report.Encounters : null,
             };
             Persist();
             return true;
         }
     }
+
+    private static bool SameEncounters(Dictionary<long, long>? a, Dictionary<long, long>? b) =>
+        (a?.Count ?? 0) == (b?.Count ?? 0)
+        && (a ?? []).All(x => b!.TryGetValue(x.Key, out long deadline) && deadline == x.Value);
 
     /// <summary>The ledgers of the offline units, for the World Authority. A ledger whose unit row is gone is dropped.</summary>
     internal UnitLedgerReport[] OfflineUnitLedgers()

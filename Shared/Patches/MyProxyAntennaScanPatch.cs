@@ -60,6 +60,10 @@ internal static class MyProxyAntennaScanPatch
     /// <summary>Enclosing spheres of this node's partitions, republished by PartitionManager.Evaluate.</summary>
     private static BoundingSphereD[] m_localSpheres = new BoundingSphereD[0];
 
+    /// <summary>SE-2941: the places of the units this node simulates, republished by AntennaGraphService every second.
+    /// A unit's grids are in no partition, so without these a node on units alone owned nothing here.</summary>
+    private static BoundingSphereD[] m_unitSpheres = new BoundingSphereD[0];
+
     /// <summary>
     /// The band edges and multipliers as of one frame - an immutable snapshot swapped by reference,
     /// the same trick <see cref="ClusterConfig"/> itself uses, so a reader sees one whole set of
@@ -96,10 +100,39 @@ internal static class MyProxyAntennaScanPatch
     internal static void PublishLocalSpheres(BoundingSphereD[] spheres) =>
         Volatile.Write(ref m_localSpheres, spheres ?? new BoundingSphereD[0]);
 
-    /// <summary>True when this node holds no partitions - the World Authority always, a dormant
+    /// <summary>SE-2941: the places of the units this node simulates. A node that has simulated a unit is a regular
+    /// node from then on, as one that took a partition offline is (T-0193), and keeps the throttle when empty.</summary>
+    internal static void PublishUnitSpheres(BoundingSphereD[] spheres)
+    {
+        spheres ??= new BoundingSphereD[0];
+        if (spheres.Length != 0)
+            KeepThrottleWhenEmpty = true;
+        Volatile.Write(ref m_unitSpheres, spheres);
+    }
+
+    /// <summary>True when this node holds no partitions and simulates no units - the World Authority always, a dormant
     /// hot spare while it waits. Such a node must not throttle: T-0140.</summary>
     internal static bool OwnsNothing =>
-        Volatile.Read(ref m_localSpheres).Length == 0 && !KeepThrottleWhenEmpty;
+        Volatile.Read(ref m_localSpheres).Length == 0
+        && Volatile.Read(ref m_unitSpheres).Length == 0
+        && !KeepThrottleWhenEmpty;
+
+    /// <summary>For the node's status: how many local content spheres the throttle and the co-location hide see.</summary>
+    internal static string Describe() =>
+        "antennaScan partitionSpheres="
+        + Volatile.Read(ref m_localSpheres).Length
+        + " unitSpheres="
+        + Volatile.Read(ref m_unitSpheres).Length
+        + " ownsNothing="
+        + OwnsNothing
+        + " near="
+        + Interlocked.Read(ref ScannedNear)
+        + " far="
+        + Interlocked.Read(ref ScannedFar)
+        + " distant="
+        + Interlocked.Read(ref ScannedDistant)
+        + " skipped="
+        + Interlocked.Read(ref Skipped);
 
     /// <summary>T-0193: set once this node has taken a partition offline. A regular node whose content all
     /// went offline is not a spare waiting to become joinable - it is an emptied node, and without the
@@ -111,6 +144,7 @@ internal static class MyProxyAntennaScanPatch
     {
         m_lastScan.Clear();
         Volatile.Write(ref m_localSpheres, new BoundingSphereD[0]);
+        Volatile.Write(ref m_unitSpheres, new BoundingSphereD[0]);
         Volatile.Write(ref m_bands, null);
         Volatile.Write(ref m_bandsFrame, long.MinValue);
         ScannedNear = ScannedFar = ScannedDistant = Skipped = 0;
@@ -136,9 +170,14 @@ internal static class MyProxyAntennaScanPatch
     }
 
     /// <summary>Metres from <paramref name="point"/> to the nearest local partition SURFACE, 0 inside one.</summary>
-    internal static double DistanceToLocalContent(Vector3D point)
+    internal static double DistanceToLocalContent(Vector3D point) =>
+        Math.Min(
+            DistanceTo(Volatile.Read(ref m_localSpheres), point),
+            DistanceTo(Volatile.Read(ref m_unitSpheres), point)
+        );
+
+    private static double DistanceTo(BoundingSphereD[] spheres, Vector3D point)
     {
-        BoundingSphereD[] spheres = Volatile.Read(ref m_localSpheres);
         // T-0140 ROOT CAUSE. This used to return PositiveInfinity here - "node owns nothing:
         // everything is distant" - and that is exactly backwards for the two roles that own
         // nothing. The WORLD AUTHORITY holds no partitions ever (measured: wa-1 reports

@@ -88,41 +88,100 @@ internal sealed partial class DirectGateway
     /// </summary>
     private NpcCensus? NpcCensusNow()
     {
-        if (_lastPartitionReports is not { } reports)
+        // SE-2941: with partitions off there is no report pass to wait for; the units are the whole census.
+        bool partitionsOn = _registry!.PartitionsEnabled();
+        var reports = _lastPartitionReports;
+        if (partitionsOn && reports == null)
             return null;
+        NpcCensus census;
         lock (_npcCensusLock)
         {
-            OfflineTable offline = _registry!.OfflinePartitions(_npcCensusOfflineRevision);
-            if (!offline.Unchanged)
+            if (partitionsOn)
             {
-                _npcCensusOfflineRows = offline.Partitions;
-                _npcCensusOfflineRevision = offline.Revision;
+                OfflineTable offline = _registry.OfflinePartitions(_npcCensusOfflineRevision);
+                if (!offline.Unchanged)
+                {
+                    _npcCensusOfflineRows = offline.Partitions;
+                    _npcCensusOfflineRevision = offline.Revision;
+                }
+                if (
+                    _npcCensus == null
+                    || !offline.Unchanged
+                    || _npcCensusReportsAt != reports!.Value.At
+                )
+                {
+                    NpcGrid[] grids = MergeNpcCensus(
+                        reports!.Value.Reports.Select(x => x.Report),
+                        _npcCensusOfflineRows,
+                        out int online,
+                        out int offlineNpc
+                    );
+                    var encounters = MergeEncounters(
+                        reports.Value.Reports.Select(x => x.Report),
+                        _npcCensusOfflineRows
+                    );
+                    _npcCensus = new NpcCensus(
+                        0,
+                        online,
+                        offlineNpc,
+                        grids,
+                        Encounters: encounters
+                    );
+                    _npcCensusReportsAt = reports.Value.At;
+                }
+                census = _npcCensus;
             }
-            if (_npcCensus == null || !offline.Unchanged || _npcCensusReportsAt != reports.At)
-            {
-                NpcGrid[] grids = MergeNpcCensus(
-                    reports.Reports.Select(x => x.Report),
-                    _npcCensusOfflineRows,
-                    out int online,
-                    out int offlineNpc
-                );
-                var encounters = MergeEncounters(
-                    reports.Reports.Select(x => x.Report),
-                    _npcCensusOfflineRows
-                );
-                _npcCensus = new NpcCensus(0, online, offlineNpc, grids, Encounters: encounters);
-                _npcCensusReportsAt = reports.At;
-            }
-            return _npcCensus with
-            {
-                BackupAt = _lastBackupAt == 0 ? null : Interlocked.Read(ref _lastBackupAt),
-                AgeSeconds = Math.Round(
-                    Math.Max(0, (DateTime.UtcNow - reports.At).TotalSeconds),
-                    1
-                ),
-            };
+            else
+                census = new NpcCensus(0, 0, 0, [], Encounters: []);
         }
+        // The units' rows are read on every poll: the Registry holds them, so there is no pass to merge.
+        (NpcGrid[] unitGrids, Dictionary<long, long> unitEncounters) = _registry.UnitNpcCensus();
+        census = WithUnits(census, unitGrids, unitEncounters);
+        return census with
+        {
+            BackupAt = _lastBackupAt == 0 ? null : Interlocked.Read(ref _lastBackupAt),
+            AgeSeconds =
+                reports == null || !partitionsOn
+                    ? 0
+                    : Math.Round(Math.Max(0, (DateTime.UtcNow - reports.Value.At).TotalSeconds), 1),
+        };
     }
+
+    /// <summary>SE-2941: the units' rows added to a census; a grid the partitions already have counts once.</summary>
+    internal static NpcCensus WithUnits(
+        NpcCensus census,
+        NpcGrid[] unitGrids,
+        Dictionary<long, long> unitEncounters
+    )
+    {
+        if (unitGrids.Length == 0 && unitEncounters.Count == 0)
+            return census;
+        HashSet<long> seen = [.. census.Grids.Select(x => x.Id)];
+        NpcGrid[] added = [.. unitGrids.Where(x => seen.Add(x.Id))];
+        Dictionary<long, long>? encounters = census.Encounters;
+        if (encounters != null)
+        {
+            encounters = new Dictionary<long, long>(encounters);
+            foreach ((long id, long deadline) in unitEncounters)
+                MergeEncounter(encounters, id, deadline);
+        }
+        return census with
+        {
+            Online = census.Online + added.Count(x => x.IsNpc && !x.Offline),
+            Offline = census.Offline + added.Count(x => x.IsNpc && x.Offline),
+            Grids = [.. census.Grids, .. added],
+            Encounters = encounters,
+        };
+    }
+
+    /// <summary>The earliest removal deadline of an encounter counts; 0 = none.</summary>
+    internal static void MergeEncounter(Dictionary<long, long> merged, long id, long deadline) =>
+        merged[id] =
+            merged.TryGetValue(id, out long known)
+            && known != 0
+            && (deadline == 0 || known < deadline)
+                ? known
+                : deadline;
 
     // The grid and its sub-encounters share one encounter id. It can appear on several nodes or in a frozen partition,
     // each with the removal deadline its timer had there; the earliest one counts (0 = no removal timer). The World
@@ -137,12 +196,7 @@ internal sealed partial class DirectGateway
         void Add(Dictionary<long, long> encounters)
         {
             foreach ((long id, long deadline) in encounters)
-                merged[id] =
-                    merged.TryGetValue(id, out long known)
-                    && known != 0
-                    && (deadline == 0 || known < deadline)
-                        ? known
-                        : deadline;
+                MergeEncounter(merged, id, deadline);
         }
         foreach (PartitionReport report in reports)
         {

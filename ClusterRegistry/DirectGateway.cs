@@ -8699,19 +8699,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 )
             )
             {
-                WriteJson(
-                    context,
-                    200,
-                    VoxelResetOccupancy.Build(
-                        DateTime.UtcNow,
-                        _lastPartitionReports,
-                        _registry.OfflinePartitions(0).Partitions,
-                        _registry.LivePartitions(),
-                        _voxelResetMemory,
-                        _registry.UnitOccupants()
-                    ),
-                    redact: false
-                );
+                WriteJson(context, 200, VoxelResetOccupancyNow(), redact: false);
                 return;
             }
             if (path.Equals("/registry/voxel-resets", StringComparison.OrdinalIgnoreCase))

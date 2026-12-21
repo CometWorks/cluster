@@ -223,7 +223,7 @@ internal static class VoxelResetService
         });
     }
 
-    /// <summary>Background: every member sphere in the cluster, from the Gateway's last complete partition report pass and its offline table.</summary>
+    /// <summary>Background: every member sphere in the cluster, from the Gateway's last complete partition report pass, its offline table and the units (SE-2941).</summary>
     private static void FetchOccupancy()
     {
         lock (Sync)
@@ -357,11 +357,16 @@ internal static class VoxelResetService
             if (entity is not MyFloatingObject || entity.MarkedForClose || entity.Closed)
                 continue;
             (ulong partition, bool owned) = ClusterRuntime.PluginEntityPartition(entity.EntityId);
-            // Only what this node owns and no transfer is moving: another node removes its own.
+            // A partition's: only what this node owns and no transfer is moving; another node removes its own.
+            // SE-2941: one no partition counts rides a unit this node simulates or is held here unsaved
+            // (GhostGrids.AdoptLoose). Loose entities have no copies on other nodes, so it is this node's to remove.
             if (
-                !owned
-                || ClusterRuntime.PartitionClaimPending(partition)
-                || ClusterRuntime.PartitionOfflining(partition)
+                partition != 0
+                && (
+                    !owned
+                    || ClusterRuntime.PartitionClaimPending(partition)
+                    || ClusterRuntime.PartitionOfflining(partition)
+                )
             )
                 continue;
             BoundingSphereD sphere = BoundingSphereD.CreateFromBoundingBox(
