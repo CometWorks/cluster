@@ -667,6 +667,7 @@ public static class ClusterConfig
         "recovery.releaseDestroyed",
         "recovery.releaseEmpty",
         "release.closePerFrame",
+        "roll.maxHandoverAborts",
         "tee.async",
         "voxel.behindClaimHoldSeconds",
     };

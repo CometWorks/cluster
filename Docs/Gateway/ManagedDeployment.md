@@ -256,9 +256,8 @@ The round runs in the node-control pass, in place of lifetime rotation, one step
 
 | Gate | Passes when, since the step started |
 |---|---|
-| `handovers` | the recycle drained without hitting the drain timeout (nothing counts aborted handovers since SE-2946, so `roll.maxHandoverAborts` has no effect) |
+| `drain` | the recycle drained without hitting the drain timeout (`handovers` before SE-2946) |
 | `sim-speed` | every serving regular node that simulates a unit reported a simulation ratio of at least `roll.minSimSpeed` in the unit control loop's newest complete report pass |
-| `recoveries` | always passes since SE-2946: nothing counts failed loads |
 | `errors` | no slot failed to start or crashed |
 
 A failed gate, or a step that has not settled after `roll.stepTimeoutSeconds`, stops the round where it is: the state
@@ -298,9 +297,9 @@ Capability `rollBack=v1` declares both routes.
 | `roll.settleSeconds` | 30 | wait after a step settled before the gates are checked |
 | `roll.stepTimeoutSeconds` | 900 | a step not settled after this stops the round |
 | `roll.minSimSpeed` | 0.8 | lowest simulation ratio a serving node may report |
-| `roll.maxHandoverAborts` | 0 | read by the `handovers` gate; no effect since SE-2946 |
 
-They are handover-config keys like the rotation ones. A roll needs a Serving cluster with a hot spare, and the World
+They are handover-config keys like the rotation ones. `roll.maxHandoverAborts` went with the partition handover
+(SE-2946); a node accepts and ignores it. A roll needs a Serving cluster with a hot spare, and the World
 Authority is not rolled (SE-2096).
 
 Node control (T-0320, NodeControl.md) is **read-only** on a managed deployment. `GET /admin/v1/node-control` and
