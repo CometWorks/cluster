@@ -439,8 +439,11 @@ def case_seatedunload(run: Run) -> None:
         case_seated(run)
     if (_character(run.api) or {}).get("state") != "sitting":
         _enter_nearest_cockpit(run.bench, run.api)
-    _poll(lambda: body_row(run.bench).get("Carrier") == run.grid, 30)
-    here = node_of(run.bench)
+    wait_until(
+        lambda: body_row(run.bench).get("Carrier") == run.grid,
+        30,
+        "the seated pilot to be aboard before logout",
+    )
     character = body_row(run.bench).get("Character")
     run.bench.kill_client(CLIENT_ID)
     wait_until(
@@ -448,6 +451,23 @@ def case_seatedunload(run: Run) -> None:
         60,
         "the Gateway ends the session",
     )
+
+    # A previous summon can move the ship during logout. Arm the delay on its settled owner.
+    def settled_owner():
+        unit = unit_row(run.bench, run.grid)
+        owner = (unit.get("Owner") or {}).get("Node")
+        if not owner or unit.get("Grant") or unit.get("Offline"):
+            return None
+        row = body_row(run.bench)
+        if (
+            row.get("Node") == owner
+            and row.get("Carrier") == run.grid
+            and row.get("Character") == character
+        ):
+            return owner
+        return None
+
+    here = wait_until(settled_owner, 60, "the owner and pilot to agree after logout")
     unloaded = unload_during_report(run, here, "seatedunload")
     run.check(
         "seatedunload: the ship unloaded with its pilot logged off in it",
