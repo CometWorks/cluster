@@ -127,31 +127,6 @@ internal sealed partial class GatewayRegistry
     /// before the row is dropped: the partition is then an ordinary one, which is always safe.</summary>
     private static readonly TimeSpan OfflineClaimSettle = TimeSpan.FromMinutes(5);
 
-    /// <summary>
-    /// Partitions that place <paramref name="partition"/> while no report shows it: those of the lineage
-    /// records that produced it (inputs and co-outputs: a split's parent and siblings), and the partition the
-    /// client's character was last seen in.
-    /// </summary>
-    public ulong[] PlacementRelatives(ulong partition, ulong client)
-    {
-        lock (_lock)
-        {
-            var relatives = new HashSet<ulong>();
-            if (_lineageByOutputPartition.TryGetValue(partition, out List<int>? producers))
-                foreach (int index in producers.TakeLast(2))
-                    if (index >= 0 && index < _state.Lineage.Count)
-                    {
-                        LineageRecord record = _state.Lineage[index];
-                        foreach (PartitionVersion version in record.Inputs.Concat(record.Outputs))
-                            relatives.Add(version.Partition);
-                    }
-            if (_state.CharacterHomes.TryGetValue(client, out CharacterHome? home))
-                relatives.Add(home.Partition);
-            relatives.Remove(partition);
-            return relatives.ToArray();
-        }
-    }
-
     public bool IsOffline(ulong partition)
     {
         lock (_lock)
@@ -403,7 +378,7 @@ internal sealed partial class GatewayRegistry
             // w32 2026-09-25 21:21:38: a join's home partition 253350 was loaded onto node-2 mid-drain; the gateway
             // then switched the client off the closing node without it, and the route pinned the drain until a
             // forced reconnect (node-2 parked, then relaunched).
-            IReadOnlyCollection<string> draining = DrainingNodes?.Invoke() ?? [];
+            IReadOnlyCollection<string> draining = [];
             bool callUp = reason is "remote" or "laser";
             string? target =
                 node != null && CanTakeOfflineLoad(node, now, draining) ? node
@@ -503,12 +478,6 @@ internal sealed partial class GatewayRegistry
         NodeRegistration[] eligible = _state
             .Nodes.Values.Where(x => CanTakeOfflineLoad(x.Node, now, draining))
             .ToArray();
-        // #1454: not onto a heavy component's node while another node can take it.
-        if (
-            HeavyNodes?.Invoke() is { Count: > 0 } heavy
-            && eligible.Where(x => !heavy.Contains(x.Node)).ToArray() is { Length: > 0 } light
-        )
-            eligible = light;
         if (eligible.Length < 2)
         {
             string? only = eligible.FirstOrDefault()?.Node;
@@ -631,7 +600,7 @@ internal sealed partial class GatewayRegistry
             int theirs = owned.GetValueOrDefault(peer.Node);
             if (peer.Node == claimant.Node || theirs >= mine)
                 continue;
-            if (!CanTakeOfflineLoad(peer.Node, now, draining ??= DrainingNodes?.Invoke() ?? []))
+            if (!CanTakeOfflineLoad(peer.Node, now, draining ??= []))
                 continue;
             if (
                 host != null
@@ -811,24 +780,6 @@ internal sealed partial class GatewayRegistry
 
 internal sealed partial class DirectGateway
 {
-    /// <summary>The last complete set of served-node partition reports the automatic loop gathered,
-    /// for the offline admission check on the HTTP threads.</summary>
-    private (DateTime At, (string Node, PartitionReport Report)[] Reports)? _lastPartitionReports
-    {
-        get
-        {
-            lock (_offlineWakeAsked)
-                return _lastPartitionReportsValue;
-        }
-        set
-        {
-            lock (_offlineWakeAsked)
-                _lastPartitionReportsValue = value;
-            if (value is { } pass)
-                _voxelResetMemory.Observe(pass.Reports);
-        }
-    }
-
     /// <summary>SE-1706: the member spheres each partition was last reported with, for the voxel reset occupancy.</summary>
     private readonly VoxelResetOccupancy.Memory _voxelResetMemory = new();
 
@@ -839,10 +790,6 @@ internal sealed partial class DirectGateway
         DateTime At,
         (string Node, PartitionReport Report)[] Reports
     )? _lastPartitionReportsValue;
-
-    /// <summary>Per offline partition: when the wake pass last asked for it, so one approach is one
-    /// request every few seconds rather than one per pass.</summary>
-    private readonly Dictionary<ulong, DateTime> _offlineWakeAsked = [];
 
     // Gateway-side knobs, read from the same handover-config document the nodes read (Plan/Partitioning.md §3.6).
     private double OfflineConfig(string key, double fallback) =>
@@ -856,263 +803,6 @@ internal sealed partial class DirectGateway
         )
             ? parsed
             : fallback;
-
-    private double OfflineWakeMeters => OfflineConfig("offline.wakeMeters", 5000);
-    private double OfflineLeadSeconds => OfflineConfig("offline.leadSeconds", 15);
-
-    /// <summary><see cref="CostModel.MaxGridSpeed"/> from the handover config: the highest member speed the velocity
-    /// lookahead counts, the world's top speed (100 m/s vanilla).</summary>
-    private double LookaheadMaxSpeed => OfflineConfig("lookahead.maxSpeed", 100);
-
-    /// <summary>The cost model with this pass's <see cref="LookaheadMaxSpeed"/>, for everything that measures envelope gaps.</summary>
-    private CostModel GapModel(CostModel model) => model with { MaxGridSpeed = LookaheadMaxSpeed };
-
-    /// <summary>
-    /// How close a reported partition may come to an offline one before it is demand for it. A client-bearing
-    /// partition: <c>offline.wakeMeters</c> (at least the envelope), so the content is there before the player
-    /// can see it. A MOVING partition: the co-location envelope D + m, so the pair is co-located from the
-    /// moment the offline one exists again and the ordinary same-node merge takes over (requirement 5, merge).
-    /// A STATIC partition is no demand at all short of the merge distance D itself: nothing is coming, and
-    /// counting a parked neighbour would keep every co-located static group online forever - each member
-    /// would refuse to go offline because of the other.
-    /// </summary>
-    private double OfflineDemandThreshold(
-        PartitionInfo live,
-        bool player,
-        PartitionReport report
-    ) =>
-        player ? Math.Max(OfflineWakeMeters, report.SyncDistance + report.Margin)
-        : live.MaxMemberSpeed > OfflineMovingSpeed ? report.SyncDistance + report.Margin
-        : report.SyncDistance;
-
-    private const double OfflineMovingSpeed = 0.5;
-
-    /// <summary>T-0269: a wake whose demander's node carries more than this multiple of the mean node load is
-    /// placed on the least-loaded node instead (runtime knob offline.wakeOverloadRatio, 0 = always the demander).</summary>
-    private double OfflineWakeOverloadRatio => OfflineConfig("offline.wakeOverloadRatio", 1.5);
-
-    /// <summary>
-    /// T-0269: where a woken offline partition loads. The demander's node by default: the player (or the
-    /// partition merging with it) is about to be co-located with it, and loading it there saves that handover.
-    /// But every approach wake used to land there, and a node whose ~60 pilots flew past offline partitions
-    /// took 184 loads in 30 min (18 -> 224 partitions, sim 0.9 -> 0.28) until Havok ran out of memory
-    /// (node-1 w33 2026-09-27 23:45:23), while the paced balancer moved one component a minute off it. So
-    /// when the demander's node is above <paramref name="ratio"/> x the mean load, the wake goes to the
-    /// least-loaded node; co-location still joins the two if the player really arrives. An overlap stays with
-    /// the demander: the two already touch, and anywhere else is an immediate handover.
-    /// </summary>
-    internal static string OfflineWakeTarget(
-        string demander,
-        string reason,
-        IReadOnlyDictionary<string, double> nodeLoad,
-        double ratio
-    )
-    {
-        if (
-            reason == "overlap"
-            || ratio <= 0
-            || nodeLoad.Count < 2
-            || !nodeLoad.TryGetValue(demander, out double load)
-        )
-            return demander;
-        double mean = nodeLoad.Values.Average();
-        if (load <= ratio * mean)
-            return demander;
-        return nodeLoad
-            .OrderBy(x => x.Value)
-            .ThenBy(x => x.Key, StringComparer.Ordinal)
-            .First()
-            .Key;
-    }
-
-    /// <summary>Seconds a load of this row is expected to take on top of the lead: a station-sized
-    /// partition sits in the parallel init pipeline for a minute or more (~5 MB/s of save is generous).</summary>
-    private static double OfflineLoadSeconds(OfflinePartition row) =>
-        Math.Min(120, row.EstimatedSnapshotBytes / 5_000_000.0);
-
-    /// <summary>
-    /// Smallest velocity-adjusted gap between a reported partition and an offline one. The offline side is
-    /// static (4-wide rows); the reported side contributes its closing speed through the same row formats
-    /// <see cref="EnvelopeGap"/> reads. Sphere bound first, member scan only when the bound cannot settle it.
-    /// Closing speed is capped at 2 x <paramref name="maxSpeed"/>, the same pair cap EnvelopeGap uses.
-    /// </summary>
-    internal static double OfflineGap(
-        PartitionInfo live,
-        OfflinePartition row,
-        double lead,
-        double threshold,
-        double maxSpeed
-    )
-    {
-        double cap = 2 * maxSpeed;
-        double dx = live.Sphere.X - row.X,
-            dy = live.Sphere.Y - row.Y,
-            dz = live.Sphere.Z - row.Z;
-        double bound =
-            Math.Sqrt(dx * dx + dy * dy + dz * dz)
-            - live.Sphere.Radius
-            - row.Radius
-            - Math.Min(live.MaxMemberSpeed, cap) * lead;
-        if (bound >= threshold)
-            return bound;
-        if (
-            live.MemberSpheres is not { Length: > 0 } ma
-            || row.MemberSpheres is not { Length: > 0 } mb
-        )
-            return bound;
-        double min = double.MaxValue;
-        foreach (double[] x in ma)
-        foreach (double[] y in mb)
-        {
-            double ex = x[0] - y[0],
-                ey = x[1] - y[1],
-                ez = x[2] - y[2];
-            double distance = Math.Sqrt(ex * ex + ey * ey + ez * ez);
-            double closing;
-            if (x.Length >= 8)
-                closing =
-                    distance > 0
-                        ? Math.Max(0, -(x[5] * ex + x[6] * ey + x[7] * ez) / distance)
-                        : Math.Sqrt(x[5] * x[5] + x[6] * x[6] + x[7] * x[7]);
-            else
-                closing = x.Length > 4 ? x[4] : 0;
-            double gap = distance - x[3] - y[3] - Math.Min(closing, cap) * lead;
-            if (gap < min)
-                min = gap;
-        }
-        return min;
-    }
-
-    /// <summary>
-    /// The wake pass (requirement 5, "enters" and "merge"): a reported partition closing on an offline one
-    /// pulls it onto its own node, at the distance <see cref="OfflineDemandThreshold"/> gives for it, with a
-    /// closing-speed lookahead of the lead plus the expected load time. The node of a client-bearing
-    /// partition is preferred, then the nearest.
-    /// </summary>
-    private void WakeOfflinePartitions(
-        (ServedNode Node, PartitionReport Report)[] reports,
-        HashSet<ulong> routed
-    )
-    {
-        if (_registry == null || reports.Length == 0)
-            return;
-        OfflinePartition[] offline = _registry.OfflineGeometry();
-        DateTime now = DateTime.UtcNow;
-        lock (_offlineWakeAsked)
-            foreach (
-                ulong stale in _offlineWakeAsked
-                    .Keys.Where(id => offline.All(row => row.Partition != id))
-                    .ToArray()
-            )
-                _offlineWakeAsked.Remove(stale);
-        if (offline.Length == 0)
-            return;
-        double leadBase = OfflineLeadSeconds;
-        double maxSpeed = LookaheadMaxSpeed;
-        // A report taken before the owner's close still lists the partition that just went offline (and a
-        // loading node lists it before its heartbeat drops the row): that is the row's own content, never a
-        // demand on it or on another offline row.
-        var offlineIds = new HashSet<ulong>(offline.Select(row => row.Partition));
-        // T-0237: only content the registry says the reporting node OWNS is demand. A booting node loads its
-        // assigned seed saves fenced until its startup claim settles - stale copies by construction - and one
-        // of them woke the Earth base on a start that was to load nothing (w32 2026-09-25 00:07:43: node-2's
-        // fence-tainted seed partition 5, generation 1, "overlapped" offline 199400, whose own members it held).
-        var ownedBy = reports
-            .Select(pair => pair.Node)
-            .DistinctBy(node => node.Node)
-            .ToDictionary(
-                node => node.Node,
-                node =>
-                    _registry
-                        .PartitionsOwnedBy(node.Node, node.Epoch)
-                        .Select(x => x.Partition)
-                        .ToHashSet()
-            );
-        // T-0269: per-node load from the same reports, for the placement below.
-        bool simLoad = reports.All(pair => pair.Report.SimLoadSupported);
-        Dictionary<string, double> nodeLoad = [];
-        Dictionary<string, int> nodePartitions = [];
-        foreach ((ServedNode node, PartitionReport report) in reports)
-        {
-            nodeLoad[node.Node] =
-                nodeLoad.GetValueOrDefault(node.Node)
-                + report.Partitions.Sum(p => (double)PartitionLoad(p, simLoad));
-            nodePartitions[node.Node] =
-                nodePartitions.GetValueOrDefault(node.Node) + report.Partitions.Length;
-        }
-        foreach (OfflinePartition row in offline)
-        {
-            double lead = leadBase + OfflineLoadSeconds(row);
-            (string Node, ulong Partition, double Gap, bool Player)? best = null;
-            foreach ((ServedNode node, PartitionReport report) in reports)
-            {
-                foreach (PartitionInfo live in report.Partitions)
-                {
-                    if (offlineIds.Contains(live.Id))
-                        continue;
-                    if (!ownedBy[node.Node].Contains(live.Id))
-                        continue;
-                    bool player = live.Clients.Length != 0 || routed.Contains(live.Id);
-                    double threshold = OfflineDemandThreshold(live, player, report);
-                    double gap = OfflineGap(live, row, lead, threshold, maxSpeed);
-                    if (gap >= threshold)
-                        continue;
-                    // T-0292: a fast partition flies past offline content without loading it.
-                    if (live.Fast)
-                    {
-                        FastPartitionCounters.Wake();
-                        continue;
-                    }
-                    if (
-                        best is not { } current
-                        || player && !current.Player
-                        || player == current.Player && gap < current.Gap
-                    )
-                        best = (node.Node, live.Id, gap, player);
-                }
-            }
-            if (best is not { } demand)
-                continue;
-            lock (_offlineWakeAsked)
-            {
-                if (
-                    _offlineWakeAsked.TryGetValue(row.Partition, out DateTime asked)
-                    && now - asked < TimeSpan.FromSeconds(5)
-                )
-                    continue;
-                _offlineWakeAsked[row.Partition] = now;
-            }
-            string reason =
-                demand.Player ? "approach"
-                : demand.Gap < 0 ? "overlap"
-                : "merge";
-            string target = OfflineWakeTarget(
-                demand.Node,
-                reason,
-                nodeLoad,
-                OfflineWakeOverloadRatio
-            );
-            string outcome = _registry.RequestOfflineLoad(row.Partition, target, reason);
-            if (target != demand.Node)
-            {
-                // Count the diverted load where it went, so one pass does not send every wake to the same node.
-                double each = nodePartitions.GetValueOrDefault(demand.Node) is > 0 and var n
-                    ? nodeLoad[demand.Node] / n
-                    : 0;
-                nodeLoad[target] += each;
-            }
-            if (row.LoadRequestedNode == null)
-                Console.WriteLine(
-                    $"Offline wake: partition {row.Partition} {reason} by partition {demand.Partition} on {demand.Node}, "
-                        + $"gap {demand.Gap:F0}m (lead {lead:F0}s): {outcome}"
-                        + (
-                            target != demand.Node
-                                ? $" (placed off {demand.Node}: load {nodeLoad[demand.Node]:F0} > {OfflineWakeOverloadRatio:0.0}x mean {nodeLoad.Values.Average():F0})"
-                                : ""
-                        )
-                );
-        }
-    }
 
     /// <summary>
     /// The gateway's half of the offline admission: the owner has checked its own content (sleeping, no
@@ -1129,116 +819,6 @@ internal sealed partial class DirectGateway
     // The node posts its offer off the game thread and the registry serves each request on the thread pool, so
     // the wait delays only the offering node's next offline, never a game frame or another request.
     private static readonly TimeSpan OfflineCommitGap = TimeSpan.FromSeconds(1);
-
-    /// <summary>How long a connected client's unreported, unplaceable route keeps refusing every offer.</summary>
-    private static readonly TimeSpan UnreportedRouteGrace = TimeSpan.FromSeconds(120);
-    private readonly HashSet<(ulong Client, ulong Partition)> _staleRoutesLogged = [];
-
-    private string? OfflineGeometryRefusal(
-        OfflineRequest request,
-        Dictionary<ulong, ulong> routedPartitions
-    )
-    {
-        if (
-            _lastPartitionReports is not { } snapshot
-            || DateTime.UtcNow - snapshot.At > TimeSpan.FromSeconds(15)
-        )
-            return "no fresh partition reports";
-        var candidate = new OfflinePartition
-        {
-            Partition = request.Partition,
-            X = request.X,
-            Y = request.Y,
-            Z = request.Z,
-            Radius = request.Radius,
-            MemberSpheres = (request.MemberSpheres ?? [])
-                .Where(x => x is { Length: >= 4 })
-                .ToArray(),
-            EstimatedSnapshotBytes = request.EstimatedSnapshotBytes,
-        };
-        double lead = OfflineLeadSeconds + OfflineLoadSeconds(candidate);
-        double maxSpeed = LookaheadMaxSpeed;
-        // Hysteresis: refuse well outside where the wake pass would load it back.
-        const double Hysteresis = 2000;
-        var reportedById =
-            new Dictionary<ulong, (string Node, PartitionInfo Info, PartitionReport Report)>();
-        foreach ((string node, PartitionReport report) in snapshot.Reports)
-        foreach (PartitionInfo info in report.Partitions)
-            reportedById[info.Id] = (node, info, report);
-        // A connected client's partition is client-bearing from the moment its route exists: the node report
-        // re-associates a joining client only after the player binding settles, and the cluster position
-        // registry has no position for it yet either (w32 2026-09-23 21:44:39: pilot 7's parked ship went
-        // offline 8 s after the pilot was world-ready, its character standing 2 m away in its own partition).
-        // A routed partition the reports do not show yet cannot be measured, so it refuses.
-        //
-        // Scoped by distance (T-0193, CM 2026-09-23 23:03: 14 refusals in 55 min, each blocking every offer
-        // cluster-wide for a report interval). The unreported partition is placed by a reported relative: a
-        // partition of the lineage record that produced it (a split's parent or sibling), or the partition
-        // the client's character was last seen in. That relative is measured as client-bearing. With no
-        // relative the route refuses while its client joined less than UnreportedRouteGrace ago, and after
-        // that stops blocking (logged once): a route that stays unreported is stale, and a stale route must
-        // not hold every offer in the cluster.
-        foreach ((ulong routedPartition, ulong client) in routedPartitions)
-        {
-            if (reportedById.ContainsKey(routedPartition) || _registry!.IsOffline(routedPartition))
-                continue;
-            ulong[] relatives = _registry
-                .PlacementRelatives(routedPartition, client)
-                .Where(reportedById.ContainsKey)
-                .ToArray();
-            if (relatives.Length == 0)
-            {
-                if (
-                    _clients.TryGetValue(client, out ClientSession? session)
-                    && DateTimeOffset.UtcNow - session.ConnectedAt < UnreportedRouteGrace
-                )
-                    return $"connected client {client} is routed to partition {routedPartition}, which no report shows yet";
-                if (_staleRoutesLogged.Count > 4096)
-                    _staleRoutesLogged.Clear();
-                if (_staleRoutesLogged.Add((client, routedPartition)))
-                    Console.WriteLine(
-                        $"Offline admission: client {client}'s route to partition {routedPartition} has no report and no "
-                            + $"reported relative {UnreportedRouteGrace.TotalSeconds:F0}s after join; no longer refusing offers for it"
-                    );
-                continue;
-            }
-            foreach (ulong relative in relatives)
-            {
-                if (relative == request.Partition)
-                    return $"connected client {client} is routed to partition {routedPartition}, which no report shows yet, "
-                        + "and was produced from or last seen in this one";
-                (string node, PartitionInfo info, PartitionReport report) = reportedById[relative];
-                double threshold = OfflineDemandThreshold(info, true, report) + Hysteresis;
-                double gap = OfflineGap(info, candidate, lead, threshold, maxSpeed);
-                if (gap < threshold)
-                    return $"connected client {client} is routed to partition {routedPartition}, which no report shows yet; "
-                        + $"its relative {relative} on {node} is {gap:F0}m away (limit {threshold:F0}m)";
-            }
-        }
-        foreach ((string node, PartitionReport report) in snapshot.Reports)
-        {
-            foreach (PartitionInfo live in report.Partitions)
-            {
-                if (live.Id == request.Partition)
-                    continue;
-                bool player = live.Clients.Length != 0 || routedPartitions.ContainsKey(live.Id);
-                bool moving = live.MaxMemberSpeed > OfflineMovingSpeed;
-                double threshold =
-                    OfflineDemandThreshold(live, player, report)
-                    + (player || moving ? Hysteresis : 0);
-                double gap = OfflineGap(live, candidate, lead, threshold, maxSpeed);
-                // T-0292: a fast partition passing by does not hold content online (it will not wake it either).
-                if (gap < threshold && live.Fast)
-                {
-                    FastPartitionCounters.OfflineRefusal();
-                    continue;
-                }
-                if (gap < threshold)
-                    return $"partition {live.Id} on {node} is {gap:F0}m away (limit {threshold:F0}m{(player ? ", client-bearing" : moving ? ", moving" : ", static")})";
-            }
-        }
-        return null;
-    }
 
     private void HandleOfflineRoutes(HttpListenerContext context, string path)
     {
@@ -1311,11 +891,7 @@ internal sealed partial class DirectGateway
                 throw new RegistryConflictException(
                     $"Partition {request.Partition} has remote-use; refusing offline"
                 );
-            if (MigrationTarget(request.Partition) is { } pinned)
-                throw new RegistryConflictException(
-                    $"Partition {request.Partition} is pinned for migration to {pinned}; refusing offline"
-                );
-            if (OfflineGeometryRefusal(request, routedPartitions) is { } refusal)
+            if ("no fresh partition reports" is { } refusal)
                 throw new RegistryConflictException(
                     $"Partition {request.Partition} refused offline: {refusal}"
                 );
@@ -1342,14 +918,7 @@ internal sealed partial class DirectGateway
             long since = long.TryParse(context.Request.QueryString["since"], out long parsed)
                 ? parsed
                 : 0;
-            WriteJson(
-                context,
-                200,
-                _registry!.OfflinePartitions(since) with
-                {
-                    FastClients = FastClientsNow(),
-                }
-            );
+            WriteJson(context, 200, _registry!.OfflinePartitions(since) with { FastClients = [] });
             return;
         }
         if (

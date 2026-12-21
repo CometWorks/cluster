@@ -1189,32 +1189,6 @@ internal sealed partial class DirectGateway
         return activity;
     }
 
-    /// <summary>The client-to-node backlog gateway-rs holds per client (packets, bytes). With the
-    /// external relay the packets never pass through this process, so the session's own
-    /// ClientBacklog stays empty; empty with the in-process relay.</summary>
-    private static Dictionary<ulong, (long Count, long Bytes)> ExternalClientBacklog(
-        JsonElement? status
-    )
-    {
-        var backlog = new Dictionary<ulong, (long, long)>();
-        if (
-            status is not { } json
-            || !json.TryGetProperty("sessions", out JsonElement sessions)
-            || sessions.ValueKind != JsonValueKind.Array
-        )
-            return backlog;
-        foreach (JsonElement session in sessions.EnumerateArray())
-        {
-            if (
-                session.TryGetProperty("clientId", out JsonElement client)
-                && session.TryGetProperty("clientBacklog", out JsonElement count)
-                && session.TryGetProperty("clientBacklogBytes", out JsonElement bytes)
-            )
-                backlog[client.GetUInt64()] = (count.GetInt64(), bytes.GetInt64());
-        }
-        return backlog;
-    }
-
     private bool TryRelaySession(RelayContext relay, JsonElement body, out ClientSession session)
     {
         session = null!;

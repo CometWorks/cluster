@@ -1066,13 +1066,6 @@ internal sealed partial class GatewayRegistry
 
     private int ServingTargetTotalLocked() => Control.Hosts.Values.Sum(x => x.Serving);
 
-    /// <summary>Sum of the per-host serving targets (the capacity warning's denominator).</summary>
-    public int ServingTargetTotal()
-    {
-        lock (_lock)
-            return ServingTargetTotalLocked();
-    }
-
     /// <summary>For ScaleInPass: a recycled node's activated replacement receives its whole drain.</summary>
     public string? PreferredDrainReceiver(string node)
     {

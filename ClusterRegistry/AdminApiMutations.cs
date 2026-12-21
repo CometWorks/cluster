@@ -621,7 +621,6 @@ internal sealed partial class DirectGateway
                 {
                     NodeRegistration closed = await CloseNode(
                         TimeSpan.FromSeconds(request.ForceAfterSeconds ?? 900),
-                        forceOnly: false,
                         plan.ObservedNode
                     );
                     _registry.CompleteAdminOperation(
@@ -713,7 +712,7 @@ internal sealed partial class DirectGateway
                 clients[node.Node] = sessions.GetValueOrDefault(endpoint);
         return _registry.NodeControlView(
             clients,
-            CapacityWarningFor(_registry.ServingTargetTotal()),
+            null,
             Environment.MachineName.Split('.')[0],
             Environment.ProcessId
         );
@@ -822,7 +821,7 @@ internal sealed partial class DirectGateway
                     actor.Name,
                     request.RequestedBy,
                     request.Reason,
-                    CapacityWarningFor
+                    null
                 );
                 return change;
             }
@@ -1195,7 +1194,7 @@ internal sealed partial class DirectGateway
         if (!replayed)
         {
             bool released = _artifacts.Release(artifactId);
-            ReleaseRegistryBackup(artifactId, context.Request.QueryString["backup"] == "stored");
+            ReleaseRegistryBackup(artifactId);
             _registry!.CompleteAdminOperation(
                 record.OperationId,
                 new Dictionary<string, string>
@@ -1209,18 +1208,9 @@ internal sealed partial class DirectGateway
         WriteOperation(context, record);
     }
 
-    /// <summary>
-    /// #1275: a registry backup's retention hold ends with its artifact. SE-1316: the nodes' bot ship cleanup reads
-    /// the backup time from the NPC census. SE-1351: only a backup Quasar has stored and verified sets that time
-    /// (<c>?backup=stored</c>); a failed or interrupted attempt releases its hold without it.
-    /// </summary>
-    internal bool ReleaseRegistryBackup(string artifactId, bool stored)
-    {
-        bool held = _registry!.ReleaseBackupHold(artifactId);
-        if (held && stored)
-            Interlocked.Exchange(ref _lastBackupAt, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-        return held;
-    }
+    /// <summary>#1275: a registry backup's retention hold ends with its artifact.</summary>
+    internal bool ReleaseRegistryBackup(string artifactId) =>
+        _registry!.ReleaseBackupHold(artifactId);
 
     /// <summary>
     /// Cluster chat rides the World Authority - the single accept point for global chat -

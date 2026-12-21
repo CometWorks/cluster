@@ -307,9 +307,6 @@ internal sealed partial class GatewayRegistry
 
 internal sealed partial class DirectGateway
 {
-    /// <summary>Balance cooldown while a scale step has not settled (instead of <see cref="BalanceCooldownSeconds"/>).</summary>
-    private const double ScaleBalanceCooldownSeconds = 15;
-
     /// <summary>A decrease warns (T-0312 refused; T-0320 obeys) when the remaining nodes would each carry more than this
     /// share of one game thread (sim-us/s over 1e6), measured from the nodes' partition loads.</summary>
     private static readonly double ScaleInMaxThreadShare = EnvDouble(
@@ -332,19 +329,6 @@ internal sealed partial class DirectGateway
             : null;
     }
 
-    /// <summary>The capacity warning for a serving total, from the last partition reports (null before the first pass).</summary>
-    private string? CapacityWarningFor(int servingTotal)
-    {
-        if (_lastPartitionReports is not { } last || last.Reports.Length == 0)
-            return null;
-        return CapacityWarning(
-            last.Reports.Sum(x => (double)x.Report.Partitions.Sum(p => p.SimLoadUs)),
-            servingTotal,
-            last.Reports.All(x => x.Report.SimLoadSupported),
-            ScaleInMaxThreadShare
-        );
-    }
-
     private static double EnvDouble(string name, double fallback) =>
         double.TryParse(
             Environment.GetEnvironmentVariable(name),
@@ -354,13 +338,6 @@ internal sealed partial class DirectGateway
         )
             ? value
             : fallback;
-
-    private bool ScaleUnsettled()
-    {
-        if (_registry?.ScaleTarget == null)
-            return false;
-        return _registry.Scale(BalancerIdle()).Phase != "settled";
-    }
 
     /// <summary>
     /// No balance pin live, the balancer not paused for a rotation or scale-in, and 60 s without a move since it last moved or resumed.
@@ -381,24 +358,17 @@ internal sealed partial class DirectGateway
         return DateTime.UtcNow - quietSince > TimeSpan.FromSeconds(60);
     }
 
-    /// <summary>
-    /// T-0312 scale-in, once per automatic pass, before the co-location loop. Picks nodes to retire while more
-    /// regulars serve than the target, pins every envelope component still on a retiring node to the
-    /// non-retiring node that already holds its neighbours (else the least loaded), so the pinned-migration
-    /// path carries it over member by member with the usual one-transfer-per-pass budget, clients last and
-    /// every join/settle deferral; then closes a retiring node that owns nothing. Returns the retiring set.
-    /// </summary>
     /// <summary>SE-2913: how long a retiring node waits for its units before it closes anyway.</summary>
     private static readonly TimeSpan UnitDrainPatience = TimeSpan.FromMinutes(5);
 
     private readonly Dictionary<string, DateTime> _retiringUnitsSince = [];
 
-    private HashSet<string> ScaleInPass(
-        (ServedNode Node, PartitionReport Report)[] reports,
-        IReadOnlyDictionary<string, double> passLoad,
-        HashSet<ulong> routed,
-        CostModel gapModel
-    )
+    /// <summary>
+    /// T-0312 scale-in, once per unit pass: a retiring node closes once no client is loading on it and it simulates no
+    /// unit and holds no body alone, or after <see cref="UnitDrainPatience"/>. Which nodes retire is node control's
+    /// decision (NodeControl.cs). Returns the retiring set.
+    /// </summary>
+    private HashSet<string> ScaleInPass((ServedNode Node, PartitionReport Report)[] reports)
     {
         GatewayRegistry registry = _registry!;
         if (registry.RecoveryPending())
@@ -469,14 +439,14 @@ internal sealed partial class DirectGateway
             try
             {
                 NodeRegistration row = registry.Nodes().First(x => x.Node == node);
-                // SE-1448: a world-ready client in no partition (a new player on the respawn screen) has nothing to hand
-                // over; switch it to the node's receiver instead of letting the kill disconnect it.
+                // SE-1448: a world-ready client still on the node switches to the node's receiver instead of letting the
+                // kill disconnect it.
                 if (
                     registry.PreferredDrainReceiver(node) is { } receiver
                     && registry.Nodes().FirstOrDefault(x => x.Node == receiver)
                         is { Endpoint: not null } target
                 )
-                    SwitchUnpartitionedOff(
+                    SwitchClientsOff(
                         row,
                         [
                             .. _clients.Values.Where(x =>
@@ -517,89 +487,6 @@ internal sealed partial class DirectGateway
         if (warning != _scaleInWarning && warning != null)
             Console.WriteLine("Scale: " + warning);
         _scaleInWarning = warning;
-        if (retiring.Count == 0)
-            return retiring;
-        (ServedNode Node, PartitionReport Report)[] receivers =
-        [
-            .. reports.Where(x => !retiring.Contains(x.Node.Node)),
-        ];
-        if (receivers.Length == 0)
-            return retiring;
-        Dictionary<string, double> projected = receivers.ToDictionary(
-            x => x.Node.Node,
-            x => passLoad.GetValueOrDefault(x.Node.Node)
-        );
-        // #1454 case 6: a heavy component drains once, to the emptiest node without one, and the light ones keep off it.
-        IReadOnlySet<ulong> heavy = _heavy;
-        HashSet<string> heavyNodes = [.. _heavyNodes];
-        foreach (
-            (ServedNode node, PartitionReport report) in reports.Where(x =>
-                retiring.Contains(x.Node.Node)
-            )
-        )
-        {
-            if (report.Partitions.Length == 0)
-                continue;
-            // T-0320: a recycled node drains whole into the spare activated in its place, like the rotator's only=spare.
-            string? preferred = registry.PreferredDrainReceiver(node.Node);
-            double envelope = report.SyncDistance + report.Margin;
-            (PartitionInfo Partition, bool OnSource)[] all =
-            [
-                .. report.Partitions.Select(p => (p, true)),
-            ];
-            int[] labels = Components(all, envelope, gapModel);
-            // Heavy components first, so the light ones know which receivers took one.
-            foreach (
-                IGrouping<int, int> group in Enumerable
-                    .Range(0, all.Length)
-                    .GroupBy(i => labels[i])
-                    .OrderByDescending(g => g.Any(i => heavy.Contains(all[i].Partition.Id)))
-            )
-            {
-                PartitionInfo[] members = [.. group.Select(i => all[i].Partition)];
-                bool isHeavy = members.Any(m => heavy.Contains(m.Id));
-                string? pinned = members
-                    .Select(m => MigrationTarget(m.Id))
-                    .FirstOrDefault(t => t != null && projected.ContainsKey(t));
-                string target =
-                    pinned
-                    ?? (
-                        isHeavy
-                            ? HeavyDrainTarget(
-                                projected.Select(x => (x.Key, x.Value)),
-                                heavyNodes,
-                                preferred
-                            )
-                            : null
-                    )
-                    ?? DrainTarget(
-                        members,
-                        [.. receivers.Select(x => (x.Node.Node, x.Report))],
-                        envelope,
-                        projected,
-                        preferred,
-                        heavyNodes
-                    );
-                if (pinned == null || members.Any(m => MigrationTarget(m.Id) != target))
-                    PinMigration(members, target);
-                if (isHeavy)
-                    heavyNodes.Add(target);
-                if (pinned == null)
-                {
-                    long load = members.Sum(m => PartitionLoad(m, true));
-                    projected[target] += load;
-                    if (isHeavy)
-                        HeavyMoved(
-                            members.Select(m => m.Id),
-                            members.Sum(m => ClientCount(m, routed))
-                        );
-                    Console.WriteLine(
-                        $"Scale: draining component [{string.Join(" ", members.Take(8).Select(m => m.Id))}{(members.Length > 8 ? " ..." : "")}]"
-                            + $" ({members.Length} partition(s), {load} sim-us/s, clients {members.Sum(m => ClientCount(m, routed))}{(isHeavy ? ", heavy" : "")}) {node.Node} -> {target}"
-                    );
-                }
-            }
-        }
         return retiring;
     }
 
@@ -641,49 +528,14 @@ internal sealed partial class DirectGateway
                 result[node] = clients;
         return result;
     }
-
-    /// <summary>The preferred receiver when it is one (a recycled node's replacement); else the receiver already holding an
-    /// envelope neighbour of the component, else the least projected load. #1454: a receiver in <paramref name="heavyNodes"/>
-    /// (it holds or takes a heavy component) is the target only for an envelope neighbour or when nothing else receives.</summary>
-    internal static string DrainTarget(
-        PartitionInfo[] members,
-        (string Node, PartitionReport Report)[] receivers,
-        double envelope,
-        IReadOnlyDictionary<string, double> projected,
-        string? preferred = null,
-        IReadOnlySet<string>? heavyNodes = null
-    )
-    {
-        bool Open(string node) => heavyNodes?.Contains(node) != true;
-        if (preferred != null && receivers.Any(x => x.Node == preferred) && Open(preferred))
-            return preferred;
-        foreach (
-            (string node, PartitionReport report) in receivers
-                .OrderBy(x => projected[x.Node])
-                .ThenBy(x => x.Node, StringComparer.Ordinal)
-        )
-            if (
-                report.Partitions.Any(p =>
-                    members.Any(m => SphereGap(m.Sphere, p.Sphere) < envelope)
-                )
-            )
-                return node;
-        return receivers
-            .OrderBy(x => Open(x.Node) ? 0 : 1)
-            .ThenBy(x => projected[x.Node])
-            .ThenBy(x => x.Node, StringComparer.Ordinal)
-            .First()
-            .Node;
-    }
 }
 
 internal sealed partial class DirectGateway
 {
-    /// <summary>GET/POST /registry/scale body: the registry's scale status plus the balancer's view.</summary>
+    /// <summary>GET/POST /registry/scale body: the registry's scale status.</summary>
     private object ScaleView()
     {
         ScaleStatus status = _registry!.Scale(BalancerIdle());
-        BalanceDiagnostics? balance = _balanceDiagnostics;
         return new
         {
             target = status.Target,
@@ -710,16 +562,6 @@ internal sealed partial class DirectGateway
                 })
                 .ToArray(),
             reachedAt = status.ReachedAt,
-            balance = balance == null
-                ? null
-                : new
-                {
-                    evaluatedUtc = balance.EvaluatedUtc,
-                    excess = balance.Excess,
-                    achievableExcess = balance.AchievableExcess,
-                    worstDeviation = balance.WorstDeviation,
-                    pauseReason = balance.PauseReason,
-                },
         };
     }
 }

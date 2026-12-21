@@ -17,14 +17,6 @@ internal static class FastPartitionCounters
         s_pulls,
         s_passRequests;
 
-    public static void ColocationLink() => Interlocked.Increment(ref s_colocationLinks);
-
-    public static void Migration() => Interlocked.Increment(ref s_migrations);
-
-    public static void Wake() => Interlocked.Increment(ref s_wakes);
-
-    public static void OfflineRefusal() => Interlocked.Increment(ref s_offlineRefusals);
-
     public static void Pull() => Interlocked.Increment(ref s_pulls);
 
     public static void PassRequest() => Interlocked.Increment(ref s_passRequests);

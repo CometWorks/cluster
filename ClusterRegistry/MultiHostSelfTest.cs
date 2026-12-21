@@ -545,7 +545,7 @@ internal static partial class SelfTest
             );
             if (f.Dual)
             {
-                (status, body) = f.Send(HttpMethod.Get, "/balance/status", loopback: true);
+                (status, body) = f.Send(HttpMethod.Get, "/balance/cost-model", loopback: true);
                 MultiHostCheck(
                     status == 200,
                     S,
@@ -557,7 +557,7 @@ internal static partial class SelfTest
                     S,
                     $"loopback manage actor on the admin contract: {status} {body}"
                 );
-                (status, body) = f.Send(HttpMethod.Get, "/balance/status");
+                (status, body) = f.Send(HttpMethod.Get, "/balance/cost-model");
                 MultiHostCheck(status == 401, S, $"the LAN prefix needs a token: {status} {body}");
                 (status, body) = f.Send(HttpMethod.Post, ExecutorRoute, loopback: true, json: "{}");
                 MultiHostCheck(

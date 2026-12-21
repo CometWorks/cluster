@@ -86,13 +86,6 @@ if (args.Length == 2 && args[0] == "--game-version")
     return;
 }
 
-// #1304: replay the balance planner on saved /cluster/partitions reports (see DirectGateway.BalanceReplay).
-if (args.Length > 1 && args[0] == "--balance-replay")
-{
-    DirectGateway.BalanceReplay(args[1..]);
-    return;
-}
-
 AppDomain.CurrentDomain.UnhandledException += (_, fatal) =>
     DiagnosticReports.Write(
         "unhandled_exception",

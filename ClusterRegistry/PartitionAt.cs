@@ -88,7 +88,8 @@ internal sealed partial class DirectGateway
     /// <summary>partitionAt=v1: the partition at a position now, or null without a registry or before the first
     /// complete report pass.</summary>
     internal Admin.PartitionAtPosition? PartitionAtNow(double x, double y, double z) =>
-        _registry is { } registry && _lastPartitionReports is { } pass
+        _registry is { } registry
+        && ((DateTime At, (string Node, PartitionReport Report)[] Reports)?)null is { } pass
             ? PartitionAt.Locate(
                 x,
                 y,

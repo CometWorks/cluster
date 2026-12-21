@@ -763,36 +763,6 @@ internal static partial class SelfTest
             f.Live().Last() == "node-6" && f.State("node-6") == Admin.OperatorNodeState.Starting,
             "a new spare refills after the activation"
         );
-        Check(
-            DirectGateway.DrainTarget(
-                [new PartitionInfo(1, 1, false, new PartitionSphere(0, 0, 0, 10), 0, [])],
-                [
-                    (
-                        "node-3",
-                        new PartitionReport(
-                            3000,
-                            1000,
-                            [
-                                new PartitionInfo(
-                                    2,
-                                    1,
-                                    false,
-                                    new PartitionSphere(1, 0, 0, 10),
-                                    0,
-                                    []
-                                ),
-                            ],
-                            0
-                        )
-                    ),
-                    ("node-5", new PartitionReport(3000, 1000, [], 0)),
-                ],
-                4000,
-                new Dictionary<string, double> { ["node-3"] = 0, ["node-5"] = 9 },
-                "node-5"
-            ) == "node-5",
-            "DrainTarget sends the component to the preferred receiver even past a neighbour and a lighter node"
-        );
         // Recycle with no warm spare (node-6 still starting): a fresh node replaces it; preferred once it serves.
         NodeControlChange fresh = f.Registry.RecycleNode(
             "node-3",

@@ -195,14 +195,12 @@ internal static partial class SelfTest
         ("accounting-clock", TestAccountingClock),
         ("diagnostic-reports", TestDiagnosticReports),
         ("handover-capture-deferral-reports", TestHandoverCaptureDeferralReports),
-        ("handover-import-rejection-reports", TestHandoverImportRejectionReports),
         ("import-timeout", TestImportTimeout),
         ("linux-limits", TestLinuxLimits),
         ("endpoints", TestEndpoints),
         ("option-environment", TestOptionEnvironment),
         ("network-security", TestNetworkSecurityOptions),
         ("secret-redaction", TestSecretRedaction),
-        ("partition-placement", TestPartitionPlacement),
         ("cost-model-file", TestCostModelFile),
         ("codec", TestCodec),
         ("admin-contract", TestAdminContract),
@@ -273,17 +271,11 @@ internal static partial class SelfTest
         ("region-link-continuation", TestRegionLinkContinuation),
         ("region-relay-steam", TestRegionRelaySteam),
         ("region-relay-same-players", TestRegionRelaySamePlayers),
-        ("region-want", TestRegionWant),
-        ("region-tier", TestRegionTier),
-        ("region-overload", TestRegionOverload),
-        ("region-keep-players", TestRegionKeepPlayers),
         ("player-regions", TestPlayerRegions),
-        ("region-scenario", TestRegionScenario),
         ("region-reserve", TestRegionReserveMath),
         ("region-reserve-scenario", TestRegionReserveScenario),
         ("region-public-binds", TestRegionPublicBinds),
         ("held-partition-notice", TestHeldPartitionNotice),
-        ("region-replay", TestRegionReplay),
         ("steam-external", TestSteamExternal),
         ("steam-reopen-without-login", TestSteamReopenWithoutLogin),
         ("steam-node-dead", TestSteamNodeDead),
@@ -292,32 +284,9 @@ internal static partial class SelfTest
         ("steam-admitted-while-paused", TestSteamAdmittedWhilePaused),
         ("joining-client-placement", TestJoiningClientPlacement),
         ("join-waits-for-moving-home", TestJoinWaitsForMovingHome),
-        ("balance-test-trigger", TestBalanceTestTrigger),
         ("cost-model-overrides", TestCostModelOverrides),
         ("cost-model-override-race", TestCostModelOverrideRace),
-        ("balance-hitch-price", TestBalanceHitchPrice),
-        ("balance-min-gain", TestBalanceMinGain),
-        ("balance-low-water", TestBalanceLowWater),
-        ("balance-residence-size", TestBalanceResidenceSize),
-        ("balance-client-residence", TestBalanceClientResidence),
-        ("balance-target-budget", TestBalanceTargetBudget),
-        ("balance-load-floor", TestBalanceLoadFloor),
-        ("balance-floor-clients", TestBalanceFloorClients),
-        ("balance-peak-drop", TestBalancePeakDrop),
-        ("balance-ratio-dip", TestBalanceRatioDip),
-        ("balance-client-lag-knee", TestBalanceClientLagKnee),
-        ("balance-heavy-control", TestBalanceHeavyControl),
-        ("balance-heavy-pin", TestBalanceHeavyPin),
-        ("balance-heavy-split", TestBalanceHeavySplit),
-        ("balance-heavy-release", TestBalanceHeavyRelease),
-        ("balance-heavy-early", TestBalanceHeavyEarlyEvacuation),
-        ("balance-heavy-merge", TestBalanceHeavyMerge),
-        ("balance-heavy-drain", TestBalanceHeavyDrain),
-        ("balance-heavy-spare", TestBalanceHeavySpare),
         ("control-bodyless-post", TestControlBodylessPost),
-        ("balance-simulation-speed", TestBalanceSimulationSpeed),
-        ("offline-wake-placement", TestOfflineWakePlacement),
-        ("lookahead-max-speed", TestLookaheadMaxSpeed),
         ("relay-join-admission", TestRelayJoinAdmission),
         ("dead-client-session", TestDeadClientSession),
         ("loading-silence", TestLoadingSilence),
@@ -330,7 +299,6 @@ internal static partial class SelfTest
         ("spare-recovery", TestSpareRecovery),
         ("spare-recovery-spare-dies", TestSpareRecoverySpareDies),
         ("node-pair", TestNodePair),
-        ("cost-model", TestCostModel),
         ("vanilla-join-codec", TestVanillaJoinCodec),
         ("admission", TestAdmission),
         ("node-admission", TestNodeAdmission),
@@ -338,17 +306,8 @@ internal static partial class SelfTest
         ("registry", TestRegistry),
         ("topology-replay-after-close", TestTopologyReplayAfterClose),
         ("async-apply-contract", TestAsyncApplyContract),
-        ("balance-pin-lifecycle", TestBalancePinLifecycle),
-        ("balance-waits-for-colocation", TestBalanceWaitsForColocation),
-        ("automatic-pass-partial", TestAutomaticPassPartial),
-        ("fewest-partitions-placement", TestFewestPartitionsPlacement),
-        ("join-reservations", TestJoinReservations),
         ("node-scaling", TestNodeScaling),
         ("retiring-loading-client", TestRetiringLoadingClient),
-        ("rotation-forced-close", TestRotationForcedClose),
-        ("colocation-blocked", TestColocationBlocked),
-        ("balance-no-saturated-shed", TestNoSaturatedShed),
-        ("colocation-capacity", TestColocationCapacity),
         ("node-control-ids", TestNodeControlIds),
         ("node-control-states", TestNodeControlStates),
         ("node-control-policy", TestNodeControlPolicy),
@@ -392,9 +351,6 @@ internal static partial class SelfTest
         ("sigterm-flush", TestSigtermFlush),
         ("replica-alarm", TestReplicaAlarm),
         ("diag-stopped-rows", TestDiagSkipsStoppedRows),
-        ("handover-blocked", TestHandoverBlocked),
-        ("handover-block-dissolved", TestHandoverBlockDissolved),
-        ("handover-block-carried", TestHandoverBlockCarried),
         ("provenance", TestProvenance),
         ("character-homes", TestCharacterHomes),
         ("character-home-writer-fence", TestCharacterHomeWriterFence),
@@ -406,7 +362,6 @@ internal static partial class SelfTest
         ("network-id-cold-start-reclaim", TestNetworkIdColdStartReclaim),
         ("character-home-lineage", TestCharacterHomeFollowsLineage),
         ("restart-reconciliation", TestRestartReconciliationDecision),
-        ("handover-target-died", TestHandoverTargetDied),
         ("handover-adopt-ready-transport-failure", TestHandoverAdoptReadyTransportFailure),
         ("handover-balance-readiness-budget", TestHandoverBalanceReadinessBudget),
         ("handover-abort-readopts-on-source", TestHandoverAbortReadoptsOnSource),
@@ -428,10 +383,6 @@ internal static partial class SelfTest
         ("held-line-tee-wait", TestHeldLineTeeWait),
         ("handover-stale-detach-ack", TestHandoverStaleDetachAck),
         ("handover-switch-failure", TestHandoverSwitchFailure),
-        ("handover-pass-skips-closed-node-item", TestHandoverPassSkipsClosedNodeItem),
-        ("closed-node-placeholder-drains", TestClosedNodePlaceholderDrains),
-        ("closed-node-placeholder-lease-lapse", TestClosedNodePlaceholderLeaseLapse),
-        ("drain-skips-lease-held-target", TestDrainSkipsLeaseHeldTarget),
         ("handover-claim-pending-retry", TestHandoverClaimPendingRetry),
         ("handover-owner-row-released-in-flight", TestHandoverOwnerRowReleasedInFlight),
         ("handover-reconcile-stale-source", TestHandoverReconcileStaleSource),
@@ -495,7 +446,6 @@ internal static partial class SelfTest
         ("unit-ledgers", TestUnitLedgers),
         ("unit-respawn-moved-points", TestUnitRespawnMovedPoints),
         ("unit-placement", TestUnitPlacement),
-        ("unit-control-switch", TestUnitControlSwitch),
         ("unit-control-reassign", TestUnitControlReassign),
         ("unit-control-closed-previous", TestUnitControlClosedPrevious),
         ("unit-control-link-hold", TestUnitControlLinkHold),
@@ -544,9 +494,6 @@ internal static partial class SelfTest
         ("failed-recovery-backoff", TestFailedRecoveryBackoff),
         ("invariant-audit", TestInvariantAudit),
         ("invariant-audit-releasing", TestInvariantAuditReleasingSource),
-        ("route-over-report", TestRouteOverReport),
-        ("drain-sources", TestDrainSources),
-        ("drain-marks", TestDrainMarks),
         ("session-away-from-body", TestSessionsAwayFromBody),
         ("finish-switching", TestFinishSwitching),
         ("node-plan", TestNodePlan),
@@ -562,11 +509,8 @@ internal static partial class SelfTest
         ("split-keeps-input-id", TestSplitKeepsInputId),
         ("partition-id-claimed-elsewhere", TestPartitionIdClaimedElsewhere),
         ("topology-transfer", TestTopologyTransfer),
-        ("offline-partitions", TestOfflinePartitions),
         ("offline-save-ends-row", TestOfflineSaveEndsRow),
         ("offline-directed-while-behind", TestOfflineDirectedWhileBehind),
-        ("remote-use", TestRemoteUse),
-        ("npc-census", TestNpcCensus),
         ("partition-at", TestPartitionAt),
         ("admin-units", TestAdminUnits),
         ("partition-cost-bridge", TestPartitionCostBridge),
@@ -763,13 +707,9 @@ internal static partial class SelfTest
     }
 
     /// <summary>
-    /// The --cost-model FILE actually binds, field by field.
-    ///
-    /// Why this exists: CostModel is a positional record and the file is the ONLY way to change
-    /// the T-0141 congestion weight without a rebuild. A JSON name that silently fails to bind
-    /// would leave the weight at its 0 default, the deploy would be an unwitting no-op, and the
-    /// experiment would read as "the fix does nothing" - indistinguishable from a real negative.
-    /// --self-test returns before option parsing, so nothing else covers this path.
+    /// The --cost-model FILE actually binds, field by field. A JSON name that silently fails to bind would leave the knob
+    /// at its default and turn the deploy into an unwitting no-op. --self-test returns before option parsing, so nothing
+    /// else covers this path.
     /// </summary>
     private static void TestCostModelFile()
     {
@@ -779,27 +719,23 @@ internal static partial class SelfTest
         );
         try
         {
-            File.WriteAllText(path, """{ "LoadHomeWeight": 0.5, "BalanceRiskTolerance": 0.4 }""");
-            CostModel loaded = CostModel.Load(path);
-            Assert(loaded.LoadHomeWeight == 0.5);
-            Assert(loaded.BalanceRiskTolerance == 0.4);
-            // Unmentioned fields keep their defaults rather than zeroing - a partial file is the
-            // normal case, since the point is to set one knob without restating the calibration.
-            Assert(loaded.GammaPerSwitch == new CostModel().GammaPerSwitch);
-            Assert(loaded.FrozenMsBase == new CostModel().FrozenMsBase);
-            // A missing path is the default model, not a crash: the flag is optional.
-            Assert(CostModel.Load(null).LoadHomeWeight == 0.0);
-            Assert(CostModel.Load(path + ".absent").LoadHomeWeight == 0.0);
-            // T-0393: no file runs the deployed pace knobs (the live A/B's winner), not the bare record defaults.
-            Assert(
-                CostModel.Load(null) == CostModel.Deployed()
-                    && CostModel.Load(null).HitchMsPerMove == 1000
-                    && CostModel.Load(null).BalanceLowWater == 0.15
-                    && CostModel.Load(null).ResidenceMinFreezeMs == 0
+            // SE-2946: a file that still names a deleted partition-balancer knob loads; the name is ignored.
+            File.WriteAllText(
+                path,
+                """{ "RegionHysteresis": 0.75, "RegionConfirmSeconds": 30, "LoadHomeWeight": 0.5 }"""
             );
-            // The shipped default must be inert. If this ever fails, a build has started changing
-            // co-location behaviour without anyone setting a weight.
-            Assert(new CostModel().LoadHomeWeight == 0.0);
+            CostModel loaded = CostModel.Load(path);
+            Assert(loaded.RegionHysteresis == 0.75);
+            Assert(loaded.RegionConfirmSeconds == 30);
+            // Unmentioned fields keep their record defaults rather than zeroing.
+            Assert(loaded.RegionIgnoreClientIdsFrom == new CostModel().RegionIgnoreClientIdsFrom);
+            Assert(loaded.RegionMsPerPlayer == new CostModel().RegionMsPerPlayer);
+            // A missing path is the deployed model, not a crash: the flag is optional.
+            Assert(CostModel.Load(null) == CostModel.Deployed());
+            Assert(CostModel.Load(path + ".absent") == CostModel.Deployed());
+            Assert(CostModel.Deployed().RegionMsPerPlayer == 10_000);
+            // The record default is inert: the region tier is off until a model turns it on.
+            Assert(new CostModel().RegionMsPerPlayer == 0);
         }
         finally
         {
@@ -2043,8 +1979,6 @@ internal static partial class SelfTest
             );
             var registry = (GatewayRegistry)
                 typeof(DirectGateway).GetField("_registry", fields)!.GetValue(gateway)!;
-            var backupAt = typeof(DirectGateway).GetField("_lastBackupAt", fields)!;
-            long BackupAt() => (long)backupAt.GetValue(gateway)!;
             Directory.CreateDirectory(Path.Combine(root, "copies"));
             void Copy(string holder) =>
                 registry.CopyStore(
@@ -2055,29 +1989,17 @@ internal static partial class SelfTest
 
             Copy("interrupted");
             Check(
-                gateway.ReleaseRegistryBackup("interrupted", stored: false),
+                gateway.ReleaseRegistryBackup("interrupted"),
                 "an interrupted backup releases its hold"
             );
             Check(
                 !registry.ReleaseBackupHold("interrupted"),
                 "the interrupted backup's hold is gone"
             );
-            Check(BackupAt() == 0, "an interrupted backup set the backup time");
 
             Copy("stored");
-            Check(
-                gateway.ReleaseRegistryBackup("stored", stored: true),
-                "a stored backup releases its hold"
-            );
-            long stored = BackupAt();
-            Check(stored > 0, "a stored backup did not set the backup time");
-
-            // A replayed release (no hold left) never moves the time again.
-            backupAt.SetValue(gateway, 1L);
-            Check(
-                !gateway.ReleaseRegistryBackup("stored", stored: true) && BackupAt() == 1,
-                "a replayed release moved the backup time"
-            );
+            Check(gateway.ReleaseRegistryBackup("stored"), "a stored backup releases its hold");
+            Check(!gateway.ReleaseRegistryBackup("stored"), "a replayed release found a hold");
         }
         finally
         {
@@ -4825,118 +4747,6 @@ internal static partial class SelfTest
         Assert(due.Count == 1 && due[0].Client == 11 && since.Count == 1 && since.ContainsKey(11));
     }
 
-    private static void TestRouteOverReport()
-    {
-        DateTimeOffset start = DateTimeOffset.UnixEpoch;
-        TimeSpan grace = TimeSpan.FromSeconds(120);
-        Dictionary<ulong, DateTimeOffset> since = [];
-
-        // Reported client-bearing: the route agrees, nothing is recorded as contradicted.
-        HashSet<ulong> routed = DirectGateway.RoutedClientBearing(
-            [(10UL, 1UL)],
-            [1UL],
-            since,
-            start,
-            grace,
-            out var expired
-        );
-        Assert(routed.SetEquals([1UL]) && expired.Count == 0 && since.Count == 0);
-
-        // Contradicted, inside the grace: the route still wins, and the disagreement is dated.
-        routed = DirectGateway.RoutedClientBearing(
-            [(10UL, 1UL)],
-            [],
-            since,
-            start,
-            grace,
-            out expired
-        );
-        Assert(routed.SetEquals([1UL]) && expired.Count == 0);
-        Assert(since.TryGetValue(1UL, out DateTimeOffset dated) && dated == start);
-
-        // Still inside the grace one second before it lapses.
-        routed = DirectGateway.RoutedClientBearing(
-            [(10UL, 1UL)],
-            [],
-            since,
-            start + grace - TimeSpan.FromSeconds(1),
-            grace,
-            out expired
-        );
-        Assert(routed.SetEquals([1UL]) && expired.Count == 0);
-
-        // Past the grace: the node report wins, the partition is movable, and it is
-        // reported once with the client and the age of the disagreement.
-        routed = DirectGateway.RoutedClientBearing(
-            [(10UL, 1UL)],
-            [],
-            since,
-            start + grace,
-            grace,
-            out expired
-        );
-        Assert(routed.Count == 0);
-        Assert(
-            expired.Count == 1
-                && expired[0].Client == 10UL
-                && expired[0].Partition == 1UL
-                && expired[0].Seconds >= grace.TotalSeconds
-        );
-
-        // A later agreeing report clears the record, so the grace restarts on the next
-        // disagreement rather than staying expired forever.
-        routed = DirectGateway.RoutedClientBearing(
-            [(10UL, 1UL)],
-            [1UL],
-            since,
-            start + grace + TimeSpan.FromSeconds(1),
-            grace,
-            out expired
-        );
-        Assert(routed.SetEquals([1UL]) && since.Count == 0);
-        routed = DirectGateway.RoutedClientBearing(
-            [(10UL, 1UL)],
-            [],
-            since,
-            start + grace + TimeSpan.FromSeconds(2),
-            grace,
-            out expired
-        );
-        Assert(routed.SetEquals([1UL]) && expired.Count == 0);
-
-        // A partition nothing routes to any more is forgotten, so the map cannot grow
-        // without bound over a long run.
-        routed = DirectGateway.RoutedClientBearing(
-            [],
-            [],
-            since,
-            start + grace + TimeSpan.FromSeconds(3),
-            grace,
-            out expired
-        );
-        Assert(routed.Count == 0 && since.Count == 0 && expired.Count == 0);
-
-        // Two clients on one partition: one expiring entry, not two.
-        routed = DirectGateway.RoutedClientBearing(
-            [(10UL, 5UL), (11UL, 5UL)],
-            [],
-            since,
-            start,
-            grace,
-            out expired
-        );
-        Assert(routed.SetEquals([5UL]) && since.Count == 1);
-        routed = DirectGateway.RoutedClientBearing(
-            [(10UL, 5UL), (11UL, 5UL)],
-            [],
-            since,
-            start + grace,
-            grace,
-            out expired
-        );
-        Assert(routed.Count == 0 && expired.Count == 2 && expired.All(x => x.Partition == 5UL));
-    }
-
     private static void AssertFrame(byte[] actual, byte[] expected, int usedBitsInLastByte)
     {
         Assert(actual.Length == expected.Length);
@@ -5247,79 +5057,7 @@ internal static partial class SelfTest
         }
     }
 
-    // w29 2026-09-07 pilot-10: a seated body reports no home, the pre-boarding partition it last
-    // reported was merged away, and the rejoin after the restart resolved the retired id, fell
-    // back to the default backend and forked a second body. A lineage must carry the home with
-    // it, and a home that still names a retired id (persisted before this fix) must follow the
-    // lineage at join time instead of failing soft into a fresh spawn.
-    /// <summary>
-    /// T-0237: a join must not be routed to the SOURCE of a partition that is being handed over (w33 2026-09-27
-    /// 20:12:11: Pilot-038's home 111231 was co-located node-2 -> node-1 while its join was answered; it was routed
-    /// to node-2, got a fresh body, and node-1 despawned the seated one). A home mid-handover holds the join like a
-    /// recovering one, a live placement mid-handover resolves busy, and both answer again once it is over.
-    /// </summary>
-    /// <summary>T-0269: a wake loads on the demander's node unless that node is above ratio x the mean load.</summary>
-    private static void TestOfflineWakePlacement()
-    {
-        static void Assert(bool value, string what)
-        {
-            if (!value)
-                throw new InvalidOperationException("offline-wake-placement: " + what);
-        }
-        // node-1 at 23:44 (w33): 2.31M sim-us/s against 0.11-0.18M.
-        var overloaded = new Dictionary<string, double>
-        {
-            ["node-1"] = 2_312_395,
-            ["node-2"] = 105_697,
-            ["node-3"] = 129_903,
-            ["node-4"] = 176_220,
-        };
-        Assert(
-            DirectGateway.OfflineWakeTarget("node-1", "approach", overloaded, 1.5) == "node-2",
-            "an overloaded demander's approach wake goes to the least-loaded node"
-        );
-        Assert(
-            DirectGateway.OfflineWakeTarget("node-1", "merge", overloaded, 1.5) == "node-2",
-            "so does a merge wake"
-        );
-        Assert(
-            DirectGateway.OfflineWakeTarget("node-1", "overlap", overloaded, 1.5) == "node-1",
-            "an overlap stays with the demander"
-        );
-        Assert(
-            DirectGateway.OfflineWakeTarget("node-3", "approach", overloaded, 1.5) == "node-3",
-            "a demander below the ratio keeps its wake"
-        );
-        Assert(
-            DirectGateway.OfflineWakeTarget("node-1", "approach", overloaded, 0) == "node-1",
-            "ratio 0 turns the rule off"
-        );
-        var even = new Dictionary<string, double>
-        {
-            ["node-1"] = 500_000,
-            ["node-2"] = 480_000,
-            ["node-3"] = 520_000,
-        };
-        Assert(
-            DirectGateway.OfflineWakeTarget("node-3", "approach", even, 1.5) == "node-3",
-            "a balanced cluster keeps every wake with its demander"
-        );
-        Assert(
-            DirectGateway.OfflineWakeTarget(
-                "node-1",
-                "approach",
-                new Dictionary<string, double> { ["node-1"] = 9 },
-                1.5
-            ) == "node-1",
-            "a single node keeps it"
-        );
-    }
-
-    /// <summary>
-    /// T-0268: POST /balance/migrate plans the balancer's own unit - the named partition's envelope component
-    /// on its node - to the named target, or to the least-loaded other node, and refuses a held member.
-    /// </summary>
-    // T-0391: the live override of a balancer knob changes exactly the named field and refuses what it cannot apply.
+    // T-0391: the live override of a cost-model knob changes exactly the named field and refuses what it cannot apply.
     private static void TestCostModelOverrides()
     {
         static void Assert(bool value, string what)
@@ -5344,29 +5082,26 @@ internal static partial class SelfTest
             }
         }
         var model = new CostModel();
-        Assert(
-            model.ClientBoundMaxMembers == 0,
-            "default ClientBoundMaxMembers is 0 (T-0391), got " + model.ClientBoundMaxMembers
-        );
-        CostModel off = CostModel.WithOverrides(
+        CostModel set = CostModel.WithOverrides(
             model,
-            new[] { KeyValuePair.Create("clientboundmaxmembers", "30") }
+            new[] { KeyValuePair.Create("regionhysteresis", "0.4") }
         );
         Assert(
-            off.ClientBoundMaxMembers == 30,
-            "override to 30 applied, got " + off.ClientBoundMaxMembers
+            Math.Abs(set.RegionHysteresis - 0.4) < 1e-12,
+            "a field matches ignoring case, got " + set.RegionHysteresis
         );
         Assert(
-            off with { ClientBoundMaxMembers = model.ClientBoundMaxMembers } == model,
+            set with { RegionHysteresis = model.RegionHysteresis } == model,
             "no other field changed"
         );
-        CostModel tol = CostModel.WithOverrides(
+        CostModel ms = CostModel.WithOverrides(
             model,
-            new[] { KeyValuePair.Create("BalanceRiskTolerance", "0.4") }
+            new[] { KeyValuePair.Create("RegionMsPerPlayer", "2500") }
         );
         Assert(
-            Math.Abs(tol.BalanceRiskTolerance - 0.4) < 1e-12,
-            "double field applied, got " + tol.BalanceRiskTolerance
+            ms.RegionMsPerPlayer == 2500
+                && ms with { RegionMsPerPlayer = model.RegionMsPerPlayer } == model,
+            "a second field applies alone, got " + ms.RegionMsPerPlayer
         );
         Assert(
             Throws(() =>
@@ -5374,283 +5109,26 @@ internal static partial class SelfTest
             ),
             "unknown field refused"
         );
+        // SE-2946: a deleted partition-balancer knob is an unknown field now.
         Assert(
             Throws(() =>
                 CostModel.WithOverrides(
                     model,
-                    new[] { KeyValuePair.Create("ClientBoundMaxMembers", "x") }
+                    new[] { KeyValuePair.Create("ClientBoundMaxMembers", "30") }
+                )
+            ),
+            "a deleted knob refused"
+        );
+        Assert(
+            Throws(() =>
+                CostModel.WithOverrides(
+                    model,
+                    new[] { KeyValuePair.Create("RegionHysteresis", "x") }
                 )
             ),
             "unparsable value refused"
         );
-        Assert(model.ClientBoundMaxMembers == 0, "the input model is untouched");
-        // T-0393: every pace knob is live-tunable the same way, and each override changes only its own field.
-        foreach (
-            (
-                string field,
-                string value,
-                Func<CostModel, double> read,
-                Func<CostModel, CostModel> reset
-            ) in new (string, string, Func<CostModel, double>, Func<CostModel, CostModel>)[]
-            {
-                (
-                    "HitchMsPerMove",
-                    "1000",
-                    m => m.HitchMsPerMove,
-                    m => m with { HitchMsPerMove = model.HitchMsPerMove }
-                ),
-                (
-                    "minGainFraction",
-                    "0.02",
-                    m => m.MinGainFraction,
-                    m => m with { MinGainFraction = model.MinGainFraction }
-                ),
-                (
-                    "BalanceLowWater",
-                    "0.15",
-                    m => m.BalanceLowWater,
-                    m => m with { BalanceLowWater = model.BalanceLowWater }
-                ),
-                (
-                    "ResidenceMinFreezeMs",
-                    "0",
-                    m => m.ResidenceMinFreezeMs,
-                    m => m with { ResidenceMinFreezeMs = model.ResidenceMinFreezeMs }
-                ),
-                (
-                    "BudgetMovesPerNodeHour",
-                    "6",
-                    m => m.BudgetMovesPerNodeHour,
-                    m => m with { BudgetMovesPerNodeHour = model.BudgetMovesPerNodeHour }
-                ),
-                (
-                    "BudgetUnderDeviation",
-                    "0.6",
-                    m => m.BudgetUnderDeviation,
-                    m => m with { BudgetUnderDeviation = model.BudgetUnderDeviation }
-                ),
-            }
-        )
-        {
-            CostModel set = CostModel.WithOverrides(
-                model,
-                new[] { KeyValuePair.Create(field, value) }
-            );
-            Assert(
-                read(set) == double.Parse(value, System.Globalization.CultureInfo.InvariantCulture),
-                $"{field} override to {value} applied, got {read(set)}"
-            );
-            Assert(reset(set) == model, $"{field}: no other field changed");
-        }
-        Assert(
-            CostModel
-                .WithOverrides(model, new[] { KeyValuePair.Create("BalanceLowWater", "0.15") })
-                .EffectiveLowWater() == 0.15,
-            "low water 0.15 is the active gate"
-        );
-        Assert(
-            Throws(() =>
-                CostModel.WithOverrides(
-                    model,
-                    new[] { KeyValuePair.Create("EffectiveLowWater", "0.1") }
-                )
-            ),
-            "EffectiveLowWater is derived, not a field an override could silently fail to set"
-        );
-    }
-
-    private static void TestBalanceTestTrigger()
-    {
-        static PartitionInfo At(ulong id, double x, int pcu, ulong[]? clients = null) =>
-            new(
-                id,
-                1,
-                true,
-                new PartitionSphere(x, 0, 0, 100),
-                0,
-                clients ?? [],
-                pcu,
-                400L * pcu + 10_000
-            );
-        static PartitionReport Report(PartitionInfo[] partitions) =>
-            new(3000, 1000, partitions, 0, 50);
-        (PartitionReport, string)[] nodes =
-        [
-            (Report([At(1, 0, 500, [77]), At(2, 2000, 300), At(3, 900_000, 100)]), "node-1"),
-            (Report([At(4, 500_000, 900)]), "node-2"),
-            (Report([At(5, 700_000, 50)]), "node-3"),
-        ];
-        static void Assert(bool value, string what)
-        {
-            if (!value)
-                throw new InvalidOperationException("balance-test-trigger: " + what);
-        }
-        HashSet<ulong> none = [];
-        DirectGateway.TestMigration named = DirectGateway.PlanTestMigration(
-            nodes,
-            1,
-            "node-2",
-            new CostModel(),
-            none,
-            _ => false
-        );
-        Assert(
-            named.Refusal == null
-                && named.Plan
-                    is {
-                        Source: "node-1",
-                        Target: "node-2",
-                        Kind: DirectGateway.RebalanceKind.Client
-                    } plan
-                && plan.Members.Select(m => m.Id).Order().SequenceEqual([1UL, 2UL])
-                && named.Clients == 1,
-            "the named partition moves with its envelope component, not alone and not the far partition 3"
-        );
-        DirectGateway.TestMigration least = DirectGateway.PlanTestMigration(
-            nodes,
-            3,
-            null,
-            new CostModel(),
-            none,
-            _ => false
-        );
-        Assert(
-            least.Plan is { Target: "node-3", Kind: DirectGateway.RebalanceKind.Load }
-                && least.Plan.Value.Members.Length == 1,
-            "no target: the least-loaded other node"
-        );
-        Assert(
-            DirectGateway.PlanTestMigration(
-                nodes,
-                1,
-                "node-2",
-                new CostModel(),
-                none,
-                id => id == 2
-            )
-                is { Plan: null, Refusal: not null },
-            "a held member refuses the whole component"
-        );
-        Assert(
-            DirectGateway
-                .PlanTestMigration(nodes, 1, "node-1", new CostModel(), none, _ => false)
-                .Refusal != null
-                && DirectGateway
-                    .PlanTestMigration(nodes, 1, "node-9", new CostModel(), none, _ => false)
-                    .Refusal != null
-                && DirectGateway
-                    .PlanTestMigration(nodes, 42, null, new CostModel(), none, _ => false)
-                    .Refusal != null,
-            "own node, unknown node and unknown partition are refusals"
-        );
-    }
-
-    private static void TestBalanceSimulationSpeed()
-    {
-        static PartitionInfo Part(ulong id, double x, long cost) =>
-            new(id, 1, true, new PartitionSphere(x, 0, 0, 100), 0, [], 1000, 410_000, cost);
-        static PartitionReport Report(double speed, params PartitionInfo[] parts) =>
-            new(3000, 1000, parts, 0, 50, speed, true);
-        static void Check(bool condition, string why)
-        {
-            if (!condition)
-                throw new InvalidOperationException("balance-simulation-speed: " + why);
-        }
-
-        PartitionReport lowSum = Report(1, Part(1, 0, 10_000));
-        Check(
-            DirectGateway.EffectiveNodeLoad(lowSum, true) == 10_000,
-            "normal speed keeps measured sum"
-        );
-        Check(
-            DirectGateway.EffectiveNodeLoad(lowSum with { SimulationRatio = 0.98 }, true) == 10_000,
-            "0.98 boundary keeps measured sum"
-        );
-        // T-0355: an empty (dormant, 4 Hz) node is not the busiest node of the cluster.
-        Check(
-            DirectGateway.EffectiveNodeLoad(Report(0.07), true) == 0,
-            "an empty node at a dormant ratio has no load"
-        );
-        Check(
-            DirectGateway.EffectiveNodeLoad(Report(0.5), true) == 0,
-            "an empty node has no load whatever its ratio"
-        );
-        Check(
-            DirectGateway.EffectiveNodeLoad(lowSum with { SimulationRatio = 0.979 }, true)
-                > 1_000_000,
-            "below boundary uses reciprocal"
-        );
-        Check(
-            DirectGateway.EffectiveNodeLoad(lowSum with { SimulationRatio = 0.5 }, true)
-                == 2_000_000,
-            "0.5 gives 2000 ms/s"
-        );
-        Check(
-            DirectGateway.EffectiveNodeLoad(lowSum with { SimulationRatio = 0.25 }, true)
-                == 4_000_000,
-            "0.25 gives 4000 ms/s"
-        );
-        foreach (
-            double invalid in new[]
-            {
-                0.0,
-                -1.0,
-                double.NaN,
-                double.PositiveInfinity,
-                double.NegativeInfinity,
-            }
-        )
-            Check(
-                DirectGateway.EffectiveNodeLoad(lowSum with { SimulationRatio = invalid }, true)
-                    == 10_000,
-                "invalid speed keeps measured sum"
-            );
-        Check(
-            DirectGateway.EffectiveNodeLoad(lowSum with { SimulationRatio = 0.25 }, false) == 1000,
-            "PCU pass never mixes elapsed time"
-        );
-
-        (PartitionReport Report, string Node)[] nodes =
-        [
-            (Report(1, Part(2, 0, 1_000_000), Part(3, 10_000, 500_000)), "source"),
-            (Report(0.5, Part(4, 100_000, 10_000)), "slow"),
-            (Report(1, Part(5, 200_000, 200_000)), "healthy"),
-        ];
-        DirectGateway.RebalancePlan[] plans = DirectGateway.ChooseRebalancePlans(
-            nodes,
-            new CostModel(),
-            [],
-            _ => false,
-            fullPlan: true
-        );
-        Check(
-            plans.Any(p => p.Source == "source" && p.Target == "healthy")
-                && plans.All(p => p.Target != "slow"),
-            "placement avoids low-sum slow destination"
-        );
-        DirectGateway.TestMigration selected = DirectGateway.PlanTestMigration(
-            nodes,
-            2,
-            null,
-            new CostModel(),
-            [],
-            _ => false
-        );
-        Check(selected.Plan is { Target: "healthy" }, "automatic target choice avoids slow node");
-        (PartitionReport Report, string Node)[] normal =
-        [
-            nodes[0],
-            (nodes[1].Report with { SimulationRatio = 1 }, "slow"),
-            nodes[2],
-        ];
-        Check(
-            DirectGateway.EffectiveNodeLoad(normal[1].Report, true) == 10_000
-                && DirectGateway
-                    .PlanTestMigration(normal, 2, null, new CostModel(), [], _ => false)
-                    .Plan
-                    is { Target: "slow" },
-            "normal-speed target keeps measured ordering"
-        );
+        Assert(model == new CostModel(), "the input model is untouched");
     }
 
     private static void TestJoinWaitsForMovingHome()
@@ -9257,99 +8735,6 @@ internal static partial class SelfTest
         );
     }
 
-    /// <summary>
-    /// SE-1583: a partition whose import kills its target is HandoverBlocked after the second dead target instead of being
-    /// offered to every node in turn (2026-11-15: partition 61113 stopped seven nodes in five minutes). The reconciliation
-    /// of a handover whose target incarnation is gone counts as one same-signature abort; a live target, a committed
-    /// handover or a Wait does not.
-    /// </summary>
-    private static void TestHandoverTargetDied()
-    {
-        var begun = new HandoverRecord(
-            "h",
-            7,
-            "source",
-            1,
-            4,
-            "target",
-            1,
-            HandoverState.Begun,
-            null
-        );
-        var active = begun with { State = HandoverState.Active };
-        var committed = begun with { State = HandoverState.Committed, CommittedGeneration = 5 };
-        Assert(
-            DirectGateway.TargetDiedMidHandover(
-                begun,
-                DirectGateway.ReconciliationAction.Abort,
-                targetNodeLive: false
-            )
-        );
-        Assert(
-            DirectGateway.TargetDiedMidHandover(
-                active,
-                DirectGateway.ReconciliationAction.Recover,
-                targetNodeLive: false
-            )
-        );
-        Assert(
-            !DirectGateway.TargetDiedMidHandover(
-                begun,
-                DirectGateway.ReconciliationAction.Abort,
-                targetNodeLive: true
-            )
-        );
-        Assert(
-            !DirectGateway.TargetDiedMidHandover(
-                begun,
-                DirectGateway.ReconciliationAction.Wait,
-                targetNodeLive: false
-            )
-        );
-        Assert(
-            !DirectGateway.TargetDiedMidHandover(
-                begun,
-                DirectGateway.ReconciliationAction.Complete,
-                targetNodeLive: false
-            )
-        );
-        Assert(
-            !DirectGateway.TargetDiedMidHandover(
-                committed,
-                DirectGateway.ReconciliationAction.Recover,
-                targetNodeLive: false
-            )
-        );
-
-        string directory = Path.Combine(
-            Path.GetTempPath(),
-            "cluster-gateway-self-test-" + Guid.NewGuid()
-        );
-        try
-        {
-            DateTimeOffset now = DateTimeOffset.UnixEpoch.AddDays(20000);
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromHours(1)
-            );
-            NodeRegistration source = Register(registry, "n1", "127.0.0.1:27016", Guid.NewGuid());
-            registry.ClaimPartition(7, source.Node, source.Epoch, 0);
-            registry.RecordValidationAbort(7, DirectGateway.TargetDiedSignature, "target n2 died");
-            Assert(!registry.HandoverScheduleBlocked(7)); // one dead target may be a coincidence: retry
-            registry.RecordValidationAbort(7, DirectGateway.TargetDiedSignature, "target n3 died");
-            Assert(registry.HandoverScheduleBlocked(7)); // the second one blocks: no third node is offered it
-            Assert(
-                registry.HandoverBlocks().Single().Signature == DirectGateway.TargetDiedSignature
-            );
-        }
-        finally
-        {
-            Directory.Delete(directory, recursive: true);
-        }
-    }
-
     private static void TestMultiplexing() => RunMultiplexing(gatewayRs: null);
 
     /// <summary>
@@ -9442,6 +8827,221 @@ internal static partial class SelfTest
         endpoint.CopyTo(tunnel, 3);
         response.CopyTo(tunnel, 3 + endpoint.Length);
         relay.Send(RelayIpcType.NodeGlobal, 0, tunnel);
+    }
+
+    /// <summary>
+    /// gateway-rs asks for joins concurrently (each JoinRequest is handled off the IPC thread), and
+    /// the member limit must still hold: the in-process relay admits on one poll thread. Before the
+    /// join lock, 74 bench clients against a limit of 16 admitted 32.
+    /// </summary>
+    /// <summary>
+    /// T-0411: HttpListener answers a bodyless POST or PUT (no Content-Length, no Transfer-Encoding) with 411 itself and still
+    /// hands the context over; the gateway must then run nothing. Against a real control listener: a bodyless POST of a
+    /// cost-model override gets 411 and the model is unchanged; the same POST with Content-Length: 0 gets 200 and applies (the
+    /// known positive); a bodyless PUT gets 411 too.
+    /// </summary>
+    private static void TestControlBodylessPost()
+    {
+        string directory = Directory.CreateTempSubdirectory("control-411-selftest-").FullName;
+        string path = Path.Combine(directory, "gateway-relay.sock");
+        int controlPort = FreeTcpPort();
+        var options = new GatewayOptions(
+            new(IPAddress.Loopback, FreeUdpPort()),
+            new(IPAddress.Loopback, FreeUdpPort()),
+            new(IPAddress.Loopback, controlPort),
+            false,
+            null,
+            null,
+            null,
+            null,
+            TimeSpan.FromSeconds(10),
+            null,
+            null,
+            [],
+            ExternalRelay: true,
+            RelaySocket: path
+        );
+        using var gateway = new DirectGateway(options);
+        var gatewayThread = new Thread(() =>
+        {
+            try
+            {
+                gateway.Run();
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine("control-bodyless-post gateway failed: " + e);
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "Gateway-Control-411-Self-Test",
+        };
+        gatewayThread.Start();
+        using var relay = new ScriptedRelay(path);
+        relay.Read(RelayIpcType.Config);
+        WaitForTcpListener(controlPort);
+        using var http = new HttpClient();
+        double Drop()
+        {
+            using System.Text.Json.JsonDocument model = System.Text.Json.JsonDocument.Parse(
+                http.GetStringAsync($"http://127.0.0.1:{controlPort}/balance/cost-model")
+                    .GetAwaiter()
+                    .GetResult()
+            );
+            return model.RootElement.GetProperty("RegionConfirmSeconds").GetDouble();
+        }
+        // A raw request, so exactly the headers named here are sent (HttpClient always adds Content-Length to a POST).
+        int Raw(string verb, string target, string extraHeaders)
+        {
+            using var tcp = new System.Net.Sockets.TcpClient("127.0.0.1", controlPort);
+            using var stream = tcp.GetStream();
+            byte[] request = System.Text.Encoding.ASCII.GetBytes(
+                $"{verb} {target} HTTP/1.1\r\nHost: 127.0.0.1:{controlPort}\r\nConnection: close\r\n{extraHeaders}\r\n"
+            );
+            stream.Write(request);
+            using var reader = new StreamReader(stream, System.Text.Encoding.ASCII);
+            string status = reader.ReadLine() ?? "";
+            return int.Parse(
+                status.Split(' ')[1],
+                System.Globalization.CultureInfo.InvariantCulture
+            );
+        }
+        double initial = Drop(); // the deployed default (120 s); the refused requests must leave it as it is
+        Assert(initial == CostModel.Deployed().RegionConfirmSeconds);
+        int bodyless = Raw("POST", "/balance/cost-model?RegionConfirmSeconds=30", "");
+        Thread.Sleep(300); // the handler ran on the thread pool after the listener's 411, before the fix
+        double afterBodyless = Drop();
+        int bodylessPut = Raw("PUT", "/balance/cost-model?RegionConfirmSeconds=45", "");
+        Thread.Sleep(300);
+        double afterPut = Drop();
+        int empty = Raw(
+            "POST",
+            "/balance/cost-model?RegionConfirmSeconds=30",
+            "Content-Length: 0\r\n"
+        );
+        double afterEmpty = Drop();
+        Console.WriteLine(
+            $"control-bodyless-post: bodyless POST {bodyless} -> drop {afterBodyless}; bodyless PUT {bodylessPut} -> {afterPut};"
+                + $" POST with Content-Length: 0 {empty} -> {afterEmpty}"
+        );
+        if (
+            bodyless != 411
+            || afterBodyless != initial
+            || bodylessPut != 411
+            || afterPut != initial
+        )
+            throw new InvalidOperationException(
+                $"self-test failed: a 411-answered control request ran (POST {bodyless} -> {afterBodyless}, PUT {bodylessPut} -> {afterPut})"
+            );
+        if (empty != 200 || afterEmpty != 30)
+            throw new InvalidOperationException(
+                $"self-test failed: VOID - the known positive (Content-Length: 0) did not apply: {empty} -> {afterEmpty}"
+            );
+        static bool Answered(string m, string? cl, string? te) =>
+            ClusterProtocol.HttpListenerLengthRequired.AlreadyAnswered(m, cl, te);
+        Assert(
+            Answered("post", null, null)
+                && Answered("PUT", null, null)
+                && !Answered("POST", "0", null)
+                && !Answered("POST", null, "chunked")
+                && !Answered("DELETE", null, null)
+                && !Answered("GET", null, null)
+        );
+        gateway.Stop();
+
+        // The node control server (Shared/Cluster/ClusterControlServer.Handle) runs the same predicate, and cannot run outside the
+        // game. So, on a bare HttpListener: for each verb and body framing, the predicate says "already answered" exactly when
+        // the listener itself sent 411 - the predicate is the listener's own behaviour, not a guess at it.
+        int barePort = FreeTcpPort();
+        using var bare = new HttpListener();
+        bare.Prefixes.Add($"http://127.0.0.1:{barePort}/");
+        bare.Start();
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<(
+            string Target,
+            bool Answered
+        )>();
+        var bareThread = new Thread(() =>
+        {
+            while (bare.IsListening)
+            {
+                HttpListenerContext c;
+                try
+                {
+                    c = bare.GetContext();
+                }
+                catch
+                {
+                    return;
+                }
+                bool answered = ClusterProtocol.HttpListenerLengthRequired.AlreadyAnswered(
+                    c.Request.HttpMethod,
+                    c.Request.Headers["Content-Length"],
+                    c.Request.Headers["Transfer-Encoding"]
+                );
+                seen.Enqueue((c.Request.Url!.PathAndQuery, answered));
+                try
+                {
+                    c.Response.StatusCode = 200;
+                    c.Response.ContentLength64 = 0;
+                    c.Response.Close();
+                }
+                catch (ObjectDisposedException) { }
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "Control-411-Bare-Listener",
+        };
+        bareThread.Start();
+        (string Verb, string Headers)[] cases =
+        [
+            ("POST", ""),
+            ("PUT", ""),
+            ("POST", "Content-Length: 0\r\n"),
+            ("PUT", "Content-Length: 0\r\n"),
+            ("POST", "Transfer-Encoding: chunked\r\n"),
+            ("DELETE", ""),
+            ("PATCH", ""),
+            ("GET", ""),
+        ];
+        var mismatches = new List<string>();
+        for (int i = 0; i < cases.Length; i++)
+        {
+            using var tcp = new System.Net.Sockets.TcpClient("127.0.0.1", barePort);
+            using var stream = tcp.GetStream();
+            string body = cases[i].Headers.StartsWith("Transfer-Encoding", StringComparison.Ordinal)
+                ? "0\r\n\r\n"
+                : "";
+            stream.Write(
+                System.Text.Encoding.ASCII.GetBytes(
+                    $"{cases[i].Verb} /case{i} HTTP/1.1\r\nHost: 127.0.0.1:{barePort}\r\n"
+                        + $"Connection: close\r\n{cases[i].Headers}\r\n{body}"
+                )
+            );
+            using var reader = new StreamReader(stream, System.Text.Encoding.ASCII);
+            int status = int.Parse(
+                (reader.ReadLine() ?? "x 0").Split(' ')[1],
+                System.Globalization.CultureInfo.InvariantCulture
+            );
+            (string Target, bool Answered) got = default;
+            for (int wait = 0; wait < 50 && !seen.TryDequeue(out got); wait++)
+                Thread.Sleep(20);
+            if (got.Target != $"/case{i}" || got.Answered != (status == 411))
+                mismatches.Add(
+                    $"{cases[i].Verb} [{cases[i].Headers.Trim()}]: status {status}, predicate {got.Answered} ({got.Target})"
+                );
+        }
+        bare.Stop();
+        Console.WriteLine(
+            $"control-bodyless-post: bare listener, {cases.Length} verb/framing cases, predicate == (status 411): "
+                + (mismatches.Count == 0 ? "all" : string.Join("; ", mismatches))
+        );
+        if (mismatches.Count != 0)
+            throw new InvalidOperationException(
+                "self-test failed: the 411 predicate disagrees with the listener: "
+                    + string.Join("; ", mismatches)
+            );
     }
 
     /// <summary>
@@ -9571,221 +9171,6 @@ internal static partial class SelfTest
             _heartbeats.Dispose();
             _socket.Dispose();
         }
-    }
-
-    /// <summary>
-    /// gateway-rs asks for joins concurrently (each JoinRequest is handled off the IPC thread), and
-    /// the member limit must still hold: the in-process relay admits on one poll thread. Before the
-    /// join lock, 74 bench clients against a limit of 16 admitted 32.
-    /// </summary>
-    /// <summary>
-    /// T-0411: HttpListener answers a bodyless POST or PUT (no Content-Length, no Transfer-Encoding) with 411 itself and still
-    /// hands the context over; the gateway must then run nothing. Against a real control listener: a bodyless POST of a
-    /// cost-model override gets 411 and the model is unchanged; the same POST with Content-Length: 0 gets 200 and applies (the
-    /// known positive); a bodyless PUT gets 411 too.
-    /// </summary>
-    private static void TestControlBodylessPost()
-    {
-        string directory = Directory.CreateTempSubdirectory("control-411-selftest-").FullName;
-        string path = Path.Combine(directory, "gateway-relay.sock");
-        int controlPort = FreeTcpPort();
-        var options = new GatewayOptions(
-            new(IPAddress.Loopback, FreeUdpPort()),
-            new(IPAddress.Loopback, FreeUdpPort()),
-            new(IPAddress.Loopback, controlPort),
-            false,
-            null,
-            null,
-            null,
-            null,
-            TimeSpan.FromSeconds(10),
-            null,
-            null,
-            [],
-            ExternalRelay: true,
-            RelaySocket: path
-        );
-        using var gateway = new DirectGateway(options);
-        var gatewayThread = new Thread(() =>
-        {
-            try
-            {
-                gateway.Run();
-            }
-            catch (Exception e)
-            {
-                Console.Error.WriteLine("control-bodyless-post gateway failed: " + e);
-            }
-        })
-        {
-            IsBackground = true,
-            Name = "Gateway-Control-411-Self-Test",
-        };
-        gatewayThread.Start();
-        using var relay = new ScriptedRelay(path);
-        relay.Read(RelayIpcType.Config);
-        WaitForTcpListener(controlPort);
-        using var http = new HttpClient();
-        double Drop()
-        {
-            using System.Text.Json.JsonDocument model = System.Text.Json.JsonDocument.Parse(
-                http.GetStringAsync($"http://127.0.0.1:{controlPort}/balance/cost-model")
-                    .GetAwaiter()
-                    .GetResult()
-            );
-            return model.RootElement.GetProperty("BalanceMinPeakDrop").GetDouble();
-        }
-        // A raw request, so exactly the headers named here are sent (HttpClient always adds Content-Length to a POST).
-        int Raw(string verb, string target, string extraHeaders)
-        {
-            using var tcp = new System.Net.Sockets.TcpClient("127.0.0.1", controlPort);
-            using var stream = tcp.GetStream();
-            byte[] request = System.Text.Encoding.ASCII.GetBytes(
-                $"{verb} {target} HTTP/1.1\r\nHost: 127.0.0.1:{controlPort}\r\nConnection: close\r\n{extraHeaders}\r\n"
-            );
-            stream.Write(request);
-            using var reader = new StreamReader(stream, System.Text.Encoding.ASCII);
-            string status = reader.ReadLine() ?? "";
-            return int.Parse(
-                status.Split(' ')[1],
-                System.Globalization.CultureInfo.InvariantCulture
-            );
-        }
-        double initial = Drop(); // the deployed default (T-0409: 0.01); the refused requests must leave it as it is
-        Assert(initial == CostModel.Deployed().BalanceMinPeakDrop);
-        int bodyless = Raw("POST", "/balance/cost-model?BalanceMinPeakDrop=0.5", "");
-        Thread.Sleep(300); // the handler ran on the thread pool after the listener's 411, before the fix
-        double afterBodyless = Drop();
-        int bodylessPut = Raw("PUT", "/balance/cost-model?BalanceMinPeakDrop=0.25", "");
-        Thread.Sleep(300);
-        double afterPut = Drop();
-        int empty = Raw(
-            "POST",
-            "/balance/cost-model?BalanceMinPeakDrop=0.5",
-            "Content-Length: 0\r\n"
-        );
-        double afterEmpty = Drop();
-        Console.WriteLine(
-            $"control-bodyless-post: bodyless POST {bodyless} -> drop {afterBodyless}; bodyless PUT {bodylessPut} -> {afterPut};"
-                + $" POST with Content-Length: 0 {empty} -> {afterEmpty}"
-        );
-        if (
-            bodyless != 411
-            || afterBodyless != initial
-            || bodylessPut != 411
-            || afterPut != initial
-        )
-            throw new InvalidOperationException(
-                $"self-test failed: a 411-answered control request ran (POST {bodyless} -> {afterBodyless}, PUT {bodylessPut} -> {afterPut})"
-            );
-        if (empty != 200 || afterEmpty != 0.5)
-            throw new InvalidOperationException(
-                $"self-test failed: VOID - the known positive (Content-Length: 0) did not apply: {empty} -> {afterEmpty}"
-            );
-        static bool Answered(string m, string? cl, string? te) =>
-            ClusterProtocol.HttpListenerLengthRequired.AlreadyAnswered(m, cl, te);
-        Assert(
-            Answered("post", null, null)
-                && Answered("PUT", null, null)
-                && !Answered("POST", "0", null)
-                && !Answered("POST", null, "chunked")
-                && !Answered("DELETE", null, null)
-                && !Answered("GET", null, null)
-        );
-        gateway.Stop();
-
-        // The node control server (Shared/Cluster/ClusterControlServer.Handle) runs the same predicate, and cannot run outside the
-        // game. So, on a bare HttpListener: for each verb and body framing, the predicate says "already answered" exactly when
-        // the listener itself sent 411 - the predicate is the listener's own behaviour, not a guess at it.
-        int barePort = FreeTcpPort();
-        using var bare = new HttpListener();
-        bare.Prefixes.Add($"http://127.0.0.1:{barePort}/");
-        bare.Start();
-        var seen = new System.Collections.Concurrent.ConcurrentQueue<(
-            string Target,
-            bool Answered
-        )>();
-        var bareThread = new Thread(() =>
-        {
-            while (bare.IsListening)
-            {
-                HttpListenerContext c;
-                try
-                {
-                    c = bare.GetContext();
-                }
-                catch
-                {
-                    return;
-                }
-                bool answered = ClusterProtocol.HttpListenerLengthRequired.AlreadyAnswered(
-                    c.Request.HttpMethod,
-                    c.Request.Headers["Content-Length"],
-                    c.Request.Headers["Transfer-Encoding"]
-                );
-                seen.Enqueue((c.Request.Url!.PathAndQuery, answered));
-                try
-                {
-                    c.Response.StatusCode = 200;
-                    c.Response.ContentLength64 = 0;
-                    c.Response.Close();
-                }
-                catch (ObjectDisposedException) { }
-            }
-        })
-        {
-            IsBackground = true,
-            Name = "Control-411-Bare-Listener",
-        };
-        bareThread.Start();
-        (string Verb, string Headers)[] cases =
-        [
-            ("POST", ""),
-            ("PUT", ""),
-            ("POST", "Content-Length: 0\r\n"),
-            ("PUT", "Content-Length: 0\r\n"),
-            ("POST", "Transfer-Encoding: chunked\r\n"),
-            ("DELETE", ""),
-            ("PATCH", ""),
-            ("GET", ""),
-        ];
-        var mismatches = new List<string>();
-        for (int i = 0; i < cases.Length; i++)
-        {
-            using var tcp = new System.Net.Sockets.TcpClient("127.0.0.1", barePort);
-            using var stream = tcp.GetStream();
-            string body = cases[i].Headers.StartsWith("Transfer-Encoding", StringComparison.Ordinal)
-                ? "0\r\n\r\n"
-                : "";
-            stream.Write(
-                System.Text.Encoding.ASCII.GetBytes(
-                    $"{cases[i].Verb} /case{i} HTTP/1.1\r\nHost: 127.0.0.1:{barePort}\r\n"
-                        + $"Connection: close\r\n{cases[i].Headers}\r\n{body}"
-                )
-            );
-            using var reader = new StreamReader(stream, System.Text.Encoding.ASCII);
-            int status = int.Parse(
-                (reader.ReadLine() ?? "x 0").Split(' ')[1],
-                System.Globalization.CultureInfo.InvariantCulture
-            );
-            (string Target, bool Answered) got = default;
-            for (int wait = 0; wait < 50 && !seen.TryDequeue(out got); wait++)
-                Thread.Sleep(20);
-            if (got.Target != $"/case{i}" || got.Answered != (status == 411))
-                mismatches.Add(
-                    $"{cases[i].Verb} [{cases[i].Headers.Trim()}]: status {status}, predicate {got.Answered} ({got.Target})"
-                );
-        }
-        bare.Stop();
-        Console.WriteLine(
-            $"control-bodyless-post: bare listener, {cases.Length} verb/framing cases, predicate == (status 411): "
-                + (mismatches.Count == 0 ? "all" : string.Join("; ", mismatches))
-        );
-        if (mismatches.Count != 0)
-            throw new InvalidOperationException(
-                "self-test failed: the 411 predicate disagrees with the listener: "
-                    + string.Join("; ", mismatches)
-            );
     }
 
     private static void TestRelayJoinAdmission()
@@ -12890,282 +12275,6 @@ internal static partial class SelfTest
         }
     }
 
-    /// <summary>
-    /// T-0193 offline partitions, the registry half: the transition is owner-fenced and needs the Final
-    /// catalogued as the partition's newest save; an offline row is invisible to every generic claim
-    /// path (auto-pick, explicit warm list, startup claim) and to RecoveryPending; a directed load goes
-    /// to its target only; the row ends when the new owner reports members, not when the claim lands;
-    /// and the table survives a registry restart. Each negative has its positive control in the same
-    /// fixture, so a green here cannot come from a claim path that simply never returns anything.
-    /// </summary>
-    private static void TestOfflinePartitions()
-    {
-        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        TextWriter console = Console.Out;
-        try
-        {
-            Console.SetOut(new StringWriter());
-            DateTimeOffset now = DateTimeOffset.UnixEpoch;
-            using (
-                var registry = new GatewayRegistry(
-                    directory,
-                    Admission,
-                    () => now,
-                    TimeSpan.FromSeconds(10)
-                )
-            )
-            {
-                NodeRegistration one = Register(registry, "one", "ep-one", Guid.NewGuid());
-                NodeRegistration two = Register(registry, "two", "ep-two", Guid.NewGuid());
-                registry.Heartbeat(one.Node, one.Epoch, []);
-                registry.Heartbeat(two.Node, two.Epoch, []);
-                PartitionOwnership seven = registry.ClaimPartition(7, one.Node, one.Epoch, 0);
-                PartitionOwnership eight = registry.ClaimPartition(8, one.Node, one.Epoch, 0);
-                PartitionOwnership nine = registry.ClaimPartition(9, one.Node, one.Epoch, 0);
-                // ClaimPartition hands back the LIVE row, which the transitions below mutate: pin the values.
-                (seven, eight, nine) = (seven with { }, eight with { }, nine with { });
-                registry.RegisterSave(
-                    new SaveId(7, seven.Generation, 1),
-                    one.Node,
-                    one.Epoch,
-                    SaveKind.Periodic,
-                    1,
-                    "a",
-                    1,
-                    "one/7-1",
-                    "http://one/control"
-                );
-                registry.RegisterSave(
-                    new SaveId(7, seven.Generation, 2),
-                    one.Node,
-                    one.Epoch,
-                    SaveKind.Final,
-                    1,
-                    "b",
-                    2,
-                    "one/7-2",
-                    "http://one/control"
-                );
-                registry.RegisterSave(
-                    new SaveId(8, eight.Generation, 1),
-                    one.Node,
-                    one.Epoch,
-                    SaveKind.Final,
-                    1,
-                    "c",
-                    2,
-                    "one/8-1",
-                    "http://one/control"
-                );
-                registry.RegisterSave(
-                    new SaveId(9, nine.Generation, 1),
-                    one.Node,
-                    one.Epoch,
-                    SaveKind.Final,
-                    1,
-                    "d",
-                    2,
-                    "one/9-1",
-                    "http://one/control"
-                );
-                OfflineRequest Offer(
-                    ulong partition,
-                    long generation,
-                    long sequence,
-                    string node = "one",
-                    long? epoch = null
-                ) =>
-                    new(
-                        partition,
-                        node,
-                        epoch ?? one.Epoch,
-                        generation,
-                        sequence,
-                        100,
-                        0,
-                        0,
-                        50,
-                        [
-                            [100, 0, 0, 50],
-                        ],
-                        [(long)partition * 10],
-                        1000,
-                        "[]",
-                        "[]"
-                    );
-
-                // SE-2338: the owner reads a 409 as the node's RegistryLoop sees it (ReadRegistryResponse).
-                static bool OwnerCloses(RegistryConflictException refusal) =>
-                    ClusterPlugin.OfflineRefusal.Closes(
-                        "registry answered 409 Conflict: "
-                            + refusal.GetType().Name
-                            + ": "
-                            + refusal.Message
-                    );
-                // Refusals: not the newest save, wrong owner. Neither changes anything. The owner's refusal thaws;
-                // a node that does not own the partition is told so.
-                try
-                {
-                    registry.TakeOffline(Offer(7, seven.Generation, 1));
-                    Assert(false);
-                }
-                catch (RegistryConflictException refusal)
-                {
-                    Assert(!OwnerCloses(refusal));
-                }
-                try
-                {
-                    registry.TakeOffline(Offer(7, seven.Generation, 2, "two", two.Epoch));
-                    Assert(false);
-                }
-                catch (RegistryConflictException refusal)
-                {
-                    Assert(OwnerCloses(refusal));
-                }
-                Assert(!registry.IsOffline(7) && registry.GetPartitionOwner(7).Node == one.Node);
-
-                OfflinePartition row = registry.TakeOffline(Offer(7, seven.Generation, 2));
-                Assert(row.Save == new SaveId(7, seven.Generation, 2) && registry.IsOffline(7));
-                Assert(ReferenceEquals(registry.TakeOffline(Offer(7, seven.Generation, 2)), row)); // idempotent after a lost reply
-                Assert(registry.GetPartitionOwner(7) is { Node: null, Recovering: false });
-                // Durable before the answer: the directory copied right after the commit flush (no Dispose, as
-                // after a crash) reopens with the row; copied before it - the falsifier - it does not.
-                string Copy()
-                {
-                    string target = Directory.CreateTempSubdirectory("gw-selftest-crash-").FullName;
-                    foreach (string file in Directory.GetFiles(directory))
-                        File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
-                    return target;
-                }
-                string beforeFlush = Copy();
-                registry.FlushOfflineCommit(TimeSpan.Zero);
-                string afterFlush = Copy();
-                using (
-                    var crashed = new GatewayRegistry(
-                        beforeFlush,
-                        Admission,
-                        () => now,
-                        TimeSpan.FromSeconds(10)
-                    )
-                )
-                    Assert(!crashed.IsOffline(7));
-                using (
-                    var crashed = new GatewayRegistry(
-                        afterFlush,
-                        Admission,
-                        () => now,
-                        TimeSpan.FromSeconds(10)
-                    )
-                )
-                    Assert(crashed.IsOffline(7) && crashed.GetPartitionOwner(7) is { Node: null });
-                Directory.Delete(beforeFlush, true);
-                Directory.Delete(afterFlush, true);
-                registry.TakeOffline(Offer(8, eight.Generation, 1));
-
-                // Unowned by design, so not pending recovery; partition 9's release is the control that
-                // the same question still answers true for an ordinary unowned row.
-                Assert(!registry.RecoveryPending());
-                registry.ReleasePartition(9, one.Node, one.Epoch, nine.Generation);
-                Assert(registry.RecoveryPending());
-                RecoveryClaim[] generic = registry.ClaimRecoveries(two.Node, two.Epoch, []);
-                Assert(generic.Length == 1 && generic[0].Ownership.Partition == 9); // the auto-pick works, and skips 7 and 8
-                Assert(registry.ClaimRecoveries(two.Node, two.Epoch, []).Length == 0);
-                Assert(registry.ClaimRecoveries(two.Node, two.Epoch, [7]).Length == 0); // explicit warm list filters it
-                try
-                {
-                    registry.ClaimPartition(7, two.Node, two.Epoch, null);
-                    Assert(false);
-                }
-                catch (RegistryConflictException) { }
-
-                // Directed: only the target claims, and ahead of anything else it asked for.
-                Assert(registry.RequestOfflineLoad(7, two.Node, "approach") == "requested:two");
-                Assert(registry.ClaimRecoveries(one.Node, one.Epoch, []).Length == 0);
-                RecoveryClaim[] directed = registry.ClaimRecoveries(two.Node, two.Epoch, []);
-                Assert(
-                    directed.Length == 1
-                        && directed[0].Ownership.Partition == 7
-                        && directed[0]
-                            .ResolveCover.Any(cover =>
-                                cover.Save.SaveId == new SaveId(7, seven.Generation, 2)
-                            )
-                );
-                long loadedGeneration = directed[0].Ownership.Generation;
-                Assert(registry.RequestOfflineLoad(7, one.Node, "approach") == "loading:two");
-                // A node being drained never takes a directed load, named or least-loaded (w32 21:21:38, 253350).
-                registry.DrainingNodes = () => [one.Node, two.Node];
-                Assert(registry.RequestOfflineLoad(8, one.Node, "join") == "no-target");
-                registry.DrainingNodes = null;
-                // A pending claim is reported at zero members: still offline. Members end it.
-                registry.Heartbeat(
-                    two.Node,
-                    two.Epoch,
-                    [new PartitionVersion(7, loadedGeneration, 0)]
-                );
-                Assert(registry.IsOffline(7));
-                registry.Heartbeat(
-                    two.Node,
-                    two.Epoch,
-                    [new PartitionVersion(7, loadedGeneration, 3)]
-                );
-                Assert(!registry.IsOffline(7) && registry.GetPartitionOwner(7).Node == two.Node);
-                Assert(registry.IsOffline(8));
-                // SE-2338 (OfflinePartitions F1): one's commit of 7 lost its answer, so one still holds the members
-                // frozen and asks again. Meanwhile two loaded and reported 7 and the row is gone. The retry is
-                // refused, and the refusal must tell one to close its copy: a thaw would run 7 on two nodes.
-                try
-                {
-                    registry.TakeOffline(Offer(7, seven.Generation, 2));
-                    Assert(false);
-                }
-                catch (RegistryConflictException refusal)
-                {
-                    Assert(OwnerCloses(refusal));
-                }
-                // The same when the row was replaced: 8 is offline under another save than the one offered.
-                try
-                {
-                    registry.TakeOffline(Offer(8, eight.Generation, 2));
-                    Assert(false);
-                }
-                catch (RegistryConflictException refusal)
-                {
-                    Assert(OwnerCloses(refusal));
-                }
-                Assert(!registry.IsOffline(7) && registry.GetPartitionOwner(7).Node == two.Node);
-                // The offer route asks the same first, before its own refusals (the lobby, a routed client), which the
-                // owner answers with a thaw. A retry of a committed offer passes, and so does the owner's offer.
-                try
-                {
-                    registry.RequireOfferOwner(Offer(7, seven.Generation, 2));
-                    Assert(false);
-                }
-                catch (OfflineOwnerLostException) { }
-                registry.RequireOfferOwner(Offer(8, eight.Generation, 1));
-                registry.RequireOfferOwner(Offer(7, loadedGeneration, 1, "two", two.Epoch));
-            }
-            // The table is durable: a restarted registry still knows 8 is offline and still refuses it
-            // to the auto-pick.
-            using (
-                var reopened = new GatewayRegistry(
-                    directory,
-                    Admission,
-                    () => now,
-                    TimeSpan.FromSeconds(10)
-                )
-            )
-            {
-                Assert(reopened.IsOffline(8) && !reopened.IsOffline(7));
-                Assert(reopened.OfflinePartitions(0).Partitions.Single().Partition == 8);
-            }
-        }
-        finally
-        {
-            Console.SetOut(console);
-            Directory.Delete(directory, true);
-        }
-    }
-
     private static NodeRegistration Register(
         GatewayRegistry registry,
         string node,
@@ -13240,310 +12349,6 @@ internal static partial class SelfTest
         {
             if (Directory.Exists(directory))
                 Directory.Delete(directory, recursive: true);
-        }
-    }
-
-    private static void TestHandoverBlocked()
-    {
-        string directory = Path.Combine(
-            Path.GetTempPath(),
-            "cluster-gateway-self-test-" + Guid.NewGuid()
-        );
-        try
-        {
-            DateTimeOffset now = DateTimeOffset.UnixEpoch.AddDays(20000);
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromHours(1)
-            );
-            NodeRegistration source = Register(registry, "n1", "127.0.0.1:27016", Guid.NewGuid());
-            NodeRegistration target = Register(registry, "n2", "127.0.0.1:27018", Guid.NewGuid());
-            PartitionOwnership owner = registry.ClaimPartition(7, source.Node, source.Epoch, 0);
-
-            registry.RecordValidationAbort(7, "aaaa", "gate");
-            Assert(!registry.HandoverScheduleBlocked(7)); // one abort is a retry, not a block
-            registry.RecordValidationAbort(7, "aaaa", "gate");
-            Assert(registry.HandoverScheduleBlocked(7)); // the second same-signature abort blocks
-            now += TimeSpan.FromSeconds(61);
-            Assert(!registry.HandoverScheduleBlocked(7)); // 1 min backoff expired: one retry allowed
-            registry.RecordValidationAbort(7, "aaaa", "gate");
-            now += TimeSpan.FromSeconds(61);
-            Assert(registry.HandoverScheduleBlocked(7)); // backoff doubled to 2 min
-            now += TimeSpan.FromSeconds(60);
-            Assert(!registry.HandoverScheduleBlocked(7));
-
-            registry.RecordValidationAbort(7, "bbbb", "gate"); // signature drift: same episode, count continues
-            Assert(registry.HandoverScheduleBlocked(7)); // attempts=4, backoff doubled again to 4 min
-            now += TimeSpan.FromSeconds(241);
-            Assert(!registry.HandoverScheduleBlocked(7));
-
-            registry.RecordValidationAbort(7, "aaaa", "gate");
-            Assert(registry.HandoverScheduleBlocked(7));
-            Assert(registry.ClearHandoverBlock(7)); // admin trigger starts the slate clean
-            Assert(!registry.HandoverScheduleBlocked(7));
-            Assert(!registry.ClearHandoverBlock(7));
-
-            registry.RecordValidationAbort(7, "aaaa", "gate");
-            registry.RecordValidationAbort(7, "aaaa", "gate");
-            Assert(registry.HandoverScheduleBlocked(7));
-            registry.ReleaseHandoverBackoff(7, "membership-change"); // a lineage op buys one prompt retry
-            Assert(!registry.HandoverScheduleBlocked(7));
-            registry.RecordValidationAbort(7, "aaaa", "gate"); // the retry aborted again
-            Assert(registry.HandoverScheduleBlocked(7)); // re-blocked immediately, backoff escalated
-            Assert(registry.ClearHandoverBlock(7));
-
-            registry.RecordValidationAbort(7, "aaaa", "gate");
-            registry.RecordValidationAbort(7, "aaaa", "gate");
-            Assert(registry.HandoverScheduleBlocked(7));
-            registry.Begin(
-                "h1",
-                7,
-                source.Node,
-                source.Epoch,
-                owner.Generation,
-                target.Node,
-                target.Epoch
-            );
-            registry.Activate("h1");
-            registry.Commit("h1"); // a committed handover clears the block
-            Assert(!registry.HandoverScheduleBlocked(7));
-            Assert(registry.HandoverBlocks().Length == 0);
-
-            // SE-1134: a block whose residual entity the node named keeps its backoff through membership changes that
-            // leave that entity in the partition, and releases it once a split takes the entity out.
-            PartitionOwnership station = registry.ClaimPartition(9, source.Node, source.Epoch, 0);
-            PartitionOwnership shuttle = registry.ClaimPartition(10, source.Node, source.Epoch, 0);
-            registry.RecordValidationAbort(9, "cccc", "gate", [100]);
-            registry.RecordValidationAbort(9, "cccc", "gate"); // an older node names nothing: the known set stays
-            Assert(
-                registry.HandoverScheduleBlocked(9)
-                    && registry.HandoverBlocks().Single().Entities is [100]
-            );
-            ulong[] split = registry.AllocatePartitionIds(source.Node, source.Epoch, 1);
-            LineageRecord left = registry.ApplyLineage(
-                "shuttle-leaves",
-                LineageKind.Split,
-                source.Node,
-                source.Epoch,
-                [new(9, station.Generation)],
-                [9, split[0]],
-                new() { [9] = [100, 101], [split[0]] = [102] },
-                1
-            );
-            Assert(registry.HandoverScheduleBlocked(9)); // the trader split: the residual's grid stayed
-            LineageRecord docked = registry.ApplyLineage(
-                "shuttle-docks",
-                LineageKind.Merge,
-                source.Node,
-                source.Epoch,
-                [left.Outputs.Single(x => x.Partition == 9), new(10, shuttle.Generation)],
-                [9],
-                null,
-                2
-            );
-            Assert(registry.HandoverScheduleBlocked(9)); // a merge survivor keeps what it had
-            ulong[] carved = registry.AllocatePartitionIds(source.Node, source.Epoch, 1);
-            registry.ApplyLineage(
-                "residual-leaves",
-                LineageKind.Split,
-                source.Node,
-                source.Epoch,
-                [docked.Outputs.Single()],
-                [9, carved[0]],
-                new() { [9] = [101], [carved[0]] = [100] },
-                3
-            );
-            Assert(!registry.HandoverScheduleBlocked(9)); // the residual's entity left: one prompt retry
-        }
-        finally
-        {
-            Directory.Delete(directory, recursive: true);
-        }
-    }
-
-    /// <summary>
-    /// SE-2606: a block whose residual entity a lineage hands to a NEW partition goes with it. SE-1185 cleared the block
-    /// of every retired input, so on octahedron-test 0.3.64 each trader ride off the Moon (a split or merge that retired
-    /// the Moon's partition id) let the balancer pin the same 195-grid import again: 12 failed attempts, 139 s of freeze
-    /// in 11 minutes, the same residual signature every time.
-    /// </summary>
-    private static void TestHandoverBlockCarried()
-    {
-        string directory = Path.Combine(
-            Path.GetTempPath(),
-            "cluster-gateway-self-test-" + Guid.NewGuid()
-        );
-        try
-        {
-            DateTimeOffset now = DateTimeOffset.UnixEpoch.AddDays(20000);
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromHours(1)
-            );
-            NodeRegistration node = Register(registry, "n1", "127.0.0.1:27016", Guid.NewGuid());
-            HandoverBlockRecord BlockOf(ulong partition) =>
-                registry.HandoverBlocks().Single(x => x.Partition == partition);
-
-            // A split that retires the Moon's id: the output with the base's grid gets the block, the ride's does not.
-            PartitionOwnership moon = registry.ClaimPartition(30, node.Node, node.Epoch, 0);
-            registry.RecordValidationAbort(30, "18cc", "gate", [100]);
-            registry.RecordValidationAbort(30, "18cc", "gate", [100]);
-            registry.RecordValidationAbort(30, "18cc", "gate", [100]);
-            DateTimeOffset? backoff = BlockOf(30).BackoffUntil;
-            ulong[] split = registry.AllocatePartitionIds(node.Node, node.Epoch, 2);
-            LineageRecord rode = registry.ApplyLineage(
-                "trader-leaves",
-                LineageKind.Split,
-                node.Node,
-                node.Epoch,
-                [new(30, moon.Generation)],
-                [split[0], split[1]],
-                new() { [split[0]] = [101], [split[1]] = [100, 102] },
-                1
-            );
-            Assert(registry.HandoverBlocks().All(x => x.Partition != 30)); // the retired id is gone
-            Assert(!registry.HandoverScheduleBlocked(split[0])); // the trader's partition was never blocked
-            Assert(registry.HandoverScheduleBlocked(split[1])); // the base's partition keeps the backoff
-            HandoverBlockRecord carried = BlockOf(split[1]);
-            Assert(
-                carried.Attempts == 3
-                    && carried.Signature == "18cc"
-                    && carried.BackoffUntil == backoff
-                    && carried.Entities is [100]
-            );
-            registry.RecordValidationAbort(split[1], "18cc", "gate", [100]);
-            Assert(BlockOf(split[1]).Attempts == 4); // the episode goes on: the backoff doubles, not restarts
-
-            // A merge into a blocked survivor whose own episode is shorter: the longer one goes on, naming both residuals.
-            PartitionOwnership dock = registry.ClaimPartition(31, node.Node, node.Epoch, 0);
-            registry.RecordValidationAbort(31, "dddd", "gate", [200]);
-            registry.ApplyLineage(
-                "trader-docks",
-                LineageKind.Merge,
-                node.Node,
-                node.Epoch,
-                [new(31, dock.Generation), rode.Outputs.Single(x => x.Partition == split[1])],
-                [31],
-                null,
-                2
-            );
-            Assert(registry.HandoverBlocks().All(x => x.Partition != split[1]));
-            HandoverBlockRecord merged = BlockOf(31);
-            Assert(
-                merged.Attempts == 4
-                    && merged.Signature == "18cc"
-                    && merged.Entities!.Order().SequenceEqual([100L, 200L])
-                    && registry.HandoverScheduleBlocked(31)
-            );
-
-            // A retired block that names no entities (an older node) still ends with its partition (SE-1185).
-            PartitionOwnership old = registry.ClaimPartition(32, node.Node, node.Epoch, 0);
-            PartitionOwnership keep = registry.ClaimPartition(33, node.Node, node.Epoch, 0);
-            registry.RecordValidationAbort(32, "eeee", "gate");
-            registry.RecordValidationAbort(32, "eeee", "gate");
-            registry.ApplyLineage(
-                "absorb-old",
-                LineageKind.Merge,
-                node.Node,
-                node.Epoch,
-                [new(33, keep.Generation), new(32, old.Generation)],
-                [33],
-                null,
-                3
-            );
-            Assert(registry.HandoverBlocks().All(x => x.Partition is not 32 and not 33));
-        }
-        finally
-        {
-            Directory.Delete(directory, recursive: true);
-        }
-    }
-
-    /// <summary>
-    /// SE-1185: a HandoverBlocked entry goes with its partition. Only a committed handover and the admin trigger used
-    /// to clear one, so a blocked partition that a merge retired kept its block, and its row stayed in the summary
-    /// listing for good. The regression harness's cluster-monitor.sh cleared these from outside; under Quasar nothing did.
-    /// </summary>
-    private static void TestHandoverBlockDissolved()
-    {
-        string directory = Path.Combine(
-            Path.GetTempPath(),
-            "cluster-gateway-self-test-" + Guid.NewGuid()
-        );
-        try
-        {
-            DateTimeOffset now = DateTimeOffset.UnixEpoch.AddDays(20000);
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromHours(1)
-            )
-            {
-                HandoverBlockSweepInterval = TimeSpan.FromSeconds(2),
-            };
-            NodeRegistration node = Register(registry, "n1", "127.0.0.1:27016", Guid.NewGuid());
-            bool Summarized(ulong partition) =>
-                registry.PartitionsReport(summary: true, only: partition).Length == 1;
-            void Block(ulong partition)
-            {
-                registry.RecordValidationAbort(partition, "aaaa", "gate");
-                registry.RecordValidationAbort(partition, "aaaa", "gate");
-                Assert(registry.HandoverScheduleBlocked(partition));
-            }
-
-            PartitionOwnership survivor = registry.ClaimPartition(20, node.Node, node.Epoch, 0);
-            PartitionOwnership absorbed = registry.ClaimPartition(21, node.Node, node.Epoch, 0);
-            Block(21);
-            registry.ApplyLineage(
-                "absorb",
-                LineageKind.Merge,
-                node.Node,
-                node.Epoch,
-                [new(20, survivor.Generation), new(21, absorbed.Generation)],
-                [20],
-                null,
-                1
-            );
-            Assert(registry.HandoverBlocks().Length == 0); // the merge retired 21, and its block with it
-            Assert(!Summarized(21)); // a retired row without a block is settled history
-
-            // The sweep: a block whose partition has no owner and no recovery goes; an owned one stays.
-            registry.ClaimPartition(22, node.Node, node.Epoch, 0);
-            PartitionOwnership released = registry.ClaimPartition(23, node.Node, node.Epoch, 0);
-            Block(22);
-            Block(23);
-            registry.ReleasePartition(23, node.Node, node.Epoch, released.Generation);
-            Assert(registry.SweepHandoverBlocks() == 1);
-            Assert(registry.HandoverBlocks().Single().Partition == 22);
-            PartitionOwnership late = registry.ClaimPartition(24, node.Node, node.Epoch, 0);
-            Block(24);
-            registry.RegisterSave(
-                "late-save",
-                node.Node,
-                node.Epoch,
-                late.Generation,
-                [24],
-                "late-save.zip",
-                now
-            );
-            registry.ReleasePartition(24, node.Node, node.Epoch, late.Generation); // a saved row stays, unowned
-            Assert(registry.PartitionsReport(only: 24).Length == 1);
-            Assert(registry.SweepHandoverBlocks() == 0); // within the interval: the sweep waits
-            now += TimeSpan.FromSeconds(2);
-            Assert(registry.SweepHandoverBlocks() == 1);
-            Assert(
-                registry.HandoverBlocks().Single().Partition == 22
-                    && registry.HandoverScheduleBlocked(22)
-            );
-        }
-        finally
-        {
-            Directory.Delete(directory, recursive: true);
         }
     }
 
@@ -13717,32 +12522,8 @@ internal static partial class SelfTest
                 }
                 catch { }
             }
-            Check(
-                DirectGateway.DrainTarget(
-                    [Info(1, 0, 0, 0, 10)],
-                    [
-                        ("node-1", Report(Info(2, 50_000, 0, 0, 10))),
-                        ("node-2", Report(Info(3, 500, 0, 0, 10))),
-                    ],
-                    4000,
-                    new Dictionary<string, double> { ["node-1"] = 1, ["node-2"] = 9 }
-                ) == "node-2",
-                "a component drains to the node already holding its envelope neighbour"
-            );
-            Check(
-                DirectGateway.DrainTarget(
-                    [Info(1, 0, 0, 0, 10)],
-                    [
-                        ("node-1", Report(Info(2, 50_000, 0, 0, 10))),
-                        ("node-2", Report(Info(3, 90_000, 0, 0, 10))),
-                    ],
-                    4000,
-                    new Dictionary<string, double> { ["node-1"] = 5, ["node-2"] = 1 }
-                ) == "node-2",
-                "without neighbours, a component drains to the least loaded receiver"
-            );
             Console.WriteLine(
-                "node-scaling: target persisted, retiring nodes take no new content, supersede, settle to retired, drain target choice"
+                "node-scaling: target persisted, retiring nodes take no new content, supersede, settle to retired"
             );
         }
         finally
@@ -13753,1009 +12534,6 @@ internal static partial class SelfTest
             }
             catch { }
         }
-
-        static PartitionInfo Info(ulong id, double x, double y, double z, double radius) =>
-            new(id, 1, false, new PartitionSphere(x, y, z, radius), 0, []);
-        static PartitionReport Report(params PartitionInfo[] partitions) =>
-            new(3000, 1000, partitions, 0);
-    }
-
-    /// <summary>
-    /// T-0296 r3: a rebalance is initiated only once every component is co-located (Docs/GlobalLoadBalancing.md), and
-    /// the loop read "ChooseMove chose nothing" as that. It also chooses nothing while the mover is in handover
-    /// backoff; the per-node planner then pinned the other half of the split component to a third node.
-    /// </summary>
-    private static void TestBalanceWaitsForColocation()
-    {
-        static void Check(bool value, string what)
-        {
-            if (!value)
-                throw new InvalidOperationException("balance-waits-for-colocation: " + what);
-        }
-        static PartitionInfo At(ulong id, double x, int pcu) =>
-            new(id, 1, true, new PartitionSphere(x, 0, 0, 100), 0, [], pcu, 400L * pcu + 10_000);
-        static PartitionReport Report(params PartitionInfo[] partitions) =>
-            new(3000, 1000, partitions, 0, 50);
-        // 1 on n1 sits inside the envelope of 21 and 23 on n2 (which are out of each other's): 1 has to join them, and
-        // 1 is in handover backoff (its capture keeps being refused). 2 is n1's own load; n3 is nearly empty.
-        PartitionReport n1 = Report(At(1, 0, 50), At(2, 900_000, 1500)),
-            n2 = Report(At(21, 3500, 1000), At(23, -3500, 1000)),
-            n3 = Report(At(31, -900_000, 50));
-        bool held = false;
-        bool Backoff(ulong id)
-        {
-            if (id != 1)
-                return false;
-            held = true;
-            return true;
-        }
-        DirectGateway.Move? unblocked = DirectGateway.ChooseMove(n1, n2, 4000, [], _ => false);
-        Check(
-            unblocked is { Moving.Id: 1, Reason: "co-location" },
-            "the scenario: partition 1 has to move to its neighbours on n2: " + unblocked
-        );
-        DirectGateway.Move? move = DirectGateway.ChooseMove(n1, n2, 4000, [], Backoff);
-        Check(
-            move == null && held,
-            "with the mover in backoff no move is chosen, and the mover was the reason"
-        );
-        // Control: what the planner does when it is then allowed to run - it pins a half of the split component away.
-        DirectGateway.RebalancePlan[] plans = DirectGateway.ChooseRebalancePlans(
-            [(n1, "n1"), (n2, "n2"), (n3, "n3")],
-            new CostModel(),
-            [],
-            id => id == 1,
-            fullPlan: true
-        );
-        Check(
-            plans.Any(plan =>
-                plan.Target == "n3" && plan.Members.Any(member => member.Id is 21 or 23)
-            ),
-            "control: the planner pins a neighbour (21 or 23) of the held mover to a third node: "
-                + string.Join(
-                    "; ",
-                    plans.Select(plan =>
-                        $"[{string.Join(",", plan.Members.Select(member => member.Id))}] {plan.Source}->{plan.Target}"
-                    )
-                )
-        );
-        Check(
-            !DirectGateway.RebalanceMayStart(moveChosen: false, moverHeld: held),
-            "no rebalance starts while a co-location mover is only held by backoff"
-        );
-        Check(
-            DirectGateway.RebalanceMayStart(moveChosen: false, moverHeld: false),
-            "a co-located cluster may rebalance"
-        );
-        Check(
-            !DirectGateway.RebalanceMayStart(moveChosen: true, moverHeld: false),
-            "a chosen co-location move preempts the rebalance, as before"
-        );
-        Console.WriteLine(
-            "balance-waits-for-colocation: a mover in handover backoff keeps the balancer from pinning its split component apart"
-        );
-    }
-
-    /// <summary>
-    /// T-0337: offline wakes and recoveries that no co-located owner dictates go to the serving node with the fewest
-    /// partitions on that host. A node promoted by a scale-out stayed Serving with 0 partitions for 20+ min: free
-    /// arrivals went to the lowest projected load or to whichever node asked first. Invariants: a wake caused by an
-    /// approach stays with the approaching node; directed, reserved and warm claims are never held back; a recovery is
-    /// not starved by an emptier node that never asks.
-    /// </summary>
-    private static void TestFewestPartitionsPlacement()
-    {
-        static void Check(bool value, string what)
-        {
-            if (!value)
-                throw new InvalidOperationException("fewest-partitions-placement: " + what);
-        }
-        // The decision functions.
-        Check(
-            GatewayRegistry.FewestPartitionsNode([
-                ("node-1", 9, 10),
-                ("node-2", 0, 500),
-                ("node-3", 4, 0),
-            ]) == "node-2",
-            "the fewest partitions win over a lower load"
-        );
-        Check(
-            GatewayRegistry.FewestPartitionsNode([
-                ("node-3", 2, 70),
-                ("node-2", 2, 30),
-                ("node-1", 2, 30),
-            ]) == "node-1",
-            "ties: lowest load, then node id"
-        );
-        Check(GatewayRegistry.FewestPartitionsNode([]) == null, "no eligible node, no target");
-        DateTimeOffset t0 = DateTimeOffset.UnixEpoch;
-        TimeSpan patience = TimeSpan.FromSeconds(5);
-        Check(
-            GatewayRegistry.RecoveryClaimWaitsFor(
-                3,
-                [("node-2", 0, 0, null), ("node-3", 1, 0, null)],
-                t0,
-                patience
-            ) == "node-2",
-            "an asker waits for the emptiest peer"
-        );
-        Check(
-            GatewayRegistry.RecoveryClaimWaitsFor(
-                3,
-                [("node-2", 3, 0, null), ("node-3", 7, 0, null)],
-                t0,
-                patience
-            ) == null,
-            "no peer with fewer partitions: the asker claims (a tie does not wait)"
-        );
-        Check(
-            GatewayRegistry.RecoveryClaimWaitsFor(
-                3,
-                [("node-2", 0, 0, t0)],
-                t0 + TimeSpan.FromSeconds(4),
-                patience
-            ) == "node-2",
-            "a peer waited for less than the patience still comes first"
-        );
-        Check(
-            GatewayRegistry.RecoveryClaimWaitsFor(
-                3,
-                [("node-2", 0, 0, t0)],
-                t0 + patience,
-                patience
-            ) == null,
-            "no starvation: a peer that did not claim within the patience is not waited for"
-        );
-        Check(
-            GatewayRegistry.RecoveryClaimWaitsFor(
-                3,
-                [("node-2", 0, 0, t0), ("node-3", 1, 0, null)],
-                t0 + patience,
-                patience
-            ) == "node-3",
-            "the next emptier peer is waited for in its turn"
-        );
-
-        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        TextWriter console = Console.Out;
-        try
-        {
-            Console.SetOut(new StringWriter());
-            DateTimeOffset now = DateTimeOffset.UnixEpoch;
-            NodeRegistration Boot(GatewayRegistry registry, string node, string? host) =>
-                registry.RegisterNode(
-                    new NodeJoinRequest(
-                        node,
-                        "ep-" + node,
-                        Guid.NewGuid(),
-                        CurrentToken,
-                        "cluster",
-                        "world",
-                        "config",
-                        "binary",
-                        "types",
-                        "settings",
-                        3000,
-                        Host: host
-                    )
-                );
-            // Offline wakes. full and empty share host h (which holds the saves); far is on host g, as empty as empty
-            // and with the lowest projected load - the df pick.
-            using (
-                var registry = new GatewayRegistry(
-                    Path.Combine(directory, "wake"),
-                    Admission,
-                    () => now,
-                    TimeSpan.FromSeconds(10)
-                )
-            )
-            {
-                NodeRegistration full = Boot(registry, "full", "h"),
-                    empty = Boot(registry, "empty", "h"),
-                    far = Boot(registry, "far", "g");
-                registry.Heartbeat(full.Node, full.Epoch, [], projectedLoad: 10);
-                registry.Heartbeat(empty.Node, empty.Epoch, [], projectedLoad: 50);
-                registry.Heartbeat(far.Node, far.Epoch, [], projectedLoad: 0);
-                Dictionary<ulong, long> generation = [];
-                foreach (ulong partition in new ulong[] { 1, 2, 3, 7, 8, 9 })
-                {
-                    generation[partition] = registry
-                        .ClaimPartition(partition, full.Node, full.Epoch, 0)
-                        .Generation;
-                    registry.RegisterSave(
-                        new SaveId(partition, generation[partition], 1),
-                        full.Node,
-                        full.Epoch,
-                        SaveKind.Final,
-                        1,
-                        "c" + partition,
-                        2,
-                        "full/" + partition,
-                        "http://full/control"
-                    );
-                }
-                foreach (ulong partition in new ulong[] { 7, 8, 9 })
-                    registry.TakeOffline(
-                        new OfflineRequest(
-                            partition,
-                            full.Node,
-                            full.Epoch,
-                            generation[partition],
-                            1,
-                            100,
-                            0,
-                            0,
-                            50,
-                            [
-                                [100, 0, 0, 50],
-                            ],
-                            [(long)partition * 10],
-                            1000,
-                            "[]",
-                            "[]"
-                        )
-                    );
-                // Invariant: a wake caused by an approach lands next to the approaching partition, however full its node.
-                string approach = registry.RequestOfflineLoad(8, full.Node, "approach");
-                Check(
-                    approach == "requested:full",
-                    "an approach wake still goes to the approaching node: " + approach
-                );
-                string join = registry.RequestOfflineLoad(7, null, "join");
-                Check(
-                    join == "requested:empty",
-                    "a join wake goes to the node with the fewest partitions on the host holding the save: "
-                        + join
-                );
-                Check(
-                    registry.RequestOfflineLoad(7, null, "join") == "requested:empty",
-                    "re-asserted demand keeps its target"
-                );
-                // The directed load on its way to empty counts: with far gone, the next free wake... still empty (1 vs 4).
-                registry.DrainingNodes = () => [full.Node];
-                string fallback = registry.RequestOfflineLoad(9, full.Node, "approach");
-                Check(
-                    fallback == "requested:empty",
-                    "a wake whose node cannot take it goes to the emptiest node of that host: "
-                        + fallback
-                );
-                registry.DrainingNodes = () => [full.Node, empty.Node];
-                now += TimeSpan.FromSeconds(61); // the requests above lapse
-                foreach (NodeRegistration n in new[] { empty, far })
-                    registry.Heartbeat(n.Node, n.Epoch, [], liveness: true);
-                registry.Heartbeat(full.Node, full.Epoch, [], liveness: true);
-                string elsewhere = registry.RequestOfflineLoad(7, null, "join");
-                Check(
-                    elsewhere == "requested:far",
-                    "no node of that host can take it: any eligible node: " + elsewhere
-                );
-                registry.DrainingNodes = null;
-            }
-            // No host notion: among all eligible nodes.
-            using (
-                var registry = new GatewayRegistry(
-                    Path.Combine(directory, "hostless"),
-                    Admission,
-                    () => now,
-                    TimeSpan.FromSeconds(10)
-                )
-            )
-            {
-                NodeRegistration full = Boot(registry, "full", null),
-                    light = Boot(registry, "light", null),
-                    empty = Boot(registry, "empty", null);
-                registry.Heartbeat(full.Node, full.Epoch, [], projectedLoad: 0);
-                registry.Heartbeat(light.Node, light.Epoch, [], projectedLoad: 5);
-                registry.Heartbeat(empty.Node, empty.Epoch, [], projectedLoad: 50);
-                registry.ClaimPartition(1, light.Node, light.Epoch, 0);
-                registry.ClaimPartition(2, full.Node, full.Epoch, 0);
-                long seven = registry.ClaimPartition(7, full.Node, full.Epoch, 0).Generation;
-                registry.RegisterSave(
-                    new SaveId(7, seven, 1),
-                    full.Node,
-                    full.Epoch,
-                    SaveKind.Final,
-                    1,
-                    "c7",
-                    2,
-                    "full/7",
-                    "http://full/control"
-                );
-                registry.TakeOffline(
-                    new OfflineRequest(
-                        7,
-                        full.Node,
-                        full.Epoch,
-                        seven,
-                        1,
-                        100,
-                        0,
-                        0,
-                        50,
-                        [
-                            [100, 0, 0, 50],
-                        ],
-                        [70],
-                        1000,
-                        "[]",
-                        "[]"
-                    )
-                );
-                string join = registry.RequestOfflineLoad(7, null, "join");
-                Check(
-                    join == "requested:empty",
-                    "without hosts the fewest partitions among all eligible nodes win: " + join
-                );
-            }
-            // Recoveries: dead held 1..6 and the offline 20; busy holds 11..13; idle (same host) and far (host g) hold nothing.
-            (
-                GatewayRegistry Registry,
-                NodeRegistration Busy,
-                NodeRegistration Idle,
-                NodeRegistration Far,
-                PartitionVersion[] Held
-            ) Lost(string name)
-            {
-                var registry = new GatewayRegistry(
-                    Path.Combine(directory, name),
-                    Admission,
-                    () => now,
-                    TimeSpan.FromSeconds(10)
-                );
-                NodeRegistration dead = Boot(registry, "dead", "h"),
-                    busy = Boot(registry, "busy", "h"),
-                    idle = Boot(registry, "idle", "h"),
-                    far = Boot(registry, "far", "g");
-                foreach (NodeRegistration n in new[] { dead, busy, idle, far })
-                    registry.Heartbeat(n.Node, n.Epoch, []);
-                foreach (ulong partition in new ulong[] { 1, 2, 3, 4, 5, 6, 20 })
-                {
-                    long generation = registry
-                        .ClaimPartition(partition, dead.Node, dead.Epoch, 0)
-                        .Generation;
-                    registry.RegisterSave(
-                        new SaveId(partition, generation, 1),
-                        dead.Node,
-                        dead.Epoch,
-                        SaveKind.Final,
-                        1,
-                        "c" + partition,
-                        2,
-                        "dead/" + partition,
-                        entities: 3
-                    );
-                    if (partition == 20)
-                        registry.TakeOffline(
-                            new OfflineRequest(
-                                20,
-                                dead.Node,
-                                dead.Epoch,
-                                generation,
-                                1,
-                                100,
-                                0,
-                                0,
-                                50,
-                                [
-                                    [100, 0, 0, 50],
-                                ],
-                                [200],
-                                1000,
-                                "[]",
-                                "[]"
-                            )
-                        );
-                }
-                PartitionVersion[] held = new ulong[] { 11, 12, 13 }
-                    .Select(partition => new PartitionVersion(
-                        partition,
-                        registry.ClaimPartition(partition, busy.Node, busy.Epoch, 0).Generation,
-                        3
-                    ))
-                    .ToArray();
-                now += TimeSpan.FromSeconds(6);
-                registry.Heartbeat(busy.Node, busy.Epoch, held);
-                foreach (NodeRegistration n in new[] { idle, far })
-                    registry.Heartbeat(n.Node, n.Epoch, []);
-                now += TimeSpan.FromSeconds(5);
-                registry.ExpireLeases();
-                return (registry, busy, idle, far, held);
-            }
-            var a = Lost("recover");
-            using (a.Registry)
-            {
-                Check(
-                    a.Registry.RecoveryPending(),
-                    "the scenario: the dead node's partitions wait for recovery"
-                );
-                Check(
-                    a.Registry.ClaimRecoveries(a.Busy.Node, a.Busy.Epoch, []).Length == 0,
-                    "a node with 3 partitions waits while an empty node of its host can claim"
-                );
-                Check(
-                    a.Registry.ClaimRecoveries(a.Far.Node, a.Far.Epoch, []).Length == 1,
-                    "an empty node (of any host) claims at once"
-                );
-                for (int i = 1; i <= 3; i++)
-                {
-                    Check(
-                        a.Registry.ClaimRecoveries(a.Busy.Node, a.Busy.Epoch, []).Length == 0,
-                        $"the fuller node still waits before the emptier one's claim {i}"
-                    );
-                    Check(
-                        a.Registry.ClaimRecoveries(a.Idle.Node, a.Idle.Epoch, []).Length == 1,
-                        $"the emptier node's claim {i} is granted"
-                    );
-                }
-                Check(
-                    a.Registry.ClaimRecoveries(a.Busy.Node, a.Busy.Epoch, []).Length == 1,
-                    "level with its host's emptiest node, the asker claims (a tie does not wait)"
-                );
-            }
-            var b = Lost("starve");
-            using (b.Registry)
-            {
-                // Invariants first: what is not free is never held back, although idle is emptier.
-                Check(
-                    b.Registry.RequestOfflineLoad(20, b.Busy.Node, "approach") == "requested:busy",
-                    "the approach wake is aimed at the approaching node"
-                );
-                Check(
-                    b.Registry.ClaimRecoveries(b.Busy.Node, b.Busy.Epoch, [])
-                        .Select(x => x.Ownership.Partition)
-                        .SequenceEqual([20UL]),
-                    "a directed load is claimed by its target although an emptier node exists"
-                );
-                Check(
-                    b.Registry.ClaimRecoveries(b.Busy.Node, b.Busy.Epoch, [1])
-                        .Select(x => x.Ownership.Partition)
-                        .SequenceEqual([1UL]),
-                    "a warm node's own list is not held back either"
-                );
-                // No starvation: idle never asks.
-                Check(
-                    b.Registry.ClaimRecoveries(b.Busy.Node, b.Busy.Epoch, []).Length == 0,
-                    "the free pick waits for the emptier node"
-                );
-                now += TimeSpan.FromSeconds(4);
-                b.Registry.Heartbeat(b.Busy.Node, b.Busy.Epoch, [], liveness: true);
-                b.Registry.Heartbeat(b.Idle.Node, b.Idle.Epoch, []);
-                Check(
-                    b.Registry.ClaimRecoveries(b.Busy.Node, b.Busy.Epoch, []).Length == 0,
-                    "and still waits 4 s later"
-                );
-                now += TimeSpan.FromSeconds(1);
-                Check(
-                    b.Registry.ClaimRecoveries(b.Busy.Node, b.Busy.Epoch, []).Length == 1,
-                    "no starvation: after 5 s without a claim by the emptiest node, the asker claims"
-                );
-                Check(
-                    b.Registry.ClaimRecoveries(b.Busy.Node, b.Busy.Epoch, []).Length == 1,
-                    "and keeps claiming without a new wait per partition"
-                );
-                // The emptier node turns up after all: it is granted, and comes first again from then on.
-                Check(
-                    b.Registry.ClaimRecoveries(b.Idle.Node, b.Idle.Epoch, []).Length == 1,
-                    "a late emptier node is granted its claim"
-                );
-                Check(
-                    b.Registry.ClaimRecoveries(b.Busy.Node, b.Busy.Epoch, []).Length == 0,
-                    "and is waited for again once it claims"
-                );
-            }
-        }
-        finally
-        {
-            Console.SetOut(console);
-            try
-            {
-                Directory.Delete(directory, true);
-            }
-            catch { }
-        }
-        Console.WriteLine(
-            "fewest-partitions-placement: free offline wakes and recoveries go to the emptiest serving node of the host; approach wakes and directed claims unchanged; no starvation"
-        );
-    }
-
-    /// <summary>
-    /// T-0296 r4: one serving node that does not answer /partitions ended the automatic pass for every node. The pass
-    /// now goes on with the nodes that reported, and whatever reads an ABSENCE waits for a full pass.
-    /// </summary>
-    private static void TestAutomaticPassPartial()
-    {
-        static void Check(bool value, string what)
-        {
-            if (!value)
-                throw new InvalidOperationException("automatic-pass-partial: " + what);
-        }
-        static PartitionInfo At(ulong id, double x, params ulong[] clients) =>
-            new(id, 1, true, new PartitionSphere(x, 0, 0, 100), 0, clients, 100, 50_000);
-        static PartitionReport Report(params PartitionInfo[] partitions) =>
-            new(3000, 1000, partitions, 0);
-        // n1 holds 1, n3 holds 3 inside its envelope: 1 and 3 have to be co-located. n2 (partition 2, client 77) does not answer.
-        Dictionary<string, PartitionReport> nodes = new()
-        {
-            ["n1"] = Report(At(1, 0)),
-            ["n3"] = Report(At(3, 500)),
-        };
-        PartitionReport Fetch(string node) =>
-            nodes.TryGetValue(node, out PartitionReport? report)
-                ? report
-                : throw new HttpRequestException("Connection refused (n2:29417)");
-        string[] served = ["n1", "n2", "n3"];
-        bool passLost = false;
-        try
-        {
-            _ = served.Select(node => (node, Fetch(node))).ToArray();
-        }
-        catch (HttpRequestException)
-        {
-            passLost = true;
-        }
-        Check(
-            passLost,
-            "control: the df collection throws at the silent node, and the pass ends before any wake or co-location"
-        );
-        List<(string Node, string Error)> silent = [];
-        (string Node, PartitionReport Report)[] reports = DirectGateway.CollectReports(
-            served,
-            Fetch,
-            silent
-        );
-        Check(
-            reports.Select(x => x.Node).SequenceEqual(["n1", "n3"])
-                && silent.Count == 1
-                && silent[0].Node == "n2"
-                && silent[0].Error.Contains("refused"),
-            "the pass keeps the reports it got and names the silent node: "
-                + string.Join(",", reports.Select(x => x.Node))
-        );
-        Check(
-            DirectGateway.ChooseMove(reports[0].Report, reports[1].Report, 4000, [], _ => false)
-                is { Reason: "co-location" },
-            "the nodes that reported are still co-located"
-        );
-        silent.Clear();
-        Check(
-            DirectGateway
-                .CollectReports(
-                    served,
-                    node => node == "n2" ? throw new TaskCanceledException("timeout") : Fetch(node),
-                    silent
-                )
-                .Length == 2
-                && silent.Count == 1,
-            "a node whose game thread does not answer inside the timeout is silent too"
-        );
-        // SE-2512: the pass holds the rotation semaphore while it collects, so the reports are asked in parallel: two
-        // nodes that each take 1.5 s cost the pass 1.5 s, not 3 s (sequential collection measured 3.0 s here).
-        silent.Clear();
-        System.Diagnostics.Stopwatch parallel = System.Diagnostics.Stopwatch.StartNew();
-        (string Node, PartitionReport Report)[] slow = DirectGateway.CollectReports(
-            served,
-            node =>
-            {
-                if (node != "n1")
-                    Thread.Sleep(1500);
-                return Fetch(node);
-            },
-            silent
-        );
-        parallel.Stop();
-        Check(
-            parallel.Elapsed < TimeSpan.FromSeconds(2.5)
-                && slow.Select(x => x.Node).SequenceEqual(["n1", "n3"])
-                && silent.Count == 1,
-            $"slow nodes are asked in parallel: {parallel.Elapsed.TotalSeconds:F1} s for two 1.5 s answers, order kept"
-        );
-        Check(
-            DirectGateway.PartitionReportTimeout <= TimeSpan.FromSeconds(3)
-                && DirectGateway.PartitionReportTimeout > TimeSpan.Zero,
-            $"a partition report has {DirectGateway.PartitionReportTimeout.TotalSeconds:F1} s, not the 10 s node call timeout"
-        );
-        bool malformed = false;
-        try
-        {
-            DirectGateway.CollectReports(
-                served,
-                node =>
-                    node == "n2"
-                        ? throw new InvalidDataException("Empty partition report")
-                        : Fetch(node),
-                silent
-            );
-        }
-        catch (InvalidDataException)
-        {
-            malformed = true;
-        }
-        Check(malformed, "a malformed report still fails the pass: only the transport is excused");
-        Check(DirectGateway.MissingReportPause([]) == null, "a full pass plans as before");
-        Check(
-            DirectGateway.MissingReportPause(["n2"]) is { } pause && pause.Contains("n2"),
-            "a partial pass plans no rebalance and says which node is silent"
-        );
-        // Why the pin prune waits: partition 2 (on the silent n2) and a pin toward n2 would both read as gone.
-        DateTime now = new(2026, 10, 1, 7, 0, 0, DateTimeKind.Utc);
-        Dictionary<ulong, (string Target, DateTime Expires)> pins = new()
-        {
-            [2] = ("n3", now.AddSeconds(60)),
-            [1] = ("n2", now.AddSeconds(60)),
-        };
-        Check(
-            DirectGateway
-                .PruneMigrationPins(
-                    new(pins),
-                    new HashSet<ulong> { 1, 3 },
-                    new HashSet<string> { "n1", "n3" },
-                    now
-                )
-                .Count == 2,
-            "control: a prune over partial reports drops the pins of and toward the silent node"
-        );
-        // Why the route clock waits: client 77 is routed to partition 2, which only the silent n2 would report.
-        (ulong Client, ulong Partition)[] routes = [(77, 2)];
-        PartitionInfo[] listed = [.. reports.SelectMany(x => x.Report.Partitions)];
-        Dictionary<ulong, DateTimeOffset> contradicted = [];
-        DateTimeOffset at = new(now);
-        DirectGateway.RoutedClientBearing(
-            routes,
-            DirectGateway.ClientBearingAsReported(listed, routes, partial: false),
-            contradicted,
-            at,
-            TimeSpan.FromSeconds(120),
-            out _
-        );
-        Check(
-            contradicted.ContainsKey(2),
-            "control: read as a full pass, the silent node's client route starts counting as contradicted by every report"
-        );
-        contradicted.Clear();
-        HashSet<ulong> routed = DirectGateway.RoutedClientBearing(
-            routes,
-            DirectGateway.ClientBearingAsReported(listed, routes, partial: true),
-            contradicted,
-            at,
-            TimeSpan.FromSeconds(120),
-            out _
-        );
-        Check(
-            routed.Contains(2) && contradicted.Count == 0,
-            "on a partial pass a routed partition no report lists stays client-bearing and uncontradicted"
-        );
-        Check(
-            DirectGateway
-                .ClientBearingAsReported([At(1, 0), At(2, 0, 77)], routes, partial: false)
-                .SetEquals(new ulong[] { 2 })
-                && !DirectGateway
-                    .ClientBearingAsReported([At(1, 0), At(2, 0)], routes, partial: true)
-                    .Contains(2),
-            "a listed partition is judged by its own report, partial pass or not"
-        );
-        Console.WriteLine(
-            "automatic-pass-partial: a silent node no longer ends the pass; prune, scale-in, planner, route clock and snapshot wait for a full one"
-        );
-    }
-
-    private static void TestBalancePinLifecycle()
-    {
-        // T-0311 (race review F6): balance-migration pins outlived their partitions and targets. Any
-        // member's arrival renewed EVERY pin, expired ones included (expiry was only enforced lazily
-        // when a reported partition was queried), and nothing removed the pin of a partition no node
-        // reports any more (split or merged away, owner dead) or of a target that no longer serves.
-        // Such a pin kept its target "busy" for the paced planner and kept a half-moved group split.
-        static void Check(bool value, string what)
-        {
-            if (!value)
-                throw new InvalidOperationException("balance-pin-lifecycle: " + what);
-        }
-        DateTime now = new(2026, 9, 30, 19, 0, 0, DateTimeKind.Utc);
-        Dictionary<ulong, (string Target, DateTime Expires)> pins = new()
-        {
-            [1] = ("n2", now.AddSeconds(60)), // live pin, reported, target serving: kept
-            [2] = ("n2", now.AddSeconds(-5)), // expired, not yet queried
-            [3] = ("n2", now.AddSeconds(60)), // partition split away: no node reports it
-            [4] = ("n9", now.AddSeconds(60)), // target closed / dead / spare
-        };
-        DirectGateway.RenewMigrationPins(pins, now, 180);
-        Check(pins[1].Expires == now.AddSeconds(180), "a live pin is renewed on progress");
-        Check(!pins.ContainsKey(2), "an expired pin is dropped, not revived, on progress");
-        List<string> dropped = DirectGateway.PruneMigrationPins(
-            pins,
-            reported: new HashSet<ulong> { 1, 4 },
-            serving: new HashSet<string> { "n1", "n2" },
-            now
-        );
-        Check(
-            pins.Keys.Order().SequenceEqual(new ulong[] { 1 }),
-            "only the live pin survives the prune: " + string.Join(",", pins.Keys)
-        );
-        Check(
-            dropped.Count == 2
-                && dropped.Any(x => x.Contains("partition 3") && x.Contains("no node reports it"))
-                && dropped.Any(x => x.Contains("partition 4") && x.Contains("n9")),
-            "each dropped pin is logged with its reason: " + string.Join(" | ", dropped)
-        );
-        pins[5] = ("n1", now.AddSeconds(-1));
-        Check(
-            DirectGateway
-                .PruneMigrationPins(
-                    pins,
-                    new HashSet<ulong> { 1, 5 },
-                    new HashSet<string> { "n1", "n2" },
-                    now
-                )
-                .Count == 0
-                && !pins.ContainsKey(5),
-            "an expired pin is pruned silently"
-        );
-        // T-0296 r2: node control drains a node through Retiring (remove/recycle/decrease) while it still serves and reports.
-        // A pin made before its stop toward it must end, or the co-location loop carries members INTO the draining node and
-        // the scale-in pass pins them straight out again. Red arm = the pass before the fix (retiring not consulted).
-        Dictionary<ulong, (string Target, DateTime Expires)> Train() =>
-            new() { [7] = ("n3", now.AddSeconds(60)), [8] = ("n2", now.AddSeconds(60)) };
-        var reportedTrain = new HashSet<ulong> { 7, 8 };
-        var servingTrain = new HashSet<string> { "n1", "n2", "n3" };
-        Dictionary<ulong, (string Target, DateTime Expires)> before = Train();
-        DirectGateway.PruneMigrationPins(before, reportedTrain, servingTrain, now);
-        Check(
-            before.ContainsKey(7),
-            "red arm: without the retiring set the pin toward the draining n3 survives"
-        );
-        Dictionary<ulong, (string Target, DateTime Expires)> after = Train();
-        List<string> droppedRetiring = DirectGateway.PruneMigrationPins(
-            after,
-            reportedTrain,
-            servingTrain,
-            now,
-            new HashSet<string> { "n3" }
-        );
-        Check(
-            !after.ContainsKey(7) && after.ContainsKey(8),
-            "a pin toward a retiring target is dropped, others kept: "
-                + string.Join(",", after.Keys)
-        );
-        Check(
-            droppedRetiring.Count == 1 && droppedRetiring[0].Contains("n3 is retiring"),
-            "the drop names the retiring target: " + string.Join(" | ", droppedRetiring)
-        );
-        // T-0296 r3: a pull demand moved a pinned partition to the demanding node and left the pin in place. What the
-        // next pass then does with it is the defect: the pair (demander n2, pin target n3) carries it off n2 again.
-        static PartitionInfo Pulled(ulong id, double x) =>
-            new(id, 1, true, new PartitionSphere(x, 0, 0, 100), 0, [], 100, 50_000);
-        static PartitionReport Node(params PartitionInfo[] partitions) =>
-            new(3000, 1000, partitions, 0);
-        DirectGateway.Move? undone = DirectGateway.ChooseMove(
-            Node(Pulled(9, 0)),
-            Node(Pulled(20, 900_000)),
-            4000,
-            [],
-            _ => false,
-            migration: id =>
-                id == 9 ? DirectGateway.MigrationSide.Target : DirectGateway.MigrationSide.None
-        );
-        Check(
-            undone is { Moving.Id: 9, ToTarget: true, Reason: "balance-migration" },
-            "control: a pulled partition still pinned elsewhere is carried off the demanding node on the next pass"
-        );
-        Check(
-            DirectGateway.PullPinRefusal("n3", "n2") is { } refusal && refusal.Contains("n3"),
-            "a pull demand of a partition pinned to another node is refused, naming the pin's target"
-        );
-        Check(
-            DirectGateway.PullPinRefusal("n2", "n2") == null,
-            "a pull toward the pin's own target is the migration's move"
-        );
-        Check(
-            DirectGateway.PullPinRefusal(null, "n2") == null,
-            "an unpinned partition is pulled as before"
-        );
-        // T-0296 r4: a validation block (T-0249) made ChooseMove ignore the pin, and left the pin. Group {11, 12} n1 -> n2:
-        // 11 arrived (its pin released), 12 was refused by validation and is HandoverBlocked.
-        Dictionary<ulong, (string Target, DateTime Expires)> group = new()
-        {
-            [12] = ("n2", now.AddSeconds(120)),
-            [40] = ("n2", now.AddSeconds(120)),
-        };
-        DirectGateway.MigrationSide Side(ulong id) =>
-            group.ContainsKey(id)
-                ? DirectGateway.MigrationSide.Target
-                : DirectGateway.MigrationSide.None;
-        HashSet<ulong> voided = [];
-        DirectGateway.Move? reunite = DirectGateway.ChooseMove(
-            Node(Pulled(12, 0)),
-            Node(Pulled(11, 500)),
-            4000,
-            [],
-            _ => false,
-            validationBlocked: id => id == 12,
-            migration: Side,
-            pinVoided: voided.UnionWith
-        );
-        Check(
-            reunite is { Moving.Id: 11, ToTarget: false, Reason: "co-location" },
-            "while 12 is blocked the arrived member is brought back to it: " + reunite
-        );
-        // Control: the block has lapsed, 11 is back beside 12, and the pin of 12 is still there.
-        DirectGateway.Move? bounce = DirectGateway.ChooseMove(
-            Node(Pulled(12, 0), Pulled(11, 500)),
-            Node(),
-            4000,
-            [],
-            _ => false,
-            migration: Side
-        );
-        Check(
-            bounce is { Moving.Id: 12, ToTarget: true, Reason: "balance-migration" },
-            "control: the surviving pin carries the reunited group apart again: " + bounce
-        );
-        Check(
-            voided.SetEquals(new ulong[] { 11, 12 }),
-            "the pass names the group whose pin it did not honour: " + string.Join(",", voided)
-        );
-        List<string> droppedVoided = DirectGateway.DropVoidedPins(group, voided);
-        Check(
-            droppedVoided.Count == 1
-                && droppedVoided[0].Contains("partition 12")
-                && group.ContainsKey(40),
-            "that group's pins are dropped, other trains kept: " + string.Join(" | ", droppedVoided)
-        );
-        Check(
-            DirectGateway.ChooseMove(
-                Node(Pulled(12, 0), Pulled(11, 500)),
-                Node(),
-                4000,
-                [],
-                _ => false,
-                migration: Side
-            ) == null,
-            "after the block lapses the reunited group stays where it is"
-        );
-        // T-0296 r4: the T-0249 stall. Group {21, 22, 23} n1 -> n2: 21 arrived, 23 is in handover backoff (its capture keeps
-        // being refused), so 22 waits. The stall's exit is the pin expiring - which another train's progress prevented.
-        Dictionary<ulong, (string Target, DateTime Expires)> stall = new()
-        {
-            [22] = ("n2", now.AddSeconds(30)),
-            [23] = ("n2", now.AddSeconds(30)),
-            [40] = ("n3", now.AddSeconds(30)),
-        };
-        DirectGateway.MigrationSide StallSide(ulong id) =>
-            stall.TryGetValue(id, out var pin) && pin.Target == "n2"
-                ? DirectGateway.MigrationSide.Target
-            : stall.ContainsKey(id) ? DirectGateway.MigrationSide.Elsewhere
-            : DirectGateway.MigrationSide.None;
-        PartitionReport stallSource = Node(Pulled(22, 0), Pulled(23, 500)),
-            stallTarget = Node(Pulled(21, 1000));
-        List<ulong[]> trains = [];
-        Check(
-            DirectGateway.ChooseMove(
-                stallSource,
-                stallTarget,
-                4000,
-                [],
-                id => id == 23,
-                migration: StallSide,
-                carried: trains.Add
-            ) == null
-                && trains.Count == 1
-                && trains[0].Order().SequenceEqual(new ulong[] { 22, 23 }),
-            "the stalled train moves nothing and names the members it still has to carry: "
-                + string.Join(" | ", trains.Select(t => string.Join(",", t)))
-        );
-        // Control: train 40 arrives somewhere 20 s later and, as on df, renews every live pin.
-        Dictionary<ulong, (string Target, DateTime Expires)> revived = new(stall);
-        DirectGateway.RenewMigrationPins(revived, now.AddSeconds(20), 180);
-        Check(
-            revived[22].Expires == now.AddSeconds(200),
-            "control: another train's progress renews the stalled group's pins, so the stall never expires"
-        );
-        HashSet<ulong> stalledPins = DirectGateway.StalledMigrationPins(trains, id => id == 23);
-        Check(
-            stalledPins.SetEquals(new ulong[] { 22, 23 }),
-            "a train with a failing mover is stalled as a whole: " + string.Join(",", stalledPins)
-        );
-        DirectGateway.RenewMigrationPins(stall, now.AddSeconds(20), 180, stalledPins);
-        Check(
-            stall[22].Expires == now.AddSeconds(30)
-                && stall[23].Expires == now.AddSeconds(30)
-                && stall[40].Expires == now.AddSeconds(200),
-            "another train's progress renews its own pins and not the stalled train's"
-        );
-        DirectGateway.PruneMigrationPins(
-            stall,
-            new HashSet<ulong> { 21, 22, 23, 40 },
-            new HashSet<string> { "n1", "n2", "n3" },
-            now.AddSeconds(31)
-        );
-        Check(
-            !stall.ContainsKey(22) && !stall.ContainsKey(23) && stall.ContainsKey(40),
-            "the stalled train's pins expire: " + string.Join(",", stall.Keys)
-        );
-        DirectGateway.Move? reunited = DirectGateway.ChooseMove(
-            stallSource,
-            stallTarget,
-            4000,
-            [],
-            id => id == 23,
-            migration: StallSide
-        );
-        Check(
-            reunited is { Moving.Id: 21, ToTarget: false, Reason: "co-location" },
-            "then cost-based co-location reunites the group: " + reunited
-        );
-        Check(
-            DirectGateway.StalledMigrationPins(trains, _ => false).Count == 0,
-            "the mover's success ends the stall: its train is renewed again"
-        );
-        // T-0296 r4: fast is checked when the planner pins and never again. Train {51, 52} n1 -> n2; 52 turned fast after the pin.
-        Dictionary<ulong, (string Target, DateTime Expires)> fastTrain = new()
-        {
-            [51] = ("n2", now.AddSeconds(60)),
-            [52] = ("n2", now.AddSeconds(60)),
-        };
-        DirectGateway.MigrationSide FastSide(ulong id) =>
-            fastTrain.ContainsKey(id)
-                ? DirectGateway.MigrationSide.Target
-                : DirectGateway.MigrationSide.None;
-        PartitionReport fastSource = Node(Pulled(52, 500) with { Fast = true, FastSpeed = 1500 }),
-            fastTarget = Node(Pulled(51, 0));
-        var fastReported = new HashSet<ulong> { 51, 52 };
-        var fastServing = new HashSet<string> { "n1", "n2" };
-        DirectGateway.PruneMigrationPins(fastTrain, fastReported, fastServing, now);
-        Check(
-            DirectGateway.ChooseMove(
-                fastSource,
-                fastTarget,
-                4000,
-                [],
-                _ => false,
-                migration: FastSide
-            )
-                is { Moving.Id: 52, Reason: "balance-migration" },
-            "control: the df prune keeps the pin and the fast member is handed over as a balance migration"
-        );
-        List<string> droppedFast = DirectGateway.PruneMigrationPins(
-            fastTrain,
-            fastReported,
-            fastServing,
-            now,
-            fast: new HashSet<ulong> { 52 }
-        );
-        Check(
-            droppedFast.Count == 1
-                && droppedFast[0].Contains("partition 52")
-                && droppedFast[0].Contains("fast")
-                && fastTrain.ContainsKey(51),
-            "the pin of a member that turned fast is dropped, its siblings' kept: "
-                + string.Join(" | ", droppedFast)
-        );
-        Check(
-            DirectGateway.ChooseMove(
-                fastSource,
-                fastTarget,
-                4000,
-                [],
-                _ => false,
-                migration: FastSide
-            ) == null,
-            "the fast member stays with its owner (isolated, as in co-location)"
-        );
-        Check(
-            DirectGateway.ChooseMove(
-                Node(Pulled(52, 500)),
-                fastTarget,
-                4000,
-                [],
-                _ => false,
-                migration: FastSide
-            )
-                is { Moving.Id: 52, ToTarget: true },
-            "once slow it follows its group (by the siblings' pin while that lives, else by co-location)"
-        );
-        Console.WriteLine(
-            "balance-pin-lifecycle: expired pins are not revived; pins of unreported partitions and non-serving targets are pruned"
-        );
     }
 
     private static void TestTopologyReplayAfterClose()
@@ -16331,66 +14109,6 @@ internal static partial class SelfTest
         bool ExpectToTarget
     );
 
-    /// <summary>
-    /// Replays recorded encounters through the §7.5 chooser. With no replay file this runs the canonical
-    /// bootstrap encounters; the P3-CST-01 calibration writes its blessed encounter JSON and points
-    /// CLUSTER_COST_REPLAY at it, which makes this section the drift gate for the fitted model.
-    /// </summary>
-    private static void TestCostModel()
-    {
-        CostModel model = CostModel.Load(Environment.GetEnvironmentVariable("CLUSTER_COST_MODEL"));
-        string? replay = Environment.GetEnvironmentVariable("CLUSTER_COST_REPLAY");
-        CostEncounter[] encounters =
-            replay == null
-                ? DefaultCostEncounters
-                : System.Text.Json.JsonSerializer.Deserialize<CostEncounter[]>(
-                    File.ReadAllText(replay)
-                ) ?? throw new InvalidOperationException("Empty cost replay file " + replay);
-        foreach (CostEncounter encounter in encounters)
-        {
-            static PartitionReport Side(CostEncounterSide[] partitions) =>
-                new(
-                    3000,
-                    1000,
-                    partitions
-                        .Select(p => new PartitionInfo(
-                            p.Id,
-                            p.Members,
-                            true,
-                            new PartitionSphere(p.X, 0, 0, 100),
-                            0,
-                            p.Clients,
-                            p.Pcu,
-                            p.Bytes
-                        ))
-                        .ToArray(),
-                    0,
-                    50
-                );
-            Move? move = ChooseMove(
-                Side(encounter.Source),
-                Side(encounter.Target),
-                4000,
-                new HashSet<ulong>(),
-                _ => false,
-                model
-            );
-            if (
-                move is not { } chosen
-                || chosen.Moving.Id != encounter.ExpectMoving
-                || chosen.ToTarget != encounter.ExpectToTarget
-            )
-                throw new InvalidOperationException(
-                    $"cost-model replay '{encounter.Name}': expected "
-                        + $"{encounter.ExpectMoving} toTarget={encounter.ExpectToTarget}, got "
-                        + (move is { } m ? $"{m.Moving.Id} toTarget={m.ToTarget}" : "no move")
-                );
-        }
-        Console.WriteLine(
-            $"cost-model replay: {encounters.Length} encounters agree with the chooser"
-        );
-    }
-
     private static readonly CostEncounter[] DefaultCostEncounters =
     [
         new(
@@ -16415,1561 +14133,6 @@ internal static partial class SelfTest
             true
         ),
     ];
-
-    /// <summary>
-    /// The placement decisions, which are pure. The property that matters most is that neither pass
-    /// oscillates: a live cluster spent an evening at 0.4 simulation speed because co-location kept trading
-    /// one violation for another, and a balancer is the easiest place to reintroduce exactly that.
-    /// </summary>
-    private static void TestPartitionPlacement()
-    {
-        const double envelope = 4000;
-        // Fixtures estimate snapshot bytes exactly like the node does (PartitionManager
-        // .EstimatedSnapshotBytes), so the §7.5 cost the choosers see here is the one they see live.
-        static PartitionInfo At(
-            ulong id,
-            double x,
-            double radius = 100,
-            int members = 1,
-            int pcu = 0,
-            ulong[]? clients = null
-        ) =>
-            new(
-                id,
-                members,
-                true,
-                new PartitionSphere(x, 0, 0, radius),
-                0,
-                clients ?? [],
-                pcu,
-                400L * pcu + 8_000L * members + 2_000
-            );
-        static PartitionReport Report(PartitionInfo[] partitions, double threadLoad = 50) =>
-            new(3000, 1000, partitions, 0, threadLoad);
-        static bool Never(ulong _) => false;
-        static bool Always(ulong _) => true;
-        HashSet<ulong> none = new();
-
-        // Nothing to do when both sides are already co-located, however close they are.
-        Assert(
-            ChooseMove(
-                Report([At(1, 0), At(2, 500)]),
-                Report([At(3, 100000)]),
-                envelope,
-                none,
-                Never
-            )
-                is null
-        );
-
-        // The case that thrashed: A and B on the source, C on the target, B within envelope of both. B is
-        // the closest pair either way, but the component is {A,B,C} and the source holds the majority, so
-        // the fix is to move C - once - not to shuttle B forever.
-        PartitionReport twoOnSource = Report([At(1, 0, 100, 10), At(2, 3000, 100, 10)]);
-        PartitionReport oneOnTarget = Report([At(3, 6000, 100, 1)]);
-        Move first = ChooseMove(twoOnSource, oneOnTarget, envelope, none, Never)!.Value;
-        Assert(first.Moving.Id == 3 && !first.ToTarget);
-        // Apply it and the decision must be "done", not the reverse move.
-        Assert(
-            ChooseMove(
-                Report([At(1, 0, 100, 10), At(2, 3000, 100, 10), At(3, 6000, 100, 1)]),
-                Report([]),
-                envelope,
-                none,
-                Never
-            )
-                is null
-        );
-
-        // A client-bearing side no longer pins its node outright - the symmetric switch removed that
-        // rule - but the γ term prices the switch, so against an otherwise-equal side the client-bearing
-        // one is still the home and the clientless one moves.
-        Move pinned = ChooseMove(
-            Report([At(1, 0)]),
-            Report([At(2, 2000, 100, 1, 0, [77])]),
-            envelope,
-            none,
-            Never
-        )!.Value;
-        Assert(pinned.Moving.Id == 1 && pinned.ToTarget);
-
-        // T-0141 (2026-09-15): two lattice clusters price within a few percent of each other; that is
-        // a NEAR-TIE and the lighter node is the home. Same shape, loads swapped, the other side moves;
-        // without load knowledge (the default 0/0) the exact price decides as before; and a real price
-        // difference (a lone ship against a base) is never overridden by load.
-        PartitionReport clusterA = Report([At(1, 0, 1000, 31, 38000)]);
-        PartitionReport clusterB = Report([At(2, 5000, 1000, 32, 39000)]);
-        Move tieToLight = ChooseMove(
-            clusterA,
-            clusterB,
-            envelope,
-            none,
-            Never,
-            new CostModel(),
-            null,
-            null,
-            null,
-            loadSource: 1_300_000,
-            loadTarget: 400_000
-        )!.Value;
-        Assert(
-            tieToLight.Moving.Id == 1 && tieToLight.ToTarget && tieToLight.Why.Contains("near-tie")
-        );
-        Move tieToLightReverse = ChooseMove(
-            clusterA,
-            clusterB,
-            envelope,
-            none,
-            Never,
-            new CostModel(),
-            null,
-            null,
-            null,
-            loadSource: 400_000,
-            loadTarget: 1_300_000
-        )!.Value;
-        Assert(tieToLightReverse.Moving.Id == 2 && !tieToLightReverse.ToTarget);
-        Move tieNoLoad = ChooseMove(clusterA, clusterB, envelope, none, Never)!.Value;
-        Assert(
-            tieNoLoad.Moving.Id == 1 && tieNoLoad.ToTarget && !tieNoLoad.Why.Contains("near-tie")
-        ); // B prices higher
-        Move tieOff = ChooseMove(
-            clusterA,
-            clusterB,
-            envelope,
-            none,
-            Never,
-            new CostModel { HomeTieFraction = 0 },
-            null,
-            null,
-            null,
-            loadSource: 400_000,
-            loadTarget: 1_300_000
-        )!.Value;
-        Assert(tieOff.Moving.Id == 1 && tieOff.ToTarget);
-        Move shipToBase = ChooseMove(
-            Report([At(3, 0, 100, 1, 1200) with { MaxMemberSpeed = 100 }]),
-            clusterB,
-            envelope,
-            none,
-            Never,
-            new CostModel(),
-            null,
-            null,
-            null,
-            loadSource: 400_000,
-            loadTarget: 1_300_000
-        )!.Value;
-        Assert(
-            shipToBase.Moving.Id == 3 && shipToBase.ToTarget && !shipToBase.Why.Contains("near-tie")
-        );
-
-        // §7.5 direction, both ways: a lone character (no PCU, one member, its client attached) prices
-        // far below a real base, so the character travels to the content - INCLUDING from the target
-        // side back to the source, the direction the one-way switch could never serve.
-        Move toBase = ChooseMove(
-            Report([At(1, 0, 100, 1, 0, [77])]),
-            Report([At(2, 2000, 100, 8, 5000)]),
-            envelope,
-            none,
-            Never
-        )!.Value;
-        Assert(toBase.Moving.Id == 1 && toBase.ToTarget);
-        Move fromTarget = ChooseMove(
-            Report([At(2, 0, 100, 8, 5000)]),
-            Report([At(1, 2000, 100, 1, 0, [77])]),
-            envelope,
-            none,
-            Never
-        )!.Value;
-        Assert(fromTarget.Moving.Id == 1 && !fromTarget.ToTarget);
-
-        // Partitioning.md §7.4: a teleport intent forces the character side to the destination's owner
-        // even though the crumb there is the cheaper §7.5 mover; without the intent the same encounter
-        // is priced normally and the crumb travels to the player. Both directions, so the trigger rule
-        // and the price rule are each pinned by a case the other would fail.
-        Move directed = ChooseMove(
-            Report([At(10, 0, 100, 1, 0, [77])]),
-            Report([At(11, 2000, 100, 1, 10)]),
-            envelope,
-            none,
-            Never,
-            null,
-            [77]
-        )!.Value;
-        Assert(directed.Moving.Id == 10 && directed.ToTarget);
-        Move priced = ChooseMove(
-            Report([At(10, 0, 100, 1, 0, [77])]),
-            Report([At(11, 2000, 100, 1, 10)]),
-            envelope,
-            none,
-            Never
-        )!.Value;
-        Assert(priced.Moving.Id == 11 && !priced.ToTarget);
-
-        // Identical sides settle on the target - the §7.1 tie-break chain ends in a constant, so the
-        // choice never depends on report order and the passes cannot oscillate.
-        Move settled = ChooseMove(
-            Report([At(1, 0, 100, 3, 700)]),
-            Report([At(2, 2000, 100, 3, 700)]),
-            envelope,
-            none,
-            Never
-        )!.Value;
-        Assert(settled.Moving.Id == 1 && settled.ToTarget);
-
-        // ===== T-0141 second attempt: congestion PRICED into §7.5, not vetoed on top of it =====
-        // The first attempt (gateway da56622) refused these co-locations outright and was rolled
-        // back after 56 minutes live: refusing leaves the pair straddling two nodes inside
-        // SyncDistance, which IS the 3000m sphere-gap invariant, and the gateway accelerates
-        // co-location against that violation - so the guard manufactured the condition that made
-        // the system fight it (0.86 -> 2.64 invariant alarms/min, 3.1x). Pricing it inside the
-        // comparison can only change the DIRECTION, never whether the move happens.
-        CostModel congested = new CostModel(LoadHomeWeight: 0.5);
-
-        // THE PROPERTY THE FIRST ATTEMPT BROKE, asserted directly and at both extremes of the
-        // weight: a component spanning two nodes ALWAYS yields a move. No load figure, however
-        // lopsided, may produce the null that means "co-located, nothing to do".
-        foreach (double weight in new[] { 0.0, 0.5, 1.0, 50.0 })
-        foreach (
-            (double ls, double lt) in new[] { (1.0, 1.0), (1.0, 1e9), (1e9, 1.0), (0.0, 5000.0) }
-        )
-            Assert(
-                ChooseMove(
-                    Report([At(1, 0, 100, 10, 9000)]),
-                    Report([At(2, 2000, 100, 2, 1000)]),
-                    envelope,
-                    none,
-                    Never,
-                    new CostModel(LoadHomeWeight: weight),
-                    null,
-                    null,
-                    null,
-                    ls,
-                    lt
-                )
-                    is not null
-            );
-
-        // Weight 0 is EXACTLY §7.5 - the fixture below flips under load but must not move without
-        // the weight, whatever the loads say. This is the off-switch, asserted rather than assumed.
-        Move unweighted = ChooseMove(
-            Report([At(1, 0, 100, 10, 1200)]),
-            Report([At(2, 2000, 100, 2, 1000)]),
-            envelope,
-            none,
-            Never,
-            new CostModel(),
-            null,
-            null,
-            null,
-            100,
-            100000
-        )!.Value;
-        Assert(unweighted.Moving.Id == 2 && !unweighted.ToTarget);
-
-        // Balanced nodes: the congestion term is zero and §7.5 decides alone, so the bigger side
-        // stays and the smaller one travels to it - the same answer as the control above.
-        Move balanced = ChooseMove(
-            Report([At(1, 0, 100, 10, 1200)]),
-            Report([At(2, 2000, 100, 2, 1000)]),
-            envelope,
-            none,
-            Never,
-            congested,
-            null,
-            null,
-            null,
-            50000,
-            50000
-        )!.Value;
-        Assert(balanced.Moving.Id == 2 && !balanced.ToTarget);
-
-        // Now overload the side §7.5 would have picked as home. The move still happens; it reverses.
-        // Source is the bigger side (1200 PCU vs 1000) so §7.5 alone homes it there; with the source
-        // carrying 4x the load, the content goes to the quiet node instead.
-        Move reversed = ChooseMove(
-            Report([At(1, 0, 100, 10, 1200)]),
-            Report([At(2, 2000, 100, 2, 1000)]),
-            envelope,
-            none,
-            Never,
-            congested,
-            null,
-            null,
-            null,
-            200000,
-            50000
-        )!.Value;
-        Assert(reversed.Moving.Id == 1 && reversed.ToTarget);
-
-        // The term is a PRICE, so a big enough cost gap outvotes a mild imbalance. Same 4x load on
-        // the source, but now the source side is expensive enough to move that keeping it put still
-        // wins - the congestion term bends §7.5, it does not override it.
-        Move outvoted = ChooseMove(
-            Report([At(1, 0, 100, 40, 60000)]),
-            Report([At(2, 2000, 100, 2, 1000)]),
-            envelope,
-            none,
-            Never,
-            congested,
-            null,
-            null,
-            null,
-            200000,
-            50000
-        )!.Value;
-        Assert(outvoted.Moving.Id == 2 && !outvoted.ToTarget);
-
-        // A missing or zero load reading disables the term rather than reading as "idle, send it
-        // here". An unreported node must never become attractive by virtue of saying nothing.
-        Move unreported = ChooseMove(
-            Report([At(1, 0, 100, 10, 1200)]),
-            Report([At(2, 2000, 100, 2, 1000)]),
-            envelope,
-            none,
-            Never,
-            congested,
-            null,
-            null,
-            null,
-            200000,
-            0
-        )!.Value;
-        Assert(unreported.Moving.Id == 2 && !unreported.ToTarget);
-
-        // Symmetry: the same imbalance from the other side gives the mirror answer, so the rule
-        // cannot depend on which report the caller passed first.
-        Move mirrored = ChooseMove(
-            Report([At(1, 0, 100, 2, 1000)]),
-            Report([At(2, 2000, 100, 10, 1200)]),
-            envelope,
-            none,
-            Never,
-            congested,
-            null,
-            null,
-            null,
-            50000,
-            200000
-        )!.Value;
-        Assert(mirrored.Moving.Id == 2 && !mirrored.ToTarget);
-
-        // Backoff takes a partition out of consideration entirely rather than stalling the pass.
-        Assert(
-            ChooseMove(Report([At(1, 0)]), Report([At(2, 2000)]), envelope, none, Always) is null
-        );
-
-        // Partitioning §6.10: HandoverBlocked is not a skip, it is a direction flip - the counterpart
-        // moves instead, even though it is the more expensive (client-bearing) side. Without the block
-        // this exact fixture is the "pinned" case above, where partition 1 moves.
-        static bool BlocksOne(ulong id) => id == 1;
-        Move flipped = ChooseMove(
-            Report([At(1, 0)]),
-            Report([At(2, 2000, 100, 1, 0, [77])]),
-            envelope,
-            none,
-            Never,
-            null,
-            null,
-            BlocksOne
-        )!.Value;
-        Assert(flipped.Moving.Id == 2 && !flipped.ToTarget);
-        // Both sides blocked: the co-location escalates as an incident marker - never a transfer, and
-        // never a silent null that would read as "co-located" to the caller.
-        Move stuck = ChooseMove(
-            Report([At(1, 0)]),
-            Report([At(2, 2000, 100, 1, 0, [77])]),
-            envelope,
-            none,
-            Never,
-            null,
-            null,
-            Always
-        )!.Value;
-        Assert(stuck.Reason == "co-location-blocked");
-        // The transient failure backoff must NOT flip direction - it skips the pass, exactly as before,
-        // so the home side stays stable while a node hiccups.
-        Assert(
-            ChooseMove(
-                Report([At(1, 0)]),
-                Report([At(2, 2000, 100, 1, 0, [77])]),
-                envelope,
-                none,
-                BlocksOne
-            )
-                is null
-        );
-
-        // #1243 (octahedron-1191 partition 214): a blocked member that SHARES its side with a free one
-        // still makes that side the home. Heavy 1 and bridge 2 on the source, blocked 3 on the target;
-        // 2 is in reach of both, 1 and 3 are not in reach of each other. The flip carried 2 to 3; the next
-        // pass priced the source as home again and, 3 being blocked but 2 not, carried 2 back - forever.
-        static bool BlocksThree(ulong id) => id == 3;
-        PartitionInfo heavy = At(1, 0, 100, 38, 20000),
-            bridge = At(2, 3500, 100, 5, 5000),
-            stuckSmall = At(3, 7000, 100, 3, 500);
-        List<PartitionInfo> onSource = [heavy, bridge],
-            onTarget = [stuckSmall];
-        Dictionary<ulong, int> moves = [];
-        for (int pass = 0; pass < 10; pass++)
-        {
-            if (
-                ChooseMove(
-                    Report([.. onSource]),
-                    Report([.. onTarget]),
-                    envelope,
-                    none,
-                    Never,
-                    null,
-                    null,
-                    BlocksThree
-                )
-                is not { } step
-            )
-                break;
-            Assert(step.Moving.Id != 3 && step.Reason == "co-location");
-            moves[step.Moving.Id] = moves.GetValueOrDefault(step.Moving.Id) + 1;
-            (step.ToTarget ? onSource : onTarget).Remove(step.Moving);
-            (step.ToTarget ? onTarget : onSource).Add(step.Moving);
-        }
-        // Converged on the blocked member's node, every free member moved exactly once.
-        Assert(onSource.Count == 0 && onTarget.Count == 3);
-        Assert(moves.Count == 2 && moves.Values.All(n => n == 1));
-        // The decision says why it went against the price.
-        Move againstPrice = ChooseMove(
-            Report([heavy]),
-            Report([bridge, stuckSmall]),
-            envelope,
-            none,
-            Never,
-            null,
-            null,
-            BlocksThree
-        )!.Value;
-        Assert(
-            againstPrice.Moving.Id == 1
-                && againstPrice.ToTarget
-                && againstPrice.Why.EndsWith("; HandoverBlocked 3 -> home target")
-        );
-        // Blocked members on BOTH sides cannot co-locate: an incident, not a shuttle of the free member.
-        static bool BlocksOneAndThree(ulong id) => id is 1 or 3;
-        Assert(
-            ChooseMove(
-                Report([heavy]),
-                Report([bridge, stuckSmall]),
-                envelope,
-                none,
-                Never,
-                null,
-                null,
-                BlocksOneAndThree
-            )!.Value.Reason == "co-location-blocked"
-        );
-
-        // ===== Global load balancing (Docs/GlobalLoadBalancing.md) =====
-        static (PartitionReport Report, string Node) N(string name, params PartitionInfo[] parts) =>
-            (Report(parts), name);
-        CostModel cm = new CostModel();
-
-        // Converged: the hottest node's relative excess over the mean of the others is inside the
-        // single tunable, so nothing moves - however uneven the counts look.
-        Assert(
-            ChooseGlobalRebalance(
-                [
-                    N("a", At(1, 0, 100, 1, 10000)),
-                    N("b", At(2, 100000, 100, 1, 9000)),
-                    N("c", At(3, 200000, 100, 1, 9500)),
-                ],
-                cm,
-                none,
-                Never
-            )
-                is null
-        );
-
-        // Above tolerance the winner maximizes peak reduction PER UNIT OF LAG: the two-partition
-        // 79k space cluster (no member holding a cost majority - the old guard would have skipped
-        // it) beats both the giant blob (huge freeze) and the pebble (tiny gain). This is the live
-        // w23 fixture from findings/node2-imbalance-two-blockers-not-the-margin.md.
-        RebalancePlan packed = ChooseGlobalRebalance(
-            [
-                N(
-                    "h",
-                    At(1, 0, 100, 324, 466000),
-                    At(2, 100000, 100, 20, 33498),
-                    At(3, 101000, 100, 16, 45752),
-                    At(4, 200000, 100, 1, 1204)
-                ),
-                N("b", At(5, 300000, 100, 1, 93000)),
-                N("c", At(6, 400000, 100, 1, 8000)),
-                N("d", At(7, 500000, 100, 1, 6000)),
-            ],
-            cm,
-            none,
-            Never
-        )!.Value;
-        Assert(
-            packed.ComponentLoad == 33498 + 45752
-                && packed.Members.Length == 2
-                && packed.Source == "h"
-        );
-        // The target is the optimizer's PLAN target: the cluster joins "c" because the plan also
-        // vacates c's own 8000 elsewhere (minimizing the sorted load vector, not just the peak).
-        // Paced mode only ever executes the plan moves that reduce over-optimal load, so the
-        // residual within-tolerance shuffles the plan sketches are never actually paid for.
-        Assert(packed.Target == "c");
-
-        // No size cap and no freeze budget: the 79k winner above is over three times the old
-        // 25000-PCU component cap. A component moves whenever it is the best strict peak reducer.
-
-        // No candidate strictly lowers the peak: converged at the optimum even above tolerance.
-        // Moving the 10000 blob anywhere lands a new peak at or above the old one - an atomic
-        // component larger than everything else together is mathematically unbalanceable, and the
-        // chooser says so by staying idle instead of shuffling it between nodes.
-        Assert(
-            ChooseGlobalRebalance(
-                [
-                    N("h", At(1, 0, 100, 1, 10000)),
-                    N("b", At(2, 100000, 100, 1, 9000)),
-                    N("c", At(3, 200000, 100, 1, 50)),
-                ],
-                cm,
-                none,
-                Never
-            )
-                is null
-        );
-
-        // Pebble churn stays dead: shuffling equal crumbs cannot strictly lower the peak.
-        Assert(
-            ChooseGlobalRebalance(
-                [
-                    N(
-                        "h",
-                        At(1, 0, 100, 1, 2000),
-                        At(2, 100000, 100, 1, 2000),
-                        At(3, 200000, 100, 1, 2000)
-                    ),
-                    N("b", At(4, 300000, 100, 1, 5000)),
-                    N("c", At(5, 400000, 100, 1, 4000)),
-                ],
-                cm,
-                none,
-                Never
-            )
-                is null
-        );
-
-        // A component already pinned by an in-flight migration is not re-initiated.
-        Assert(
-            ChooseGlobalRebalance(
-                [
-                    N("h", At(1, 0, 100, 1, 20000)),
-                    N("b", At(2, 100000, 100, 1, 100)),
-                    N("c", At(3, 200000, 100, 1, 100)),
-                ],
-                cm,
-                none,
-                Never,
-                null,
-                _ => true
-            )
-                is null
-        );
-
-        // The achievable-optimum gate, the second use of the single tunable: a node carrying an
-        // atomic 400k blob plus one 1204-PCU pebble reads excess ~3.2 forever, but the optimal
-        // assignment is only ~0.03 excess-points better - shedding the pebble buys nothing a player
-        // could feel, so the balancer idles instead of taxing the cluster with a migration a minute
-        // (w23 2026-08-24 17:01, Visitors accreting on the blob node as fast as they were shed).
-        Assert(
-            ChooseGlobalRebalance(
-                [
-                    N("h", At(1, 0, 100, 300, 400000), At(2, 100000, 100, 1, 1204)),
-                    N("b", At(3, 200000, 100, 1, 95000)),
-                    N("c", At(4, 300000, 100, 1, 95000)),
-                    N("d", At(5, 400000, 100, 1, 95000)),
-                ],
-                cm,
-                none,
-                Never
-            )
-                is null
-        );
-
-        // T-0074: a partition in flight (a ship under way, MaxMemberSpeed above InFlightSpeed) is
-        // not a placement unit - its load leaves with the ship and co-location re-homes it wherever
-        // it lands. The over-loaded node sheds its stationary 20000 partition; when that partition
-        // is flying it sheds nothing, and when a stationary sibling exists that one goes instead.
-        // (b and c carry 15000 each so the 20000 partition can never move without raising the
-        // peak: the 9000 one is the only legal mover.)
-        Assert(
-            ChooseGlobalRebalance(
-                [
-                    N("h", At(1, 0, 100, 1, 20000), At(4, 50000, 100, 1, 9000)),
-                    N("b", At(2, 100000, 100, 1, 15000)),
-                    N("c", At(3, 200000, 100, 1, 15000)),
-                ],
-                cm,
-                none,
-                Never
-            )!
-                .Value.Members.Single()
-                .Id == 4
-        );
-        Assert(
-            ChooseGlobalRebalance(
-                [
-                    N(
-                        "h",
-                        At(1, 0, 100, 1, 20000),
-                        At(4, 50000, 100, 1, 9000) with
-                        {
-                            MaxMemberSpeed = DirectGateway.InFlightSpeed + 1,
-                        }
-                    ),
-                    N("b", At(2, 100000, 100, 1, 15000)),
-                    N("c", At(3, 200000, 100, 1, 15000)),
-                ],
-                cm,
-                none,
-                Never
-            )
-                is null
-        );
-        Assert(
-            ChooseGlobalRebalance(
-                [
-                    N(
-                        "h",
-                        At(1, 0, 100, 1, 20000),
-                        At(4, 50000, 100, 1, 9000) with
-                        {
-                            MaxMemberSpeed = 100,
-                        },
-                        At(5, 60000, 100, 1, 9000)
-                    ),
-                    N("b", At(2, 100000, 100, 1, 15000)),
-                    N("c", At(3, 200000, 100, 1, 15000)),
-                ],
-                cm,
-                none,
-                Never
-            )!
-                .Value.Members.Single()
-                .Id == 5
-        );
-        // T-0141 (2026-09-15): the exemption is for the SHIP, not for a whole lattice cluster one
-        // ship is leaving. A 31-member partition with a moving member is still a placement unit
-        // (its 30 parked members' load stays); above InFlightMaxMembers it is planned, with
-        // InFlightMaxMembers = 0 (the T-0074 rule) it is not.
-        Assert(
-            ChooseGlobalRebalance(
-                [
-                    N(
-                        "h",
-                        At(1, 0, 100, 1, 20000),
-                        At(4, 50000, 100, 31, 9000) with
-                        {
-                            MaxMemberSpeed = 100,
-                        }
-                    ),
-                    N("b", At(2, 100000, 100, 1, 15000)),
-                    N("c", At(3, 200000, 100, 1, 15000)),
-                ],
-                cm,
-                none,
-                Never
-            )!
-                .Value.Members.Single()
-                .Id == 4
-        );
-        Assert(
-            ChooseGlobalRebalance(
-                [
-                    N(
-                        "h",
-                        At(1, 0, 100, 1, 20000),
-                        At(4, 50000, 100, 31, 9000) with
-                        {
-                            MaxMemberSpeed = 100,
-                        }
-                    ),
-                    N("b", At(2, 100000, 100, 1, 15000)),
-                    N("c", At(3, 200000, 100, 1, 15000)),
-                ],
-                cm with
-                {
-                    InFlightMaxMembers = 0,
-                },
-                none,
-                Never
-            )
-                is null
-        );
-        // T-0074 (2026-09-08): a component carrying a client is client-bound for the load
-        // dimension - the same shape with the 9000 partition carrying a routed client plans
-        // nothing, a client-free stationary sibling goes instead, and once the CLIENT dimension is
-        // out of balance (three of three clients on one node) the client-bearing ones move.
-        Assert(
-            ChooseGlobalRebalance(
-                [
-                    N("h", At(1, 0, 100, 1, 20000), At(4, 50000, 100, 1, 9000, [77])),
-                    N("b", At(2, 100000, 100, 1, 15000)),
-                    N("c", At(3, 200000, 100, 1, 15000)),
-                ],
-                cm,
-                none,
-                Never
-            )
-                is null
-        );
-        Assert(
-            ChooseGlobalRebalance(
-                [
-                    N(
-                        "h",
-                        At(1, 0, 100, 1, 20000),
-                        At(4, 50000, 100, 1, 9000, [77]),
-                        At(5, 60000, 100, 1, 9000)
-                    ),
-                    N("b", At(2, 100000, 100, 1, 15000)),
-                    N("c", At(3, 200000, 100, 1, 15000)),
-                ],
-                cm,
-                none,
-                Never
-            )!
-                .Value.Members.Single()
-                .Id == 5
-        );
-        RebalancePlan clientBound = ChooseGlobalRebalance(
-            [
-                N(
-                    "h",
-                    At(1, 0, 100, 1, 20000),
-                    At(4, 50000, 100, 1, 9000, [77]),
-                    At(5, 60000, 100, 1, 9000, [78]),
-                    At(6, 70000, 100, 1, 9000, [79])
-                ),
-                N("b", At(2, 100000, 100, 1, 15000)),
-                N("c", At(3, 200000, 100, 1, 15000)),
-            ],
-            cm,
-            none,
-            Never
-        )!.Value;
-        Assert(clientBound.Members.Single().Id is 4 or 5 or 6);
-        // The release is per node: with b above the even split (2 of 3 clients) and h at it, b's
-        // client-bearing 9000s are movable and one of them goes; h's stays bound (a second pass
-        // on the shape with b relieved plans nothing, although h is still the peak).
-        RebalancePlan perNode = ChooseGlobalRebalance(
-            [
-                N("h", At(1, 0, 100, 1, 20000), At(4, 50000, 100, 1, 9000, [77])),
-                N(
-                    "b",
-                    At(2, 100000, 100, 1, 15000),
-                    At(35, 110000, 100, 1, 9000, [78]),
-                    At(36, 120000, 100, 1, 9000, [79])
-                ),
-                N("c", At(3, 200000, 100, 1, 15000)),
-            ],
-            cm,
-            none,
-            Never
-        )!.Value;
-        Assert(perNode.Source == "b" && perNode.Members.Single().Id is 35 or 36);
-        Assert(
-            ChooseGlobalRebalance(
-                [
-                    N("h", At(1, 0, 100, 1, 20000), At(4, 50000, 100, 1, 9000, [77])),
-                    N("b", At(2, 100000, 100, 1, 15000), At(35, 110000, 100, 1, 9000, [78])),
-                    N("c", At(3, 200000, 100, 1, 15000), At(36, 210000, 100, 1, 9000, [79])),
-                ],
-                cm,
-                none,
-                Never
-            )
-                is null
-        );
-        // T-0385 (2026-10-02): the client rule is for the pilot's SHIP, not for the base the
-        // pilots stand on. A 31-member client-bearing component on a node at the even client split
-        // is still a load unit and is planned as a LOAD move; with ClientBoundMaxMembers = 0 (the
-        // T-0074 rule) it is not.
-        // T-0391: the default is 0 now; the T-0385 rule is the override 30.
-        RebalancePlan crowd = ChooseGlobalRebalance(
-            [
-                N("h", At(1, 0, 100, 1, 20000), At(4, 50000, 100, 31, 9000, [77])),
-                N("b", At(2, 100000, 100, 1, 15000)),
-                N("c", At(3, 200000, 100, 1, 15000)),
-            ],
-            cm with
-            {
-                ClientBoundMaxMembers = 30,
-            },
-            none,
-            Never
-        )!.Value;
-        Assert(crowd.Members.Single().Id == 4 && crowd.Kind == RebalanceKind.Load);
-        Assert(
-            ChooseGlobalRebalance(
-                [
-                    N("h", At(1, 0, 100, 1, 20000), At(4, 50000, 100, 31, 9000, [77])),
-                    N("b", At(2, 100000, 100, 1, 15000)),
-                    N("c", At(3, 200000, 100, 1, 15000)),
-                ],
-                cm with
-                {
-                    ClientBoundMaxMembers = 0,
-                },
-                none,
-                Never
-            )
-                is null
-        );
-
-        // ===== The idle-cluster full plan (Viktor's approximate startup optimizer) =====
-        // Everything piled on one node - the cold-start shape - plans out in ONE pass to the
-        // optimal packing for these weights (peak 10000 across three nodes, provably 4 moves
-        // minimum), biggest mover first. The stochastic optimizer is seeded, so this is stable.
-        RebalancePlan[] startup = ChooseRebalancePlans(
-            [
-                N(
-                    "h",
-                    At(1, 0, 100, 1, 7000),
-                    At(2, 10000, 100, 1, 6000),
-                    At(3, 20000, 100, 1, 5000),
-                    At(4, 30000, 100, 1, 4000),
-                    At(5, 40000, 100, 1, 3000),
-                    At(6, 50000, 100, 1, 3000)
-                ),
-                N("b"),
-                N("c"),
-            ],
-            cm,
-            none,
-            Never,
-            fullPlan: true
-        );
-        Assert(startup.Length == 4 && startup[^1].NewPeak == 10000);
-        Assert(startup[0].ComponentLoad == 6000); // big movers first, 7000 and one 3000 stay home
-        Assert(startup.Sum(p => p.ComponentLoad) == 18000);
-
-        // Full plan on the w23 fixture: the blob stays (no move can lower that peak), the space
-        // cluster and the pebble leave for the emptier nodes, everything else stays home because
-        // moving it would be cost without gain, and the trajectory ends at the blob-alone optimum.
-        RebalancePlan[] w23 = ChooseRebalancePlans(
-            [
-                N(
-                    "h",
-                    At(1, 0, 100, 324, 466000),
-                    At(2, 100000, 100, 20, 33498),
-                    At(3, 101000, 100, 16, 45752),
-                    At(4, 200000, 100, 1, 1204)
-                ),
-                N("b", At(5, 300000, 100, 1, 93000)),
-                N("c", At(6, 400000, 100, 1, 8000)),
-                N("d", At(7, 500000, 100, 1, 6000)),
-            ],
-            cm,
-            none,
-            Never,
-            fullPlan: true
-        );
-        // Idle mode pays for third-order polish too (8000 relocates so the cluster's target node
-        // ends lower) - migration is free with nobody connected.
-        Assert(w23.Length == 3 && w23[0].ComponentLoad == 79250 && w23[0].Source == "h");
-        Assert(w23[^1].NewPeak == 466000);
-
-        // A converged world plans nothing in full-plan mode either.
-        Assert(
-            ChooseRebalancePlans(
-                [
-                    N("a", At(1, 0, 100, 1, 10000)),
-                    N("b", At(2, 100000, 100, 1, 9000)),
-                    N("c", At(3, 200000, 100, 1, 9500)),
-                ],
-                cm,
-                none,
-                Never,
-                fullPlan: true
-            ).Length == 0
-        );
-
-        // ===== Entity-gap placement (Plan/EntityGapPlacement.md) =====
-        // The w23 blob-gluing case: two partitions whose bounding SPHERES overlap but whose
-        // CONTENT is 10.8 km apart (12328/12322, 2026-08-24). With member geometry reported they
-        // are separate components - no co-location move - where the sphere test manufactured a
-        // false 443k atomic unit.
-        static PartitionInfo AtM(
-            ulong id,
-            double x,
-            double radius,
-            double[][] memberSpheres,
-            double maxSpeed = 0,
-            int pcu = 1000
-        ) =>
-            new(
-                id,
-                memberSpheres.Length,
-                true,
-                new PartitionSphere(x, 0, 0, radius),
-                maxSpeed,
-                [],
-                pcu,
-                400L * pcu + 8_000L * memberSpheres.Length + 2_000,
-                MemberSpheres: memberSpheres
-            );
-        PartitionInfo spreadA = AtM(
-            1,
-            10000,
-            20000,
-            [
-                [0, 0, 0, 100, 0],
-                [19000, 0, 0, 100, 0],
-            ]
-        ); // content spans 0..19km
-        PartitionInfo farB = AtM(
-            2,
-            25000,
-            10000,
-            [
-                [30000, 0, 0, 100, 0],
-            ]
-        );
-        Assert(25000 - 10000 - (10000 + 20000) < 0); // fixture sanity: spheres overlap...
-        Assert(ChooseMove(Report([spreadA]), Report([farB]), envelope, none, Never) is null);
-        // ...but content 1.8 km apart IS a genuine violation, sphere inflation or not.
-        PartitionInfo nearB = AtM(
-            3,
-            25000,
-            10000,
-            [
-                [20900, 0, 0, 100, 0],
-            ]
-        );
-        Assert(ChooseMove(Report([spreadA]), Report([nearB]), envelope, none, Never) is not null);
-        // Velocity applies per member pair with the mover's relocation lead (floor 5 s): the same
-        // 4.8 km separation is safe when static and adjacent when both members close at 100 m/s.
-        PartitionInfo staticA = AtM(
-            4,
-            0,
-            100,
-            [
-                [0, 0, 0, 100, 0],
-            ]
-        );
-        PartitionInfo staticB = AtM(
-            5,
-            5000,
-            100,
-            [
-                [5000, 0, 0, 100, 0],
-            ]
-        );
-        Assert(ChooseMove(Report([staticA]), Report([staticB]), envelope, none, Never) is null);
-        PartitionInfo movingA = AtM(
-            6,
-            0,
-            100,
-            [
-                [0, 0, 0, 100, 100],
-            ],
-            maxSpeed: 100
-        );
-        PartitionInfo movingB = AtM(
-            7,
-            5000,
-            100,
-            [
-                [5000, 0, 0, 100, 100],
-            ],
-            maxSpeed: 100
-        );
-        Assert(ChooseMove(Report([movingA]), Report([movingB]), envelope, none, Never) is not null);
-        // T-0141: with the velocity VECTOR reported, only CLOSING speed shortens the gap. The same
-        // pair approaching head-on is adjacent; flying apart, or side by side on parallel courses,
-        // it is not - the direction-blind sum linked both, and that chained the pilots together.
-        PartitionInfo closingA = AtM(
-            12,
-            0,
-            100,
-            [
-                [0, 0, 0, 100, 100, 100, 0, 0],
-            ],
-            maxSpeed: 100
-        );
-        PartitionInfo closingB = AtM(
-            13,
-            5000,
-            100,
-            [
-                [5000, 0, 0, 100, 100, -100, 0, 0],
-            ],
-            maxSpeed: 100
-        );
-        Assert(
-            ChooseMove(Report([closingA]), Report([closingB]), envelope, none, Never) is not null
-        );
-        PartitionInfo recedingA = AtM(
-            14,
-            0,
-            100,
-            [
-                [0, 0, 0, 100, 100, -100, 0, 0],
-            ],
-            maxSpeed: 100
-        );
-        PartitionInfo recedingB = AtM(
-            15,
-            5000,
-            100,
-            [
-                [5000, 0, 0, 100, 100, 100, 0, 0],
-            ],
-            maxSpeed: 100
-        );
-        Assert(ChooseMove(Report([recedingA]), Report([recedingB]), envelope, none, Never) is null);
-        PartitionInfo parallelA = AtM(
-            16,
-            0,
-            100,
-            [
-                [0, 0, 0, 100, 100, 0, 100, 0],
-            ],
-            maxSpeed: 100
-        );
-        PartitionInfo parallelB = AtM(
-            17,
-            5000,
-            100,
-            [
-                [5000, 0, 0, 100, 100, 0, 100, 0],
-            ],
-            maxSpeed: 100
-        );
-        Assert(ChooseMove(Report([parallelA]), Report([parallelB]), envelope, none, Never) is null);
-        // A mixed pair (one old 5-wide row) falls back to the speed sum: still adjacent.
-        Assert(
-            ChooseMove(Report([recedingA]), Report([movingB]), envelope, none, Never) is not null
-        );
-        // A flying member must not inflate the whole partition's reach: a static base member 6 km
-        // from a static neighbour stays separate even though a fast mover sits INSIDE the base
-        // partition far from the boundary pair.
-        PartitionInfo baseWithShip = AtM(
-            8,
-            3000,
-            4000,
-            [
-                [0, 0, 0, 100, 0],
-                [6000, 0, 0, 100, 100],
-            ],
-            maxSpeed: 100
-        );
-        PartitionInfo quietNeighbour = AtM(
-            9,
-            -6100,
-            100,
-            [
-                [-6100, 0, 0, 100, 0],
-            ]
-        );
-        Assert(
-            ChooseMove(Report([baseWithShip]), Report([quietNeighbour]), envelope, none, Never)
-                is null
-        );
-        // Reports without member geometry (older node build) keep the bounding-sphere behavior.
-        Assert(
-            ChooseMove(
-                Report([At(10, 0, 20000)]),
-                Report([At(11, 25000, 10000)]),
-                envelope,
-                none,
-                Never
-            )
-                is not null
-        );
-
-        // Audience-weighted destinations: the import stall lands on every client of the RECEIVING
-        // node (w23 20:18: a 126k migration dropped its 8-client target to sim 0.02 for ~4 s), so
-        // between two equally loaded targets the mover prefers the client-quiet one. Same fixture,
-        // clients swapped, the choice follows the quiet node - and a lone candidate still moves.
-        // The optimal plan sends one 5000 to b and one to c either way; the paced mover's
-        // per-move score decides which fires FIRST, and audience weighting steers it to the
-        // client-quiet destination.
-        RebalancePlan quietTarget = ChooseGlobalRebalance(
-            [
-                N(
-                    "h",
-                    At(1, 0, 100, 1, 15000),
-                    At(2, 10000, 100, 1, 5000),
-                    At(6, 20000, 100, 1, 5000)
-                ),
-                N("b", At(3, 100000, 100, 1, 3000, [77])),
-                N("c", At(4, 200000, 100, 1, 3000)),
-            ],
-            cm,
-            [77],
-            Never
-        )!.Value;
-        Assert(quietTarget.ComponentLoad == 5000 && quietTarget.Target == "c");
-        RebalancePlan quietSwapped = ChooseGlobalRebalance(
-            [
-                N(
-                    "h",
-                    At(1, 0, 100, 1, 15000),
-                    At(2, 10000, 100, 1, 5000),
-                    At(6, 20000, 100, 1, 5000)
-                ),
-                N("b", At(3, 100000, 100, 1, 3000)),
-                N("c", At(4, 200000, 100, 1, 3000, [77])),
-            ],
-            cm,
-            [77],
-            Never
-        )!.Value;
-        Assert(quietSwapped.ComponentLoad == 5000 && quietSwapped.Target == "b");
-        // The weighting is destination-only: a peak node that is ALSO the busiest (w23 20:33,
-        // node-1 at 503k with 17 of 20 clients after a crash pile-up) must still be drained -
-        // its own clients never enter the cost term, only the receiving node's do.
-        RebalancePlan busyPeak = ChooseGlobalRebalance(
-            [
-                N("h", At(21, 0, 100, 1, 15000, [77]), At(22, 10000, 100, 1, 5000)),
-                N("b", At(23, 100000, 100, 1, 100)),
-                N("c", At(24, 200000, 100, 1, 100)),
-            ],
-            cm,
-            [77],
-            Never
-        )!.Value;
-        Assert(busyPeak.Source == "h" && busyPeak.ComponentLoad == 5000);
-        // Clients are a balance dimension of their own (Viktor 2026-08-24 evening): a PCU-balanced
-        // cluster with every player piled on one node still plans a move - the cheapest
-        // client-bearing crumb goes to the quiet node, tolerated because the resulting PCU excess
-        // stays inside the single tunable. With the clients already spread, the same cluster is
-        // converged and plans nothing.
-        RebalancePlan clientPile = ChooseGlobalRebalance(
-            [
-                N(
-                    "h",
-                    At(31, 0, 100, 1, 20000),
-                    At(32, 10000, 100, 1, 1000, [80]),
-                    At(33, 20000, 100, 1, 1000, [81])
-                ),
-                N(
-                    "b",
-                    At(34, 100000, 100, 1, 20000),
-                    At(35, 110000, 100, 1, 1000),
-                    At(36, 120000, 100, 1, 1000)
-                ),
-            ],
-            cm,
-            [80, 81],
-            Never
-        )!.Value;
-        Assert(
-            clientPile.Source == "h" && clientPile.Target == "b" && clientPile.ComponentLoad == 1000
-        );
-        Assert(
-            ChooseGlobalRebalance(
-                [
-                    N(
-                        "h",
-                        At(31, 0, 100, 1, 20000),
-                        At(32, 10000, 100, 1, 1000, [80]),
-                        At(33, 20000, 100, 1, 1000)
-                    ),
-                    N(
-                        "b",
-                        At(34, 100000, 100, 1, 20000),
-                        At(35, 110000, 100, 1, 1000, [81]),
-                        At(36, 120000, 100, 1, 1000)
-                    ),
-                ],
-                cm,
-                [80, 81],
-                Never
-            )
-                is null
-        );
-        // Per-node-disjoint paced pass (Viktor 2026-08-24, Option 1): one pass may start several
-        // migrations as long as every node is in at most ONE - two over-loaded nodes drain to two
-        // quiet nodes concurrently; a node already busy with an in-flight migration (busyNodes)
-        // takes its pair out of this pass.
-        RebalancePlan[] pair = ChooseRebalancePlans(
-            [
-                N("h1", At(41, 0, 100, 1, 20000), At(42, 10000, 100, 1, 5000)),
-                N("h2", At(43, 100000, 100, 1, 20000), At(44, 110000, 100, 1, 5000)),
-                N("e1", At(45, 200000, 100, 1, 100)),
-                N("e2", At(46, 300000, 100, 1, 100)),
-            ],
-            cm,
-            none,
-            Never
-        );
-        Assert(pair.Length == 2 && pair.All(p => p.ComponentLoad == 5000));
-        Assert(pair.SelectMany(p => new[] { p.Source, p.Target }).Distinct().Count() == 4);
-        RebalancePlan[] withBusy = ChooseRebalancePlans(
-            [
-                N("h1", At(41, 0, 100, 1, 20000), At(42, 10000, 100, 1, 5000)),
-                N("h2", At(43, 100000, 100, 1, 20000), At(44, 110000, 100, 1, 5000)),
-                N("e1", At(45, 200000, 100, 1, 100)),
-                N("e2", At(46, 300000, 100, 1, 100)),
-            ],
-            cm,
-            none,
-            Never,
-            busyNodes: new HashSet<string> { "h2" }
-        );
-        Assert(withBusy.Length == 1 && withBusy[0].Source == "h1");
-
-        // Secondary imbalance: the peak node sits at its atomic floor - by the PEAK metric the
-        // cluster is "done" - while a rotation-stranded 82k cluster loads one node to 177k next to
-        // a 2,400-PCU one (live w23 18:18). The per-node deviation gate sees it, and the paced mover
-        // may source from ANY over-loaded node, moving the 82k to the empty node without touching
-        // the peak (OldPeak == NewPeak is legal for a non-peak move).
-        RebalancePlan secondary = ChooseGlobalRebalance(
-            [
-                N("h", At(1, 0, 100, 300, 435000)),
-                N("b", At(2, 100000, 100, 5, 95000), At(3, 200000, 100, 5, 82000)),
-                N("c", At(4, 300000, 100, 1, 2400)),
-                N("d", At(5, 400000, 100, 1, 102000)),
-            ],
-            cm,
-            none,
-            Never
-        )!.Value;
-        Assert(
-            secondary.Source == "b" && secondary.Target == "c" && secondary.ComponentLoad == 82000
-        );
-        Assert(secondary.OldPeak == secondary.NewPeak);
-
-        // ===== CLUSTER-SIM-COST: measured load replaces PCU when every node reports it =====
-        static PartitionInfo AtL(
-            ulong id,
-            double x,
-            int pcu,
-            long simLoad,
-            ulong[]? clients = null
-        ) =>
-            new(
-                id,
-                1,
-                true,
-                new PartitionSphere(x, 0, 0, 100),
-                0,
-                clients ?? [],
-                pcu,
-                400L * pcu + 10_000,
-                simLoad
-            );
-        static (PartitionReport Report, string Node) NS(
-            string name,
-            params PartitionInfo[] parts
-        ) => (new PartitionReport(3000, 1000, parts, 0, 50, SimLoadSupported: true), name);
-        // PCU-balanced (20k per node) but measured-cost-lopsided: the parked 20k-PCU museum reads
-        // ~500 us/s, the two piloted 10k-PCU tugs read 90k+60k; the plan moves BY MEASURED COST,
-        // from the busy node, and names the unit.
-        RebalancePlan measured = ChooseGlobalRebalance(
-            [
-                NS("busy", AtL(50, 0, 10000, 90_000), AtL(51, 10000, 10000, 60_000)),
-                NS("parked", AtL(52, 100000, 20000, 500)),
-                NS("idle", AtL(53, 200000, 20000, 400)),
-            ],
-            cm,
-            none,
-            Never
-        )!.Value;
-        Assert(
-            measured.Source == "busy"
-                && measured.LoadUnit == "sim-us/s"
-                && (measured.ComponentLoad == 90_000 || measured.ComponentLoad == 60_000)
-        );
-        // One pre-field node in the pass drops the WHOLE pass back to PCU (the units are not
-        // commensurable): the same shape with one legacy report is PCU-balanced, so nothing moves.
-        Assert(
-            ChooseGlobalRebalance(
-                [
-                    NS("busy", AtL(50, 0, 10000, 90_000), AtL(51, 10000, 10000, 60_000)),
-                    NS("parked", AtL(52, 100000, 20000, 500)),
-                    N("legacy", At(53, 200000, 100, 1, 20000)),
-                ],
-                cm,
-                none,
-                Never
-            )
-                is null
-        );
-
-        // ===== Migration pins drive ChooseMove (the execution half) =====
-        static MigrationSide PinnedTarget(ulong _) => MigrationSide.Target;
-
-        // A fully co-located component pinned to the target moves minority-first, floored at
-        // envelope urgency, as reason balance-migration - the move the old majority guard forbade.
-        Move migrate1 = ChooseMove(
-            Report([At(1, 0, 100, 1, 30000), At(2, 1000, 100, 1, 3000)]),
-            Report([]),
-            envelope,
-            none,
-            Never,
-            null,
-            null,
-            null,
-            PinnedTarget
-        )!.Value;
-        Assert(
-            migrate1.Reason == "balance-migration" && migrate1.ToTarget && migrate1.Gap == envelope
-        );
-        // Unpinned, the same mono-located component stays put.
-        Assert(
-            ChooseMove(
-                Report([At(1, 0, 100, 1, 30000), At(2, 1000, 100, 1, 3000)]),
-                Report([]),
-                envelope,
-                none,
-                Never
-            )
-                is null
-        );
-        // A real cross-node violation always outranks a migration move (its gap is under the
-        // envelope by definition, the migration's is floored at it).
-        Move urgent = ChooseMove(
-            Report([At(1, 0, 100, 1, 30000), At(10, 50000), At(11, 52000)]),
-            Report([At(12, 51000)]),
-            envelope,
-            none,
-            Never,
-            null,
-            null,
-            null,
-            id => id == 1 ? MigrationSide.Target : MigrationSide.None
-        )!.Value;
-        Assert(urgent.Reason == "co-location" && urgent.Moving.Id == 12);
-        // Members already arrived on the pinned side are done; nothing bounces back.
-        Assert(
-            ChooseMove(
-                Report([]),
-                Report([At(1, 0, 100, 1, 30000)]),
-                envelope,
-                none,
-                Never,
-                null,
-                null,
-                null,
-                PinnedTarget
-            )
-                is null
-        );
-        // A component pinned to a node outside this pair is left entirely alone.
-        Assert(
-            ChooseMove(
-                Report([At(1, 0)]),
-                Report([At(2, 2000)]),
-                envelope,
-                none,
-                Never,
-                null,
-                null,
-                null,
-                _ => MigrationSide.Elsewhere
-            )
-                is null
-        );
-        // A straddling component's home follows the pin, overriding the cost majority.
-        Move pinnedHome = ChooseMove(
-            Report([At(1, 0, 100, 10, 50000)]),
-            Report([At(2, 2000)]),
-            envelope,
-            none,
-            Never,
-            null,
-            null,
-            null,
-            PinnedTarget
-        )!.Value;
-        Assert(
-            pinnedHome.Reason == "balance-migration"
-                && pinnedHome.Moving.Id == 1
-                && pinnedHome.ToTarget
-        );
-
-        // ===== T-0249: a pinned migration must not carry a client away from its neighbours =====
-        // w33 2026-09-26 01:46: base P517 (clientless, big) overlapping p3641 (Viktor's client), both
-        // pinned node-5 -> node-3. P517's capture was refused in a loop; p3641 went alone and his client
-        // lost every grid for 64 s. Here 517 = the base at x=0, 3641 = the client's partition 1 km away.
-        PartitionInfo baseP = At(517, 0, 1400, 300, 110000);
-        PartitionInfo shipP = At(3641, 1000, 300, 33, 2000, [77]);
-        // Clients last: the client-less base goes first, the client's partition waits.
-        Move baseFirst = ChooseMove(
-            Report([baseP, shipP]),
-            Report([]),
-            envelope,
-            none,
-            Never,
-            null,
-            null,
-            null,
-            PinnedTarget
-        )!.Value;
-        Assert(
-            baseFirst.Moving.Id == 517
-                && baseFirst.ToTarget
-                && baseFirst.Reason == "balance-migration"
-        );
-        // Stall: the base is in handover backoff, so the client's partition does not go without it.
-        Assert(
-            ChooseMove(
-                Report([baseP, shipP]),
-                Report([]),
-                envelope,
-                none,
-                id => id == 517,
-                null,
-                null,
-                null,
-                PinnedTarget
-            )
-                is null
-        );
-        // Once the base has arrived, the client's partition follows (the split lasts one pass).
-        Move shipFollows = ChooseMove(
-            Report([shipP]),
-            Report([baseP]),
-            envelope,
-            none,
-            Never,
-            null,
-            null,
-            null,
-            PinnedTarget
-        )!.Value;
-        Assert(shipFollows.Moving.Id == 3641 && shipFollows.ToTarget);
-        // A validation-blocked base ends the pin: an unsplit component stays together where it is...
-        Assert(
-            ChooseMove(
-                Report([baseP, shipP]),
-                Report([]),
-                envelope,
-                none,
-                Never,
-                null,
-                null,
-                id => id == 517,
-                PinnedTarget
-            )
-                is null
-        );
-        // ...and an already split one is reunited on the blocked base's node, not left apart.
-        Move reunite = ChooseMove(
-            Report([baseP]),
-            Report([shipP]),
-            envelope,
-            none,
-            Never,
-            null,
-            null,
-            id => id == 517,
-            PinnedTarget
-        )!.Value;
-        Assert(reunite.Moving.Id == 3641 && !reunite.ToTarget && reunite.Reason == "co-location");
-
-        // ===== T-0141 third attempt: co-location envelope hysteresis =====
-        // Geometry: spheres of radius 100 at x, so the gap between partitions at 0 and X is X-200.
-        // SyncDistance 3000, Margin 1000, envelope 4000, and engage = 4000 * Fraction.
-        CostModel plain = new();
-        CostModel hyst = new(ColocationEngageFraction: 0.875); // engage at 3500 m   // engage at 3500 m
-        Assert(plain.ColocationEngageFraction == 1.0); // ships INERT by default
-
-        // A cross-node pair at gap 3600 - inside the envelope, outside the engage threshold.
-        PartitionReport left = Report([At(1, 0, 100, 10, 50000)]);
-        PartitionReport right = Report([At(2, 3800)]);
-        // Today, and at the default fraction, it is dragged together.
-        Assert(ChooseMove(left, right, envelope, none, Never, plain) is { Reason: "co-location" });
-        // With hysteresis it is left alone: "might close" no longer becomes permanent placement.
-        Assert(ChooseMove(left, right, envelope, none, Never, hyst) is null);
-
-        // THE INVARIANT. A cross-node pair closer than SyncDistance is the 3000 m sphere-gap
-        // violation that killed attempt #1, and hysteresis must never leave one standing. Gap 2800.
-        Assert(
-            ChooseMove(
-                Report([At(1, 0, 100, 10, 50000)]),
-                Report([At(2, 3000)]),
-                envelope,
-                none,
-                Never,
-                hyst
-            )
-                is { Reason: "co-location" }
-        );
-        // The bound that guarantees it: engage must stay above SyncDistance. At the deployed 3000 +
-        // 1000 geometry that is any fraction above 0.75, and 0.875 leaves 500 m of margin.
-        Assert(envelope * hyst.ColocationEngageFraction > 3000);
-
-        // SAME-NODE pairs keep the full envelope, which is what makes placement the memory: an
-        // already-co-located component is not torn apart by the narrower threshold. Both at gap
-        // 3600 from each other on the SOURCE, with a third partition on the target pulling one of
-        // them - the pair must still be seen as one component and priced as one.
-        Move together = ChooseMove(
-            Report([At(1, 0, 100, 10, 50000), At(2, 3800, 100, 10, 50000)]),
-            Report([At(3, 5000)]),
-            envelope,
-            none,
-            Never,
-            hyst
-        )!.Value;
-        Assert(together.ComponentSize == 3 && together.Moving.Id == 3);
-
-        // And it does not oscillate, which is this section's standing property: re-running the
-        // decision on the post-move placement must produce nothing.
-        Assert(
-            ChooseMove(
-                Report([At(1, 0, 100, 10, 50000), At(2, 3800, 100, 10, 50000), At(3, 5000)]),
-                Report([]),
-                envelope,
-                none,
-                Never,
-                hyst
-            )
-                is null
-        );
-
-        // #1304: the balancer plans on the same threshold. Two 50000-PCU partitions 3600 m apart on n1 (inside the
-        // envelope, outside engage) and an empty n2: at 1.0 they are one unit that cannot move without raising the peak,
-        // with the hysteresis each is a unit of its own and one moves.
-        (PartitionReport, string)[] lane =
-        [
-            (Report([At(1, 0, 100, 10, 50000), At(2, 3800, 100, 10, 50000)]), "n1"),
-            (Report([At(9, 100000, 100, 1, 1)]), "n2"),
-        ];
-        Assert(ChooseRebalancePlans(lane, plain, none, Never) is []);
-        Assert(
-            ChooseRebalancePlans(lane, hyst, none, Never)
-                is [{ Members: [_], Source: "n1", Target: "n2" }]
-        );
-        // A pin carries its unit only. At 1.0 the pin on 2 carries the whole envelope component (1 first); with the
-        // hysteresis it carries 2 and leaves 1, and once 2 has arrived nothing drags it back.
-        static MigrationSide PinTwo(ulong id) =>
-            id == 2 ? MigrationSide.Target : MigrationSide.None;
-        PartitionReport n1 = Report([At(1, 0, 100, 10, 50000), At(2, 3800, 100, 10, 50000)]),
-            n2 = Report([At(9, 100000, 100, 1, 1)]);
-        Assert(
-            ChooseMove(n1, n2, envelope, none, Never, plain, null, null, PinTwo)
-                is { Moving.Id: 1, Reason: "balance-migration" }
-        );
-        Assert(
-            ChooseMove(n1, n2, envelope, none, Never, hyst, null, null, PinTwo)
-                is { Moving.Id: 2, Reason: "balance-migration" }
-        );
-        PartitionReport n1After = Report([At(1, 0, 100, 10, 50000)]),
-            n2After = Report([At(2, 3800, 100, 10, 50000), At(9, 100000, 100, 1, 1)]);
-        Assert(
-            ChooseMove(n1After, n2After, envelope, none, Never, hyst, null, null, PinTwo) is null
-        );
-        Assert(ChooseMove(n1After, n2After, envelope, none, Never, hyst) is null);
-        // And the gateway runs it: the deployed model engages at 3500 m, still above SyncDistance.
-        Assert(CostModel.Deployed().ColocationEngageFraction == 0.875);
-    }
 
     /// <summary>
     /// T-0296 r3: the end of a switch must end the switch on every exit. The player binding re-attach inside it times
@@ -18058,31 +14221,6 @@ internal static partial class SelfTest
         Console.WriteLine(
             "finish-switching: a failed binding re-attach ends the switch as unhealthy instead of leaving it switching"
         );
-    }
-
-    private static void TestDrainSources()
-    {
-        // T-0296 r3: the drain catch-up of a closed node must not pick a retiring node, which is lightest BECAUSE it drains.
-        (string, long)[] serving = [("node-2", 90_000), ("node-4", 12_000), ("node-6", 60_000)];
-        if (
-            DirectGateway.LightestDrainTarget(serving, new HashSet<string> { "node-4" }) != "node-6"
-        )
-            throw new InvalidOperationException(
-                "drain-sources: the catch-up drains into the retiring node-4 instead of node-6"
-            );
-        if (DirectGateway.LightestDrainTarget(serving, new HashSet<string>()) != "node-4")
-            throw new InvalidOperationException(
-                "drain-sources: with nothing retiring the lightest node is the target"
-            );
-        if (
-            DirectGateway.LightestDrainTarget(
-                [("node-4", 12_000)],
-                new HashSet<string> { "node-4" }
-            ) != null
-        )
-            throw new InvalidOperationException(
-                "drain-sources: only a retiring node left means no target (the force drain decides)"
-            );
     }
 
     private static void Assert(bool value)

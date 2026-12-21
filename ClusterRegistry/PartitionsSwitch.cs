@@ -22,12 +22,6 @@ internal sealed partial class GatewayRegistry
             && !on
         );
 
-    internal bool PartitionsEnabled()
-    {
-        lock (_lock)
-            return PartitionsOn;
-    }
-
     /// <summary>
     /// What a node still owns, for the rotation and node control lines: its partitions, or with the switch off its
     /// units. Caller holds _lock.

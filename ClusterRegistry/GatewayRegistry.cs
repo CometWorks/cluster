@@ -633,16 +633,6 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// </summary>
     public Action<string, string?, IReadOnlyDictionary<string, string>?>? EventSink;
 
-    /// <summary>Nodes an operator drain is emptying right now (the gateway's T-0235 drain sources). They stay
-    /// Active until /close-node, so without this a directed offline load picked them: a drained node is by
-    /// construction the least loaded one. Called under _lock; must not take registry locks.</summary>
-    public Func<IReadOnlyCollection<string>>? DrainingNodes;
-
-    /// <summary>#1454: nodes holding a heavy component (DirectGateway.HeavyMembers). A free offline load (no node named)
-    /// goes elsewhere while another node can take it: a hub node holds few partitions and so read as the emptiest.
-    /// Called under _lock; must not take registry locks.</summary>
-    public Func<IReadOnlyCollection<string>>? HeavyNodes;
-
     private void Emit(
         string type,
         string? target = null,
@@ -5899,15 +5889,6 @@ internal sealed partial class GatewayRegistry : IDisposable
         }
     }
 
-    /// <summary>Whether the §7 policy layer must not pick this partition as a mover right now.</summary>
-    public bool HandoverScheduleBlocked(ulong partition)
-    {
-        lock (_lock)
-            return _state.HandoverBlocks.TryGetValue(partition, out HandoverBlockRecord? block)
-                && block.Attempts >= HandoverValidationAborts
-                && block.BackoffUntil > _clock();
-    }
-
     public HandoverBlockRecord[] HandoverBlocks()
     {
         lock (_lock)
@@ -5987,49 +5968,6 @@ internal sealed partial class GatewayRegistry : IDisposable
             $"handover block carried partition={block.Partition}->{successor} by=retired: residual entity still in it; "
                 + $"signature={carried.Signature} attempts={carried.Attempts}"
         );
-    }
-
-    /// <summary>How often <see cref="SweepHandoverBlocks"/> runs. A test sets it to seconds.</summary>
-    internal TimeSpan HandoverBlockSweepInterval { get; set; } =
-        TimeSpan.FromSeconds(EnvInt("CLUSTER_HANDOVER_BLOCK_SWEEP_SECONDS", 30));
-    private DateTimeOffset _lastHandoverBlockSweep = DateTimeOffset.MinValue;
-
-    /// <summary>
-    /// SE-1185: drops the blocks of partitions that have no owner and are not being recovered, at most once per
-    /// <see cref="HandoverBlockSweepInterval"/>. It is the rule cluster-monitor.sh of the regression harness applied
-    /// from outside, which a cluster under Quasar never ran. Returns how many blocks it dropped.
-    /// </summary>
-    public int SweepHandoverBlocks()
-    {
-        lock (_lock)
-        {
-            DateTimeOffset now = _clock();
-            if (now - _lastHandoverBlockSweep < HandoverBlockSweepInterval)
-                return 0;
-            _lastHandoverBlockSweep = now;
-            ulong[] dissolved = _state
-                .HandoverBlocks.Keys.Where(x =>
-                    !_state.Partitions.TryGetValue(x, out PartitionOwnership? row)
-                    || row.Node == null && !row.Recovering
-                )
-                .ToArray();
-            foreach (ulong partition in dissolved)
-                ClearHandoverBlockLocked(partition, "dissolved");
-            if (dissolved.Length != 0)
-                Persist();
-            return dissolved.Length;
-        }
-    }
-
-    /// <summary>One prompt retry for a partition whose content changed: the backoff gate opens, the
-    /// attempt count stays, so a repeat abort re-blocks immediately at the escalated backoff.</summary>
-    public void ReleaseHandoverBackoff(ulong partition, string cause)
-    {
-        lock (_lock)
-        {
-            ReleaseHandoverBackoffLocked(partition, cause);
-            Persist();
-        }
     }
 
     /// <summary>
