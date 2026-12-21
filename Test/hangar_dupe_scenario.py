@@ -14,16 +14,15 @@ its row stayed with the node, and its newest catalogued save still held the grid
 grid was in the world and in the Hangar.
 
 P2-HANGAR-DUPE, one ship per case, each at its own spot:
-  remote    the ship is alone in its partition and the player stores it by name from elsewhere on the node
-  seated    the player sits in the ship and stores it; the close puts the body out
-  beside    the player stands by the ship, in its partition, and stores it; the partition keeps the body
-  dies      as beside, then the player dies before the partition's next save (SE-2458): a dead body is not
-            saved, so the partition loses its last member while its newest save still holds the ship
+  remote    the player stores a distant ship by grid ID
+  seated    the player stores the ship while sitting in it
+  beside    the player stores the ship while standing next to it
+  dies      as beside, but the player dies before another save
 then
-  leave     the client disconnects; each partition's row and saves are recorded while it settles
-  absorbed  node-2 starts and node-1 is closed: it drains and releases what it holds
-  remade    the client joins again and every offline row is woken; each ship is counted in the world
-            (every node's partitions, every offline row) and in the Hangar: 0 and 1, never 1 and 1
+  leave     disconnect and watch the four units settle
+  absorbed  start node-2 and drain node-1
+  remade    rejoin and wake all offline units. Each ship must have one Hangar blob,
+            no active or offline copy and no resumable unit save.
 """
 
 from __future__ import annotations
@@ -49,7 +48,7 @@ from scenarios_core import (
     _lines,
     _partitions,
     _character_rows,
-    _enter_nearest_cockpit,
+    _character,
     _owners,
     _offline_grids,
 )  # noqa: E402
@@ -199,9 +198,19 @@ def run(bench) -> None:
                 60,
                 "the client to receive the lounge before taking a seat",
             )
-            seat = _enter_nearest_cockpit(bench, api)
-            if seat["gridId"] != probe["grid"]:
-                raise ClusterError(f"Seated on the wrong grid: {seat}")
+            seat = cluster.node(
+                SOURCE,
+                f"/rich-test-act?grid={probe['grid']}&action=seat&target={character}",
+                "POST",
+            )
+            if seat["pilot"] != character:
+                raise ClusterError(f"The lounge did not take the player: {seat}")
+            wait_until(
+                lambda: (_character(api) or {}).get("state") == "sitting",
+                30,
+                "the player to see the seat before storing the lounge",
+            )
+            bench.check("the client entered the cockpit", True, str(seat))
         else:
             probe = cluster.node(SOURCE, f"/trash-test-spawn?x={spot[0] + 30}&y=0&z=0&static=false&blocks=27", "POST")
         grid, name = int(probe["grid"]), probe["name"]
