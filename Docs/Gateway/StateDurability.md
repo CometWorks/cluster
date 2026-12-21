@@ -543,7 +543,9 @@ What makes the rows as durable as partition saves were:
   the unit since (SE-2943, `FinalUnitStep`, Models/UnitSaves `GrantLost.cfg`). `ShutdownDirtyState` lists a unit as `unit:N`
   until its owner has saved it at its current epoch after the stop began. The clean-shutdown
   marker and the CleanShutdown snapshot carry the units' epochs and stamps; a start whose unit
-  rows do not match the marker is a Recovery start, not a Warm one.
+  rows do not match the marker is a Recovery start, not a Warm one. The marker a start consumed
+  stays the last shutdown until the next one is consumed, also across a restart after a kill: a unit
+  whose save and epoch are still the ones it names needs no new final save at the next stop.
 - **Snapshots.** Online snapshots list the saved stamp of every unit, so a restore point says
   which unit state it holds.
 - **Node and link loss.** A lost node's units, or a region's units once its link-loss window runs

@@ -785,7 +785,11 @@ internal sealed partial class GatewayRegistry : IDisposable
                 _state.Startup = IsWarmShutdown(_state.CleanShutdown)
                     ? StartupKind.Warm
                     : StartupKind.Recovery;
-                _state.LastShutdown = _state.CleanShutdown;
+                // SE-2943 (ClusterPhases F4): a start that consumes no marker (after a kill, a SIGTERM or a swap) keeps
+                // the one the last start consumed, as a managed respawn does: its manifest keeps the unit saves no node
+                // touched since standing for the next stop.
+                if (consumedCleanShutdown)
+                    _state.LastShutdown = _state.CleanShutdown;
                 if (_state.Startup == StartupKind.Warm)
                     _startedFromGlobal = _state.LastShutdown?.GlobalRef;
             }
