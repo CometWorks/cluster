@@ -1,45 +1,30 @@
 #!/usr/bin/env python3
-"""cluster-status — concise overview of which entities live on which cluster node.
+"""cluster-status — concise overview of the cluster's nodes, units and players.
 
-Runs `cli/cluster.py diag --depth entities --registry summary` and prints, per node: its age and rotation state, the EntityId range it allocates
-from (cluster Docs/Gateway/EntityIdRanges.md) and how far it is consumed, its
-partitions, and inside each partition the grids and player characters it
-currently owns.  A cluster-wide section lists every range the registry issued
-and the next free one.  Meant for visually
-verifying partition handovers and player character movement between nodes.
+Runs `cli/cluster.py diag --depth entities --registry summary` and prints the Registry's unit counts by state
+(online, flipping, unloading, offline, pinned), then per node: its age and rotation state, the EntityId range it
+allocates from (cluster Docs/Gateway/EntityIdRanges.md) and how far it is consumed, and the character bodies it
+holds. A cluster-wide section lists every range the registry issued and the next free one.
 
 Node control (T-0320): when the registry serves GET /admin/v1/node-control, the report opens with the
 `cluster nodes list` text (per host serving/spare counts against their targets and the hosts file,
 every live node as `#k node-N @host pid PID age AGE STATE units clients`, a stop's who/why/force
 deadline, and what is not counted) plus the legend of the six operator states - Starting, Serving,
-Spare, Draining, Stopping, Failed - and that same line heads each node's section. The registry's
-internal Active/Closed/Empty states are not shown. An older registry (404) keeps the old header.
-`--json` output then carries the view under "nodeControl", so `--from` renders it again.
+Spare, Draining, Stopping, Failed - and that same line, with the node's unit count, heads each node's
+section. The registry's internal Active/Closed/Empty states are not shown. An older registry (404)
+keeps the old header. `--json` output then carries the view under "nodeControl", so `--from` renders
+it again.
 
-Hot spares (registry `Spare`, HotSpareNodes.md) are labelled as such, hold no
-PCU by design and are kept out of the balance spread; their line says whether
-they are warm enough to be activated.  A spare's lifetime is counted from
-activation, not registration, as the rotator counts it.
+Hot spares (registry `Spare`, HotSpareNodes.md) are labelled as such and are kept out of the
+balanceable count; their line says whether they are warm enough to be activated. A spare's lifetime is
+counted from activation, not registration, as the rotator counts it.
 
-An "in flight" section lists everything BETWEEN steady states — handovers in
-flight, blocked handovers with their abort clocks, partitions recovering or
-unowned, partitions whose registry owner and reporting node disagree, locked
-(frozen) partitions and switching clients.  All of it is meant to be transient,
-so the interesting case is a row that is still there on the next refresh: under
-`-w` each row is stamped with how long this run has been seeing it (handover
-records carry no start timestamp of their own, so that is the only age
-available; blocked rows do carry real abort times).
+An "in flight" section lists what is between steady states: units in a flip or an unload, and clients
+switching backend. All of it is meant to be transient, so the interesting case is a row that is still
+there on the next refresh: under `-w` each row is stamped with how long this run has been seeing it.
 
-PCU (the game's block-complexity budget) is summed from entity rows. The node
-load shown alongside it is the Registry's effective load from its latest
-/partitions report, including the sim-speed override. The raw partition sum is
-shown separately when it differs. An older Registry without this field is
-labelled as partition load, not effective load. diag reports PCU only on entities, so a node whose
-entity rows were paged out shows its PCU total as a lower bound (">=").
-
-Positions are printed as Space Engineers GPS strings labelled with the entity
-name (partition spheres with "P<id> r<radius>"), so any line's `GPS:...:` run
-can be pasted into the game chat or the GPS panel to get a named waypoint.
+Character positions are printed as Space Engineers GPS strings labelled with the character's name, so a
+line's `GPS:...:` run can be pasted into the game chat or the GPS panel to get a named waypoint.
 
 Usage:
   cluster-status                 one snapshot
@@ -72,7 +57,6 @@ Environment:
 import argparse
 import datetime
 import json
-import math
 import os
 import subprocess
 import sys
@@ -99,7 +83,7 @@ def run_diag():
     env = dict(os.environ)
     cmd = [sys.executable, os.path.join(archive, "cli", "cluster.py"),
            "--root", run_root, "diag", "--depth", "entities"]
-    # T-0227: --registry summary drops the retired partition rows and the full
+    # T-0227: --registry summary drops the full
     # EntityId issue log (34.7 MB of the 35 MB snapshot on w32, pulled every
     # second by sim-speed-trace).  A CLI from before the flag rejects it with a
     # usage error; take the full snapshot from that one.
@@ -168,28 +152,6 @@ def fmt_gps(label, pos, color=GPS_COLOR):
     # ':' is the field separator, so it can never appear inside the label.
     label = clean_name(label).replace(":", "-")
     return "GPS:{}:{:.2f}:{:.2f}:{:.2f}:{}:".format(label, pos[0], pos[1], pos[2], color)
-
-
-def speed_of(vel):
-    if not vel or len(vel) != 3:
-        return 0.0
-    return math.sqrt(sum(v * v for v in vel))
-
-
-def compact_ranges(numbers):
-    """[1,2,3,7,9,10] -> '1-3, 7, 9-10'"""
-    numbers = sorted(numbers)
-    if not numbers:
-        return ""
-    parts, start, prev = [], numbers[0], numbers[0]
-    for n in numbers[1:]:
-        if n == prev + 1:
-            prev = n
-            continue
-        parts.append(f"{start}-{prev}" if start != prev else f"{start}")
-        start = prev = n
-    parts.append(f"{start}-{prev}" if start != prev else f"{start}")
-    return ", ".join(parts)
 
 
 # ---------------------------------------------------------- EntityId ranges
@@ -476,41 +438,8 @@ def seen_note(key, now):
     return f"  [seen {fmt_duration(age)} ago, {count} snapshots]"
 
 
-def one_line(text, limit=140):
-    """First line of a multi-line reason, clipped."""
-    text = str(text or "").strip().splitlines()
-    if not text:
-        return ""
-    return text[0][:limit] + ("..." if len(text[0]) > limit else "")
-
-
 def clients_list(diag):
     return diag.get("clients") or []
-
-
-def partition_pcu(part):
-    """PCU a partition's reported entities add up to.
-
-    Grids carry `pcu` in the diag entity rows; characters report 0.  The
-    partition rows themselves do NOT carry a PCU field (the gateway's
-    PartitionInfo the BALANCER sees does, but that report is not part of diag),
-    so the totals here are summed from the entities and are only as complete as
-    the entity page — see `section_truncated`.
-    """
-    return sum(e.get("pcu") or 0 for e in (part.get("entities") or []))
-
-
-def section_truncated(section):
-    """True when the node's entity rows were cut short by diag's page limit.
-
-    Then every PCU total derived from them is a LOWER BOUND, and printing it as
-    a fact would be a balancing decision made on half a node.
-    """
-    return (section or {}).get("nextCursor") is not None
-
-
-def fmt_pcu(value, truncated=False):
-    return ("\u2265" if truncated else "") + f"{value:,}"
 
 
 def build_client_names(diag):
@@ -530,29 +459,19 @@ def client_label(cid, names):
     return f"{name} ({cid})" if name else str(cid)
 
 
-def entity_line(ent, names):
-    kind = ent.get("kind", "?")
-    name = clean_name(ent.get("displayName"))
-    spd = speed_of(ent.get("velocity"))
-    spd_txt = f"{spd:.1f} m/s" if spd >= 0.05 else "still"
-    flags = []
-    if ent.get("frozen"):
-        flags.append("frozen")
-    if kind == "character":
-        cid = ent.get("controlledByClientId") or 0
-        who = f"player {client_label(cid, names)}" if cid else "uncontrolled"
-        marker = "CHAR"
-        detail = who
-    else:
-        marker = kind.ljust(4)[:4]
-        detail = f"{ent.get('blockCount', 0)} blocks, PCU {ent.get('pcu', 0)}"
-        if ent.get("controlledByClientId"):
-            flags.append(f"piloted by {client_label(ent['controlledByClientId'], names)}")
-    flag_txt = ("  [" + ", ".join(flags) + "]") if flags else ""
-    gps = fmt_gps(ent.get("displayName"), ent.get("position"))
-    gps_txt = ("  " + gps) if gps else ""
-    return (f"      {marker}  {name:<32.32s}"
-            f"  {spd_txt:>9s}  {detail}{flag_txt}{gps_txt}")
+def character_lines(section, names):
+    """The character bodies a node holds (its diag character census), players first, each with a pasteable GPS."""
+    players = {c.get("characterEntityId"): c.get("clientId") for c in section.get("clients") or []}
+    rows = sorted((section.get("characters") or {}).get("characters") or [],
+                  key=lambda c: (c.get("entityId") not in players, clean_name(c.get("name")).lower()))
+    lines = []
+    for character in rows:
+        client = players.get(character.get("entityId"))
+        who = f"player {client_label(client, names)}" if client else "no player"
+        dead = "  [dead]" if character.get("dead") else ""
+        gps = fmt_gps(character.get("name"), character.get("position"))
+        lines.append(f"      CHAR  {clean_name(character.get('name')):<32.32s}  {who}{dead}" + (f"  {gps}" if gps else ""))
+    return lines
 
 
 def node_hosts(diag, node_control):
@@ -602,9 +521,9 @@ def paths_line(sections):
     return "paths: " + (" | ".join(parts) if parts else "no calls counted yet")
 
 
-def host_lines(diag, node_control, node_effective_load, balanceable):
-    """T-0321 P6: one block per host - node count, effective sim-load and sim speed of its nodes, and the paths
-    line. Empty when no node names a host (an older snapshot)."""
+def host_lines(diag, node_control, balanceable):
+    """T-0321 P6: one block per host - node count, sim speed of its nodes, and the paths line. Empty when no node
+    names a host (an older snapshot)."""
     hosts = node_hosts(diag, node_control)
     order = [entry.get("host") for entry in (node_control or {}).get("hosts") or [] if entry.get("host")]
     for host in sorted(set(hosts.values())):
@@ -616,14 +535,10 @@ def host_lines(diag, node_control, node_effective_load, balanceable):
     lines = ["", f"--- hosts ({len(order)}) ---"]
     for host in order:
         ids = sorted((node_id for node_id, name in hosts.items() if name == host and node_id in by_id), key=str)
-        loads = [node_effective_load[n] for n in ids if n in node_effective_load]
         balance = [n for n in ids if n in balanceable]
         sims = [((by_id[n].get("section") or {}).get("health") or {}).get("simSpeed") for n in ids]
         sims = [s for s in sims if isinstance(s, (int, float))]
         text = f"  {host}: {len(ids)} node(s), {len(balance)} balanceable"
-        if loads:
-            text += (f"  |  effective sim-load {sum(loads) / 1000:.1f}ms/s"
-                     f" (mean {sum(loads) / len(loads) / 1000:.1f}ms/s)")
         if sims:
             text += f"  |  sim min {min(sims):.2f}x mean {sum(sims) / len(sims):.2f}x"
         lines.append(text)
@@ -640,14 +555,12 @@ def print_report(diag, out=sys.stdout):
     status = registry.get("status") or {}
 
     w(f"Cluster diag @ {diag.get('capturedAt', '?')}\n")
-    # T-0193: offline partitions are hosted by no node (content on disk, loaded on
-    # demand), so no node section below shows them - count them up front.
-    offline_count = status.get("offlinePartitions")
-    if offline_count is None:
-        offline_count = sum(1 for p in registry.get("partitions") or []
-                            if p.get("Offline") and not p.get("Retired"))
-    w(f"Offline partitions: {offline_count} (hosted by no node, loaded on demand)\n")
-
+    # The Registry's unit rows by state, as GET /admin/v1/units counts them (PascalCase in diag). An offline unit is
+    # simulated by no node: its grids wait in its save until a player comes near.
+    units = {key.lower(): value for key, value in (registry.get("units") or {}).items()}
+    if units:
+        w(f"Units: {units.get('total', 0)} ({units.get('online', 0)} online, {units.get('flipping', 0)} flipping,"
+          f" {units.get('unloading', 0)} unloading, {units.get('offline', 0)} offline, {units.get('pinned', 0)} pinned)\n")
     # Node rotation: ages are measured against the capture, so a snapshot read
     # from a file still shows what the cluster looked like when it was taken.
     now = parse_time(diag.get("capturedAt")) or time.time()
@@ -714,40 +627,6 @@ def print_report(diag, out=sys.stdout):
     if oldest is not None and rotation_order(oldest)[0] == 2:
         oldest = None
 
-    # Registry-side partition assignment, for cross-checking node reports.
-    reg_parts = registry.get("partitions") or []
-    assigned = {}   # node -> [partition ids]
-    unassigned, recovering, orphaned, blocked_rows = [], [], [], []
-    offline = []
-    recovering_husks = []
-    for p in reg_parts:
-        if p.get("Recovering"):
-            # Retired rows keep whatever Recovering flag they died with, so a
-            # retired+recovering row is stale bookkeeping and not a partition
-            # anybody is waiting for. Counting those as live recoveries would
-            # raise an alarm on every snapshot of a healthy cluster.
-            (recovering_husks if p.get("Retired") else recovering).append(p["Partition"])
-        if p.get("HandoverBlocked"):
-            blocked_rows.append(p)
-        node = p.get("Node")
-        if node is None:
-            unassigned.append(p["Partition"])
-            # A retired row is a husk that still names its old node and is NOT
-            # waiting for anything (the same trap that made node-lifecycle-audit
-            # bill every husk as stuck); an unowned row that is NOT retired is a
-            # partition with content and nobody to run it.
-            # T-0193: an OFFLINE row is unowned by design - its content is in the
-            # catalogued Final and it loads on demand - so it is not an orphan.
-            if p.get("Offline") and not p.get("Retired"):
-                offline.append(p["Partition"])
-            elif not p.get("Retired"):
-                orphaned.append(p["Partition"])
-        else:
-            assigned.setdefault(node, []).append(p["Partition"])
-    # One lookup for the whole report: the registry can hold five figures of
-    # retired rows, and a per-partition scan of that is not free at -w 2.
-    part_owner = {p["Partition"]: p.get("Node") for p in reg_parts}
-
     # EntityId ranges issued by the registry (None on a gateway build that
     # does not export them yet; [] when it does and nothing has been issued).
     reg_ranges = registry.get("entityIdRanges")
@@ -774,45 +653,11 @@ def print_report(diag, out=sys.stdout):
     if next_range is None:
         next_range = status.get("nextEntityIdRange")
 
-    # PCU per partition and per node, summed from the entity rows (the only
-    # place diag reports it).  Balancing is what PCU is for, so the per-node
-    # totals are collected up front and printed again side by side at the end.
-    pcu_by_partition, node_pcu, pcu_incomplete, balanceable = {}, {}, set(), []
-    # CLUSTER-SIM-COST: measured us of sim work per wall second, the balancer's new
-    # load dimension (diag rows carry simLoadUs since ddf16194; absent -> None).
-    simload_by_partition, node_partition_load, node_effective_load = {}, {}, {}
-    reported_by = {}   # partition id -> [nodes reporting it]
-    for node in diag.get("nodes") or []:
-        section = node.get("section") or {}
-        total = 0
-        sim_total, sim_seen = 0, False
-        for part in section.get("partitions") or []:
-            pcu = partition_pcu(part)
-            pcu_by_partition[part.get("partitionId")] = pcu
-            if part.get("simLoadUs") is not None:
-                sim_seen = True
-                simload_by_partition[part.get("partitionId")] = part["simLoadUs"]
-                sim_total += part["simLoadUs"]
-            reported_by.setdefault(part.get("partitionId"), []).append(node.get("nodeId"))
-            total += pcu
-        node_pcu[node.get("nodeId")] = total
-        if sim_seen:
-            node_id = node.get("nodeId")
-            node_partition_load[node_id] = sim_total
-        if not node.get("stale") and isinstance(node.get("balanceLoadUs"), (int, float)):
-            node_id = node.get("nodeId")
-            node_effective_load[node_id] = node["balanceLoadUs"]
-            if isinstance(node.get("balancePartitionLoadUs"), (int, float)):
-                node_partition_load[node_id] = node["balancePartitionLoadUs"]
-        if section_truncated(section):
-            pcu_incomplete.add(node.get("nodeId"))
-        # Balance targets are exactly what the Gateway will place on: Active
-        # regulars that are not designated hot spares (GatewayRegistry.ChooseNode).
-        # A hot spare holds nothing ON PURPOSE, so counting it into the spread
-        # would report a permanent imbalance the balancer will never act on.
-        if (node.get("role") == "Regular" and node.get("state") == "Active"
-                and not is_spare(reg_nodes.get(node.get("nodeId")))):
-            balanceable.append(node.get("nodeId"))
+    # Balance targets are the Active regulars that are not designated hot spares: a hot spare holds nothing on
+    # purpose, so it is kept out of the host lines' count.
+    balanceable = [node.get("nodeId") for node in diag.get("nodes") or []
+                   if node.get("role") == "Regular" and node.get("state") == "Active"
+                   and not is_spare(reg_nodes.get(node.get("nodeId")))]
 
     # ---- per node -----------------------------------------------------
     for node in diag.get("nodes") or []:
@@ -824,7 +669,7 @@ def print_report(diag, out=sys.stdout):
         state = node.get("state", "?")
         sim = health.get("simSpeed")
         sim_txt = f"sim {sim:.2f}x" if isinstance(sim, (int, float)) else "sim ?"
-        # T-0320: the operator view's line (ID @host pid age STATE partitions clients) heads the node;
+        # T-0320: the operator view's line (ID @host pid age STATE units clients) heads the node;
         # the registry's internal Active/Closed/Empty state is not shown.
         control_line = node_control_lines.get(node_id)
         head = (control_line.strip() + "  |" if control_line is not None
@@ -832,19 +677,7 @@ def print_report(diag, out=sys.stdout):
                 else f"{node_id}  [{role}/{state}]")
         w(f"\n=== {head}  {sim_txt}"
           f"  frame {section.get('simFrameCounter', '?')}"
-          f"  |  {load.get('partitionCount', 0)} partitions,"
-          f" {load.get('entityCount', 0)} entities,"
-          f" {load.get('clientCount', 0)} clients,"
-          f" PCU {fmt_pcu(node_pcu.get(node_id, 0), section_truncated(section))}"
-          + (f", load {node_effective_load[node_id] / 1000:.1f}ms/s"
-             f" (partitions {node_partition_load[node_id] / 1000:.1f}ms/s)"
-             if node_id in node_effective_load
-             and node_id in node_partition_load
-             and node_effective_load[node_id] > node_partition_load[node_id]
-             else f", load {node_effective_load[node_id] / 1000:.1f}ms/s"
-             if node_id in node_effective_load
-             else f", partition load {node_partition_load[node_id] / 1000:.1f}ms/s"
-             if node_id in node_partition_load else "")
+          f"  |  {load.get('clientCount', 0)} clients"
           + ("  |  HOT SPARE" if is_spare(reg_nodes.get(node_id)) else "") + " ===\n")
         op_state = node_control_states.get(node_id)
         if op_state is None or op_state == "Serving" or role != "Regular":
@@ -856,135 +689,11 @@ def print_report(diag, out=sys.stdout):
             w(f"    !! section error: {node['sectionError']}\n")
         if node.get("stale"):
             w("    !! node data is STALE\n")
-
-        reported = []
-        for part in section.get("partitions") or []:
-            pid = part.get("partitionId")
-            reported.append(pid)
-            sphere = part.get("sphere") or {}
-            radius = sphere.get("radius") or 0
-            center = fmt_gps(f"P{pid} r{radius:.0f}",
-                             [sphere.get("x"), sphere.get("y"), sphere.get("z")])
-            attached = part.get("attachedClients") or []
-            att_txt = ""
-            if attached:
-                att_txt = "  clients: " + ", ".join(client_label(c, names) for c in attached)
-            lock_txt = "  LOCKED" if part.get("locked") else ""
-            w(f"    partition {pid} (gen {part.get('generation', '?')})"
-              f"  r={radius:.0f} m"
-              f"  {part.get('memberCount', 0)} members"
-              f"  PCU {fmt_pcu(partition_pcu(part), section_truncated(section))}"
-              + (f"  load {part['simLoadUs'] / 1000:.1f}ms/s"
-                 if part.get("simLoadUs") is not None else "")
-              + f"{att_txt}{lock_txt}"
-              f"{('  ' + center) if center else ''}\n")
-            entities = sorted(
-                part.get("entities") or [],
-                key=lambda e: (e.get("kind") != "character",
-                               clean_name(e.get("displayName")).lower()),
-            )
-            for ent in entities:
-                w(entity_line(ent, names) + "\n")
-
-        # Registry says this node owns more partitions than it reported
-        # entities for — usually just empty partitions, but worth seeing.
-        idle = sorted(set(assigned.get(node_id, [])) - set(reported))
-        if idle:
-            w(f"    (also assigned, no entities reported: {compact_ranges(idle)})\n")
-        foreign = sorted(set(reported) - set(assigned.get(node_id, [])))
-        if foreign:
-            w(f"    !! reported but not assigned to this node in the registry:"
-              f" {compact_ranges(foreign)}\n")
-
-    # ---- cluster-wide extras ------------------------------------------
-    w("\n--- partitions (registry) ---\n")
-    cluster_pcu = sum(node_pcu.values())
-    for node_id in sorted(assigned):
-        # PCU of the partitions the registry assigns to this node, taken from
-        # wherever they were REPORTED: an assigned partition the node has not
-        # reported entities for contributes nothing and is counted as unknown,
-        # so the share never silently credits a node for content it may not
-        # hold yet (mid-handover the same partition can be reported by neither).
-        known = [p for p in assigned[node_id] if p in pcu_by_partition]
-        pcu = sum(pcu_by_partition[p] for p in known)
-        unknown = len(assigned[node_id]) - len(known)
-        notes = []
-        if unknown:
-            notes.append(f"{unknown} partition{'s' if unknown != 1 else ''} unreported")
-        # Assigned and reported disagree while a partition is in flight: it is
-        # assigned here but its entities still come from the other node.
-        if node_pcu.get(node_id, 0) != pcu:
-            notes.append(f"node itself reports {node_pcu.get(node_id, 0):,}")
-        w(f"    {node_id}: {compact_ranges(assigned[node_id])}"
-          f"  ({len(assigned[node_id])})"
-          f"  PCU {fmt_pcu(pcu, node_id in pcu_incomplete)}"
-          f" ({fmt_pct(pcu, cluster_pcu)})"
-          + (", " + ", ".join(notes) if notes else "") + "\n")
-    counts = registry.get("partitionCounts")
-    if counts:
-        # Summary snapshot: retired rows are counted by the gateway, not listed.
-        n_retired = counts.get("retired", 0)
-        n_unowned = n_retired + counts.get("offline", 0) + counts.get("unowned", 0)
-    else:
-        n_retired = len(unassigned) - len(orphaned) - len(offline)
-        n_unowned = len(unassigned)
-    if n_unowned:
-        # Almost all of these are retired husks; the interesting ones are broken
-        # out into the in-flight section below.
-        w(f"    unowned: {n_unowned} partitions"
-          f" ({n_retired} retired,"
-          f" {len(offline)} offline,"
-          f" {len(orphaned)} live)\n")
-    if offline:
-        w(f"    offline: {compact_ranges(offline)}  ({len(offline)})\n")
-
-    # The balancing read: how far apart the loaded nodes are.  Node totals come
-    # from what each node itself reported (not the registry assignment above),
-    # which is the same side the gateway's PCU tie-break looks at.
-    balanced = {n: node_pcu[n] for n in balanceable}
-    if balanced:
-        lightest = min(balanced, key=balanced.get)
-        heaviest = max(balanced, key=balanced.get)
-        w(f"    cluster PCU {fmt_pcu(cluster_pcu, bool(pcu_incomplete))}"
-          f"  |  over {len(balanced)} balanceable nodes:"
-          f" mean {sum(balanced.values()) // len(balanced):,},"
-          f" spread {balanced[heaviest] - balanced[lightest]:,}"
-          f" ({heaviest} {balanced[heaviest]:,} vs {lightest} {balanced[lightest]:,})\n")
-    # The same read in the measured metric, which is what the balancer now acts
-    # on when every node reports it (gateway f3e127b): us of sim work per wall
-    # second, shown as ms/s.
-    sim_balanced = {n: node_effective_load[n] for n in balanceable if n in node_effective_load}
-    if sim_balanced:
-        sl_light = min(sim_balanced, key=sim_balanced.get)
-        sl_heavy = max(sim_balanced, key=sim_balanced.get)
-        w(f"    cluster effective sim-load {sum(node_effective_load.values()) / 1000:.1f}ms/s"
-          f"  |  over {len(sim_balanced)} balanceable nodes:"
-          f" mean {sum(sim_balanced.values()) / len(sim_balanced) / 1000:.1f}ms/s,"
-          f" spread {(sim_balanced[sl_heavy] - sim_balanced[sl_light]) / 1000:.1f}ms/s"
-          f" ({sl_heavy} {sim_balanced[sl_heavy] / 1000:.1f} vs"
-          f" {sl_light} {sim_balanced[sl_light] / 1000:.1f})\n")
-    others = [n for n in node_pcu if n not in balanced]
-    if others:
-        def why(node_id):
-            reg = reg_nodes.get(node_id)
-            node = next((x for x in diag.get("nodes") or []
-                         if x.get("nodeId") == node_id), {})
-            if is_spare(reg):
-                return "hot spare"
-            if node.get("role") != "Regular":
-                return str(node.get("role", "?"))
-            if node_id in node_control_states:
-                return str(node_control_states[node_id])
-            return f"state {node.get('state', '?')}"
-        w("    not balance targets: "
-          + ", ".join(f"{n} PCU {node_pcu[n]:,} ({why(n)})"
-                      for n in sorted(others, key=str)) + "\n")
-    if pcu_incomplete:
-        w("    !! PCU is a lower bound on " + ", ".join(sorted(pcu_incomplete))
-          + ": diag paged out entity rows (nextCursor set)\n")
+        for line in character_lines(section, names):
+            w(line + "\n")
 
     # ---- per host (T-0321) ----------------------------------------------
-    for line in host_lines(diag, node_control, node_effective_load, balanceable):
+    for line in host_lines(diag, node_control, balanceable):
         w(line + "\n")
 
     # ---- EntityId ranges (registry) -----------------------------------
@@ -1015,127 +724,31 @@ def print_report(diag, out=sys.stdout):
               + ", ".join(f"{n} #{latest[n]}" for n in sorted(latest, key=str)) + "\n")
 
     # ---- in flight ------------------------------------------------------
-    # Everything that is BETWEEN steady states: a partition here is mid-move,
-    # waiting for an owner, or barred from moving. All of it is supposed to be
-    # transient, so anything that is still listed one refresh later is the
-    # observation worth having - `-w` stamps each row with how long this run has
-    # been seeing it (the records themselves carry no start time, except the
-    # blocked ones, which carry real abort timestamps).
-    # T-0296 runtime invariant audit: the registry's own verdict, already past its grace (InvariantAudit.cs).
-    audit = registry.get("invariants") or {}
-    violations = audit.get("Active") or audit.get("active") or []
-    if violations:
-        w(f"\n--- INVARIANT VIOLATIONS ({len(violations)} active, {audit.get('Total', audit.get('total', '?'))} since the gateway start) ---\n")
-        for v in violations:
-            since = parse_time(v.get("Since") or v.get("since"))
-            w(f"    !! {v.get('Kind') or v.get('kind')} P{v.get('Partition') or v.get('partition')}"
-              + (f" for {fmt_duration(now - since)}" if since is not None else "")
-              + f": {v.get('Detail') or v.get('detail')}\n")
-    # T-0323: the registry's replica capacity alarm (ReplicaPacing.cs): the save copies do not keep up with the recycles.
-    alarm = status.get("replicaAlarm") or {}
-    if alarm.get("active"):
-        since = parse_time(alarm.get("since"))
-        eta = alarm.get("etaMinutes")
-        w("\n--- REPLICA CAPACITY BELOW INVALIDATION RATE"
-          + (f" (for {fmt_duration(now - since)})" if since is not None else "") + " ---\n")
-        w(f"    !! {alarm.get('reason')}: {alarm.get('depth')} save(s) queued, {alarm.get('copiesPerMinute', 0):.0f} copies/min, "
-          + ("no end in sight" if eta is None else f"{eta:.0f} min to clear")
-          + f", recycle interval {alarm.get('intervalMinutes', 0):.0f} min\n")
-    handovers = registry.get("handovers") or []
-    blocked = registry.get("handoverBlocked") or []
-    incomplete = status.get("incompleteHandovers", 0)
-    locked = [(node.get("nodeId"), part)
-              for node in diag.get("nodes") or []
-              for part in (node.get("section") or {}).get("partitions") or []
-              if part.get("locked")]
+    # Everything that is BETWEEN steady states: units in a flip or an unload, and clients switching backend. All of
+    # it is supposed to be transient, so anything still listed one refresh later is the observation worth having:
+    # `-w` stamps each row with how long this run has been seeing it.
+    moving = {"flipping": units.get("flipping", 0), "unloading": units.get("unloading", 0)}
     switching = [c for c in clients_list(diag) if c.get("switching")]
-    mismatched = sorted((pid, holders, part_owner.get(pid))
-                        for pid, holders in reported_by.items()
-                        if len(holders) > 1
-                        or part_owner.get(pid) not in (None, holders[0]))
-    if (handovers or blocked or incomplete or recovering or recovering_husks
-            or orphaned or locked or switching or mismatched):
+    if any(moving.values()) or switching:
         w("\n--- in flight ---\n")
-    for h in handovers:
-        pid = h.get("Partition")
-        w(f"    handover P{pid}: {h.get('SourceNode', '?')}"
-          f" (gen {h.get('SourceGeneration', '?')}) -> {h.get('TargetNode', '?')}"
-          f"  {h.get('State', '?')}"
-          f"  id {h.get('Id', '?')}"
-          + ("  committed gen " + str(h["CommittedGeneration"])
-             if h.get("CommittedGeneration") is not None else "")
-          + seen_note(("handover", h.get("Id")), now) + "\n")
-    for h in blocked:
-        # These carry their own clock: FirstAbort/LastAbort/BackoffUntil.
-        first, last = parse_time(h.get("FirstAbort")), parse_time(h.get("LastAbort"))
-        until = parse_time(h.get("BackoffUntil"))
-        bits = [f"{h.get('Attempts', '?')} attempts"]
-        if first is not None:
-            bits.append(f"first {fmt_duration(now - first)} ago ({fmt_clock(first)})")
-        if last is not None:
-            bits.append(f"last {fmt_duration(now - last)} ago")
-        if until is not None:
-            bits.append(f"backoff {fmt_duration(until - now)} left" if until > now
-                        else "backoff expired, retryable")
-        w(f"    !! blocked P{h.get('Partition')}: " + ", ".join(bits) + "\n")
-        w(f"         sig {h.get('Signature', '?')}  {one_line(h.get('Reason'))}\n")
-    if recovering:
-        # Recovery is claimed one partition per request (GatewayRegistry .Take(1)),
-        # so a long list here is an outage in the making, not a queue draining.
-        w(f"    !! recovering: {compact_ranges(recovering)}  ({len(recovering)})"
-          + seen_note(("recovering", tuple(sorted(recovering))), now) + "\n")
-    if recovering_husks:
-        w(f"    {len(recovering_husks)} retired partitions still flagged recovering"
-          f" (stale registry state, nothing is waiting on them)\n")
-    # The registry's owner and the node actually holding the members disagree
-    # while a handover is in flight - and keep disagreeing when one is stuck.
-    for pid, holders, owner in mismatched:
-        if len(holders) > 1:
-            w(f"    !! P{pid} reported by {len(holders)} nodes:"
-              f" {', '.join(str(h) for h in holders)}"
-              f" (registry owner {owner})"
-              + seen_note(("multi", pid), now) + "\n")
-        elif owner is not None and holders[0] != owner:
-            w(f"    P{pid} held by {holders[0]}, registry owner is {owner}"
-              + seen_note(("moved", pid), now) + "\n")
-    if orphaned:
-        w(f"    !! unowned and not retired: {compact_ranges(orphaned)}"
-          f"  ({len(orphaned)}) — waiting for a node to claim them"
-          + seen_note(("orphaned", tuple(sorted(orphaned))), now) + "\n")
-    for node_id, part in locked:
-        # Frozen members: the partition is mid-freeze/import on its own node.
-        w(f"    locked P{part.get('partitionId')} on {node_id}:"
-          f" {part.get('memberCount', 0)} members frozen"
-          + seen_note(("locked", part.get("partitionId")), now) + "\n")
+    for kind, count in moving.items():
+        if count:
+            w(f"    {count} unit(s) {kind}" + seen_note((kind, count), now) + "\n")
     for client in switching:
         w(f"    client {client_label(client.get('clientId'), names)} SWITCHING backend"
           f" (routed to {client.get('routedNodeId', '?')})"
           + seen_note(("switching", client.get("clientId")), now) + "\n")
-    if incomplete:
-        w(f"    !! incomplete handovers: {incomplete}\n")
 
     # ---- players -------------------------------------------------------
     w("\n--- players ---\n")
-    locations = {}  # steamId -> (partition, entityId)
-    for entry in registry.get("clientPartitions") or []:
-        loc = entry.get("location") or {}
-        locations[entry.get("client")] = (loc.get("Partition"), loc.get("Entity"))
     clients = clients_list(diag)
     if not clients:
         w("    (no connected clients)\n")
     for client in clients:
         cid = client.get("clientId")
-        partition, entity = locations.get(cid, (None, None))
-        node = part_owner.get(partition, "?") if partition is not None else "?"
         switching = "  [SWITCHING]" if client.get("switching") else ""
-        w(f"    {client_label(cid, names)}: partition {partition} on {node}"
-          f"  (routed to {client.get('routedNodeId', '?')},"
-          # "Entity" is whatever anchors this client's location: the CHARACTER
-          # when the pilot is on foot, but the SHIP once it is seated. Calling
-          # it "character" unconditionally sent one debugging session chasing a
-          # character/ship id mix-up that did not exist (2026-08-18) - the id
-          # printed here was a Visitor Atmo that was wrecked minutes later.
-          f" {client.get('transport', '?')}, entity {entity}){switching}\n")
+        w(f"    {client_label(cid, names)}: routed to {client.get('routedNodeId', '?')}"
+          f"  ({client.get('transport', '?')}){switching}\n")
 
     global_age = (status.get("lifecycle") or {}).get("GlobalSaveAgeSeconds")
     if global_age is not None:

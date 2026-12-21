@@ -871,11 +871,11 @@ class ClusterStatusTest(unittest.TestCase):
     def test_node_control_header_and_legend(self):
         captured = "2026-10-01T12:00:00+00:00"
         node = {"node": "node-3", "host": HERE, "position": 1, "pid": 41233, "ageSeconds": 11525, "state": "Serving",
-                "partitions": 12, "clients": 3}
+                "units": 12, "clients": 3}
         diag = {"capturedAt": captured,
                 "nodes": [{"nodeId": "node-3", "role": "Regular", "state": "Active", "section": {}}],
                 "registry": {"status": {"nodes": [{"Node": "node-3", "Role": 0, "State": 0,
-                                                   "Registered": "2026-10-01T08:48:00+00:00"}]}, "partitions": []}}
+                                                   "Registered": "2026-10-01T08:48:00+00:00"}]}}}
         old = self.render(diag)
         self.assertIn("=== node-3  [Regular/Active]  sim", old)
         self.assertNotIn("states:", old)
@@ -887,22 +887,25 @@ class ClusterStatusTest(unittest.TestCase):
         self.assertIn("  states: " + cluster.STATE_LEGEND, text)
         self.assertNotIn("[Regular/Active]", text)
 
-    def test_replica_alarm(self):
-        """The registry's replica capacity alarm (T-0323) is a warning block with its numbers; inactive, nothing."""
-        diag = {"capturedAt": "2026-10-01T12:00:00+00:00", "nodes": [],
-                "registry": {"status": {"nodes": [], "replicaAlarm": {
-                    "active": False, "depth": 3, "copiesPerMinute": 170.0, "etaMinutes": 0.02, "intervalMinutes": 27.0,
-                    "reason": None, "since": None}}, "partitions": []}}
-        self.assertNotIn("REPLICA CAPACITY", self.render(diag))
-        diag["registry"]["status"]["replicaAlarm"].update(
-            active=True, depth=33000, copiesPerMinute=250.4, etaMinutes=131.8,
-            reason="the queue outlasts a recycle interval", since="2026-10-01T11:20:00+00:00")
+    def test_units_and_characters(self):
+        """The Registry's unit counts open the report and each node lists the character bodies it holds, players
+        first; the partition sections are gone with the partitions."""
+        diag = {"capturedAt": "2026-10-01T12:00:00+00:00",
+                "nodes": [{"nodeId": "node-1", "role": "Regular", "state": "Active", "section": {
+                    "clients": [{"clientId": 76561198000000001, "playerName": "Alice", "characterEntityId": 11}],
+                    "characters": {"node": "node-1", "characters": [
+                        {"entityId": 12, "name": "Corpse", "dead": True, "position": [1.0, 2.0, 3.0]},
+                        {"entityId": 11, "name": "Alice", "dead": False, "position": [4.0, 5.0, 6.0]}]}}}],
+                "registry": {"status": {"nodes": []}, "units": {
+                    "Total": 9, "Online": 6, "Flipping": 1, "Unloading": 0, "Offline": 2, "Pinned": 1}}}
         text = self.render(diag)
-        self.assertIn("--- REPLICA CAPACITY BELOW INVALIDATION RATE (for 40m", text)
-        self.assertIn("!! the queue outlasts a recycle interval: 33000 save(s) queued, 250 copies/min, 132 min to clear, "
-                      "recycle interval 27 min\n", text)
-        diag["registry"]["status"]["replicaAlarm"].update(copiesPerMinute=0.0, etaMinutes=None)
-        self.assertIn("0 copies/min, no end in sight, recycle interval", self.render(diag))
+        self.assertIn("Units: 9 (6 online, 1 flipping, 0 unloading, 2 offline, 1 pinned)\n", text)
+        alice, corpse = text.index("CHAR  Alice"), text.index("CHAR  Corpse")
+        self.assertLess(alice, corpse)
+        self.assertIn("player Alice (76561198000000001)  GPS:Alice:4.00:5.00:6.00:", text)
+        self.assertIn("no player  [dead]  GPS:Corpse:1.00:2.00:3.00:", text)
+        self.assertIn("--- in flight ---\n    1 unit(s) flipping\n", text)
+        self.assertNotIn("partition", text)
 
     def test_stopped_rows_get_no_node_section(self):
         """A stopped node keeps its registry row (Empty, a save holder) and diag lists it; under node control it is in
@@ -910,15 +913,15 @@ class ClusterStatusTest(unittest.TestCase):
         with the partitions of the node that took over its port slot). A Failed node is still live: it keeps its own."""
         captured = "2026-10-01T12:00:00+00:00"
         live = {"node": "node-5", "host": HERE, "position": 1, "pid": 41233, "ageSeconds": 60, "state": "Serving",
-                "partitions": 1, "clients": 0}
+                "units": 1, "clients": 0}
         failed = {"node": "node-4", "host": HERE, "position": 2, "pid": 41200, "ageSeconds": 90, "state": "Failed",
-                  "partitions": 0, "clients": 0}
+                  "units": 0, "clients": 0}
         diag = {"capturedAt": captured,
-                "nodes": [{"nodeId": "node-5", "role": "Regular", "state": "Active", "section": {"partitions": [{"partitionId": 7}]}},
+                "nodes": [{"nodeId": "node-5", "role": "Regular", "state": "Active", "section": {}},
                           {"nodeId": "node-1", "role": "Regular", "state": "Empty", "stale": True, "section": None,
                            "sectionError": "node is Empty; not queried"},
                           {"nodeId": "node-4", "role": "Regular", "state": "Dead", "stale": True, "section": None}],
-                "registry": {"status": {"nodes": []}, "partitions": []},
+                "registry": {"status": {"nodes": []}},
                 "nodeControl": {"hosts": [host_view()], "nodes": [live, failed], "notCounted": []}}
         text = self.render(diag)
         self.assertNotIn("=== node-1", text)
@@ -927,46 +930,33 @@ class ClusterStatusTest(unittest.TestCase):
         del diag["nodeControl"]
         self.assertIn("=== node-1  [Regular/Empty]", self.render(diag))   # an older registry: every row as before
 
-    def test_registry_invariant_violations_are_listed(self):
-        """T-0296: the registry's invariant audit verdicts get their own section; none -> no section."""
-        captured = "2026-10-01T12:00:00+00:00"
-        base = {"capturedAt": captured, "nodes": [], "registry": {"status": {"nodes": []}, "partitions": []}}
-        self.assertNotIn("INVARIANT VIOLATIONS", self.render(base))
-        base["registry"]["invariants"] = {"total": 3, "active": [
-            {"kind": "duplicate", "partition": 7, "since": "2026-10-01T11:59:00+00:00",
-             "detail": "reported with members by node-1, node-2; registry owner node-1 epoch=4 generation=9"}]}
-        text = self.render(base)
-        self.assertIn("--- INVARIANT VIOLATIONS (1 active, 3 since the gateway start) ---", text)
-        self.assertIn("!! duplicate P7", text)
-        self.assertIn("registry owner node-1 epoch=4 generation=9", text)
-
     def test_every_host_gets_a_load_line_and_a_paths_line(self):
-        """T-0321 P6: one block per host from the node-control placement: node count, effective sim-load, sim speed,
+        """T-0321 P6: one block per host from the node-control placement: node count, sim speed,
         and the calls its nodes made per channel from the diag `transport` section (served requests left out)."""
         def transport(local, lan, p99=None, served=0):
             return {"channels": {"R2": {"local": {"n": local, "bytes": 1, "p50Ms": 0.1, "p99Ms": 0.2},
                                         "lan": {"n": lan, "bytes": 1, "p50Ms": 1.0, "p99Ms": p99}, "fallback": 0,
                                         "served": {"local": {"n": served}, "lan": {"n": served}}},
                                  "N3": {"local": {"n": 0}, "lan": {"n": 0}, "fallback": 0}}}
-        def row(node, sim, load, section_host, channels):
-            return {"nodeId": node, "role": "Regular", "state": "Active", "balanceLoadUs": load,
+        def row(node, sim, section_host, channels):
+            return {"nodeId": node, "role": "Regular", "state": "Active",
                     "section": {"host": section_host, "health": {"simSpeed": sim}, "transport": channels}}
         captured = "2026-10-01T12:00:00+00:00"
         control = [{"node": node, "host": host, "position": i, "pid": 40000 + i, "ageSeconds": 60, "state": "Serving",
-                    "partitions": 1, "clients": 0}
+                    "units": 1, "clients": 0}
                    for i, (node, host) in enumerate((("node-2", HERE), ("node-3", "ai"), ("node-4", "ai")), 1)]
         diag = {"capturedAt": captured,
                 # node-4's own diag names no host yet: the node-control placement decides.
-                "nodes": [row("node-2", 1.0, 3000, HERE, transport(5, 0, served=99)),
-                          row("node-3", 0.8, 5000, "ai", transport(1, 7, p99=2.0)),
-                          row("node-4", 0.6, 1000, None, transport(0, 3, p99=4.0))],
-                "registry": {"status": {"nodes": []}, "partitions": []},
+                "nodes": [row("node-2", 1.0, HERE, transport(5, 0, served=99)),
+                          row("node-3", 0.8, "ai", transport(1, 7, p99=2.0)),
+                          row("node-4", 0.6, None, transport(0, 3, p99=4.0))],
+                "registry": {"status": {"nodes": []}},
                 "nodeControl": {"hosts": [host_view(), host_view(host="ai")], "nodes": control, "notCounted": []}}
         text = self.render(diag)
         self.assertIn("--- hosts (2) ---", text)
-        self.assertIn(f"\n  {HERE}: 1 node(s), 1 balanceable  |  effective sim-load 3.0ms/s (mean 3.0ms/s)"
+        self.assertIn(f"\n  {HERE}: 1 node(s), 1 balanceable"
                       "  |  sim min 1.00x mean 1.00x\n    paths: R2 local 5 / lan 0\n", text)
-        self.assertIn("\n  ai: 2 node(s), 2 balanceable  |  effective sim-load 6.0ms/s (mean 3.0ms/s)"
+        self.assertIn("\n  ai: 2 node(s), 2 balanceable"
                       "  |  sim min 0.60x mean 0.70x\n    paths: R2 local 1 / lan 10 (lan p99 <=4ms)\n", text)
         for node in diag["nodes"]:
             del node["section"]["transport"]
