@@ -56,8 +56,7 @@ def state(bench, name: str, grid: int) -> dict:
 
 
 def unit(bench, name: str, grid: int, what: str) -> None:
-    """Makes ``grid`` a unit of ``name``, simulated there."""
-    bench.cluster.post(f"/registry/units/create?unit={grid}&node={name}")
+    """Wait until the spawning node simulates the new grid as a unit."""
     wait_until(
         lambda: any(
             row["unit"] == grid and row["role"] == "sim"
@@ -152,9 +151,6 @@ def phase(bench, wall: int, gun: int, label: str, seconds: float) -> tuple[dict,
 def run(bench) -> None:
     bench.start_cluster()
     bench.record("config", bench.cluster.handover_config(CONFIG))
-    bench.cluster.post(
-        "/balance/cost-model?BalanceRiskTolerance=1000&ColocationEngageFraction=0.1"
-    )
     gunner = node(
         bench, SHOOTER, "/identity-test-create?name=ghost-hit-gunner", "POST"
     )["identityId"]

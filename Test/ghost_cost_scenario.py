@@ -424,10 +424,6 @@ def run(bench, classes: list[str], error: bool = True) -> None:
             {"offline.enabled": "false", "unit.placement": "false"}
         ),
     )
-    model = bench.cluster.post(
-        "/balance/cost-model?BalanceRiskTolerance=1000&ColocationEngageFraction=0.1"
-    )
-    bench.record("cost-model", model)
     settle(WARM_S)
     results = [measure_class(bench, cls) for cls in classes]
     rows = [row for result in results for row in ratios(result)]

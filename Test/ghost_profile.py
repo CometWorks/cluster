@@ -107,9 +107,8 @@ def trace(bench, pid: int, label: str, seconds: int) -> None:
 
 def run(bench, cls: str, seconds: int) -> None:
     bench.start_cluster()
-    bench.cluster.handover_config({"offline.enabled": "false"})
-    bench.cluster.post(
-        "/balance/cost-model?BalanceRiskTolerance=1000&ColocationEngageFraction=0.1"
+    bench.cluster.handover_config(
+        {"offline.enabled": "false", "unit.placement": "false"}
     )
     pid = node_pid(ghost.VIEWER)
     count = ghost.CLASSES[cls][1]

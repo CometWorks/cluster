@@ -104,8 +104,7 @@ def committed(bench, grid: int, owner: str) -> None:
 
 
 def make_unit(bench, name: str, grid: int) -> None:
-    """Makes ``grid`` a unit of ``name``, simulated there."""
-    bench.cluster.post(f"/registry/units/create?unit={grid}&node={name}")
+    """Wait until the spawning node simulates the new grid as a unit."""
     wait_until(
         lambda: units(bench, name, grid)["role"] == "sim",
         60,
@@ -572,9 +571,6 @@ def run(bench) -> None:
     parts = run.parts
     bench.start_cluster()
     bench.record("config", bench.cluster.handover_config(CONFIG))
-    bench.cluster.post(
-        "/balance/cost-model?BalanceRiskTolerance=1000&ColocationEngageFraction=0.1"
-    )
     pilot = node(bench, N1, "/identity-test-create?name=near-field-pilot", "POST")[
         "identityId"
     ]

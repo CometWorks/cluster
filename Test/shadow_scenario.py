@@ -58,9 +58,6 @@ def run(bench, seconds: float) -> None:
             }
         ),
     )
-    bench.cluster.post(
-        "/balance/cost-model?BalanceRiskTolerance=1000&ColocationEngageFraction=0.1"
-    )
     spawned = node(
         bench,
         SOURCE,
@@ -77,7 +74,18 @@ def run(bench, seconds: float) -> None:
         "the station's programmable block runs",
     )
 
-    row = bench.cluster.post(f"/registry/units/create?unit={grid}&node={SOURCE}")
+    row = wait_until(
+        lambda: next(
+            (
+                unit
+                for unit in bench.cluster.get("/registry/units")
+                if unit["Unit"] == grid and unit["Owner"]["Node"] == SOURCE
+            ),
+            None,
+        ),
+        30,
+        "the station is a unit of the source",
+    )
     grant = bench.cluster.post(f"/registry/units/grant?unit={grid}&target={TARGET}")[
         "grant"
     ]
