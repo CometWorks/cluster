@@ -108,8 +108,8 @@ this verified marker so older launchers cannot silently ignore the frozen inputs
   [--cursor C] [--registry full|summary]` — structured snapshot from the Gateway diag endpoint
   (default depth `nodes`); depth controls cost (entity arrays only at `entities`).
 - `trigger <task> [--wait] [--node N] [--unthrottled]` — run a maintenance task through the
-  Gateway: `compact`, `catalog-gc`, `rotation-check` (`balance` is kept for older callers and
-  releases nothing).
+  Gateway: `save`, `compact`, `catalog-gc`, `rotation-check` (`balance` is kept for older callers
+  and releases nothing).
 - `config get` / `config set key=value ...` — the runtime knobs (`/admin/v1/handover-config`),
   e.g. `config set unit.placement=false`; `key=` (empty) restores the node default. A node accepts
   and ignores the keys of the removed partition code (`ClusterConfig.Retired`).

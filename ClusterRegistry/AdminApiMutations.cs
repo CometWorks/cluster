@@ -1101,8 +1101,6 @@ internal sealed partial class DirectGateway
             + "|"
             + (context.Request.QueryString["node"] ?? "")
             + "|"
-            + (context.Request.QueryString["partition"] ?? "")
-            + "|"
             + (context.Request.QueryString["unthrottled"] ?? "");
         AdminOperationRecord? record = BeginMutation(
             context,

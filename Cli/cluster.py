@@ -22,7 +22,7 @@ Usage (``--root`` may be omitted when ``CLUSTER_ROOT`` is set)::
     python3 cluster.py fresh [--wipe]        # new world from the template; --wipe ERASES an existing cluster
     python3 cluster.py status
     python3 cluster.py diag --depth entities
-    python3 cluster.py trigger split-sweep --wait
+    python3 cluster.py trigger compact --wait
     python3 cluster.py stop
 """
 

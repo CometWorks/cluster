@@ -586,6 +586,99 @@ internal static partial class GhostGrids
         }
     }
 
+    /// <summary>Game thread: the node half of the admin save-all (<c>POST /cluster/trigger/save</c>). Every owned unit
+    /// is saved on the next periodic passes whether it changed or not, within the periodic budget. A unit this node
+    /// took in the last few seconds keeps its first-save delay and is counted as <c>pending</c>. Nothing is queued
+    /// while <c>unit.saveSeconds</c> is 0 (auto-saves off).</summary>
+    internal static object QueueUnitSaves()
+    {
+        (long[] queued, int pending) = QueueUnitSaves(
+            UnitService.Owned(),
+            ClusterConfig.GetInt("unit.saveSeconds")
+        );
+        Log("save trigger: queued=" + queued.Length + " pending=" + pending);
+        return new
+        {
+            task = "save",
+            queued,
+            pending,
+        };
+    }
+
+    private static (long[] Queued, int Pending) QueueUnitSaves(
+        List<(long Unit, long Epoch)> owned,
+        int saveSeconds
+    )
+    {
+        if (saveSeconds <= 0)
+            return ([], 0);
+        List<long> queued = new();
+        int pending = 0;
+        foreach ((long unit, long epoch) in owned)
+        {
+            if (!UnitSaveStates.TryGetValue(unit, out UnitSaveState state) || state.Epoch != epoch)
+            {
+                pending++;
+                continue;
+            }
+            state.Saved = null;
+            state.DueMs = 0;
+            queued.Add(unit);
+        }
+        m_nextUnitSaveMs = 0;
+        return (queued.ToArray(), pending);
+    }
+
+    /// <summary>Self-test section <c>unit-save-trigger</c>: the save trigger queues the units owned at their current
+    /// epoch and leaves the others to their first save. Uses unit ids no world has.</summary>
+    internal static void QueueUnitSavesSelfTest()
+    {
+        const long current = -9_000_001,
+            moved = -9_000_002,
+            unseen = -9_000_003;
+        UnitSaveStates[current] = new UnitSaveState
+        {
+            Epoch = 4,
+            DueMs = long.MaxValue,
+            Saved = new UnitSnapshot(),
+        };
+        UnitSaveStates[moved] = new UnitSaveState { Epoch = 2, DueMs = long.MaxValue };
+        try
+        {
+            List<(long, long)> owned = [(current, 4), (moved, 3), (unseen, 1)];
+            (long[] off, int offPending) = QueueUnitSaves(owned, 0);
+            if (off.Length != 0 || offPending != 0 || UnitSaveStates[current].DueMs == 0)
+                throw new InvalidOperationException(
+                    "unit-save-trigger: queued with unit.saveSeconds 0"
+                );
+            (long[] queued, int pending) = QueueUnitSaves(owned, 60);
+            if (queued.Length != 1 || queued[0] != current || pending != 2)
+                throw new InvalidOperationException(
+                    "unit-save-trigger: queued "
+                        + string.Join(",", queued)
+                        + " pending "
+                        + pending
+                        + ", want "
+                        + current
+                        + " and 2 pending"
+                );
+            UnitSaveState state = UnitSaveStates[current];
+            if (state.DueMs != 0 || state.Saved != null)
+                throw new InvalidOperationException(
+                    "unit-save-trigger: the queued unit is not due with its last save forgotten"
+                );
+            if (UnitSaveStates[moved].DueMs != long.MaxValue)
+                throw new InvalidOperationException(
+                    "unit-save-trigger: a unit at another epoch lost its first-save delay"
+                );
+        }
+        finally
+        {
+            UnitSaveStates.Remove(current);
+            UnitSaveStates.Remove(moved);
+        }
+    }
+
     /// <summary>Game thread: SE-2893 how long ago each owned unit was last saved, oldest and 95th percentile.</summary>
     private static void ReportSaveAges(List<(long Unit, long Epoch)> owned, long nowMs)
     {

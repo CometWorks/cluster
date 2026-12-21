@@ -16,18 +16,15 @@ internal sealed partial class DirectGateway
     /// self-test asserts its command registry maps 1:1 onto the same list.</summary>
     internal static string[] AdminOperations => Admin.AdminProtocol.Operations;
 
-    /// <summary>Stable trigger vocabulary (Orchestration.md §11.2); unknown tasks are refused.</summary>
+    /// <summary>Stable trigger vocabulary (Orchestration.md §11.2); unknown tasks are refused. <c>save</c> and
+    /// <c>compact</c> run on the nodes (MaintenanceTriggers), the rest on the Gateway (RunTrigger).</summary>
     internal static readonly string[] AdminTriggerTasks =
     [
         "balance",
         "save",
-        "split-sweep",
-        "membership-eval",
-        "conceal-eval",
         "compact",
         "catalog-gc",
         "rotation-check",
-        "profile",
     ];
 
     private static readonly IReadOnlyDictionary<string, string> AdminFeatures = new Dictionary<

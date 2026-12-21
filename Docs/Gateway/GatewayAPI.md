@@ -20,7 +20,7 @@ operator contract for Quasar and automation is `/admin/v1` — see `Docs/AdminAP
 | `POST /pause` / `POST /resume` | pause/resume relaying |
 | `POST /automatic/pause` / `POST /automatic/resume` | suspend/resume the automatic unit loop's initiations |
 | `GET /transport/status` | frontends, connected clients, backlog counters |
-| `POST /trigger/<task>?wait=1` | `catalog-gc` (plan the global save retention) and `rotation-check` run on the Gateway; `balance` is kept for older callers and releases nothing (the partition balancer is gone); any other task goes to every live node's `/cluster/trigger/<task>`, where only `compact` exists |
+| `POST /trigger/<task>?wait=1` | `catalog-gc` (plan the global save retention) and `rotation-check` run on the Gateway; `balance` is kept for older callers and releases nothing (the partition balancer is gone); any other task goes to every live node's `/cluster/trigger/<task>`, where `save` (queue a save of every unit the node simulates) and `compact` exist |
 | `POST /admission/ban` `/admission/kick` `/admission/test-ticket-verdict` | admission book operations |
 | `POST /debug/reject-node` | test hook: definitively reject a node's registration |
 | `POST /registry/shutdown/graceful` / `POST /registry/shutdown/emergency` | registry-driven cluster shutdown |

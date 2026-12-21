@@ -19,6 +19,8 @@ internal static class MaintenanceTriggers
     {
         switch (task)
         {
+            case "save":
+                return GhostGrids.QueueUnitSaves();
             case "compact":
                 return new { task, compacted = VoxelJournalService.Instance?.Compact() };
             default:

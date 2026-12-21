@@ -148,6 +148,7 @@ models them (`Shared/Cluster/Offline`, see "Offline units" in `Docs/GhostGrids.m
 | --- | --- |
 | `GET /cluster/offline/admin` | `{capability, cache}`: the offline capability (`v1`) and the state of the offline rate cache |
 | `POST /cluster/profiles/cache/clear` | Send the cache key in the UTF-8 body. For an epoch check, pass both `expectedEpoch` and `operation` in the query. |
+| `POST /cluster/trigger/save` | save every unit the node simulates on its next auto-save passes, changed or not, within the `unit.savesPerSecond` and `unit.saveBytesPerSecond` budget. Answers `{task, queued, pending}`: the unit ids queued, and how many units the node took too recently to save yet (their first save follows within 5 s). Queues nothing while `unit.saveSeconds` is 0 |
 | `POST /cluster/trigger/compact` | run the World Authority's voxel journal compaction now |
 
 These routes use the existing admin-route authorization described above.
