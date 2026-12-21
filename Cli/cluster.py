@@ -914,7 +914,7 @@ def local_stop_nodes(root: Path, budget: float) -> list[dict]:
                                              data=b"", method="POST")
             with urllib.request.urlopen(request, timeout=10) as response:
                 answer = json.loads(response.read().decode() or "{}")
-            entry.update(owned=answer.get("owned"), registryHeld=answer.get("registryHeld"))
+            entry.update(accepted=answer.get("accepted"), registryHeld=answer.get("registryHeld"))
         except Exception as error:  # noqa: BLE001 - a node that cannot be asked is killed at the grace as before
             entry["error"] = str(error)
         asked[port] = entry
@@ -3440,7 +3440,7 @@ class Cluster:
         print(f"[cluster] graceful shutdown unavailable ({error}); {accepted} node(s) asked for a local stop "
               f"(Final saves to their own stores, {budget:.0f} s): "
               + "; ".join(f"{host}: " + ", ".join(f"{node.get('node')}"
-                                                 + (f" owned={node['owned']}" if "owned" in node else f" FAILED {node.get('error')}")
+                                                 + (f" FAILED {node['error']}" if "error" in node else "")
                                                  for node in nodes) for host, nodes in asked.items() if nodes))
 
         def left() -> list:

@@ -443,7 +443,7 @@ class LocalStopTest(Fixture):
     def test_every_node_is_asked_once_on_its_own_control_port(self):
         node = FakeRegistry()
         self.addCleanup(node.close)
-        node.routes[("POST", "/cluster/local-stop")] = {"accepted": True, "already": False, "owned": 4, "registryHeld": True}
+        node.routes[("POST", "/cluster/local-stop")] = {"accepted": True, "already": False, "registryHeld": True}
         port = node.endpoint.rpartition(":")[2]
         # The launch wrapper and its dotnet child share one environment: one request. A node whose port is dead: an
         # error. The World Authority is not asked (it would answer on the same fake port here).
@@ -452,7 +452,7 @@ class LocalStopTest(Fixture):
         with self.pgrep(pids):
             asked = cluster.local_stop_nodes(self.root, 100)
         self.assertEqual([path for path, _, _ in node.sent("POST", "/cluster/local-stop")], ["/cluster/local-stop?budget=100"])
-        self.assertEqual([(entry["node"], entry.get("owned")) for entry in asked], [("node-7", 4), ("node-8", None)])
+        self.assertEqual([(entry["node"], entry.get("accepted")) for entry in asked], [("node-7", True), ("node-8", None)])
         self.assertIn("error", asked[1])
         self.assertNotIn("never-read", json.dumps(asked))
 
@@ -460,7 +460,7 @@ class LocalStopTest(Fixture):
         instance = self.make("polaris", gateway_control="127.0.0.1:1")
         order = []
         with patch.object(cluster, "local_stop_nodes", side_effect=lambda root, budget: order.append(("ask", budget))
-                          or [{"node": "node-1", "pid": 1, "owned": 3}]), \
+                          or [{"node": "node-1", "pid": 1, "accepted": True}]), \
                 patch.object(cluster, "regular_node_processes", side_effect=lambda root: order.append(("poll",)) or []), \
                 patch.object(instance, "kill", side_effect=lambda: order.append(("kill",)) or []):
             self.assertFalse(instance.stop(120))
