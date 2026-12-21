@@ -5,9 +5,8 @@ using System.Text.Json;
 namespace ClusterRegistry;
 
 /// <summary>
-/// SE-2945: a unit whose place carries a BlockedBy (a shipyard job, whose state lives only in its node's memory and is
-/// lost in a flip) stays on its node: placement does not unload it for idleness, does not spread it away, and the
-/// region tier does not move it. A drain still moves it. Placement logs the block once per unit until it clears.
+/// SE-2945: plugin blockers prevent idle unload, spread and region moves. A drain or player contact can
+/// still move the unit. Placement logs the block once per unit until it clears.
 /// </summary>
 internal static partial class SelfTest
 {
@@ -77,6 +76,11 @@ internal static partial class SelfTest
         Check(
             Decide(blocked, [Player("one", 2000)]).Move == DirectGateway.UnitMove.None,
             "a blocked unit is not spread away"
+        );
+        Check(
+            Decide(blocked, [Player("two", 100)])
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "a nearby player can still pull a blocked unit onto their node"
         );
         Check(
             Decide(blocked, [], retiring: true).Move == DirectGateway.UnitMove.Unload
