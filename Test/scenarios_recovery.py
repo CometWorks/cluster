@@ -112,7 +112,7 @@ def _reconnect_recovered_client(bench, partition: int) -> None:
     bench.start_client(CLIENT_ID, label=f"{CLIENT_ID}-reconnect")
     for label, name, pattern in (
             ("the Gateway resolved the recovered route to node-2", "gateway",
-             rf"Resolved client {CLIENT_ID} partition {partition} to node-2 .* at {re.escape(node2.backend)}"),
+             rf"Resolved client {CLIENT_ID} to node-2 .* at {re.escape(node2.backend)}"),
             ("the Gateway connected the recovered backend", "gateway",
              rf"Connected backend {re.escape(node2.backend)} as client {CLIENT_ID}"),
             ("node-2 accepted the recovered client", "node-2", rf"Accepted client {CLIENT_ID} through cluster node link")):

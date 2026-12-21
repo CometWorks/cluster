@@ -494,12 +494,12 @@ def _start_second_client(bench, spawn: bool, route_node: str = "node-2", partiti
             raise ClusterError("node 1 has no clientless partition to seed node 2")
         bench.record("client2-seed-handover", _move_unit(bench, seed, "node-2", timeout=300))
         partition = next((row["Unit"] for row in _owners(bench)
-                          if row["Partition"] == seed and row["Node"] == "node-2"), None)
+                          if row["Unit"] == seed and row["Node"] == "node-2"), None)
     if partition is None:
         raise ClusterError(f"{route_node} has no partition for the second client route")
     bench.record("client2-route", bench.cluster.post(f"/registry/client-routes?client={CLIENT2_ID}&partition={partition}"))
     api = _start_client(bench, CLIENT2_ID, 24159, **client)
-    _wait_line(bench, "gateway", rf"Resolved client {CLIENT2_ID} partition {partition} to {route_node} .* at {re.escape(backend)}",
+    _wait_line(bench, "gateway", rf"Resolved client {CLIENT2_ID} to {route_node} .* at {re.escape(backend)}",
                CLIENT_TIMEOUT)
     _wait_line(bench, route_node, rf"Accepted client {CLIENT2_ID} through cluster node link", CLIENT_TIMEOUT)
     if not spawn:

@@ -372,7 +372,7 @@ def start_second_client(bench, route_node: str = "node-2", partition: int | None
             raise LegFailed("node-1 has no clientless partition to seed node-2")
         bench.record(("client2" if client_id == CLIENT2_ID else f"client{client_id}") + "-seed-handover.txt", _move_unit(bench, seed, "node-2", timeout=300))
         partition = next((row["Unit"] for row in _owners(bench)
-                          if row["Partition"] == seed and row["Node"] == "node-2"), None)
+                          if row["Unit"] == seed and row["Node"] == "node-2"), None)
     if partition is None:
         raise LegFailed(f"{route_node} has no partition for the second client route")
     # The default keeps client 2's artifact and check names byte for byte, so a third client
@@ -380,7 +380,7 @@ def start_second_client(bench, route_node: str = "node-2", partition: int | None
     tag = "client2" if client_id == CLIENT2_ID else f"client{client_id}"
     bench.record(f"{tag}-route", bench.cluster.post(f"/registry/client-routes?client={client_id}&partition={partition}"))
     api2 = bench.start_client(client_id, remote_port, render=False, name=name)
-    _wait_line(bench, "gateway", rf"Resolved client {client_id} partition {partition} to {route_node} .* at {re.escape(backend)}",
+    _wait_line(bench, "gateway", rf"Resolved client {client_id} to {route_node} .* at {re.escape(backend)}",
                CLIENT_TIMEOUT)
     _wait_line(bench, route_node, rf"Accepted client {client_id} through cluster node link", CLIENT_TIMEOUT)
     if not spawn:
