@@ -10673,7 +10673,8 @@ internal sealed record ReplicaDirective(
     string Checksum,
     HolderSource[] Sources,
     bool Global = false,
-    long Unit = 0
+    long Unit = 0,
+    bool Index = false
 );
 
 internal sealed record GrantRequest(

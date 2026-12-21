@@ -19,7 +19,9 @@ namespace ClusterPlugin;
 /// Registry host (<c>ClusterRegistry --import-unit-copies</c>). The copies are files
 /// <c>unit-copies/U-&lt;unit&gt;-&lt;stamp&gt;.json</c> in the node's data folder, the newest <see cref="Keep"/> per unit.
 /// The Registry paces them per host and hands none to a node in a unit flip; the node takes none while its
-/// simulation lags, so the copies use what the game leaves of the link.
+/// simulation lags, so the copies use what the game leaves of the link. Beside them the folder keeps the newest
+/// <see cref="Keep"/> copies of the unit index, <c>I-&lt;revision&gt;.json</c>: the rows, ledgers and character rows the
+/// import needs to rebuild the units without the Registry.
 /// </summary>
 internal static class UnitCopies
 {
@@ -116,6 +118,11 @@ internal static class UnitCopies
         using JsonDocument directive = JsonDocument.Parse(next);
         if (directive.RootElement.ValueKind != JsonValueKind.Object)
             return false;
+        if (
+            directive.RootElement.TryGetProperty("Index", out JsonElement isIndex)
+            && isIndex.ValueKind == JsonValueKind.True
+        )
+            return CopyIndex(client, node, epoch, stopping);
         long unit = directive.RootElement.GetProperty("Unit").GetInt64();
         long stamp = directive.RootElement.GetProperty("SaveId").GetProperty("Sequence").GetInt64();
         string checksum = directive.RootElement.GetProperty("Checksum").GetString();
@@ -140,19 +147,10 @@ internal static class UnitCopies
                 );
         Directory.CreateDirectory(Folder);
         string path = FileOf(unit, stamp);
-        string partial = path + "." + node + ".partial"; // nodes of one host share the folder
-        using (
-            var file = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None)
-        )
-        {
-            byte[] bytes = Encoding.UTF8.GetBytes(json);
-            file.Write(bytes, 0, bytes.Length);
-            file.Flush(true);
-        }
-        File.Move(partial, path, overwrite: true);
+        WriteWhole(path, node, Encoding.UTF8.GetBytes(json));
         try
         {
-            Trim(unit);
+            TrimFiles("U-" + unit.ToString(CultureInfo.InvariantCulture) + "-");
         }
         catch (IOException)
         {
@@ -181,6 +179,66 @@ internal static class UnitCopies
         return true;
     }
 
+    /// <summary>The unit index (ClusterRegistry/UnitIndex.cs): the Registry's unit rows, ledgers, riders, ended units
+    /// and character rows beside the save bodies, as <c>I-&lt;revision&gt;.json</c>, the newest <see cref="Keep"/>.</summary>
+    private static bool CopyIndex(HttpClient client, string node, long epoch, Func<bool> stopping)
+    {
+        string json = client
+            .GetStringAsync(Gateway + "/registry/unit-copies/index")
+            .GetAwaiter()
+            .GetResult();
+        long revision;
+        using (JsonDocument index = JsonDocument.Parse(json))
+            revision = index.RootElement.GetProperty("Revision").GetInt64();
+        Directory.CreateDirectory(Folder);
+        string path = Path.Combine(
+            Folder,
+            "I-" + revision.ToString(CultureInfo.InvariantCulture) + ".json"
+        );
+        byte[] bytes = Encoding.UTF8.GetBytes(json);
+        WriteWhole(path, node, bytes);
+        try
+        {
+            TrimFiles("I-");
+        }
+        catch (IOException)
+        {
+            // another node of the host trims too
+        }
+        if (stopping())
+            return false;
+        client
+            .PostAsync(
+                Gateway
+                    + "/registry/unit-copies/holders?index="
+                    + revision.ToString(CultureInfo.InvariantCulture)
+                    + "&bytes="
+                    + bytes.Length.ToString(CultureInfo.InvariantCulture)
+                    + "&node="
+                    + Uri.EscapeDataString(node)
+                    + "&epoch="
+                    + epoch.ToString(CultureInfo.InvariantCulture),
+                null
+            )
+            .GetAwaiter()
+            .GetResult()
+            .EnsureSuccessStatusCode();
+        return true;
+    }
+
+    private static void WriteWhole(string path, string node, byte[] bytes)
+    {
+        string partial = path + "." + node + ".partial"; // nodes of one host share the folder
+        using (
+            var file = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None)
+        )
+        {
+            file.Write(bytes, 0, bytes.Length);
+            file.Flush(true);
+        }
+        File.Move(partial, path, overwrite: true);
+    }
+
     private static bool Intact(JsonElement save, string checksum) =>
         string.Equals(
             Convert.ToHexString(
@@ -190,10 +248,9 @@ internal static class UnitCopies
             StringComparison.OrdinalIgnoreCase
         );
 
-    /// <summary>Deletes all but the newest <see cref="Keep"/> copies of the unit.</summary>
-    private static void Trim(long unit)
+    /// <summary>Deletes all but the newest <see cref="Keep"/> files named <paramref name="prefix"/> and a number.</summary>
+    private static void TrimFiles(string prefix)
     {
-        string prefix = "U-" + unit.ToString(CultureInfo.InvariantCulture) + "-";
         foreach (
             string older in Directory
                 .GetFiles(Folder, prefix + "*.json")

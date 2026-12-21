@@ -485,6 +485,9 @@ internal static partial class SelfTest
         ("unit-grant-lost-closed", TestUnitGrantLostClosed), // SE-2943
         ("unit-save-copies", TestUnitSaveCopies),
         ("unit-save-import-regroup", TestUnitSaveImportRegroup),
+        ("unit-index-rebuild", TestUnitIndexRebuild),
+        ("unit-save-fenced", TestUnitSaveFenced),
+        ("unit-offline-credit-once", TestUnitOfflineCreditOnce),
         ("unit-save-backup-restore", TestUnitSaveBackupRestore),
         ("unit-owner-row", TestUnitOwnerRow),
         ("unit-regroup-create", TestUnitRegroupCreate),

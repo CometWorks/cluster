@@ -32,6 +32,10 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   offline          SE-2880: the unit is unloaded (parked, saved, offered, offline: no node simulates it) and loaded on
                    node-2, which resumes it from the parked save with the offline interval credited
   offline-refused  SE-2880: an unload whose offer meets a pending grant is refused: node-1 thaws and simulates on
+  offline-kill-load  SE-2942: node-2 is killed while it loads the offline unit, after the credit and before the build:
+                   the next owner credits the offline interval once more (node-2's credit died with it), no node twice
+  offline-flip-load  SE-2942: the unit is granted to node-1 while node-2 loads it: the flip waits for the build and
+                   node-1 resumes from the flip's state, so only node-2 credits the interval
   kill-parked      SE-2880: node-1 is killed parked, its offer held back: the unit is reassigned and resumes from the
                    parked save, not offline
   placement-pin    SE-2913: a unit pinned (by position) to node-2 moves there and stays while idle; unpinned it unloads;
@@ -87,6 +91,8 @@ CASES = [
     "kill-target",
     "offline",
     "offline-refused",
+    "offline-kill-load",
+    "offline-flip-load",
     "kill-parked",
     "placement-pin",
     "lobby-move",
@@ -152,6 +158,7 @@ def clear_faults(bench) -> None:
             cut=0,
             messageDelayMs=0,
             holdOffer=0,
+            resumeHoldMs=0,
         )
 
 
@@ -195,7 +202,14 @@ class Case:
             f"{name}: the station runs",
         )
         partition = node(bench, N1, f"/partition-of?entity={self.grid}")["partition"]
-        bench.cluster.post(f"/registry/units/create?unit={self.grid}&node={N1}")
+        # SE-2939: the unit pass may have made the station a unit of node-1 already.
+        try:
+            bench.cluster.post(f"/registry/units/create?unit={self.grid}&node={N1}")
+        except (
+            Exception
+        ) as exception:  # noqa: BLE001 - only an existing row is expected
+            if "already has an owner row" not in str(exception):
+                raise
         wait_until(
             lambda: units(bench, N1, self.grid)["role"] == "sim",
             30,
@@ -877,11 +891,86 @@ def case_offline(bench, case: Case) -> None:
     )
     credits = offline(bench, N2, case.grid)["credits"]
     case.check(
-        "node-2 resumes from the parked save's offline profiles and credits the interval",
-        credits >= 1,
+        "node-2 resumes from the parked save's offline profiles and credits the interval once",
+        credits == 1,
         f"credits {credits}",
     )
     case.finish(N2, before, "the state before the unload")
+
+
+def credits(bench) -> dict[str, int]:
+    return {name: offline(bench, name, 0)["credits"] for name in (N1, N2)}
+
+
+def take_offline(bench, case: Case) -> None:
+    unload(bench, case)
+    wait_until(
+        lambda: row(bench, case.grid)["Offline"],
+        60,
+        f"{case.name}: the Registry takes the unit offline",
+    )
+
+
+def loading(bench, case: Case, name: str) -> None:
+    """Loads the offline unit on ``name`` with its resume held, and waits until the node owns it and holds it."""
+    fault(bench, name, resumeHoldMs=20000)
+    bench.cluster.post(f"/registry/units/load?unit={case.grid}&node={name}")
+    wait_until(
+        lambda: units(bench, name, case.grid)["role"] == "sim",
+        30,
+        f"{case.name}: {name} owns the unit and loads it",
+    )
+    time.sleep(3)
+    case.check(
+        f"{name} holds the load: the unit has no grids yet",
+        not (s := station(bench, name, case.grid))["present"] or s["ghost"],
+        json.dumps(s),
+    )
+
+
+def case_offline_kill_load(bench, case: Case) -> None:
+    before = last_runs(bench, N1, case.grid)
+    take_offline(bench, case)
+    first = credits(bench)
+    loading(bench, case, N2)
+    restart(bench, N2)
+    owner = case.owner_any(timeout=180)
+    after = credits(bench)
+    # A restarted node-2 counts from zero.
+    gained = after[N1] - first[N1] + after[N2]
+    case.check(
+        f"the owner after the kill ({owner}) credits the interval once, from the parked save",
+        gained == 1 and after[owner] >= 1,
+        json.dumps({"before": first, "after": after}),
+    )
+    case.finish(owner, before, "the state before the unload")
+
+
+def case_offline_flip_load(bench, case: Case) -> None:
+    before = last_runs(bench, N1, case.grid)
+    take_offline(bench, case)
+    first = credits(bench)
+    loading(bench, case, N2)
+    grant = bench.cluster.post(f"/registry/units/grant?unit={case.grid}&target={N1}")[
+        "grant"
+    ]
+    case.owner_is(N2, timeout=60)
+    wait_until(
+        lambda: units(bench, N1, case.grid)["role"] == "shadow"
+        and units(bench, N1, case.grid)["epoch"] == grant,
+        60,
+        "offline-flip-load: node-1 shadows the loaded unit",
+    )
+    time.sleep(2)
+    case.flip(N2)
+    case.owner_is(N1, epoch_above=grant - 1)
+    after = credits(bench)
+    case.check(
+        "node-2 credits the interval once, node-1 resumes from the flip and credits nothing",
+        after[N2] - first[N2] == 1 and after[N1] == first[N1],
+        json.dumps({"before": first, "after": after}),
+    )
+    case.finish(N1, before, "the state before the unload")
 
 
 def case_offline_refused(bench, case: Case) -> None:
