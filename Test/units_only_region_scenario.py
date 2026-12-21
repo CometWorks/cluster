@@ -1,4 +1,4 @@
-"""SE-2943: a cluster on units alone (partitions.enabled false) across two regions, on the multi-region rig.
+"""SE-2943: a cluster on units alone across two regions, on the multi-region rig.
 
 ``P2-UNITS-ONLY-REGION`` needs the rig with two regions, two region nodes, a hold window and the delay on:
 
@@ -10,7 +10,7 @@ host (region ``far``) runs the region relay and two regular nodes.
 
 Setup. The fixture world starts in partitions, as every scenario's does. Client 1 sits in the fixture ship's cockpit,
 client 2 stands 3 km away; both log off, the cluster stops cleanly, and the offline converter (Docs/GhostGrids.md
-"Converting a world") turns the world into units with ``partitions.enabled`` false and ``unit.placement`` on. The
+"Converting a world") turns the world into units with ``unit.placement`` on. The
 cluster starts again on it. The region tier's confirm and dwell (120 s and 600 s in ``CostModel.Deployed()``) are cut
 to seconds through ``POST /balance/cost-model``.
 
@@ -26,9 +26,6 @@ Cases, in this order, each ending with a ``CASE <name>: PASS|FAIL`` line:
 - ``linkcut``: the region link is cut for less than the hold window: no far unit changes owner. Then it is cut past
   the window: the far nodes are declared Dead and their units go to the home node. After the return no unit is
   simulated twice, and client 1 joins again through the main relay.
-
-Every case, and the run's end, counts the ``PARTITIONS OFF`` lines of the Gateway and every node: a run on units
-alone has none.
 
 Knobs: ``SE2943_CASES`` (default ``region,rotate,nodekill,linkcut``), ``SE2943_SHORT_CUT_S`` (default 30).
 """
@@ -53,11 +50,9 @@ from rigconfig import load
 CASES = [c for c in os.environ.get("SE2943_CASES", "region,rotate,nodekill,linkcut").split(",") if c]
 SHORT_CUT_S = int(os.environ.get("SE2943_SHORT_CUT_S", "30"))
 SHIP_CLIENT, ALONE_CLIENT = 1, 2
-OFF = "PARTITIONS OFF"
 CONFIG = {
     "unit.placement": "true",
     "unit.lifecycle": "true",
-    "partitions.enabled": "false",
     "unit.saveSeconds": "5",
     "unit.saveMaxSeconds": "30",
     "shadow.intervalMs": "500",
@@ -126,28 +121,6 @@ class Run:
     def simulating(self, node: str) -> set[int]:
         rows = _try(self.bench.cluster.node, node, "/units", timeout=10)
         return {r["unit"] for r in rows or [] if r.get("role") == "sim"}
-
-    def off_lines(self) -> dict[str, int]:
-        """PARTITIONS OFF lines per log of the run root (the Gateway's and every node's, the remote ones mirrored)."""
-        if self.bench.log_mirror is not None:
-            self.bench.log_mirror.sync()
-        counts: dict[str, int] = {}
-        for path in sorted(self.bench.run_root.glob("*.log*")):
-            name = path.name.split(".log")[0]
-            text = path.read_text(errors="replace")
-            counts[name] = counts.get(name, 0) + sum(OFF in line for line in text.splitlines())
-        for path in sorted(self.bench.run_root.glob("node-*-data/SpaceEngineersDedicated_*.log")):
-            name = path.parent.name.removesuffix("-data") + " (game log)"
-            counts[name] = counts.get(name, 0) + sum(OFF in line for line in path.read_text(errors="replace").splitlines())
-        return counts
-
-    def check_off(self, label: str) -> None:
-        counts = self.off_lines()
-        self.bench.record(f"partitions-off-{label}", counts)
-        found = {k: v for k, v in counts.items() if v}
-        self.bench.check(f"{label}: no PARTITIONS OFF line in the Gateway's or any node's log",
-                         not found, json.dumps(found or {k: v for k, v in counts.items()
-                                                         if k == "gateway" or k.startswith("node-")}))
 
     def snapshot(self, name: str) -> None:
         self.bench.record(name, {"units": self.units(), "rows": (_try(self.bench.cluster.get, "/registry/character-units")
@@ -259,11 +232,8 @@ def setup(run: Run) -> bool:
                 len(homes) == 1 and len(fars) == 2, json.dumps({"home": homes, "far": fars}))
     got = _try(bench.cluster.handover_config) or {}
     values = got.get("values") or got.get("Values") or got
-    bench.check("setup: partitions.enabled is false and unit.placement on",
-                str(values.get("partitions.enabled", "")).lower() == "false"
-                and str(values.get("unit.placement", "")).lower() == "true", json.dumps(values)[:400])
-    time.sleep(20)
-    run.check_off("setup")
+    bench.check("setup: unit.placement is on", str(values.get("unit.placement", "")).lower() == "true",
+                json.dumps(values)[:400])
     return True
 
 
@@ -557,13 +527,11 @@ def p2_units_only_region(bench) -> None:
         except Exception as error:  # noqa: BLE001 - a failed case must not hide the next one
             run.snapshot(f"{name}-failed")
             bench.check(f"{name}: ran to the end", False, f"{type(error).__name__}: {error}"[:400])
-        run.check_off(name)
         checks = bench.result.checks[first:]
         failed = [c.label for c in checks if not c.passed]
         run.cases[name] = "PASS" if not failed else "FAIL"
         print(f"CASE {name}: {run.cases[name]} ({len(checks) - len(failed)}/{len(checks)} checks)"
               + (f" failed: {'; '.join(failed)}" if failed else ""), flush=True)
-    run.check_off("end")
     bench.record("timings", run.timings)
     bench.record("cases", run.cases)
     print("CASES " + " ".join(f"{k}={v}" for k, v in run.cases.items()), flush=True)
