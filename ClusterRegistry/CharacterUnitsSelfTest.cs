@@ -231,6 +231,24 @@ internal static partial class SelfTest
         }
         UnitAssert(follow.Registry.CharacterDuplicates().Length == 0, "a follow is no second copy");
 
+        // A region move and a pin flipped a seated pilot back before either transit heartbeat arrived.
+        using var bounce = new UnitBed();
+        bounce.Pass(TimeSpan.FromSeconds(1));
+        Report(bounce, "one", Body(bounce.NowMs, carrier: TestUnit));
+        long away = bounce.Registry.GrantUnit(TestUnit, "two");
+        bounce.Beat("two", UnitReportOf(UnitReport.Sim, away));
+        bounce.Pass(TimeSpan.FromSeconds(1));
+        Report(bounce, "two", Body(bounce.NowMs, carrier: TestUnit));
+        long back = bounce.Registry.GrantUnit(TestUnit, "one");
+        bounce.Beat("one", UnitReportOf(UnitReport.Sim, back));
+        bounce.Pass(TimeSpan.FromSeconds(1));
+        Report(bounce, "one", Body(bounce.NowMs, carrier: TestUnit, online: false));
+        UnitAssert(
+            bounce.Registry.CharacterDuplicatesDue().Length == 0,
+            "a stale report from a previous owner must not close the returning pilot"
+        );
+        UnitAssert(RouteNode(bounce) == "one", "the pilot's route follows the carrier back");
+
         // A send of a body alone: the guard holds off while it runs.
         using var send = new UnitBed();
         send.Pass(TimeSpan.FromSeconds(1));

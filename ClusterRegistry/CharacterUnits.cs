@@ -76,14 +76,7 @@ internal sealed partial class GatewayRegistry
                     continue;
                 // A body aboard a unit is where the unit is simulated. A node that reports one aboard a unit it doesn't
                 // own, and not as sent away at T, holds a stale copy: a flip it hasn't heard of yet.
-                if (
-                    report.Carrier != 0
-                    && !report.Transit
-                    && !report.Dead
-                    && _state.Units.TryGetValue(report.Carrier, out UnitRow? carrier)
-                    && !carrier.Offline
-                    && carrier.Owner.Node != node
-                )
+                if (!report.Transit && !report.Dead && CarrierOwnedElsewhere(node, report))
                     continue;
                 if (DuplicateIgnored(node, report, _clock().UtcDateTime))
                     continue;
@@ -186,6 +179,12 @@ internal sealed partial class GatewayRegistry
         return answer;
     }
 
+    private bool CarrierOwnedElsewhere(string node, CharacterUnitReport report) =>
+        report.Carrier != 0
+        && _state.Units.TryGetValue(report.Carrier, out UnitRow? carrier)
+        && !carrier.Offline
+        && carrier.Owner.Node != node;
+
     // The last living report of each client's body that is not in transit, per node (under _lock).
     private readonly Dictionary<
         ulong,
@@ -238,6 +237,8 @@ internal sealed partial class GatewayRegistry
         {
             if (
                 other == node
+                // A fast return flip can beat both transit heartbeats. Recheck the cached owner's report.
+                || CarrierOwnedElsewhere(other, theirs)
                 || theirs.At <= previous.At
                 || report.At - theirs.At > window
                 || !_state.Nodes.TryGetValue(other, out NodeRegistration? registration)

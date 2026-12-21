@@ -65,8 +65,12 @@ seated pilot at an unload, found on the 0.3.108 test cluster) is a defect the mo
 repairs one (`GatewayRegistry.DuplicateIgnored`): when two nodes alternate reports of a living body that is not in
 transit, the row stays with the copy the client's session is on, else the one aboard the unit's owner, else one
 aboard, else the first, and the other node closes its copy (`/cluster/character-close`, `CharacterUnits.CloseCopy`).
-The guard holds off while a send or a hop runs (`_characterMoves`); a follow's source reports the body in transit, so
-a move is no second copy.
+The guard holds off while a send or a hop runs (`_characterMoves`); a flip can finish before the source reports transit.
+`CarrierReports.tla` checks that case within one duplicate window. `Flip` changes the carrier's owner,
+`Transit` clears the source's last report and `Report` runs the alternating-report check in
+`GatewayRegistry.DuplicateIgnored`. With two fast flips, A → B → A, the cached report from B can make
+the only pilot look like a second copy (`StaleCarrier.cfg`). `CurrentCarrier.cfg` checks the cached
+report against current ownership, just as `ReportCharacters` checks incoming reports.
 
 The model has no node epochs: a crashed node stays down, and the row of a body on it changes only with a report. In
 the code a killed node's slot comes back under the same name at a new epoch, and the away check
