@@ -27,7 +27,7 @@ import re
 from cluster import wait_until
 from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _move_unit, _join, _lines, _nodes
 from scenarios_core import _partitions, _wait_line
-from scenarios_presence import _cluster_players, _mirror_passes, _mirrored_keys
+from scenarios_presence import _cluster_players, _mirror_passes, _held_members
 from scenarios_wa import CLIENT2_ID, CLIENT3_ID, CLIENT3_PORT, start_second_client
 from scenarios_wa_ops import (
     _kill_player,
@@ -54,11 +54,13 @@ def _name(bench, client_id: int) -> str:
     return row["name"]
 
 
-def _mirrored(bench, node_id: str, client_id: int) -> None:
+def _mirrored(bench, node_id: str, client_id: int, receiver: int) -> None:
     """Wait until the node's mirror installed the client's player, then two more passes (the one in flight may
     predate the member message)."""
     wait_until(
-        lambda: client_id in {steam for steam, _ in _mirrored_keys(bench, node_id)} or None,
+        lambda: client_id
+        in {steam for steam, _ in _held_members(bench, node_id, receiver)}
+        or None,
         60,
         f"{node_id} to mirror client {client_id} onto its clients",
     )
@@ -101,8 +103,8 @@ def p2_chat_names(bench) -> None:
 
     api2 = start_second_client(bench, route_node="node-2")
     name1, name2 = _name(bench, CLIENT_ID), _name(bench, CLIENT2_ID)
-    _mirrored(bench, "node-1", CLIENT2_ID)
-    _mirrored(bench, "node-2", CLIENT_ID)
+    _mirrored(bench, "node-1", CLIENT2_ID, CLIENT_ID)
+    _mirrored(bench, "node-2", CLIENT_ID, CLIENT2_ID)
     _check_named(
         bench, "client 1 names client 2, who joined later on the other node", _say(bench, api2, api1, "2to1"), name2
     )
@@ -147,7 +149,7 @@ def p2_chat_names(bench) -> None:
         60,
         "node-1's cluster list to carry client 3 on node-2",
     )
-    _mirrored(bench, "node-1", CLIENT3_ID)
+    _mirrored(bench, "node-1", CLIENT3_ID, CLIENT_ID)
     receipt = _say(bench, api3, api1, "3to1")
     bench.record("node-1-mirror", bench.cluster.node("node-1", "/player-mirror"))
     _check_named(bench, "client 1 names client 3 after a respawn switch took it from node-1 to node-2", receipt, name3)
@@ -162,7 +164,7 @@ def p2_chat_names(bench) -> None:
     api3 = _transit_leg(bench, api1, "after", "node-3", "node-1", CLIENT3_ID, name3, api3)
     _transit_leg(bench, api1, "leave", "node-1", "node-3", CLIENT2_ID, name2, api2)
     bench.exercised(
-        route="client 1 node-1, client 2 node-2, client 3 node-1 -> respawn preview switch -> node-2; "
+        route="client 1 node-1, client 2 node-2, client 3 node-1 -> pod respawn switch -> node-2; "
         "client 1 handed node-1 -> node-3 -> node-1 -> node-3 with a member lost in transit"
     )
 

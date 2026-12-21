@@ -94,6 +94,17 @@ def _targets(bench, node_id: str) -> list[int]:
     return list(bench.cluster.node(node_id, "/player-mirror").get("clients") or [])
 
 
+def _held_members(bench, node_id: str, receiver: int) -> set[tuple[int, int]]:
+    """An arrival can carry a member from its source without a new broadcast at the target."""
+    status = bench.cluster.node(node_id, "/player-mirror")
+    return {
+        (entry["steamId"], entry["serialId"])
+        for row in status["membersHeld"]
+        if row["client"] == receiver and receiver in status["clients"]
+        for entry in row["members"]
+    }
+
+
 def _mirrored_keys(bench, node_id: str) -> set[tuple[int, int]]:
     """Every (steamId, serialId) this node has installed on its clients.
 
@@ -189,8 +200,11 @@ def p2_prs_01(bench) -> None:
         targets = wait_until(lambda: _targets(bench, "node-2") or None,
                              60, "node-2 to have a client the mirror can install onto")
         bench.check("node-2 has a client to mirror onto", bool(targets), json.dumps(targets))
-        seen_on_2 = wait_until(lambda: key in _mirrored_keys(bench, "node-2") or None,
-                               60, "node-2 to mirror the cluster player onto its own clients")
+        seen_on_2 = wait_until(
+            lambda: key in _held_members(bench, "node-2", CLIENT2_ID) or None,
+            60,
+            "client 2 to hold the remote member after arriving on node-2",
+        )
         bench.check("a node mirrors cluster players that are not its own", bool(seen_on_2))
         # The mirror must not install a player onto their own node's clients - they are already a
         # real member there, and a mirrored duplicate is what T-0178 set out to avoid.
