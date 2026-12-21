@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 
@@ -33,15 +34,6 @@ internal sealed partial class DirectGateway
         _unitControlThread.Start();
     }
 
-    /// <summary>The newest complete pass of node load reports (GET /cluster/partitions: the node's load, sim speed and
-    /// the units' measured cost), for the managed roll's sim speed gate. Null before the first complete pass.</summary>
-    private sealed record NodeReportPass(
-        DateTime At,
-        (string Node, PartitionReport Report)[] Reports
-    );
-
-    private volatile NodeReportPass? _lastNodeReports;
-
     private void UnitControlLoop()
     {
         while (_running)
@@ -73,11 +65,19 @@ internal sealed partial class DirectGateway
             silent
         );
         string? missing = MissingReportPause([.. silent.Select(x => x.Node.Node)]);
-        if (missing == null)
-            _lastNodeReports = new(
-                DateTime.UtcNow,
-                [.. reports.Select(x => (x.Node.Node, x.Report))]
-            );
+        StoreNodeReports(reports, missing == null, now);
+        _regionSnapshot = UnitRegionSnapshot(
+            registry.CharacterUnits(),
+            registry.UnitOwner,
+            client =>
+                _clients.TryGetValue(client, out ClientSession? session)
+                && session.DisconnectReason == null
+                    ? session.IngressRegion
+                    : null,
+            RegionOfNode,
+            client => IgnoredForRegion(client, _costModel),
+            now
+        );
         ReconnectSessionsAwayFromCharacter(served);
         if (registry.MaintenanceId != null)
             return;
@@ -114,6 +114,135 @@ internal sealed partial class DirectGateway
         UnitRegionNoticePass(model, now);
         if (pause == null)
             UnitRegionPass(reports, model, now);
+    }
+
+    /// <summary>SE-2946: the newest complete pass of the unit loop's node reports (GET /cluster/partitions: load, sim
+    /// speed, the units' measured cost), for the managed roll's sim speed gate and the scale-in capacity warning. Null
+    /// before the first complete pass.</summary>
+    private sealed record NodeReportPass(
+        DateTime At,
+        (string Node, PartitionReport Report)[] Reports
+    );
+
+    private volatile NodeReportPass? _lastNodeReports;
+    private readonly Dictionary<string, List<(DateTime At, double Ratio)>> _unitLowRatioRuns = [];
+
+    /// <summary>A sim ratio dip counts once it has lasted this long, as the partition balancer's deployed
+    /// SimRatioSustainSeconds did (SE-1134).</summary>
+    internal const double SimRatioSustainSeconds = 10;
+
+    /// <summary>Keeps a complete pass. Its sim ratios count a dip only once it has lasted
+    /// <see cref="SimRatioSustainSeconds"/>; a partial pass still feeds the runs.</summary>
+    private void StoreNodeReports(
+        (ServedNode Node, PartitionReport Report)[] reports,
+        bool complete,
+        DateTime now
+    )
+    {
+        var sustained = SustainRatios(
+            reports,
+            node => node.Node,
+            _unitLowRatioRuns,
+            SimRatioSustainSeconds,
+            now
+        );
+        if (complete)
+            _lastNodeReports = new(now, [.. sustained.Select(x => (x.Node.Node, x.Report))]);
+    }
+
+    /// <summary>
+    /// SE-1134: the reports with each node's SimulationRatio as the readers should take it. A ratio below 0.98 that
+    /// has lasted less than <paramref name="sustainSeconds"/> reads 1; once it has lasted that long it reads as the
+    /// highest (mildest) ratio of the last sustainSeconds, a lower bound the node really ran under for the whole window.
+    /// One hitch is one or two low samples at a pass a second, a saturated node stays low. A healthy or unusable sample
+    /// ends the run. 0 seconds returns the reports unchanged.
+    /// </summary>
+    internal static (T Node, PartitionReport Report)[] SustainRatios<T>(
+        (T Node, PartitionReport Report)[] reports,
+        Func<T, string> name,
+        Dictionary<string, List<(DateTime At, double Ratio)>> runs,
+        double sustainSeconds,
+        DateTime now
+    )
+    {
+        if (sustainSeconds <= 0)
+        {
+            runs.Clear();
+            return reports;
+        }
+        var sustained = new (T Node, PartitionReport Report)[reports.Length];
+        for (int i = 0; i < reports.Length; i++)
+        {
+            (T node, PartitionReport report) = reports[i];
+            double ratio = report.SimulationRatio;
+            string key = name(node);
+            if (!double.IsFinite(ratio) || ratio <= 0 || ratio >= 0.98)
+            {
+                runs.Remove(key);
+                sustained[i] = reports[i];
+                continue;
+            }
+            if (!runs.TryGetValue(key, out var run))
+                runs[key] = run = [];
+            // A gap in the samples (a silent node, suspended passes) is no evidence the node stayed slow.
+            if (run.Count != 0 && (now - run[^1].At).TotalSeconds > sustainSeconds)
+                run.Clear();
+            run.Add((now, ratio));
+            double effective = 1;
+            if ((now - run[0].At).TotalSeconds >= sustainSeconds)
+            {
+                // The window keeps the sample at or just before its start, so it always spans sustainSeconds.
+                int first = run.FindLastIndex(x => (now - x.At).TotalSeconds >= sustainSeconds);
+                run.RemoveRange(0, first);
+                effective = run.Max(x => x.Ratio);
+            }
+            sustained[i] = (node, report with { SimulationRatio = effective });
+        }
+        return sustained;
+    }
+
+    /// <summary>The newest complete report pass of the unit loop, if at most <paramref name="age"/> old.</summary>
+    private (string Node, PartitionReport Report)[]? NodeReports(TimeSpan age) =>
+        _lastNodeReports is { } pass && DateTime.UtcNow - pass.At <= age ? pass.Reports : null;
+
+    /// <summary>SE-2095: the roll's sim speed gate reads the newest complete report pass. SE-2946 found it waiting for
+    /// a balancer pass that never runs on units, so a managed roll stopped after its first step.</summary>
+    private IReadOnlyDictionary<string, double>? RollSimulationRatios() =>
+        NodeReports(TimeSpan.FromSeconds(30))
+            ?.ToDictionary(x => x.Node, x => x.Report.SimulationRatio);
+
+    /// <summary>SE-2498: the nodes the gate leaves out, as they tick at dormant.hz by design. A node is dormant when no
+    /// client is connected to it and it holds no unit (ClusterRuntime.UpdateDormancy, UnitService.KeepsAwake).</summary>
+    private IReadOnlySet<string>? RollDormantNodes()
+    {
+        if (NodeReports(TimeSpan.FromSeconds(30)) is not { } reports)
+            return null;
+        HashSet<IPEndPoint> backends =
+        [
+            .. _clients
+                .Values.Where(session => session.DisconnectReason == null)
+                .Select(session => session.BackendEndpoint),
+        ];
+        HashSet<string?> busy = [.. _registry!.UnitOccupants().Select(x => x.Node)];
+        Dictionary<string, string?> endpoints = _registry!
+            .Nodes()
+            .ToDictionary(node => node.Node, node => (string?)node.Endpoint);
+        return reports
+            .Select(x => x.Node)
+            .Where(node =>
+                !busy.Contains(node)
+                && !(
+                    endpoints.GetValueOrDefault(node) is { } endpoint
+                    && EndpointParser.TryParse(
+                        endpoint,
+                        DirectTransportConstants.DefaultPort,
+                        out IPEndPoint? backend
+                    )
+                    && backend != null
+                    && backends.Contains(backend)
+                )
+            )
+            .ToHashSet();
     }
 
     /// <summary>
@@ -197,8 +326,21 @@ internal sealed partial class DirectGateway
     /// <paramref name="target"/> (node <c>/cluster/character-send</c>, then the follow's steps, <see cref="CarryBody"/>);
     /// the session follows. False when it is not started now: a follow under way, the pace, or the last try too recent.
     /// </summary>
+    /// <summary>SE-2943: a body alone is not sent while its client is connected but not world-ready.</summary>
+    internal static bool BodySendWaits(bool connected, bool worldReady) => connected && !worldReady;
+
     private bool SendBodyAlone(ulong client, string source, string target, string why)
     {
+        // SE-2943: none starts while a maintenance pause holds (BeginBodyMove).
+        if (_registry?.MaintenanceId != null)
+            return false;
+        // SE-2943: a client still loading the world stays with its body. The source can't hand over its view yet, and
+        // a send then took the body of a player not bound to it, as a logged-off one's, and lost it.
+        if (
+            _clients.TryGetValue(client, out ClientSession? joining)
+            && BodySendWaits(joining.Client != null, joining.WorldReady)
+        )
+            return false;
         DateTime now = DateTime.UtcNow;
         lock (_bodySendAsked)
         {
@@ -239,9 +381,12 @@ internal sealed partial class DirectGateway
         NodeRegistration? source = null;
         // CharacterUnits HoldSendJoin: a join waits from here until the target reports the body.
         registry.CharacterMoveStarted(follow.Client);
+        bool moving = false;
         try
         {
-            source = ControlNode(registry, follow.Source);
+            await BeginBodyMove();
+            moving = true;
+            source = ControlNode(registry, follow.Source, closed: true);
             await PostNode(
                 source,
                 $"character-send?client={follow.Client}&target={Uri.EscapeDataString(follow.Target)}",
@@ -249,9 +394,14 @@ internal sealed partial class DirectGateway
             );
             sent = true;
             (outcome, switchedMs) = await CarryBody(follow, watch, arrived);
-            // The body sat down, died or rides a flip on the source meanwhile: it stays there.
+            // The body sat down, died or rides a flip on the source meanwhile: it stays there. SE-2943: so does one whose
+            // release failed. The send had taken a logged-off body out of the world already, and with nobody to keep it
+            // the body was gone: the client respawned.
             if (outcome == "kept")
+            {
+                await PostNode(source, $"character-keep?client={follow.Client}&alone=true", null);
                 return;
+            }
             Interlocked.Increment(ref _characterFollowsDone);
         }
         catch (Exception failure)
@@ -279,6 +429,8 @@ internal sealed partial class DirectGateway
         }
         finally
         {
+            if (moving)
+                EndBodyMove();
             registry.CharacterMoveEnded(follow.Client, arrived.Value ? follow.Target : null);
             _characterFollows.TryRemove(follow.Client, out _);
             _characterFollowLog.Enqueue(

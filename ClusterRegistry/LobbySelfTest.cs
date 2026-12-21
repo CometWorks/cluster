@@ -317,6 +317,197 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>
+    /// SE-2945: the lobby on units, where nothing lives outside the units. On the node
+    /// (<see cref="ClusterPlugin.LobbyStationRules"/>): a grid of a unit takes the unit path. A grid without one
+    /// waits for the unit pass instead of a partition that never comes. A ghost is another node's grid. The guest-home probe checks a body in a character unit,
+    /// which has no partition. On the Gateway: a guest whose character unit row names a living body joins it once its
+    /// node confirms it, and the probe names the unit the body is aboard. A dead or absent body sends the guest to the
+    /// lobby, a moving one holds the join, and a character home left from the partitions no longer holds it.
+    /// </summary>
+    private static void TestLobbyUnitsOnly()
+    {
+        // The node's paths.
+        Assert(
+            ClusterPlugin.LobbyStationRules.Of(7, false)
+                == ClusterPlugin.LobbyStationRules.Path.Unit
+        );
+        Assert(
+            ClusterPlugin.LobbyStationRules.Of(0, false)
+                == ClusterPlugin.LobbyStationRules.Path.WaitForUnit
+        );
+        Assert(
+            ClusterPlugin.LobbyStationRules.Of(0, true)
+                == ClusterPlugin.LobbyStationRules.Path.Foreign
+        );
+        // Waiting for its unit: located again, a racing move refused, a placed station inspected again.
+        Assert(ClusterPlugin.LobbyStationRules.Waiting("locate").Status == "busy");
+        Assert(ClusterPlugin.LobbyStationRules.Waiting("move").Status == "conflict");
+        Assert(ClusterPlugin.LobbyStationRules.Waiting("inspect").Status == "pending");
+        Assert(ClusterPlugin.LobbyStationRules.Waiting("create").Status == "pending");
+        // The guest-home probe of a body in a character unit checks the body, alone or aboard a unit simulated here.
+        Assert(ClusterPlugin.LobbyStationRules.GuestHomeHold(41, 31, 0, false) == null);
+        Assert(ClusterPlugin.LobbyStationRules.GuestHomeHold(41, 31, 9002, true) == null);
+        Assert(
+            ClusterPlugin.LobbyStationRules.GuestHomeHold(41, 31, 9002, false)?.Status == "pending"
+        );
+        Assert(ClusterPlugin.LobbyStationRules.GuestHomeHold(0, 31, 0, false)?.Status == "invalid");
+
+        string dir = Directory.CreateTempSubdirectory("lobby-units-only-").FullName;
+        TextWriter console = Console.Out;
+        Console.SetOut(TextWriter.Null);
+        try
+        {
+            const long station = 9001,
+                ship = 9002;
+            const ulong guest = 76561190000000077;
+            using var r = new GatewayRegistry(dir, Admission);
+            var authority = r.RegisterNode(
+                Join("wa", "127.0.0.1:" + FreeUdpPort(), Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                }
+            );
+            NodeRegistration Node(string name)
+            {
+                var node = r.RegisterNode(
+                    Join(name, "127.0.0.1:" + FreeUdpPort(), Guid.NewGuid()) with
+                    {
+                        ControlEndpoint = "http://localhost:1",
+                    }
+                );
+                r.Heartbeat(node.Node, node.Epoch);
+                return node;
+            }
+            var a = Node("a");
+            var b = Node("b");
+            // A character home from the partition days, left in the state: partition 22 is gone.
+            const System.Reflection.BindingFlags flags =
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            object state = typeof(GatewayRegistry).GetField("_state", flags)!.GetValue(r)!;
+            var homes =
+                (Dictionary<ulong, CharacterHome>)
+                    state.GetType().GetProperty("CharacterHomes")!.GetValue(state)!;
+            homes[guest + 1] = new CharacterHome(32, 42, 22, b.Node, DateTimeOffset.UtcNow);
+
+            // The lobby: a station alone in its unit on node a.
+            r.CreateUnit(station, a.Node);
+            var op = r.BeginAdminOperation("lobby-set", "units", "admin", "units", null, out _);
+            r.ReserveLobby(op, new(0, station, Position: new(1e7, 0, 0)));
+            var moving = r.MarkLobbyDispatched(r.PendingLobby!);
+            r.SaveUnit(station, a.Node, a.Epoch, 150, DateTime.UtcNow.Ticks, 1, [1]);
+            Assert(
+                r.AcceptLobby(
+                    moving,
+                    a,
+                    new(
+                        "ready",
+                        station,
+                        0,
+                        0,
+                        "Hall",
+                        1e7,
+                        0,
+                        0,
+                        null,
+                        Static: true,
+                        Unit: station,
+                        UnitEpoch: 1,
+                        MoveStamp: 100
+                    )
+                )
+            );
+            var report = new AccessLobbyReport(
+                station,
+                authority.AuthorityGeneration,
+                new(1e7, 2, 0),
+                MoveRevision: 1
+            );
+            foreach (var node in new[] { a, b })
+                r.Heartbeat(node.Node, node.Epoch, liveness: true, accessLobby: report);
+            var lobbyRoute = r.ResolveAccessLobby(guest)!.Value.Route;
+            Assert(lobbyRoute is { Node: "a" });
+
+            // A home in a partition that is gone holds no join with partitions off: the guest goes to the lobby.
+            Assert(
+                r.ResolveAccessLobbyJoin(guest + 1, lobbyRoute, station, _ => throw new Exception())
+                    == (lobbyRoute, false)
+            );
+
+            // The guest's living body stands alone on node b: node b checks it, and the guest joins it there.
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            CharacterUnitReport Body(
+                long at,
+                long carrier = 0,
+                bool dead = false,
+                bool transit = false
+            ) =>
+                new(guest, 31, dead ? 0 : 41, carrier, false, dead, transit, at, 5, 0, 0, 0, false);
+            r.ReportCharacters(b.Node, b.Epoch, [Body(now)]);
+            GuestHomeProbe? asked = null;
+            var join = r.ResolveAccessLobbyJoin(
+                guest,
+                lobbyRoute,
+                station,
+                probe =>
+                {
+                    asked = probe;
+                    return true;
+                }
+            );
+            Assert(join is { AwaitCharacter: true, Route: { Node: "b" } });
+            Assert(
+                asked
+                    is {
+                        Route.Node: "b",
+                        Home: { Entity: 41, Identity: 31, Partition: 0 },
+                        Unit: 0,
+                        UnitEpoch: 0,
+                    }
+            );
+            Assert(asked!.Control == b.ControlEndpoint);
+            // No answer yet holds the join; a body the node finds absent sends the guest to the lobby.
+            Assert(r.ResolveAccessLobbyJoin(guest, lobbyRoute, station, _ => null) == null);
+            Assert(
+                r.ResolveAccessLobbyJoin(guest, lobbyRoute, station, _ => false)
+                    == (lobbyRoute, false)
+            );
+
+            // Aboard a ship's unit node b simulates: the probe names that unit and its epoch.
+            r.CreateUnit(ship, b.Node);
+            r.ReportCharacters(b.Node, b.Epoch, [Body(now + 1, carrier: ship)]);
+            asked = null;
+            Assert(
+                r.ResolveAccessLobbyJoin(
+                    guest,
+                    lobbyRoute,
+                    station,
+                    probe =>
+                    {
+                        asked = probe;
+                        return true;
+                    }
+                )
+                    is { AwaitCharacter: true, Route.Node: "b" }
+            );
+            Assert(asked is { Unit: ship, UnitEpoch: 1 });
+
+            // A body moving with its unit holds the join; a dead one goes to the lobby without a probe.
+            r.ReportCharacters(b.Node, b.Epoch, [Body(now + 2, carrier: ship, transit: true)]);
+            Assert(r.ResolveAccessLobbyJoin(guest, lobbyRoute, station, _ => true) == null);
+            r.ReportCharacters(b.Node, b.Epoch, [Body(now + 3, dead: true)]);
+            Assert(
+                r.ResolveAccessLobbyJoin(guest, lobbyRoute, station, _ => throw new Exception())
+                    == (lobbyRoute, false)
+            );
+        }
+        finally
+        {
+            Console.SetOut(console);
+            Directory.Delete(dir, true);
+        }
+    }
+
     /// <summary>A DirectGateway on <paramref name="registry"/>, for the lobby worker's unit passes.</summary>
     private static DirectGateway LobbyGateway(GatewayRegistry registry)
     {

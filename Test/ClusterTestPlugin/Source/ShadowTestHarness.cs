@@ -42,7 +42,7 @@ public void Main(string argument, UpdateType updateSource) {
 
     public static void Register()
     {
-        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1][&antenna=1][&contract=1][&terminal=1][&safezone=1]
+        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1][&antenna=1][&contract=1][&terminal=1][&safezone=1][&name=] (name: the grid, and its room as name-medbay)
         //   -> {grid, blocks, pcu, medbay, antenna, contract, terminal}
         TestRoutes.Add(
             "POST",
@@ -69,7 +69,16 @@ public void Main(string argument, UpdateType updateSource) {
                     context,
                     200,
                     TestRoutes.OnGameThread(() =>
-                        Spawn(at, owner, rotor, pb, isStatic, medbay, extras)
+                        Spawn(
+                            at,
+                            owner,
+                            rotor,
+                            pb,
+                            isStatic,
+                            medbay,
+                            extras,
+                            TestRoutes.Query(context, "name", "shadow-station")
+                        )
                     )
                 );
             }
@@ -110,7 +119,7 @@ public void Main(string argument, UpdateType updateSource) {
                 );
             }
         );
-        // POST /unit-fault?announce=&ack=&end=&started=&ackDelayMs=&cut=&messageDelayMs=&peerDelayMs=&holdOffer= (SE-2852, SE-2854, SE-2880): drops to make on this node, a held
+        // POST /unit-fault?announce=&ack=&end=&started=&ackDelayMs=&cut=&messageDelayMs=&peerDelayMs=&holdOffer=&resumeHoldMs= (SE-2852, SE-2854, SE-2880, SE-2942): drops to make on this node, a held
         // ack and a cut link to the other nodes; each one given replaces what it was.
         TestRoutes.Add(
             "POST",
@@ -131,6 +140,7 @@ public void Main(string argument, UpdateType updateSource) {
                 Set(context, "messageDelayMs", ref UnitFaults.MessageDelayMs);
                 Set(context, "peerDelayMs", ref UnitFaults.PeerDelayMs);
                 Set(context, "holdOffer", ref UnitFaults.HoldOffer);
+                Set(context, "resumeHoldMs", ref UnitFaults.ResumeHoldMs);
                 TestRoutes.Json(
                     context,
                     200,
@@ -145,6 +155,7 @@ public void Main(string argument, UpdateType updateSource) {
                         messageDelayMs = UnitFaults.MessageDelayMs,
                         peerDelayMs = UnitFaults.PeerDelayMs,
                         holdOffer = UnitFaults.HoldOffer,
+                        resumeHoldMs = UnitFaults.ResumeHoldMs,
                     }
                 );
             }
@@ -429,7 +440,8 @@ public void Main(string argument, UpdateType updateSource) {
         bool withPb = true,
         bool isStatic = true,
         bool medbay = false,
-        Extras extras = null
+        Extras extras = null,
+        string name = "shadow-station"
     )
     {
         extras ??= new Extras(false, false, false);
@@ -444,7 +456,7 @@ public void Main(string argument, UpdateType updateSource) {
             Vector3D.Forward,
             Vector3D.Up
         );
-        builder.DisplayName = "shadow-station";
+        builder.DisplayName = name;
         for (int x = 0; x < 16; x++)
             builder.CubeBlocks.Add(
                 Block<MyObjectBuilder_CubeBlock>("LargeBlockArmorBlock", x, 0, owner)
@@ -493,7 +505,16 @@ public void Main(string argument, UpdateType updateSource) {
             builder.CubeBlocks.Add(pb);
         if (medbay)
             builder.CubeBlocks.Add(
-                Block<MyObjectBuilder_MedicalRoom>("LargeMedicalRoom", 1, 1, owner, "shadow-medbay")
+                Block<MyObjectBuilder_MedicalRoom>(
+                    "LargeMedicalRoom",
+                    1,
+                    1,
+                    owner,
+                    // A named station's room is named after it: the respawn screen lists rooms by name.
+                    name == "shadow-station"
+                        ? "shadow-medbay"
+                        : name + "-medbay"
+                )
             );
         if (rotor)
             builder.CubeBlocks.Add(
@@ -574,6 +595,13 @@ public void Main(string argument, UpdateType updateSource) {
             grid = grid.EntityId,
             blocks = grid.BlocksCount,
             pcu = grid.GetBlocks().Sum(block => block.BlockDefinition.PCU),
+            center = new[]
+            {
+                grid.PositionComp.WorldVolume.Center.X,
+                grid.PositionComp.WorldVolume.Center.Y,
+                grid.PositionComp.WorldVolume.Center.Z,
+            },
+            radius = grid.PositionComp.WorldVolume.Radius,
             medbay = grid.GetFatBlocks<SpaceEngineers.Game.Entities.Blocks.MyMedicalRoom>()
                 .FirstOrDefault()
                 ?.EntityId

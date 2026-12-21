@@ -38,14 +38,15 @@ internal sealed partial class GatewayRegistry
         node.SimulationProgress = now;
     }
 
-    // SE-2830: a regular node with nothing to simulate is not waited for: a hot spare that a rotation restarted just
-    // before the request held every player for its world load. That test read the partition rows, which are gone
-    // (SE-2946), so no regular node is waited for: the known units-only gap of counting the nodes that own units.
+    // SE-2830: a regular node that simulates nothing is not waited for. A hot spare that a rotation restarted just
+    // before the request held every player for its world load. Such a node takes no lost owner's unit until it has
+    // acknowledged (ReassignTarget), so it cannot start simulating behind the barrier.
     internal bool AllPaused()
     {
         lock (_lock)
         {
             DateTimeOffset now = _clock();
+            HashSet<UnitNode> working = WorkingNodes();
             return _maintenanceId != null
                 && WorldAuthorityLive()
                 && _state
@@ -54,7 +55,7 @@ internal sealed partial class GatewayRegistry
                         n.State == NodeState.Active
                             && (n.Serving || n.Spare)
                             && PauseAcknowledged(n, now)
-                        || n.Role == NodeRole.Regular
+                        || n.Role == NodeRole.Regular && !working.Contains(new(n.Node, n.Epoch))
                     );
         }
     }
@@ -63,6 +64,30 @@ internal sealed partial class GatewayRegistry
         _pausedNodes.TryGetValue((node.Node, node.Epoch), out var report)
         && now - report.Seen < _leaseTtl
         && now < node.LeaseExpires;
+
+    /// <summary>SE-2943: the node incarnations that simulate something: a unit they own or are granted, or a living
+    /// body they hold (a body alone moves and is saved in its node's heartbeat). Caller holds _lock.</summary>
+    private HashSet<UnitNode> WorkingNodes()
+    {
+        HashSet<UnitNode> nodes = [];
+        foreach (UnitRow row in _state.Units.Values)
+        {
+            if (!row.Offline)
+                nodes.Add(row.Owner);
+            if (row.Grant != null)
+                nodes.Add(row.Grant.Target);
+        }
+        foreach (CharacterUnitRow body in _state.CharacterUnits.Values)
+            if (!body.Dead && body.Character != 0)
+                nodes.Add(new(body.Node, body.NodeEpoch));
+        return nodes;
+    }
+
+    // A node the barrier does not count takes no unit while the pause holds.
+    private bool UncountedDuringPause(NodeRegistration node) =>
+        _maintenanceId != null
+        && !PauseAcknowledged(node, _clock())
+        && !WorkingNodes().Contains(new(node.Node, node.Epoch));
 }
 
 internal sealed partial class DirectGateway
@@ -129,7 +154,10 @@ internal sealed partial class DirectGateway
             _registry.SetMaintenance(Guid.NewGuid().ToString("N"));
     }
 
-    private bool ReadyToResume() => SwapLinksBack() && _registry!.AllPaused();
+    // SE-2943: a body move's node calls run on a held game thread too (the game's invoke queue runs outside the session
+    // update), so the pause also waits for the moves under way; no new one starts while it holds (BeginBodyMove).
+    private bool ReadyToResume() =>
+        SwapLinksBack() && _registry!.AllPaused() && Volatile.Read(ref _bodyMoves) == 0;
 
     // A timeout cannot authorize play under an absent authority. Failover still runs while we wait.
     private void RecoverPause()

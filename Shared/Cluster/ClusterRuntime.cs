@@ -199,6 +199,7 @@ public static class ClusterRuntime
                 ClusterConfig.GetBool("dormant.enabled")
                 && m_persistence != null
                 && m_persistence.DormantEligible()
+                && !UnitService.KeepsAwake
                 && (
                     Sandbox.Game.Multiplayer.Sync.Clients == null
                     || Sandbox.Game.Multiplayer.Sync.Clients.Count <= 1
@@ -666,6 +667,8 @@ public static class ClusterRuntime
         ReplicationTypeTablePatch.Enabled = true;
         MyMultiplayerServerBaseSeams.ClusterAdjustUpdateTime = vanilla =>
             MyTimeSpan.FromMilliseconds(ClusterMilliseconds(vanilla.Milliseconds));
+        MyMultiplayerServerBaseSeams.ClusterBeforeWorldRequest =
+            RemotePlayerMirrorService.BeforeWorldRequest;
         MySessionSeams.ClusterAdjustElapsedGameTime = session =>
         {
             if (Maintenance.Held == null)
@@ -1078,6 +1081,8 @@ public static class ClusterRuntime
         {
             var beat = Stopwatch.StartNew();
             long posted = 0;
+            // SE-2943: read before the unit and body reports below are sampled (MaintenancePause.Acknowledgment).
+            long hold = Maintenance.Frozen;
             try
             {
                 double clockSend = LocalMilliseconds;
@@ -1090,7 +1095,9 @@ public static class ClusterRuntime
                             Epoch = epoch,
                             Ownerships = Array.Empty<object>(),
                             Liveness = true,
-                            MaintenanceId = Maintenance.Held,
+                            MaintenanceId = Maintenance.Acknowledgment(
+                                IsWorldAuthority || GhostGrids.RegistryWritesSettled
+                            ),
                             MaintenancePulse = Maintenance.Pulse,
                             // SE-2509: the frame too, so the Registry's stall clock reads the game thread from any
                             // heartbeat that gets through. Only the persistence heartbeat carried it, and that one
@@ -1131,6 +1138,7 @@ public static class ClusterRuntime
                     .GetAwaiter()
                     .GetResult();
                 response.EnsureSuccessStatusCode();
+                Maintenance.Answered(hold);
                 // SE-2940: the Registry answers after committing the body saves of this heartbeat.
                 if (!IsWorldAuthority)
                     CharacterUnits.Acknowledge();
@@ -1831,6 +1839,7 @@ public static class ClusterRuntime
         ResearchAuthority.Update();
         PositionRegistryService.Update();
         OfflineUnitService.Update(); // SE-2941: offline units' ledgers, reported by their owners, read by the World Authority
+        OfflineUnitGrids.Update(); // SE-2945: the offline units' grid rows a park didn't report, read from their saves
         NpcCensusService.Update(); // #1354: the cluster-wide NPC census, polled every 5 s
         UnknownOwnerGuard.Update(); // #1365: grids owned by an identity this node does not know, one walk a minute
         // Measurement only, throttled to one walk per 3600 frames. See PhysicsBodyCensus.

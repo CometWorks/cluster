@@ -5,3 +5,5 @@ SpareGateway.cfg Maintenance pass ci
 Idle.cfg Maintenance pass ci
 IdleGateway.cfg Maintenance pass ci
 SpareCut.cfg Maintenance violates:SpareLoadsFirst ci
+LateWrite.cfg Maintenance violates:NoLateWrite ci
+ReassignDuringPause.cfg Maintenance violates:NoMoveBehindBarrier ci

@@ -48,6 +48,17 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   `POST /registry/saves/late` answers `[]` and `GET /registry/character-reaps` answers `[]`. Older nodes poll them;
   there are no partitions, offline partitions or character homes behind them. Every other partition, save,
   handover, claim, grant and character home route is gone.
+- **Offline unit grids** (SE-2945): `GET /registry/units/offline/grids[?owner=<identityId>]` answers
+  `{unknown, grids: [{unit, offlineAt, grid: {id, n, l, s, b, x, y, z, o, m, g, mg, f, p, t, u, sz}}]}`: the grids of
+  the offline units, or those with that big owner, by unit and grid id (name, large, static, blocks, position, big
+  owners, mass, physical and mechanical group, a functional terminal block, a working power source, a registered
+  station, the block-limit usage per builder and the safe zone blocks whose zone was on), without loading anything.
+  The lists of parked ships read from here. The rows hold for one save of the unit: the owner posts them for the save
+  it parks the unit with (`POST /registry/units/offline/grids`, `{unit, stamp, grids}`, `{set}`; refused unless
+  `stamp` is the unit's newest save and it has no rows yet), and a newer save makes them stale. `unknown` counts the
+  offline units without rows; the nodes read them from the save, one unit per node every
+  `offline.gridBackfillSeconds`, with `GET .../grids/missing?after=&limit=` (`[{unit, stamp}]`). Rows read from a save
+  have no m, g, mg, f, p or t: unknown, not false.
 - **Voxel reset occupancy** (SE-1595, SE-2941): `GET /registry/voxel-reset-occupancy` answers
   `{complete, reason, ageSeconds, spheres, remembered, memberless}`. `spheres` are the `[x,y,z,r]` spheres of every
   unit, online where its owner last reported it and offline at its parked sphere, plus a 10 m sphere around each far

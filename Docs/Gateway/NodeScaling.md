@@ -50,8 +50,9 @@ unreadable save) no longer holds it once the drain is forced.
 ## Capacity
 
 A decrease is obeyed. When the measured unit work (sim-µs per second of game thread, `unitsLoadUs` of the nodes'
-reports) spread over the serving nodes that remain exceeds `CLUSTER_SCALE_IN_MAX_THREAD_SHARE` (0.7) of a game thread per node, the answer carries
-a warning with the projected load; nothing is refused.
+reports in the unit loop's last complete report pass) spread over the serving nodes that remain exceeds
+`CLUSTER_SCALE_IN_MAX_THREAD_SHARE` (0.7) of a game thread per node, the answer carries a warning with the projected
+load; nothing is refused.
 
 ## Legacy surface (deprecated)
 

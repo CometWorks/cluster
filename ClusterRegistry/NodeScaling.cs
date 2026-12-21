@@ -317,6 +317,20 @@ internal sealed partial class DirectGateway
             : null;
     }
 
+    /// <summary>The capacity warning for a serving total, from the unit loop's last complete report pass (null before
+    /// the first): the units' measured load (SE-2943).</summary>
+    private string? CapacityWarningFor(int servingTotal)
+    {
+        if (NodeReports(TimeSpan.MaxValue) is not { Length: > 0 } reports)
+            return null;
+        return CapacityWarning(
+            reports.Sum(x => x.Report.UnitsLoadUs),
+            servingTotal,
+            reports.All(x => x.Report.SimLoadSupported),
+            ScaleInMaxThreadShare
+        );
+    }
+
     private static double EnvDouble(string name, double fallback) =>
         double.TryParse(
             Environment.GetEnvironmentVariable(name),
@@ -378,13 +392,15 @@ internal sealed partial class DirectGateway
         // SE-2913: a retiring node that still simulates units waits for them to move or unload (placement unloads its
         // idle ones and grants none to it), up to UnitDrainPatience. Closed earlier, the units froze until their lease
         // ran out: octahedron-ghosts 2026-12-19 22:56Z, local-node-0 closed with units it still owned.
-        // SE-2943: and for the bodies alone on it, which DrainBodiesAlone sends to the node's receiver.
+        // SE-2943: and for the bodies alone on it, which DrainBodiesAlone sends to the node's receiver, and the moves of
+        // bodies off it under way (a flip's follow, a send).
         DrainBodiesAlone(registry, reports, retiring);
         foreach (string node in retiring)
         {
             int units =
                 registry.Units().Count(row => !row.Offline && row.Owner.Node == node)
-                + BodiesAloneOn(registry, node).Length;
+                + BodiesAloneOn(registry, node).Length
+                + BodyMovesFrom(registry, node);
             if (units == 0)
             {
                 _retiringUnitsSince.Remove(node);
@@ -407,9 +423,16 @@ internal sealed partial class DirectGateway
             {
                 NodeRegistration row = registry.Nodes().First(x => x.Node == node);
                 // SE-1448: a world-ready client still on the node switches to the node's receiver instead of letting the
-                // kill disconnect it.
+                // kill disconnect it. SE-2943: the receiver its units and bodies went to; a client with a living body
+                // there stays with it (StaysWithBody).
                 if (
-                    registry.PreferredDrainReceiver(node) is { } receiver
+                    DrainReceiver(
+                        registry,
+                        node,
+                        reports.Select(x => x.Node.Node).ToHashSet(),
+                        retiring
+                    )
+                        is { } receiver
                     && registry.Nodes().FirstOrDefault(x => x.Node == receiver)
                         is { Endpoint: not null } target
                 )

@@ -252,7 +252,7 @@ internal static partial class AdminMenuService
                     grid.Name
                 )
                 {
-                    Node = OfflineTag,
+                    Node = OfflineNode(grid),
                 }),
             step
         );
@@ -322,7 +322,7 @@ internal static partial class AdminMenuService
         pick == null || pick.Node == Node
             ? null
             : FormattableString.Invariant(
-                $"Cycle Objects: {pick.Name} [{pick.Node}], value {pick.Value:0.##}, at {pick.X:0} {pick.Y:0} {pick.Z:0}"
+                $"Cycle Objects: {pick.Name} [{(OfflineUnitService.IsUnitOrigin(pick.Node) ? OfflineTag : pick.Node)}], value {pick.Value:0.##}, at {pick.X:0} {pick.Y:0} {pick.Z:0}"
             );
 
     // ---- players' distance -------------------------------------------------------------------------------------------

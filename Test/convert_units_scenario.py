@@ -41,6 +41,14 @@ to-units`` (a dry run first, then the real one) and ``--convert-units apply``. C
 - the cluster starts on it warm (the stop marker names every unit), every station and the lounge are offline unit
   rows, no node holds them, and a load names node-2, which builds both grids of the rotor station and runs its
   programmable block on from the count it stopped with.
+- SE-2945: the partitions go offline before the stop, so their grids have offline rows. Apply writes the grid list of
+  every unit whose grids those rows or a format 1 unit's list know, and only of those: the format 1 unit a node parked
+  reported its list, so it keeps one for its newer save; the held unit's node never parked it, so it has none and is
+  left to the nodes' backfill. The lists are in registry.db before the cluster starts, so no backfill wrote them, and
+  the started Registry serves them;
+- SE-2945, on units alone: a lobby station made from a blueprint is placed alone in a unit of its own and confirmed,
+  then moved to another site and confirmed again, in the same unit, with no partition in the logs; a node's admin-menu
+  self-test section passes.
 
 Prints a line per check and PASS or FAIL.
 """
@@ -56,11 +64,14 @@ import sqlite3
 import subprocess
 import sys
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 import bench as bench_module
 from cluster import wait_until
+from scenarios_offline import _put_config
+from unit_lifecycle_scenario import LOBBY_BLUEPRINT
 
 N1, N2 = "node-1", "node-2"
 #: The folders of a release package that the source phase takes from CONVERT_SOURCE_BUILD.
@@ -219,6 +230,77 @@ def row(bench, grid: int) -> dict | None:
     )
 
 
+def admin(bench, path: str, method: str = "GET", body=None):
+    """The Gateway admin contract (/admin/v1); the answer's data."""
+    headers = {"Idempotency-Key": str(uuid.uuid4())} if method != "GET" else None
+    answer = bench.cluster._request(
+        method,
+        "/admin/v1" + path,
+        bench.cluster.config.gateway_control,
+        60,
+        body=body,
+        headers=headers,
+    )
+    return answer.get("data", answer) if isinstance(answer, dict) else answer
+
+
+def lobby_set(bench, body: dict, label: str) -> dict:
+    """PUT /lobby and wait past the Gateway's 5 minute placement limit for the operation to end."""
+    started = admin(bench, "/lobby", "PUT", body)
+    return wait_until(
+        lambda: (o := admin(bench, "/operations/" + started["operationId"]))["state"]
+        != "Running"
+        and o,
+        330,
+        label,
+    )
+
+
+def lobby_units_only(bench) -> None:
+    """SE-2945: a lobby made from a blueprint is a unit of its own, and a move keeps it one."""
+    revision = int(admin(bench, "/lobby").get("revision") or 0)
+    created = lobby_set(
+        bench,
+        {"expectedRevision": revision, "blueprintXml": LOBBY_BLUEPRINT},
+        "lobby: the blueprint station is placed",
+    )
+    lobby = admin(bench, "/lobby")
+    anchor = lobby.get("anchor") or {}
+    grid = int(anchor.get("gridId") or 0)
+    placed = row(bench, grid) if grid else None
+    bench.check(
+        "a lobby made from a blueprint is placed alone in a unit of its own, owned by its node",
+        created.get("state") == "Succeeded"
+        and (created.get("result") or {}).get("partition") == "0"
+        and anchor.get("unit") == grid
+        and lobby.get("state") == "assigned"
+        and placed is not None
+        and not placed["Offline"]
+        and placed["Owner"]["Node"] == lobby.get("owner"),
+        json.dumps({"operation": created, "lobby": lobby, "row": placed})[:800],
+    )
+    if not grid:
+        return
+    # 200 km further out along x: clear of the converted world, which sits within a few km of the origin
+    to = {axis: float(anchor["position"][axis]) for axis in "xyz"}
+    to["x"] += 200_000 if to["x"] >= 0 else -200_000
+    moved = lobby_set(
+        bench,
+        {"expectedRevision": lobby["revision"], "gridId": grid, "position": to},
+        "lobby: the station is moved",
+    )
+    lobby = admin(bench, "/lobby")
+    anchor = lobby.get("anchor") or {}
+    bench.check(
+        "the lobby station moves to the new site and stays its unit",
+        moved.get("state") == "Succeeded"
+        and anchor.get("unit") == grid
+        and abs(float((moved.get("result") or {}).get("x", "nan")) - to["x"]) <= 1
+        and lobby.get("state") == "assigned",
+        json.dumps({"operation": moved, "lobby": lobby})[:800],
+    )
+
+
 def registry_counts(registry) -> dict:
     db = sqlite3.connect(f"file:{registry / 'registry.db'}?mode=ro", uri=True)
 
@@ -243,6 +325,37 @@ def registry_counts(registry) -> dict:
         }
     finally:
         db.close()
+
+
+def grid_lists(registry) -> tuple[dict, dict, dict]:
+    """SE-2945: the offline partitions' grid ids, the units' grid lists and their saves' stamps."""
+    db = sqlite3.connect(f"file:{registry / 'registry.db'}?mode=ro", uri=True)
+    try:
+        found = db.execute("select v from state where k='OfflinePartitions'").fetchone()
+        offline = {
+            int(k): [g["id"] for g in (row.get("Grids") or [])]
+            for k, row in (json.loads(found[0]) if found else {}).items()
+        }
+        lists = {
+            int(k): json.loads(v)
+            for k, v in db.execute("select k, v from UnitGridRows").fetchall()
+        }
+        stamps = {
+            int(k): json.loads(v)["Stamp"]
+            for k, v in db.execute("select k, v from UnitSaves").fetchall()
+        }
+        return offline, lists, stamps
+    finally:
+        db.close()
+
+
+def current_lists(lists: dict, stamps: dict) -> dict[int, list[int]]:
+    """The grid ids of the lists that hold for their unit's newest save."""
+    return {
+        unit: sorted(g["id"] for g in row["Grids"])
+        for unit, row in lists.items()
+        if stamps.get(unit) == row["Stamp"]
+    }
 
 
 def stamp_format_1(registry) -> None:
@@ -371,6 +484,18 @@ def scenario(bench) -> None:
             "apart": apart,
         },
     )
+    # SE-2945: node-2's partitions go offline, their grids in the offers: the converter lists their units.
+    _put_config(
+        bench, N2, {"offline.graceSeconds": "0", "offline.minOnlineSeconds": "0"}
+    )
+    wait_until(
+        lambda: any(
+            r["grid"]["id"] == plain
+            for r in bench.cluster.get("/registry/partitions/offline/grids")["grids"]
+        ),
+        240,
+        "the plain station's partition goes offline",
+    )
     time.sleep(3)
     before = runs(station(bench, N1, rotor))
     bench.check(
@@ -415,6 +540,35 @@ def scenario(bench) -> None:
         json.loads(line) for line in (work / "out/units.jsonl").read_text().splitlines()
     ]
     units = {line["unit"]: line for line in lines}
+    # No grid is lost or doubled, by ids: every grid the saves and the format 1 units held is in exactly one unit, and
+    # so is every grid the scenario made.
+    result = json.loads((work / "out/result.json").read_text())
+    kept = [
+        json.loads(line)
+        for line in (work / "out/boxes.jsonl").read_text().splitlines()
+        if line
+    ]
+    out_ids = [g for u in lines for g in u["grids"]] + [
+        g for u in kept for g in u["grids"]
+    ]
+    saved_ids = {g for save in result["saves"] for g in save["grids"]}
+    made = {rotor, plain, lounge, old, held, pad, landed, apart}
+    bench.check(
+        "grid ids: the grids read are the grids in the units, each once, the scenario's own among them",
+        len(out_ids) == len(set(out_ids)) == result["counts"]["gridsRead"]
+        and saved_ids <= set(out_ids)
+        and made <= set(out_ids)
+        and not result["problems"],
+        json.dumps(
+            {
+                "out": len(out_ids),
+                "distinct": len(set(out_ids)),
+                "read": result["counts"].get("gridsRead"),
+                "savedNotOut": sorted(saved_ids - set(out_ids)),
+                "madeNotOut": sorted(made - set(out_ids)),
+            }
+        ),
+    )
     characters = {
         c["Entity"]: c
         for c in map(
@@ -490,6 +644,11 @@ def scenario(bench) -> None:
         and len(units[old]["members"]) == 2,
         json.dumps(units.get(old, {}).get("members")),
     )
+    offline_grids, old_lists, old_stamps = grid_lists(registry)
+    known = {g for grids in offline_grids.values() for g in grids} | {
+        g for grids in current_lists(old_lists, old_stamps).values() for g in grids
+    }
+    listable = {u for u, line in units.items() if set(line["grids"]) <= known}
     done = tool(
         bench,
         ["--convert-units", "apply", str(registry), str(work / "out")],
@@ -497,6 +656,41 @@ def scenario(bench) -> None:
     )
     bench.check(
         "apply", done.returncode == 0, done.stdout.strip() + done.stderr.strip()
+    )
+    _, new_lists, new_stamps = grid_lists(registry)
+    lists = current_lists(new_lists, new_stamps)
+    printed = re.search(r"(\d+)/(\d+) with grid lists", done.stdout)
+    bench.check(
+        "SE-2945: apply writes the grid list of every unit whose grids the offline rows or a format 1 list know, and of"
+        " no other unit: the plain station's and the parked format 1 unit's among them, the held unit's not",
+        {plain, old} <= listable
+        and held not in listable
+        and all(lists.get(u) == sorted(units[u]["grids"]) for u in listable)
+        and not any(u in lists for u in set(units) - listable)
+        and printed is not None
+        and int(printed[1]) == len(listable)
+        and int(printed[2]) == len(units),
+        json.dumps(
+            {
+                "offlinePartitions": len(offline_grids),
+                "listable": sorted(listable),
+                "listed": sorted(u for u in lists if u in units),
+                "unlisted": sorted(set(units) - listable),
+                "printed": printed[0] if printed else None,
+            }
+        ),
+    )
+    early = tool(
+        bench,
+        ["--convert-units", "cleanup", str(registry), str(work / "cleanup-early.json")],
+        "registry",
+    )
+    bench.check(
+        "the cleanup of the partition save files waits: the converted cluster has not run yet (the rollback window)",
+        early.returncode == 0
+        and "not yet" in early.stdout
+        and json.loads((work / "cleanup-early.json").read_text())["files"] == [],
+        early.stdout.strip()[-300:],
     )
     bench.check(
         "the unit simulated at the stop is parked",
@@ -647,6 +841,27 @@ def scenario(bench) -> None:
 
     bench.cluster.start()
     bench.cluster.wait_ready(serving=True)
+    # The converter's lists, served at once: a node's backfill posts no list for a unit that has one.
+    served = bench.cluster.get("/registry/units/offline/grids")
+    by_unit: dict[int, list[int]] = {}
+    for r in served["grids"]:
+        by_unit.setdefault(r["unit"], []).append(r["grid"]["id"])
+    offline_units = [
+        r["Unit"] for r in bench.cluster.get("/registry/units") if r["Offline"]
+    ]
+    bench.check(
+        "SE-2945: the started Registry lists every grid of the converted units with lists, each naming its unit; the"
+        " others are counted unknown",
+        all(sorted(by_unit.get(u, [])) == sorted(units[u]["grids"]) for u in listable)
+        and served["unknown"] <= len(offline_units) - len(listable),
+        json.dumps(
+            {
+                "unknown": served["unknown"],
+                "offlineUnits": len(offline_units),
+                "listed": {u: by_unit.get(u) for u in sorted(listable)},
+            }
+        ),
+    )
     lifecycle = bench.cluster.get("/registry/status").get("lifecycle") or {}
     named = {
         u["Unit"] for u in (lifecycle.get("LastShutdown") or {}).get("Units") or []
@@ -739,8 +954,20 @@ def scenario(bench) -> None:
         "the station runs on node-2",
     )
     bench.check("simulated again", later > resumed, f"{resumed} -> {later}")
-    # No join goes looking for a partition a character home named.
-    stale = ("character home partition", "is routed to client")
+    # SE-2945's admin menu rules on a node of the converted world (Shared/Cluster/ClusterSelfTest.AdminMenu.cs).
+    try:
+        selftest = node(bench, N1, "/self-test?section=admin-menu")
+    except Exception as failure:  # a failing section answers an error
+        selftest = {"error": str(failure)[:600]}
+    bench.check(
+        "node self-test admin-menu",
+        selftest.get("ok") is True and selftest.get("ran") == ["admin-menu"],
+        json.dumps(selftest)[:600],
+    )
+    lobby_units_only(bench)
+    # No join goes looking for a partition a character home named, and no node logs a refused partition (SE-2943's
+    # PARTITIONS OFF lines, gone with the partition code since SE-2946).
+    stale = ("PARTITIONS OFF", "character home partition", "is routed to client")
     refused = {
         path.name: n
         for path in sorted(
@@ -755,6 +982,58 @@ def scenario(bench) -> None:
         "no stale home partition or route pin line in the Gateway's or any node's log",
         not refused,
         json.dumps(refused),
+    )
+
+    # The cleanup after the converted cluster has served on units and stopped cleanly: every archived partition save
+    # file goes, nothing else.
+    bench.check(
+        "the converted cluster stops cleanly", bench.cluster.stop(grace=120), "stop"
+    )
+
+    def saves_on_disk() -> dict[str, int]:
+        return {
+            str(f): f.stat().st_size
+            for f in bench.run_root.glob("**/cluster/saves/P-*/g*-s*.mps")
+        }
+
+    before_files = saves_on_disk()
+    cleanup = tool(
+        bench,
+        [
+            "--convert-units",
+            "cleanup",
+            str(registry),
+            str(work / "cleanup.json"),
+            "--min-hours",
+            "0",
+            "--delete",
+        ],
+        "registry",
+    )
+    listed = json.loads((work / "cleanup.json").read_text())["files"]
+    after_files = saves_on_disk()
+    gone = set(before_files) - set(after_files)
+    again = tool(
+        bench,
+        ["--convert-units", "cleanup", str(registry), str(work / "cleanup-again.json")],
+        "registry",
+    )
+    sizes = {
+        "before": [len(before_files), sum(before_files.values())],
+        "after": [len(after_files), sum(after_files.values())],
+        "listed": len(listed),
+    }
+    bench.record("cleanup", sizes)
+    bench.check(
+        "cleanup: the listed partition save files are deleted, no other file, and a second cleanup has nothing to do",
+        cleanup.returncode == 0
+        and len(listed) > 0
+        and gone == {f for f in listed if f in before_files}
+        and not any(f in after_files for f in listed)
+        and not any(Path(f).exists() for f in listed)
+        and again.returncode == 0
+        and "cleaned already" in again.stdout,
+        json.dumps({**sizes, "stdout": cleanup.stdout.strip()[-300:]}),
     )
 
 

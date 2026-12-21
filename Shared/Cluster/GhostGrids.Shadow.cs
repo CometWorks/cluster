@@ -986,7 +986,7 @@ internal static partial class GhostGrids
         bool periodic = periodicEpoch != 0;
         // SE-2939: the loose entities the unit adopted follow its grids in the body; grids= counts every entity.
         int entities = builders.Length + (loose?.Length ?? 0);
-        Task.Run(() =>
+        RegistryWrite(() =>
         {
             bool kept = false;
             try
@@ -1094,6 +1094,31 @@ internal static partial class GhostGrids
                 if (periodic)
                     Interlocked.Decrement(ref m_periodicSaves);
                 done?.Invoke(kept);
+            }
+        });
+    }
+
+    private static int m_registryWrites;
+
+    /// <summary>SE-2943: no unit save, regroup, far riders report or load of this node is on its way to the Registry. A
+    /// maintenance pause is acknowledged only then (MaintenancePause.Acknowledgment): one sent just before the game
+    /// thread held would land in the Registry after the node reported the pause.</summary>
+    internal static bool RegistryWritesSettled => Volatile.Read(ref m_registryWrites) == 0;
+
+    /// <summary>SE-2943: runs a Registry write off the calling thread, counted in <see cref="RegistryWritesSettled"/>
+    /// from the call on.</summary>
+    internal static void RegistryWrite(Action write)
+    {
+        Interlocked.Increment(ref m_registryWrites);
+        Task.Run(() =>
+        {
+            try
+            {
+                write();
+            }
+            finally
+            {
+                Interlocked.Decrement(ref m_registryWrites);
             }
         });
     }

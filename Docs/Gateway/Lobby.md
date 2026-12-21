@@ -52,7 +52,12 @@ Administrators type `!lobby` to go to the guest landing at the lobby station's w
 
 ### Players waiting for whitelist authorization
 
-A serving station with an enabled lobby zone and a [landing](#guest-landing) admits guests automatically. They can walk, use blocks and chat inside the zone. A guest who crosses the boundary returns to the lobby, including a rider who leaves aboard a grid. Teleporter departures and normal respawn destinations are locked until the Gateway receives an access grant. When a guest has a recorded character home, the Gateway asks its current owner to check for a living body, including a pilot in a cockpit. A confirmed body rejoins on its owner and can then move to the lobby. If the owner confirms the body is gone, the guest joins the station owner. While the partition is loading or moving, the join waits. A changed home or owner requires a fresh check.
+A serving station with an enabled lobby zone and a [landing](#guest-landing) admits guests automatically. They can walk, use blocks and chat inside the zone. A guest who crosses the boundary returns to the lobby, including a rider who leaves aboard a grid. Teleporter departures and normal respawn destinations are locked until the Gateway receives an access grant. When a guest has a body, the Gateway asks the node that holds it to check that the body lives, including a pilot in a cockpit. A confirmed body rejoins on its node and can then move to the lobby. If the node confirms the body is gone, the guest joins the station owner. A changed body, owner or report requires a fresh check.
+
+Where the body is depends on the world:
+
+- **Character unit row** (SE-2940, every world of units). The row names the body: the Gateway asks the node that holds a body alone, or the node that simulates the unit the body is aboard. That node checks the body only while it simulates that unit at the row's unit epoch with no handover. A dead player has no body to check and joins the lobby at once. While the body moves with its unit, is moved alone or is loaded from its save, the join waits. A body that no serving node holds and that has no save is gone, and the guest joins the lobby.
+- **Character home** (a partition world without a row). The Gateway asks the current owner of the home's partition. While the partition is loading or moving, the join waits. With partitions off (`partitions.enabled` false) a character home or partition placement left from before names nothing and is ignored.
 
 Update the Gateway and game nodes together. When MagnetarMod pads are installed, the node checks that the mod supports the server-side departure veto. A missing station, incompatible node or unavailable character owner leaves the join waiting at the Gateway. The access policy's `kickDelaySeconds` sets the timeout. The Gateway rechecks lobby readiness and authorization during the wait.
 
@@ -137,7 +142,7 @@ The read response uses the admin envelope with `revision`, nullable `anchor` (gr
 
 The request carries only the grid ID. The Gateway asks every serving regular node whether it owns that grid. For a grid of a unit, the node that simulates the unit answers with the unit and its unit epoch, and the Gateway accepts it when the unit's row names that node at that epoch with no handover or unload pending. For a partition member, it accepts the node the registry also records as the owner of that partition generation.
 
-- Online: the owning unit or partition must be stable. While it is being handed over, claimed or taken offline, the Gateway retries every 2 seconds for up to 5 minutes, then fails with `owner_unavailable`.
+- Online: the owning unit must be stable. While it is being handed over or taken offline, or while the grid waits for its unit (just created or split off), the Gateway retries every 2 seconds for up to 5 minutes, then fails with `owner_unavailable`.
 - Offline: a grid of an offline unit fails with `grid_offline`, which names the unit. Bring it online (for example by visiting it) and try again. The Registry keeps no grid list of a unit, so it knows the unit named after the grid (a unit takes the lowest ID of its grids), the lobby station's own unit and any unit with a respawn block on the grid. For any other grid of an offline unit the message of `grid_not_found` says to load that unit first.
 - Unknown: when every online unit has a serving owner and none holds the grid, the operation fails with `grid_not_found`. While a unit is being handed over or a node does not answer, the Gateway keeps looking until the timeout.
 
@@ -161,7 +166,9 @@ The same unit geometry gives the same list. The candidate cube does not depend o
 
 The Gateway dispatches placement once per operation. A station outside the units stays pending (SE-2945).
 
-For a unit station, the node reports it ready once it simulates the unit with no handover in progress and the station is the only grid of its unit. Its reply carries the stamp it took when it placed the station. The Gateway accepts the reply once the unit's newest save in the Registry is newer than that stamp, so a restart brings the station back at its new site. Nothing forces that save: the node's next periodic unit save writes it, within `unit.saveSeconds` (120 s by default) of the move. With `unit.saveSeconds` set to 0 a unit station is never confirmed. A node makes a new grid a unit itself (SE-2939).
+A station the node creates from a blueprint is added to the world as every new grid is, and the node's unit pass (SE-2939) makes it a unit of its own within `unit.lifecycleMs`. Until then the node answers that the station waits for its unit. A grid outside every unit that a lobby request finds, for example a station an older node build created, is handed to the unit pass the same way (SE-2945). Nothing of the lobby lives outside the units.
+
+For a unit station, the node reports it ready once it simulates the unit with no handover in progress and the station is the only grid of its unit. Its reply carries the stamp it took when it placed the station. The Gateway accepts the reply once the unit's newest save in the Registry is newer than that stamp, so a restart brings the station back at its new site. Nothing forces that save: the node's next periodic unit save writes it, within `unit.saveSeconds` (120 s by default) of the move. With `unit.saveSeconds` set to 0 a unit station is never confirmed.
 
 If confirmation expires after dispatch, inspect the grid ID in the operation error before trying again. A move may already have taken place.
 

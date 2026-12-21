@@ -663,6 +663,9 @@ internal static partial class GhostGrids
             {
                 Log("auto-save of unit " + unit + " unreadable: " + exception.Message);
             }
+            // SE-2942 test fault: the load is held here, between the credit and the build.
+            if (Volatile.Read(ref UnitFaults.ResumeHoldMs) is > 0 and int hold)
+                Thread.Sleep(hold);
             Post(() =>
             {
                 Resuming.Remove(unit);
@@ -747,7 +750,7 @@ internal static partial class GhostGrids
     }
 
     /// <summary>The Registry's auto-save of the unit; (null, 0) when it has none.</summary>
-    private static (
+    internal static (
         MyObjectBuilder_CubeGrid[] Builders,
         long Stamp,
         byte[] Profiles,
@@ -1140,6 +1143,10 @@ internal static class UnitFaults
 
     /// <summary>SE-2880: a parked owner holds its offer back (1): the test kills it between the park and the offer.</summary>
     internal static int HoldOffer;
+
+    /// <summary>SE-2942: a resume waits this long before it builds the unit's grids: the test kills or flips the node
+    /// during the load.</summary>
+    internal static int ResumeHoldMs;
 
     /// <summary>Benches (SE-2854): one way delay of the node link for the flip, shadow and hit messages, slept before
     /// the request and again before its answer is read.</summary>

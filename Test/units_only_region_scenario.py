@@ -19,13 +19,16 @@ Cases, in this order, each ending with a ``CASE <name>: PASS|FAIL`` line:
 - ``rotate``: the ship, client 2's body and two stations end on one far node, which is recycled. The ship with
   client 1 and the stations are granted to the drain's receiver, a far node, client 2's body is sent there
   (``character_send``), and the recycled node closes.
-- ``nodekill``: once the recycle's replacement serves, the receiver is SIGKILLed. The Registry gives its units to
-  another far node, which loads them from their saves, and both clients join again.
+- ``nodekill``: once the recycle's replacement serves, the far host gets a warm spare (node control, spares 1) and
+  the ship's node is SIGKILLed. The Registry gives its units to their previous owner while it lives, else to another
+  far node, which loads them from their saves, and both clients join again. The spare replaces the dead node at once
+  (SE-2943: the promotion was keyed on lost partitions), the host's serving count is back, and a new spare starts.
 - ``linkcut``: the region link is cut for less than the hold window: no far unit changes owner. Then it is cut past
   the window: the far nodes are declared Dead and their units go to the home node. After the return no unit is
   simulated twice, and client 1 joins again through the main relay.
 
-Knobs: ``SE2943_CASES`` (default ``region,rotate,nodekill,linkcut``), ``SE2943_SHORT_CUT_S`` (default 30).
+Knobs: ``SE2943_CASES`` (default ``region,rotate,nodekill,linkcut``), ``SE2943_SHORT_CUT_S`` (default 30),
+``SE2943_NODEKILL_SPARE`` (default 1; 0 runs the node kill without a spare).
 """
 
 from __future__ import annotations
@@ -54,6 +57,9 @@ CONFIG = {
     "flip.leadMs": "300",
     # Nothing unloads while the run goes on: a station without a player near would otherwise.
     "unit.idleSeconds": "3600",
+    # A join waits this long for a lost node's body alone before it falls back to the default backend. A body aboard
+    # a unit waits for the unit's next owner however long that takes (r8: at 10 s client 1 fell back to the home node,
+    # whose ghost player then force-reconnected it for 10 min).
     "character.lostNodeSeconds": "10",
     # A respawn at the ship's medical room holds the ship on the respawn node like a pin for 90 s: a client that joins
     # without a body respawns aboard.
@@ -77,6 +83,7 @@ class Run:
         self.config = load()
         self.far_relay = multiregion.region_listen()
         self.ship = 0
+        self.alone_body = 0
         self.stations: list[int] = []
         self.timings: dict = {}
         self.cases: dict = {}
@@ -117,10 +124,41 @@ class Run:
         rows = _try(self.bench.cluster.node, node, "/units", timeout=10)
         return {r["unit"] for r in rows or [] if r.get("role") == "sim"}
 
+    def log_counts(self, text: str) -> dict[str, int]:
+        """Lines holding ``text`` per log of the run root: the Gateway's and every node's, the remote ones
+        mirrored."""
+        if self.bench.log_mirror is not None:
+            self.bench.log_mirror.sync()
+        counts: dict[str, int] = {}
+        for path in sorted(self.bench.run_root.glob("*.log*")):
+            name = path.name.split(".log")[0]
+            content = path.read_text(errors="replace")
+            counts[name] = counts.get(name, 0) + sum(text in line for line in content.splitlines())
+        for path in sorted(self.bench.run_root.glob("node-*-data/SpaceEngineersDedicated_*.log")):
+            name = path.parent.name.removesuffix("-data") + " (game log)"
+            content = path.read_text(errors="replace")
+            counts[name] = counts.get(name, 0) + sum(text in line for line in content.splitlines())
+        return counts
+
     def snapshot(self, name: str) -> None:
         self.bench.record(name, {"units": self.units(), "rows": (_try(self.bench.cluster.get, "/registry/character-units")
                                                                  or {}).get("rows"),
                                  "hosts": self.hosts(), "states": self.states()})
+
+    def control_nodes(self) -> list[dict]:
+        return (_try(self.bench.cluster.node_control) or {}).get("nodes") or []
+
+    @staticmethod
+    def operator_state(node: dict) -> str:
+        state = node.get("state")
+        names = ["Starting", "Serving", "Spare", "Draining", "Stopping", "Failed"]
+        return names[state] if isinstance(state, int) and 0 <= state < len(names) else str(state)
+
+    def capacity(self, host: str | None) -> dict:
+        """The host's serving and spare nodes as node control counts them (actual)."""
+        view = _try(self.bench.cluster.node_control) or {}
+        row = next((h for h in view.get("hosts") or [] if h.get("host") == host), {})
+        return {"serving": (row.get("serving") or {}).get("actual"), "spares": (row.get("spares") or {}).get("actual")}
 
     def node_of_body(self, client: int) -> str | None:
         row = self.row(client)
@@ -167,6 +205,7 @@ def setup(run: Run) -> bool:
     bench.wait_spawned(ALONE_CLIENT)
     here = next((n for n in ("node-1", *homes) if run.character(n, ALONE_CLIENT)), "node-1")
     body = run.character(here, ALONE_CLIENT)
+    run.alone_body = body
     bench.cluster.node(here, f"/test-position?entity={body}&relativeTo={body}&x=3000", "POST")
     seated = _try(wait_until, lambda: run.row(SHIP_CLIENT).get("Carrier"), 60, "client 1's row names its ship")
     bench.record("setup-before-logoff", {"cockpit": cockpit, "rows": (_try(bench.cluster.get, "/registry/character-units")
@@ -231,8 +270,18 @@ def case_region(run: Run) -> None:
                 json.dumps(bench.living_character(SHIP_CLIENT))[:200])
 
     # Client 2: its body alone, 10 km from everything.
+    dead_before = len(_lines(bench, "gateway", rf"Character unit of client {ALONE_CLIENT}: dead"))
     run.join(ALONE_CLIENT, run.far_relay)
     first2 = wait_until(lambda: run.node_of_body(ALONE_CLIENT), 120, "client 2's body on a node")
+    joined = run.row(ALONE_CLIENT)
+    died = _lines(bench, "gateway", rf"Character unit of client {ALONE_CLIENT}: dead")[dead_before:]
+    found = {"setupBody": run.alone_body, "row": joined, "deadLines": died,
+             # A loading client's node may report it dead for a heartbeat before the body binds (r9): the same body
+             # after that is still its own body, not a respawn.
+             "foundBody": joined.get("Character") == run.alone_body and not joined.get("Dead")}
+    bench.record("region-client2-body", found)
+    print(f"INFO client 2 (logged off) {'found its body' if found['foundBody'] else 'did not find its body'}: "
+          + json.dumps(found)[:300], flush=True)
     body = run.character(first2, ALONE_CLIENT)
     bench.cluster.node(first2, f"/test-position?entity={body}&relativeTo={body}&x=10000", "POST")
     asked = time.time()
@@ -316,9 +365,28 @@ def case_nodekill(run: Run) -> None:
     others = _try(wait_until, lambda: [n for n in run.active(run.region(node)) if n != node], 300,
                   f"another live node in {node}'s region") or []
     node = run.owner(run.ship)
-    units = [u for u, r in run.units().items() if not r.get("Offline") and (r.get("Owner") or {}).get("Node") == node]
+    host = run.hosts().get(node)
+    # SE-2943: a warm spare on the host, which a dead node of units must promote (the promotion was keyed on lost
+    # partitions). SE2943_NODEKILL_SPARE=0 leaves it out.
+    spare = None
+    if os.environ.get("SE2943_NODEKILL_SPARE", "1") == "1" and host:
+        bench.record("nodekill-spare-set", _try(bench.cluster.nodes_set, host, spares=1,
+                                                reason="SE-2943: a spare for the node kill"))
+        spare = _try(wait_until, lambda: next((n["node"] for n in run.control_nodes() if n.get("host") == host
+                                               and run.operator_state(n) == "Spare"
+                                               and run.states().get(n["node"]) in ("Active", "0")), None),
+                     600, f"a warm spare on {host}")
+    capacity_before = run.capacity(host)
+    unit_rows = run.units()
+    units = [u for u, r in unit_rows.items() if not r.get("Offline") and (r.get("Owner") or {}).get("Node") == node]
+    previous = {u: (unit_rows[u].get("Previous") or {}).get("Node") for u in units}
     time.sleep(8)  # every unit has a save of its current state (unit.saveSeconds 5)
     run.snapshot("nodekill-before")
+    fallback = rf"Client {SHIP_CLIENT} character .*falls back to the default backend"
+    rescue = rf"Force reconnect client {SHIP_CLIENT}: control-liveness-reconnect"
+    fallback_before, rescue_before = len(_lines(bench, "gateway", fallback)), len(_lines(bench, "gateway", rescue))
+    alarm = "ALARM control_liveness_failed"
+    alarms_before = sum(run.log_counts(alarm).values())
     killed = multiregion.signal_node(bench, node, signal.SIGKILL)
     asked = time.time()
     region = run.region(node)  # the host's region; the node-control view may drop the dead node
@@ -337,10 +405,31 @@ def case_nodekill(run: Run) -> None:
     run.timings["nodekill.simulatedS"] = round(time.time() - asked, 1)
     bench.check(f"nodekill: every unit of {node} went to a live node",
                 bool(owners), json.dumps({"units": units, "owners": owners, "killed": killed}))
-    bench.check("nodekill: every one stayed in its region, which had another live node",
-                bool(owners) and bool(others) and all(run.region(o) == region for o in owners.values()),
-                json.dumps({"region": region, "others": others,
-                            "owners": {o: run.region(o) for o in (owners or {}).values()}}))
+    # A lost owner's unit goes back to its previous owner whatever its region while that node lives (GhostFlip
+    # AnyNodeOnLoss); any other unit stays in the region, which has another live node.
+    bench.check("nodekill: every one went to its previous owner or stayed in its region",
+                bool(owners) and bool(others)
+                and all(o == previous.get(u) or run.region(o) == region for u, o in owners.items()),
+                json.dumps({"region": region, "others": others, "previous": previous,
+                            "owners": {u: [o, run.region(o)] for u, o in (owners or {}).items()}}))
+    if spare:
+        promoted = _try(wait_until, lambda: next((n["node"] for n in run.control_nodes()
+                                                  if n.get("replaces") == node
+                                                  and run.operator_state(n) == "Serving"), None),
+                        120, f"a serving replacement of {node}")
+        capacity_after = run.capacity(host)
+        landed = [u for u, o in (owners or {}).items() if o == promoted]
+        bench.check(f"nodekill: the spare {spare} replaced {node} at once, serving back to its count",
+                    promoted == spare and capacity_after["serving"] == capacity_before["serving"],
+                    json.dumps({"promoted": promoted, "before": capacity_before, "after": capacity_after}))
+        refilled = _try(wait_until, lambda: (c := run.capacity(host))["spares"] >= 1 and c, 600,
+                        f"a new spare on {host}")
+        bench.check(f"nodekill: a new spare starts on {host}", bool(refilled),
+                    json.dumps({"before": capacity_before, "after": refilled or run.capacity(host)}))
+        bench.record("nodekill-capacity", {"spare": spare, "promoted": promoted, "before": capacity_before,
+                                           "after": capacity_after, "refilled": refilled,
+                                           "unitsOnPromoted": landed, "owners": owners})
+        run.timings["nodekill.unitsOnPromoted"] = len(landed)
     bench.check("nodekill: the new owners simulate them (loaded from their saves)", bool(simulated),
                 f"{run.timings['nodekill.simulatedS']} s")
     asked = time.time()
@@ -352,6 +441,18 @@ def case_nodekill(run: Run) -> None:
                 json.dumps({"row": row, "owner": run.owner(run.ship), "character": joined})[:300])
     joined2 = _try(run.join, ALONE_CLIENT, run.far_relay)
     bench.check("nodekill: client 2 joined again", bool(joined2), json.dumps(run.row(ALONE_CLIENT)))
+    time.sleep(30)  # a ghost player on another node would force-reconnect client 1 within this
+    fell = _lines(bench, "gateway", fallback)[fallback_before:]
+    rescues = _lines(bench, "gateway", rescue)[rescue_before:]
+    alarms = {k: v for k, v in run.log_counts(alarm).items() if v}
+    bench.check("nodekill: client 1, aboard its ship, waited for the ship's next owner (no fallback join)",
+                not fell, json.dumps(fell)[:300])
+    bench.check("nodekill: no control-liveness reconnect of client 1 and no control_liveness_failed alarm",
+                not rescues and sum(alarms.values()) == alarms_before,
+                json.dumps({"rescues": rescues[:5], "alarms": alarms, "alarmsBefore": alarms_before})[:400])
+    bench.check("nodekill: client 1 is still seated in its ship 30 s later",
+                (bench.living_character(SHIP_CLIENT) or {}).get("state") == "sitting"
+                and run.row(SHIP_CLIENT).get("Carrier") == run.ship, json.dumps(run.row(SHIP_CLIENT)))
     run.snapshot("nodekill-done")
     bench.record("nodekill", {"node": node, "others": others, "owners": owners, "client2": run.row(ALONE_CLIENT),
                               "timings": run.timings})
@@ -476,6 +577,12 @@ def p2_units_only_region(bench) -> None:
         run.cases[name] = "PASS" if not failed else "FAIL"
         print(f"CASE {name}: {run.cases[name]} ({len(checks) - len(failed)}/{len(checks)} checks)"
               + (f" failed: {'; '.join(failed)}" if failed else ""), flush=True)
+    ended = _lines(bench, "gateway", r"ended by ")
+    refused = _lines(bench, "gateway", r"end refused|never saved it")
+    bench.record("end-lines", {"endedBy": ended, "endRefused": refused})
+    print(f"INFO 'ended by' lines: {len(ended)}; end-guard lines: {len(refused)}", flush=True)
+    for line in (ended + refused)[:20]:
+        print("INFO   " + line[:300], flush=True)
     bench.record("timings", run.timings)
     bench.record("cases", run.cases)
     print("CASES " + " ".join(f"{k}={v}" for k, v in run.cases.items()), flush=True)

@@ -45,7 +45,10 @@ internal sealed record GuestHomeProbe(
     ClientRoute Route,
     string Control,
     CharacterHome Home,
-    long PlacementEntity
+    long PlacementEntity,
+    // lobbyUnit=v1: the unit a body in a character unit is aboard and that unit's epoch (0 for a body alone).
+    long Unit = 0,
+    long UnitEpoch = 0
 );
 
 internal sealed partial class GatewayRegistry
@@ -266,50 +269,10 @@ internal sealed partial class GatewayRegistry
     {
         lock (_lock)
         {
-            var home = _state.CharacterHomes.GetValueOrDefault(client);
-            ulong homePartition = home == null ? 0 : home.Partition;
-            ClientPartition? location = _state.ClientPartitions.GetValueOrDefault(client);
-            if ((location == null || IsRetired(location.Partition)) && home != null)
-                location = new ClientPartition(homePartition, home.Entity);
-            if (location == null || IsRetired(location.Partition))
-                return (lobbyRoute, false);
-            try
-            {
-                var route = LobbyPartitionRoute(client, location.Partition);
-                var node = _state.Nodes[route.Node];
-                if (!LobbyNodeReady(node, grid))
-                    return null;
-                if (home != null && location.Partition == homePartition)
-                {
-                    if (node.ControlEndpoint == null || home.PendingReap != null)
-                        return null;
-                    // Re-resolved each pass. An answer for an earlier body, owner or generation
-                    // cannot authorize spawning a replacement after recovery or a handover.
-                    bool? present = hasLivingBody(
-                        new(route, node.ControlEndpoint, home, location.Entity)
-                    );
-                    if (!present.HasValue)
-                        return null;
-                    if (!present.Value)
-                    {
-                        // A previous cockpit/control placement would otherwise override _joining
-                        // and the away-from-body check would disconnect the lobby session.
-                        if (_state.ClientPartitions.Remove(client))
-                            Persist();
-                        Console.WriteLine(
-                            $"Guest {client}: {node.Node} confirmed character {home.Entity} absent from"
-                                + $" home partition {homePartition}; joining the lobby on {lobbyRoute.Node}"
-                        );
-                        return (lobbyRoute, false);
-                    }
-                }
-                return (route, home != null && !IsRetired(homePartition));
-            }
-            catch (Exception error)
-                when (error is RegistryBusyException or RegistryConflictException)
-            {
-                return null;
-            }
+            // lobbyUnit=v1 (SE-2945): a character unit row names the body; nothing else does.
+            if (_state.CharacterUnits.TryGetValue(client, out var body))
+                return ResolveUnitGuestJoin(client, lobbyRoute, grid, body, hasLivingBody);
+            return (lobbyRoute, false);
         }
     }
 

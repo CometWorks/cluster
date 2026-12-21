@@ -102,7 +102,9 @@ and shows the respawn screen again.
 see units: an offline unit's PCU, antenna, safe zone and jump obstacle box stay at the World Authority, a ghost or
 shadow adds nothing to its owner's PCU, contract offers live only on the simulating node and move with a flip, a ghost
 can't be stored in ship storage, the wreckage cleaner removes a unit wreck on its owner node, and `/partition-of`
-names the unit of a unit grid.
+names the unit of a unit grid. It also checks the NPC census of a unit across a flip and an unload, the proxy scan
+throttle's unit spheres, and a voxel reset that removes loose ore. `--partitions-off` converts the fixture world to
+units first and runs every case on units alone.
 `python Test/convert_units_scenario.py` (P2-UNIT-CONVERT, SE-2882) stops a cluster with two such stations, one with a
 rotor, converts it (plan, a dry run, `to-units`, apply) and starts it again: both stations are offline units that no
 node holds, a second conversion is refused, and a load builds both grids of the rotor station on node-2, which runs on
@@ -156,7 +158,7 @@ Nothing here names a host, a user or a path outside the repository: everything h
 | `clients.py` | headless Pulsar client launcher (own HOME per client, Remote API port per client) |
 | `testplugin.py`, `ClusterTestPlugin/` | test utility plugin: test-only node control routes, built per package |
 | `scenarios_core.py` | Phase 1 core: the client control run on node-1, and helpers the other modules share |
-| `scenarios.py`, `scenarios_ext.py` | membership, characters (a client stuck controlling nothing is told and reconnected, SE-2836, P1-CHR-SILENT; with CLUSTER_TEST_CLIENT_SILENT_SECONDS=0 the red run; P1-CHR-SILENT-BOT: a bot of cleanup.botSteamIds is left alone, CLUSTER_TEST_SILENT_BOT_IDS= the red run), balancing, recovery, security, Gateway self-tests; admin time of day (P3-SUN-01) and a dragged time-of-day slider, from the client and as bursts of values on the node (SE-1596, P3-SUN-DRAG) |
+| `scenarios.py`, `scenarios_ext.py` | membership, characters (a client stuck controlling nothing is told and reconnected, SE-2836, P1-CHR-SILENT; with CLUSTER_TEST_CLIENT_SILENT_SECONDS=0 the red run; P1-CHR-SILENT-BOT: a bot of cleanup.botSteamIds is left alone, CLUSTER_TEST_SILENT_BOT_IDS= the red run; P1-CHR-SILENT-STREAMING: no reconnect while the client still loads its controlled root, SE-2953, red run on a build without the fix), balancing, recovery, security, Gateway self-tests; admin time of day (P3-SUN-01) and a dragged time-of-day slider, from the client and as bursts of values on the node (SE-1596, P3-SUN-DRAG) |
 | `scenarios_admin.py` | admin API parity, scoped tokens, durable operations (a self-hosted Gateway, no nodes) |
 | `scenarios_player.py` | player settings across a node rotation and a relog |
 | `scenarios_recovery.py` | drain, rotation, node-kill recovery, bounded rollback, save round-trip fidelity, a hung node's stacks before its exit watchdog (SE-883, P2-HANG-01), a MyStringHash collision that throws instead of hanging the game thread with DotNetCompat's fix (SE-1606, P1-STRHASH-01) |

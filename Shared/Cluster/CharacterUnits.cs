@@ -124,6 +124,22 @@ internal static class CharacterUnits
 
     private static long WallMs => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
+    /// <summary>SE-2946 gap 10 (T-0179): how long after a follow's release (source) or bind (target) the client's leave
+    /// or join counts as that follow, so its "left"/"joined" toast is not shown. The session moves within about a
+    /// second; a real login or logout later than this is announced as usual.</summary>
+    private const long TraversalMs = 15_000;
+
+    private static readonly ConcurrentDictionary<ulong, long> Leaving = new();
+    private static readonly ConcurrentDictionary<ulong, long> Arriving = new();
+
+    /// <summary>The client's session leaves this node with its body (a flip's follow, a hop or a send).</summary>
+    internal static bool IsLeaving(ulong client) =>
+        Leaving.TryGetValue(client, out long at) && WallMs - at < TraversalMs;
+
+    /// <summary>The client's session comes to this node with its body (a flip's follow, a hop or a send).</summary>
+    internal static bool IsArriving(ulong client) =>
+        Arriving.TryGetValue(client, out long at) && WallMs - at < TraversalMs;
+
     private static void Log(string message) =>
         VRage.Utils.MyLog.Default?.WriteLineAndConsole("[ClusterPlugin] character: " + message);
 
@@ -670,6 +686,8 @@ internal static class CharacterUnits
                     status = 409;
                     answer = "{\"error\":\"no body of this client was sent from here\"}";
                 }
+                else if (online)
+                    Leaving[client] = WallMs;
                 break;
             }
             case "character-send":
@@ -684,8 +702,13 @@ internal static class CharacterUnits
             }
             case "character-keep":
             {
+                // alone=true (SE-2943): the Gateway's send of a body alone ended "kept"; a flip that took the body
+                // meanwhile keeps it.
+                bool aloneOnly = context.Request.QueryString["alone"] == "true";
                 bool kept = ClusterControlServer.Invoke(() =>
-                    Keep(client, "the Gateway gave up its send")
+                    aloneOnly && Sent.TryGetValue(client, out SentBody riding) && riding.Unit != 0
+                        ? false
+                        : Keep(client, "the Gateway gave up its send")
                 );
                 answer = "{\"kept\":" + (kept ? "true" : "false") + "}";
                 break;
@@ -717,6 +740,7 @@ internal static class CharacterUnits
                         new { state = ClientHandoverCodec.Write(snapshot) }
                     );
                 });
+                Arriving[client] = WallMs;
                 break;
             }
             default:
@@ -833,6 +857,39 @@ internal static class CharacterUnits
         context.Response.Close();
     }
 
+    /// <summary>Game thread: each character entity on this node, standing or seated, in a ghost or not.</summary>
+    private static object[] AllBodies()
+    {
+        List<object> all = new List<object>();
+        HashSet<VRage.ModAPI.IMyEntity> children = new HashSet<VRage.ModAPI.IMyEntity>();
+        foreach (MyEntity entity in MyEntities.GetEntities())
+        {
+            if (entity is MyCharacter standing)
+            {
+                all.Add(BodyInfo(standing, false));
+                continue;
+            }
+            // A seated body is a child of its seat; so is one a seat's hierarchy built without seating it (T-0226).
+            children.Clear();
+            entity.Hierarchy?.GetChildrenRecursive(children);
+            bool ghost = entity is MyCubeGrid grid && GhostGrids.IsGhost(grid);
+            foreach (MyCharacter child in children.OfType<MyCharacter>())
+                all.Add(BodyInfo(child, ghost));
+        }
+        return all.ToArray();
+    }
+
+    private static object BodyInfo(MyCharacter body, bool ghost) =>
+        new
+        {
+            entity = body.EntityId,
+            identity = body.GetPlayerIdentityId(),
+            seated = body.Parent is MyShipController { Pilot: not null } seat && seat.Pilot == body,
+            ghost,
+            dead = body.IsDead,
+            closing = body.MarkedForClose,
+        };
+
     /// <summary>For <c>GET /cluster/ghosts</c>-style status: the bodies sent and the counters.</summary>
     internal static object Status() =>
         new
@@ -849,6 +906,9 @@ internal static class CharacterUnits
                 x.SentMs,
             }),
             reports = Reports(),
+            // Every character entity here, the pilots of ghost seats included, so a test sees a body left behind
+            // (SE-2955).
+            bodies = ClusterControlServer.Invoke(AllBodies),
             counters = new
             {
                 sent = Interlocked.Read(ref m_sent),

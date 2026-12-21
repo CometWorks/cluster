@@ -688,7 +688,7 @@ internal sealed partial class DirectGateway
                 clients[node.Node] = sessions.GetValueOrDefault(endpoint);
         return _registry.NodeControlView(
             clients,
-            null,
+            CapacityWarningFor(_registry.ServingTargetTotal()),
             Environment.MachineName.Split('.')[0],
             Environment.ProcessId
         );
@@ -797,7 +797,7 @@ internal sealed partial class DirectGateway
                     actor.Name,
                     request.RequestedBy,
                     request.Reason,
-                    null
+                    CapacityWarningFor
                 );
                 return change;
             }

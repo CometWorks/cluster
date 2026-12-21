@@ -13,6 +13,16 @@ internal sealed partial class DirectGateway
     private PlayerRegions? _playerRegions;
     private Timer? _playerRegionTimer;
 
+    /// <summary>The unit loop's last region picture (UnitRegionSnapshot) for /admin/v1/regions.</summary>
+    private volatile RegionSnapshot? _regionSnapshot;
+
+    internal sealed record RegionSnapshot(
+        DateTime At,
+        Dictionary<string, int> Players,
+        Dictionary<string, int> CrossRegionPlayers,
+        Dictionary<string, int> CrossRegionPairs
+    );
+
     private PlayerRegions PlayerRegionsStore => _playerRegions ??= StartPlayerRegions();
 
     private PlayerRegions StartPlayerRegions()
@@ -80,6 +90,7 @@ internal sealed partial class DirectGateway
     internal object RegionsStatus()
     {
         DateTime now = DateTime.UtcNow;
+        RegionSnapshot? snapshot = _regionSnapshot;
         var moves = _regionState.Moves.Where(x => (now - x.At).TotalHours <= 1).ToArray();
         Dictionary<string, int> online = [];
         foreach (ClientSession session in _clients.Values)
@@ -119,6 +130,7 @@ internal sealed partial class DirectGateway
         [
             .. new[] { _options.Region }
                 .Concat(_regionRelays.Select(r => r.Region))
+                .Concat(snapshot?.Players.Keys ?? Enumerable.Empty<string>())
                 .Distinct()
                 .Order(StringComparer.Ordinal),
         ];
@@ -130,8 +142,7 @@ internal sealed partial class DirectGateway
                 {
                     name,
                     playersOnline = online.GetValueOrDefault(name),
-                    // The partition tier counted these; the unit tier does not (SE-2946): 0 keeps the contract's field.
-                    crossRegionPlayers = 0,
+                    crossRegionPlayers = snapshot?.CrossRegionPlayers.GetValueOrDefault(name) ?? 0,
                     regionMovesPerHour = moves.Count(x => x.From == name || x.To == name),
                     reserve = Policy.Reserve.GetValueOrDefault(name),
                     relay = name == _options.Region ? RelayOf(_mainRelay, true)
@@ -183,12 +194,11 @@ internal sealed partial class DirectGateway
                     resumedAt = x.Resumed,
                 })
                 .ToArray(),
-            // The partition balancer's pause and pair counts; the unit tier keeps neither (SE-2946). Null, as on units
-            // before, keeps the contract's fields.
-            balancingPaused = (string?)null,
+            // SE-2943: the unit region tier's pause.
+            balancingPaused = _unitPauseText,
             regionMoves = _regionState.RegionMoves,
             regionMovesWithPlayers = _regionState.RegionMovesWithPlayers,
-            crossRegionPairs = (Dictionary<string, int>?)null,
+            crossRegionPairs = snapshot?.CrossRegionPairs,
             regionNotices = new { sent = _regionNoticesSent, held = _regionNoticesHeld },
         };
     }

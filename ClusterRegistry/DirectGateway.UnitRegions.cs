@@ -292,6 +292,43 @@ internal sealed partial class DirectGateway
         return [.. moves];
     }
 
+    /// <summary>
+    /// SE-2943: the region picture of /admin/v1/regions by the character rows: per ingress region its connected players
+    /// and those of them playing on a node of another region, and per "ingress->node region" pair how many play that
+    /// way. A player plays on the node of its row, or on its carrier's owner when aboard a unit that is online.
+    /// <paramref name="ingressOf"/> is null for a client that is not connected.
+    /// </summary>
+    internal static RegionSnapshot UnitRegionSnapshot(
+        IReadOnlyDictionary<ulong, CharacterUnitRow> rows,
+        Func<long, UnitRow?> unitOf,
+        Func<ulong, string?> ingressOf,
+        Func<string, string> regionOf,
+        Func<ulong, bool> ignored,
+        DateTime now
+    )
+    {
+        Dictionary<string, int> players = [],
+            cross = [],
+            pairs = [];
+        foreach ((ulong client, CharacterUnitRow row) in rows)
+        {
+            if (ignored(client) || ingressOf(client) is not { } ingress)
+                continue;
+            string node =
+                row.Carrier != 0 && unitOf(row.Carrier) is { Offline: false } carrier
+                    ? carrier.Owner.Node
+                    : row.Node;
+            players[ingress] = players.GetValueOrDefault(ingress) + 1;
+            string region = regionOf(node);
+            if (region == ingress)
+                continue;
+            cross[ingress] = cross.GetValueOrDefault(ingress) + 1;
+            string pair = $"{ingress}->{region}";
+            pairs[pair] = pairs.GetValueOrDefault(pair) + 1;
+        }
+        return new RegionSnapshot(now, players, cross, pairs);
+    }
+
     /// <summary>SE-2943: the cross-region chat notice (SE-2196 §12.2) by the character rows: a connected player whose
     /// body is on a node of another region than its relay's hears it.</summary>
     private void UnitRegionNoticePass(CostModel model, DateTime now)

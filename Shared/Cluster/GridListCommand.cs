@@ -20,12 +20,12 @@ using VRageMath;
 namespace ClusterPlugin;
 
 /// <summary>
-/// SE-810: !ess grids list for a cluster, in place of Essentials' own, which sees no other node's grids unless it knows
-/// the cluster. A plugin registering a command later wins, so this registers once the session is
+/// SE-810: !ess grids list for a cluster, in place of Essentials' own, which sees neither other nodes' grids nor offline
+/// units unless it knows the cluster. A plugin registering a command later wins, so this registers once the session is
 /// up, only where Essentials is loaded, and says the same thing under the same options, read from Essentials.cfg:
 /// MarkerShowPosition for the GPS markers, UtilityShowPosition for the positions. Every node lists the player's grids it
-/// simulates. SE-2946: grids of offline units are not listed; the offline partitions' rows that listed offline grids
-/// are gone. !grids list is the same command under the name players know from Torch's Essentials.
+/// simulates; the Registry has the offline units' grids (SE-2945, OfflineUnitGrids), so nothing is loaded. !grids list is
+/// the same command under the name players know from Torch's Essentials.
 /// </summary>
 [CommandRoot("ess", "Essentials", "Essentials server commands")]
 public sealed class GridListCommand : CommandModule
@@ -68,10 +68,14 @@ public sealed class GridListCommand : CommandModule
         int Blocks,
         double X,
         double Y,
-        double Z
+        double Z,
+        bool Offline = false
     );
 
-    [Command("grids list", "List your grids, on any server of the cluster.")]
+    [Command(
+        "grids list",
+        "List your grids, on any server of the cluster and in areas nobody is near."
+    )]
     [Permission(MyPromoteLevel.None)]
     public void GridsList() => List(Context);
 
@@ -85,34 +89,49 @@ public sealed class GridListCommand : CommandModule
         long identity = context.Caller.IdentityId;
         string caller = context.Caller.Name;
         Task<PluginBroadcastResult> online = AskNodes(identity);
-        online.ContinueWith(_ =>
-        {
-            List<Line> grids = null;
-            bool nodeMissing = false;
-            if (online.Status == TaskStatus.RanToCompletion && online.Result?.Nodes != null)
-                foreach (PluginResult answer in online.Result.Nodes.Values)
-                    if (answer.Code == PluginResultCode.Success)
-                        (grids ??= new List<Line>()).AddRange(
-                            JsonSerializer.Deserialize<Line[]>(
-                                answer.Payload ?? Encoding.UTF8.GetBytes("[]")
-                            )
-                        );
-                    else
-                        nodeMissing = true;
-            string note = null;
-            if (nodeMissing)
-                note =
-                    "A server of the cluster did not answer, so its grids are not listed. Try again.";
-            MyAPIGateway.Utilities.InvokeOnGameThread(() =>
-                context.Respond(
-                    grids == null
-                        ? "The other servers of the cluster did not answer. Try again."
-                        : (
-                            Format(identity, caller, grids, note == null).TrimEnd() + "\n" + note
-                        ).TrimEnd()
-                )
-            );
-        });
+        Task<(List<Line> Grids, int Unknown)> offline = OfflineGrids(identity);
+        Task.WhenAll(online.ContinueWith(_ => { }), offline.ContinueWith(_ => { }))
+            .ContinueWith(_ =>
+            {
+                List<Line> grids = null;
+                bool nodeMissing = false;
+                if (online.Status == TaskStatus.RanToCompletion && online.Result?.Nodes != null)
+                    foreach (PluginResult answer in online.Result.Nodes.Values)
+                        if (answer.Code == PluginResultCode.Success)
+                            (grids ??= new List<Line>()).AddRange(
+                                JsonSerializer.Deserialize<Line[]>(
+                                    answer.Payload ?? Encoding.UTF8.GetBytes("[]")
+                                )
+                            );
+                        else
+                            nodeMissing = true;
+                string note = null;
+                if (offline.Status != TaskStatus.RanToCompletion)
+                    note = "Grids in areas nobody is near could not be listed. Try again.";
+                else if (grids != null)
+                {
+                    // A node's report wins: a unit that just loaded can still have its offline rows
+                    HashSet<long> seen = grids.Select(grid => grid.Id).ToHashSet();
+                    grids.AddRange(offline.Result.Grids.Where(grid => !seen.Contains(grid.Id)));
+                    if (offline.Result.Unknown > 0)
+                        note =
+                            "Some grids in areas nobody is near are not listed yet. Try again later.";
+                }
+                if (nodeMissing)
+                    note =
+                        "A server of the cluster did not answer, so its grids are not listed. Try again.";
+                MyAPIGateway.Utilities.InvokeOnGameThread(() =>
+                    context.Respond(
+                        grids == null
+                            ? "The other servers of the cluster did not answer. Try again."
+                            : (
+                                Format(identity, caller, grids, note == null).TrimEnd()
+                                + "\n"
+                                + note
+                            ).TrimEnd()
+                    )
+                );
+            });
     }
 
     // A Fenced answer can be a fence that moved after the roster was read: a new broadcast reads the roster again
@@ -182,6 +201,31 @@ public sealed class GridListCommand : CommandModule
         return Task.FromResult(JsonSerializer.SerializeToUtf8Bytes(lines));
     }
 
+    private static async Task<(List<Line>, int)> OfflineGrids(long identity)
+    {
+        using HttpClient client = ClusterHttp.Client(Timeout);
+        ClusterRuntime.AuthorizeRegistryClient(client);
+        // SE-2945: the offline units' grids.
+        AdminMenuService.OfflineGrids answer = await OfflineUnitGrids
+            .FetchAsync(client, identity)
+            .ConfigureAwait(false);
+        return (
+            answer
+                .Grids.Select(grid => new Line(
+                    grid.Id,
+                    grid.Name,
+                    grid.Large ? "Large" : "Small",
+                    grid.Blocks,
+                    grid.X,
+                    grid.Y,
+                    grid.Z,
+                    true
+                ))
+                .ToList(),
+            answer.Unknown
+        );
+    }
+
     private static string Format(long identity, string caller, List<Line> grids, bool complete)
     {
         UpdateMarkers(identity, grids, complete);
@@ -194,6 +238,7 @@ public sealed class GridListCommand : CommandModule
             text.AppendLine(
                 $"{grid.Name} - {grid.Size} - {grid.Blocks:#,##0} block(s) - Position "
                     + (positions ? new Vector3D(grid.X, grid.Y, grid.Z).ToString() : "Unknown")
+                    + (grid.Offline ? " - Offline" : "")
             );
         return text.ToString();
     }
@@ -258,7 +303,7 @@ public sealed class GridListCommand : CommandModule
 [CommandRoot("grids", "Grids", "Your grids")]
 public sealed class GridListAlias : CommandModule
 {
-    [Command("list", "List your grids, on any server of the cluster.")]
+    [Command("list", "List your grids, on any server of the cluster and in areas nobody is near.")]
     [Permission(MyPromoteLevel.None)]
     public void List() => GridListCommand.List(Context);
 }

@@ -1526,8 +1526,13 @@ internal sealed partial class DirectGateway
             catch (IOException) { }
     }
 
-    /// <summary>A control frame toward a node through gateway-rs (the external half of SendNodeLink).</summary>
-    private static void SendExternalNodeLink(NodeLink link, NodeLinkPacket packet)
+    /// <summary>A control frame toward a node through gateway-rs (the external half of SendNodeLink).
+    /// <paramref name="via"/>: the relay of the client's session, when the caller has it.</summary>
+    private static void SendExternalNodeLink(
+        NodeLink link,
+        NodeLinkPacket packet,
+        RelayIpcServer? via = null
+    )
     {
         // A client's frames go through the relay that terminates it (SE-2194); Global and Plugin
         // frames through the main relay.
@@ -1535,7 +1540,7 @@ internal sealed partial class DirectGateway
             is NodeLinkMessage.Attach
                 or NodeLinkMessage.Detach
                 or NodeLinkMessage.Credit
-            ? link.RelayFor?.Invoke(packet.ClientId) ?? link.Relay
+            ? ClientFrameRelay(via, () => link.RelayFor?.Invoke(packet.ClientId), link.Relay)
             : link.Relay;
         if (relay == null)
             return;

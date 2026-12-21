@@ -234,6 +234,8 @@ internal sealed partial class DirectGateway
                     // wire: the lobby request still carries these; character units route by node (SE-2946).
                     Partition = 0UL,
                     Generation = 0L,
+                    probe.Unit,
+                    probe.UnitEpoch,
                     character = probe.Home.Entity,
                     identity = probe.Home.Identity,
                 }

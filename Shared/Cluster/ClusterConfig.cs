@@ -155,7 +155,8 @@ public static class ClusterConfig
         ["unit.restPullMax"] = "10",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a
-        // reconnect. The bots of cleanup.botSteamIds are skipped: their packets never name a controlled entity. 0 = off.
+        // reconnect. The bots of cleanup.botSteamIds are skipped: their packets never name a controlled entity. SE-2953: the
+        // count starts only once the client has created the top-most parent of that body (a big base streams in for minutes). 0 = off.
         ["control.clientSilentSeconds"] = "10",
         // SE-1525: a store trade finishes against the node's banking replica and settles with the World Authority in the
         // background. false: every trade waits on the game thread for the WA to approve its debit, as before.
@@ -303,6 +304,7 @@ public static class ClusterConfig
         ["offline.callUpPerMinute"] = "6",
         ["offline.callUpNoticeSeconds"] = "2",
         ["offline.quietMeters"] = "8000",
+        ["offline.gridBackfillSeconds"] = "10", // SE-2945: per node, one offline unit without a grid list read from its save
         // WA only (SE-1867): a character registry change of only suit gauges (health, energy, oxygen) is published to the
         // nodes at most every gaugePublishSeconds; body, owner, despawn and toggle changes go out at once. 0 = every change.
         ["characters.gaugePublishSeconds"] = "10",
@@ -625,7 +627,6 @@ public static class ClusterConfig
         "import.warmup",
         "lookahead.maxSpeed",
         "offline.graceSeconds",
-        "offline.gridBackfillSeconds",
         "offline.leadSeconds",
         "offline.minOnlineSeconds",
         "offline.offerGrids",

@@ -23,6 +23,19 @@ plain ghost the withdrawn grant leaves.
                    (cleanup.wreckSeconds 10) and its log line names the unit
   remote-pull      node-1's partition-of answers the unit of a unit grid: the remote pull's summons look it up there.
                    The pull itself needs a client with antenna reach on node-2, which this rig has none of
+  rest-join        two static stations 0.5 m apart, each made a unit of node-1, join one unit (SE-2939's rest rule):
+                   the Registry's voxel reset occupancy keeps a sphere around both, online and once it is unloaded
+  npc-census       an ownerless wreck is a unit of node-1: the Registry's NPC census lists it online and node-1 has a
+                   census snapshot; after a flip to node-2 its unvisited seconds go on from where node-1 left them;
+                   unloaded, it is listed offline
+  antenna-scan     node-1 simulates a unit with an antenna and holds the proxy of a node-2 unit's antenna 50 km away:
+                   the proxy scan throttle sees node-1's unit sphere and bands the proxy (it doesn't own nothing)
+  voxel-loose      loose iron ore 250 m and 2 km from an edited asteroid: the World Authority resets the asteroid on
+                   every node and node-1 removes the near ore; the far ore stays
+
+The last three cases are SE-2941's units-only gaps: on units alone the census answered 503 (no NPC spawns, no bot ship
+cleanup, unvisited counts restarting after a flip), every proxy scanned at the vanilla rate, and the voxel reset
+occupancy stayed incomplete, so no reset ran and no loose ore was removed.
 
 Before SE-2941 an offline unit dropped out of the PCU ledger, the antenna graph and the jump obstacles, a copy counted
 its blocks a second time, adopted the unit's offers and could be stored. Its safe zone dropped out of the ledger, the
@@ -54,6 +67,10 @@ CASES = [
     "offline-safezone",
     "cleaner-unit",
     "remote-pull",
+    "rest-join",
+    "npc-census",
+    "antenna-scan",
+    "voxel-loose",
 ]
 CONFIG = {
     "offline.enabled": "false",
@@ -64,6 +81,8 @@ CONFIG = {
     "offline.observeSeconds": "5",
     # Grants stay grants: placement would move a granted unit to the shadow's node at once.
     "unit.placement": "false",
+    # npc-census: the ownerless wreck must outlive its unvisited count.
+    "cleanup.unownedMinutes": "600",
 }
 SETTLE = 45  # seconds: a node reports its usage every second, the units' ledgers go every 5 s, the WA polls every 5 s
 REFUSED_LINE = "a copy of a unit simulated on another node"
@@ -214,9 +233,12 @@ def case_offline_pcu(bench, fx: Fixture, index: int) -> None:
         json.dumps({"unitPcu": unit_pcu, "before": before, "online": online}),
     )
     fx.unload("offline-pcu", grid)
+    # The fixture world may have offline units of its own under the same origin.
+    parked = online["origins"].get("offline:partitions", 0)
     offline = (
         poll(
-            lambda: (p := fx.pcu())["origins"].get("offline:partitions", 0) == unit_pcu
+            lambda: (p := fx.pcu())["origins"].get("offline:partitions", 0)
+            == parked + unit_pcu
             and p["total"] == online["total"]
             and p,
             SETTLE,
@@ -235,7 +257,7 @@ def case_offline_pcu(bench, fx: Fixture, index: int) -> None:
     )
     bench.check(
         f"offline-pcu: the offline unit's {unit_pcu} PCU stay in the World Authority's ledger (offline origin)",
-        offline["origins"].get("offline:partitions", 0) == unit_pcu,
+        offline["origins"].get("offline:partitions", 0) == parked + unit_pcu,
         json.dumps(offline),
     )
     bench.check(
@@ -243,7 +265,10 @@ def case_offline_pcu(bench, fx: Fixture, index: int) -> None:
         offline["total"] == online["total"],
         f"online {online['total']}, offline {offline['total']}",
     )
-    seen = fx.pcu(N2)
+    # node-2 has it from the World Authority's next snapshot.
+    seen = poll(
+        lambda: (p := fx.pcu(N2))["total"] == online["total"] and p, SETTLE
+    ) or fx.pcu(N2)
     bench.check(
         "offline-pcu: node-2's verdict total holds too",
         seen["total"] == online["total"],
@@ -606,9 +631,328 @@ def case_remote_pull(bench, fx: Fixture, index: int) -> None:
     )
 
 
+def covers(sphere, grids: list[dict], loose: float) -> bool:
+    """The sphere, less the unit.looseMeters the Registry grows it by, holds each grid's bounding sphere (1 m slack)."""
+    x, y, z, radius = sphere[:4]
+    return all(
+        sum((a - b) ** 2 for a, b in zip((x, y, z), g["center"])) ** 0.5 + g["radius"]
+        <= radius - loose + 1
+        for g in grids
+    )
+
+
+def case_rest_join(bench, fx: Fixture, index: int) -> None:
+    first = fx.station("rest-join a", index)
+    # The armor row is one block deep (2.5 m): 3 m further along z leaves a 0.5 m gap, inside unit.restJoinMeters.
+    spawned = node(
+        bench,
+        N1,
+        f"/shadow-test-spawn?x={index * 20000.0}&y=0&z=50003&owner={fx.owner}&pb=0",
+        "POST",
+    )
+    bench.record("rest-join-spawned", {"first": first, "second": spawned})
+    grids = [first, spawned]
+    ids = [g["grid"] for g in grids]
+    bench.cluster.post(f"/registry/units/create?unit={ids[1]}&node={N1}")
+
+    def joined():
+        seen = node(bench, N1, f"/lifecycle-test-state?ids={ids[0]},{ids[1]}")[
+            "entities"
+        ]
+        found = {e["id"]: e["unit"] for e in seen}
+        return found[ids[0]] == found[ids[1]] != 0 and found[ids[0]]
+
+    unit = poll(joined, 60)
+    bench.check(
+        "rest-join: the two stations 0.5 m apart are one unit",
+        bool(unit),
+        json.dumps(node(bench, N1, f"/lifecycle-test-state?ids={ids[0]},{ids[1]}")),
+    )
+    if not unit:
+        return
+    config = bench.cluster.handover_config()
+    loose = float((config.get("config") or config).get("unit.looseMeters") or 1000)
+
+    def occupancy():
+        return bench.cluster.get("/registry/voxel-reset-occupancy")
+
+    def held():
+        return any(covers(s, grids, loose) for s in occupancy()["spheres"])
+
+    online = poll(held, SETTLE)
+    rows = {"online": row(bench, unit)}
+    bench.check(
+        "rest-join: the voxel reset occupancy holds a sphere around both stations",
+        bool(online),
+        json.dumps({"grids": grids, "row": rows["online"], "loose": loose})[:600],
+    )
+    bench.cluster.post(f"/registry/units/unload?unit={unit}")
+    gone = poll(
+        lambda: row(bench, unit)["Offline"]
+        and not any(
+            node(bench, N1, f"/shadow-test-state?grid={g}")["present"] for g in ids
+        ),
+        90,
+    )
+    rows["offline"] = row(bench, unit)
+    bench.check(
+        "rest-join: unloaded, both stations leave node-1", bool(gone), str(rows)[:400]
+    )
+    offline = poll(held, SETTLE)
+    bench.record(
+        "rest-join",
+        {
+            "unit": unit,
+            "grids": grids,
+            "loose": loose,
+            "rows": rows,
+            "occupancy": occupancy(),
+        },
+    )
+    bench.check(
+        "rest-join: the offline unit's sphere still covers both stations",
+        bool(offline),
+        json.dumps(rows["offline"])[:400],
+    )
+
+
+def census(bench):
+    try:
+        return bench.cluster.get("/registry/npc-census")
+    except Exception as exception:  # noqa: BLE001 - 503 on units alone before SE-2941
+        return str(exception)[:200]
+
+
+def census_row(bench, grid: int):
+    answer = census(bench)
+    if not isinstance(answer, dict):
+        return None
+    return next((g for g in answer.get("grids", []) if g["id"] == grid), None)
+
+
+def case_npc_census(bench, fx: Fixture, index: int) -> None:
+    wreck = node(
+        bench,
+        N1,
+        f"/trash-test-spawn?x={index * 20000.0}&y=0&z=-50000&blocks=8&builtBy=0",
+        "POST",
+    )
+    bench.record("npc-census-spawned", wreck)
+    grid = int(wreck["grid"])
+    bench.cluster.post(f"/registry/units/create?unit={grid}&node={N1}")
+    wait_until(
+        lambda: units(bench, N1, grid)["role"] == "sim",
+        30,
+        "npc-census: node-1 owns the unit",
+    )
+    online = poll(
+        lambda: (r := census_row(bench, grid)) and not r.get("o") and r, SETTLE
+    )
+    bench.check(
+        "npc-census: the Registry's census lists the unit's ownerless grid as online",
+        bool(online),
+        json.dumps(census(bench))[:400],
+    )
+    snapshots = log_lines(bench, N1, "npcCensus online=")
+    failures = log_lines(bench, N1, "NPC census poll failed")
+    bench.check(
+        "npc-census: node-1 has a census snapshot (the mod-mes slots answer a count, not -1)",
+        bool(snapshots),
+        str((failures or snapshots)[-1:]),
+    )
+    # The owner reports unvisited seconds with its motion reports, once a minute.
+    waited = poll(lambda: (r := census_row(bench, grid)) and r["u"] >= 30 and r, 150)
+    before = (waited or census_row(bench, grid) or {}).get("u", 0)
+    # The nodes poll the census every 5 s: node-2 seeds from its snapshot, so the flip waits until it has this count.
+    poll(
+        lambda: (node(bench, N2, f"/npc-census?grid={grid}").get("snapshot") or 0)
+        >= before,
+        30,
+    )
+    fx.grant("npc-census", grid)
+    node(bench, N1, f"/unit-flip?unit={grid}", "POST")
+    flipped = poll(lambda: units(bench, N2, grid)["role"] == "sim", 60)
+    # node-2 reports the unit at once, seeded from the census it polled.
+    views = {"flip": {n: node(bench, n, f"/npc-census?grid={grid}") for n in (N1, N2)}}
+    time.sleep(20)
+    views["later"] = {n: node(bench, n, f"/npc-census?grid={grid}") for n in (N1, N2)}
+    bench.record("npc-census-views", views)
+    after = (census_row(bench, grid) or {}).get("u", -1)
+    bench.check(
+        "npc-census: after a flip to node-2 the unvisited seconds go on from node-1's",
+        bool(flipped) and before >= 30 and after >= before,
+        f"before={before} after={after} flipped={bool(flipped)}",
+    )
+    bench.cluster.post(f"/registry/units/unload?unit={grid}")
+    offline = poll(
+        lambda: row(bench, grid)["Offline"]
+        and (r := census_row(bench, grid))
+        and r.get("o")
+        and r,
+        90,
+    )
+    bench.record(
+        "npc-census",
+        {
+            "grid": grid,
+            "online": online,
+            "before": before,
+            "after": after,
+            "offline": offline,
+            "snapshots": snapshots[-2:],
+            "failures": failures[-2:],
+        },
+    )
+    bench.check(
+        "npc-census: unloaded, the census lists it offline with its unvisited seconds",
+        bool(offline) and offline["u"] >= before,
+        json.dumps(offline),
+    )
+
+
+def scan(bench, name: str) -> dict:
+    line = node(bench, name, "/antenna-graph").get("scan") or ""
+    return {k: v for k, v in (part.split("=", 1) for part in line.split()[1:])}
+
+
+def case_antenna_scan(bench, fx: Fixture, index: int) -> None:
+    fx.station("antenna-scan", index, "&antenna=1")
+    far = node(
+        bench,
+        N2,
+        f"/shadow-test-spawn?x={index * 20000.0 + 50000}&y=0&z=50000&owner={fx.owner}&pb=0&antenna=1",
+        "POST",
+    )
+    bench.record("antenna-scan-far", far)
+    bench.cluster.post(f"/registry/units/create?unit={far['grid']}&node={N2}")
+    wait_until(
+        lambda: units(bench, N2, far["grid"])["role"] == "sim",
+        30,
+        "antenna-scan: node-2 owns the far unit",
+    )
+
+    def scanned(state: dict) -> int:
+        return sum(int(state.get(k, 0)) for k in ("near", "far", "distant", "skipped"))
+
+    def banding():
+        first = scan(bench, N1)
+        time.sleep(5)
+        second = scan(bench, N1)
+        return (
+            second.get("ownsNothing") == "False"
+            and int(second.get("unitSpheres", 0)) >= 1
+            and scanned(second) > scanned(first)
+            and second
+        )
+
+    seen = poll(banding, SETTLE)
+    state = scan(bench, N1)
+    bench.record("antenna-scan", {"seen": seen, "state": state})
+    bench.check(
+        "antenna-scan: node-1's proxy scan throttle sees its unit sphere and bands the proxies",
+        bool(seen),
+        json.dumps(state),
+    )
+
+
+def case_voxel_loose(bench, fx: Fixture, index: int) -> None:
+    from scenarios_planet import _query, _write
+    from scenarios_voxel_reset import _hashes
+
+    at = (3_000_000 + index * 100_000, 3_000_000, 3_000_000)
+    spawn = node(
+        bench,
+        WA,
+        "/voxel-test-spawn-asteroid?x={}&y={}&z={}&radius=60&seed=7".format(*at),
+        "POST",
+    )
+    bench.record("voxel-loose-asteroid", spawn)
+    query = _query(spawn["name"], 40, 40, 40, 4)
+    wait_until(
+        lambda: (h := _hashes(bench, query))
+        and None not in h.values()
+        and len(set(h.values())) == 1,
+        120,
+        "voxel-loose: the asteroid everywhere",
+    )
+    pristine = _hashes(bench, query)[N1]
+    edited = _write(bench, N1, query, 0, 1)["hash"]
+    wait_until(
+        lambda: set(_hashes(bench, query).values()) == {edited},
+        120,
+        "voxel-loose: the edit reached node-2 and the WA",
+    )
+    spots = {
+        "near": (at[0] + 250, at[1], at[2]),
+        "far": (at[0] + 2000, at[1], at[2]),
+    }
+
+    def floating(name):
+        x, y, z = spots[name]
+        return node(bench, N1, f"/test-floating?x={x}&y={y}&z={z}&radius=20")[
+            "floating"
+        ]
+
+    for name, (x, y, z) in spots.items():
+        node(bench, N1, f"/test-spawn-floating?x={x}&y={y}&z={z}", "POST")
+    ids = {
+        name: wait_until(lambda n=name: floating(n) or None, 60, f"ore {name}")
+        for name in spots
+    }
+    bench.record("voxel-loose-ore", ids)
+    bench.cluster.handover_config(
+        {
+            "voxelReset.enabled": "true",
+            "voxelReset.ageSeconds": "5",
+            "voxelReset.scanSeconds": "2",
+            "voxelReset.gridMeters": "300",
+            "voxelReset.playerMeters": "1000",
+            "voxelReset.statusSeconds": "5",
+        }
+    )
+    try:
+        reset = poll(lambda: set(_hashes(bench, query).values()) == {pristine}, 120)
+        gone = poll(lambda: not floating("near"), 30)
+    finally:
+        bench.cluster.handover_config({"voxelReset.enabled": "false"})
+    left = {name: floating(name) for name in spots}
+    occupancy = bench.cluster.get("/registry/voxel-reset-occupancy")
+    bench.record(
+        "voxel-loose",
+        {
+            "reset": bool(reset),
+            "left": left,
+            "occupancy": {
+                k: occupancy.get(k) for k in ("complete", "reason", "ageSeconds")
+            },
+            "lines": log_lines(bench, N1, "voxel_reset_loose ")[-3:],
+        },
+    )
+    bench.check(
+        "voxel-loose: the asteroid with loose ore 250 m away is back to the generated voxels everywhere",
+        bool(reset),
+        json.dumps(
+            {"hashes": _hashes(bench, query), "occupancy": occupancy.get("reason")}
+        ),
+    )
+    bench.check(
+        "voxel-loose: node-1 removed the ore 250 m from the asteroid",
+        bool(gone) and not left["near"],
+        json.dumps(left),
+    )
+    bench.check(
+        "voxel-loose: the ore 2 km out stays",
+        set(left["far"]) == set(ids["far"]),
+        json.dumps(left),
+    )
+
+
 def run(bench, selected: list[str]) -> None:
     bench.start_cluster()
-    bench.record("config", bench.cluster.handover_config(CONFIG))
+    bench.record(
+        "config",
+        bench.cluster.handover_config(dict(CONFIG, **{"voxelReset.enabled": "false"})),
+    )
     # The balancer keeps the fixtures where they are (flip_scenario.py).
     bench.cluster.post(
         "/balance/cost-model?BalanceRiskTolerance=1000&ColocationEngageFraction=0.1"

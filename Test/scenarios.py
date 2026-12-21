@@ -433,6 +433,45 @@ def p1_chr_silent_bot(bench) -> None:
     bench.check("the bot keeps its Gateway session", bool(_session(bench, CLIENT_ID)))
 
 
+def p1_chr_silent_streaming(bench) -> None:
+    """SE-2953: the client-silent check waits while the client is still loading what it controls.
+
+    On live a player seated in a 324-grid base was reconnected 11-13 s after every join for two days: the
+    client was still streaming its seat grid (4726 of 5387 replicables pending), so its packets named
+    nothing. Same break as P1-CHR-SILENT, plus the node's replication state for the client's controlled root
+    held at pending for 30 s, the way a big base looks while it streams. During the hold: no notice, no
+    alarm, verdict "held-streaming", the session stays. After it the stuck client is still reconnected.
+    The red run is a build without the fix: the alarm fires about 10 s into the hold."""
+    bench.cluster.config.world_template = survival_template(bench)
+    bench.start_cluster()
+    bench.start_client(CLIENT_ID)
+    bench.wait_spawned(CLIENT_ID)
+    node = _node_of_entity(bench, bench._server_character(CLIENT_ID))
+
+    def silent_alarms() -> list[str]:
+        return [line for line in bench.cluster.node(node, "/control-liveness")["alarms"]
+                if str(CLIENT_ID) in line and "client-controls-nothing" in line]
+
+    bench.record("hold", bench.cluster.node(node, f"/debug/hold-client-root?client={CLIENT_ID}&seconds=30", "POST"))
+    bench.record("break", bench.cluster.node(node, f"/debug/force-client-silent?client={CLIENT_ID}&seconds=90", "POST"))
+    # Two and a half windows of the default 10 s knob, all inside the hold.
+    time.sleep(25)
+    liveness = bench.cluster.node(node, "/control-liveness")
+    bench.record("liveness-during-hold", liveness)
+    verdict = liveness.get("clientSilent", {}).get(str(CLIENT_ID))
+    bench.check("no client-silent alarm while the controlled root is still loading", not silent_alarms(),
+                str(silent_alarms()))
+    bench.check("the check's verdict while loading is 'held-streaming'", verdict == "held-streaming", str(verdict))
+    bench.check("the loading player was not told to reconnect",
+                not _lines(bench, node, rf"control_client_silent client={CLIENT_ID} .*action=notified"))
+    bench.check("the loading client keeps its Gateway session", bool(_session(bench, CLIENT_ID)))
+
+    # The hold ends at 30 s; the packets still name nothing, so this is a stuck client again.
+    alarm = wait_until(lambda: next(iter(silent_alarms()), None), 60, "the client-silent alarm after the hold")
+    bench.record("alarm", alarm)
+    bench.check("a client still silent once loaded is reconnected", "forced-reconnect" in (alarm or ""), str(alarm))
+
+
 def _leave(bench, client_id: int, timeout: float = 180) -> None:
     """Leave the way a player does, and wait until the cluster has really let go of the session.
 
@@ -1118,6 +1157,8 @@ SCENARIOS = {
     "P1-CHR-03": (p1_chr_03, "control-liveness fallback", "4"),
     "P1-CHR-SILENT": (p1_chr_silent, "SE-2836: a client controlling nothing is reconnected", "4"),
     "P1-CHR-SILENT-BOT": (p1_chr_silent_bot, "SE-2836: the client-silent check skips the NPC bots", "4"),
+    "P1-CHR-SILENT-STREAMING": (p1_chr_silent_streaming,
+                                "SE-2953: the client-silent check waits while the controlled root loads", "4"),
     "P2-CHR-01": (p2_chr_01, "Character Registry uniqueness under chaos", "4"),
     "P2-CHR-02": (p2_chr_02, "teleport & spawn-elsewhere direction", "3"),
     "P2-CHR-03": (p2_chr_03, "spawn defaults", "3"),

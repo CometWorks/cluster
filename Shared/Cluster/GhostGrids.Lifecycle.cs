@@ -22,8 +22,7 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-2939: every grid is a unit (Docs/GhostGrids.md, "Every grid a unit"), as the UnitLifecycle model checked it
 /// (Models/GhostFlip/UnitLifecycle.tla). A grid that appears on a node by any path (built, pasted, a projection welded,
-/// split off, an NPC or encounter spawn, a drop container, a respawn pod, a ship taken from storage; not the lobby
-/// station, see <see cref="AddOutsideUnits"/>)
+/// split off, an NPC or encounter spawn, a drop container, a respawn pod, a ship taken from storage, a lobby station)
 /// is marked new when it is added. Once a <c>unit.lifecycleMs</c> the node's unit pass
 /// (<see cref="UnitRegroupPlanner"/>) gives each new grid group a unit, merges units whose grids docked, splits off a
 /// unit for grids that came apart and ends a unit whose last grid is gone, in one Registry request with the saves of
@@ -84,15 +83,6 @@ internal static partial class GhostGrids
             return;
         UnitService.MarkNew(grid.EntityId);
     }
-
-    /// <summary>Game thread: adds a grid that stays in no unit: the lobby station (ClusterControlServer.Lobby.cs;
-    /// SE-2945 makes the lobby a unit).</summary>
-    internal static void AddOutsideUnits(MyEntity entity) =>
-        Building(() =>
-        {
-            MyEntities.Add(entity);
-            return 0;
-        });
 
     /// <summary>Runs <paramref name="build"/> with the new-grid check off: the grids it adds are a unit's.</summary>
     private static T Building<T>(Func<T> build)
@@ -273,7 +263,7 @@ internal static partial class GhostGrids
             (plan.Created.Length > 0 ? "new " + string.Join(",", plan.Created) + " " : "")
             + (plan.Changed.Length > 0 ? "changed " + string.Join(",", plan.Changed) + " " : "")
             + (plan.Ended.Length > 0 ? "ended " + string.Join(",", plan.Ended) : "");
-        Task.Run(() => SendRegroup(plan, parts, epochs, stamp, wall, why.Trim()));
+        RegistryWrite(() => SendRegroup(plan, parts, epochs, stamp, wall, why.Trim()));
     }
 
     /// <summary>
@@ -559,6 +549,10 @@ internal static partial class GhostGrids
     /// <summary>The far riders each unit simulated here reported to the Registry last.</summary>
     private static readonly ConcurrentDictionary<long, string> ReportedRiders = new();
 
+    /// <summary>Units whose far riders the Registry refused or didn't get, with when to try again: once a minute,
+    /// logged once until it succeeds.</summary>
+    private static readonly ConcurrentDictionary<long, DateTime> RidersRetry = new();
+
     /// <summary>Game thread, once a pass: the nearest unit simulated here adopts each floating object, bag and
     /// logged-off body it carries (stands on, review finding 3) by <see cref="UnitRegroupPlanner.Ride"/> (review finding 8)
     /// and saves it with its grids. A body
@@ -639,6 +633,7 @@ internal static partial class GhostGrids
             {
                 // No longer simulated here: its new owner or its last save speaks for it now.
                 ReportedRiders.TryRemove(unit, out _);
+                RidersRetry.TryRemove(unit, out _);
                 continue;
             }
             double[][] riders = UnitRegroupPlanner.FarRiders(
@@ -646,15 +641,20 @@ internal static partial class GhostGrids
             );
             string json = JsonSerializer.Serialize(riders);
             string last = ReportedRiders.TryGetValue(unit, out string sent) ? sent : "[]";
-            if (json == last)
+            if (
+                json == last
+                || RidersRetry.TryGetValue(unit, out DateTime retry) && DateTime.UtcNow < retry
+            )
                 continue;
             ReportedRiders[unit] = json;
-            long epoch = UnitService.StateOf(unit).Epoch;
-            Task.Run(() => SendFarRiders(unit, epoch, json));
+            // The owner check is by node epoch, like the regroup's (SE-2940 found every report refused with the
+            // unit's epoch).
+            long nodeEpoch = Volatile.Read(ref ClusterRuntime.RegistryNodeEpoch);
+            RegistryWrite(() => SendFarRiders(unit, nodeEpoch, json));
         }
     }
 
-    private static void SendFarRiders(long unit, long epoch, string json)
+    private static void SendFarRiders(long unit, long nodeEpoch, string json)
     {
         try
         {
@@ -669,19 +669,29 @@ internal static partial class GhostGrids
                         + "&node="
                         + Uri.EscapeDataString(NodeId)
                         + "&epoch="
-                        + epoch.ToString(CultureInfo.InvariantCulture),
+                        + nodeEpoch.ToString(CultureInfo.InvariantCulture),
                     new StringContent(json, Encoding.UTF8, "application/json")
                 )
                 .GetAwaiter()
                 .GetResult();
             if (!response.IsSuccessStatusCode)
                 throw new InvalidOperationException(((int)response.StatusCode).ToString());
+            if (RidersRetry.TryRemove(unit, out _))
+                Log("unit " + unit + ": far riders reported again");
         }
         catch (Exception exception)
         {
-            // Sent again on the next pass, an empty list too.
+            // Sent again in a minute, an empty list too; logged once until it goes through.
             ReportedRiders[unit] = "unsent";
-            Log("unit " + unit + ": far riders not reported: " + exception.Message);
+            bool first = !RidersRetry.ContainsKey(unit);
+            RidersRetry[unit] = DateTime.UtcNow.AddMinutes(1);
+            if (first)
+                Log(
+                    "unit "
+                        + unit
+                        + ": far riders not reported, retrying once a minute: "
+                        + exception.Message
+                );
         }
     }
 

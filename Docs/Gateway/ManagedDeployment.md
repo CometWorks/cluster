@@ -146,9 +146,9 @@ therefore regular slots of that list: `prepare` copies `spare` into `managed.jso
 starts with exactly those slots designated spares, before any node registers. A spare registers, proves its
 configuration, holds nothing and runs dormant (4 Hz) until it is needed.
 
-- **A node dies:** its units go to the other nodes from their saves ("Node loss and link loss" in
-  `Docs/GhostGrids.md`), and Host restarts its slot, which registers serving again. No spare is activated in its
-  place.
+- **A node dies holding units or bodies:** the registry promotes a live spare, on the dead node's host first, else on
+  any host. The dead node's units are reassigned after the promotion, so the spare, which holds none, is a candidate
+  for them (SE-2943).
 - **A fast restart counts as a death:** Host relaunches a crashed slot at once, and its new process can register
   before the old incarnation's lease ran out. That registration ends the old incarnation at once.
 - A spare that dies comes back as a spare. Spares take a node's place in a rotation and a roll (below).

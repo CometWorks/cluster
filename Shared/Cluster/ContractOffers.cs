@@ -107,8 +107,9 @@ internal static class ContractOffers
             Copies.Add(block);
             return;
         }
-        if (UnitService.UnitOf(block.CubeGrid.EntityId) != 0)
-            UnitBlocks.Add(block);
+        // Every adopted block, not only a unit's: a grid that becomes a unit later (it is not added to the scene again)
+        // must still drop its offers when its unit flips away.
+        UnitBlocks.Add(block);
         try
         {
             Adopt(system, block, state);
@@ -191,7 +192,7 @@ internal static class ContractOffers
             );
     }
 
-    // SE-2941: contract blocks of units: copies waiting to be simulated here, and simulated ones that may flip away.
+    // SE-2941: contract blocks of units: copies waiting to be simulated here, and adopted ones whose unit may flip away.
     private static readonly HashSet<MyContractBlock> Copies = new HashSet<MyContractBlock>();
     private static readonly HashSet<MyContractBlock> UnitBlocks = new HashSet<MyContractBlock>();
     private static double m_nextUnitPass;

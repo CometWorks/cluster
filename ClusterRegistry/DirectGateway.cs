@@ -214,26 +214,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 )
                     ThreadPool.QueueUserWorkItem(_ => OnRegistryNodeDead(target, endpoint));
             };
-            // The managed roll's sim speed gate reads the unit loop's newest complete pass of node load reports.
-            _registry.SimulationRatios = () =>
-                _lastNodeReports is { } pass
-                && DateTime.UtcNow - pass.At <= TimeSpan.FromSeconds(30)
-                    ? pass.Reports.ToDictionary(x => x.Node, x => x.Report.SimulationRatio)
-                    : null;
-            // SE-2498: a node that simulates no unit ticks at dormant.hz by design, so the gate leaves it out.
-            _registry.DormantNodes = () =>
-            {
-                if (
-                    _lastNodeReports is not { } pass
-                    || DateTime.UtcNow - pass.At > TimeSpan.FromSeconds(30)
-                )
-                    return null;
-                HashSet<string?> busy = [.. _registry.UnitOccupants().Select(x => x.Node)];
-                return pass
-                    .Reports.Where(x => !busy.Contains(x.Node))
-                    .Select(x => x.Node)
-                    .ToHashSet();
-            };
+            // SE-2095: the roll's sim speed gate (DirectGateway.UnitControl.cs).
+            _registry.SimulationRatios = RollSimulationRatios;
+            _registry.DormantNodes = RollDormantNodes;
             // T-0321 P4: lease hold for remote nodes inside the configured network windows (off unless configured).
             _registry.LeaseHold = NetworkWindows.FromEnvironment();
             // SE-2197: link-loss windows for the region hosts (relay hosts, CLUSTER_REGION_LINK_HOSTS).
@@ -3322,7 +3305,16 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 if (!reconnect)
                     _admission.Kick(user);
                 if (_clients.TryGetValue(user, out ClientSession? kicked))
+                {
+                    // SE-2943: a node's rescue of a client whose session is on another node is stale.
+                    string? caller = reconnect ? context.Request.QueryString["node"] : null;
+                    if (RescueFromAnotherNode(kicked, caller))
+                    {
+                        WriteJson(context, 200, new { user, ignored = true });
+                        return;
+                    }
                     ForceReconnect(kicked, reconnect ? cause : "kicked-by-admins");
+                }
                 Console.WriteLine(
                     reconnect
                         ? $"Forced reconnect for user {user} ({cause}); admission cooldown not armed"
@@ -3775,6 +3767,17 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
+                && path.StartsWith(
+                    "/registry/units/offline/grids",
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
+            {
+                HandleUnitOfflineGrids(context, path); // SE-2945
+                return;
+            }
+            if (
+                _registry != null
                 && path.StartsWith("/registry/units", StringComparison.OrdinalIgnoreCase)
             )
             {
@@ -4025,7 +4028,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         _registry.ScaleShim(
                             int.Parse(Required(context, "nodes")),
                             "registry/scale",
-                            null
+                            CapacityWarningFor
                         );
                     }
                     catch (NodeControlException refused)
@@ -4998,6 +5001,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         {
             if (session.PlayerReady == null)
                 continue;
+            // SE-2943: never away from a living body on the node; its unit's drain or the body send moves the session.
+            if (StaysWithBody(session, source, targetNode))
+                continue;
             try
             {
                 IPEndPoint rescueBackend = targetBackend;
@@ -5589,8 +5595,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 return;
             case ("summon", "POST"):
             {
-                // SE-2911: a respawn at a medical room of the unit; placement brings it to node=.
+                // SE-2911: a respawn at a medical room of the unit; placement brings it to node=. A remote use or pull
+                // names itself in the body (SE-2941), for the log.
                 string node = Required(context, "node");
+                string reason;
+                using (var body = new StreamReader(context.Request.InputStream))
+                    reason = body.ReadToEnd();
                 WriteJson(
                     context,
                     200,
@@ -5598,7 +5608,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     {
                         unit = Unit(),
                         node,
-                        until = SummonUnit(Unit(), node),
+                        until = SummonUnit(Unit(), node, reason),
                     }
                 );
                 return;
@@ -6675,9 +6685,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 return false;
             }
             session.DetachCompleted.Reset();
+            // SE-2943: through the session's own relay. A session that ended is no longer in _clients, and the
+            // lookup by client id sent a region relay client's detach through the main relay.
             SendNodeLink(
                 link,
-                new(NodeLinkMessage.Detach, session.ClientId, 0, [], DeliveryMethod.ReliableOrdered)
+                new(
+                    NodeLinkMessage.Detach,
+                    session.ClientId,
+                    0,
+                    [],
+                    DeliveryMethod.ReliableOrdered
+                ),
+                session.Relay?.Server
             );
             session.DetachingLink = link;
             session.AttachedLink = null;
@@ -6686,11 +6705,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
     }
 
-    private static void SendNodeLink(NodeLink link, NodeLinkPacket packet)
+    private static void SendNodeLink(
+        NodeLink link,
+        NodeLinkPacket packet,
+        RelayIpcServer? via = null
+    )
     {
         if (link.External)
         {
-            SendExternalNodeLink(link, packet);
+            SendExternalNodeLink(link, packet, via);
             return;
         }
         NetPeer? peer = link.Peer;

@@ -356,8 +356,24 @@ internal static class UnitService
         }
     }
 
+    /// <summary>Any thread (SE-2939, gap 12): a unit or a new grid keeps this node out of dormancy, so its units' ships,
+    /// production and scripts run at full rate.</summary>
+    internal static bool KeepsAwake
+    {
+        get
+        {
+            if (!UnitGridIds.IsEmpty || !NewGridIds.IsEmpty)
+                return true;
+            lock (Lock)
+                return States.Values.Any(state => state.KeepsNodeAwake);
+        }
+    }
+
     private static void Reconcile(UnitNodeState state)
     {
+        // Gap 12: wake before the resume or shadow is posted, so a unit never loads at the dormant rate.
+        if (state.KeepsNodeAwake)
+            ClusterRuntime.Wake(5);
         if (state.Role == UnitNodeState.Sim && state.FlipGrant > 0)
             GhostGrids.StartShadow(state.Unit, state.FlipGrant, state.FlipTarget);
         else if (GhostGrids.Streaming(state.Unit))

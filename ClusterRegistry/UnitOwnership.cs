@@ -409,6 +409,7 @@ internal sealed partial class GatewayRegistry
             UnitNode to =
                 LiveUnitNode(target)
                 ?? throw new RegistryConflictException($"node {target} is not live");
+            RefuseUncounted(target);
             if (to.Node == row.Owner.Node)
                 throw new RegistryConflictException($"node {target} already owns unit {unit}");
             if (UnitNodeLost(row.Owner))
@@ -767,6 +768,7 @@ internal sealed partial class GatewayRegistry
             UnitNode owner =
                 LiveUnitNode(node)
                 ?? throw new RegistryConflictException($"node {node} is not live");
+            RefuseUncounted(node);
             RefuseLinkHeld(unit, node);
             row.Offline = false;
             SetUnitOwner(row, owner, row.Next, []);
@@ -876,10 +878,16 @@ internal sealed partial class GatewayRegistry
     /// region while the region has a live node, so its players stay near it. Among those, a node on a host that holds a
     /// copy of the unit's current save (it loads from a local file), then one on the lost owner's host, then the fewest
     /// units. A region with no live node left (its host was lost) hands its units to the rest of the cluster by the
-    /// same order. Hot spares and retiring nodes are passed over while another node will do. Caller holds _lock.
+    /// same order. Hot spares and retiring nodes are passed over while another node will do. During a maintenance pause
+    /// no node takes one (SE-2943, Models/Maintenance <c>Reassign</c>): the unit rows stay as the held nodes simulate
+    /// them, so the swap hands over, and a backup takes, rows that match the world. A node the pause does not wait for
+    /// could also start simulating behind the barrier, or hold the pause for its world load. The unit waits for the
+    /// first sweep after the pause, as placement does (UnitControlPass). Caller holds _lock.
     /// </summary>
     private UnitNode? ReassignTarget(UnitRow row)
     {
+        if (_maintenanceId != null)
+            return null;
         if (
             LiveUnitNode(row.Previous.Node) == row.Previous
             && !_state.Scale.Retiring.Contains(row.Previous.Node)
@@ -941,6 +949,16 @@ internal sealed partial class GatewayRegistry
                 throw new RegistryConflictException(
                     $"unit {unit}: node {node} is cut off inside a link-loss or network window"
                 );
+    }
+
+    /// <summary>SE-2943: no grant or load to a node the maintenance pause does not wait for, until it has acknowledged
+    /// (Models/Maintenance <c>Claim</c>, as ReassignTarget). Caller holds _lock.</summary>
+    private void RefuseUncounted(string node)
+    {
+        if (UncountedDuringPause(_state.Nodes[node]))
+            throw new RegistryConflictException(
+                $"node {node} has not acknowledged the maintenance pause"
+            );
     }
 
     /// <summary>The grant's target becomes the owner at the grant's epoch (the model's Commit).</summary>

@@ -51,12 +51,12 @@ fork: `NoFork`)? And does the session, and the Registry's row, end up where the 
 | `Report`, `RegOnReport`, `LoseReport` | `CharacterUnits.Update` → heartbeat `Characters` → `ClusterRegistry/CharacterUnits.cs` `ReportCharacters`; a report of a body alone carries its save now and then (`Body`, every `unit.saveSeconds` and at once when it steps off a unit or its player logs off or on); the answer waits for the group commit of a save (`CommitUnitSave`), and the node resends a save until an answer acknowledges it (`CharacterUnits.Acknowledge`): the model's `saved` is the committed save, and a Registry crash is `UnitSaves`' to model |
 | `Hear` | a node's heartbeat lists every body it holds; `NodeRegistration.Heard` is its time |
 | `JoinFromSave` | `ResolveCharacterRoute` → `LoadSavedBody` once `character.lostNodeSeconds` passed; the Gateway posts the save to `/cluster/character-arrive` (`DirectGateway.CharacterUnits.cs` `LoadSavedBody`) |
-| `Route`, `Join` | `GatewayRegistry.ResolveClientRoute` → `ResolveCharacterRoute` |
+| `Route`, `Join` | `GatewayRegistry.ResolveClientRoute` → `ResolveCharacterRoute`: the row's node at the row's epoch, the carrier's owner at its epoch (SE-2943: a node recycled under the same name is a new process without the body, a lost node to the join). A body aboard a unit whose owner doesn't serve has no join until the unit's next owner, as in the model: the code used to fall back to the default backend after `character.lostNodeSeconds` |
 | `Logoff` | `DirectGateway.RemoveSession` → `CharacterSessionEnded` |
-| `Switch` | `FollowBody` → `MoveSessionToBody`; `ReconnectSessionsAwayFromCharacter` for a session left behind |
+| `Switch` | `FollowBody` → `MoveSessionToBody`; `ReconnectSessionsAwayFromCharacter` for a session left behind (`CharacterSessionNode`: not while a follow, a send or the carrier's flip is under way, nor on a Closed node; a node gone at the row's epoch reconnects the session to the join's lost node path). SE-2943: a closing node's switch of its sessions (`SwitchUnpartitionedOff`) moves none away from a living body there (`CloseSwitchOf`): a body aboard goes with its unit's drain, a body alone by `SendBodyAlone`, and the session follows as in `Switch`; the code's switch to a node without the body has no action in the model |
 | `Bodyless` | vanilla's respawn screen on a node without the player's body |
-| `SendAlone(t)` (SE-2943) | `DirectGateway.UnitControl.cs` `SendBodyAlone` (a drain, a region move) → node `/cluster/character-send` → `CharacterUnits.SendAlone`: the body is marked sent; an offline player's is serialized and closed at once |
-| `Arrive`, `KeepBody` | `MoveBodyAlone` → `CarryBody` (release with `alone=true`, arrive, bind, switch, drop); on a failure before the body arrived, `/cluster/character-keep`; a release refused because the body sat down, died or rides a flip leaves it on the source. One move of a body alone at a time: `_characterFollows` holds a send or a hop per client, so `SendAlone` needs no hop under way |
+| `SendAlone(t)` (SE-2943) | `DirectGateway.UnitControl.cs` `SendBodyAlone` (a drain, a region move) → node `/cluster/character-send` → `CharacterUnits.SendAlone`: the body is marked sent; an offline player's is serialized and closed at once. Not while the client is connected but not world-ready (`BodySendWaits`): the model's `online` is one flag, and in the code a loading client is online at the Gateway and offline on the node |
+| `Arrive`, `KeepBody` | `MoveBodyAlone` → `CarryBody` (release with `alone=true`, arrive, bind, switch, drop); on a failure before the body arrived, `/cluster/character-keep`, also when the release failed and `CarryBody` answered "kept" (`character-keep?alone=true`, which leaves a body a flip took meanwhile alone); a release refused because the body sat down, died or rides a flip leaves it on the source. One move of a body alone at a time: `_characterFollows` holds a send or a hop per client, so `SendAlone` needs no hop under way |
 
 The constants switch off a rule the code has, to show it is needed:
 
@@ -69,6 +69,10 @@ The constants switch off a rule the code has, to show it is needed:
 | `HoldSendJoin` | SE-2943: a join waits while the Gateway sends the body alone, and after the send until the target reported the body. FALSE: the join waits only once the source's heartbeat reported the body in transit (the code before the fix) | `CharacterMoveStarted` at the start of `MoveBodyAlone` and of a hop in `FollowBody`, `CharacterMoveEnded` at their end (the target once the body arrived, else none), `ResolveCharacterRoute`: busy while the move runs, then until a report from the target newer than the move, at most `CharacterLeftHold` |
 
 `MaxSends` bounds the sends of a body alone (0 in the configurations from before SE-2943).
+
+The model has no maintenance pause. SE-2943: while one holds, the Gateway starts no send, hop or load from a save,
+and a follow's carry waits for the end of the pause (`BeginBodyMove`); the pause waits for the moves under way
+(Models/Maintenance).
 
 ## Runs
 

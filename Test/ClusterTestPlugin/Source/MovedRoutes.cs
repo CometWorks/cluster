@@ -3574,6 +3574,28 @@ internal static class MovedRoutes
                 return;
             }
         );
+        TestRoutes.Add(
+            "POST",
+            "/debug/hold-client-root",
+            (context, path) =>
+            {
+                ulong heldClient = ulong.Parse(
+                    context.Request.QueryString["client"]
+                        ?? throw new ArgumentException("Missing client query parameter"),
+                    CultureInfo.InvariantCulture
+                );
+                double heldSeconds = double.Parse(
+                    context.Request.QueryString["seconds"] ?? "30",
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture
+                );
+                string result = Invoke(() =>
+                    JsonSerializer.Serialize(HoldClientRoot(heldClient, heldSeconds))
+                );
+                Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
+                return;
+            }
+        );
         // -- moved routes end --
     }
 

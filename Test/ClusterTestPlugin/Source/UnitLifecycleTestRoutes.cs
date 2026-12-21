@@ -132,6 +132,34 @@ internal static class UnitLifecycleTestRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Move(grid, by)));
             }
         );
+        // Gap 12: read off the game thread, so a dormant node's 4 Hz loop doesn't delay the sample.
+        TestRoutes.Add(
+            "GET",
+            "/lifecycle-test-frames",
+            context =>
+                TestRoutes.Json(
+                    context,
+                    200,
+                    new
+                    {
+                        frame = Sandbox.Game.World.MySession.Static?.GameplayFrameCounter ?? 0,
+                        utcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                        dormant = ClusterRuntime.IsDormant,
+                        hz = WaitForTargetFrameRateSeams.ClusterTargetFrequency,
+                        hasUnits = UnitService.HasUnits,
+                    }
+                )
+        );
+        TestRoutes.Add(
+            "POST",
+            "/lifecycle-test-mark",
+            context =>
+            {
+                string text = TestRoutes.Query(context, "text");
+                MyLog.Default?.WriteLineAndConsole("[ClusterTestPlugin] mark: " + text);
+                TestRoutes.Json(context, 200, new { marked = text });
+            }
+        );
         TestRoutes.Add(
             "POST",
             "/lifecycle-test-connect",

@@ -23,9 +23,9 @@ start notice unless the operator sets `--warn-minutes`.
    frame boundary. The control loop continues serving heartbeats, global commands,
    save capture and replication. The node control route `/cluster/node-state`
    reports `maintenanceId`, `simulationHeld` and `frame`.
-3. Wait for the World Authority to report the current ID. Regular nodes are not
-   waited for: the check that picked the ones with something to simulate read the
-   partition rows, and nothing counts the nodes that simulate units yet. Only a new pulse
+3. Wait for every participating node to report the current ID: the WA, and every node that owns or is granted a
+   unit or holds a living body (SE-2943; see [GhostGrids.md](../GhostGrids.md), "Maintenance pause"). A node reports it
+   only once its unit writes are in the Registry, and the Gateway waits for its body moves under way. Only a new pulse
    from the game thread resets stall detection. A held game thread that waits out the
    command freeze on a global command pulses from that wait. The usual lease and fencing checks
    still apply. Freeze global commands and require fresh acknowledgments before

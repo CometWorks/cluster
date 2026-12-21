@@ -15,7 +15,9 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
   respawn   a station with a medical room is a unit of node-2; the client dies on node-1 and picks the room on the
             respawn screen. The preview summons the unit to node-1 and the client respawns there without a reconnect
             (SE-2936: the preview switched by the unit id as a partition, and the Gateway answered "Partition N has
-            no registered owner")
+            no registered owner"). Neither node runs the partition era's remote execution or preview switch
+            (SE-2946 gap 8): the summons is the only way
+  respawnoffline  the same with the station's unit offline (unloaded) when the client picks its room
 
 Prints a line per check and PASS or FAIL; the Registry's character rows go to the evidence folder at each step.
 """
@@ -50,6 +52,7 @@ CASES = [
     "alone",
     "logoff",
     "respawn",
+    "respawnoffline",
     "parked",
     "hop",
     "nodeloss",
@@ -118,6 +121,20 @@ def make_unit(bench, grid: int, node: str) -> None:
         bench.cluster.post(f"/registry/units/pin?unit={grid}&node=")
 
 
+TOAST = r"traversal (join|leave) toast suppressed client=" + str(CLIENT_ID)
+
+
+def toasts(bench) -> dict:
+    """SE-2946 gap 10: the "joined"/"left" toasts each node held back for the client's moves (T-0179)."""
+    return {
+        node: [
+            "join" if " join " in line else "leave"
+            for line in _lines(bench, node, TOAST)
+        ]
+        for node in (N1, N2)
+    }
+
+
 def connected_at(bench):
     return (_session_of(bench, CLIENT_ID) or {}).get("connectedAt")
 
@@ -128,6 +145,7 @@ class Run:
         self.api = None
         self.grid = 0
         self.cockpit: dict = {}
+        self.toasts: dict = {}
 
     def check(self, label: str, ok: bool, detail: str = "") -> bool:
         return self.bench.check(label, bool(ok), detail)
@@ -144,6 +162,7 @@ class Run:
 
     def flip(self, label: str, target: str) -> float:
         """Pin the ship to TARGET and wait for the flip; returns when it was asked."""
+        self.toasts = toasts(self.bench)
         asked = time.monotonic()
         self.bench.cluster.post(f"/registry/units/pin?unit={self.grid}&node={target}")
         try:
@@ -155,6 +174,62 @@ class Run:
         finally:
             self.bench.cluster.post(f"/registry/units/pin?unit={self.grid}&node=")
         return asked
+
+    def check_left_behind(self, label: str, target: str, character, identity) -> None:
+        """SE-2955: the source keeps no copy of the body once the follow is done, seated in a ghost seat or not."""
+        source = N1 if target == N2 else N2
+        stale: list = []
+        # The source's ghost of the ship is rebuilt from the target's full snapshot, as it is when a player comes
+        # near it again or its owner changes: the rebuilt seat must not bring the body back.
+        rebuilt = _try(
+            self.bench.cluster.node,
+            source,
+            f"/ghost-watch?source={target}&grid={self.grid}&detail=full",
+            "POST",
+        )
+
+        def gone():
+            bodies = (
+                _try(self.bench.cluster.node, source, "/character-units") or {}
+            ).get("bodies") or []
+            stale[:] = [
+                b
+                for b in bodies
+                if not b.get("closing")
+                and (
+                    b.get("entity") == character
+                    or b.get("ghost")
+                    and b.get("identity") == identity
+                )
+            ]
+            return not stale
+
+        ok = _poll(gone, 10, interval=0.5)
+        self.check(
+            f"{label}: {source} keeps no copy of the body after the follow (SE-2955)",
+            bool(character) and ok,
+            json.dumps({"character": character, "left": stale, "rebuilt": rebuilt})[
+                :400
+            ],
+        )
+
+    def check_toasts(self, label: str, target: str) -> None:
+        """The session's move shows no "left" toast on the source and no "joined" one on the target (SE-2946 gap 10)."""
+        source = N1 if target == N2 else N2
+        now: dict = {}
+        _poll(
+            lambda: (now.update(toasts(self.bench)) or True)
+            and "join" in now[target][len(self.toasts.get(target, [])) :]
+            and "leave" in now[source][len(self.toasts.get(source, [])) :],
+            10,
+            interval=0.5,
+        )
+        new = {n: now[n][len(self.toasts.get(n, [])) :] for n in (N1, N2)}
+        self.check(
+            f"{label}: no join toast on {target} and no leave toast on {source} for the move",
+            "join" in new[target] and "leave" in new[source],
+            json.dumps(new),
+        )
 
     def follows(self, label: str, target: str, asked: float, before) -> None:
         moved = _poll(
@@ -191,6 +266,8 @@ class Run:
             if r.get("Client") == CLIENT_ID
         ]
         self.bench.record(f"{label}-follow", recent[-1:] or {})
+        self.check_toasts(label, target)
+        self.check_left_behind(label, target, row.get("Character"), row.get("Identity"))
         # The client's view alone can't tell: it keeps showing its seat even when the node lost the binding.
         player = _poll(
             lambda: (
@@ -232,6 +309,12 @@ def case_seated(run: Run) -> None:
     run.snapshot("seated-before")
     before = connected_at(run.bench)
     run.follows("seated", N2, run.flip("seated", N2), before)
+    result = _try(run.bench.cluster.node, N1, "/self-test?section=ghost-seats")
+    run.check(
+        "seated: node self-test section `ghost-seats` passes (SE-2955)",
+        bool(result.get("ok")) and "ghost-seats" in (result.get("ran") or []),
+        json.dumps(result)[:300],
+    )
     run.check(
         "seated: the client still sits in the cockpit",
         (_character(run.api) or {}).get("state") == "sitting",
@@ -323,16 +406,27 @@ def case_logoff(run: Run) -> None:
     )
 
 
-def case_respawn(run: Run) -> None:
+REMOTE_RESPAWN = r"spawn preview switch operation=|respawn execute operation="
+
+
+def case_respawn(run: Run, offline: bool = False) -> None:
+    label = "respawnoffline" if offline else "respawn"
+    remote_before = {n: len(_lines(run.bench, n, REMOTE_RESPAWN)) for n in (N1, N2)}
+    # The player is on one node and the medbay's unit on the other (loaded there, or offline).
+    here = node_of(run.bench)
+    other = N1 if here == N2 else N2
     spawned = run.bench.cluster.node(
-        N2, "/shadow-test-spawn?x=0&y=0&z=60000&owner=0&medbay=1", "POST"
+        other,
+        f"/shadow-test-spawn?x=0&y={20000 if offline else 0}&z=60000&owner=0&medbay=1"
+        f"&name={label}-station",
+        "POST",
     )
     station, room = spawned["grid"], spawned["medbay"]
-    make_unit(run.bench, station, N2)
+    make_unit(run.bench, station, other)
     wait_until(
-        lambda: unit_owner(run.bench, station) == N2,
+        lambda: unit_owner(run.bench, station) == other,
         30,
-        "the station is a unit of node-2",
+        f"the station is a unit of {other}",
     )
     point = wait_until(
         lambda: next(
@@ -346,8 +440,16 @@ def case_respawn(run: Run) -> None:
         60,
         "the World Authority lists the station's room",
     )
-    run.bench.record("respawn-point", point)
-    here = node_of(run.bench)
+    run.bench.record(f"{label}-point", point)
+    if offline:
+        # The room's point stays listed while the unit is offline: the World Authority keeps a unit's points.
+        run.bench.cluster.post(f"/registry/units/unload?unit={station}")
+        wait_until(
+            lambda: unit_row(run.bench, station).get("Offline") is True,
+            60,
+            "the station's unit goes offline",
+        )
+    run.bench.record(f"{label}-nodes", {"player": here, "station": other})
     run.bench.cluster.node(here, f"/respawn-test-kill?userId={CLIENT_ID}", "POST")
     _poll(lambda: body_row(run.bench).get("Dead") is True, 30)
     before = connected_at(run.bench)
@@ -364,7 +466,8 @@ def case_respawn(run: Run) -> None:
         enabled = (
             isinstance(state["respawn"], dict)
             and state["respawn"].get("respawnButtonEnabled") is True
-            and state["grid"]
+            # An offline unit has no grid to preview until the respawn loads it.
+            and (state["grid"] or offline)
         )
         state["streak"] = state["streak"] + 1 if enabled else 0
         return state["streak"] >= 3
@@ -372,16 +475,18 @@ def case_respawn(run: Run) -> None:
     ok = _poll(previewed, 120)
     seconds = time.monotonic() - asked
     run.bench.record(
-        "respawn-preview",
+        f"{label}-preview",
         {**state, "seconds": seconds, "owner": unit_owner(run.bench, station)},
     )
     run.check(
-        "respawn: the station's room previews on the respawn screen",
+        f"{label}: the station's room "
+        + ("is offered" if offline else "previews")
+        + " on the respawn screen",
         ok,
         f"{seconds:.1f} s, {json.dumps(state)[:300]}",
     )
     run.check(
-        "respawn: no switch by the unit id as a partition (SE-2936)",
+        f"{label}: no switch by the unit id as a partition (SE-2936)",
         not _lines(run.bench, "gateway", r"has no registered owner"),
     )
     if not ok:
@@ -389,23 +494,36 @@ def case_respawn(run: Run) -> None:
     run.api.control_click(text="Respawn", screen=screen)
     alive = _poll(
         lambda: run.bench.living_character(CLIENT_ID) is not None
-        and body_row(run.bench).get("Dead") is False,
+        and body_row(run.bench).get("Dead") is False
+        and body_row(run.bench).get("Carrier") == station,
         HANDOVER_TIMEOUT,
     )
-    run.snapshot("respawn")
+    run.snapshot(label)
     run.check(
-        "respawn: the client respawned at the room",
+        f"{label}: the client respawned at the room",
         alive,
         json.dumps(body_row(run.bench)),
     )
     run.check(
-        "respawn: the station came to the client's node",
-        unit_owner(run.bench, station) == node_of(run.bench),
+        f"{label}: the station came from {'its save' if offline else other} to the client's node {here}",
+        unit_owner(run.bench, station) == node_of(run.bench) == here,
         f"station on {unit_owner(run.bench, station)}, session on {node_of(run.bench)}",
     )
     run.check(
-        "respawn: the client never reconnected", connected_at(run.bench) == before
+        f"{label}: the client never reconnected", connected_at(run.bench) == before
     )
+    remote = {
+        n: _lines(run.bench, n, REMOTE_RESPAWN)[remote_before[n] :] for n in (N1, N2)
+    }
+    run.check(
+        f"{label}: no node ran a remote respawn or a preview switch (SE-2946 gap 8)",
+        not any(remote.values()),
+        json.dumps(remote)[:300],
+    )
+
+
+def case_respawnoffline(run: Run) -> None:
+    case_respawn(run, offline=True)
 
 
 def body_save(bench) -> dict:
@@ -521,6 +639,7 @@ def case_hop(run: Run) -> None:
             or {}
         ).get("character") or 0
         before = connected_at(run.bench)
+        run.toasts = toasts(run.bench)
         # The flight: the body comes in from 400 m, a step a second (the test can't steer a jetpack).
         asked = None
         for x in (100, 100, 100, 60):
@@ -546,6 +665,7 @@ def case_hop(run: Run) -> None:
         run.check(
             "hop: the client never reconnected", connected_at(run.bench) == before
         )
+        run.check_toasts("hop", other)
         player = _try(
             run.bench.cluster.node, other, f"/respawn-test-player?userId={CLIENT_ID}"
         )

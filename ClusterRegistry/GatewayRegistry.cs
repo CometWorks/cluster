@@ -340,7 +340,11 @@ internal sealed partial class GatewayRegistry : IDisposable
                 _state.Startup = IsWarmShutdown(_state.CleanShutdown)
                     ? StartupKind.Warm
                     : StartupKind.Recovery;
-                _state.LastShutdown = _state.CleanShutdown;
+                // SE-2943 (ClusterPhases F4): a start that consumes no marker (after a kill, a SIGTERM or a swap) keeps
+                // the one the last start consumed, as a managed respawn does: its manifest keeps the unit saves no node
+                // touched since standing for the next stop.
+                if (consumedCleanShutdown)
+                    _state.LastShutdown = _state.CleanShutdown;
                 if (_state.Startup == StartupKind.Warm)
                     _startedFromGlobal = _state.LastShutdown?.GlobalRef;
             }
@@ -1134,11 +1138,140 @@ internal sealed partial class GatewayRegistry : IDisposable
     }
 
     /// <summary>
+    /// T-0246 (Viktor 2026-09-25: "If the node is not functional, then it should be replaced with the hot spare").
+    /// SE-2943: for each regular that died holding units or bodies, promote a live hot spare, so ReconcileUnits gives
+    /// the dead node's units to it (it holds none) rather than to the loaded survivors. (Until T-0320 the dead slot was
+    /// designated the spare in its place; ids are never reused now, and the node-control planner refills the spare with
+    /// a new id. A managed deployment still does it the old way: its slots are fixed.)
+    ///
+    /// The oldest-registered spare on the dead node's host goes first (the warmest, as the rotator's activate_spare
+    /// picks), and the dead node with the most units gets it when two die at once and spares run short. Nothing is
+    /// promoted during a cluster shutdown. Caller holds _lock and persists.
+    /// </summary>
+    private void PromoteSparesForDeadNodes(
+        IReadOnlyCollection<(string Node, long Epoch)> dead,
+        DateTimeOffset now
+    )
+    {
+        if (_state.Phase is ClusterPhase.Draining or ClusterPhase.Down)
+            return;
+        HashSet<UnitNode> working = WorkingNodes();
+        (string Node, int Units)[] lost =
+        [
+            .. dead.Where(x => working.Contains(new(x.Node, x.Epoch)))
+                .Select(x =>
+                    (
+                        x.Node,
+                        _state.Units.Values.Count(row =>
+                            !row.Offline && row.Owner == new UnitNode(x.Node, x.Epoch)
+                        )
+                    )
+                )
+                .OrderByDescending(x => x.Item2)
+                .ThenBy(x => x.Node, StringComparer.Ordinal),
+        ];
+        if (lost.Length == 0)
+            return;
+        List<NodeRegistration> spares =
+        [
+            .. _state
+                .Nodes.Values.Where(x =>
+                    x.Role == NodeRole.Regular
+                    && x.State == NodeState.Active
+                    && _state.SpareNodes.Contains(x.Node)
+                    && x.LeaseExpires > now
+                    && !dead.Contains((x.Node, x.Epoch))
+                    && _state.NodeControl.Live.GetValueOrDefault(x.Node)?.Stop == null
+                )
+                .OrderBy(x => x.Registered)
+                .ThenBy(x => x.Node, StringComparer.Ordinal),
+        ];
+        foreach ((string deadNode, int units) in lost)
+        {
+            if (spares.Count == 0)
+                break;
+            // T-0312: a retiring node that dies is not replaced by a spare - the scale-in wanted it gone.
+            // T-0320: nor is any node being stopped (remove/recycle/decrease).
+            NodeRecord? deadRecord = _state.NodeControl.Live.GetValueOrDefault(deadNode);
+            if (
+                !_state.Nodes.TryGetValue(deadNode, out NodeRegistration? deadRow)
+                || deadRow.Role != NodeRole.Regular
+                || _state.SpareNodes.Contains(deadNode)
+                || _state.Scale.Retiring.Contains(deadNode)
+                || deadRecord?.Stop is { Kind: not "failed" }
+            )
+                continue;
+            // T-0320: a spare on the dead node's host first. With per-host targets a spare from another host would
+            // leave that host one serving node over its target (and the planner would drain its oldest to match).
+            string? deadHost = HostOfNode(deadNode);
+            NodeRegistration? spare =
+                spares.FirstOrDefault(x =>
+                    deadHost != null
+                    && string.Equals(
+                        HostOfNode(x.Node),
+                        deadHost,
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                ) ?? (NodeControlActive ? null : spares[0]);
+            if (spare == null)
+                continue;
+            spares.Remove(spare);
+            _state.SpareNodes.Remove(spare.Node);
+            spare.Spare = false;
+            spare.Activated = now;
+            Emit(
+                "node.spare",
+                spare.Node,
+                new Dictionary<string, string> { ["spare"] = false.ToString() }
+            );
+            // A managed deployment's slot pool is fixed (#1195): the dead node's slot comes back as the spare, so its
+            // next incarnation registers holding nothing and the spare count is refilled.
+            if (_state.ManagedDeployment is not null)
+            {
+                _state.SpareNodes.Add(deadNode);
+                deadRow.Spare = true;
+                deadRow.Activated = null;
+                Emit(
+                    "node.spare",
+                    deadNode,
+                    new Dictionary<string, string> { ["spare"] = true.ToString() }
+                );
+            }
+            // T-0320: the dead id is never re-designated as the spare (ids are never reused); its record says who
+            // replaced it, and the planner refills the host's spare with a new id.
+            if (_state.NodeControl.Live.TryGetValue(spare.Node, out NodeRecord? spareRecord))
+            {
+                spareRecord.Intent = NodeIntent.Serving;
+                if (deadRecord != null)
+                {
+                    deadRecord.ReplacedBy = spare.Node;
+                    spareRecord.Replaces = deadNode;
+                }
+            }
+            Emit(
+                "node.activated",
+                spare.Node,
+                new Dictionary<string, string>
+                {
+                    ["host"] = deadHost ?? "",
+                    ["replaces"] = deadNode,
+                }
+            );
+            Console.WriteLine(
+                $"hot spare {spare.Node} epoch={spare.Epoch} replaces dead {deadNode}, which held {units} unit(s)"
+            );
+        }
+    }
+
+    /// <summary>
     /// #1195: Host relaunches a crashed managed slot at once, and its new process can register before the old incarnation's
     /// lease runs out (live: 13 s against a 15 s lease). That incarnation is dead: say so, as ExpireLeases would have.
+    /// SE-2943: one that held units or bodies is replaced by a spare as ExpireLeases would have, and this slot registers
+    /// as the new spare; one that held nothing restarts serving.
     /// Caller holds _lock, before the new registration replaces <paramref name="old"/>.
     /// </summary>
-    private void ReplaceRestartedIncarnation(NodeRegistration old) =>
+    private void ReplaceRestartedIncarnation(NodeRegistration old)
+    {
         Emit(
             "node.dead",
             old.Node,
@@ -1149,6 +1282,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                 ["reason"] = "restarted",
             }
         );
+        PromoteSparesForDeadNodes([(old.Node, old.Epoch)], _clock());
+    }
 
     /// <summary>
     /// SE-214: a managed node declared Dead while its host still reports its process running has hung: nothing else stops
@@ -1322,6 +1457,9 @@ internal sealed partial class GatewayRegistry : IDisposable
                     && deadRow.Role == NodeRole.Regular
                 )
                     NodeControlOnDeath(deadNode, now);
+            // SE-2943: a dead regular node that held units or bodies is replaced by a hot spare; ReconcileUnits below
+            // may give its units to the promoted spare.
+            PromoteSparesForDeadNodes(dead, now);
             long offlineRevision = _state.OfflineRevision;
             bool units = ReconcileUnits();
             if (units)
@@ -4768,6 +4906,10 @@ internal sealed partial class GatewayRegistry : IDisposable
         /// <summary>SE-2941: the ledger facts of each unit as its owner last reported them (UnitLedgers.cs).</summary>
         public TrackedDictionary<long, UnitLedger> UnitLedgers { get; set; } = [];
 
+        /// <summary>SE-2945: the grids of each unit's save as a node read them, for the offline units' grid lists
+        /// (UnitOfflineGrids.cs).</summary>
+        public TrackedDictionary<long, UnitGridRows> UnitGridRows { get; set; } = [];
+
         /// <summary>SE-2939: what each regroup did to each unit, for an import of host copies (UnitOwnership.cs).</summary>
         public TrackedDictionary<long, UnitLineage> UnitLineage { get; set; } = [];
 
@@ -4798,6 +4940,10 @@ internal sealed partial class GatewayRegistry : IDisposable
         /// <summary>SE-2882: the world's storage format; 1 once its grids were converted into offline units
         /// (<see cref="UnitFormatKnown"/>). A build that knows a lower format refuses to open the registry.</summary>
         public int UnitFormat { get; set; }
+
+        /// <summary>SE-2944: when the converter applied, and when its cleanup deleted the archived partition save files
+        /// (UnitConverterCleanup.cs); null on a registry no converter of this build applied.</summary>
+        public UnitConversionRecord? UnitConversion { get; set; }
         public Dictionary<string, NodeSlotPlan> NodePlan { get; set; } = [];
         public Dictionary<string, AdminOperationRecord> AdminOperations { get; set; } = [];
 
@@ -5352,7 +5498,8 @@ internal sealed record ReplicaDirective(
     string Checksum,
     HolderSource[] Sources,
     bool Global = false,
-    long Unit = 0
+    long Unit = 0,
+    bool Index = false
 );
 
 internal sealed record ClientPartition(ulong Partition, long Entity);

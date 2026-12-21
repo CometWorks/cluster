@@ -514,6 +514,19 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
         ArchivedRows++;
     }
 
+    /// <summary>A read of the archive, key -> row bytes: the converter's cleanup lists the files of the archived
+    /// partition saves (UnitConverterCleanup.cs).</summary>
+    public Dictionary<string, byte[]> ArchivedRowsFresh()
+    {
+        var result = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        using SqliteCommand command = _db.CreateCommand();
+        command.CommandText = $"SELECT k, v FROM \"{ArchiveTable}\"";
+        using SqliteDataReader reader = command.ExecuteReader();
+        while (reader.Read())
+            result[reader.GetString(0)] = (byte[])reader.GetValue(1);
+        return result;
+    }
+
     /// <summary>What a whole-state JSON document carries: writable, not indexed, not [JsonIgnore].</summary>
     internal static bool IsPersisted(PropertyInfo property) =>
         property.CanWrite
