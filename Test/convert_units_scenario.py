@@ -34,10 +34,11 @@ to-units`` (a dry run first, then the real one) and ``--convert-units apply``. C
 - the cluster starts on it warm (the stop marker names every unit), every station and the lounge are offline unit
   rows, no node holds them, and a load names node-2, which builds both grids of the rotor station and runs its
   programmable block on from the count it stopped with.
-- SE-2945: node-2's partitions go offline before the stop, so their grids have offline rows. Apply writes the grid list
-  of every unit whose grids those rows or a format 1 unit's list know, and only of those (the rotor station's partition
-  was online: its unit is left to the nodes' backfill). The lists are in registry.db before the cluster starts, so no
-  backfill wrote them, and the started Registry serves them;
+- SE-2945: the partitions go offline before the stop, so their grids have offline rows. Apply writes the grid list of
+  every unit whose grids those rows or a format 1 unit's list know, and only of those: the format 1 unit a node parked
+  reported its list, so it keeps one for its newer save; the held unit's node never parked it, so it has none and is
+  left to the nodes' backfill. The lists are in registry.db before the cluster starts, so no backfill wrote them, and
+  the started Registry serves them;
 - SE-2945, on units alone: a lobby station made from a blueprint is placed alone in a unit of its own and confirmed,
   then moved to another site and confirmed again, in the same unit, with no partition in the logs; a node's admin-menu
   self-test section passes.
@@ -345,8 +346,6 @@ def scenario(bench) -> None:
     bench.start_cluster()
     # A world from before SE-2939: grids stay in their partitions unless made units below.
     bench.cluster.handover_config({"unit.lifecycle": "false"})
-    # SE-2945: node-1's partitions stay online to the stop, so their units get no grid list from the converter.
-    _put_config(bench, N1, {"offline.enabled": "false"})
     rotor = spawn(bench, N1, 20000.0, rotor=True)
     plain = spawn(bench, N2, 40000.0, rotor=False)
     lounge = node(bench, N1, "/rich-test-spawn?kind=lounge&x=24000&y=0&z=0", "POST")[
@@ -583,9 +582,9 @@ def scenario(bench) -> None:
     printed = re.search(r"(\d+)/(\d+) with grid lists", done.stdout)
     bench.check(
         "SE-2945: apply writes the grid list of every unit whose grids the offline rows or a format 1 list know, and of"
-        " no other unit; the plain station's is among them, the rotor station's (online partition) is not",
-        plain in listable
-        and rotor not in listable
+        " no other unit: the plain station's and the parked format 1 unit's among them, the held unit's not",
+        {plain, old} <= listable
+        and held not in listable
         and all(lists.get(u) == sorted(units[u]["grids"]) for u in listable)
         and not any(u in lists for u in set(units) - listable)
         and printed is not None
