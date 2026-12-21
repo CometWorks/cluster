@@ -300,7 +300,18 @@ The services that learned about grids from partitions and offline partitions see
 - Voxel reset and `partitionAt`. Units are occupants: an online unit at its owner's newest reported place, an offline
   one at its parked sphere, each grown by `unit.looseMeters` for the floating objects and bags the unit adopts, and
   a 10 m sphere at each of its far riders (`/registry/units/riders`). A unit with no known place makes the occupancy incomplete, so the reset waits. `partitionAt`
-  answers a position in an online unit with its owner node and no partition.
+  answers a position in an online unit with its owner node and no partition. With partitions off the Gateway runs no
+  partition report pass; an empty pass stands in for it, so the occupancy is complete on units alone. A node removes
+  the loose ore and items near a reset that no partition counts: they ride a unit it simulates or are held there.
+- NPC census. The owner's unit ledger also carries the unit's NPC census rows (every top-level grid but the players',
+  with its unvisited seconds and drop deadline) and its encounters' removal deadlines. `/registry/npc-census` adds them
+  to the partitions' rows: online while the unit is loaded, offline as they were at the unload. With partitions off
+  they are the whole census. So the mod-mes slots answer a count, the bot ship cleanup gets its backup time, and a
+  node that gets a unit by a flip or a load seeds its unvisited count and drop deadline from the census. Unvisited
+  seconds and positions go with the motion reports, once a minute.
+- Proxy antenna scan throttle and co-location hide. Besides its partitions' spheres a node publishes the places of
+  the units it simulates, once a second, so the throttle (T-0138) bands the proxies by their distance to them and
+  the co-location hide (SE-2294) sees them. `/antenna-graph` shows the spheres the scan sees (`scan`).
 - Cleaners. The wreckage cleaner, the bot ship cleaner, the unvisited NPC sweeper and the drop container removal act on
   a group only when one holder owns it here. A unit this node simulates, outside a flip, is such a holder
   (`UnitHolders`), so wrecks, idle bot ships, unvisited NPC grids and expired drops that are units get removed by their
