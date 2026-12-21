@@ -115,9 +115,17 @@ internal static partial class GhostGrids
         && Volatile.Read(ref parked.Saved) == 1;
 
     /// <summary>Game thread: OnUnload took the unload <paramref name="number"/>: park the unit.</summary>
-    internal static void ParkUnit(long unit, long number)
+    internal static void ParkUnit(long unit, long number, bool clockFailed = false)
     {
-        if (UnitService.StateOf(unit).Role != UnitNodeState.Parked || ParkedUnits.ContainsKey(unit))
+        if (!UnitService.IsParking(unit, number) || ParkedUnits.ContainsKey(unit))
+            return;
+        if (
+            !clockFailed
+            && ClusterConfig.GetBool("offline.compensate")
+            && !AccountingClock.EnsureFresh(arrived: () =>
+                ParkUnit(unit, number, AccountingClock.FreshFailed || !AccountingClock.Ready)
+            )
+        )
             return;
         List<MyCubeGrid> grids = UnitGrids(unit);
         MyObjectBuilder_CubeGrid[] builders = CaptureUnit(unit, save: true);
@@ -125,7 +133,10 @@ internal static partial class GhostGrids
         bool complete = Preparing.TryRemove(unit, out PrepareState prepare) && prepare.Complete;
         try
         {
-            profiles = OfflineCompensation.CaptureForUnit(unit, grids, quick: !complete);
+            if (clockFailed)
+                Log("offline profiles of unit " + unit + " skipped: accounting clock unavailable");
+            else
+                profiles = OfflineCompensation.CaptureForUnit(unit, grids, quick: !complete);
         }
         catch (Exception exception)
         {
