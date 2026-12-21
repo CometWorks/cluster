@@ -67,8 +67,8 @@ internal static partial class GhostGrids
             MyEntities.OnEntityAdd += OnEntityAdd;
     }
 
-    /// <summary>Game thread: a grid added that is no ghost, no unit's grid and no partition's member (a load names
-    /// its members before it adds them) is new: partitions skip it from now on, the unit pass gives it a unit.</summary>
+    /// <summary>Game thread: a grid added that is no ghost and no unit's grid is new: the unit pass gives it a
+    /// unit.</summary>
     private static void OnEntityAdd(MyEntity entity)
     {
         if (
@@ -80,7 +80,6 @@ internal static partial class GhostGrids
             || IsGhost(grid)
             || UnitService.IsUnitGrid(grid.EntityId)
             || !LifecycleOn
-            || ClusterRuntime.PluginEntityPartition(grid.EntityId).Partition != 0
         )
             return;
         UnitService.MarkNew(grid.EntityId);
@@ -533,15 +532,9 @@ internal static partial class GhostGrids
 
     // ------------------------------------------------------------------ loose entities
 
-    /// <summary>A loose entity: no grid, no character; partitions don't count it once units adopt it.</summary>
+    /// <summary>A loose entity: no grid, no character.</summary>
     internal static bool IsLooseEntity(MyEntity entity) =>
         entity is MyFloatingObject or MyInventoryBagEntity or MyMeteor or MyMissile;
-
-    /// <summary>A loose entity no partition counts (review finding 8, nothing depends on a partition): every floating
-    /// object, bag, meteor and missile once the unit lifecycle is on, and a logged-off body a unit adopted. Which of them
-    /// are saved is <see cref="UnitRegroupPlanner.Ride"/>'s rule.</summary>
-    internal static bool RidesUnit(MyEntity entity) =>
-        IsLooseEntity(entity) || (entity is MyCharacter && Adopted.ContainsKey(entity.EntityId));
 
     /// <summary>A logged-off player's body standing about: alive, in no seat, nobody controls it. A seated one is in
     /// its cockpit's builder already.</summary>
