@@ -923,6 +923,56 @@ internal sealed partial class ClusterControlServer
                 Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
                 return;
             }
+            // The character follow (SE-2940) switches the client's session to the node that holds its body and has
+            // this node adopt the client's view, the state the source took when it let the client go: adopt-ready with
+            // adopt=true. /adopt is the same adoption without the wait for the client to be ready here.
+            if (
+                context.Request.HttpMethod == "POST"
+                && path.EndsWith("/adopt", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                ulong client = ulong.Parse(
+                    context.Request.QueryString["client"]
+                        ?? throw new ArgumentException("Missing client query parameter")
+                );
+                string state = ClusterProtocol.ControlBody.Read(context, "state") ?? string.Empty;
+                int count = Invoke(() => AdoptClient(client, state));
+                WriteText(context, 200, "adopted " + count + " replicables\n");
+                return;
+            }
+
+            if (
+                context.Request.HttpMethod == "POST"
+                && path.EndsWith("/adopt-ready", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                ulong client = ulong.Parse(
+                    context.Request.QueryString["client"]
+                        ?? throw new ArgumentException("Missing client query parameter")
+                );
+                string state = ClusterProtocol.ControlBody.Read(context, "state") ?? string.Empty;
+                bool adopt =
+                    bool.TryParse(context.Request.QueryString["adopt"], out bool adoptParsed)
+                    && adoptParsed;
+                int.TryParse(context.Request.QueryString["waitMs"], out int waitMs);
+                if (!adopt && waitMs <= 0)
+                {
+                    Invoke(() =>
+                    {
+                        PrepareClientAdoption(client, state);
+                        return 0;
+                    });
+                    WriteText(context, 200, "ready\n");
+                    return;
+                }
+                // SE-2237: held until the client is ready here (at most waitMs, then 503) and, with adopt, adopted in the
+                // same call. Off the listener thread, which serves the node's other control requests meanwhile.
+                ThreadPool.QueueUserWorkItem(_ =>
+                    AdoptWhenReady(context, client, state, adopt, Math.Clamp(waitMs, 0, 20000))
+                );
+                return;
+            }
+
             if (
                 context.Request.HttpMethod == "GET"
                 && path.EndsWith("/client-view", StringComparison.OrdinalIgnoreCase)
@@ -3130,6 +3180,167 @@ internal sealed partial class ClusterControlServer
                     child != null && child.EntityId == childId
                 );
         return removed;
+    }
+
+    private static int AdoptClient(ulong client, string state)
+    {
+        ClientHandoverState snapshot = ClientHandoverCodec.Read(state);
+        int count = ReplicationServerPatch.Adopt(client, snapshot);
+        RemotePlayerMirrorService.NoteArrival(client, snapshot.MirrorHeld); // SE-1192
+        if (snapshot.ControlledEntityId != 0)
+        {
+            if (
+                !MyEntities.TryGetEntityById(snapshot.ControlledEntityId, out MyEntity controlled)
+                || !MySession.Static.Players.TryGetPlayerBySteamId(client, out var player)
+            )
+                throw new InvalidOperationException("Transferred controlled entity is not ready");
+            // The snapshot's controlled entity is REPLICATION-layer truth: a seated player's controlled
+            // replicable is the whole grid, because a cockpit block has no replicable of its own. The
+            // game-layer controller must point at the cockpit block instead - otherwise
+            // GetControllingPlayer(cockpit) is null and RemovePilot's switch-to-character relay is never
+            // sent, which strands the client without a character the moment it stands up (P3-HND-02
+            // seated cell, 2026-08-01).
+            if (
+                controlled is MyCubeGrid
+                && MyEntities.TryGetEntityById(snapshot.CharacterEntityId, out MyEntity transferred)
+                && transferred is MyCharacter pilotCharacter
+                && pilotCharacter.Parent is MyCockpit seat
+                && seat.Pilot == pilotCharacter
+            )
+                controlled = seat;
+            // Never vanilla SetControlledEntity here: the client carried this entity through the transfer
+            // and still holds it even when the server-side controller is not wired yet, so the broadcast
+            // would remove the client's own map entry and then no-op in TakeControl, leaving every input
+            // packet from this client silently dropped (Defect 4 - the discriminator used to be the
+            // server controller, which is the wrong half to ask).
+            if (player.Controller?.ControlledEntity?.Entity?.EntityId == controlled.EntityId)
+                MySession.Static.Players.ClusterEnsureControlledEntity(player.Id, controlled);
+            else
+                MySession.Static.Players.ClusterTakeControlNoSync(player.Id, controlled);
+            // That assignment is a one-shot the client can drop: it lands mid-adopt, and the client only
+            // acts on it if the entity is resolvable there at that instant. Repeat it once the transfer
+            // has settled - see ControlReassertService for why nothing else picks the client back up.
+            ControlReassertService.Schedule(client, controlled.EntityId);
+        }
+        // The adopted character starts with an empty broadcasters-in-range cache, and the far-broadcaster
+        // replicables that carry the HUD signal markers are derived from it. Filling it here instead of
+        // waiting for the character's next 10th-frame tick gets the markers back on the next server frame
+        // rather than leaving the player looking at a beacon-less HUD after the switch.
+        if (
+            MyEntities.TryGetEntityById(snapshot.CharacterEntityId, out MyEntity adopted)
+            && adopted is MyCharacter character
+        )
+        {
+            character.RadioReceiver?.UpdateBroadcastersInRange();
+            // NOT part of the log line. This MUTATES replication state: it sets DependenciesDirty on every
+            // online player, which zeroes their OUTERMOST update layer's timer on the next server frame
+            // (MyReplicationServer.cs:441-444) and forces that layer - the largest radius, the biggest
+            // GetReplicablesInBox - to rebuild instead of waiting out its 960-frame period. Evaluated
+            // inside the Log(...) argument it read as reporting, so making the log conditional, cheap or
+            // verbose-only would have silently deleted the invalidation; the symptom would be HUD markers
+            // intermittently failing to return after a handover, with no visible connection to a logging
+            // change. Hoisted so the mutation is a statement and the log only reports it.
+            int invalidatedClients = MyCharacterReplicableSeams.InvalidateBroadcasterDependencies();
+            Log(
+                "client-view adopt broadcasters client="
+                    + client
+                    + " inRange="
+                    + (character.RadioReceiver?.BroadcastersInRange.Count ?? 0)
+                    + " invalidatedClients="
+                    + invalidatedClients
+            );
+        }
+        Log(
+            "client-view adopt client="
+                + client
+                + " replicables="
+                + count
+                + " controlled="
+                + snapshot.ControlledEntityId
+                + " character="
+                + snapshot.CharacterEntityId
+                + " pending="
+                + snapshot.Replicables.Count(x => x.IsPending)
+                + " streaming="
+                + snapshot.Replicables.Count(x => x.IsStreaming)
+                + " permanent="
+                + snapshot.Replicables.Count(x => x.PermanentLayer.HasValue)
+                + " cachedVoxels="
+                + snapshot.CachedVoxelNames.Count
+                + " knownPlanets="
+                + snapshot.KnownSectors.Count
+        );
+        return count;
+    }
+
+    private static void AdoptWhenReady(
+        HttpListenerContext context,
+        ulong client,
+        string state,
+        bool adopt,
+        int waitMs
+    )
+    {
+        try
+        {
+            Stopwatch waited = Stopwatch.StartNew();
+            while (true)
+            {
+                try
+                {
+                    if (ClusterSeams.HoldAdoptReady?.Invoke() == true)
+                        throw new InvalidOperationException("held by the test seam hold-adopt");
+                    Invoke(() =>
+                    {
+                        PrepareClientAdoption(client, state);
+                        return 0;
+                    });
+                    break;
+                }
+                catch (InvalidOperationException notReady)
+                {
+                    if (waited.ElapsedMilliseconds >= waitMs)
+                    {
+                        // SE-2237: logged, because the Gateway only retries a 503 until its budget runs out and a
+                        // client that never gets ready here left nothing in the log to say why (P3-HND-CREW).
+                        Log(
+                            "adopt-ready not ready client="
+                                + client
+                                + " waitedMs="
+                                + waited.ElapsedMilliseconds
+                                + " reason="
+                                + notReady.Message
+                        );
+                        WriteText(context, 503, "not ready: " + notReady.Message + "\n");
+                        return;
+                    }
+                    Thread.Sleep(20);
+                }
+            }
+            if (!adopt)
+            {
+                WriteText(context, 200, "ready\n");
+                return;
+            }
+            int count = Invoke(() => AdoptClient(client, state));
+            WriteText(context, 200, "adopted " + count + " replicables\n");
+        }
+        catch (Exception e) when (e is not HttpListenerException)
+        {
+            Log(
+                "control request failed path=/cluster/adopt-ready client=" + client + " error=" + e
+            );
+            try
+            {
+                WriteText(context, 500, e + "\n");
+            }
+            catch (Exception) { }
+        }
+    }
+
+    private static void PrepareClientAdoption(ulong client, string state)
+    {
+        ReplicationServerPatch.PrepareAdoption(client, ClientHandoverCodec.Read(state));
     }
 
     /// <summary>
