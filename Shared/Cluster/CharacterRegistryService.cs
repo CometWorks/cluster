@@ -342,13 +342,7 @@ public static class CharacterRegistryService
         Dictionary<long, Settings> record = cluster.Record.ToDictionary(entry => entry.IdentityId);
         foreach (MyCharacter character in MyEntities.GetEntities().OfType<MyCharacter>().ToArray())
         {
-            // T-0392: a body whose sliced import activation is open is not "seen" yet - helmet, light and
-            // broadcasting are round-trip fields; first-seen runs on the first pass after the guard.
-            if (
-                character.MarkedForClose
-                || ImportActivationGuard.IsOpenFor(GuardUser.CharacterSeed, character)
-                || !Seeded.Add(character.EntityId)
-            )
+            if (character.MarkedForClose || !Seeded.Add(character.EntityId))
                 continue;
             long identityId =
                 MySession
@@ -396,8 +390,6 @@ public static class CharacterRegistryService
                 Settling.Remove(entityId);
                 continue;
             }
-            if (ImportActivationGuard.IsOpenFor(GuardUser.CharacterSettle, body))
-                continue; // T-0392: settle after the sliced activation
             // Stability, not first agreement: the broadcaster's own initialisation can land AFTER the
             // values first match, and stopping there leaves the default overwritten. Require the body
             // to read back what it was asked for continuously, then stop - with the window as a cap so

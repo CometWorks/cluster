@@ -78,8 +78,6 @@ public sealed class LobbyCommand : CommandModule
             .FirstOrDefault(p => p.Id.SteamId == client && p.Id.SerialId == 0);
         if (player?.Character is not { IsDead: false } character)
             return "You need a living character to go to the lobby.";
-        if (ClusterRuntime.IsFrozen(character.GetTopMostParent().EntityId))
-            return "You are being moved between servers. Try again in a moment.";
         long unseated = ClusterControlServer.MoveCharacter(character, landing);
         Console.WriteLine(
             "[ClusterPlugin] lobby command client="

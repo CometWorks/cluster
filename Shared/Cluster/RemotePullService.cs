@@ -187,10 +187,7 @@ public static class RemotePullService
                     () =>
                     {
                         var server = (MyReplicationServer)MyMultiplayer.Static.ReplicationLayer;
-                        if (
-                            ClusterRuntime.IsFrozen(demand.Entity)
-                            || server.m_callback.GetReplicableByEntityId(demand.Entity) == null
-                        )
+                        if (server.m_callback.GetReplicableByEntityId(demand.Entity) == null)
                             return 0;
                         return server.ReplayRequest(
                             demand.Entity,

@@ -179,7 +179,7 @@ internal static class DropContainerRemovalService
                 continue;
             }
             MyContainerDropComponent drop = DropComponent(grid);
-            if (drop == null || ClusterRuntime.IsFrozen(grid.EntityId))
+            if (drop == null)
                 continue;
             // #1443: a drop back from an offline partition keeps the deadline the census holds for it, so it leaves the world
             // when vanilla would have removed it (the World Authority's drop cap stops counting it at that deadline). An

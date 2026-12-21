@@ -101,9 +101,7 @@ public static class ShipAntennaService
     /// <summary>Reconcile passes and writes since start, for /cluster/ship-antennas.</summary>
     private static long m_passes,
         m_writes,
-        m_failures,
-        m_skipped,
-        m_skippedByGuard;
+        m_failures;
 
     private static double m_next;
 
@@ -121,15 +119,6 @@ public static class ShipAntennaService
         foreach (MyCubeGrid grid in Candidates())
         {
             seen.Add(grid.EntityId);
-            // T-0392: a grid mid-handover is not ours to reconcile. Kept in `seen` so its bookkeeping
-            // (LastOccupied: the grace term) survives an abort that thaws it back here.
-            if (Skips(grid.EntityId, out bool byGuard))
-            {
-                m_skipped++;
-                if (byGuard)
-                    m_skippedByGuard++;
-                continue;
-            }
             bool occupied = Occupied(grid);
             if (occupied)
                 LastOccupied[grid.EntityId] = now;
@@ -259,29 +248,6 @@ public static class ShipAntennaService
         }
     }
 
-    /// <summary>
-    /// T-0392: grids this pass must not write. (1) A sliced import activation is open for it
-    /// (<see cref="ImportActivationGuard"/>): it was Added by an early slice, reads unoccupied (pilots
-    /// are reseated at commit) and speed 0 (frozen), so the rule switched its antenna off before the
-    /// final frame collected the round-trip builders - live 2026-10-05 00:22:56, residuals=7
-    /// 'CubeBlock/Enabled: true != false', handover aborted. (2) It is frozen by a handover on either
-    /// side (source between capture and release, target until commit): the same false 'unoccupied,
-    /// stopped' reading, and the node that ends up owning it reconciles it after the commit.
-    /// </summary>
-    internal static bool Skips(long gridId) =>
-        ImportActivationGuard.IsOpen(gridId) || ClusterRuntime.IsFrozen(gridId);
-
-    /// <summary>
-    /// <see cref="Skips(long)"/> as the reconcile pass asks it: the same answer, and
-    /// <paramref name="byGuard"/> says the guard (not the frozen mark) decided it, counted as a
-    /// <see cref="GuardUser.ShipAntenna"/> skip for GET /cluster/import-guard.
-    /// </summary>
-    internal static bool Skips(long gridId, out bool byGuard)
-    {
-        byGuard = ImportActivationGuard.IsOpenFor(GuardUser.ShipAntenna, gridId);
-        return byGuard || ClusterRuntime.IsFrozen(gridId);
-    }
-
     private static double Speed(MyCubeGrid grid) =>
         grid.Physics == null ? 0.0 : grid.Physics.LinearVelocity.Length();
 
@@ -325,8 +291,6 @@ public static class ShipAntennaService
             passes = m_passes,
             writes = m_writes,
             failures = m_failures,
-            skippedInHandover = m_skipped,
-            skippedByGuard = m_skippedByGuard,
             tracked = Reported.Count,
             on = Reported.Count(pair => pair.Value),
         };

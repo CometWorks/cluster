@@ -54,13 +54,6 @@ public static class GridMoveService
                 entityId,
                 reason = "not a top-level grid",
             };
-        if (ClusterRuntime.IsFrozen(grid.EntityId))
-            return new
-            {
-                moved = false,
-                entityId,
-                reason = "frozen for a handover in progress",
-            };
         long[] pilots = grid.GetFatBlocks<MyCockpit>()
             .Where(cockpit => cockpit.Pilot != null)
             .Select(cockpit => cockpit.Pilot.EntityId)

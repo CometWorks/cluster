@@ -64,13 +64,6 @@ public static class GridStopService
                 entityId,
                 reason = "static grid; stations do not move",
             };
-        if (ClusterRuntime.IsFrozen(grid.EntityId))
-            return new
-            {
-                stopped = false,
-                entityId,
-                reason = "frozen for a handover in progress",
-            };
         long[] pilots = grid.GetFatBlocks<MyCockpit>()
             .Where(cockpit => cockpit.Pilot != null)
             .Select(cockpit => cockpit.Pilot.EntityId)

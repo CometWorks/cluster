@@ -364,11 +364,6 @@ internal static class WreckageCleaner
         {
             if (grid.Closed || grid.MarkedForClose)
                 return "closing";
-            if (
-                ClusterRuntime.IsFrozen(grid.EntityId)
-                || ImportActivationGuard.IsOpenFor(GuardUser.WreckCleanup, grid)
-            )
-                return "mid-handover";
             if (MySessionComponentTrashPatch.InImportGrace(grid.EntityId))
                 return "import grace";
             if (EncounterDirectorService.IsEncounter(grid))

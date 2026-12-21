@@ -180,11 +180,7 @@ internal static partial class BlockSafeZones
             block.m_safeZoneManager.m_timeLeft = TimeSpan.FromMilliseconds(
                 state.PendingCreditMilliseconds
             );
-            if (
-                ClusterRuntime.IsFrozen(block.CubeGrid.EntityId)
-                || !block.m_readyToRecieveEvents
-                || !CanSupplyRestoredZone(block)
-            )
+            if (!block.m_readyToRecieveEvents || !CanSupplyRestoredZone(block))
             {
                 MySandboxGame.Static.Invoke(
                     () => Restore(block),

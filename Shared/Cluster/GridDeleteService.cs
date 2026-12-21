@@ -59,13 +59,6 @@ internal static class GridDeleteService
                 entityId,
                 reason = "not a top-level grid",
             };
-        if (ClusterRuntime.IsFrozen(grid.EntityId))
-            return new
-            {
-                deleted = false,
-                entityId,
-                reason = "frozen for a handover in progress",
-            };
         if (MySessionComponentTrashPatch.LinksSettling(grid.EntityId))
             return new
             {

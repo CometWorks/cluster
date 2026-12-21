@@ -324,9 +324,7 @@ internal static class BotShipCleaner
             ships.Add(grid);
             seen.Add(grid.EntityId);
             // Not while it moves between nodes: the handover gate compares the builder before and after the import.
-            bool settling =
-                ClusterRuntime.IsFrozen(grid.EntityId)
-                || MySessionComponentTrashPatch.InImportGrace(grid.EntityId);
+            bool settling = MySessionComponentTrashPatch.InImportGrace(grid.EntityId);
             if (!m_lastUse.ContainsKey(grid.EntityId))
             {
                 if (!settling)
@@ -348,9 +346,7 @@ internal static class BotShipCleaner
                 MyEntities.TryGetEntityById(id, out MyEntity entity)
                 && entity is MyCubeGrid grid
                 && !grid.Closed;
-            bool settling =
-                present
-                && (ClusterRuntime.IsFrozen(id) || MySessionComponentTrashPatch.InImportGrace(id));
+            bool settling = present && MySessionComponentTrashPatch.InImportGrace(id);
             if (present)
                 m_missingSince.Remove(id);
             else if (!m_missingSince.ContainsKey(id))
@@ -391,11 +387,6 @@ internal static class BotShipCleaner
                 return lobby;
             if (grid.Closed || grid.MarkedForClose)
                 return "closing";
-            if (
-                ClusterRuntime.IsFrozen(grid.EntityId)
-                || ImportActivationGuard.IsOpenFor(GuardUser.BotShipCleanup, grid)
-            )
-                return "mid-handover";
             // The link-settle part of the import grace only (SE-1317), as grid-delete: an offline wake is a recovery load whose
             // trash grace outlasts the woken partition's time online, and its ships go right before it goes offline again.
             if (MySessionComponentTrashPatch.LinksSettling(grid.EntityId))

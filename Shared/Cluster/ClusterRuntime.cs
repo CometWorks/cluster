@@ -39,15 +39,6 @@ public static class ClusterRuntime
     private static bool m_storePaymentReconcileStarted;
     private static int m_updatePending;
 
-    /// <summary>
-    /// Frozen top-level entities by the transfer that froze them. Concurrent rather than a locked
-    /// <see cref="Dictionary{TKey,TValue}"/> because <see cref="IsFrozen"/> is a read on hot paths and the
-    /// lock made it a blocking one: all 27 sampled appearances of IsFrozen in a 30 s node-3 trace were inside
-    /// Monitor.Enter_Slowpath, contending with a handover's MarkFrozen/ClearFrozen on another thread.
-    /// Each mutator below has an exactly equivalent atomic form, so this loses no check that the lock made.
-    /// </summary>
-    private static readonly ConcurrentDictionary<long, Guid> m_frozenEntities =
-        new ConcurrentDictionary<long, Guid>();
     private static readonly ClusterClock m_clock = new ClusterClock();
     private static readonly HttpClient m_registryClient = ClusterHttp.Client(
         TimeSpan.FromSeconds(10)
@@ -563,48 +554,6 @@ public static class ClusterRuntime
         );
     }
 
-    public static bool IsFrozen(long topLevelEntityId) =>
-        m_frozenEntities.ContainsKey(topLevelEntityId);
-
-    internal static void MarkFrozen(long entityId, Guid transferId)
-    {
-        // GetOrAdd is the locked body exactly: absent -> ours; present and ours -> the assignment was a no-op;
-        // present and another transfer's -> throw. Atomic, where the read-then-write needed the lock to be.
-        if (m_frozenEntities.GetOrAdd(entityId, transferId) != transferId)
-        {
-            throw new InvalidOperationException(
-                "Entity " + entityId + " is frozen by another transfer"
-            );
-        }
-        // Drop the entire island's sleep hold before capture. The transfer owns the body's activation state.
-        if (
-            AppDomain.CurrentDomain.GetData("Performance.ForcedSleep.ReleaseForTransfer")
-            is Action<long> release
-        )
-        {
-            try
-            {
-                release(entityId);
-            }
-            catch (Exception e)
-            {
-                Console.WriteLine(
-                    $"[ClusterPlugin] Releasing forced sleep on {entityId} failed: {e}"
-                );
-            }
-        }
-    }
-
-    internal static void ClearFrozen(long entityId, Guid transferId)
-        // Remove only if the value still matches - the compare-and-remove overload, which is what the
-        // TryGetValue-then-Remove pair inside the lock was.
-        =>
-        ((ICollection<KeyValuePair<long, Guid>>)m_frozenEntities).Remove(
-            new KeyValuePair<long, Guid>(entityId, transferId)
-        );
-
-    internal static void ClearFrozen(long entityId) => m_frozenEntities.TryRemove(entityId, out _);
-
     /// <summary>T-0256 plugin views: the partition holding a top-level entity here, and whether this node owns it.
     /// SE-2946: no entity is in a partition any more; kept for the PluginSdk surface (PluginServices) and its unit
     /// callers. Game thread.</summary>
@@ -708,13 +657,12 @@ public static class ClusterRuntime
         // Coordinate-system ids are per-process in vanilla and every node loads the same base world,
         // so without this every node issues the same first id and a handover crashes the client (T-0046).
         CoordinateSystemIdPatch.IsClustered = () => IsClustered;
-        AppDomain.CurrentDomain.SetData("CometWorks.Cluster.IsFrozen", (Func<long, bool>)IsFrozen);
-        ProgrammableBlockFreezePatch.IsFrozen = IsFrozen;
-        FrozenRootIncomingRpcPatch.IsFrozen = IsFrozen;
-        RemoteControlGatePatch.IsFrozen = IsFrozen;
-        RemoteControlGatePatch.Install();
-        FrozenUpdatePatch.IsFrozen = IsFrozen;
-        FrozenUpdatePatch.Install();
+        // SE-2946: nothing freezes a grid for a handover any more. The slot stays, always false, for plugins built
+        // before SE-2946 that read it (the Octahedron plugin's BridgeMoves).
+        AppDomain.CurrentDomain.SetData(
+            "CometWorks.Cluster.IsFrozen",
+            (Func<long, bool>)(_ => false)
+        );
         ReplicationTypeTablePatch.Enabled = true;
         MyMultiplayerServerBaseSeams.ClusterAdjustUpdateTime = vanilla =>
             MyTimeSpan.FromMilliseconds(ClusterMilliseconds(vanilla.Milliseconds));

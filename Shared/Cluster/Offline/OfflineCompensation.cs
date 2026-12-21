@@ -73,7 +73,8 @@ internal static class OfflineCompensation
                             && !ClusterRuntime.IsWorldAuthority
                             && ClusterRuntime.IsServing
                     ),
-                ["frozen"] = (Func<long, bool>)ClusterRuntime.IsFrozen,
+                // SE-2946: nothing is frozen any more; the Concealment plugin still requires the callback.
+                ["frozen"] = (Func<long, bool>)(_ => false),
                 ["measure"] =
                     (Func<MyCubeGrid[], bool>)(
                         grids =>

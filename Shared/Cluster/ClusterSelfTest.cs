@@ -86,7 +86,6 @@ internal static partial class ClusterSelfTest
         ("suspended-client-sends", SuspendedClientSends),
         ("inventory-held", InventoryHeldItems),
         ("activate-slices", ActivateSlices),
-        ("import-activation-guard", ImportActivationGuardRules),
         ("activate-pacing", ActivatePacing),
         ("plain-build", PlainBuildPatches),
         ("import-add-diag", ImportAddDiagRules),
@@ -98,7 +97,6 @@ internal static partial class ClusterSelfTest
         ("teleporter-pad-links", TeleporterPadLinks),
         ("ship-storage-takes", ShipStorageTakes),
         ("ship-storage-retry", ShipStorageRetry),
-        ("ship-storage-frozen", ShipStorageFrozen), // SE-2466
         ("mod-channel-v1", ModChannelV1Rules),
         ("npc-census", NpcCensusRules),
         ("wreck-cleanup", WreckCleanupRules),

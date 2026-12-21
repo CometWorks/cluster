@@ -212,15 +212,7 @@ internal static partial class ShipStorageService
             request.Notify(MyGridStorageRequestResult.UnspecifiedStorageIssue);
             return false;
         }
-        if (!members.Any(member => ClusterRuntime.IsFrozen(member.EntityId)))
-            return true;
-        Console.WriteLine(
-            "[ClusterPlugin] ship storage store refused for grid "
-                + grid.EntityId
-                + ": frozen for a handover"
-        );
-        request.Notify(MyGridStorageRequestResult.UnspecifiedStorageIssue);
-        return false;
+        return true;
     }
 
     /// <summary>StoreRequest.Dispatch postfix: upload what vanilla stored, or undo the store.</summary>
@@ -940,9 +932,7 @@ internal static partial class ShipStorageService
                 s_origins.Contains(grid.EntityId)
                 && !grid.MarkedForClose
                 && !closing.Contains(grid.EntityId)
-                && !ClusterRuntime.IsFrozen(grid.EntityId)
                 && !UnitHolders.IsCopy(grid) // SE-2941: the unit's owner closes its grid, the copies follow
-                && !ImportActivationGuard.IsOpenFor(GuardUser.ShipStorage, grid)
             )
             .ToArray();
         foreach (MyCubeGrid grid in doomed)

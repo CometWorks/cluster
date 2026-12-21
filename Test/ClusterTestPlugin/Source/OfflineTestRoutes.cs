@@ -1120,8 +1120,6 @@ internal static class OfflineTestRoutes
             || Volatile.Read(ref restoredZoneCancelled) != 0
         )
             return;
-        if (ClusterRuntime.IsFrozen(__0.CubeGrid.EntityId))
-            return; // an operator cannot edit an uncommitted import
         if (
             MyEntities.TryGetEntityById(__0.m_safeZoneManager.SafeZoneEntityId, out MySafeZone zone)
             && !zone.Enabled

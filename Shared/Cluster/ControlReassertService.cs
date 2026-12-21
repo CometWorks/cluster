@@ -256,19 +256,6 @@ public static class ControlReassertService
             // standing still - which is a healthy client, not a stuck one. IsInWorld is the condition
             // invariant 8 actually wants: input reaching a body that no longer has a place to move in.
             MyEntity root = held.GetTopMostParent() ?? held;
-            // A frozen root is a handover in flight: expected, self-resolving unavailability, not the
-            // stuck state invariant 8 hunts. Counting it toward the kick window turned any transfer
-            // slower than the window into a forced reconnect (P1-HND-05 under sweep load: the prune/
-            // re-seed handover ran ~6 s and the watchdog killed the client mid-lane). Frozen is
-            // indeterminate - reset the clock; if the entity comes back genuinely stuck, the clock
-            // starts fresh from the unfreeze, and a wedged transfer is the handover machinery's own
-            // timeout to catch, not this watchdog's.
-            if (ClusterRuntime.IsFrozen(root.EntityId))
-            {
-                UnhealthySince.Remove(player.Id.SteamId);
-                SilentSince.Remove(player.Id.SteamId);
-                continue;
-            }
             bool healthy =
                 MySession.Static.Players.GetControllingPlayer(held) != null
                 && root.Physics != null

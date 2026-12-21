@@ -669,22 +669,6 @@ internal sealed partial class ClusterControlServer
             }
             if (
                 context.Request.HttpMethod == "GET"
-                && path.EndsWith("/import-guard", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                // T-0392 diagnostics: how often the sliced-activation guard (not the frozen mark) made each
-                // world-writing service skip. Interlocked counters and a ConcurrentDictionary count - no game
-                // state, so not marshalled onto the game thread.
-                Write(
-                    context,
-                    200,
-                    "application/json",
-                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(ImportActivationGuard.Status()))
-                );
-                return;
-            }
-            if (
-                context.Request.HttpMethod == "GET"
                 && path.EndsWith("/characters", StringComparison.OrdinalIgnoreCase)
             )
             {

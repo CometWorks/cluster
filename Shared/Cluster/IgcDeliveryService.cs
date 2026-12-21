@@ -39,7 +39,6 @@ public static class IgcDeliveryService
         string,
         SortedDictionary<long, ClusterIgcDelivery>
     > Buffered = new(StringComparer.Ordinal);
-    private static readonly Dictionary<long, List<ClusterIgcDelivery>> HandoverHeld = new();
     private static readonly List<ScopedRetry> ScopedRetries = new();
     private const int ScopedRetryWindowMilliseconds = 30000;
     private static readonly Dictionary<string, ClusterIgcListeners> Reports = new(
@@ -59,7 +58,6 @@ public static class IgcDeliveryService
     private const int MaxDeliveredKeys = 4096;
     private const int MaxBufferedPerSender = 64;
     private const int MaxJournal = 128;
-    private const int MaxHeldPerRoot = 256;
 
     // Waiting for the delivery on the calling thread would stop a script's run until the receiving node's game thread
     // answers. Two nodes sending to each other at once would each wait for the other until the HTTP timeout, game threads
@@ -80,7 +78,6 @@ public static class IgcDeliveryService
         GlobalStateChannel.RegisterReplicaHandler(Subsystem, ApplySnapshot);
         GlobalStateChannel.RegisterSnapshot(Subsystem, Snapshot, ApplySnapshot);
         MyIntergridCommunicationContextPatch.Install();
-        MyIGCSystemSessionComponentSeams.ClusterFrozenRootOf = FrozenRootOf;
     }
 
     /// <summary>
@@ -204,106 +201,13 @@ public static class IgcDeliveryService
         );
         foreach (ClusterIgcDelivery item in ready)
         {
-            ClusterIgcDeliveryResult applied = ApplyOrHold(item);
+            ClusterIgcDeliveryResult applied = Apply(item);
             if (item.OperationId == delivery.OperationId)
                 result = applied;
             else
                 Record(item.OperationId, applied);
         }
         return Record(delivery.OperationId, result);
-    }
-
-    /// <summary>
-    /// Applies a released delivery, unless its addressee sits on an entity frozen for a partition handover. A
-    /// message queued on the frozen copy would die silently: the entity was serialized at capture, so anything
-    /// enqueued after that lands on a copy that <c>Release</c> is about to close. Holding it here keeps it alive
-    /// across the window - <see cref="HandoverReleased"/> forwards it to the partition's new owner, and
-    /// <see cref="HandoverThawed"/> applies it locally when the handover aborts and the entity stays.
-    /// </summary>
-    private static ClusterIgcDeliveryResult ApplyOrHold(ClusterIgcDelivery delivery)
-    {
-        // A scoped broadcast copy is anchored to its single target listener block the same way a unicast is
-        // anchored to its addressee: if that block's grid is frozen (again) here, hold rather than deliver.
-        long anchor = delivery.Addressee != 0 ? delivery.Addressee : delivery.ListenerScope;
-        long frozenRoot = anchor == 0 ? 0 : FrozenRootOf(anchor);
-        if (frozenRoot == 0)
-            return Apply(delivery);
-        lock (Sync)
-        {
-            List<ClusterIgcDelivery> held = HandoverHeld.TryGetValue(frozenRoot, out var existing)
-                ? existing
-                : HandoverHeld[frozenRoot] = new List<ClusterIgcDelivery>();
-            // Reject rather than evict past the bound: dropping the oldest would punch a hole in an ordered
-            // stream that was already acknowledged as buffered, while the sender sees this refusal immediately.
-            if (held.Count >= MaxHeldPerRoot)
-                return new ClusterIgcDeliveryResult(false, "handover buffer full");
-            held.Add(delivery);
-        }
-        return new ClusterIgcDeliveryResult(true, "buffered for handover");
-    }
-
-    private static long FrozenRootOf(long addressee)
-    {
-        if (
-            !Sandbox.Game.Entities.MyEntities.TryGetEntityById(
-                addressee,
-                out VRage.Game.Entity.MyEntity entity
-            )
-        )
-            return 0;
-        VRage.Game.Entity.MyEntity root = entity.GetTopMostParent() ?? entity;
-        return ClusterRuntime.IsFrozen(root.EntityId) ? root.EntityId : 0;
-    }
-
-    /// <summary>
-    /// The handover committed and the frozen entities were closed: forward everything held for them to the
-    /// partition's new owner. Runs the wait off the game thread - the endpoint registry needs a report cycle or
-    /// two before the new node's copy surfaces. The forwarded deliveries keep their operation ids and stream
-    /// identity, so the receiver's exactly-once and ordering guarantees carry over unchanged.
-    /// </summary>
-    public static void HandoverReleased(IEnumerable<long> members)
-    {
-        List<ClusterIgcDelivery> forward = TakeHeld(members);
-        if (forward.Count == 0)
-            return;
-        System.Threading.Tasks.Task.Run(() =>
-        {
-            foreach (ClusterIgcDelivery delivery in forward)
-            {
-                long endpointId =
-                    delivery.Addressee != 0 ? delivery.Addressee : delivery.ListenerScope;
-                string origin = null;
-                for (int attempt = 0; attempt < 40 && origin == null; attempt++)
-                {
-                    if (
-                        IgcEndpointRegistryService.TryGetEndpoint(
-                            endpointId,
-                            out ClusterIgcEndpoint endpoint
-                        )
-                        && endpoint.Origin != Node
-                    )
-                        origin = endpoint.Origin;
-                    else
-                        System.Threading.Thread.Sleep(500);
-                }
-                if (origin == null)
-                    RecordJournal(
-                        delivery,
-                        "handover",
-                        false,
-                        "endpoint did not resurface after handover"
-                    );
-                else
-                    Post(origin, new[] { delivery });
-            }
-        });
-    }
-
-    /// <summary>The handover aborted and the entities thawed in place: deliver what was held. Game thread.</summary>
-    public static void HandoverThawed(IEnumerable<long> members)
-    {
-        foreach (ClusterIgcDelivery delivery in TakeHeld(members))
-            Apply(delivery);
     }
 
     /// <summary>
@@ -337,8 +241,7 @@ public static class IgcDeliveryService
                     data,
                     entry.Delivery.SourceAddress,
                     entry.Delivery.Distance,
-                    entry.Delivery.ListenerScope,
-                    null
+                    entry.Delivery.ListenerScope
                 );
                 result = new ClusterIgcDeliveryResult(
                     delivered,
@@ -367,16 +270,6 @@ public static class IgcDeliveryService
                 );
             }
         }
-    }
-
-    private static List<ClusterIgcDelivery> TakeHeld(IEnumerable<long> members)
-    {
-        var taken = new List<ClusterIgcDelivery>();
-        lock (Sync)
-            foreach (long member in members)
-                if (HandoverHeld.Remove(member, out List<ClusterIgcDelivery> held))
-                    taken.AddRange(held);
-        return taken;
     }
 
     public static void Update()
@@ -422,7 +315,6 @@ public static class IgcDeliveryService
                 sequence = m_sequence,
                 delivered = Delivered.Count,
                 buffered = Buffered.Sum(entry => entry.Value.Count),
-                held = HandoverHeld.Sum(entry => entry.Value.Count),
                 listeners = m_listeners,
                 journal = Journal.ToArray(),
             };
@@ -586,54 +478,14 @@ public static class IgcDeliveryService
             )
                 system.GetOrMakeContextFor(movedBlock);
             object data = IgcDeliveryCodec.Decode(delivery.PayloadType, delivery.Payload);
-            Dictionary<long, long> frozenListeners =
-                delivery.Addressee == 0 && delivery.ListenerScope == 0
-                    ? new Dictionary<long, long>()
-                    : null;
             bool delivered = system.ClusterDeliverMessage(
                 delivery.Addressee,
                 delivery.Tag,
                 data,
                 delivery.SourceAddress,
                 delivery.Distance,
-                delivery.ListenerScope,
-                frozenListeners
+                delivery.ListenerScope
             );
-            if (frozenListeners is { Count: > 0 })
-            {
-                // Each frozen listener gets its own scoped copy under its own operation id: the original id
-                // already records this broadcast's result, and each copy forwards independently at release.
-                lock (Sync)
-                    foreach (KeyValuePair<long, long> frozen in frozenListeners)
-                    {
-                        List<ClusterIgcDelivery> held = HandoverHeld.TryGetValue(
-                            frozen.Value,
-                            out var existing
-                        )
-                            ? existing
-                            : HandoverHeld[frozen.Value] = new List<ClusterIgcDelivery>();
-                        if (held.Count >= MaxHeldPerRoot)
-                        {
-                            Console.WriteLine(
-                                "[ClusterPlugin] igc broadcast copy dropped: handover buffer full root="
-                                    + frozen.Value
-                                    + " listener="
-                                    + frozen.Key
-                                    + " tag="
-                                    + delivery.Tag
-                            );
-                            continue;
-                        }
-                        held.Add(
-                            delivery with
-                            {
-                                OperationId = Guid.NewGuid(),
-                                ListenerScope = frozen.Key,
-                            }
-                        );
-                        delivered = true;
-                    }
-            }
             // A forwarded scoped copy can land before the moved block's script re-registers its listener -
             // registration is runtime state the transfer destroys. Retry until the deadline instead of
             // recording a loss vanilla would not have had.

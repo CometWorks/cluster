@@ -34,8 +34,6 @@ public static class MyReplicationServerSeams
         Endpoint clientEndpoint
     )
     {
-        if (ClusterRuntime.IsFrozen(gridEntityId))
-            return false;
         IMyReplicable replicable = self.m_callback.GetReplicableByEntityId(gridEntityId);
         if (
             replicable == null

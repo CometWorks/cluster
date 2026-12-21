@@ -218,19 +218,6 @@ public static class ZoneEvacuateService
                 }
                 group = MyCubeGridGroups.Static.Mechanical.GetGroupNodes(ship);
             }
-            if (group.Any(g => ClusterRuntime.IsFrozen(g.EntityId)))
-            {
-                ships.Add(
-                    new
-                    {
-                        entityId = ship.EntityId,
-                        name = ship.DisplayName,
-                        moved = false,
-                        reason = "frozen for a handover in progress",
-                    }
-                );
-                continue;
-            }
             BoundingBoxD box = BoundingBoxD.CreateInvalid();
             foreach (MyCubeGrid grid in group)
                 box.Include(grid.PositionComp.WorldAABB);

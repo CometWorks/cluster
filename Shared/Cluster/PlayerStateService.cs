@@ -221,7 +221,6 @@ public static class PlayerStateService
                         physicsEnabled = character.Physics?.Enabled ?? false,
                         hasProxy = character.Physics?.CharacterProxy != null,
                         inWorld = character.Physics?.IsInWorld ?? false,
-                        frozen = ClusterRuntime.IsFrozen(character.EntityId),
                         // The three above were all healthy on a character that could not move a millimetre, so
                         // they do not discriminate. These two do: a proxy can be present and still be absent from
                         // the Havok world, and an entity can be un-frozen and still have had its update
@@ -399,13 +398,6 @@ public static class PlayerStateService
                 closed = false,
                 entityId,
                 reason = "belongs to an online player",
-            };
-        if (ClusterRuntime.IsFrozen(character.GetTopMostParent()?.EntityId ?? entityId))
-            return new
-            {
-                closed = false,
-                entityId,
-                reason = "frozen for a handover in progress",
             };
         string name = character.DisplayName;
         // T-0237: a seated body is closed like a standing one (a seat is where a body is, not what it is), but out of

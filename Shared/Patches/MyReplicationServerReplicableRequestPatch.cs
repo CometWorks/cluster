@@ -40,11 +40,6 @@ public static class MyReplicationServerReplicableRequestPatch
         long medicalRoom = hasMedicalRoom ? stream.ReadInt64() : 0;
         long interacted = hasInteracted ? stream.ReadInt64() : 0;
         stream.SetBitPositionRead(position);
-        if (add && FrozenRootIncomingRpcPatch.IsFrozen?.Invoke(entityId) == true)
-        {
-            packet.Return();
-            return false;
-        }
         // ClusterPlugin patch point: ClusterReplicationDemand.Request
         // An add-request for an entity this node does not hold is vanilla's silent no-op; in a cluster it is
         // the demand signal for pulling the entity's partition from its owning node.
