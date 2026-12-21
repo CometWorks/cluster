@@ -27,6 +27,10 @@ using VRageMath;
 /// sphere center is nearest. A body follows SE-2940's CarrierOf: it is aboard a unit when it sits in one of its seats or
 /// stands inside one of its grids' boxes grown by <see cref="StandMeters"/>; any other body is alone when a client names
 /// it, and is dropped (counted) when none does. Meteors and missiles are dropped. The source saves are only read.
+///
+/// SE-2946: a fresh world starts on units too. <c>to-units --split SPLIT OUTPUT_DIR</c> (and <c>to-split</c>, into
+/// <c>SPLIT/units-seed</c>) takes the plan from the split's own seed (<c>catalog-seed.json</c> and its saves) instead of
+/// a Registry plan, and keeps every body alone that has an identity, since no client has a home yet.
 /// </summary>
 internal static class ToUnits
 {
@@ -61,7 +65,8 @@ internal static class ToUnits
         double LooseMeters = 1000,
         double RestJoinMeters = 1,
         double RestSpeedCms = 50,
-        int Format = 0
+        int Format = 0,
+        bool KeepLoneBodies = false
     );
 
     private sealed class UnitOut
@@ -101,11 +106,44 @@ internal static class ToUnits
     /// <summary>A body stands on a grid inside its box grown by this much (SE-2940's CharacterUnits.StandMeters).</summary>
     private const double StandMeters = 3;
 
-    internal static int Run(string planPath, string output, bool dryRun)
-    {
-        Plan plan =
+    internal static int Run(string planPath, string output, bool dryRun) =>
+        Run(
             JsonSerializer.Deserialize<Plan>(File.ReadAllText(planPath), Json)
-            ?? throw new InvalidDataException("Empty plan " + planPath);
+                ?? throw new InvalidDataException("Empty plan " + planPath),
+            Path.GetDirectoryName(Path.GetFullPath(planPath))!,
+            output,
+            dryRun
+        );
+
+    /// <summary>SE-2946: the units of a split world's seed, for a fresh cluster. Each catalogued save is read from the
+    /// split; there is no checksum to hold it to and no unit converted before.</summary>
+    internal static int RunSplit(string split, string output, bool dryRun)
+    {
+        split = Path.GetFullPath(split);
+        Catalog catalog =
+            JsonSerializer.Deserialize<Catalog>(
+                File.ReadAllText(Path.Combine(split, "catalog-seed.json")),
+                Settings.JsonOptions
+            ) ?? throw new InvalidDataException("Invalid catalog-seed.json in " + split);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        PlanSave[] saves =
+        [
+            .. catalog.Partitions.Select(entry => new PlanSave(
+                entry.Save,
+                entry.Id,
+                entry.Generation,
+                entry.Sequence,
+                false,
+                [Path.Combine(split, entry.Save)],
+                null,
+                now
+            )),
+        ];
+        return Run(new Plan(saves, null, [], KeepLoneBodies: true), split, output, dryRun);
+    }
+
+    private static int Run(Plan plan, string planDirectory, string output, bool dryRun)
+    {
         Directory.CreateDirectory(output);
         if (plan.Format >= 2)
         {
@@ -147,9 +185,7 @@ internal static class ToUnits
 
         // Format 1: the units converted before. They take loose entities like the new ones.
         string unitsFile =
-            plan.UnitsFile == null
-                ? null
-                : Path.Combine(Path.GetDirectoryName(planPath)!, plan.UnitsFile);
+            plan.UnitsFile == null ? null : Path.Combine(planDirectory, plan.UnitsFile);
         var existing = new Dictionary<long, PlanUnit>();
         if (unitsFile != null)
             foreach (string line in File.ReadLines(unitsFile))
@@ -191,7 +227,8 @@ internal static class ToUnits
             }
             PartitionSaveFile.Parsed parsed = PartitionSaveFile.ReadFile(path);
             if (
-                !string.Equals(
+                save.Checksum != null
+                && !string.Equals(
                     parsed.BodyChecksum.ToString("X16"),
                     save.Checksum,
                     StringComparison.OrdinalIgnoreCase
@@ -363,7 +400,11 @@ internal static class ToUnits
                         );
                         break;
                     }
-                    if (homeEntities.Contains(body.EntityId) || homeIdentities.Contains(identity))
+                    if (
+                        plan.KeepLoneBodies && identity != 0
+                        || homeEntities.Contains(body.EntityId)
+                        || homeIdentities.Contains(identity)
+                    )
                     {
                         // SE-2940: a body alone is no unit; its character row holds its builder.
                         using var xml = new MemoryStream();

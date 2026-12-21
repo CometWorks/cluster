@@ -49,17 +49,19 @@ internal static class Tool
                     args.Length == 3
                     && args[0]
                         is "to-split"
-                            or "to-handover"
                             or "to-proximity"
-                            or "to-clientless"
-                            or "to-counters"
                             or "to-fidelity"
                             or "sector-to-b5"
                             or "b5-to-sector"
                             or "mps-to-sector"
                             or "global-to-checkpoint"
                 )
-                || (args.Length >= 3 && args[0] is "to-vanilla" or "catalog-scan" or "to-units")
+                || (args.Length >= 3 && args[0] is "to-vanilla" or "catalog-scan")
+                || (
+                    args.Length >= 3
+                    && args[0] == "to-units"
+                    && (args[1] != "--split" || args.Length >= 4)
+                )
                 || (args.Length is 5 or 6 && args[0] is "to-bulk")
                 || (
                     args.Length == 4
@@ -69,12 +71,11 @@ internal static class Tool
                             or "patch-b5-poses"
                             or "patch-mps-poses"
                 )
-                || (args.Length == 6 && args[0] is "sector-to-mps")
             )
         )
         {
             Console.Error.WriteLine(
-                "usage: MagnetarWorld patch-b5-poses B5 EDIT_XML NEW_B5 | patch-mps-poses MPS EDIT_XML NEW_MPS | b5-to-sector B5 NEW_XML | sector-to-b5 XML NEW_B5 | verify-mps FILE | verify-fidelity XML | mps-to-sector FILE OUTPUT_XML | sector-to-mps XML OUTPUT_MPS PARTITION GENERATION SEQUENCE | global-to-checkpoint FILE OUTPUT_XML | semantic-diff BEFORE_XML AFTER_XML ENTITY_IDS | to-fidelity VANILLA OUTPUT | to-handover VANILLA SPLIT | to-split VANILLA SPLIT | to-proximity VANILLA SPLIT | to-clientless VANILLA SPLIT | to-counters VANILLA SPLIT | materialize SPLIT SLOT OUTPUT | to-vanilla SPLIT VANILLA [--units UNIT_SAVES] [DATA_ROOT...] | to-bulk SPLIT GRIDS GRIDS_PER_PARTITION BLOCKS [UNIT_SAVES] | catalog-scan OUTPUT_JSON NODE=DATA_ROOT [NODE=DATA_ROOT...] [--prefer-newest] | to-units PLAN_JSON OUTPUT_DIR [--dry-run] | subtypes NEW_SBC"
+                "usage: MagnetarWorld patch-b5-poses B5 EDIT_XML NEW_B5 | patch-mps-poses MPS EDIT_XML NEW_MPS | b5-to-sector B5 NEW_XML | sector-to-b5 XML NEW_B5 | verify-mps FILE | verify-fidelity XML | mps-to-sector FILE OUTPUT_XML | global-to-checkpoint FILE OUTPUT_XML | semantic-diff BEFORE_XML AFTER_XML ENTITY_IDS | to-fidelity VANILLA OUTPUT | to-split VANILLA SPLIT | to-proximity VANILLA SPLIT | materialize SPLIT SLOT OUTPUT | to-vanilla SPLIT VANILLA [--units UNIT_SAVES] [DATA_ROOT...] | to-bulk SPLIT GRIDS GRIDS_PER_PARTITION BLOCKS [UNIT_SAVES] | catalog-scan OUTPUT_JSON NODE=DATA_ROOT [NODE=DATA_ROOT...] [--prefer-newest] | to-units PLAN_JSON OUTPUT_DIR [--dry-run] | to-units --split SPLIT OUTPUT_DIR [--dry-run] | subtypes NEW_SBC"
             );
             return 2;
         }
@@ -221,15 +222,6 @@ internal static class Tool
             case "mps-to-sector":
                 MpsToSector(args[1], args[2]);
                 break;
-            case "sector-to-mps":
-                SectorToMps(
-                    args[1],
-                    args[2],
-                    ulong.Parse(args[3]),
-                    uint.Parse(args[4]),
-                    uint.Parse(args[5])
-                );
-                break;
             case "global-to-checkpoint":
                 GlobalToCheckpoint(args[1], args[2]);
                 break;
@@ -239,17 +231,8 @@ internal static class Tool
             case "to-split":
                 ToSplit(args[1], args[2]);
                 break;
-            case "to-handover":
-                ToHandover(args[1], args[2]);
-                break;
             case "to-proximity":
                 ToProximity(args[1], args[2]);
-                break;
-            case "to-clientless":
-                ToClientless(args[1], args[2]);
-                break;
-            case "to-counters":
-                ToCounters(args[1], args[2]);
                 break;
             case "to-fidelity":
                 ToFidelity(args[1], args[2]);
@@ -267,7 +250,10 @@ internal static class Tool
                 );
                 break;
             case "to-units":
-                exitCode = ToUnits.Run(args[1], args[2], args.Contains("--dry-run"));
+                exitCode =
+                    args[1] == "--split"
+                        ? ToUnits.RunSplit(args[2], args[3], args.Contains("--dry-run"))
+                        : ToUnits.Run(args[1], args[2], args.Contains("--dry-run"));
                 break;
             case "to-vanilla":
                 exitCode = ToVanilla(args[1], args[2], args.Skip(3).ToArray());
@@ -369,57 +355,6 @@ internal static class Tool
             if (!MyObjectBuilderSerializerKeen.SerializeXML(output, false, sector))
                 throw new IOException("Cannot write " + output);
         }
-
-        static void SectorToMps(
-            string xmlPath,
-            string output,
-            ulong partition,
-            uint generation,
-            uint sequence
-        )
-        {
-            // P2-REC-03 poison repair: re-import an exported (and possibly hand-edited) sector XML as a
-            // valid Final partition save. The quarantine-repair endpoint validates the id and adopts it.
-            if (
-                !MyObjectBuilderSerializerKeen.DeserializeXML(
-                    xmlPath,
-                    out MyObjectBuilder_Sector sector
-                )
-                || sector == null
-            )
-                throw new InvalidDataException("Cannot read " + xmlPath);
-            List<MyObjectBuilder_EntityBase> entities = sector.SectorObjects ?? new();
-            if (entities.Count == 0)
-                throw new InvalidDataException("Sector has no entities to import");
-            BoundingSphereD sphere = Sphere(entities);
-            bool anchored = entities.Any(x => x is MyObjectBuilder_CubeGrid grid && grid.IsStatic);
-            byte[] file = PartitionSaveFile.Write(
-                partition,
-                generation,
-                sequence,
-                2,
-                sphere,
-                anchored,
-                entities.Count,
-                PartitionSaveFile.SerializeEntities(entities),
-                0
-            );
-            PartitionSaveFile.WriteFile(output, file);
-            VerifyPartition(output, entities.Select(x => x.EntityId));
-            Console.WriteLine(
-                JsonSerializer.Serialize(
-                    new
-                    {
-                        partition,
-                        generation,
-                        sequence,
-                        entities = entities.Count,
-                        output = Path.GetFullPath(output),
-                    }
-                )
-            );
-        }
-
         static void GlobalToCheckpoint(string path, string output)
         {
             PartitionSaveFile.Parsed save = PartitionSaveFile.ReadFile(path);
@@ -1131,129 +1066,6 @@ internal static class Tool
             }
         }
 
-        static void ToHandover(string source, string output)
-        {
-            string staged = Path.Combine(
-                Path.GetTempPath(),
-                "MagnetarWorld-handover-" + Guid.NewGuid().ToString("N")
-            );
-            try
-            {
-                PrepareOutput(source, staged);
-                MyObjectBuilder_Sector sector = LoadSector(source);
-                MyObjectBuilder_CubeGrid transport = (sector.SectorObjects ?? new())
-                    .OfType<MyObjectBuilder_CubeGrid>()
-                    .Single(x => x.DisplayName == "Cluster Transport");
-                MyObjectBuilder_MyProgrammableBlock pb =
-                    MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_MyProgrammableBlock>(
-                        "LargeProgrammableBlock"
-                    );
-                pb.EntityId = 128014564749527630;
-                pb.Name = pb.EntityId.ToString();
-                pb.Min = new Vector3I(1, 0, 2);
-                pb.Owner = 144115188075855895;
-                pb.BuiltBy = 144115188075855895;
-                pb.ShareMode = MyOwnershipShareModeEnum.All;
-                pb.CustomName = "P1 HND 01 State";
-                pb.Program = "public void Save() { Storage = \"P1-HND-01/saved\"; }\n";
-                pb.Storage = "P1-HND-01/initial";
-                pb.DefaultRunArgument = "P1-HND-01/default";
-                pb.Enabled = false;
-                transport.CubeBlocks.Add(pb);
-                WriteSector(staged, sector);
-                ToSplit(staged, output);
-            }
-            finally
-            {
-                if (Directory.Exists(staged))
-                    Directory.Delete(staged, true);
-            }
-        }
-
-        static void ToClientless(string source, string output)
-        {
-            string staged = Path.Combine(
-                Path.GetTempPath(),
-                "MagnetarWorld-clientless-" + Guid.NewGuid().ToString("N")
-            );
-            try
-            {
-                PrepareOutput(source, staged);
-                MyObjectBuilder_Sector sector = LoadSector(source);
-                List<MyObjectBuilder_CubeGrid> grids = (sector.SectorObjects ?? new())
-                    .OfType<MyObjectBuilder_CubeGrid>()
-                    .ToList();
-                MyObjectBuilder_CubeGrid transport = grids.Single(x =>
-                    x.DisplayName == "Cluster Transport"
-                );
-                MyObjectBuilder_CubeGrid[] anchors = grids
-                    .Where(x => x.IsStatic)
-                    .OrderBy(x => Vector3D.DistanceSquared(Position(x), Position(transport)))
-                    .ToArray();
-                if (anchors.Length != 2)
-                    throw new InvalidDataException(
-                        "Clientless fixture requires exactly two static anchors"
-                    );
-                Vector3D origin = Position(transport);
-                anchors[0].PositionAndOrientation = new MyPositionAndOrientation(
-                    origin + new Vector3D(0, 0, 8000),
-                    Vector3.Forward,
-                    Vector3.Up
-                );
-                anchors[1].PositionAndOrientation = new MyPositionAndOrientation(
-                    origin + new Vector3D(0, 0, -20000),
-                    Vector3.Forward,
-                    Vector3.Up
-                );
-                WriteSector(staged, sector);
-                ToSplit(staged, output);
-            }
-            finally
-            {
-                if (Directory.Exists(staged))
-                    Directory.Delete(staged, true);
-            }
-        }
-
-        static void ToCounters(string source, string output)
-        {
-            string staged = Path.Combine(
-                Path.GetTempPath(),
-                "MagnetarWorld-counters-" + Guid.NewGuid().ToString("N")
-            );
-            try
-            {
-                PrepareOutput(source, staged);
-                MyObjectBuilder_Sector sector = LoadSector(source);
-                MyObjectBuilder_CubeGrid transport = (sector.SectorObjects ?? new())
-                    .OfType<MyObjectBuilder_CubeGrid>()
-                    .Single(x => x.DisplayName == "Cluster Transport");
-                transport.CubeBlocks.Add(
-                    CounterContainer(
-                        128014564749527620,
-                        new Vector3I(-1, 0, 2),
-                        "Counters Source",
-                        64
-                    )
-                );
-                transport.CubeBlocks.Add(
-                    CounterContainer(
-                        128014564749527621,
-                        new Vector3I(1, 0, 2),
-                        "Counters Destination",
-                        0
-                    )
-                );
-                WriteSector(staged, sector);
-                ToSplit(staged, output);
-            }
-            finally
-            {
-                if (Directory.Exists(staged))
-                    Directory.Delete(staged, true);
-            }
-        }
-
         static MyObjectBuilder_CargoContainer CounterContainer(
             long id,
             Vector3I min,
@@ -1542,6 +1354,13 @@ internal static class Tool
                 $"wrote {partitions.Count} partitions ({partitionEntities.Count} entities), {environment.Count} environment entities, and the initial global save to {output}"
                     + (blockZones > 0 ? $"; moved {blockZones} safe zone(s) into their blocks" : "")
             );
+
+            // SE-2946: the cluster runs units only, and a node loads no partition save. The seed's units, in the
+            // layout to-units writes, for ClusterRegistry --convert-units apply --fresh.
+            if (ToUnits.RunSplit(output, Path.Combine(output, "units-seed"), false) != 0)
+                throw new InvalidDataException(
+                    "The split's units could not be written: see the problems above"
+                );
         }
 
         // SE1-0253: a safe zone block's zone is no partition member, and a node drops the block zones its world file
