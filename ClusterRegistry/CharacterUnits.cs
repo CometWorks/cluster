@@ -367,8 +367,7 @@ internal sealed partial class GatewayRegistry
         {
             if (
                 !_state.CharacterUnits.TryGetValue(client, out CharacterUnitRow? row)
-                || !row.Transit
-                || row.Node != source
+                || row.Node != (row.Transit ? source : target)
                 || row.Carrier != unit
                 || !_state.Units.TryGetValue(unit, out UnitRow? carrier)
                 || carrier.Offline
@@ -380,7 +379,8 @@ internal sealed partial class GatewayRegistry
             row.Node = target;
             row.NodeEpoch = carrier.Owner.Epoch;
             row.Transit = false;
-            row.At = Math.Max(row.At, _clock().ToUnixTimeMilliseconds());
+            // Fence a transit heartbeat sampled before the drop, even if the target already reported.
+            row.At = Math.Max(row.At, _clock().ToUnixTimeMilliseconds()) + 1;
             Persist();
         }
     }

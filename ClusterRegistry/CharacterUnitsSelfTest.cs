@@ -265,6 +265,16 @@ internal static partial class SelfTest
             "a refused adoption leaves the join on the carrier owner even without a pilot report"
         );
 
+        Report(failed, "two", Body(failed.NowMs, carrier: TestUnit));
+        var delayed = Body(failed.NowMs + 1, carrier: TestUnit, transit: true);
+        failed.Pass(TimeSpan.FromSeconds(1));
+        failed.Registry.SettleCarrierFollow(CharacterClient, TestUnit, epoch, "one", "two");
+        Report(failed, "one", delayed);
+        UnitAssert(
+            RouteNode(failed) == "two",
+            "a transit sample from before cleanup must not replace the target report"
+        );
+
         // A send of a body alone: the guard holds off while it runs.
         using var send = new UnitBed();
         send.Pass(TimeSpan.FromSeconds(1));
