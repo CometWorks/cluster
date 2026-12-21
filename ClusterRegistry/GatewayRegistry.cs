@@ -4965,9 +4965,6 @@ internal sealed partial class GatewayRegistry : IDisposable
         /// gateway restart keeps the designation.</summary>
         public HashSet<string> SpareNodes { get; set; } = [];
 
-        [JsonIgnore]
-        public Dictionary<ulong, ClientPartition> ClientPartitions { get; set; } = [];
-
         // Durable, unlike the routes above. Clustering §6.4 has the Gateway answer a join with "the node
         // owning the partition containing the client's character", and §6.3 keeps routes soft because
         // they are "re-derived per client at rejoin" - but nothing durable could say where a character
@@ -5501,8 +5498,6 @@ internal sealed record ReplicaDirective(
     long Unit = 0,
     bool Index = false
 );
-
-internal sealed record ClientPartition(ulong Partition, long Entity);
 
 /// <summary>Where a client's character was last seen, durable across restarts and log-offs.</summary>
 /// <summary>A client's durable character home. <see cref="Version"/> orders home changes (T-0237): it comes from one

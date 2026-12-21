@@ -656,7 +656,6 @@ internal sealed partial class GatewayRegistry
         state.PartitionWeights.Clear();
         state.HandoverBlocks.Clear();
         state.OfflinePartitions.Clear();
-        state.ClientPartitions.Clear();
         // SE-2942's warm-start check: the markers name every unit's save, as a clean stop of the converted world would.
         UnitRef[] units =
         [

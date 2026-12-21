@@ -192,9 +192,7 @@ internal sealed partial class DirectGateway
                     point.X,
                     point.Y,
                     point.Z,
-                    awaitCharacter
-                        ?? session.AccessLobby?.AwaitExistingCharacter
-                        ?? _registry.HasAccessLobbyCharacterHome(session.ClientId),
+                    awaitCharacter ?? session.AccessLobby?.AwaitExistingCharacter ?? false,
                     lobby.Anchor.MoveRevision
                 )
             );
@@ -231,9 +229,6 @@ internal sealed partial class DirectGateway
                     mode = "guest-home",
                     probe.Route.Node,
                     probe.Route.Epoch,
-                    // wire: the lobby request still carries these; character units route by node (SE-2946).
-                    Partition = 0UL,
-                    Generation = 0L,
                     probe.Unit,
                     probe.UnitEpoch,
                     character = probe.Home.Entity,

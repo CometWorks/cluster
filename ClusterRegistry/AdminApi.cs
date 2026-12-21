@@ -44,7 +44,7 @@ internal sealed partial class DirectGateway
         ["playerAccessLobby"] = "v1",
         ["lobbyAnchor"] = "v1",
         ["lobbyMove"] = "v1",
-        ["lobbyPartition"] = "v1",
+        ["lobbyPartition"] = "v1", // wire: Quasar reads this until SE-2957
         ["lobbySpawn"] = "v1",
         ["partitionAt"] = "v1",
         ["units"] = "v1",

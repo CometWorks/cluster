@@ -145,8 +145,6 @@ internal static partial class SelfTest
             var ready = new LobbyNodeReply(
                 "ready",
                 station,
-                0,
-                0,
                 "Hall",
                 1e7,
                 0,
@@ -182,7 +180,7 @@ internal static partial class SelfTest
                         Anchor: { Unit: station, Partition: 0, Dedicated: true, MoveRevision: 1 },
                     }
             );
-            Assert(r.LobbyUnit() == station && r.LobbyPartition() == 0);
+            Assert(r.LobbyUnit() == station);
 
             // Guests route to the node simulating the unit, without a partition.
             var report = new AccessLobbyReport(
@@ -403,8 +401,6 @@ internal static partial class SelfTest
                     new(
                         "ready",
                         station,
-                        0,
-                        0,
                         "Hall",
                         1e7,
                         0,

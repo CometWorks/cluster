@@ -29,15 +29,13 @@ internal sealed partial class ClusterControlServer
         string Node,
         long Epoch,
         long GridEntityId,
-        ulong Partition,
         double X = double.NaN,
         double Y = double.NaN,
         double Z = double.NaN,
         byte[] Blueprint = null,
-        long Generation = 0,
-        // lobbyPartition=v1: candidate sites [x, y, z] in the Gateway's order, used when no explicit position is given.
+        // Candidate sites [x, y, z] in the Gateway's order, used when no explicit position is given.
         double[][] Sites = null,
-        // lobbyPartition=v1: report ready only once the station is the only member of its partition.
+        // Report ready only once the station is the only grid of its unit.
         bool Dedicated = false,
         long Character = 0,
         long Identity = 0,
@@ -50,8 +48,6 @@ internal sealed partial class ClusterControlServer
         string Status,
         string Reason,
         long GridEntityId = 0,
-        ulong Partition = 0,
-        uint Generation = 0,
         string Name = null,
         double X = 0,
         double Y = 0,
@@ -60,7 +56,7 @@ internal sealed partial class ClusterControlServer
         bool Static = false,
         // lobbySpawn=v1, ready: which respawn block guests would land at, so setting the lobby reports it.
         LobbySpawnState Spawn = null,
-        // lobbyUnit=v1: the grid's unit and its epoch here (0 for a partition member), and the stamp taken when this
+        // lobbyUnit=v1: the grid's unit and its epoch here (0 while it waits for one), and the stamp taken when this
         // node placed the station, which the unit's save must be newer than before the Gateway accepts it.
         long Unit = 0,
         long UnitEpoch = 0,
@@ -176,8 +172,8 @@ internal sealed partial class ClusterControlServer
             return ProbeLobbySites(request);
         if (request.Mode == "locate")
             return LocateLobbyGrid(request);
-        if (request.GridEntityId < 0 || (request.GridEntityId == 0 && request.Partition == 0))
-            return new("invalid", "Specify a grid or an observed partition.");
+        if (request.GridEntityId <= 0)
+            return new("invalid", "Specify a grid.");
 
         MyCubeGrid grid;
         if (request.Mode == "create")
@@ -231,18 +227,8 @@ internal sealed partial class ClusterControlServer
             else
                 return new("conflict", "The reserved identity belongs to another entity.");
         }
-        else if (request.GridEntityId > 0)
-        {
-            if (!MyEntities.TryGetEntityById(request.GridEntityId, out grid))
-                return new("missing", "The selected grid is absent on this node.");
-        }
-        else if (request.Mode == "move")
-            return new("invalid", "Moving a station requires its grid entity ID.");
-        else
-        {
-            // SE-2946: no node holds a partition any more.
-            return new("missing", "No station found in this partition.");
-        }
+        else if (!MyEntities.TryGetEntityById(request.GridEntityId, out grid))
+            return new("missing", "The selected grid is absent on this node.");
 
         if (grid == null || grid.Closed || grid.MarkedForClose || grid.GetTopMostParent() != grid)
             return new("invalid", "The anchor must be a live, top-level grid.");
@@ -264,8 +250,6 @@ internal sealed partial class ClusterControlServer
             waiting,
             why,
             grid.EntityId,
-            0,
-            0,
             grid.DisplayName,
             position.X,
             position.Y,
@@ -306,8 +290,6 @@ internal sealed partial class ClusterControlServer
             status,
             reason,
             grid.EntityId,
-            0,
-            0,
             grid.DisplayName,
             position.X,
             position.Y,
@@ -448,7 +430,7 @@ internal sealed partial class ClusterControlServer
             : Vector3D.DistanceSquared(position, new(request.X, request.Y, request.Z)) <= 1;
 
     /// <summary>
-    /// The first of the Gateway's candidates (already clear of every partition by 101 km) whose 1 km cube is inside the
+    /// The first of the Gateway's candidates (already clear of every unit by 101 km) whose 1 km cube is inside the
     /// world and holds no world entity but <paramref name="moving"/>. The cube does not depend on the grid, so a preview
     /// and the write choose the same site while the world is unchanged.
     /// </summary>
@@ -480,7 +462,7 @@ internal sealed partial class ClusterControlServer
             ? new("ready", null, X: site.X, Y: site.Y, Z: site.Z)
         : new("missing", NoFreeSite);
 
-    /// <summary>Whether this node owns <paramref name="request"/>'s grid, so the Gateway can find it without a partition.</summary>
+    /// <summary>Whether this node owns <paramref name="request"/>'s grid, so the Gateway can find it.</summary>
     private static LobbyResult LocateLobbyGrid(LobbyRequest request)
     {
         if (request.GridEntityId <= 0)
@@ -504,8 +486,6 @@ internal sealed partial class ClusterControlServer
                 waiting,
                 why,
                 grid.EntityId,
-                0,
-                0,
                 grid.DisplayName,
                 here.X,
                 here.Y,
@@ -521,8 +501,6 @@ internal sealed partial class ClusterControlServer
             settled ? "owned" : "busy",
             settled ? null : "The grid's unit is changing owner.",
             grid.EntityId,
-            0,
-            0,
             grid.DisplayName,
             at.X,
             at.Y,

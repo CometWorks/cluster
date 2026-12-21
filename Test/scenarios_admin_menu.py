@@ -23,6 +23,7 @@ import os
 import time
 
 from cluster import ClusterError, wait_until
+from scenarios_core import _unit_of
 from scenarios_ext import node_self_test
 from scenarios_offline import _put_config
 from scenarios_suite import _plugin_services_ready
@@ -53,6 +54,14 @@ def _residence(bench, grid: int) -> tuple[str | None, str | None]:
         if placement.get("residence") == "Local":
             return node, "Local"
     return None, None
+
+
+def _park(bench, node: str, grid: int) -> None:
+    """Parks the unit of ``grid``, which ``node`` simulates (SE-2945)."""
+    unit = wait_until(
+        lambda: _unit_of(bench, node, grid) or None, 120, f"the unit of grid {grid}"
+    )
+    bench.cluster.post(f"/registry/units/unload?unit={unit}")
 
 
 def _spawn(bench, node: str, x: float, npc: bool = True, blocks: int = BLOCKS) -> dict:
@@ -220,28 +229,19 @@ def p2_admin_menu(bench) -> None:
         f"admin Remove asked by {admin} done on {grid}" in log,
     )
 
-    # Offline grids
+    # Offline grids: the probe's unit parked (SE-2945)
     sleeper = _spawn(bench, owner_node, FAR + 80_000)
     sleeper_grid = int(sleeper["grid"])
-    for node in NODES:
-        _put_config(
-            bench,
-            node,
-            {
-                "offline.enabled": "true",
-                "offline.minOnlineSeconds": "0",
-                "offline.graceSeconds": "0",
-            },
-        )
+    _park(bench, owner_node, sleeper_grid)
 
     def offline_row():
-        answer = bench.cluster.get("/registry/partitions/offline/grids")
+        answer = bench.cluster.get("/registry/units/offline/grids")
         return next(
             (r for r in answer["grids"] if r["grid"]["id"] == sleeper_grid), None
         )
 
     try:
-        wait_until(offline_row, 240, "the probe in an offline partition")
+        wait_until(offline_row, 240, "the probe in an offline unit")
         asleep = True
     except ClusterError:
         asleep = False
@@ -263,8 +263,6 @@ def p2_admin_menu(bench) -> None:
         "1 in an offline area, skipped." in (skipped["text"] or ""),
         json.dumps(skipped),
     )
-    for node in NODES:
-        _put_config(bench, node, {"offline.enabled": "false"})
 
     # Cost with many rows
     cost = []
@@ -467,31 +465,21 @@ def p2_admin_cycle(bench) -> None:
         f"speed {stopped}; {after}",
     )
 
-    # Offline grids
+    # Offline grids: the probe's unit parked (SE-2945)
     sleeper = _spawn(bench, big_node, FAR + 80_000, blocks=150)
     sleeper_id = int(sleeper["grid"])
-    for node in NODES:
-        _put_config(
-            bench,
-            node,
-            {
-                "offline.enabled": "true",
-                "offline.minOnlineSeconds": "0",
-                "offline.graceSeconds": "0",
-            },
-        )
+    _park(bench, big_node, sleeper_id)
 
     def offline_row():
-        answer = bench.cluster.get("/registry/partitions/offline/grids")
+        answer = bench.cluster.get("/registry/units/offline/grids")
         return next((r for r in answer["grids"] if r["grid"]["id"] == sleeper_id), None)
 
     try:
-        wait_until(offline_row, 240, "the probe in an offline partition")
+        wait_until(offline_row, 240, "the probe in an offline unit")
         asleep = True
     except ClusterError:
         asleep = False
     _require(bench, "setup: the 150-block probe went offline", asleep)
-    # Offline stays on while walking: turning it off wakes the partitions again
     before = _walk(bench, admin, vanilla=True)
     after = _walk(bench, admin, vanilla=False)
     bench.record("walk-offline-vanilla", before)
@@ -512,8 +500,6 @@ def p2_admin_cycle(bench) -> None:
         and ids.index(sleeper_id) < ids.index(big_id),
         json.dumps(after)[:600],
     )
-    for node in NODES:
-        _put_config(bench, node, {"offline.enabled": "false"})
     first = after[0] if after else {}
     bench.exercised(
         admin=admin,

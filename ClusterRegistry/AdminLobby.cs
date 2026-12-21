@@ -16,8 +16,8 @@ internal sealed record LobbyIntent(
     long Epoch,
     DateTimeOffset Started,
     bool Dispatched = false,
-    // lobbyPartition=v1, fixed before dispatch: the automatic candidates in order (null with an explicit position),
-    // and whether the located grid was a ship the move converts.
+    // Fixed before dispatch: the automatic candidates in order (null with an explicit position), and whether the
+    // located grid was a ship the move converts.
     Admin.LobbyPosition[]? Sites = null,
     bool Converts = false
 );
@@ -25,8 +25,6 @@ internal sealed record LobbyIntent(
 internal sealed record LobbyNodeReply(
     string Status,
     long GridEntityId,
-    ulong Partition,
-    long Generation,
     string? Name,
     double X,
     double Y,
@@ -34,8 +32,8 @@ internal sealed record LobbyNodeReply(
     string? Reason,
     bool Static = false,
     Admin.LobbySpawn? Spawn = null,
-    // lobbyUnit=v1: the unit that holds the grid and its unit epoch on the answering node (0 for a partition member),
-    // and the stamp the node took when it placed the station there, which the unit's save must be newer than.
+    // lobbyUnit=v1: the unit that holds the grid and its unit epoch on the answering node (0 while the grid waits for
+    // its unit), and the stamp the node took when it placed the station there, which the unit's save must be newer than.
     long Unit = 0,
     long UnitEpoch = 0,
     long MoveStamp = 0
@@ -75,42 +73,20 @@ internal sealed partial class GatewayRegistry
                     "unconfigured",
                     _state.LobbyIntent?.Operation
                 );
-            if (anchor.Unit > 0)
-            {
-                // lobbyUnit=v1: the owner and state come from the unit's row.
-                var row = _state.Units.GetValueOrDefault(anchor.Unit);
-                var simulating = row == null ? null : LobbyUnitNode(row);
-                return new(
-                    _state.LobbyRevision,
-                    anchor,
-                    simulating?.Node,
-                    simulating != null ? "assigned"
-                        : row?.Offline == true ? "offline"
-                        : "unavailable",
-                    _state.LobbyIntent?.Operation,
-                    simulating != null ? LobbySpawnOf(simulating, anchor) : null
-                );
-            }
-            ulong partition = anchor.Partition;
-            var owner = _state.Partitions.GetValueOrDefault(partition);
-            string? node =
-                owner != null && !owner.Recovering && owner.LeaseExpires > _clock()
-                    ? owner.Node
-                    : null;
-            string state =
-                node != null ? "assigned"
-                : _state.OfflinePartitions.ContainsKey(partition) ? "offline"
-                : "unavailable";
+            // lobbyUnit=v1: the owner and state come from the unit's row. An anchor that names no unit is a station a
+            // Gateway placed into a partition before the conversion; until the lobby tracker finds its unit it has no
+            // owner.
+            var row = anchor.Unit > 0 ? _state.Units.GetValueOrDefault(anchor.Unit) : null;
+            var simulating = row == null ? null : LobbyUnitNode(row);
             return new(
                 _state.LobbyRevision,
-                anchor with
-                {
-                    Partition = partition,
-                },
-                node,
-                state,
+                anchor,
+                simulating?.Node,
+                simulating != null ? "assigned"
+                    : row?.Offline == true ? "offline"
+                    : "unavailable",
                 _state.LobbyIntent?.Operation,
-                node != null ? LobbySpawnOf(_state.Nodes.GetValueOrDefault(node), anchor) : null
+                simulating != null ? LobbySpawnOf(simulating, anchor) : null
             );
         }
     }
@@ -134,16 +110,10 @@ internal sealed partial class GatewayRegistry
         {
             if (ReadyLobbyLanding() is not { } ready)
                 return null;
-            var (anchor, partition, node, landing) = ready;
+            var (anchor, node, landing) = ready;
             try
             {
-                return (
-                    anchor,
-                    partition != 0
-                        ? LobbyPartitionRoute(client, partition)
-                        : UnitLobbyRoute(client, node),
-                    landing
-                );
+                return (anchor, UnitLobbyRoute(client, node), landing);
             }
             catch (Exception error)
                 when (error is RegistryBusyException or RegistryConflictException)
@@ -161,33 +131,19 @@ internal sealed partial class GatewayRegistry
             return ReadyLobbyLanding()?.Landing;
     }
 
-    // Under _lock. A unit station has no partition (0) and is ready only while its unit is not being handed over.
+    // Under _lock. The station is ready only while its unit is not being handed over.
     private (
         Admin.LobbyAnchor Anchor,
-        ulong Partition,
         NodeRegistration Node,
         Admin.LobbyPosition Landing
     )? ReadyLobbyLanding()
     {
         if (_state.LobbyAnchor is not { } anchor || !WorldAuthorityLive())
             return null;
-        ulong partition = 0;
-        NodeRegistration? node = null;
-        if (anchor.Unit > 0)
-        {
-            if (_state.Units.GetValueOrDefault(anchor.Unit) is { Grant: null } row)
-                node = LobbyUnitNode(row);
-        }
-        else
-        {
-            partition = anchor.Partition;
-            if (
-                _state.Partitions.TryGetValue(partition, out var owner)
-                && owner.Node != null
-                && _state.Nodes.TryGetValue(owner.Node, out var partitionNode)
-            )
-                node = partitionNode;
-        }
+        NodeRegistration? node =
+            anchor.Unit > 0 && _state.Units.GetValueOrDefault(anchor.Unit) is { Grant: null } row
+                ? LobbyUnitNode(row)
+                : null;
         if (
             node == null
             || !LobbyNodeReady(node, anchor.GridId)
@@ -197,7 +153,7 @@ internal sealed partial class GatewayRegistry
             || !double.IsFinite(landing.Z)
         )
             return null;
-        return (anchor, partition, node, landing);
+        return (anchor, node, landing);
     }
 
     /// <summary>lobbyUnit=v1, under _lock: the registration of the node that simulates <paramref name="row"/> now, or
@@ -210,8 +166,8 @@ internal sealed partial class GatewayRegistry
             ? node
             : null;
 
-    /// <summary>lobbyUnit=v1, under _lock: a guest joins the node that simulates the lobby unit. A unit has no
-    /// partition to resolve, so the route names the node alone.</summary>
+    /// <summary>lobbyUnit=v1, under _lock: a guest joins the node that simulates the lobby unit; the route names the
+    /// node alone.</summary>
     private ClientRoute UnitLobbyRoute(ulong client, NodeRegistration node) =>
         ManagedNodeReady(node)
             ? new ClientRoute(client, node.Node, node.Epoch, node.Endpoint)
@@ -242,23 +198,6 @@ internal sealed partial class GatewayRegistry
         && report.Generation == WorldAuthorityGeneration
         && node.LeaseExpires > _clock()
         && _clock() - node.AccessLobbyReportedAt < TimeSpan.FromSeconds(5);
-
-    /// <summary>SE-2946: no partition is retired (there is no lineage). Goes with the lobby partition paths (SE-2945).</summary>
-    private static bool IsRetired(ulong partition) => false;
-
-    /// <summary>SE-2946: there are no partitions, so a lobby or home that still names one has no route. Goes with the lobby
-    /// partition paths (SE-2945).</summary>
-    private static ClientRoute LobbyPartitionRoute(ulong client, ulong partition) =>
-        throw new RegistryConflictException(
-            $"Client {client} partition {partition} is not known to the registry"
-        );
-
-    internal bool HasAccessLobbyCharacterHome(ulong client)
-    {
-        lock (_lock)
-            return _state.CharacterHomes.TryGetValue(client, out var home)
-                && !IsRetired(home.Partition);
-    }
 
     internal (ClientRoute Route, bool AwaitCharacter)? ResolveAccessLobbyJoin(
         ulong client,
@@ -386,7 +325,6 @@ internal sealed partial class GatewayRegistry
     {
         lock (_lock)
         {
-            bool unit = reply.Unit > 0;
             if (
                 _state.LobbyIntent != intent
                 || reply.Status != "ready"
@@ -397,23 +335,19 @@ internal sealed partial class GatewayRegistry
                 || !double.IsFinite(reply.Y)
                 || !double.IsFinite(reply.Z)
                 // lobbyUnit=v1: the station's unit, simulated by this node at the reply's epoch, with a save newer
-                // than the placement. Otherwise its partition, owned by this node at the reply's generation.
-                || (
-                    unit
-                        ? !OwnsLobbyUnit(node, reply, saved: true)
-                        : !OwnsLobbyPartition(intent, node, reply)
-                )
+                // than the placement.
+                || reply.Unit <= 0
+                || !OwnsLobbyUnit(node, reply, saved: true)
             )
                 return false;
             var previous = _state.LobbyAnchor;
             bool sameGrid = previous?.GridId == reply.GridEntityId;
             bool relocated =
                 intent.Update.Moves || (sameGrid && !AtLobbySite(reply, previous!.Position));
-            // Every lobbyPartition=v1 placement waits until the node reports the station alone in its partition, and
-            // every lobbyUnit=v1 placement until it is alone in its unit.
+            // Every placement waits until the node reports the station alone in its unit.
             _state.LobbyAnchor = new(
                 reply.GridEntityId,
-                unit ? 0 : reply.Partition,
+                0, // wire: Quasar reads anchor.partition until SE-2957
                 reply.Name ?? "",
                 new(reply.X, reply.Y, reply.Z)
             )
@@ -423,15 +357,15 @@ internal sealed partial class GatewayRegistry
                     : sameGrid ? previous!.MoveRevision
                     : 0,
                 Dedicated = true,
-                Unit = unit ? reply.Unit : 0,
+                Unit = reply.Unit,
             };
             _state.LobbyRevision++;
             _state.LobbyIntent = null;
             var result = new Dictionary<string, string>
             {
                 ["gridId"] = reply.GridEntityId.ToString(CultureInfo.InvariantCulture),
-                ["partition"] = (unit ? 0 : reply.Partition).ToString(CultureInfo.InvariantCulture),
-                ["unit"] = (unit ? reply.Unit : 0).ToString(CultureInfo.InvariantCulture),
+                ["partition"] = "0", // wire: the operation result kept its partition key
+                ["unit"] = reply.Unit.ToString(CultureInfo.InvariantCulture),
                 ["revision"] = _state.LobbyRevision.ToString(CultureInfo.InvariantCulture),
                 ["x"] = reply.X.ToString("R", CultureInfo.InvariantCulture),
                 ["y"] = reply.Y.ToString("R", CultureInfo.InvariantCulture),
@@ -446,23 +380,6 @@ internal sealed partial class GatewayRegistry
             return true;
         }
     }
-
-    // Under _lock: the reply's partition is live, owned by this node at the reply's generation and not taken offline.
-    private bool OwnsLobbyPartition(
-        LobbyIntent intent,
-        NodeRegistration node,
-        LobbyNodeReply reply
-    ) =>
-        reply.Partition != 0
-        && _state.Partitions.TryGetValue(reply.Partition, out var owner)
-        && !owner.Recovering
-        && !IsRetired(reply.Partition)
-        && !(intent.Update.Partition is ulong initial && initial != reply.Partition)
-        && owner.Node == node.Node
-        && owner.Epoch == node.Epoch
-        && owner.Generation == reply.Generation
-        && owner.LeaseExpires > _clock()
-        && !_state.OfflinePartitions.ContainsKey(reply.Partition);
 
     /// <summary>
     /// lobbyUnit=v1, under _lock: the reply's unit is online, simulated by this node incarnation at the reply's unit
@@ -498,16 +415,6 @@ internal sealed partial class GatewayRegistry
         }
     }
 
-    /// <summary>
-    /// The partition in lobby mode: the live partition holding a dedicated lobby station, or 0. Lobby mode keeps the
-    /// partition online and out of balance migrations; a replaced lobby's partition becomes ordinary again.
-    /// </summary>
-    internal ulong LobbyPartition()
-    {
-        lock (_lock)
-            return LobbyPartitionLocked();
-    }
-
     /// <summary>lobbyUnit=v1: the unit in lobby mode, the one holding a dedicated lobby station, or 0.</summary>
     internal long LobbyUnit()
     {
@@ -518,9 +425,6 @@ internal sealed partial class GatewayRegistry
                 ? anchor.Unit
                 : 0;
     }
-
-    private ulong LobbyPartitionLocked() =>
-        _state.LobbyAnchor is { Dedicated: true, Unit: 0 } anchor ? anchor.Partition : 0;
 
     /// <summary>
     /// lobbyUnit=v1: the offline unit that holds <paramref name="grid"/>, or null. The Registry keeps no grid list of a
@@ -602,55 +506,11 @@ internal sealed partial class GatewayRegistry
                 return false;
             Console.WriteLine(
                 $"Lobby station {grid}: now in unit {unit}"
-                    + (
-                        anchor.Unit > 0
-                            ? $" (was unit {anchor.Unit})"
-                            : $" (was partition {anchor.Partition})"
-                    )
+                    + (anchor.Unit > 0 ? $" (was unit {anchor.Unit})" : "")
             );
             _state.LobbyAnchor = anchor with { Partition = 0, Unit = unit };
             Persist();
             Flush();
-            return true;
-        }
-    }
-
-    /// <summary>
-    /// lobbyUnit=v1: in a world converted to units (unit format 1), a station placed into a partition becomes a unit of
-    /// its own, owned by the node that holds it, so the placement completes on the unit path. A node with SE-2939's
-    /// unit pass makes the new grid a unit itself and never reports it in a partition. The reply must name the
-    /// pending, dispatched station at its site, in a partition this node owns at the reply's generation.
-    /// </summary>
-    internal bool MakeLobbyUnit(LobbyIntent intent, NodeRegistration node, LobbyNodeReply reply)
-    {
-        lock (_lock)
-        {
-            if (
-                _state.UnitFormat < 1
-                || _state.LobbyIntent != intent
-                || !intent.Dispatched
-                || reply.Unit != 0
-                || reply.GridEntityId <= 0
-                || reply.GridEntityId != intent.Grid
-                || !AtLobbySite(reply, intent)
-                || _state.Units.ContainsKey(reply.GridEntityId)
-                || !OwnsLobbyGrid(node, reply)
-            )
-                return false;
-            try
-            {
-                CreateUnit(reply.GridEntityId, node.Node);
-            }
-            catch (RegistryConflictException error)
-            {
-                Console.WriteLine(
-                    $"Lobby station {reply.GridEntityId}: no unit yet ({error.Message})"
-                );
-                return false;
-            }
-            Console.WriteLine(
-                $"Lobby station {reply.GridEntityId}: made unit {reply.GridEntityId} on {node.Node}"
-            );
             return true;
         }
     }
@@ -674,50 +534,12 @@ internal sealed partial class GatewayRegistry
         return [.. spheres];
     }
 
-    /// <summary>The offline partition whose members at the freeze include <paramref name="grid"/>, or null.</summary>
-    internal ulong? OfflinePartitionHolding(long grid)
-    {
-        lock (_lock)
-            return _state
-                .OfflinePartitions.Values.Where(row =>
-                    row.Members.Contains(grid) || row.Grids?.Any(g => g.Id == grid) == true
-                )
-                .Select(row => (ulong?)row.Partition)
-                .FirstOrDefault();
-    }
-
-    /// <summary>
-    /// Every live partition has a serving owner, so a grid no node owns is in none of them. A partition in recovery or
-    /// with an expired lease may still hold the grid.
-    /// </summary>
-    internal bool LivePartitionsServed()
-    {
-        lock (_lock)
-        {
-            var now = _clock();
-            return _state.Partitions.Values.All(owner =>
-                IsRetired(owner.Partition)
-                || _state.OfflinePartitions.ContainsKey(owner.Partition)
-                || (owner.Node != null && !owner.Recovering && owner.LeaseExpires > now)
-            );
-        }
-    }
-
-    /// <summary>The located owner is the registry's current owner of that partition generation, or for a unit grid
-    /// (lobbyUnit=v1) the node that simulates the unit at the located unit epoch.</summary>
+    /// <summary>lobbyUnit=v1: the located owner is the node that simulates the grid's unit at the located unit
+    /// epoch.</summary>
     internal bool OwnsLobbyGrid(NodeRegistration node, LobbyNodeReply located)
     {
         lock (_lock)
-            return located.Unit > 0
-                ? OwnsLobbyUnit(node, located, saved: false)
-                : _state.Partitions.TryGetValue(located.Partition, out var owner)
-                    && !owner.Recovering
-                    && !IsRetired(located.Partition)
-                    && !_state.OfflinePartitions.ContainsKey(located.Partition)
-                    && owner.Node == node.Node
-                    && owner.Epoch == node.Epoch
-                    && owner.Generation == located.Generation
-                    && owner.LeaseExpires > _clock();
+            return located.Unit > 0 && OwnsLobbyUnit(node, located, saved: false);
     }
 }
 
@@ -768,7 +590,7 @@ internal sealed partial class DirectGateway
             );
             return;
         }
-        // The lobbyMove=v1 form names the observed partition. The Gateway locates the grid itself.
+        // wire: the lobbyMove=v1 form names the observed partition; the Gateway ignores it and locates the grid itself.
         update = update with
         {
             Partition = null,
@@ -789,7 +611,7 @@ internal sealed partial class DirectGateway
         if (LobbyObstacles() is not { } obstacles)
             return new(
                 null,
-                "Not every partition could be accounted for. Try again when every node is serving."
+                "Not every unit could be accounted for. Try again when every node is serving."
             );
         var sites = LobbySiteCandidates(obstacles);
         if (sites.Length == 0)
@@ -808,7 +630,7 @@ internal sealed partial class DirectGateway
                 DateTimeOffset.UtcNow,
                 Sites: sites
             );
-            var reply = LobbyNodeRequest(node, probe, "probe", 0).GetAwaiter().GetResult();
+            var reply = LobbyNodeRequest(node, probe, "probe").GetAwaiter().GetResult();
             return reply.Status == "ready"
                 ? new(new(reply.X, reply.Y, reply.Z))
                 : new(
@@ -829,16 +651,14 @@ internal sealed partial class DirectGateway
     }
 
     private const string OutdatedNode =
-        "A game node does not support dedicated lobby partitions. Update the game nodes.";
+        "A game node does not support dedicated lobby stations. Update the game nodes.";
     private const string NoClearLobbySite =
-        "No site in the world is clear of every partition by more than 101 km and free of world entities.";
+        "No site in the world is clear of every unit by more than 101 km and free of world entities.";
 
     private async Task<LobbyNodeReply> LobbyNodeRequest(
         NodeRegistration node,
         LobbyIntent intent,
         string mode,
-        ulong partition,
-        long generation = 0,
         long unit = 0,
         long unitEpoch = 0
     )
@@ -850,8 +670,6 @@ internal sealed partial class DirectGateway
             node = node.Node,
             epoch = node.Epoch,
             gridEntityId = intent.Grid,
-            partition,
-            generation,
             // lobbyUnit=v1: a move of a unit grid names the unit and the epoch it was located at.
             unit,
             unitEpoch,
@@ -886,39 +704,9 @@ internal sealed partial class DirectGateway
     // A lobby station fits within 1 km of its anchor; reserve another 100 km around it.
     private const double LobbyClearanceMetres = 101_000;
 
-    /// <summary>
-    /// The spheres of every live and offline partition, or null when one is unaccounted for: a station asleep on
-    /// another host still needs its clearance.
-    /// </summary>
-    private PartitionSphere[]? LobbyObstacles()
-    {
-        var nodes = _registry!
-            .Nodes()
-            .Where(n =>
-                n.Role == NodeRole.Regular
-                && n.Serving
-                && n.State is NodeState.Active or NodeState.Closed
-                && n.LeaseExpires > DateTimeOffset.UtcNow
-            )
-            .ToArray();
-        var seen = new HashSet<ulong>();
-        var spheres = new List<PartitionSphere>();
-        foreach (var node in nodes)
-        {
-            if (node.ControlEndpoint == null)
-                return null;
-            foreach (var part in GetPartitions(StripScheme(node.ControlEndpoint)).Partitions)
-            {
-                spheres.Add(part.Sphere);
-                seen.Add(part.Id);
-            }
-        }
-        // lobbyUnit=v1: a unit's grids are in no partition, so every unit counts on its own.
-        if (_registry.UnitObstacles() is not { } units)
-            return null;
-        spheres.AddRange(units);
-        return [.. spheres];
-    }
+    /// <summary>The spheres of every unit, or null when one is unaccounted for: a station asleep on another host still
+    /// needs its clearance.</summary>
+    private PartitionSphere[]? LobbyObstacles() => _registry!.UnitObstacles();
 
     private static bool ClearLobbySite(
         Admin.LobbyPosition position,
@@ -950,8 +738,8 @@ internal sealed partial class DirectGateway
     /// <summary>
     /// Deterministic lobby candidates: the origin, then the 6 axis, 12 edge and 8 corner directions at 150 km, 300 km,
     /// 600 km and so on to 307,200 km, nearest first and each ring in a fixed direction order, kept when the 1 km station
-    /// with 100 km of separation clears every partition. The node takes the first one inside the world and free of
-    /// entities. Identical partition geometry gives an identical list, and the list is persisted before dispatch.
+    /// with 100 km of separation clears every unit. The node takes the first one inside the world and free of
+    /// entities. Identical unit geometry gives an identical list, and the list is persisted before dispatch.
     /// </summary>
     internal static Admin.LobbyPosition[] LobbySiteCandidates(
         IReadOnlyCollection<PartitionSphere> obstacles
@@ -1075,7 +863,7 @@ internal sealed partial class DirectGateway
     /// <summary>
     /// lobbyUnit=v1: every 10 s, asks where the lobby station is when its unit may have changed: a ship docked to it
     /// (a merge), undocked (a split), or the world was converted into units. The node that simulates the anchor's unit
-    /// is asked first; every serving node when the unit row ended or the station was a partition member.
+    /// is asked; every serving node when the anchor names no unit or its unit row ended.
     /// </summary>
     private async Task TrackLobbyUnit()
     {
@@ -1102,7 +890,7 @@ internal sealed partial class DirectGateway
         {
             try
             {
-                var located = await LobbyNodeRequest(node, probe, "locate", 0);
+                var located = await LobbyNodeRequest(node, probe, "locate");
                 if (located.Status == "owned" && registry.OwnsLobbyGrid(node, located))
                 {
                     if (located.Unit > 0)
@@ -1138,7 +926,7 @@ internal sealed partial class DirectGateway
             LobbyNodeReply reply;
             try
             {
-                reply = await LobbyNodeRequest(node, intent, "locate", 0);
+                reply = await LobbyNodeRequest(node, intent, "locate");
             }
             catch (Exception error)
                 when (error
@@ -1155,17 +943,10 @@ internal sealed partial class DirectGateway
                 return (null, null, "node_outdated", OutdatedNode);
             if (reply.Status == "owned" && registry.OwnsLobbyGrid(node, reply))
                 return (node, reply, null, null);
-            // Busy, or an owner the registry has not confirmed yet: a handover is settling.
+            // Busy, or an owner the registry has not confirmed yet: a unit is changing owner.
             if (reply.Status != "missing")
                 uncertain = true;
         }
-        if (registry.OfflinePartitionHolding(intent.Grid) is ulong offline)
-            return (
-                null,
-                null,
-                "grid_offline",
-                $"Grid {intent.Grid} is in offline partition {offline}. Bring that partition online, then try again."
-            );
         if (registry.OfflineUnitHolding(intent.Grid) is long offlineUnit)
             return (
                 null,
@@ -1173,18 +954,13 @@ internal sealed partial class DirectGateway
                 "grid_offline",
                 $"Grid {intent.Grid} is in offline unit {offlineUnit}. Bring that unit online (for example by visiting it), then try again."
             );
-        if (
-            uncertain
-            || !registry.LivePartitionsServed()
-            || !registry.LiveUnitsServed()
-            || nodes.Length == 0
-        )
+        if (uncertain || !registry.LiveUnitsServed() || nodes.Length == 0)
             return (null, null, null, null);
         return (
             null,
             null,
             "grid_not_found",
-            $"Grid {intent.Grid} is not on any serving node or in an offline partition."
+            $"Grid {intent.Grid} is not on any serving node."
                 + (
                     registry.HasOfflineUnits()
                         ? " If it is in an offline unit, bring that unit online first."
@@ -1214,19 +990,16 @@ internal sealed partial class DirectGateway
             return;
         }
         // A lost reply can follow a successful move or creation. Inspect by identity across
-        // partition splits and handovers. Never dispatch the mutation a second time.
+        // unit merges, splits and owner changes. Never dispatch the mutation a second time.
         if (intent.Dispatched)
         {
             foreach (var node in nodes)
             {
                 try
                 {
-                    var seen = await LobbyNodeRequest(node, intent, "inspect", 0);
+                    var seen = await LobbyNodeRequest(node, intent, "inspect");
                     if (seen.Status == "ready" && registry.AcceptLobby(intent, node, seen))
                         return;
-                    // lobbyUnit=v1: a station a node placed into a partition of a unit world becomes a unit.
-                    if (seen.Unit == 0 && seen.Partition != 0)
-                        registry.MakeLobbyUnit(intent, node, seen);
                 }
                 catch (Exception error)
                     when (error
@@ -1245,19 +1018,7 @@ internal sealed partial class DirectGateway
             return;
         }
 
-        // An in-place adoption accepted by an older Gateway must not turn into a relocation after an upgrade.
-        if (
-            intent.Update.Moves
-            && intent.Update.Partition != null
-            && intent.Update.Position == null
-        )
-        {
-            registry.RejectLobby(intent, "invalid_lobby", Admin.LobbyUpdate.InPlaceUnsupported);
-            return;
-        }
-        ulong partition = 0;
-        long generation = 0,
-            unit = 0,
+        long unit = 0,
             unitEpoch = 0;
         bool converts = false;
         NodeRegistration? destination;
@@ -1272,8 +1033,6 @@ internal sealed partial class DirectGateway
             if (owner == null || located == null)
                 return;
             destination = owner;
-            partition = located.Partition;
-            generation = located.Generation;
             unit = located.Unit;
             unitEpoch = located.UnitEpoch;
             converts = !located.Static;
@@ -1294,7 +1053,7 @@ internal sealed partial class DirectGateway
                 registry.RejectLobby(
                     intent,
                     "lobby_site_unavailable",
-                    "Choose an empty remote position at least 101 km from other partition bounds, with all partitions accounted for."
+                    "Choose an empty remote position at least 101 km from other unit bounds, with all units accounted for."
                 );
                 return;
             }
@@ -1308,7 +1067,7 @@ internal sealed partial class DirectGateway
                     intent,
                     "lobby_site_unavailable",
                     obstacles == null
-                        ? "Not every partition could be accounted for. Try again when every node is serving."
+                        ? "Not every unit could be accounted for. Try again when every node is serving."
                         : NoClearLobbySite
                 );
                 return;
@@ -1318,9 +1077,8 @@ internal sealed partial class DirectGateway
         if (
             sites != null
             && !intent.Update.Moves
-            && (
-                await LobbyNodeRequest(destination, intent with { Sites = sites }, "probe", 0)
-            ).Status == "invalid"
+            && (await LobbyNodeRequest(destination, intent with { Sites = sites }, "probe")).Status
+                == "invalid"
         )
         {
             registry.RejectLobby(intent, "node_outdated", OutdatedNode);
@@ -1331,8 +1089,6 @@ internal sealed partial class DirectGateway
             destination,
             intent,
             intent.Update.Moves ? "move" : "create",
-            partition,
-            generation,
             unit,
             unitEpoch
         );

@@ -239,8 +239,6 @@ internal static partial class SelfTest
                     new LobbyNodeReply(
                         "ready",
                         TestUnit,
-                        0,
-                        0,
                         "Hall",
                         100,
                         0,
