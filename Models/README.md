@@ -11,9 +11,8 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | Model | Covers |
 | --- | --- |
 | [NodeLifecycle](NodeLifecycle/README.md) | Node registration and epochs, heartbeats and leases, the lease sweep and a Registry stall, fencing of a node the Registry gave up on, close and drain, respawn |
-| [WaLedger](WaLedger/README.md) | The World Authority's banking ledger, store payments and contracts, with blocking and with asynchronous node commands |
+| [WaLedger](WaLedger/README.md) | The World Authority's banking ledger, store payments and contracts, with blocking and with asynchronous node commands, the ledger cost of safe-zone commands, and the offline rate broadcasts on its ordered link |
 | [ClusterPhases](ClusterPhases/README.md) | Cluster phases, warm and recovery start, graceful and emergency stop with the clean-shutdown marker, and a Gateway restart on the Registry's last flush |
-| [OfflinePartitions](OfflinePartitions/README.md) | The offline lifecycle of a partition (freeze, offline row, directed load, wake) and the accounting clock its settlement reads |
 | [VoxelJournal](VoxelJournal/README.md) | Voxel edit ordering, base installation, compaction, crash recovery and partition import fences |
 | [RegionLinkLoss](RegionLinkLoss/README.md) | Multi-region link loss: the hold timers of the Registry, the relays and the Gateway, the return inside the window and the takeover from save copies |
 | [Maintenance](Maintenance/README.md) | Planned simulation pause, replacement, Gateway crash and verified resume |
@@ -23,7 +22,8 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | [CharacterUnits](CharacterUnits/README.md) | SE-2940 (`ClusterRegistry/CharacterUnits.cs`, `DirectGateway.CharacterUnits.cs`, `Shared/Cluster/CharacterUnits.cs`): a player's character as a unit of its own, the Registry's row by the nodes' body reports, the join's route, the client following its body through a carrier's flip, log-off, death and respawn |
 
 SE-2946 deleted the partition code and retired the models that covered only partitions: Handover,
-with the trace validation of handover rig results in `Traces/`, and SaveCatalog. The last commit that has them is
+with the trace validation of handover rig results in `Traces/`, SaveCatalog and OfflinePartitions.
+Its two modules of the offline rate broadcasts moved to WaLedger. The last commit that has them is
 `f8be0742` (for example `git show f8be0742:Models/Handover/README.md`).
 
 ## Running
