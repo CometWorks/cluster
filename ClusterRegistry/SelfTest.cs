@@ -272,7 +272,9 @@ internal static partial class SelfTest
         ("packet-queue", TestPacketQueue),
         ("multiplexing", TestMultiplexing),
         ("multiplexing-external", TestMultiplexingExternal),
+        ("relay-detach-progress", TestRelayDetachProgress),
         ("multi-region-external", TestMultiRegionExternal),
+        ("multi-region-detach", () => RunMultiRegionExternal(true)),
         ("region-link-loss", TestRegionLinkLoss),
         ("region-link-loss-gateway", TestRegionLinkLossGateway),
         ("region-start-grace", TestRegionStartGrace), // SE-2663
