@@ -10253,9 +10253,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         GatewayRegistry registry = _registry!;
         // Riding the node into its kill was a guaranteed disconnect for these clients, and
         // the vanilla client does not always survive one (native teardown crashes on
-        // host-left are the single biggest source of pilot churn). They have nothing to
-        // hand over, but they do have a live gateway connection, and that is switchable:
-        // move each to the node that owns its registry partition if one exists elsewhere
+        // host-left are the single biggest source of pilot churn). A dead player still has a
+        // replication view to hand over so the target can accept a respawn request.
+        // Move each to the node that owns its registry partition if one exists elsewhere
         // (the stranded-client case), otherwise to the drain target. A client still in
         // admission has no attachable binding yet and keeps the old forced-reconnect path;
         // so does one whose switch fails - that is no worse than before.
@@ -10325,7 +10325,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 Console.WriteLine(
                     $"Switching unpartitioned client {session.ClientId} off closing node {source.Node} to {rescueNode}"
                 );
-                ControlSwitchBackend(session, rescueBackend);
+                if (
+                    session.WorldReady
+                    && registry.CharacterUnitOf(session.ClientId) is { Dead: true }
+                )
+                    MoveSessionToBody(session, ControlNode(registry, rescueNode), null, source)
+                        .GetAwaiter()
+                        .GetResult();
+                else
+                    ControlSwitchBackend(session, rescueBackend);
             }
             catch (Exception e)
             {
