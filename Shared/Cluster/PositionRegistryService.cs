@@ -138,16 +138,6 @@ public static class PositionRegistryService
         }
     }
 
-    /// <summary>World Authority only: every reported player and viewed camera WITH the node that reported it -
-    /// the node an offline unit should load onto when that player approaches it.</summary>
-    public static (string Origin, ClusterPlayerPosition Player)[] PlayersWithOrigin()
-    {
-        lock (Sync)
-            return Reports
-                .SelectMany(x => x.Value.Players.Select(player => (x.Key, player)))
-                .ToArray();
-    }
-
     /// <summary>Per-origin report ages for diagnostics: which nodes are actually reporting.</summary>
     public static string DescribeReports()
     {

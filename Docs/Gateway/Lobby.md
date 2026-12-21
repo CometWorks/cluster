@@ -48,7 +48,7 @@ Deploy the updated cluster plugins and MagnetarMod across the cluster before mak
 
 ### Going to the lobby
 
-Administrators type `!lobby` to go to the guest landing at the lobby station's working respawn block. The command works on any regular node. A node serving the station places the character there at once. Any other node reads the landing from the Gateway (`GET /registry/lobby-landing`, the owner's latest report). It then moves the character there with a teleport intent, so the character transfers to the station's owner. A seated administrator leaves the seat first. The command answers that the lobby is not ready while there is no bound station on a serving node with a working respawn block. It requires the Admin promote level, which the lobby safe zone also exempts from its push. It records no trip.
+Administrators type `!lobby` to go to the guest landing at the lobby station's working respawn block. The command works on any regular node. A node serving the station places the character there at once. Any other node reads the landing from the Gateway (`GET /registry/lobby-landing`, the owner's latest report). It then moves the character there, and unit placement brings character and station together on one node. A seated administrator leaves the seat first. The command answers that the lobby is not ready while there is no bound station on a serving node with a working respawn block. It requires the Admin promote level, which the lobby safe zone also exempts from its push. It records no trip.
 
 ### Players waiting for whitelist authorization
 

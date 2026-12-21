@@ -244,14 +244,6 @@ public static class ClusterConfig
         ["fast.exitFraction"] = "0.8",
         ["fast.enterSamples"] = "2",
         ["fast.exitSamples"] = "5",
-        // SE1-0084: the samples above come at most every 0.9 s, so a ship that jumps to warp speed is an
-        // ordinary member for ~2 s and stays fast ~4.5 s after it stopped. The tick detector also enters
-        // when each of the last tickSteps game ticks moved faster than the threshold, and leaves when each of
-        // the last tickSteps moved slower than the exit speed (FastMotionTracker, THE TICK DETECTOR). Keep it
-        // small: the ship covers tickSteps x v / 60 before it counts as fast. 3 rejects a single teleport and
-        // a teleport followed by a correction. tickDetector=false leaves the samples alone.
-        ["fast.tickSteps"] = "3",
-        ["fast.tickDetector"] = "true",
         // T-0138 - PROXY ANTENNA SCAN THROTTLE, banded by distance from this node's own content.
         //
         // WHY. bin/game-thread-profile put UpdateBroadcastersInRange at 56.31% of node wall time on
@@ -613,6 +605,8 @@ public static class ClusterConfig
         "diag.gridAddTraceImports",
         "diag.importAddClusterTrace",
         "diag.importAddTimers",
+        "fast.tickDetector",
+        "fast.tickSteps",
         "handover.fetch",
         "import.activateBudgetMs",
         "import.activateMsPerSecond",

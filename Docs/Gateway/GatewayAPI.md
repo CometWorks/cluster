@@ -63,10 +63,10 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   `{complete, reason, ageSeconds, spheres, remembered, memberless}`. `spheres` are the `[x,y,z,r]` spheres of every
   unit, online where its owner last reported it and offline at its parked sphere, plus a 10 m sphere around each far
   rider a unit carries. `complete` is false, with the first few unit ids in `reason`, while a unit has no known
-  position (made, and its owner has not reported yet). `remembered` and `memberless` are always 0, kept for World
-  Authorities before SE-2946. The World
-  Authority's `VoxelResetService` polls it every `voxelReset.scanSeconds`, resets nothing while it is incomplete or
-  the pass is over 120 s old, and logs a `voxel_reset status` line every `voxelReset.statusSeconds`.
+  position (made, and its owner has not reported yet). `ageSeconds`, `remembered` and `memberless` are always 0, kept
+  for World Authorities before SE-2946. The World Authority's `VoxelResetService` polls it every
+  `voxelReset.scanSeconds`, resets nothing while it is incomplete or its last answer is older than three scans and
+  10 s, and logs a `voxel_reset status` line every `voxelReset.statusSeconds`.
 - **Units** (SE-2850, SE-2851): `GET /registry/units` answers the unit owner rows; `POST /registry/units/create?unit=&node=`,
   `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=` and `/load?unit=&node=` are placement's and the tests'.
   `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=` stores a unit's auto-save, `GET /registry/units/save?unit=`

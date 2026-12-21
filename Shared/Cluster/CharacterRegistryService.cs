@@ -99,7 +99,6 @@ public static class CharacterRegistryService
     // record that said "open" flipped a closed helmet in vacuum and killed the player. Game thread only;
     // an entry whose import never produced the body expires.
     private static readonly Dictionary<long, double> HandedOver = new();
-    private const double HandedOverMilliseconds = 120000;
 
     private static readonly List<string> Alarms = new();
 

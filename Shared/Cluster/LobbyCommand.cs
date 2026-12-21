@@ -15,9 +15,8 @@ namespace ClusterPlugin;
 /// <summary>
 /// !lobby: an administrator goes to the lobby station's guest landing, on whichever node serves it. The node serving
 /// the station places them at its working respawn block; any other node asks the Gateway for the landing that node
-/// reports and moves the character there with a teleport intent, so co-location hands the character to the station's
-/// owner (Partitioning.md §7.4). Administrators are exempt from the lobby safe zone's push, so arriving needs no
-/// recorded trip.
+/// reports and moves the character there; unit placement then brings character and station together on one node.
+/// Administrators are exempt from the lobby safe zone's push, so arriving needs no recorded trip.
 /// </summary>
 [CommandRoot("lobby", "Lobby", "Go to the cluster lobby")]
 public sealed class LobbyCommand : CommandModule
@@ -88,8 +87,6 @@ public sealed class LobbyCommand : CommandModule
                 + remote.ToString().ToLowerInvariant()
                 + (unseated != 0 ? " unseated_from=" + unseated : "")
         );
-        if (remote)
-            Task.Run(() => ClusterControlServer.RegisterTeleportIntent(client));
         return remote
             ? "Going to the lobby. The lobby is on another server, so you will move there in a moment."
             : "Moved to the lobby.";

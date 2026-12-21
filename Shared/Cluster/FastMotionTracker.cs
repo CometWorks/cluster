@@ -45,30 +45,10 @@ namespace ClusterPlugin;
 ///
 /// A member here is a unit the node simulates, sampled at its bounding sphere's center (GhostGrids.Placement);
 /// its grids move together.
-///
-/// THE TICK DETECTOR (SE1-0084, <see cref="Step"/>). The samples above put a ship that jumps to warp
-/// speed into the fast state 1.8 to 2.7 s late and keep it there ~4.5 s after it stopped, long enough
-/// to wake what it passes. So <see cref="Step"/> takes the members' positions every game tick
-/// (static grids excluded: they do not move, and a base-heavy node holds hundreds of them; the partition manager
-/// fed it, nothing does since SE-2946):
-/// a member enters when each of its last <c>fast.tickSteps</c> (K) steps is faster than the threshold
-/// (with the margin), and leaves when each of its last K steps is slower than the exit speed. The
-/// minimum, not the sum: one 10 km teleport and two still ticks average 200 km/s, and a single
-/// teleport (respawn, admin move, jump drive) or a teleport and a correction on the next tick must
-/// never enter. K = 3 rejects both; a warp drive or Trade Lanes steps the same distance every tick.
-///
-/// Both detectors run: a member is fast when either says so. A mod that hops every Nth tick and sits
-/// still in between, or a grid whose server position advances in lumps, never shows K fast steps in a
-/// row, and only the samples catch it. When the tick detector had entered and then sees K slow steps,
-/// it ends the samples' fast state as well: their 0.9 s windows still span the stop and would hold the
-/// member fast for the whole exit dwell. A member the tick detector never entered leaves by the dwell.
-/// A member the tick detector has fast but no longer feeds (a grid converted to a station, the detector
-/// switched off) leaves its tick state after <see cref="StaleTickSeconds"/>; the samples decide from there.
 /// </remarks>
 internal sealed class FastMotionTracker
 {
     internal const double MinSampleSeconds = 0.9;
-    internal const double StaleTickSeconds = 1.0;
 
     private sealed class State
     {
@@ -80,15 +60,6 @@ internal sealed class FastMotionTracker
         public int Below;
         public bool Fast;
         public double Since;
-
-        // The tick detector: the previous tick's position, and the run lengths of fast and slow steps.
-        public long TickFrame = -1;
-        public Vector3D TickPosition;
-        public double TickSpeed;
-        public int FastSteps;
-        public int SlowSteps;
-        public bool TickFast;
-        public bool IsFast => Fast || TickFast;
     }
 
     private readonly Dictionary<long, State> m_states = new Dictionary<long, State>();
@@ -99,9 +70,9 @@ internal sealed class FastMotionTracker
 
     public FastMotionTracker(double? enterMps = null) => m_enterMps = enterMps;
 
-    /// <summary>Fired on the game thread for every member that entered (true) or left (false) the fast state,
-    /// with its speed and the detector that decided ("tick" or "samples").</summary>
-    public event Action<long, bool, double, string> Transition;
+    /// <summary>Fired on the game thread for every member that entered (true) or left (false) the fast state, with its
+    /// speed.</summary>
+    public event Action<long, bool, double> Transition;
 
     public static double EnterMps => Threshold().Mps;
     public static double EnterMarginMps => EnterMps * Fraction("fast.enterMarginFraction");
@@ -138,8 +109,6 @@ internal sealed class FastMotionTracker
 
     public static int EnterSamples => Math.Max(1, ClusterConfig.GetInt("fast.enterSamples"));
     public static int ExitSamples => Math.Max(1, ClusterConfig.GetInt("fast.exitSamples"));
-    public static int TickSteps => Math.Max(1, ClusterConfig.GetInt("fast.tickSteps"));
-    public static bool TickDetector => ClusterConfig.GetBool("fast.tickDetector");
 
     /// <summary>Start ID in the fast state at POSITION/NOW (T-0292: it arrived fast from another node). It leaves
     /// by the normal exit dwell, measured from here; no Transition fires for the seed itself.</summary>
@@ -154,15 +123,10 @@ internal sealed class FastMotionTracker
             Since = now,
         };
 
-    public bool IsFast(long id) => m_states.TryGetValue(id, out State state) && state.IsFast;
+    public bool IsFast(long id) => m_states.TryGetValue(id, out State state) && state.Fast;
 
-    /// <summary>The latest step's speed while the tick detector has the member fast, else the latest sample's.</summary>
-    public double SpeedOf(long id) =>
-        m_states.TryGetValue(id, out State state)
-            ? state.TickFast
-                ? state.TickSpeed
-                : state.Speed
-            : 0;
+    /// <summary>The latest sample's speed.</summary>
+    public double SpeedOf(long id) => m_states.TryGetValue(id, out State state) ? state.Speed : 0;
 
     private static double LoggedThreshold()
     {
@@ -173,15 +137,13 @@ internal sealed class FastMotionTracker
             VRage.Utils.MyLog.Default?.WriteLineAndConsole(
                 string.Format(
                     CultureInfo.InvariantCulture,
-                    "[ClusterPlugin] fast_threshold enterMps={0:F0} (+{1:F0} margin, x{2}) exitMps={3:F0} (x{4}) tickSteps={6}{7} source={5}",
+                    "[ClusterPlugin] fast_threshold enterMps={0:F0} (+{1:F0} margin, x{2}) exitMps={3:F0} (x{4}) source={5}",
                     mps,
                     mps * Fraction("fast.enterMarginFraction"),
                     EnterSamples,
                     mps * Fraction("fast.exitFraction"),
                     ExitSamples,
-                    source,
-                    TickSteps,
-                    TickDetector ? "" : " (tick detector off)"
+                    source
                 )
             );
         }
@@ -213,12 +175,6 @@ internal sealed class FastMotionTracker
             seen.Add(id);
             if (!m_states.TryGetValue(id, out State state))
                 m_states[id] = state = new State();
-            if (state.TickFast && now - state.TickFrame / 60.0 > StaleTickSeconds)
-            {
-                state.TickFast = false;
-                if (!state.Fast)
-                    Transition?.Invoke(id, false, state.Speed, "samples");
-            }
             if (!state.Sampled)
             {
                 state.Sampled = true;
@@ -246,8 +202,7 @@ internal sealed class FastMotionTracker
                     state.Fast = true;
                     state.Since = now;
                     state.Below = 0;
-                    if (!state.TickFast)
-                        Transition?.Invoke(id, true, state.Speed, "samples");
+                    Transition?.Invoke(id, true, state.Speed);
                 }
             }
             else
@@ -258,112 +213,12 @@ internal sealed class FastMotionTracker
                     state.Fast = false;
                     state.Since = now;
                     state.Above = 0;
-                    if (!state.TickFast)
-                        Transition?.Invoke(id, false, state.Speed, "samples");
+                    Transition?.Invoke(id, false, state.Speed);
                 }
             }
         }
         if (seen.Count != m_states.Count)
             foreach (long gone in m_states.Keys.Where(id => !seen.Contains(id)).ToArray())
                 m_states.Remove(gone);
-    }
-
-    /// <summary>
-    /// SE1-0084: one game tick of member positions (see the remarks, THE TICK DETECTOR). <paramref name="frame"/>
-    /// is the gameplay frame counter, the clock <see cref="Sample"/> gets in seconds; a step over more than one
-    /// frame counts as one step at its average speed. Members are forgotten by <see cref="Sample"/>, not here.
-    /// Returns true when a member entered or left the fast state.
-    /// </summary>
-    public bool Step(IEnumerable<KeyValuePair<long, Vector3D>> positions, long frame)
-    {
-        double threshold = m_enterMps ?? LoggedThreshold();
-        double enter = threshold * (1 + Fraction("fast.enterMarginFraction")),
-            exit = threshold * Fraction("fast.exitFraction");
-        int steps = TickSteps;
-        bool changed = false;
-        foreach ((long id, Vector3D position) in positions)
-        {
-            if (!m_states.TryGetValue(id, out State state))
-                m_states[id] = state = new State();
-            long frames = state.TickFrame < 0 ? 0 : frame - state.TickFrame; // 0: the first position
-            Vector3D previous = state.TickPosition;
-            state.TickFrame = frame;
-            state.TickPosition = position;
-            if (frames <= 0)
-                continue;
-            double speed = Vector3D.Distance(position, previous) * 60.0 / frames;
-            state.TickSpeed = speed;
-            state.FastSteps = speed > enter ? state.FastSteps + 1 : 0;
-            state.SlowSteps = speed < exit ? state.SlowSteps + 1 : 0;
-            if (!state.TickFast && state.FastSteps >= steps)
-            {
-                state.TickFast = true;
-                if (state.Fast)
-                    continue;
-                Transition?.Invoke(id, true, speed, "tick");
-                changed = true;
-            }
-            else if (state.TickFast && state.SlowSteps >= steps)
-            {
-                state.TickFast = false;
-                // The samples restart from here: their window still spans the stop (see the remarks).
-                state.Fast = false;
-                state.Above = state.Below = 0;
-                state.Position = position;
-                state.Time = frame / 60.0;
-                state.Since = state.Time;
-                Transition?.Invoke(id, false, speed, "tick");
-                changed = true;
-            }
-        }
-        return changed;
-    }
-}
-
-/// <summary>
-/// SE1-0084: members that keep entering and leaving the fast state. Every transition costs a membership pass and a
-/// Gateway pass (both limited to one per 250 ms), so a member flipping all the time is load worth seeing in the log.
-/// <see cref="Note"/> takes each transition; a member with <see cref="Threshold"/> or more in the last
-/// <see cref="WindowSeconds"/> is reported once per window.
-/// </summary>
-internal sealed class FastFlapMonitor
-{
-    internal const double WindowSeconds = 60;
-    internal const int Threshold = 10;
-    private readonly Dictionary<long, Queue<double>> m_transitions =
-        new Dictionary<long, Queue<double>>();
-    private readonly Dictionary<long, double> m_reported = new Dictionary<long, double>();
-
-    /// <summary>Members reported since the start (diag).</summary>
-    public long Reports { get; private set; }
-
-    /// <summary>A transition of <paramref name="id"/> at <paramref name="now"/> (seconds). Returns the member's
-    /// transitions in the window when it is to be reported now, else 0.</summary>
-    public int Note(long id, double now)
-    {
-        if (!m_transitions.TryGetValue(id, out Queue<double> times))
-            m_transitions[id] = times = new Queue<double>();
-        times.Enqueue(now);
-        while (times.Peek() <= now - WindowSeconds)
-            times.Dequeue();
-        if (m_transitions.Count > 64)
-            foreach (
-                long quiet in m_transitions
-                    .Where(x => x.Value.Last() <= now - WindowSeconds)
-                    .Select(x => x.Key)
-                    .ToArray()
-            )
-            {
-                m_transitions.Remove(quiet);
-                m_reported.Remove(quiet);
-            }
-        if (
-            times.Count < Threshold
-            || m_reported.TryGetValue(id, out double reported) && now - reported < WindowSeconds
-        )
-            return 0;
-        m_reported[id] = now;
-        Reports++;
-        return times.Count;
     }
 }

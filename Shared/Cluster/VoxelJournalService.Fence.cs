@@ -30,12 +30,6 @@ internal sealed partial class VoxelJournalService
     /// <summary>A voxel map within this distance of a leaving member's box is in the fence.</summary>
     private const double FenceMarginMeters = 50;
 
-    /// <summary>How many applied operation ids a target remembers to match a fence's pending operation against.</summary>
-    private const int AppliedOperationsKept = 16384;
-
-    /// <summary>Unclaimed fences (a prepare whose import never came) are dropped after this long.</summary>
-    private static readonly TimeSpan FenceLifetime = TimeSpan.FromMinutes(10);
-
     /// <summary>Source: the last operation each storage has in the outbox, until the World Authority acknowledges it.</summary>
     private readonly ConcurrentDictionary<string, Guid> m_lastQueued = new(StringComparer.Ordinal);
 
@@ -43,13 +37,6 @@ internal sealed partial class VoxelJournalService
     private readonly ConcurrentDictionary<string, long> m_ownAcknowledged = new(
         StringComparer.Ordinal
     );
-
-    private readonly object m_appliedOperationsLock = new();
-    private readonly HashSet<Guid> m_appliedOperations = new();
-    private readonly Queue<Guid> m_appliedOperationsOrder = new();
-
-    /// <summary>Target: the fence each prepared transfer brought, until its import has waited for it.</summary>
-    private readonly ConcurrentDictionary<Guid, (DateTime Utc, byte[] Fence)> m_fences = new();
 
     private readonly AutoResetEvent m_syncWake = new(false);
     private int m_fenceWaiters;
@@ -104,25 +91,6 @@ internal sealed partial class VoxelJournalService
         ((ICollection<KeyValuePair<string, Guid>>)m_lastQueued).Remove(
             new KeyValuePair<string, Guid>(entry.StorageName, entry.OperationId)
         );
-    }
-
-    /// <summary>Game thread, Apply: the entry is in this node's storage (or can never be).</summary>
-    private void NoteAppliedOperation(Guid operation)
-    {
-        lock (m_appliedOperationsLock)
-        {
-            if (!m_appliedOperations.Add(operation))
-                return;
-            m_appliedOperationsOrder.Enqueue(operation);
-            if (m_appliedOperationsOrder.Count > AppliedOperationsKept)
-                m_appliedOperations.Remove(m_appliedOperationsOrder.Dequeue());
-        }
-    }
-
-    private bool HasApplied(Guid operation)
-    {
-        lock (m_appliedOperationsLock)
-            return m_appliedOperations.Contains(operation);
     }
 
     /// <summary>Sync loop pause: 250 ms, 25 ms while a handover waits on a fence, cut short by a capture.</summary>
@@ -259,24 +227,6 @@ internal sealed partial class VoxelJournalService
             return true;
         }
     }
-
-    private string[] FenceBehind(Dictionary<string, FenceEntry> fence) =>
-        fence
-            .Where(item =>
-                m_applied.GetValueOrDefault(item.Key) < item.Value.Sequence
-                || item.Value.Operation != Guid.Empty && !HasApplied(item.Value.Operation)
-                || Coalescing(item.Key, m_applied.GetValueOrDefault(item.Key))
-            )
-            .Select(item => item.Key)
-            .ToArray();
-
-    private string Describe(string storage, Dictionary<string, FenceEntry> fence) =>
-        storage
-        + ":"
-        + m_applied.GetValueOrDefault(storage).ToString(CultureInfo.InvariantCulture)
-        + "/"
-        + fence[storage].Sequence.ToString(CultureInfo.InvariantCulture)
-        + (fence[storage].Operation == Guid.Empty ? "" : "+op");
 
     private object FenceStatus() =>
         new

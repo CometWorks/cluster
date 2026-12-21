@@ -86,7 +86,6 @@ internal static partial class ClusterSelfTest
         ("suspended-client-sends", SuspendedClientSends),
         ("inventory-held", InventoryHeldItems),
         ("physical-groups", PhysicalGroupRules),
-        ("plain-build", PlainBuildPatches),
         ("residual-shape", ResidualShapeRules),
         ("admin-safezone-retry", AdminSafeZoneRetry),
         ("lobby-entry", LobbyEntry),
@@ -1649,7 +1648,7 @@ internal static partial class ClusterSelfTest
         // Pinned at 1000 m/s (sync distance 3000): the steps below are absolute speeds.
         FastMotionTracker tracker = new FastMotionTracker(1000);
         List<(long, bool)> transitions = new List<(long, bool)>();
-        tracker.Transition += (id, fast, speed, by) => transitions.Add((id, fast));
+        tracker.Transition += (id, fast, speed) => transitions.Add((id, fast));
         double t = 0,
             x = 0;
         void Step(double speed)

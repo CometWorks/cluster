@@ -2422,7 +2422,6 @@ internal sealed partial class VoxelJournalService
             m_applied[entry.StorageName] = entry.Sequence;
             if (ClusterRuntime.IsWorldAuthority && !installing)
                 m_replaying.TryRemove(entry.StorageName, out _);
-            NoteAppliedOperation(entry.OperationId);
             return;
         }
         // Replay queues the index only. Ranges already in the installed base never need a second disk read.
@@ -2517,7 +2516,6 @@ internal sealed partial class VoxelJournalService
             m_applying = false;
         }
         m_applied[entry.StorageName] = entry.Sequence;
-        NoteAppliedOperation(entry.OperationId);
         if (
             ClusterRuntime.IsWorldAuthority
             && m_replaying.TryGetValue(entry.StorageName, out long target)

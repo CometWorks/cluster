@@ -2657,7 +2657,6 @@ internal sealed partial class ClusterControlServer
                         }
                     );
                 });
-                RegisterTeleportIntent(moveClient);
                 Write(context, 200, "application/json", Encoding.UTF8.GetBytes(moveResult));
                 return;
             }
@@ -3663,42 +3662,6 @@ internal sealed partial class ClusterControlServer
             character.Physics.AngularVelocity = Vector3.Zero;
         }
         return unseatedFrom;
-    }
-
-    /// <summary>
-    /// Partitioning.md §7.4: after a teleport the character travels to the destination's owner. Registers the
-    /// directed-move intent so the co-location resolving the jump moves the character side instead of pricing the
-    /// encounter. Best effort, off the game thread: without it the §7.5 chooser still co-locates, just possibly by
-    /// pulling the destination partition here.
-    /// </summary>
-    internal static void RegisterTeleportIntent(ulong client)
-    {
-        string intentGateway = Environment
-            .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
-            ?.TrimEnd('/');
-        if (string.IsNullOrEmpty(intentGateway))
-            return;
-        try
-        {
-            using System.Net.Http.HttpClient intentClient = ClusterHttp.Client(
-                TimeSpan.FromSeconds(5)
-            );
-            ClusterRuntime.AuthorizeRegistryClient(intentClient);
-            intentClient
-                .PostAsync(intentGateway + "/registry/teleport-intents?client=" + client, null)
-                .GetAwaiter()
-                .GetResult()
-                .EnsureSuccessStatusCode();
-        }
-        catch (Exception intentError)
-        {
-            MyLog.Default?.WriteLineAndConsole(
-                "[ClusterPlugin] teleport intent registration failed client="
-                    + client
-                    + " error="
-                    + SecretRedactor.Redact(intentError.Message)
-            );
-        }
     }
 
     private static void Write(

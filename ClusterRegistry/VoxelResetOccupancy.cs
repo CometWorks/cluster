@@ -11,6 +11,7 @@ namespace ClusterRegistry;
 internal sealed record VoxelResetOccupancy(
     [property: JsonPropertyName("complete")] bool Complete,
     [property: JsonPropertyName("reason")] string? Reason,
+    // wire: World Authorities before SE-2946 require ageSeconds; it is always 0, the occupancy being built at each ask.
     [property: JsonPropertyName("ageSeconds")] double AgeSeconds,
     [property: JsonPropertyName("spheres")] double[][] Spheres,
     // wire: World Authorities before SE-2946 read these two; there are no partitions to remember.

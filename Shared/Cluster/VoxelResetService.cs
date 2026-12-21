@@ -53,7 +53,6 @@ internal static class VoxelResetService
         double ReceivedMs,
         bool Complete,
         string Reason,
-        double AgeSeconds,
         double[][] Spheres,
         int Remembered,
         int Memberless
@@ -180,7 +179,7 @@ internal static class VoxelResetService
         Console.WriteLine(
             string.Format(
                 CultureInfo.InvariantCulture,
-                "[ClusterPlugin] voxel_reset status edited_cubes={0} due={1} blocked={2} nearest_blocker={3} resets={4} queued={5} skip={6} occupancy_age_s={7:0} remembered={8} memberless={9}",
+                "[ClusterPlugin] voxel_reset status edited_cubes={0} due={1} blocked={2} nearest_blocker={3} resets={4} queued={5} skip={6} remembered={7} memberless={8}",
                 ledger.EditedCubes(),
                 m_due,
                 m_blocked,
@@ -188,7 +187,6 @@ internal static class VoxelResetService
                 m_resets,
                 m_queue.Count,
                 skip == null ? "-" : "\"" + skip + "\"",
-                occupancy?.AgeSeconds ?? -1,
                 occupancy?.Remembered ?? 0,
                 occupancy?.Memberless ?? 0
             )
@@ -262,7 +260,6 @@ internal static class VoxelResetService
                     && reason.ValueKind == JsonValueKind.String
                         ? reason.GetString()
                         : null,
-                    root.GetProperty("ageSeconds").GetDouble(),
                     spheres,
                     root.TryGetProperty("remembered", out JsonElement remembered)
                         ? remembered.GetInt32()
@@ -310,12 +307,6 @@ internal static class VoxelResetService
             Skip("occupancy incomplete: " + occupancy.Reason);
         else if (ClusterRuntime.LocalMilliseconds - occupancy.ReceivedMs > 3 * scanMs + 10_000)
             Skip("occupancy stale");
-        else if (occupancy.AgeSeconds > 120)
-            Skip(
-                "occupancy "
-                    + occupancy.AgeSeconds.ToString("0", CultureInfo.InvariantCulture)
-                    + " s old"
-            );
         else
         {
             lock (Sync)
