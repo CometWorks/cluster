@@ -775,59 +775,6 @@ internal sealed partial class GatewayRegistry
     private bool ReleasedHolderServed(string holder) =>
         ReleasedHolderHost(holder) is { } host && HostServers(host).Length != 0;
 
-    // ---- Step 3: save grants bound to (save id, host).
-
-    /// <summary>
-    /// The host a save grant request is for, when the save is held there by the host: the request names the host holder
-    /// as its receiver, or (the current node plugin, which was told a "proxy") a node and the catalogued location that
-    /// the host holds. Null: not a host-held location, the receiver-bound grant applies. Caller holds _lock.
-    /// </summary>
-    private string? HostOfGrant(GrantRequest request)
-    {
-        if (
-            !_hostStore
-            || !TryGetSave(
-                Key(new SaveId(request.Partition, request.Generation, request.Sequence)),
-                out SaveRegistration? save
-            )
-        )
-            return null;
-        string? holder =
-            request.Location != null ? save.LocationHolders.GetValueOrDefault(request.Location)
-            : IsHostHolder(request.Receiver) ? request.Receiver
-            : null;
-        if (holder == null || !IsHostHolder(holder))
-            return null;
-        string host = HostOfHolder(holder)!;
-        if (!save.LocationHolders.ContainsValue(holder) || save.CorruptHolders.Contains(holder))
-            throw new RegistryConflictException(
-                $"Save grant: host '{host}' holds no intact copy of save {save.SaveId}"
-            );
-        if (StoreState(host) != HostStoreState.Serving)
-            throw new RegistryConflictException(
-                $"Save grant: no node of host '{host}' can serve save {save.SaveId} now"
-            );
-        return host;
-    }
-
-    /// <summary>The servers of a host grant, and the host's turn moves on. Caller holds _lock.</summary>
-    private HolderProxy[] NextHostServers(string host)
-    {
-        HolderProxy[] servers = HostServers(host);
-        _hostServerCursor[host] = _hostServerCursor.GetValueOrDefault(host) + 1;
-        return servers;
-    }
-
-    /// <summary>
-    /// Who may consume a host grant: a registered incarnation (the caller checked node and epoch) that is not Dead and
-    /// that node control runs on the grant's host - the plan's host, not the one the process reports. A stopped node is
-    /// in no plan, so neither its stale process nor anything else answering on its old port can; the node that took
-    /// over the port is a server of the host in its own right.
-    /// </summary>
-    private bool MayServeHostGrant(NodeRegistration receiver, string host) =>
-        receiver.State != NodeState.Dead
-        && string.Equals(PlanHostOf(receiver.Node), host, StringComparison.OrdinalIgnoreCase);
-
     /// <summary>Self-test: how many saves wait for a copy.</summary>
     internal int ReplicaQueueDepth()
     {

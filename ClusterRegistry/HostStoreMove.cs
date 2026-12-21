@@ -76,7 +76,7 @@ internal sealed partial class GatewayRegistry
             var results = new HostStoreAdoptResult[files.Length];
             int rekeyed = 0;
             HashSet<ulong> claimed = AdoptClaimedPartitions();
-            HashSet<string> granted = AdoptGrantedLocations();
+            HashSet<string> granted = [];
             for (int i = 0; i < files.Length; i++)
             {
                 results[i] = AdoptOne(files[i], host, request.Commit, claimed, granted);
@@ -134,18 +134,6 @@ internal sealed partial class GatewayRegistry
                 claimed.Add(item.Save.SaveId.Partition);
         }
         return claimed;
-    }
-
-    /// <summary>The locations an unexpired proxied grant binds: its fetch reads exactly that path.</summary>
-    private HashSet<string> AdoptGrantedLocations()
-    {
-        DateTimeOffset now = _clock();
-        return AdoptHoldsClaimedSaves
-            ? _grants
-                .Values.Where(x => x.Location != null && x.Expires > now)
-                .Select(x => x.Location!)
-                .ToHashSet(StringComparer.Ordinal)
-            : [];
     }
 
     private HostStoreAdoptResult AdoptOne(

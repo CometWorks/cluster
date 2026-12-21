@@ -38,7 +38,7 @@ internal static partial class SelfTest
             );
             request = request with { Lease = registry.PollExecutor(request).Lease };
             // One frozen node per case, each on its own slot of host-1.
-            NodeRegistration Start(string node, ulong partition)
+            NodeRegistration Start(string node, int index)
             {
                 registry.PutNodeSlot(
                     "slot-" + node,
@@ -49,10 +49,9 @@ internal static partial class SelfTest
                 NodeRegistration row = Register(
                     registry,
                     node,
-                    "127.0.0.1:" + (28400 + (int)partition),
+                    "127.0.0.1:" + (28400 + index),
                     Guid.NewGuid()
                 );
-                registry.ClaimPartition(partition, row.Node, row.Epoch, 0);
                 return row;
             }
             Admin.ExecutorNodeReport Report(NodeRegistration row, Admin.NodeObservation state) =>
@@ -62,9 +61,7 @@ internal static partial class SelfTest
                 request = request with { Sequence = request.Sequence + 1, Reports = reports };
                 registry.PollExecutor(request);
             }
-            bool Live(NodeRegistration row, ulong partition) =>
-                registry.HasLiveNode(row.Node, row.Epoch)
-                && registry.HasLiveOwnership(partition, row.Node, row.Epoch, 1);
+            bool Live(NodeRegistration row) => registry.HasLiveNode(row.Node, row.Epoch);
             NodeState State(NodeRegistration row) =>
                 registry.Nodes().Single(x => x.Node == row.Node).State;
 
@@ -73,10 +70,7 @@ internal static partial class SelfTest
                 orphaned = Start("orphaned", 3);
             NodeRegistration[] all = [frozen, crashed, orphaned];
             Poll([.. all.Select(row => Report(row, Admin.NodeObservation.Ready))]);
-            Check(
-                all.All(row => Live(row, (ulong)Array.IndexOf(all, row) + 1)),
-                "every node starts live"
-            );
+            Check(all.All(Live), "every node starts live");
 
             // 18:47:40 local-node-3: the process freezes right after a renewal. The host keeps reporting it Ready; the
             // crashed node's process is gone; the orphaned node's host stops reporting.
@@ -91,12 +85,11 @@ internal static partial class SelfTest
                 registry.ExpireLeases();
             }
             Check(
-                State(frozen) == NodeState.Active && Live(frozen, 1),
+                State(frozen) == NodeState.Active && Live(frozen),
                 "a frozen node whose host reports it running is held past its lease"
             );
             Check(
-                State(crashed) == NodeState.Dead
-                    && registry.PartitionsOwnedBy(crashed.Node, crashed.Epoch).Length == 0,
+                State(crashed) == NodeState.Dead,
                 "a node whose process is Gone dies at its lease, as before"
             );
             Check(
@@ -104,13 +97,11 @@ internal static partial class SelfTest
                 "a node whose host stopped reporting dies once the last report is stale"
             );
 
-            // 18:48:15: it wakes. Its heartbeat renews the lease and keeps the partition: no fence, no players dropped.
-            registry.Heartbeat(frozen.Node, frozen.Epoch, [new PartitionVersion(1, 1, 3)]);
+            // 18:48:15: it wakes. Its heartbeat renews the lease: no fence, no players dropped.
+            registry.Heartbeat(frozen.Node, frozen.Epoch, []);
             Check(
-                State(frozen) == NodeState.Active
-                    && registry.ExpireLeases() == 0
-                    && Live(frozen, 1),
-                "the woken node renews and keeps its partition"
+                State(frozen) == NodeState.Active && registry.ExpireLeases() == 0 && Live(frozen),
+                "the woken node renews its lease"
             );
 
             // A freeze past the grace (counted from the last renewal) is death even while the host reports it running.
@@ -124,11 +115,7 @@ internal static partial class SelfTest
             Check(State(frozen) == NodeState.Active, "held up to the grace");
             now = now.AddSeconds(2);
             registry.ExpireLeases();
-            Check(
-                State(frozen) == NodeState.Dead
-                    && registry.PartitionsOwnedBy(frozen.Node, frozen.Epoch).Length == 0,
-                "past the grace the node is Dead and its partition released"
-            );
+            Check(State(frozen) == NodeState.Dead, "past the grace the node is Dead");
 
             // A freeze right after a frame report: the first report after it carries the same frame. The silence is not a
             // game-thread stall (no Closed, no forced drain 9 s after waking) - once a minute; a second freeze soon after is.
@@ -138,7 +125,7 @@ internal static partial class SelfTest
                 registry.Heartbeat(
                     stalled.Node,
                     stalled.Epoch,
-                    [new PartitionVersion(5, 1, 3)],
+                    [],
                     simulationFrame: simulationFrame
                 );
             void Freeze(int seconds)
@@ -160,7 +147,7 @@ internal static partial class SelfTest
             Freeze(35);
             Beat(frame);
             Check(
-                State(stalled) == NodeState.Active && Live(stalled, 5),
+                State(stalled) == NodeState.Active && Live(stalled),
                 "a node waking from a freeze on an unchanged frame is not closed as stalled"
             );
             for (int second = 0; second < 5; second++)

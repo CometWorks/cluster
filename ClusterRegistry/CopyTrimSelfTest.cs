@@ -7,7 +7,7 @@ internal static partial class SelfTest
     /// Saves with a copy on every node that held them end on exactly two holders, the owner's copy first, and recovery
     /// still finds every partition's newest save. A trimmed copy leaves Locations at once and goes to its own holder only;
     /// the ack clears it, and a restart keeps what is still to delete. Not trimmed: a save with fewer than two keepable
-    /// holders, a partition in an incomplete handover, anything with the knob at 0. While a trim waits for its ack, the
+    /// holders, anything with the knob at 0. While a trim waits for its ack, the
     /// replica queue does not hand that holder a fresh copy. Multi-host: the second kept copy is on the other host. Earned
     /// reds: keeping by name instead of owner first keeps node-1/node-2 for partition 2; without the replica guard node-3
     /// is handed partition 1's save while its trim is pending.
@@ -105,20 +105,6 @@ internal static partial class SelfTest
                 Copy(p3Save, 2, 3);
                 registry.ReportCorruption(p3Save, N(2).Node, N(1).Node, N(1).Epoch);
                 registry.ReportCorruption(p3Save, N(3).Node, N(1).Node, N(1).Epoch);
-                // Partition 4 (owner node-2) on three, in an incomplete handover.
-                PartitionOwnership four = registry.ClaimPartition(4, N(2).Node, N(2).Epoch, 0);
-                SaveId p4Save = Save(2, 4, four.Generation, 1);
-                Copy(p4Save, 3, 4);
-                registry.Begin(
-                    "h-4",
-                    4,
-                    N(2).Node,
-                    N(2).Epoch,
-                    four.Generation,
-                    N(3).Node,
-                    N(3).Epoch
-                );
-
                 GatewayRegistry.TrimBatch = 0;
                 Check(registry.PlanRetention().Length == 0, "knob 0: nothing is trimmed");
                 GatewayRegistry.TrimBatch = 1;
@@ -147,7 +133,6 @@ internal static partial class SelfTest
                     Holders(p3Save).Length == 3,
                     "fewer than two intact holders: nothing is trimmed"
                 );
-                Check(Holders(p4Save).Length == 3, "an incomplete handover: nothing is trimmed");
                 Check(
                     registry.NewestSave(1)?.SaveId == p1New
                         && registry.NewestSave(2)?.SaveId == p2Save,

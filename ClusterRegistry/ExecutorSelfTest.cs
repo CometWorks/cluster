@@ -54,9 +54,10 @@ internal static partial class SelfTest
                     ],
                 };
                 registry.PollExecutor(request);
-                registry.ClaimPartition(1, node.Node, node.Epoch, 0); // a commit point of its own
+                registry.Flush();
                 long before = registry.StoreCommits;
-                ReportCharacterHome(registry, 1, 1, 1, 1, node.Node); // Unrelated coalesced mutation.
+                // Unrelated coalesced mutation.
+                registry.PutNodeSlot("slot-3", "host-3", NodeRole.Regular, NodeDesiredState.Wanted);
                 registry.PollExecutor(request with { Sequence = 3 });
                 if (GatewayRegistry.PersistInterval > TimeSpan.Zero)
                     Assert(registry.StoreCommits == before);
@@ -736,28 +737,6 @@ internal static partial class SelfTest
                 }
                 return null;
             }
-            void Own(ulong partition, string node)
-            {
-                NodeRegistration owner = Live(node);
-                PartitionOwnership owned = registry!.ClaimPartition(
-                    partition,
-                    node,
-                    owner.Epoch,
-                    registry.Partitions().FirstOrDefault(x => x.Partition == partition)?.Generation
-                        ?? 0
-                );
-                registry.RegisterSave(
-                    new SaveId(partition, owned.Generation, 1),
-                    node,
-                    owner.Epoch,
-                    SaveKind.Periodic,
-                    1,
-                    "c" + partition,
-                    1,
-                    node + "/" + partition,
-                    entities: 3
-                );
-            }
             (int Serving, int Spares) Counts() =>
                 (
                     registry!
@@ -771,30 +750,13 @@ internal static partial class SelfTest
                             x.Role == NodeRole.Regular && x.State == NodeState.Active && x.Spare
                         )
                 );
-            // The drain of a recycled node as ScaleInPass and the node carry it out: its partitions move to the receiver,
-            // it is closed and reports Empty; Host kills it, reports Gone, and the respawned slot registers.
+            // The drain of a recycled node as ScaleInPass and the node carry it out: it is closed and reports Empty;
+            // Host kills it, reports Gone, and the respawned slot registers.
             void Drain(string node, string receiver, bool closed = false)
             {
-                NodeRegistration from = Live(node),
-                    to = Live(receiver);
-                foreach (
-                    ulong partition in registry!
-                        .Partitions()
-                        .Where(x => x.Node == node)
-                        .Select(x => x.Partition)
-                        .ToArray()
-                )
-                {
-                    registry.ReleasePartition(
-                        partition,
-                        node,
-                        from.Epoch,
-                        registry.GetPartitionOwner(partition).Generation
-                    );
-                    Own(partition, receiver);
-                }
+                NodeRegistration from = Live(node);
                 if (!closed)
-                    registry.CloseNode(node, from.Epoch, TimeSpan.FromSeconds(60));
+                    registry!.CloseNode(node, from.Epoch, TimeSpan.FromSeconds(60));
                 registry.MarkEmpty(node, from.Epoch);
                 Check(
                     registry.AdminNodePlan().Single(x => x.SlotKey == node).IncumbentAction
@@ -840,17 +802,6 @@ internal static partial class SelfTest
 
             Beat();
             Check(registry.Lifecycle().Phase == ClusterPhase.Serving, "the cluster serves");
-            foreach (
-                (ulong partition, string node) in new[]
-                {
-                    (1UL, "r1"),
-                    (2UL, "r1"),
-                    (3UL, "r2"),
-                    (4UL, "r3"),
-                    (5UL, "r4"),
-                }
-            )
-                Own(partition, node);
             registry.SetHandoverConfig(
                 new Dictionary<string, string?> { [GatewayRegistry.RotationLifetimeKey] = "0" }
             );
@@ -965,34 +916,6 @@ internal static partial class SelfTest
                     .All(x => x.Second.At - x.First.At >= TimeSpan.FromSeconds(100)),
                 "at most one recycle per lifetime / 4"
             );
-            Check(registry.Partitions().Count(x => x.Node != null) == 5, "no partition is lost");
-
-            // SE-2248: the oldest node holds a player on a HandoverBlocked partition. Its drain could not move it and the
-            // drain timeout would close the node under the player, so the next oldest goes first; once the block clears,
-            // the passed-over node is recycled next. Red before SE-2248: the oldest was recycled and closed regardless.
-            string due = registry
-                .AdminNodes()
-                .Where(x => x.RotationDue != null)
-                .MinBy(x => x.RotationDue)!
-                .Node;
-            Own(9, due);
-            registry.RouteClient(76561198000000009, 9);
-            for (int abort = 0; abort < GatewayRegistry.HandoverValidationAborts; abort++)
-                registry.RecordValidationAbort(9, "ede83ada4f400c72", "residuals=1");
-            string? passed = Tick(300);
-            Check(
-                passed != null && passed != due,
-                $"a node with a player on a blocked partition is passed over: {due} blocked, {passed} recycled"
-            );
-            Drain(passed!, spare);
-            spare = passed!;
-            Check(
-                Live(due).State == NodeState.Active
-                    && registry.Partitions().Single(x => x.Partition == 9).Node == due,
-                "the passed-over node keeps serving the player's partition"
-            );
-            registry.ClearHandoverBlock(9);
-            Check(Tick(300) == due, "once the block clears, the passed-over node is recycled next");
             registry.Flush();
         }
         finally
@@ -1988,8 +1911,6 @@ internal static partial class SelfTest
                                 is ClusterPhase.Serving
                                     or ClusterPhase.Degraded
                     );
-                    registry.ClaimPartition(42, regular.Node, regular.Epoch, 0);
-                    ReportCharacterHome(registry, 1, 2, 3, 42, regular.Node);
                     var read = new PluginRequest
                     {
                         Plugin = "example",
@@ -2070,7 +1991,6 @@ internal static partial class SelfTest
                         !registry.AdmissionOpen
                             && registry.Nodes().All(n => n.State == NodeState.Dead)
                     );
-                    Assert(registry.GetCharacterHome(1)?.Partition == 42);
                     Assert(registry.NodePlan().All(s => s.Desired == NodeDesiredState.Wanted));
                     var old = new PluginRequest
                     {
@@ -2172,8 +2092,6 @@ internal static partial class SelfTest
                         deploymentRevision: deployment.Revision,
                         configurationVerified: true
                     );
-                registry.ClaimPartition(42, regular.Node, regular.Epoch, 0);
-                ReportCharacterHome(registry, 1, 2, 3, 42, regular.Node);
                 registry.BeginShutdown(false, TimeSpan.FromMinutes(1));
                 registry.CompleteShutdown(true);
                 registry.Flush();
@@ -2229,7 +2147,6 @@ internal static partial class SelfTest
                 Assert(
                     !registry.AdmissionOpen && registry.Nodes().All(n => n.State == NodeState.Dead)
                 );
-                Assert(registry.GetCharacterHome(1)?.Partition == 42);
                 Assert(
                     registry
                         .NodePlan()
@@ -2276,7 +2193,6 @@ internal static partial class SelfTest
             )
             {
                 var node = Register(registry, "regular", "127.0.0.1:28417", Guid.NewGuid());
-                registry.ClaimPartition(42, node.Node, node.Epoch, 0);
                 registry.Flush();
             }
             Guid restoreId = Guid.NewGuid();

@@ -5,8 +5,8 @@ internal static partial class SelfTest
     /// <summary>
     /// SE-2197 (Plan/MultiRegion.md §11) on a fake clock, a 10 s lease TTL and a 30 s window: m1 on the main host, r1 and
     /// r2 on region host eu1. A cut shorter than the window loses nothing; a longer one declares the region nodes Dead,
-    /// frees their partitions for recovery and fences a late heartbeat; a flapping link continues its first window; a
-    /// handover in flight when the link goes is aborted and a new one is refused; one node of a host failing alone is not
+    /// frees their partitions for recovery and fences a late heartbeat; a flapping link continues its first window;
+    /// one node of a host failing alone is not
     /// a link loss; and the replica queue keeps a copy of a region save on a main host.
     /// </summary>
     private static void TestRegionLinkLoss()
@@ -54,11 +54,6 @@ internal static partial class SelfTest
                         registry.LinkLossHoldAt("r1-ep") == TimeSpan.FromSeconds(30),
                         S,
                         "short cut: the Gateway holds a held region node's clients"
-                    );
-                    MultiHostCheck(
-                        Refused(() => Handover(registry, "h-in", 9, m1, r1)),
-                        S,
-                        "short cut: a handover into a held region node is refused"
                     );
                     advance(10); // 25 s silent: the link comes back, r1 first
                     beat(m1);
@@ -297,50 +292,6 @@ internal static partial class SelfTest
                         !registry.LinkLossHolds(r1.Node, r1.Epoch) && !Active(registry, "r1"),
                         S,
                         "cap: the window's end declares r1 Dead; then the cap's pass aborts and thaws"
-                    );
-                }
-            );
-
-            Scenario(
-                (registry, advance, m1, r1, r2, beat) =>
-                {
-                    // A cross-host handover r1 -> m1 is in flight when the link goes. The Gateway cannot reach the
-                    // source, so it aborts; the partition stays on r1, held; nothing new may start; the return resumes.
-                    PartitionOwnership seven = registry.GetPartitionOwner(7);
-                    registry.Begin(
-                        "h-cut",
-                        7,
-                        r1.Node,
-                        r1.Epoch,
-                        seven.Generation,
-                        m1.Node,
-                        m1.Epoch
-                    );
-                    advance(15);
-                    beat(m1);
-                    registry.ExpireLeases();
-                    registry.Abort("h-cut");
-                    MultiHostCheck(
-                        Owner(registry, 7) == "r1"
-                            && registry.GetPartitionOwner(7).Generation == seven.Generation,
-                        S,
-                        "cut during handover: the aborted transfer leaves the partition on r1"
-                    );
-                    MultiHostCheck(
-                        Refused(() => Handover(registry, "h-again", 7, r1, m1)),
-                        S,
-                        "cut during handover: a new handover out of the held node is refused"
-                    );
-                    advance(5);
-                    beat(m1);
-                    beat(r1);
-                    beat(r2);
-                    registry.ExpireLeases();
-                    Handover(registry, "h-after", 7, r1, m1);
-                    MultiHostCheck(
-                        Active(registry, "r1"),
-                        S,
-                        "cut during handover: after the return the handover can begin again"
                     );
                 }
             );
@@ -935,23 +886,6 @@ internal static partial class SelfTest
             return true;
         }
     }
-
-    private static void Handover(
-        GatewayRegistry registry,
-        string id,
-        ulong partition,
-        NodeRegistration source,
-        NodeRegistration target
-    ) =>
-        registry.Begin(
-            id,
-            partition,
-            source.Node,
-            source.Epoch,
-            registry.GetPartitionOwner(partition).Generation,
-            target.Node,
-            target.Epoch
-        );
 
     /// <summary>
     /// §11: a save of a region node gets its second copy on a main host, never only on another region host, so the main

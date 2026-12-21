@@ -69,27 +69,7 @@ internal sealed partial class GatewayRegistry
         if (serving.Length == 0)
             return false;
         TimeSpan spacing = TimeSpan.FromSeconds(lifetime / serving.Length);
-        // SE-2248: a node holding a player on a HandoverBlocked partition is passed over. Its drain cannot move that
-        // partition, so the drain timeout would close the node under the player and boot them to the main menu
-        // (octahedron-test 2026-12-04: partition 143040 was blocked for two hours when node-1's rotation began). The next
-        // oldest node goes instead; the skipped one goes first once the block clears or the player leaves.
-        NodeRegistration? oldest = null;
-        foreach (NodeRegistration candidate in serving)
-        {
-            ulong? blocked = BlockedClientPartition(candidate);
-            if (blocked == null)
-            {
-                oldest = candidate;
-                break;
-            }
-            string skip = $"{candidate.Node}:{blocked}";
-            if (_rotationSkipLogged.Add(skip))
-                Console.WriteLine(
-                    $"Rotation: passing over {candidate.Node}: partition {blocked} has a client and is HandoverBlocked"
-                );
-        }
-        if (oldest == null)
-            return false;
+        NodeRegistration oldest = serving[0];
         TimeSpan age = now - (oldest.Activated ?? oldest.Registered);
         if (age < spacing || _state.LastManagedRotationAt is { } last && now - last < spacing)
             return false;
@@ -164,20 +144,6 @@ internal sealed partial class GatewayRegistry
         return string.Equals(ha, hb, StringComparison.OrdinalIgnoreCase)
             || !IsRegionHost(ha) && !IsRegionHost(hb);
     }
-
-    /// <summary>SE-2248: a partition <paramref name="node"/> owns that a client is on and that is HandoverBlocked, or null.</summary>
-    private ulong? BlockedClientPartition(NodeRegistration node) =>
-        _state
-            .ClientPartitions.Values.Select(x => x.Partition)
-            .Where(partition =>
-                _state.Partitions.TryGetValue(partition, out PartitionOwnership? row)
-                && row.Node == node.Node
-                && row.Epoch == node.Epoch
-                && _state.HandoverBlocks.TryGetValue(partition, out HandoverBlockRecord? block)
-                && block.Attempts >= HandoverValidationAborts
-            )
-            .Select(partition => (ulong?)partition)
-            .FirstOrDefault();
 
     /// <summary>Why no recycle may start now, or null. Caller holds _lock.</summary>
     private string? RecycleWait() =>

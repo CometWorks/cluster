@@ -10,8 +10,6 @@ namespace ClusterRegistry;
 
 internal sealed partial class GatewayRegistry : IDisposable
 {
-    internal static readonly TimeSpan HandoverFinalizationLease = TimeSpan.FromSeconds(20);
-
     // SE-2013: 45 s, was 15 s. A World Authority's startup frames reached 11 s on live and passed 15 s on a slower
     // host (journal catch-up plus a heap dump), and the Closed WA took the whole cluster down with it.
     private static readonly TimeSpan SimulationStallDrain = TimeSpan.FromSeconds(45);
@@ -219,7 +217,6 @@ internal sealed partial class GatewayRegistry : IDisposable
 
     // SE-892: the global save of the clean stop this process consumed at a warm start. Not persisted on purpose.
     private GlobalSaveId? _startedFromGlobal;
-    private readonly Dictionary<string, TransferGrant> _grants = [];
     private RegistryState _state;
     private long _records;
     private bool _dirty;
@@ -450,7 +447,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 archived++;
             }
             _archivedPartitions[partition] = located;
-            ClearHandoverBlockLocked(partition, "archived");
             // T-0400: archive retention counts its age from here; same write as the move.
             _store.Stamp(partition, _clock().ToUnixTimeMilliseconds());
             ArchivedPartitionsTotal++;
@@ -1315,6 +1311,8 @@ internal sealed partial class GatewayRegistry : IDisposable
         Flush();
     }
 
+    /// <summary>Quarantine state as reported by live nodes' heartbeats - a poisoned partition must be
+    /// findable at the registry, not only on the node that holds it.</summary>
     public PartitionOwnership ClaimPartition(
         ulong partition,
         string node,
@@ -1373,48 +1371,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 epoch,
                 ownership.Generation,
                 old is null ? "claim-created-row" : "claim"
-            );
-            PersistOwnership();
-            return ownership;
-        }
-    }
-
-    /// <summary>
-    /// T-0374: a Closed node makes local placeholder layouts around strays (ClusterProtocol.PlaceholderPartitionIds) with
-    /// no registry row, and ClaimPartition refuses a Closed node, so the drain handover of a placeholder bearing a client
-    /// was skipped until the force drain (r116b node-79, r124 node-98). The handover claims it for the node here: only a
-    /// regular Closed node, only a row-less id of the placeholder range, which this registry never issues.
-    /// </summary>
-    public PartitionOwnership ClaimClosedNodePlaceholder(ulong partition, string node, long epoch)
-    {
-        lock (_lock)
-        {
-            RequireNotTestRejected(node);
-            NodeRegistration current = RequireNode(node, epoch);
-            if (current.Role != NodeRole.Regular || current.State != NodeState.Closed)
-                throw new RegistryConflictException(
-                    $"Node '{node}' epoch {epoch} is {current.State}: only a Closed regular node claims a placeholder"
-                );
-            if (!ClusterProtocol.PlaceholderPartitionIds.Contains(partition))
-                throw new RegistryConflictException(
-                    $"Partition {partition} is not a placeholder id: a Closed node claims no other"
-                );
-            if (
-                _state.Partitions.ContainsKey(partition)
-                || _state.OfflinePartitions.ContainsKey(partition)
-            )
-                throw new RegistryConflictException(
-                    $"Partition {partition} already has a registry row"
-                );
-            var ownership = new PartitionOwnership(partition, node, epoch, 1, _clock() + _leaseTtl);
-            _state.Partitions[partition] = ownership;
-            EmitPartition(
-                "claimed",
-                partition,
-                node,
-                epoch,
-                ownership.Generation,
-                "closed-node-placeholder"
             );
             PersistOwnership();
             return ownership;
@@ -2715,14 +2671,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 ?? throw new ArgumentException($"Partition {partition} has no registered owner");
     }
 
-    /// <summary>T-0354b: an id this registry allocated to a node that has no row yet - a layout whose claim is under way.</summary>
-    public bool IsAllocatedUnclaimed(ulong partition)
-    {
-        lock (_lock)
-            return _state.AllocatedPartitionIds.Contains(partition)
-                && !_state.Partitions.ContainsKey(partition);
-    }
-
     public NodeRegistration GetNodeByEndpoint(string endpoint)
     {
         lock (_lock)
@@ -3673,13 +3621,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                 : Array.Empty<PartitionOwnership>();
             return rows
             // summary: only rows that are not settled history. A retired row matters only while it still
-            // says Recovering or blocked; the rest (195k of 196k on w32) are counted by PartitionCounts.
-            .Where(x =>
-                    !summary
-                    || !IsRetired(x.Partition)
-                    || x.Recovering
-                    || _state.HandoverBlocks.ContainsKey(x.Partition)
-                )
+            // says Recovering; the rest (195k of 196k on w32) are counted by PartitionCounts.
+            .Where(x => !summary || !IsRetired(x.Partition) || x.Recovering)
                 .OrderBy(x => x.Partition)
                 .Select(x =>
                     (object)
@@ -3693,20 +3636,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                             x.Recovering,
                             Retired = IsRetired(x.Partition),
                             Offline = _state.OfflinePartitions.ContainsKey(x.Partition),
-                            HandoverBlocked = _state.HandoverBlocks.TryGetValue(
-                                x.Partition,
-                                out HandoverBlockRecord? block
-                            )
-                            && block.Attempts >= HandoverValidationAborts
-                                ? new
-                                {
-                                    Since = block.FirstAbort,
-                                    block.Attempts,
-                                    block.Reason,
-                                    block.Signature,
-                                    block.BackoffUntil,
-                                }
-                                : null,
                         }
                 )
                 .ToArray();
@@ -4785,636 +4714,13 @@ internal sealed partial class GatewayRegistry : IDisposable
         }
     }
 
-    public HandoverRecord Begin(
-        string id,
-        ulong partition,
-        string sourceNode,
-        long sourceEpoch,
-        long sourceGeneration,
-        string targetNode,
-        long targetEpoch
-    )
-    {
-        lock (_lock)
-        {
-            if (string.IsNullOrWhiteSpace(id) || sourceNode == targetNode)
-                throw new ArgumentException(
-                    "Handover requires an id and different source and target nodes"
-                );
-            RefusePartitionsOff(
-                $"handover {id} of partition {partition} {sourceNode} -> {targetNode}"
-            );
-            NodeRegistration source = RequireNode(sourceNode, sourceEpoch);
-            if (source.State is not (NodeState.Active or NodeState.Closed))
-                throw new RegistryConflictException(
-                    $"Node '{sourceNode}' epoch {sourceEpoch} cannot source a handover while {source.State}"
-                );
-            NodeRegistration target = RequireRegularActiveNode(targetNode, targetEpoch);
-            if (_state.SpareNodes.Contains(targetNode))
-                throw new RegistryConflictException(
-                    $"Node '{targetNode}' is a hot spare; activate it before targeting it"
-                );
-            // #1277 (T-0296 F34, T-0327 class): the one entry of every handover - automatic pass, drain catch-up, pull
-            // demand, operator /handover - refuses a node whose lease is lapsed and held by a network window. Such a node
-            // is unreachable; a partition committed into it rolls back when the window outcome closes it Dead.
-            DateTimeOffset now = _clock();
-            foreach (NodeRegistration end in new[] { source, target })
-                if (LapsedHeld(end, now))
-                    throw new RegistryConflictException(
-                        $"Node '{end.Node}' epoch {end.Epoch} has a lapsed lease held by a network or link-loss window; "
-                            + "no handover into or out of it until it heartbeats again"
-                    );
-            if (_state.Handovers.TryGetValue(id, out HandoverRecord? old))
-            {
-                if (
-                    old.Partition == partition
-                    && old.SourceNode == sourceNode
-                    && old.SourceEpoch == sourceEpoch
-                    && old.SourceGeneration == sourceGeneration
-                    && old.TargetNode == targetNode
-                    && old.TargetEpoch == targetEpoch
-                )
-                    return old;
-                throw new RegistryConflictException(
-                    $"Handover '{id}' is already recorded differently"
-                );
-            }
-            RequireOwner(partition, sourceNode, sourceEpoch, sourceGeneration);
-            if (
-                HandoversOf(partition)
-                    .Any(x => x.State is HandoverState.Begun or HandoverState.Active)
-            )
-                throw new RegistryConflictException(
-                    $"Partition {partition} already has an incomplete handover"
-                );
-            var handover = new HandoverRecord(
-                id,
-                partition,
-                sourceNode,
-                sourceEpoch,
-                sourceGeneration,
-                targetNode,
-                targetEpoch,
-                HandoverState.Begun,
-                null
-            );
-            _state.Handovers[id] = handover;
-            IndexHandover(handover);
-            PersistOwnership(); // the source freezes on the capture that follows
-            return handover;
-        }
-    }
+    /// <summary>T-0296 r2: a lapsed lease that a network window holds (T-0321 P4, <see cref="LeaseHeld"/>) is live for every
+    /// reader that would otherwise act on the node or its partition as gone - the hold must not mean "alive" to ExpireLeases
+    /// and "dead" to the handover reconciler or a claim. Caller holds _lock.</summary>
+    private bool NodeLeaseLive(NodeRegistration node, DateTimeOffset now) =>
+        node.LeaseExpires > now || LeaseHeld(node, now);
 
-    public TransferGrant IssueGrant(GrantRequest request)
-    {
-        lock (_lock)
-        {
-            string? grantHost = null;
-            if (request.Operation == "handover")
-            {
-                HandoverRecord handover = GetRequiredHandover(request.TransferId);
-                NodeRegistration requester = RequireNode(request.Requester, request.RequesterEpoch);
-                if (requester.State is NodeState.Dead or NodeState.Empty)
-                    throw new RegistryConflictException("Handover grant requester is not live");
-                RequireActiveNode(request.Receiver, handover.TargetEpoch);
-                if (
-                    handover.Partition != request.Partition
-                    || handover.SourceGeneration != request.Generation
-                    || handover.SourceNode != request.Requester
-                    || handover.SourceEpoch != request.RequesterEpoch
-                    || handover.TargetNode != request.Receiver
-                    || handover.State is not (HandoverState.Begun or HandoverState.Active)
-                )
-                    throw new RegistryConflictException(
-                        "Handover grant does not match the registry transaction"
-                    );
-            }
-            else if (request.Operation == "save")
-            {
-                // Active OR Closed, like RegisterHolder that completes the same fetch: ReplicaWork gives
-                // new work to Active nodes only, but a directive fetched a moment before the close still
-                // needs its grant - a whole-cluster stop closed every node inside that gap (T-0217,
-                // 2026-09-23 02:36:41, 4 of 5 nodes).
-                RequireLiveNode(request.Requester, request.RequesterEpoch);
-                // T-0340: a host-held save is granted to the host; no single receiver is checked (HostStore.cs).
-                grantHost = HostOfGrant(request);
-            }
-            if (request.Operation == "save" && grantHost == null)
-            {
-                // The holder only serves bytes: a Closed (draining) or Empty (drained, lingering to
-                // serve its finals) holder is a valid source. Refusing non-Active holders orphaned
-                // every drain Final and recovery silently restored a stale Periodic (P1-DRAIN-01,
-                // lost character) - the HolderUsable cover fix was defeated here at grant time.
-                NodeRegistration holder = RequireNode(
-                    request.Receiver,
-                    _state.Nodes.GetValueOrDefault(request.Receiver)?.Epoch ?? 0
-                );
-                if (holder.State == NodeState.Dead)
-                    throw new RegistryConflictException(
-                        $"Save grant holder '{request.Receiver}' is Dead"
-                    );
-                SaveId id = new(request.Partition, request.Generation, request.Sequence);
-                SaveRegistration save =
-                    (TryGetSave(Key(id), out SaveRegistration? found) ? found : null)
-                    ?? throw new RegistryConflictException($"Save {id} is not catalogued");
-                if (request.Location != null)
-                {
-                    // T-0323: a proxied fetch. The receiver is a live node that serves a GONE holder's file on its own
-                    // host; the grant binds the one catalogued location, which is all the proxy will read.
-                    if (
-                        holder.State is not (NodeState.Active or NodeState.Closed)
-                        || holder.Role != NodeRole.Regular
-                        || !save.Locations.Contains(request.Location)
-                        || !save.LocationHolders.TryGetValue(
-                            request.Location,
-                            out string? goneHolder
-                        )
-                        || save.CorruptHolders.Contains(goneHolder)
-                        // T-0340 step 6: or a holder whose row was released - its host is the alias map's.
-                        || (
-                            GoneHolder(goneHolder) is { } gone
-                                ? HostKey(gone)
-                                : ReleasedHolderHost(goneHolder)
-                        )
-                            is not { } fileHost
-                        || !string.Equals(
-                            fileHost,
-                            HostKey(holder),
-                            StringComparison.OrdinalIgnoreCase
-                        )
-                    )
-                        throw new RegistryConflictException(
-                            $"Save grant receiver '{request.Receiver}' is not a proxy for that location of save {id}"
-                        );
-                }
-                else if (
-                    !save.LocationHolders.Values.Contains(request.Receiver)
-                    || save.CorruptHolders.Contains(request.Receiver)
-                )
-                    throw new RegistryConflictException(
-                        "Save grant receiver is not a usable holder"
-                    );
-            }
-            else if (request.Operation is not ("save" or "handover"))
-                throw new ArgumentException("Unknown transfer grant operation");
-            string token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-            var grant = new TransferGrant(
-                token,
-                request.Operation,
-                request.TransferId,
-                request.Partition,
-                request.Generation,
-                request.Sequence,
-                request.Receiver,
-                _clock() + TimeSpan.FromMinutes(1),
-                request.Operation == "save" ? request.Location : null,
-                grantHost,
-                grantHost == null ? null : NextHostServers(grantHost)
-            );
-            _grants[token] = grant;
-            return grant;
-        }
-    }
-
-    public void ValidateGrant(GrantValidation request)
-    {
-        lock (_lock)
-        {
-            if (
-                !_grants.TryGetValue(request.Token, out TransferGrant? grant)
-                || grant.Expires <= _clock()
-                || grant.Operation != request.Operation
-                || grant.TransferId != request.TransferId
-                || grant.Partition != request.Partition
-                || grant.Generation != request.Generation
-                || grant.Sequence != request.Sequence
-                // T-0340: a host grant is not bound to one receiver, and its server may name no location (it computes
-                // the store path itself); a location it does name must be the granted one.
-                || (
-                    grant.Host != null
-                        ? request.Location != null
-                            && !string.Equals(
-                                grant.Location,
-                                request.Location,
-                                StringComparison.Ordinal
-                            )
-                        : grant.Receiver != request.Receiver
-                            // T-0323: a proxied grant serves only the location it binds; a plain grant serves no location at all.
-                            || !string.Equals(
-                                grant.Location,
-                                request.Location,
-                                StringComparison.Ordinal
-                            )
-                )
-            )
-                throw new RegistryConflictException(
-                    "Transfer grant is absent, expired, consumed, or scoped differently"
-                );
-            // A save grant's receiver is the serving holder, which may be Closed or Empty (see
-            // IssueGrant); every other operation's receiver must still be Active. State-check
-            // before consuming so a refused validation does not burn the one-time token.
-            NodeRegistration receiver = RequireNode(request.Receiver, request.ReceiverEpoch);
-            if (grant.Host != null && !MayServeHostGrant(receiver, grant.Host))
-                throw new RegistryConflictException(
-                    $"Grant receiver '{request.Receiver}' is not a live node of host '{grant.Host}'"
-                );
-            if (
-                request.Operation == "save"
-                    ? receiver.State == NodeState.Dead
-                    : receiver.State != NodeState.Active
-            )
-                throw new RegistryConflictException(
-                    $"Grant receiver '{request.Receiver}' is {receiver.State}"
-                );
-            // SE-2235: presenting a handover grant claims the transfer for its target. From then on the Gateway may thaw
-            // the source only once the target answered its discard; before it, FenceTarget makes every later
-            // presentation fail, so a body that arrives after an abort is never imported.
-            if (
-                request.Operation == "handover"
-                && _state.Handovers.TryGetValue(request.TransferId, out HandoverRecord? handover)
-            )
-            {
-                if (
-                    handover.TargetFenced
-                    || handover.State is not (HandoverState.Begun or HandoverState.Active)
-                )
-                    throw new RegistryConflictException(
-                        $"Handover '{handover.Id}' is {(handover.TargetFenced ? "fenced against its target" : handover.State)}"
-                    );
-                if (!handover.TargetClaimed)
-                {
-                    handover.TargetClaimed = true;
-                    Touch(handover);
-                    Persist();
-                }
-            }
-            _grants.Remove(request.Token);
-        }
-    }
-
-    /// <summary>
-    /// SE-2235: makes sure the target of an uncommitted handover can no longer import it, without reaching the
-    /// target: true when its grant validation now fails (it had not presented one yet, or the record is already
-    /// fenced or aborted), false when the target has claimed the transfer and may still import it. On false the
-    /// source must stay frozen until the target answers a discard or reconciliation settles the handover.
-    /// </summary>
-    public bool FenceTarget(string id)
-    {
-        lock (_lock)
-        {
-            HandoverRecord handover = GetRequiredHandover(id);
-            if (handover.TargetFenced || handover.State == HandoverState.Aborted)
-                return true;
-            if (handover.TargetClaimed || handover.State == HandoverState.Committed)
-                return false;
-            handover.TargetFenced = true;
-            Touch(handover);
-            Persist();
-            return true;
-        }
-    }
-
-    public HandoverRecord Activate(string id)
-    {
-        lock (_lock)
-        {
-            HandoverRecord handover = GetRequiredHandover(id);
-            if (handover.State == HandoverState.Active)
-                return handover;
-            if (handover.State != HandoverState.Begun)
-                throw new RegistryConflictException($"Handover '{id}' is {handover.State}");
-            RequireActiveNode(handover.TargetNode, handover.TargetEpoch);
-            RequireOwner(
-                handover.Partition,
-                handover.SourceNode,
-                handover.SourceEpoch,
-                handover.SourceGeneration
-            );
-            handover.State = HandoverState.Active;
-            Touch(handover);
-            Persist();
-            return handover;
-        }
-    }
-
-    public HandoverRecord Commit(string id)
-    {
-        lock (_lock)
-        {
-            HandoverRecord handover = GetRequiredHandover(id);
-            if (handover.State == HandoverState.Committed)
-                return handover;
-            if (handover.State != HandoverState.Active)
-                throw new RegistryConflictException($"Handover '{id}' is {handover.State}");
-            RequireActiveNode(handover.TargetNode, handover.TargetEpoch);
-            RequireOwner(
-                handover.Partition,
-                handover.SourceNode,
-                handover.SourceEpoch,
-                handover.SourceGeneration
-            );
-            long generation = handover.SourceGeneration + 1;
-            DateTimeOffset expires =
-                _clock()
-                + (_leaseTtl > HandoverFinalizationLease ? _leaseTtl : HandoverFinalizationLease);
-            _state.Nodes[handover.TargetNode].LeaseExpires = expires;
-            _state.Partitions[handover.Partition] = new PartitionOwnership(
-                handover.Partition,
-                handover.TargetNode,
-                handover.TargetEpoch,
-                generation,
-                expires
-            );
-            EmitPartition(
-                "claimed",
-                handover.Partition,
-                handover.TargetNode,
-                handover.TargetEpoch,
-                generation,
-                "handover-commit"
-            );
-            handover.CommittedGeneration = generation;
-            handover.State = HandoverState.Committed;
-            Touch(handover);
-            ClearHandoverBlockLocked(handover.Partition, "committed-handover");
-            // Durable before it is answered: on this answer the target takes the partition and the source deletes its copy.
-            Persist();
-            Flush();
-            return handover;
-        }
-    }
-
-    public HandoverRecord Abort(string id)
-    {
-        lock (_lock)
-        {
-            HandoverRecord handover = GetRequiredHandover(id);
-            if (handover.State == HandoverState.Aborted)
-                return handover;
-            if (handover.State == HandoverState.Committed)
-                throw new RegistryConflictException($"Handover '{id}' is committed");
-            RequireOwner(
-                handover.Partition,
-                handover.SourceNode,
-                handover.SourceEpoch,
-                handover.SourceGeneration
-            );
-            handover.State = HandoverState.Aborted;
-            _handoverAborts++;
-            Touch(handover);
-            Persist();
-            return handover;
-        }
-    }
-
-    /// <summary>Orchestration §3.3 default: consecutive same-signature validation aborts before a partition blocks.</summary>
-    internal static readonly int HandoverValidationAborts =
-        int.TryParse(
-            Environment.GetEnvironmentVariable("CLUSTER_HANDOVER_VALIDATION_ABORTS"),
-            out int aborts
-        )
-        && aborts > 0
-            ? aborts
-            : 2;
-
-    /// <summary>
-    /// Records one Partitioning §6.10 validation abort. Returns true when the episode first reaches
-    /// the HandoverBlocked threshold. At and above it, scheduling backs off 1 min doubling to 1 h,
-    /// and the policy layer moves the counterpart of any pending co-location instead.
-    /// </summary>
-    public bool RecordValidationAbort(
-        ulong partition,
-        string signature,
-        string reason,
-        long[]? entities = null
-    )
-    {
-        lock (_lock)
-        {
-            if (!_state.HandoverBlocks.TryGetValue(partition, out HandoverBlockRecord? block))
-            {
-                block = new HandoverBlockRecord(partition, signature, reason)
-                {
-                    FirstAbort = _clock(),
-                };
-                _state.HandoverBlocks[partition] = block;
-            }
-            else if (block.Signature != signature)
-            {
-                // A drifting signature is the same failure episode, not a fresh finding: a pose-shaped
-                // residual changes signature every capture, and restarting the count on each one kept a
-                // doomed handover churning forever (report 2026-08-09 §4). The attempt count carries on;
-                // only a committed handover or the admin trigger starts the partition's slate clean.
-                Console.WriteLine(
-                    $"handover abort signature drifted partition={partition} {block.Signature}->{signature}; attempts continue"
-                );
-                block.Signature = signature;
-            }
-            block.Attempts++;
-            block.Reason = reason;
-            block.LastAbort = _clock();
-            // SE-1134: from a node that names them; an older node leaves the last known set.
-            if (entities is { Length: > 0 })
-                block.Entities = entities;
-            Console.WriteLine(
-                $"handover validation abort partition={partition} signature={signature} attempts={block.Attempts} reason={reason}"
-            );
-            if (block.Attempts >= HandoverValidationAborts)
-            {
-                double backoffSeconds = Math.Min(
-                    60 * Math.Pow(2, block.Attempts - HandoverValidationAborts),
-                    3600
-                );
-                block.BackoffUntil = _clock() + TimeSpan.FromSeconds(backoffSeconds);
-                Console.WriteLine(
-                    $"ALARM: partition {partition} is HandoverBlocked, signature {signature}, "
-                        + $"attempts {block.Attempts}, backoff {backoffSeconds:F0}s, reason {reason}"
-                );
-                Emit(
-                    "alarm.handover-blocked",
-                    partition.ToString(),
-                    new Dictionary<string, string>
-                    {
-                        ["signature"] = signature,
-                        ["attempts"] = block.Attempts.ToString(),
-                        ["reason"] = reason,
-                    }
-                );
-            }
-            Persist();
-            return block.Attempts == HandoverValidationAborts;
-        }
-    }
-
-    public HandoverBlockRecord[] HandoverBlocks()
-    {
-        lock (_lock)
-            return _state.HandoverBlocks.Values.OrderBy(x => x.Partition).ToArray();
-    }
-
-    /// <summary>The admin trigger of Orchestration §3.3: clears a block without waiting for a handover.</summary>
-    public bool ClearHandoverBlock(ulong partition)
-    {
-        lock (_lock)
-        {
-            if (!_state.HandoverBlocks.Remove(partition))
-                return false;
-            Console.WriteLine($"handover block cleared partition={partition} by=admin");
-            Persist();
-            return true;
-        }
-    }
-
-    private void ClearHandoverBlockLocked(ulong partition, string cause)
-    {
-        if (_state.HandoverBlocks.Remove(partition))
-            Console.WriteLine($"handover block cleared partition={partition} by={cause}");
-    }
-
-    /// <summary>SE-1185: a lineage that retires a blocked input ends the block, which otherwise kept the retired row
-    /// in the summary listing for good. SE-2606: unless an output still holds a residual entity the block names - then
-    /// the block moves to that output with its attempts and backoff. Clearing it there let the balancer pin the same
-    /// doomed import again after every trader ride off the Moon (octahedron-test 0.3.64, 2026-12-10).</summary>
-    private void ClearRetiredHandoverBlocksLocked(
-        PartitionVersion[] inputs,
-        LineageKind kind,
-        ulong[] outputIds,
-        Dictionary<ulong, long[]>? members
-    )
-    {
-        foreach (PartitionVersion input in inputs)
-        {
-            if (!IsRetired(input.Partition))
-                continue;
-            if (
-                _state.HandoverBlocks.TryGetValue(input.Partition, out HandoverBlockRecord? block)
-                && block.Entities is { Length: > 0 } entities
-                && outputIds.FirstOrDefault(output =>
-                    kind == LineageKind.Merge
-                    || members != null
-                        && members.TryGetValue(output, out long[]? kept)
-                        && kept.Intersect(entities).Any()
-                )
-                    is var successor
-                        and not 0
-            )
-            {
-                _state.HandoverBlocks.Remove(input.Partition);
-                CarryHandoverBlockLocked(block, successor);
-                continue;
-            }
-            ClearHandoverBlockLocked(input.Partition, "retired");
-        }
-    }
-
-    /// <summary>SE-2606: moves a retired partition's block to <paramref name="successor"/>. A block the successor already
-    /// has keeps going as the longer episode of the two, and names the residual entities of both.</summary>
-    private void CarryHandoverBlockLocked(HandoverBlockRecord block, ulong successor)
-    {
-        HandoverBlockRecord carried = block with { Partition = successor };
-        if (_state.HandoverBlocks.TryGetValue(successor, out HandoverBlockRecord? existing))
-        {
-            HandoverBlockRecord longer = existing.Attempts >= block.Attempts ? existing : carried;
-            longer.Entities = (existing.Entities ?? []).Union(block.Entities ?? []).ToArray();
-            longer.FirstAbort =
-                existing.FirstAbort < block.FirstAbort ? existing.FirstAbort : block.FirstAbort;
-            carried = longer;
-        }
-        _state.HandoverBlocks[successor] = carried;
-        Console.WriteLine(
-            $"handover block carried partition={block.Partition}->{successor} by=retired: residual entity still in it; "
-                + $"signature={carried.Signature} attempts={carried.Attempts}"
-        );
-    }
-
-    /// <summary>
-    /// SE-1134: a residual entity of the partition's handover block that a lineage op leaves in it, or null when the op
-    /// may have taken the residual out (or the block names no entities). A merge survivor keeps all it had; a split or
-    /// transfer output keeps the members its list names. A retired input keeps nothing.
-    /// </summary>
-    private long? ResidualStays(
-        ulong partition,
-        LineageKind kind,
-        ulong[] outputIds,
-        Dictionary<ulong, long[]>? members
-    )
-    {
-        if (
-            !_state.HandoverBlocks.TryGetValue(partition, out HandoverBlockRecord? block)
-            || block.Entities is not { Length: > 0 } entities
-            || !outputIds.Contains(partition)
-        )
-            return null;
-        if (kind == LineageKind.Merge)
-            return entities[0];
-        return
-            members != null
-            && members.TryGetValue(partition, out long[]? kept)
-            && kept.Intersect(entities).FirstOrDefault() is var e and not 0
-            ? e
-            : null;
-    }
-
-    private void ReleaseHandoverBackoffLocked(ulong partition, string cause)
-    {
-        if (
-            _state.HandoverBlocks.TryGetValue(partition, out HandoverBlockRecord? block)
-            && block.BackoffUntil != null
-        )
-        {
-            block.BackoffUntil = null;
-            Console.WriteLine(
-                $"handover backoff released partition={partition} by={cause}; attempts={block.Attempts} retained"
-            );
-        }
-    }
-
-    public HandoverRecord? Get(string id)
-    {
-        lock (_lock)
-            return _state.Handovers.GetValueOrDefault(id);
-    }
-
-    public HandoverRecord[] Incomplete()
-    {
-        lock (_lock)
-            return _state
-                .Handovers.Values.Where(x => x.State is HandoverState.Begun or HandoverState.Active)
-                .ToArray();
-    }
-
-    public HandoverRecord[] PendingReconciliation()
-    {
-        lock (_lock)
-            return _state
-                .Handovers.Values.Where(x => !x.Reconciled && x.State != HandoverState.Aborted)
-                .ToArray();
-    }
-
-    public bool HasLiveOwnership(ulong partition, string node, long epoch, long generation)
-    {
-        lock (_lock)
-            return _state.Partitions.TryGetValue(partition, out PartitionOwnership? owner)
-                && owner.Node == node
-                && owner.Epoch == epoch
-                && owner.Generation == generation
-                && _state.Nodes.TryGetValue(node, out NodeRegistration? registration)
-                && registration.Epoch == epoch
-                && registration.State is NodeState.Active or NodeState.Closed
-                && NodeLeaseLive(registration, _clock())
-                && PartitionLeaseLive(owner, registration, _clock());
-    }
-
-    /// <summary>T-0296 round 2: whether the partition's row is still at this node/epoch/generation, whatever its lease.</summary>
-    public bool OwnedAt(ulong partition, string node, long epoch, long generation)
-    {
-        lock (_lock)
-            return _state.Partitions.TryGetValue(partition, out PartitionOwnership? owner)
-                && owner.Node == node
-                && owner.Epoch == epoch
-                && owner.Generation == generation;
-    }
-
+    /// <summary>Whether the incarnation is registered, Active or Closed, and its lease live (a held lease counts).</summary>
     public bool HasLiveNode(string node, long epoch)
     {
         lock (_lock)
@@ -5424,12 +4730,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 && NodeLeaseLive(registration, _clock());
     }
 
-    /// <summary>T-0296 r2: a lapsed lease that a network window holds (T-0321 P4, <see cref="LeaseHeld"/>) is live for every
-    /// reader that would otherwise act on the node or its partition as gone - the hold must not mean "alive" to ExpireLeases
-    /// and "dead" to the handover reconciler or a claim. Caller holds _lock.</summary>
-    private bool NodeLeaseLive(NodeRegistration node, DateTimeOffset now) =>
-        node.LeaseExpires > now || LeaseHeld(node, now);
-
     private bool PartitionLeaseLive(
         PartitionOwnership owner,
         NodeRegistration holder,
@@ -5437,75 +4737,6 @@ internal sealed partial class GatewayRegistry : IDisposable
     ) =>
         owner.LeaseExpires > now
         || holder.Node == owner.Node && holder.Epoch == owner.Epoch && LeaseHeld(holder, now);
-
-    public HandoverRecord FinalizeReconciliation(string id)
-    {
-        lock (_lock)
-        {
-            HandoverRecord handover = GetRequiredHandover(id);
-            if (handover.State != HandoverState.Committed)
-                throw new RegistryConflictException($"Handover '{id}' is {handover.State}");
-            if (!handover.Reconciled)
-            {
-                handover.Reconciled = true;
-                Touch(handover);
-                Persist();
-            }
-            return handover;
-        }
-    }
-
-    public HandoverRecord AbandonReconciliation(string id)
-    {
-        lock (_lock)
-        {
-            HandoverRecord handover = GetRequiredHandover(id);
-            if (handover.Reconciled || handover.State == HandoverState.Aborted)
-                return handover;
-            string expectedNode =
-                handover.State == HandoverState.Committed
-                    ? handover.TargetNode
-                    : handover.SourceNode;
-            long expectedEpoch =
-                handover.State == HandoverState.Committed
-                    ? handover.TargetEpoch
-                    : handover.SourceEpoch;
-            long expectedGeneration =
-                handover.State == HandoverState.Committed
-                    ? handover.SourceGeneration + 1
-                    : handover.SourceGeneration;
-            if (
-                _state.Partitions.TryGetValue(handover.Partition, out PartitionOwnership? owner)
-                && owner.Node == expectedNode
-                && owner.Epoch == expectedEpoch
-                && owner.Generation == expectedGeneration
-            )
-            {
-                owner.Node = null;
-                owner.Epoch = 0;
-                owner.Generation++;
-                owner.LeaseExpires = DateTimeOffset.MinValue;
-                Touch(owner);
-                EmitPartition(
-                    "released",
-                    handover.Partition,
-                    null,
-                    0,
-                    owner.Generation,
-                    "handover-reconciled"
-                );
-            }
-            if (handover.State is not (HandoverState.Committed or HandoverState.Aborted))
-            {
-                handover.State = HandoverState.Aborted;
-                _handoverAborts++;
-            }
-            handover.Reconciled = true;
-            Touch(handover);
-            Persist();
-            return handover;
-        }
-    }
 
     // Compatibility for the original one-save-id API. New callers should provide a SaveId and metadata.
     public SaveRegistration RegisterSave(
@@ -5623,12 +4854,6 @@ internal sealed partial class GatewayRegistry : IDisposable
             }
             _state.Lineage.Add(record);
             IndexLineage(record);
-            ClearRetiredHandoverBlocksLocked(
-                inputs,
-                kind,
-                outputs.Select(x => x.Partition).ToArray(),
-                members
-            );
             // A recorded lineage retires its inputs just as surely as ApplyLineage does, so it
             // must repair client state the same way - this path (the rotator's retire-empty
             // merge) used to leave any placement naming an input pointing at a partition that
@@ -5794,21 +5019,6 @@ internal sealed partial class GatewayRegistry : IDisposable
             );
             _state.Lineage.Add(record);
             IndexLineage(record);
-            // Orchestration §3.3 amended (report 2026-08-09 §4): a membership change no longer clears a
-            // HandoverBlocked state outright - player connects mint a spawn-partition merge, so any
-            // busy partition had its block wiped every few minutes and the doomed retry churn never
-            // ended. The changed member set does deserve exactly one prompt retry: release the backoff,
-            // keep the attempt count, and a repeat abort re-blocks immediately at the escalated backoff.
-            // SE-1134: only if the residual's entity has left the partition. Alpha Station (partition 4728, an open
-            // maintenance panel) had its backoff released by a trader shuttle's split, and the next pin froze Alpha again.
-            ClearRetiredHandoverBlocksLocked(inputs, kind, outputIds, members);
-            foreach (ulong changed in inputs.Select(x => x.Partition).Concat(outputIds).Distinct())
-                if (ResidualStays(changed, kind, outputIds, members) is { } entity)
-                    Console.WriteLine(
-                        $"handover backoff kept partition={changed} on membership-change: residual entity {entity} is still in it"
-                    );
-                else
-                    ReleaseHandoverBackoffLocked(changed, "membership-change");
             RepointClientState(kind, inputs, outputIds, members ?? [], seated);
             // #1304: only a split re-IDs content that landed. A merge survivor and both sides of a transfer keep their own
             // arrival: octahedron-1191's lane partitions absorbed a just-woken parked grid every 1-2 min, took its arrival
@@ -8552,10 +7762,6 @@ internal sealed partial class GatewayRegistry : IDisposable
         Volatile.Write(ref _authorityGeneration, _state.WorldAuthority.Generation);
     }
 
-    private HandoverRecord GetRequiredHandover(string id) =>
-        _state.Handovers.GetValueOrDefault(id)
-        ?? throw new ArgumentException($"Handover '{id}' does not exist");
-
     // Liveness is decided by the LATEST lineage record touching the partition id, not by any record
     // ever: ids are reused across merges and splits, so a partition consumed by one operation is
     // routinely re-created as a later operation's output. Judging by Any() retired 16 live partitions
@@ -9771,48 +8977,6 @@ internal sealed record ReplicaDirective(
     long Unit = 0
 );
 
-internal sealed record GrantRequest(
-    string Operation,
-    string TransferId,
-    ulong Partition,
-    long Generation,
-    long Sequence,
-    string Requester,
-    long RequesterEpoch,
-    string Receiver,
-    string? Location = null
-);
-
-/// <summary><see cref="Location"/>: a proxied save grant (T-0323) - the proxy serves exactly this catalogued path.</summary>
-internal sealed record GrantValidation(
-    string Token,
-    string Operation,
-    string TransferId,
-    ulong Partition,
-    long Generation,
-    long Sequence,
-    string Receiver,
-    long ReceiverEpoch,
-    string? Location = null
-);
-
-/// <summary>T-0340: <see cref="Host"/> set - a save grant bound to (save id, host): any live node of that host may serve it,
-/// <see cref="Servers"/> in the order to try them. Absent from the wire for every other grant.</summary>
-internal sealed record TransferGrant(
-    string Token,
-    string Operation,
-    string TransferId,
-    ulong Partition,
-    long Generation,
-    long Sequence,
-    string Receiver,
-    DateTimeOffset Expires,
-    string? Location = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Host = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        HolderProxy[]? Servers = null
-);
-
 internal sealed record ClientPartition(ulong Partition, long Entity);
 
 /// <summary>Where a client's character was last seen, durable across restarts and log-offs.</summary>
@@ -9956,11 +9120,6 @@ internal sealed class PartitionIdConflictException(string message)
 /// to a free number instead of counting the refusal toward closing the partition.</summary>
 internal sealed class SaveContentConflictException(string message)
     : RegistryConflictException(message);
-
-/// <summary>T-0354b: a handover refused because a registry request about the partition is unanswered on its source (a new
-/// layout's id claim, a topology apply). Nothing was frozen; DirectGateway.WhenRegistryApplied retries a requested move.</summary>
-internal sealed class RegistryApplyPendingRefusal(string message, Exception? inner = null)
-    : InvalidOperationException(message, inner);
 
 /// <summary>A conflict that resolves by itself with time (a live lease that will lapse) — answered
 /// as 503 so the registrant's retry loop rides it out, where a 409 is a definitive rejection the

@@ -167,9 +167,6 @@ internal static partial class SelfTest
                     "127.0.0.1:27022",
                     Guid.NewGuid()
                 );
-                AssertConflict(() =>
-                    underClosedNode.Begin("dead-source", 9, "n1", 3, 0, target.Node, target.Epoch)
-                );
                 Check(
                     underClosedNode.NetworkIdBlocks().Length == 2,
                     "a death in a running registry frees nothing"
