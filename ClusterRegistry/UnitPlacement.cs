@@ -36,7 +36,7 @@ internal sealed partial class DirectGateway
     /// <summary>SE-2913: since when placement has wanted each unit spread away from its player's node.</summary>
     private readonly Dictionary<long, DateTime> _unitFarSince = [];
 
-    // SE-2945: units placement keeps on their node for a BlockedBy, each logged once until it clears.
+    // SE-2945: log each plugin block once until it clears.
     private readonly Dictionary<long, string> _unitBlocked = [];
 
     /// <summary>SE-2945: whether the unit's place has a BlockedBy; logs it once per unit until it clears.</summary>
@@ -716,8 +716,7 @@ internal sealed partial class DirectGateway
                     $"its node {row.Owner.Node} retires, no player within {wake:F0} m"
                 );
         }
-        // SE-2945: a blocked unit stays on its node: no unload for idleness, no spread, no region move (only a drain,
-        // above, or a shutdown moves or parks it).
+        // Plugin blockers prevent idle unload, spread and region moves. Player contact still takes priority.
         if (nearest is not { } closest || nearestGap >= 1.5 * wake)
             return at.BlockedBy != null ? default
                 : idleFor >= idle
