@@ -541,6 +541,7 @@ internal static partial class SelfTest
                     RegroupPart(E, 0, 100, 1),
                 ]
             );
+            DurabilityAssert(SaveOf(bed.Registry, TestUnit, one, 50), "the bed's unit saved");
             DurabilityAssert(SaveOf(bed.Registry, A, one, 150), "A saved");
             DurabilityAssert(
                 bed.Registry.UnitSaveOf(A)!.Received != default,
