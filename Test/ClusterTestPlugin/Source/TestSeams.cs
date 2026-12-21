@@ -198,6 +198,53 @@ internal static class TestSeams
         return new { client, silentForSeconds = seconds };
     }
 
+    /// <summary>
+    /// P1-CHR-SILENT-STREAMING (SE-2953): make the node's replication state say the client has not created the
+    /// top-most parent of what it controls yet, the state of a client still streaming a big base, for the given
+    /// seconds. The client's MyReplicableClientData for that root reads pending (re-applied every 500 ms, in
+    /// case anything clears it), and goes back to ready at the end.
+    /// </summary>
+    public static object HoldClientRoot(ulong client, double seconds)
+    {
+        MyPlayer player =
+            MySession.Static.Players.GetPlayerById(new MyPlayer.PlayerId(client, 0))
+            ?? throw new ArgumentException($"No player for client {client}");
+        MyEntity held =
+            player.Controller?.ControlledEntity?.Entity as MyEntity
+            ?? throw new ArgumentException($"Client {client} controls nothing");
+        MyReplicationServer server = (MyReplicationServer)
+            Sandbox.Engine.Multiplayer.MyMultiplayer.Static.ReplicationLayer;
+        MyClient state = server.m_clientStates[new Endpoint(new EndpointId(client), 0)];
+        IMyReplicable root =
+            server.m_callback.GetReplicableByEntityId((held.GetTopMostParent() ?? held).EntityId)
+            ?? throw new ArgumentException($"No replicable for {held.EntityId}");
+        double until = ClusterRuntime.LocalMilliseconds + seconds * 1000;
+        void Apply()
+        {
+            bool holding = ClusterRuntime.LocalMilliseconds < until;
+            if (
+                state.Replicables.TryGetValue(
+                    root,
+                    out VRage.Replication.MyReplicableClientData data
+                )
+            )
+                data.IsPending = holding;
+            if (holding)
+                System
+                    .Threading.Tasks.Task.Delay(500)
+                    .ContinueWith(_ =>
+                        MySandboxGame.Static?.Invoke(Apply, "test hold client root")
+                    );
+        }
+        Apply();
+        return new
+        {
+            client,
+            root = (held.GetTopMostParent() ?? held).EntityId,
+            heldForSeconds = seconds,
+        };
+    }
+
     private static bool IsRebindBroken(ulong client) =>
         client == m_breakClient && ClusterRuntime.LocalMilliseconds < m_breakUntil;
 }
