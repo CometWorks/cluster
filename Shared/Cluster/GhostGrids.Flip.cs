@@ -747,7 +747,7 @@ internal static partial class GhostGrids
     }
 
     /// <summary>The Registry's auto-save of the unit; (null, 0) when it has none.</summary>
-    private static (
+    internal static (
         MyObjectBuilder_CubeGrid[] Builders,
         long Stamp,
         byte[] Profiles,

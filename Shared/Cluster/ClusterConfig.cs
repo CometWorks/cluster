@@ -563,6 +563,9 @@ public static class ClusterConfig
         // planets came after its factions has deep-space stations only, ~1,000 km from anyone). 0 = never.
         ["economy.regenerateStations"] = "0",
         ["npc.sweepSeconds"] = "60",
+        // SE-2941: per node, one offline unit whose NPC census rows are unknown (a converted unit no offline row knew,
+        // or one an older build parked) read from its save; 0 = off.
+        ["npc.censusBackfillSeconds"] = "5",
         ["npc.unvisitedMinutes"] = "30",
         ["npc.visitRadius"] = "auto",
         ["npc.gapRemovalFactor"] = "4",

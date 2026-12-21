@@ -1971,6 +1971,7 @@ public static class ClusterRuntime
         OfflinePartitionService.Update(); // T-0193: the World Authority's offline table poll and player wake pass
         OfflineUnitService.Update(); // SE-2941: offline units' ledgers, reported by their owners, read by the World Authority
         NpcCensusService.Update(); // #1354: the cluster-wide NPC census, polled every 5 s
+        OfflineUnitNpc.Update(); // SE-2941: census rows of offline units nobody reported, read from their saves
         UnknownOwnerGuard.Update(); // #1365: grids owned by an identity this node does not know, one walk a minute
         // Measurement only, throttled to one walk per 3600 frames. See PhysicsBodyCensus.
         PhysicsBodyCensus.Update();
