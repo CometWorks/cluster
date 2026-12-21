@@ -251,6 +251,7 @@ internal static partial class SelfTest
         ("roll-gate-units", TestRollGateUnits),
         ("capacity-warning-units", TestCapacityWarningUnits),
         ("regions-units", TestRegionsUnits),
+        ("retiring-session-holds", TestRetiringSessionHolds), // SE-2943
         ("spare-promotion-units", TestSparePromotionUnits),
         ("thaw-disconnected-link", TestThawDisconnectedLink),
         ("client-placement", TestClientPlacement),
