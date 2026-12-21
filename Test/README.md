@@ -107,7 +107,10 @@ names the unit of a unit grid.
 rotor, converts it (plan, a dry run, `to-units`, apply) and starts it again: both stations are offline units that no
 node holds, a second conversion is refused, and a load builds both grids of the rotor station on node-2, which runs on
 from the count it stopped with. The build under test can't make a partition world (SE-2946), so the rig makes it with
-an earlier build, `CONVERT_SOURCE_BUILD` (see `host.env.example`), and fails at once without one. `python Test/ghost_hits_scenario.py`
+an earlier build, `CONVERT_SOURCE_BUILD` (see `host.env.example`), and fails at once without one.
+`python Test/units_fresh_world_scenario.py` (P2-UNIT-FRESH, SE-2946) starts the example world fresh, which the split
+seeds in unit format 2, has a client paste a grid and checks that it becomes a unit, then stops the cluster cleanly and
+starts it again: the start is Warm and the grid is back on one node, in its unit. `python Test/ghost_hits_scenario.py`
 (P2-GHOST-HITS, SE-2853) shoots at a ghost: node-2 shows node-1's armor wall as a ghost and fires a fixed gatling gun and
 a gatling turret at it, then fires again after node-1 moved the wall out of the line while node-2's pose feed was held
 back. It checks that node-1 applies the hits, that the block damage is equal on both nodes, and that the shots beyond
