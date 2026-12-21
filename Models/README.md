@@ -1,7 +1,7 @@
 # Models
 
 Formal models of the cluster's protocols, written in TLA+ and checked with TLC. A model describes a
-protocol: partitions, nodes, leases, generations, messages, saves. It has no entities, physics or
+protocol: units, nodes, leases, generations, messages, saves. It has no entities, physics or
 serialization. TLC then walks every reachable state of a small configuration (two or three nodes, one
 or two transfers, a few crashes) and reports the shortest sequence of steps that breaks a property.
 The rigs sample such sequences; TLC enumerates them.
@@ -10,19 +10,21 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 
 | Model | Covers |
 | --- | --- |
-| [Handover](Handover/README.md) | The partition handover transaction, its abort and reconciliation paths, and partition ownership |
 | [NodeLifecycle](NodeLifecycle/README.md) | Node registration and epochs, heartbeats and leases, the lease sweep and a Registry stall, fencing of a node the Registry gave up on, close and drain, respawn |
-| [SaveCatalog](SaveCatalog/README.md) | Save registration and its write fence, lineage, the covering set of a recovery, retention, and the release of a partition whose members left the census |
-| [WaLedger](WaLedger/README.md) | The World Authority's banking ledger, store payments and contracts, with blocking and with asynchronous node commands |
+| [WaLedger](WaLedger/README.md) | The World Authority's banking ledger, store payments and contracts, with blocking and with asynchronous node commands, the ledger cost of safe-zone commands, and the offline rate broadcasts on its ordered link |
 | [ClusterPhases](ClusterPhases/README.md) | Cluster phases, warm and recovery start, graceful and emergency stop with the clean-shutdown marker, and a Gateway restart on the Registry's last flush |
-| [OfflinePartitions](OfflinePartitions/README.md) | The offline lifecycle of a partition (freeze, offline row, directed load, wake) and the accounting clock its settlement reads |
-| [VoxelJournal](VoxelJournal/README.md) | Voxel edit ordering, base installation, compaction, crash recovery and partition import fences |
+| [VoxelJournal](VoxelJournal/README.md) | Voxel edit ordering, base installation, compaction, crash recovery and the voxel fence before a unit's grids load |
 | [RegionLinkLoss](RegionLinkLoss/README.md) | Multi-region link loss: the hold timers of the Registry, the relays and the Gateway, the return inside the window and the takeover from save copies |
 | [Maintenance](Maintenance/README.md) | Planned simulation pause, replacement, Gateway crash and verified resume |
 | [OnlineRoll](OnlineRoll/README.md) | The online roll of a managed deployment: rollback, confirm, the Gateway-only confirm, and the World Authority swap onto the warm standby against the revisions the Registry admits |
 | [GhostFlip](GhostFlip/README.md) | Design model for SE-2837, built in SE-2850 to SE-2852, SE-2880 and SE-2939 (`UnitOwnership.cs`, `UnitNodeState.cs`, `GhostGrids.Shadow.cs`, `.Flip.cs`, `.Offline.cs` and `.Lifecycle.cs`): ownership of a grid group as the unit of simulation, the flip announced for wall time T with its ack and end marker, the recovery of a frozen group through the Registry, node loss, offline units, and in `UnitLifecycle.tla` the creation, merge, split and end of units |
 | [UnitSaves](UnitSaves/README.md) | SE-2942 (`UnitSaveDurability.cs`, `UnitOwnership.cs` `SaveUnit`, `GhostGrids.Final.cs`): a unit's saves on the Registry, the group commit before the answer, takeover after a node or link loss, a Registry crash, and the final saves of a clean stop with its marker |
 | [CharacterUnits](CharacterUnits/README.md) | SE-2940 (`ClusterRegistry/CharacterUnits.cs`, `DirectGateway.CharacterUnits.cs`, `Shared/Cluster/CharacterUnits.cs`): a player's character as a unit of its own, the Registry's row by the nodes' body reports, the join's route, the client following its body through a carrier's flip, log-off, death and respawn |
+
+SE-2946 deleted the partition code and retired the models that covered only partitions: Handover,
+with the trace validation of handover rig results in `Traces/`, SaveCatalog and OfflinePartitions.
+Its two modules of the offline rate broadcasts moved to WaLedger. The last commit that has them is
+`f8be0742` (for example `git show f8be0742:Models/Handover/README.md`).
 
 ## Running
 
@@ -31,8 +33,8 @@ Java 17 or newer is the only requirement. The TLA+ tools are downloaded on first
 ```
 Models/check.sh                      # every CI run of every model
 Models/check.sh --all                # the manual (larger) runs too
-Models/check.sh Handover             # one model
-Models/check.sh Handover/Fixed.cfg   # one configuration
+Models/check.sh GhostFlip               # one model
+Models/check.sh GhostFlip/Validated.cfg # one configuration
 ```
 
 Each run prints one line: `PASS` or `FAIL`, the configuration, what was expected, the states TLC
@@ -125,7 +127,7 @@ Style:
 
 ## Idioms that worked
 
-From the Handover model; `Handover/Handover.tla` shows each of them.
+From the Handover model, retired in SE-2946; `Handover/Handover.tla` at `f8be0742` shows each of them.
 
 - Read the code before the plan documents and write the differences into the model's README. The
   handover differs from Partitioning.md §6.2 in who drives the steps and in what is durable.
@@ -153,7 +155,7 @@ From the Handover model; `Handover/Handover.tla` shows each of them.
 
 ## Run times
 
-Handover model on sirius (8 workers, 8 GB heap), as a guide for sizing a configuration:
+The retired Handover model on sirius (8 workers, 8 GB heap), as a guide for sizing a configuration:
 
 | Bounds | Distinct states | Safety | Liveness |
 | --- | --- | --- | --- |

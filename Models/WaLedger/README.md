@@ -3,7 +3,7 @@
 [Maintenance](../Maintenance/README.md) models the planned pause around WA and Gateway swaps.
 It covers game-thread acknowledgments, the restart marker and the conditions for resuming play.
 
-Three modules about what the World Authority (WA) arbitrates for the nodes:
+Five modules about what the World Authority (WA) arbitrates for the nodes and sends them:
 
 - `WaLedger.tla`: money. One payer account and one payee, the WA's banking handler behind its
   command ledger and write-ahead journal, and the three ways a node debits: the blocking balance
@@ -13,6 +13,9 @@ Three modules about what the World Authority (WA) arbitrates for the nodes:
 - `WaZones.tla` covers the ledger cost of admin safe-zone commands and retries (see [Safe-zone replies](#safe-zone-replies)).
 - `WaContracts.tla`: one contract. Its acceptance through the non-player path, its Finish or Fail,
   and the reward payment, as the blocking calls of `main` and as outbox commands (SE-2201, SE-2209).
+- `RateBroadcast.tla` and `RateFanout.tla`: the offline rate cache's broadcasts on the WA's ordered
+  link (see [Offline rate broadcasts](#offline-rate-broadcasts)). They came from the
+  OfflinePartitions model, retired in SE-2946; the cache stays in the code.
 
 `Mode = "Sync"` is `main` (cluster 0.3.49, `4d84a7d`, read on 2026-12-06), with the contract
 settlement journal of SE-2334 (`SettleJournal = TRUE`, `LegIds = TRUE`). `Mode = "Async"` is the
@@ -25,8 +28,8 @@ or contract code. What they add to the model is the planned WA swap, the unplann
 and the resend of unanswered commands; see `WaSwap`, `GwCrash` and finding F5. SE-2414 changed the
 journal's code for F5: `Rejournal`, `WaRejournal`.
 
-Left to other models: the WA's lease, generation and fencing (Models 2), the global save catalog
-(Models 3), the region link (Models 7).
+Left out: the WA's lease, generation and fencing, and the global save. The region link is
+[RegionLinkLoss](../RegionLinkLoss/README.md)'s.
 
 ## Sources
 
@@ -149,12 +152,12 @@ Where the documents and the code differ (the models follow the code):
   refund after a refused credit is not modeled. Transfers, account creation and removal, factions,
   identities, reputation, ship storage and respawn arbitration (WorldAuthority §11) are not modeled.
 - Goods are not modeled. Whether the inventory leg of a saga worked is a nondeterministic choice,
-  and a partition rollback changes nothing the money protocol reads.
+  and a unit that rolls back to its last save changes nothing the money protocol reads.
 - A command is handled, journaled and answered in one step. The orders the code allows in between
   (applied but not appended, appended but not answered) end in states the model has: not handled,
   or handled with the answer still to be taken.
 - A WA crash and the start of its replacement are one step. A fenced old WA that still runs is
-  Models 2's subject. The warm standby holds no lease, no generation and no state until it is
+  NodeLifecycle's subject. The warm standby holds no lease, no generation and no state until it is
   promoted, so it is not an actor: one WA at a time writes and serves the ledger, and a promotion is
   `WaSwap` (planned) or `WaCrash` (the lease lapsed).
 - A WA swap and a Gateway swap are one step each. Their freeze only delays commands; the commands
@@ -186,7 +189,7 @@ Where the documents and the code differ (the models follow the code):
   waits until the holder's journal reached the WA, and no new grant while a crashed holder's
   journal is not replayed.
 
-Non-goal: the goods-versus-money window of Persistence §8.3. A partition that rolls back keeps or
+Non-goal: the goods-versus-money window of Persistence §8.3. A unit that rolls back keeps or
 loses goods whose payment the WA kept; `txnId` idempotence protects against replay, not rollback.
 The models promise nothing there.
 
@@ -377,7 +380,7 @@ back once no settlement of it is admitted, in flight or unanswered there (`NodeR
 unanswered attempts the node refuses the activation and sends a `Withdraw`. If the WA handles the
 `Withdraw` first, the acceptance that arrives later stays, for a player whose node said no. The
 model's messages can be reordered freely; whether a frame can be delivered after one sent 10 s
-later is a question for the link model (Models 7). The reservation path has an expiry for this
+later is a question for the link model (RegionLinkLoss). The reservation path has an expiry for this
 (`contracts.reservationSeconds`), the non-player path has none.
 
 **By design: two acceptors in async mode.** `ContractsAsyncTwoAcceptors.cfg`, C1. SE-2201 answers
@@ -475,7 +478,7 @@ late credit gets the stored answer. Left out of the report: the rule for a payme
 the restart (it is the newer epoch's only when the report came after its legs).
 
 Left out: a payment none of whose legs reached the WA (nothing moved there; the trade sits in the
-dead node's partition, which goes back to its last save), and a goods move that a partition save
+dead node's unit, which goes back to its last save), and a goods move that a unit save
 kept although the WA refunded the reserve.
 
 ## Safe-zone replies
@@ -492,3 +495,46 @@ Only membership of the operation in the saved prefix is required for delivery.
 each historical reply. It violates `Fits` before the four IDs fill the table.
 `Zones.cfg` charges only the acknowledgements. The model omits eviction,
 failed commands, other subsystems and the byte size of individual zones.
+
+## Offline rate broadcasts
+
+[SE-2802](https://tasks.cometworks.se/tasks/SE-2802) covers the cache snapshots that
+share the World Authority's ordered link with other global state. The model
+counts complete, live-sized broadcasts waiting in LiteNetLib. Up to 256 trailing
+packets, traffic from other subsystems and targeted resyncs are outside the count.
+
+| Model | Code in `Shared/Cluster` |
+| --- | --- |
+| `Change`, `revision`, `dirty` | `Offline/OfflineRateCache.Receive` merges contributions and `ClearOnAuthority` advances the epoch. Each sets the dirty flag (`OfflineRateCache.BroadcastPending`). The revision represents cache contents, separate from the channel sequence. |
+| `Start`, `building` | `OfflineRateCache.Update` schedules `Report`. On the authority, `Report` takes the publisher lock, checks `DirectTransportNodeLinkPatch.GlobalOrderedDepth` and consumes the dirty flag before capture. The model takes the earliest possible capture so changes during serialization must survive. |
+| `Send`, `queue`, `Retry` | `GlobalStateChannel.Publish` enqueues one full record via `SendGlobal`. Failure before enqueue marks the cache dirty again. |
+| `Drain`, `replica` | The ordered link drains and `OfflineRateCache.Restore` replaces the replica. The model collapses delivery into one step and assumes a stable authority generation. |
+
+S1. `Bounded` permits one whole cache broadcast in the queue. `RateBurst.cfg`
+reproduces the old behavior with two contributions before a drain.
+S2. `PendingVisible` requires the dirty flag while the latest change has yet to
+reach the publisher, the queue or the replica.
+L1. `Converges` requires replicas to catch up once changes stop, assuming the
+queue makes progress, ticks continue and sends eventually succeed.
+
+### The relay queue after a resync
+
+`RateFanout` checks a GPS snapshot followed by an offline-rate snapshot on
+one local replica. A reconnect requests both through `GlobalStateChannel.LinkChanged`.
+The two frames may overlap even when the authority paces its periodic rate
+broadcasts. A complete drain between frames and no drain cover the extremes
+for this pair. Other frames and arbitrary payload sizes are outside this model.
+`RatePlain.cfg` violates `Fits`. `RatePacked.cfg`, `RateTrimmed.cfg` and
+`RateBoth.cfg` pass.
+
+| Model | Code |
+| --- | --- |
+| `OmitObserved`, `Rates` | Concealment's `AccountingEngine.Capture` stores sampled ports in the grid profile. Its `OfflineRateCache.Merge` ignores old port entries from saves and peers. |
+| `PackLocal`, `Frames` | `DirectGateway.GlobalPayload` uses `GlobalWire.Pack` for readers advertising `global-brotli`. |
+| `Send`, `Drain`, `Fits` | `GatewayRs/lnl/src/peer.rs` counts queued and unacknowledged packets plus all fragments of the new frame. Exceeding `TRANSPORT_PACKETS` resets the connection. |
+
+The counts come from reconstructed envelopes for a December 15, 2026 replica
+sample at MTU 1,024. Each fragment carries 1,014 bytes. The plain pair takes
+4,682 + 7,888 packets. Either removing the redundant entries or compressing
+the envelopes brings this sample under 8,192. With both, it takes 216 + 51.
+The ratios depend on content. A legacy reader still gets the plain envelopes.
