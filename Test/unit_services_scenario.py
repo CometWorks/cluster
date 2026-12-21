@@ -779,6 +779,12 @@ def case_npc_census(bench, fx: Fixture, index: int) -> None:
     # The owner reports unvisited seconds with its motion reports, once a minute.
     waited = poll(lambda: (r := census_row(bench, grid)) and r["u"] >= 30 and r, 150)
     before = (waited or census_row(bench, grid) or {}).get("u", 0)
+    # The nodes poll the census every 5 s: node-2 seeds from its snapshot, so the flip waits until it has this count.
+    poll(
+        lambda: (node(bench, N2, f"/npc-census?grid={grid}").get("snapshot") or 0)
+        >= before,
+        30,
+    )
     fx.grant("npc-census", grid)
     node(bench, N1, f"/unit-flip?unit={grid}", "POST")
     flipped = poll(lambda: units(bench, N2, grid)["role"] == "sim", 60)
