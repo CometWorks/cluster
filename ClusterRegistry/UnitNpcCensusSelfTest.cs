@@ -200,3 +200,217 @@ internal static partial class SelfTest
         );
     }
 }
+
+internal sealed partial class GatewayRegistry
+{
+    /// <summary>Self-test: a stopped partition-era registry in <paramref name="directory"/> with these offline rows, as
+    /// <c>--convert-units apply</c> finds it.</summary>
+    internal static void WriteConvertBed(string directory, OfflinePartition[] rows)
+    {
+        using var store = new RegistryStore(directory, typeof(RegistryState));
+        var state = new RegistryState
+        {
+            CleanShutdown = new ShutdownMarker(DateTimeOffset.UtcNow, [], []),
+            UnitFormat = 1,
+        };
+        foreach (OfflinePartition row in rows)
+            state.OfflinePartitions[row.Partition] = row;
+        store.Write(state);
+        store.Checkpoint();
+    }
+}
+
+internal static partial class SelfTest
+{
+    /// <summary>
+    /// SE-2941: a converted world's NPC census is complete before any unit loads. The partition-era census came from
+    /// the offline rows; the converter dropped them and left the units' ledgers without NPC rows, so the census was
+    /// empty until each unit loaded once (MES caps saw no NPCs, the cleaners skipped every unit that never loaded).
+    /// Now apply gives each unit the rows of its grids and the encounters of the rows they came from; a unit whose
+    /// grids no row held stays unknown, for the nodes' backfill from its save, and the owner's or an earlier read wins.
+    /// </summary>
+    private static void TestUnitNpcConvert()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("unit-npc-convert: " + what);
+        }
+        string root = Directory.CreateTempSubdirectory("gw-npcconvert-").FullName;
+        TextWriter console = Console.Out;
+        try
+        {
+            Console.SetOut(TextWriter.Null);
+            string registry = Path.Combine(root, "registry"),
+                output = Path.Combine(root, "out");
+            Directory.CreateDirectory(output);
+            Directory.CreateDirectory(registry);
+            OfflinePartition[] rows =
+            [
+                new()
+                {
+                    Partition = 11,
+                    Members = [101, 102, 103],
+                    Npc =
+                    [
+                        new NpcGrid(101, 10, 0, 0, 3600, "npc"),
+                        new NpcGrid(
+                            102,
+                            20,
+                            0,
+                            0,
+                            120,
+                            "unowned",
+                            Drop: true,
+                            Expires: 1_700_000_500
+                        ),
+                    ],
+                    Encounters = new() { [77] = 1_700_000_900 },
+                },
+                new()
+                {
+                    Partition = 12,
+                    Members = [201, 202],
+                    Npc = [new NpcGrid(201, 30, 0, 0, 50, "keep")],
+                    Encounters = new() { [77] = 1_700_000_100, [88] = 0 },
+                },
+                new()
+                {
+                    Partition = 13,
+                    Members = [301],
+                    Npc = [],
+                },
+            ];
+            NpcGrid[] before = DirectGateway.MergeNpcCensus(
+                [],
+                rows,
+                out int onlineBefore,
+                out int offlineBefore
+            );
+            Dictionary<long, long> encountersBefore = DirectGateway.MergeEncounters([], rows)!;
+            GatewayRegistry.WriteConvertBed(registry, rows);
+            // Units 1001 (101, 102), 1002 (103: a player ship), 2001 (201, 202), 3001 (301) and 4001 (401: no row knew it).
+            string Unit(long unit, params long[] grids) =>
+                System.Text.Json.JsonSerializer.Serialize(
+                    new
+                    {
+                        unit,
+                        partition = 0,
+                        grids,
+                        members = grids,
+                        entities = grids.Length,
+                        sphere = new double[] { 0, 0, 0, 50 },
+                        body = Convert.ToBase64String([1, 2, 3]),
+                    }
+                );
+            File.WriteAllLines(
+                Path.Combine(output, "units.jsonl"),
+                [
+                    Unit(1001, 101, 102),
+                    Unit(1002, 103),
+                    Unit(2001, 201, 202),
+                    Unit(3001, 301),
+                    Unit(4001, 401),
+                ]
+            );
+            File.WriteAllText(Path.Combine(output, "characters.jsonl"), "");
+            File.WriteAllText(
+                Path.Combine(output, "result.json"),
+                """{"dryRun":false,"format":2,"saves":[],"problems":[]}"""
+            );
+            Check(GatewayRegistry.ConvertUnits(["apply", registry, output]) == 0, "the apply runs");
+
+            using var bed = new GatewayRegistry(
+                registry,
+                Admission,
+                () => DateTimeOffset.UtcNow,
+                TimeSpan.FromSeconds(10)
+            );
+            var options = new GatewayOptions(
+                new(IPAddress.Loopback, FreeUdpPort()),
+                new(IPAddress.Loopback, FreeUdpPort()),
+                new(IPAddress.Loopback, FreeTcpPort()),
+                false,
+                null,
+                null,
+                null,
+                null,
+                TimeSpan.FromMinutes(10),
+                Admission,
+                null,
+                []
+            );
+            using var gateway = new DirectGateway(options);
+            const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+            typeof(DirectGateway).GetField("_registry", flags)!.SetValue(gateway, bed);
+            var census = (NpcCensus?)
+                typeof(DirectGateway).GetMethod("NpcCensusNow", flags)!.Invoke(gateway, null);
+            Check(!bed.PartitionsEnabled(), "the converted world runs with partitions off");
+            Check(
+                census != null
+                    && census.Online == onlineBefore
+                    && census.Offline == offlineBefore
+                    && census.Grids.Length == before.Length,
+                $"the census counts before the conversion ({onlineBefore} online, {offlineBefore} offline, "
+                    + $"{before.Length} grids) hold after it, before any unit loads: {census?.Online} online, "
+                    + $"{census?.Offline} offline, {census?.Grids.Length} grids"
+            );
+            Check(
+                census!.Grids.All(grid =>
+                    before.Single(x => x.Id == grid.Id) is var old
+                    && grid.Offline
+                    && grid.UnvisitedSeconds == old.UnvisitedSeconds
+                    && grid.Kind == old.Kind
+                    && grid.Drop == old.Drop
+                    && grid.Expires == old.Expires
+                ),
+                "every grid keeps its unvisited seconds, kind and drop deadline, offline"
+            );
+            Check(
+                census.Encounters is { } after
+                    && after.Count == encountersBefore.Count
+                    && encountersBefore.All(x => after.GetValueOrDefault(x.Key) == x.Value),
+                "the encounter deadlines hold (the earliest of two rows wins)"
+            );
+
+            // The unit no row knew is left to the backfill; the others are known, also the ones without NPC grids.
+            Check(
+                bed.UnitsWithoutNpc(0, 10) is [(4001, _)],
+                "only the unit whose grids no offline row held is listed for the backfill"
+            );
+            long stamp = bed.UnitsWithoutNpc(0, 10)[0].Stamp;
+            Check(
+                !bed.BackfillUnitNpc(4001, stamp + 1, [new NpcGrid(401, 0, 0, 0, 0, "npc")], []),
+                "a read of an older save is refused"
+            );
+            Check(
+                bed.BackfillUnitNpc(
+                    4001,
+                    stamp,
+                    [new NpcGrid(401, 0, 0, 0, 0, "npc")],
+                    new() { [99] = 0 }
+                ),
+                "a node's read of the save is kept"
+            );
+            Check(
+                !bed.BackfillUnitNpc(4001, stamp, [], []) && bed.UnitsWithoutNpc(0, 10).Length == 0,
+                "a second read changes nothing, and nothing is left to read"
+            );
+            census = (NpcCensus?)
+                typeof(DirectGateway).GetMethod("NpcCensusNow", flags)!.Invoke(gateway, null);
+            Check(
+                census!.Offline == offlineBefore + 1 && census.Encounters!.ContainsKey(99),
+                "the read unit's grid and encounter join the census"
+            );
+        }
+        finally
+        {
+            Console.SetOut(console);
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (IOException) { }
+        }
+    }
+}

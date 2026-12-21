@@ -310,7 +310,12 @@ The services that learned about grids from partitions and offline partitions see
   to the partitions' rows: online while the unit is loaded, offline as they were at the unload. With partitions off
   they are the whole census. So the mod-mes slots answer a count, the bot ship cleanup gets its backup time, and a
   node that gets a unit by a flip or a load seeds its unvisited count and drop deadline from the census. Unvisited
-  seconds and positions go with the motion reports, once a minute.
+  seconds and positions go with the motion reports, once a minute. The conversion gives each unit the rows and
+  encounters its grids had in the offline partition rows, so the census counts the same before the first unit loads.
+  A unit with no known rows (its grids were in no offline row, or an older build parked it) is listed at
+  `/registry/unit-ledgers/npc/missing`, and every node reads one such unit from its save every
+  `npc.censusBackfillSeconds` (5): the big owners counted from the blocks, unvisited seconds 0, encounter deadlines
+  unknown. The owner's report always wins over that read.
 - Proxy antenna scan throttle and co-location hide. Besides its partitions' spheres a node publishes the places of
   the units it simulates, once a second, so the throttle (T-0138) bands the proxies by their distance to them and
   the co-location hide (SE-2294) sees them. `/antenna-graph` shows the spheres the scan sees (`scan`).

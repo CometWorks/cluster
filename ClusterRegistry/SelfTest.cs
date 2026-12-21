@@ -504,6 +504,7 @@ internal static partial class SelfTest
         ("unit-voxel-reset", TestUnitVoxelReset),
         ("unit-ledgers", TestUnitLedgers),
         ("unit-npc-census", TestUnitNpcCensus),
+        ("unit-npc-convert", TestUnitNpcConvert),
         ("units-only-occupancy", TestUnitsOnlyOccupancy),
         ("unit-respawn-moved-points", TestUnitRespawnMovedPoints),
         ("unit-placement", TestUnitPlacement),
