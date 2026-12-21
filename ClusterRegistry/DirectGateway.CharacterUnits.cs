@@ -93,6 +93,18 @@ internal sealed partial class DirectGateway
                 WriteJson(context, 202, new { started });
                 return;
             }
+            case ("reset", "POST"):
+            {
+                // The last resort for a client its row locks out (SE-2947).
+                ulong client = ulong.Parse(
+                    Required(context, "client"),
+                    CultureInfo.InvariantCulture
+                );
+                CharacterUnitRow? dropped = registry.ResetCharacterRow(client);
+                _characterAwaySince.TryRemove(client, out _);
+                WriteJson(context, 200, new { client, dropped });
+                return;
+            }
             default:
                 WriteJson(context, 404, new { error = "unknown character-units route" });
                 return;
@@ -552,6 +564,9 @@ internal sealed partial class DirectGateway
     {
         if (_registry == null)
             return;
+        _registry.SweepLostCharacterRows();
+        foreach (CharacterDuplicate duplicate in _registry.CharacterDuplicatesDue())
+            _ = CloseDuplicate(duplicate);
         // SE-2943: no body moves while a maintenance pause holds; they stay due until it ends.
         if (_registry.MaintenanceId == null)
         {
@@ -604,6 +619,29 @@ internal sealed partial class DirectGateway
     }
 
     private readonly ConcurrentDictionary<ulong, DateTimeOffset> _characterAwaySince = new();
+
+    /// <summary>Has a node close its second living copy of a body, without saving it (GatewayRegistry.DuplicateIgnored).</summary>
+    private async Task CloseDuplicate(CharacterDuplicate duplicate)
+    {
+        try
+        {
+            JsonElement closed = await PostNode(
+                ControlNode(_registry!, duplicate.Close),
+                $"character-close?client={duplicate.Client}&character={duplicate.Character}",
+                null
+            );
+            Console.WriteLine(
+                $"Character of client {duplicate.Client}: close of the copy on {duplicate.Close}: {closed}"
+            );
+            _registry!.CharacterDuplicateClosed(duplicate.Client);
+        }
+        catch (Exception error)
+        {
+            Console.WriteLine(
+                $"Character of client {duplicate.Client}: close of the copy on {duplicate.Close} failed: {error.Message}"
+            );
+        }
+    }
 
     /// <summary>Brings a body alone whose node was lost back from its save (GatewayRegistry.LoadSavedBody).</summary>
     private async Task LoadSavedBody(CharacterLoad load)

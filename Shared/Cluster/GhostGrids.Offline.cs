@@ -147,7 +147,7 @@ internal static partial class GhostGrids
             Stamp = NextStamp(),
             WallTicks = DateTime.UtcNow.Ticks,
         };
-        CloseNow(grids);
+        CloseWithPilots(grids);
         CloseLoose(unit);
         UnitService.SetUnitGrids(unit, Array.Empty<long>());
         ParkedUnits[unit] = parked;

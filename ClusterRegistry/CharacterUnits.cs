@@ -27,6 +27,12 @@ internal sealed partial class GatewayRegistry
     /// <summary>How long a living body's row holds against a dead report from another node.</summary>
     internal static TimeSpan CharacterDeadOverride = TimeSpan.FromSeconds(5);
 
+    /// <summary>How close two nodes' reports of one living body come when they are two copies of it, not a move.</summary>
+    internal static TimeSpan CharacterDuplicateWindow = TimeSpan.FromSeconds(10);
+
+    /// <summary>How long a close of a copy is retried before the guard lets go (and finds the copy again if it stayed).</summary>
+    internal static TimeSpan CharacterDuplicateGiveUp = TimeSpan.FromSeconds(60);
+
     /// <summary>Applies the character reports of a node's heartbeat. Answers the number of rows that changed. A body save
     /// or the drop of one is on disk when this returns (SE-2942's group commit, <see cref="CommitUnitSave"/>): the
     /// heartbeat's answer acknowledges it, and the node sends the save again until it gets one.</summary>
@@ -78,6 +84,8 @@ internal sealed partial class GatewayRegistry
                     && !carrier.Offline
                     && carrier.Owner.Node != node
                 )
+                    continue;
+                if (DuplicateIgnored(node, report, _clock().UtcDateTime))
                     continue;
                 // A body in a flip's final state has no place until the target reports it.
                 if (report.Online && !report.Dead && !report.Transit)
@@ -177,6 +185,151 @@ internal sealed partial class GatewayRegistry
             CommitUnitSave(commit);
         return answer;
     }
+
+    // The last living report of each client's body that is not in transit, per node (under _lock).
+    private readonly Dictionary<
+        ulong,
+        Dictionary<string, CharacterUnitReport>
+    > _characterReporters = [];
+    private readonly ConcurrentDictionary<ulong, CharacterDuplicate> _characterDuplicates = new();
+
+    /// <summary>
+    /// The 0.3.108 flapping: two nodes each held a living copy of one body (a cockpit's close ejected its pilot while the
+    /// unit's save kept it seated), and the row followed whichever reported last, once a second for as long as both
+    /// lived. A report is a second copy when another node also reported the body since this node's previous report, all
+    /// within <see cref="CharacterDuplicateWindow"/>, while no move of the body runs: a move's source reports the body in
+    /// transit or stops reporting it. The row stays with the authoritative copy, the other node is told to close its
+    /// copy without saving it (<see cref="CharacterDuplicatesDue"/>), and its reports of the body are ignored meanwhile.
+    /// True when this report is the one to ignore. Under <c>_lock</c>.
+    /// </summary>
+    private bool DuplicateIgnored(string node, CharacterUnitReport report, DateTime now)
+    {
+        if (!_characterReporters.TryGetValue(report.Client, out var reporters))
+            _characterReporters[report.Client] = reporters = [];
+        if (report.Dead || report.Transit || report.Character == 0)
+        {
+            reporters.Remove(node);
+            return false;
+        }
+        if (_characterDuplicates.TryGetValue(report.Client, out CharacterDuplicate? pending))
+        {
+            // A heartbeat sampled before the close still carries the copy: ignored for a while after the close too.
+            if (
+                pending.Closed is DateTime closed
+                    ? now - closed < CharacterDuplicateWindow
+                    : now - pending.Found < CharacterDuplicateGiveUp
+            )
+                return pending.Close == node;
+            _characterDuplicates.TryRemove(report.Client, out _);
+        }
+        reporters.TryGetValue(node, out CharacterUnitReport? previous);
+        reporters[node] = report;
+        long window = (long)CharacterDuplicateWindow.TotalMilliseconds;
+        if (
+            previous == null
+            || report.At - previous.At > window
+            || _characterMoves.TryGetValue(report.Client, out (string? Target, long SinceMs) move)
+                && (
+                    move.Target == null || _clock().ToUnixTimeMilliseconds() - move.SinceMs < window
+                )
+        )
+            return false;
+        foreach ((string other, CharacterUnitReport theirs) in reporters)
+        {
+            if (
+                other == node
+                || theirs.At <= previous.At
+                || report.At - theirs.At > window
+                || !_state.Nodes.TryGetValue(other, out NodeRegistration? registration)
+                || registration.State != NodeState.Active
+            )
+                continue;
+            string keep = AuthoritativeCopy(node, report, other, theirs);
+            string close = keep == node ? other : node;
+            CharacterUnitReport closing = keep == node ? theirs : report;
+            _characterDuplicates[report.Client] = new CharacterDuplicate(
+                report.Client,
+                keep,
+                close,
+                closing.Character,
+                now
+            );
+            reporters.Remove(close);
+            Console.WriteLine(
+                $"WARNING: two living copies of client {report.Client}'s body: entity {report.Character} on {node} "
+                    + $"({CopyPlace(report)}) and entity {theirs.Character} on {other} ({CopyPlace(theirs)}); the row "
+                    + $"stays on {keep}, {close} closes its copy"
+            );
+            return close == node;
+        }
+        return false;
+    }
+
+    /// <summary>Which of two living copies of a body is the body: the one the client's session is on (the node refuses
+    /// to close it), else one aboard a unit its node simulates, else one aboard a unit (the unit's save holds it), else
+    /// the one reported first.</summary>
+    private string AuthoritativeCopy(
+        string node,
+        CharacterUnitReport mine,
+        string other,
+        CharacterUnitReport theirs
+    )
+    {
+        if (mine.Online != theirs.Online)
+            return mine.Online ? node : other;
+        bool Owns(string at, CharacterUnitReport report) =>
+            report.Carrier != 0
+            && _state.Units.TryGetValue(report.Carrier, out UnitRow? unit)
+            && !unit.Offline
+            && unit.Owner.Node == at;
+        if (Owns(node, mine) != Owns(other, theirs))
+            return Owns(node, mine) ? node : other;
+        if ((mine.Carrier != 0) != (theirs.Carrier != 0))
+            return mine.Carrier != 0 ? node : other;
+        return other;
+    }
+
+    private static string CopyPlace(CharacterUnitReport report) =>
+        (report.Carrier != 0 ? "aboard unit " + report.Carrier : "alone")
+        + (report.Online ? ", online" : ", offline");
+
+    /// <summary>The closes of second copies the Gateway is to post now: new ones, and the others every 10 s until the
+    /// node answers. The Gateway's loop is the only caller.</summary>
+    internal CharacterDuplicate[] CharacterDuplicatesDue()
+    {
+        DateTime now = _clock().UtcDateTime;
+        CharacterDuplicate[] due = _characterDuplicates
+            .Values.Where(duplicate =>
+                duplicate.Closed == null && now - duplicate.Posted >= TimeSpan.FromSeconds(10)
+            )
+            .ToArray();
+        foreach (CharacterDuplicate duplicate in due)
+            duplicate.Posted = now;
+        return due;
+    }
+
+    /// <summary>The node closed its copy (or it was gone already): the guard lets go.</summary>
+    internal void CharacterDuplicateClosed(ulong client)
+    {
+        lock (_lock)
+        {
+            if (
+                !_characterDuplicates.TryGetValue(client, out CharacterDuplicate? duplicate)
+                || duplicate.Closed != null
+            )
+                return;
+            duplicate.Closed = _clock().UtcDateTime;
+            if (_characterReporters.TryGetValue(client, out var reporters))
+                reporters.Remove(duplicate.Close);
+            Console.WriteLine(
+                $"Character of client {client}: {duplicate.Close} closed its copy (entity {duplicate.Character})"
+            );
+        }
+    }
+
+    /// <summary>The second copies not closed yet.</summary>
+    internal CharacterDuplicate[] CharacterDuplicates() =>
+        _characterDuplicates.Values.Where(duplicate => duplicate.Closed == null).ToArray();
 
     /// <summary>The Gateway ended the client's session (HoldStaleJoin): its next join waits for a newer body report.</summary>
     internal void CharacterSessionEnded(ulong client)
@@ -347,18 +500,7 @@ internal sealed partial class GatewayRegistry
             throw new RegistryBusyException(
                 $"Client {client} character is aboard unit {row.Carrier} on {node}, which is not serving: waiting for the unit's next owner"
             );
-        double lostHoldMs =
-            (
-                HandoverConfig().Values.TryGetValue("character.lostNodeSeconds", out string? held)
-                && double.TryParse(
-                    held,
-                    System.Globalization.NumberStyles.Float,
-                    System.Globalization.CultureInfo.InvariantCulture,
-                    out double seconds
-                )
-                    ? seconds
-                    : CharacterLostNodeHold.TotalSeconds
-            ) * 1000;
+        double lostHoldMs = LostNodeHoldMs();
         if (nowMs - row.At < lostHoldMs)
             throw new RegistryBusyException(
                 $"Client {client} character is on {node}, which is not serving"
@@ -582,6 +724,137 @@ internal sealed partial class GatewayRegistry
             ?? throw new RegistryBusyException("no serving node to load the unit on");
     }
 
+    private double LostNodeHoldMs() =>
+        (
+            HandoverConfig().Values.TryGetValue("character.lostNodeSeconds", out string? held)
+            && double.TryParse(
+                held,
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out double seconds
+            )
+                ? seconds
+                : CharacterLostNodeHold.TotalSeconds
+        ) * 1000;
+
+    /// <summary>The node no longer runs at that epoch: missing, Empty, Dead, or registered again under the same name.</summary>
+    private bool EpochGone(string node, long epoch) =>
+        !_state.Nodes.TryGetValue(node, out NodeRegistration? registration)
+        || registration.Epoch != epoch
+        || registration.State is NodeState.Empty or NodeState.Dead;
+
+    /// <summary>
+    /// SE-2947 (single region, node kill on 0.3.108): a row whose node epoch is gone must not outlive it. The killed
+    /// node's slot came back at a new epoch and loaded the player's carrier unit, but the row still named the old
+    /// epoch, so <see cref="CharacterSessionNode"/> answered "gone" for every session while the join routed the client
+    /// to the carrier's new owner: each session was force-reconnected 30 s in, before its world loaded and the node
+    /// could report it, for good (also across a stop, a start and an update). Run by the Gateway's loop, so the first
+    /// pass after a start sweeps too:
+    /// - a body aboard a unit goes back to the unit: the row names the unit's owner once it serves the unit and no flip
+    ///   of it runs (an offline unit loads at the join; the owner's report, or its report of a player without a body,
+    ///   takes the row on from there);
+    /// - a body alone with a save of it stays for the join to load the save (<see cref="LoadSavedBody"/>);
+    /// - a body alone without one is gone with its node: past <c>character.lostNodeSeconds</c> the row says dead and the
+    ///   player respawns.
+    /// Answers the number of rows changed.
+    /// </summary>
+    internal int SweepLostCharacterRows()
+    {
+        lock (_lock)
+        {
+            long nowMs = _clock().ToUnixTimeMilliseconds();
+            double lostHoldMs = LostNodeHoldMs();
+            int changed = 0;
+            foreach ((ulong client, CharacterUnitRow row) in _state.CharacterUnits.ToArray())
+            {
+                if (
+                    row.Dead
+                    || row.NodeEpoch == 0
+                    || !EpochGone(row.Node, row.NodeEpoch)
+                    || _characterMoves.ContainsKey(client)
+                    || _characterLoads.ContainsKey(client)
+                )
+                    continue;
+                CharacterUnitRow updated;
+                string why;
+                if (row.Carrier != 0 && _state.Units.TryGetValue(row.Carrier, out UnitRow? carrier))
+                {
+                    if (
+                        carrier.Offline
+                        || carrier.Grant != null
+                        || RoutableNode(client, carrier.Owner.Node, carrier.Owner.Epoch) == null
+                    )
+                        continue;
+                    updated = row.Copy();
+                    (updated.Node, updated.NodeEpoch, updated.Transit) = (
+                        carrier.Owner.Node,
+                        carrier.Owner.Epoch,
+                        false
+                    );
+                    why =
+                        $"back aboard unit {carrier.Unit} on {carrier.Owner.Node} epoch {carrier.Owner.Epoch}";
+                }
+                else
+                {
+                    if (
+                        nowMs - row.At < lostHoldMs
+                        || _state.CharacterSaves.TryGetValue(client, out CharacterSave? save)
+                            && save.Character == row.Character
+                    )
+                        continue;
+                    updated = row.Copy();
+                    (updated.Character, updated.Carrier, updated.Dead, updated.Transit) = (
+                        0,
+                        0,
+                        true,
+                        false
+                    );
+                    why = "the body went with it (no save of it), the player respawns";
+                }
+                _state.CharacterUnits[client] = updated;
+                changed++;
+                Console.WriteLine(
+                    $"Character unit of client {client}: its node {row.Node} epoch {row.NodeEpoch} is gone; {why}"
+                );
+            }
+            if (changed > 0)
+                Persist();
+            return changed;
+        }
+    }
+
+    /// <summary>
+    /// The last resort for a client its row locks out: drops the row, the Registry's save of its body alone and any
+    /// move, load or duplicate close of it under way. The next join takes the path of a client without a row, and the
+    /// node that still holds a living body of it reports it again. Admin route
+    /// <c>POST /registry/character-units/reset?client=</c>. Answers the dropped row, or null.
+    /// </summary>
+    internal CharacterUnitRow? ResetCharacterRow(ulong client)
+    {
+        lock (_lock)
+        {
+            _state.CharacterUnits.Remove(client, out CharacterUnitRow? row);
+            bool save = _state.CharacterSaves.Remove(client);
+            _characterMoves.TryRemove(client, out _);
+            _characterLoads.TryRemove(client, out _);
+            _characterLoadMarks.Remove(client);
+            _characterDuplicates.TryRemove(client, out _);
+            _characterReporters.Remove(client);
+            _characterNear.TryRemove(client, out _);
+            _characterPlaces.TryRemove(client, out _);
+            if (row != null || save)
+            {
+                Persist();
+                Console.WriteLine(
+                    $"WARNING: character unit of client {client} reset by an admin: dropped "
+                        + (row == null ? "no row" : $"its row on {row.Node} epoch {row.NodeEpoch}")
+                        + (save ? " and the save of its body alone" : "")
+                );
+            }
+            return row;
+        }
+    }
+
     /// <summary>The node a connected client's session belongs on by its row, or null to leave it where it is: no row,
     /// a dead player, a body in a flip's final state or aboard a unit with a flip under way (the Gateway skips a client
     /// with a follow or a send under way), or a node that doesn't serve or is Closed (its drain moves the body). SE-2943: a node gone at the row's
@@ -675,6 +948,20 @@ internal sealed class CharacterUnitRow
 }
 
 /// <summary>SE-2940: a saved body the Gateway brings to <paramref name="Node"/>; done once the node reports it.</summary>
+/// <summary>A second living copy of a client's body: the row stays on <paramref name="Keep"/>, and
+/// <paramref name="Close"/> closes its copy, entity <paramref name="Character"/>.</summary>
+internal sealed record CharacterDuplicate(
+    ulong Client,
+    string Keep,
+    string Close,
+    long Character,
+    DateTime Found
+)
+{
+    public DateTime Posted;
+    public DateTime? Closed;
+}
+
 internal sealed record CharacterLoad(ulong Client, string Node, long Character, string Body)
 {
     public int Posted;

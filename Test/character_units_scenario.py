@@ -29,6 +29,7 @@ import json
 import os
 import signal
 import time
+import urllib.request
 from datetime import datetime, timezone
 
 import bench as bench_module
@@ -49,12 +50,15 @@ N1, N2, WA = "node-1", "node-2", "wa-1"
 CASES = [
     "seated",
     "standing",
+    "seatedunload",
+    "duplicate",
     "alone",
     "logoff",
     "respawn",
     "respawnoffline",
     "parked",
     "hop",
+    "nodekillaboard",
     "nodeloss",
 ]
 CONFIG = {
@@ -317,6 +321,153 @@ def case_standing(run: Run) -> None:
     before = connected_at(run.bench)
     run.follows("standing", target, run.flip("standing", target), before)
     run.check("standing: the client is alive", _character(run.api) is not None)
+
+
+def case_seatedunload(run: Run) -> None:
+    """A player logs off seated in a ship, the ship unloads, the player comes back (SE-2940, the 0.3.108 flapping).
+
+    Before the fix the cockpit's close at the park ejected the seated body into the world: the save had it seated and
+    the node kept a lone copy, and the two took turns in the Registry's row once the ship loaded again.
+    """
+    if not run.grid:
+        case_seated(run)
+    if (_character(run.api) or {}).get("state") != "sitting":
+        _enter_nearest_cockpit(run.bench, run.api)
+    _poll(lambda: body_row(run.bench).get("Carrier") == run.grid, 30)
+    here = node_of(run.bench)
+    character = body_row(run.bench).get("Character")
+    run.bench.kill_client(CLIENT_ID)
+    wait_until(
+        lambda: _session_of(run.bench, CLIENT_ID) is None,
+        60,
+        "the Gateway ends the session",
+    )
+    # Placement keeps an online player's last place for 10 s: past that, the logged-off pilot doesn't load the ship.
+    time.sleep(12)
+    run.bench.cluster.post(f"/registry/units/unload?unit={run.grid}")
+    unloaded = _poll(lambda: unit_row(run.bench, run.grid).get("Offline") is True, 60)
+    run.check(
+        "seatedunload: the ship unloaded with its pilot logged off in it",
+        bool(unloaded),
+        json.dumps(unit_row(run.bench, run.grid))[:300],
+    )
+    time.sleep(5)
+    lines = r"Character unit of client " + str(CLIENT_ID)
+    rows_before = len(_lines(run.bench, "gateway", lines))
+    left = {}
+    for node in (N1, N2):
+        bodies = (_try(run.bench.cluster.node, node, "/character-units") or {}).get(
+            "bodies"
+        ) or []
+        left[node] = [
+            b for b in bodies if b.get("entity") == character and not b.get("closing")
+        ]
+    # The defect left an ejected copy alone; a seated one is the ship's own if it loaded again meanwhile.
+    copies = [b for found in left.values() for b in found]
+    offline = unit_row(run.bench, run.grid).get("Offline") is True
+    run.check(
+        f"seatedunload: no node keeps an ejected copy of the pilot's body (was on {here})",
+        not any(not b.get("seated") for b in copies)
+        and len(copies) <= (0 if offline else 1),
+        json.dumps({"offline": offline, "left": left})[:300],
+    )
+    time.sleep(10)
+    row = body_row(run.bench)
+    run.check(
+        "seatedunload: the Registry's row stays aboard the offline ship, unchanged",
+        row.get("Carrier") == run.grid
+        and row.get("Character") == character
+        and len(_lines(run.bench, "gateway", lines)) == rows_before,
+        json.dumps(row),
+    )
+    run.api = run.bench.start_client(CLIENT_ID)
+    run.bench.wait_spawned(CLIENT_ID)
+    seated = _poll(lambda: (_character(run.api) or {}).get("state") == "sitting", 30)
+    run.snapshot("seatedunload-back")
+    run.check(
+        "seatedunload: the client came back seated in its ship with the same body",
+        bool(seated)
+        and body_row(run.bench).get("Character") == character
+        and body_row(run.bench).get("Carrier") == run.grid,
+        json.dumps(body_row(run.bench)),
+    )
+    time.sleep(10)
+    rows_after = _lines(run.bench, "gateway", lines)
+    run.check(
+        "seatedunload: the row does not flap after the load (at most 3 changes)",
+        len(rows_after) - rows_before <= 3,
+        json.dumps(rows_after[rows_before:])[:400],
+    )
+
+
+def case_duplicate(run: Run) -> None:
+    """A second living copy of the client's body on the other node is closed there within seconds (the Registry's
+    duplicate guard, after the 0.3.108 flapping): the row stays on the body the session is on, one WARNING names both.
+    """
+    here = node_of(run.bench)
+    other = N1 if here == N2 else N2
+    character = body_row(run.bench).get("Character")
+    built = run.bench.cluster.node(here, f"/character-test-builder?entity={character}")
+    control = next(
+        n.control for n in run.bench.cluster.config.nodes if n.node_id == other
+    )
+    warnings_before = len(_lines(run.bench, "gateway", r"WARNING: two living copies"))
+    rows_before = len(
+        _lines(run.bench, "gateway", r"Character unit of client " + str(CLIENT_ID))
+    )
+    before = connected_at(run.bench)
+    request = urllib.request.Request(
+        f"http://{control}/cluster/character-arrive?client={CLIENT_ID}",
+        data=built["body"].encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        planted = json.loads(response.read().decode())
+    run.check(
+        f"duplicate: a copy of the body was planted on {other}",
+        planted.get("entity") == character,
+        json.dumps(planted),
+    )
+    planted_at = time.monotonic()
+
+    def copies():
+        bodies = (_try(run.bench.cluster.node, other, "/character-units") or {}).get(
+            "bodies"
+        ) or []
+        return [
+            b for b in bodies if b.get("entity") == character and not b.get("closing")
+        ]
+
+    closed = _poll(lambda: not copies(), 30, interval=0.5)
+    seconds = time.monotonic() - planted_at
+    run.check(
+        f"duplicate: {other} closed the copy within 30 s",
+        bool(closed),
+        f"{seconds:.1f} s, left {json.dumps(copies())[:200]}",
+    )
+    warnings = _lines(run.bench, "gateway", r"WARNING: two living copies")[
+        warnings_before:
+    ]
+    run.check(
+        "duplicate: one WARNING line names both copies",
+        len(warnings) == 1 and here in warnings[0] and other in warnings[0],
+        json.dumps(warnings)[:400],
+    )
+    time.sleep(5)
+    rows = _lines(run.bench, "gateway", r"Character unit of client " + str(CLIENT_ID))[
+        rows_before:
+    ]
+    run.check(
+        f"duplicate: the row stays on {here}, where the session is (at most 2 changes)",
+        body_row(run.bench).get("Node") == here
+        and body_row(run.bench).get("Character") == character
+        and len(rows) <= 2,
+        json.dumps({"lines": rows, "row": body_row(run.bench)})[:900],
+    )
+    run.check(
+        "duplicate: the client never reconnected and is alive",
+        connected_at(run.bench) == before and _character(run.api) is not None,
+    )
 
 
 def case_alone(run: Run) -> None:
@@ -753,6 +904,86 @@ def case_nodeloss(run: Run) -> None:
         json.dumps(_lines(run.bench, "gateway", r"character .*(lost node|save)")[-6:])[
             :600
         ],
+    )
+
+
+def case_nodekillaboard(run: Run) -> None:
+    """SIGKILL of the node holding a player standing on a ship, its slot back at a new epoch (SE-2947 f2, 0.3.108).
+
+    Before the fix the character row kept the killed epoch: every session was force-reconnected 30 s in ("its
+    character unit is on node-N epoch E, gone"), before its world loaded, for good.
+    """
+    if not run.grid:
+        case_seated(run)
+    # Standing on the ship: into its cockpit, and up again.
+    if (_character(run.api) or {}).get("state") != "sitting":
+        _enter_nearest_cockpit(run.bench, run.api)
+    _poll(lambda: body_row(run.bench).get("Carrier") == run.grid, 30)
+    run.api.character_use()
+    wait_until(
+        lambda: (_character(run.api) or {}).get("state") not in (None, "sitting"),
+        15,
+        "the character stands up",
+    )
+    time.sleep(3)
+    here = node_of(run.bench)
+    killed = body_row(run.bench)
+    run.check(
+        "nodekillaboard: the player stands on the ship",
+        killed.get("Carrier") == run.grid,
+        json.dumps(killed)[:300],
+    )
+    pid = node_pid(run.bench, here)
+    run.check(f"nodekillaboard: {here} has a process", pid is not None)
+    if pid is None:
+        return
+    # The away check's reconnects (the kill's own node-link-lost is expected). On live a world loads in 80-100 s, past
+    # the 30 s grace; run with CLUSTER_SESSION_AWAY_GRACE_SECONDS below this bench's load time to see the loop here.
+    reconnects = r"Force reconnect client " + str(CLIENT_ID) + r": session on"
+    before = len(_lines(run.bench, "gateway", reconnects))
+    os.kill(pid, signal.SIGKILL)
+    run.bench.kill_client(CLIENT_ID)
+    run.bench.cluster.restart_node(here)
+
+    def up():
+        return _try(run.bench.cluster.node, here, "/character-units") is not None
+
+    wait_until(up, 300, f"{here} answers again after the restart")
+    started = time.time()
+    run.api = run.bench.start_client(CLIENT_ID)
+    try:
+        run.bench.wait_spawned(CLIENT_ID, timeout=420)
+        spawned = True
+    except Exception as error:
+        spawned = False
+        run.bench.record("nodekillaboard-spawn", str(error)[:300])
+    took = time.time() - started
+    run.check(
+        "nodekillaboard: the client plays again (its body back, or a respawn)",
+        spawned and _character(run.api) is not None,
+        f"{took:.0f} s, row {json.dumps(body_row(run.bench))[:300]}",
+    )
+    connected = connected_at(run.bench)
+    time.sleep(60)
+    row = body_row(run.bench)
+    run.check(
+        "nodekillaboard: the session stays for 60 s, no reconnect by the away check",
+        connected is not None
+        and connected_at(run.bench) == connected
+        and len(_lines(run.bench, "gateway", reconnects)) == before,
+        json.dumps(_lines(run.bench, "gateway", reconnects)[before:][-4:])[:600],
+    )
+    run.check(
+        "nodekillaboard: the row left the killed epoch for the session's node",
+        row.get("Node") == node_of(run.bench)
+        and (row.get("Node"), row.get("NodeEpoch"))
+        != (killed.get("Node"), killed.get("NodeEpoch")),
+        json.dumps({"killed": killed, "row": row})[:600],
+    )
+    # The sweep's line, or none when the unit's new owner reported the body (or the player without one) first.
+    run.bench.record(
+        "nodekillaboard-sweep",
+        _lines(run.bench, "gateway", r"Character unit of client .*gone")[-3:],
     )
 
 

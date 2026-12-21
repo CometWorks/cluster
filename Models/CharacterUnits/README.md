@@ -39,7 +39,7 @@ fork: `NoFork`)? And does the session, and the Registry's row, end up where the 
 
 | Action | Code |
 | --- | --- |
-| `Grant`, `Withdraw`, `Unload`, `Load`, `Crash` | `ClusterRegistry/UnitOwnership.cs` (GhostFlip covers them) |
+| `Grant`, `Withdraw`, `Unload`, `Load`, `Crash` | `ClusterRegistry/UnitOwnership.cs` (GhostFlip covers them). A seated body goes into the unit's save at `Unload` and leaves no body on the node: `GhostGrids.CloseWithPilots` closes the pilots before the grids at the park, the retire's final save and the close of a unit owned elsewhere (a server's cockpit that closes with its pilot ejects it into the world) |
 | `Stop` (T, the body goes with the final state) | `Shared/Cluster/GhostGrids.Flip.cs` `StopUnitNow` → `Shared/Cluster/CharacterUnits.cs` `AtStop` |
 | `Start`, `Resume` | the flip's start and resume (GhostFlip); `ClusterRegistry/DirectGateway.CharacterUnits.cs` `FollowBody` waits for one of them |
 | `HopStart` | `ReportCharacters` marks a body alone within `character.hopMeters` of another node's unit (`NearUnit`, by the units' places); `GatewayRegistry.CharacterHopsDue` after `character.hopSeconds`; `FollowBody` with grant -1 posts `/cluster/character-hop`, a `SentBody` with unit 0 reported in transit |
@@ -57,6 +57,25 @@ fork: `NoFork`)? And does the session, and the Registry's row, end up where the 
 | `Bodyless` | vanilla's respawn screen on a node without the player's body |
 | `SendAlone(t)` (SE-2943) | `DirectGateway.UnitControl.cs` `SendBodyAlone` (a drain, a region move) → node `/cluster/character-send` → `CharacterUnits.SendAlone`: the body is marked sent; an offline player's is serialized and closed at once. Not while the client is connected but not world-ready (`BodySendWaits`): the model's `online` is one flag, and in the code a loading client is online at the Gateway and offline on the node |
 | `Arrive`, `KeepBody` | `MoveBodyAlone` → `CarryBody` (release with `alone=true`, arrive, bind, switch, drop); on a failure before the body arrived, `/cluster/character-keep`, also when the release failed and `CarryBody` answered "kept" (`character-keep?alone=true`, which leaves a body a flip took meanwhile alone); a release refused because the body sat down, died or rides a flip leaves it on the source. One move of a body alone at a time: `_characterFollows` holds a send or a hop per client, so `SendAlone` needs no hop under way |
+
+The model has one body per client: `body` is one place. A second living copy of it (the cockpit close that ejected a
+seated pilot at an unload, found on the 0.3.108 test cluster) is a defect the model can't express. The Registry
+repairs one (`GatewayRegistry.DuplicateIgnored`): when two nodes alternate reports of a living body that is not in
+transit, the row stays with the copy the client's session is on, else the one aboard the unit's owner, else one
+aboard, else the first, and the other node closes its copy (`/cluster/character-close`, `CharacterUnits.CloseCopy`).
+The guard holds off while a send or a hop runs (`_characterMoves`); a follow's source reports the body in transit, so
+a move is no second copy.
+
+The model has no node epochs: a crashed node stays down, and the row of a body on it changes only with a report. In
+the code a killed node's slot comes back under the same name at a new epoch, and the away check
+(`CharacterSessionNode`) reconnects a session whose row names a gone epoch. A row nobody reports again (the body went
+with the killed node, or its carrier unit's new owner holds it) used to keep the gone epoch for good, so every session
+of the client was reconnected 30 s in, before its world loaded (SE-2947 on 0.3.108).
+`GatewayRegistry.SweepLostCharacterRows`, run by every pass of the Gateway's loop, does what the model's `Crash` and
+next report do to the row: a body aboard goes back to its unit (the row names the unit's owner once it serves the unit
+and no flip of it runs), a body alone with a save is left to `JoinFromSave`, and a body alone without one says dead
+past `character.lostNodeSeconds`. `POST /registry/character-units/reset?client=` drops one client's row and save as a
+last resort.
 
 The constants switch off a rule the code has, to show it is needed:
 
