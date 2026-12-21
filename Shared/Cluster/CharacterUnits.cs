@@ -59,6 +59,9 @@ internal static class CharacterUnits
 
         // A standing body of a player who is offline: taken at T and closed then (nobody keeps it on its feet here).
         public string Builder;
+
+        // An online player's standing body serialized at T (AtStop): the release hands this one over.
+        public string AtStop;
         public long SentMs;
 
         // SE-2943: the Gateway took the body (character-release).
@@ -412,6 +415,11 @@ internal static class CharacterUnits
                 entry.Builder = Serialize(body);
                 body.Close();
             }
+            // SE-2947: an online player's standing body as it is at T. Its unit turns into a ghost right after, and the
+            // body, still live here until the release, fell through the ghost's floor: on ai1 both players standing in
+            // North Station ended 15 m off their place after a rotation (45 m on 0.3.108).
+            else if (!seated)
+                entry.AtStop = Serialize(body);
             Sent[client] = entry;
             sent.Add(entry);
         }
@@ -678,7 +686,7 @@ internal static class CharacterUnits
                         && body == null
                         && MyEntities.GetEntityById(sent.Character) is MyCharacter standing
                     )
-                        body = Serialize(standing);
+                        body = sent.AtStop ?? Serialize(standing);
                     Interlocked.Increment(ref m_released);
                     return JsonSerializer.Serialize(new { state, body });
                 });
@@ -721,7 +729,9 @@ internal static class CharacterUnits
                         ?? throw new ArgumentException("Missing character query parameter"),
                     CultureInfo.InvariantCulture
                 );
-                answer = ClusterControlServer.Invoke(() => CloseCopy(client, character));
+                // retire: the Gateway moves an offline player's body off a retiring node as its saved data.
+                bool retire = context.Request.QueryString["reason"] == "retire";
+                answer = ClusterControlServer.Invoke(() => CloseCopy(client, character, retire));
                 if (answer.StartsWith("{\"error\"", StringComparison.Ordinal))
                     status = 409;
                 break;
@@ -772,7 +782,7 @@ internal static class CharacterUnits
     /// (GatewayRegistry.DuplicateIgnored). It closes without a save; a seated copy leaves its seat as it closes. The body
     /// the client's session controls here never goes this way.
     /// </summary>
-    private static string CloseCopy(ulong client, long character)
+    private static string CloseCopy(ulong client, long character, bool retire = false)
     {
         if (MyEntities.GetEntityById(character) is not MyCharacter copy || copy.MarkedForClose)
             return "{\"closed\":false,\"gone\":true}";
@@ -788,12 +798,16 @@ internal static class CharacterUnits
         bool seated = copy.Parent != null;
         ClusterCloseScope.Run(() => copy.Close());
         Log(
-            "WARNING: closed the second copy of client "
+            (retire ? "closed client " : "WARNING: closed the second copy of client ")
                 + client
                 + "'s body, entity "
                 + character
                 + (seated ? " (seated)" : "")
-                + ": the Registry keeps the body on another node"
+                + (
+                    retire
+                        ? ", without a save: the Registry's save of it goes to another node"
+                        : ": the Registry keeps the body on another node"
+                )
         );
         return "{\"closed\":true}";
     }
