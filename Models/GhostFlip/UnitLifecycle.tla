@@ -222,6 +222,8 @@ EndBlocked(n) ==
 \* whose grids change (merge, split, a new grid joins) or that has none left (ends), and every new
 \* unit. The Registry takes it only from the owner of each changed unit at the row's epoch with
 \* no grant pending, and only for new ids that have no row.
+\* Regroup and AutoSave include the built-in timers in each saved version.
+\* A regroup changes membership on the same node, not plugin ownership.
 Regroup(n) ==
     /\ alive[n]
     /\ LET nl == NewLabel(n)

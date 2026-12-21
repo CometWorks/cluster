@@ -27,6 +27,7 @@ internal static partial class GhostGrids
         public MyObjectBuilder_EntityBase[] Loose;
         public long Stamp;
         public long Wall;
+        public string PluginStates;
 
         /// <summary>0 not kept yet, 1 kept, 2 given up (the node no longer owns the unit at that epoch).</summary>
         public int Done;
@@ -105,6 +106,7 @@ internal static partial class GhostGrids
     {
         bool waiting = Volatile.Read(ref m_regrouping) != 0;
         bool resuming = false;
+        List<long> ended = new();
         foreach ((long unit, long epoch) in UnitService.Owned())
         {
             if (waiting)
@@ -153,20 +155,50 @@ internal static partial class GhostGrids
             MyObjectBuilder_CubeGrid[] builders = CaptureUnit(unit, save: true);
             Saving.TryRemove(unit, out _);
             if (builders.Length == 0)
+            {
+                // A missing root alone does not mean the last member was deleted.
+                if (
+                    LifecycleOn
+                    && Held.TryGetValue(unit, out long held)
+                    && held == epoch
+                    && UnitService.GridIdsOf(unit) is { Length: > 0 } ids
+                    && ids.All(id => LiveGrid(id) == null)
+                )
+                    ended.Add(unit);
                 continue;
+            }
             MyObjectBuilder_EntityBase[] loose = CaptureLoose(unit);
+            var gridIds = PluginHandoverService.Grids(grids);
+            string pluginStates = PluginHandoverService.Leaving(gridIds);
             CloseWithPilots(grids);
+            PluginHandoverService.Left(gridIds);
             CloseLoose(unit);
             UnitService.SetUnitGrids(unit, Array.Empty<long>());
             FinalSaves[unit] = new FinalSave
             {
                 Epoch = epoch,
                 Builders = builders,
+                PluginStates = pluginStates,
                 Loose = loose,
                 Stamp = NextStamp(),
                 Wall = DateTime.UtcNow.Ticks,
             };
             Log("final state of unit " + unit + " taken at epoch " + epoch + ", its grids closed");
+        }
+        if (ended.Count > 0)
+        {
+            SubmitRegroup(
+                new UnitRegroupPlanner.Plan(
+                    new Dictionary<long, long[]>(),
+                    [],
+                    [],
+                    ended.ToArray()
+                ),
+                new(),
+                new(),
+                WallMs
+            );
+            waiting = true;
         }
         foreach (KeyValuePair<long, FinalSave> pair in FinalSaves)
             if (Volatile.Read(ref pair.Value.Done) == 0)
@@ -207,7 +239,8 @@ internal static partial class GhostGrids
                     Volatile.Write(ref final.Done, 2);
                 Volatile.Write(ref final.Writing, 0);
             },
-            loose: final.Loose
+            loose: final.Loose,
+            pluginStates: final.PluginStates ?? "{}"
         );
     }
 }

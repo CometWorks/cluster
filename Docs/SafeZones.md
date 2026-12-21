@@ -3,6 +3,23 @@
 A safe zone block's zone is a separate entity. The cluster carries it inside the block's object builder, so it
 moves with the block through flips, unit saves, offline units and a keep-world deploy (`BlockSafeZones`). Admin safe zones have no block and are World Authority state (`AdminSafeZones`).
 
+## Protection across nodes
+
+The node simulating the block owns the zone and pays upkeep. At a flip the source closes the grid
+and the receiver rebuilds it from the final builder. A shadow or a ghost never restores that zone.
+
+The owner sends the active zone's settings and position in its safe zone report. Creation,
+removal and edits trigger a report. A periodic report also runs once a second. The World Authority
+publishes changes with the merged ledger. If two nodes report the block during a move, receivers
+prefer the higher unit epoch. Report expiry on the World Authority is 30 seconds.
+
+A node near the zone creates a local, unsaved copy with its own entity ID. The copy enforces
+the owner's rules with the game's normal safe zone checks. It has no separate upkeep or ledger
+entry. The range is the greater of the world's sync distance and `unit.wakeMeters`, measured
+from the zone to a local player or a simulated unit. The node rechecks range every half second
+and applies new settings on receipt. Turning the block off withdraws the copies. Admin zones
+continue to use `AdminSafeZones`.
+
 ## What the block's builder carries
 
 | Mod storage key | Content | Written from |

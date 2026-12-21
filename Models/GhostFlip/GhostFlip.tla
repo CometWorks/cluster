@@ -87,6 +87,9 @@ Msg(type, from, to, g, v, att, node, ok) ==
 
 Send(m) == msgs' = msgs \cup {m}
 
+\* A block's safe zone belongs to its simulation. Ghosts and shadows carry its builder
+\* only. AtT closes the source zone and only entry to sim can restore it.
+\* Unsaved enforcement copies on nearby nodes do not simulate the block.
 Simulating(n) == alive[n] /\ role[n] = "sim"
 
 -----------------------------------------------------------------------------
@@ -217,6 +220,10 @@ OnAck(m) ==
 
 \* Wall time T on the source. With the ack in hand it stops and sends the final state with the end
 \* marker; without it, it keeps the group and its deltas go on (the target sees deltas after T).
+\* SE-2945: the stopped version includes the plugins' per-grid hints. The source captures
+\* them only on the acked branch. Repeated end messages and StopSave use that same copy.
+\* OnEnd delivers them on entry to sim. Leaving stopped means Left for a new owner or
+\* Stayed for a local resume. A crash before capture may lose hints (the SDK allows this).
 AtT(n) ==
     /\ Simulating(n)
     /\ flip[n].phase \in {"announced", "acked"}
@@ -514,6 +521,8 @@ OnUnload(m) ==
 
 \* The parked owner writes its final state as the group's auto-save.
 \* Fetching the accounting clock can delay ParkSave. A failed read still saves the grids without profiles.
+\* The parked version contains the plugins' per-grid state. Refusal leads to Stayed,
+\* acceptance to Left, and a load delivers Arrived after rebuilding the grids.
 ParkSave(n) ==
     /\ alive[n] /\ role[n] = "parked" /\ save < ver[n]
     /\ save' = ver[n]

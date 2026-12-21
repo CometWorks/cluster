@@ -91,6 +91,7 @@ internal static partial class GhostGrids
         /// <summary>SE-2939: the loose entities the unit adopted, closed with its grids.</summary>
         public VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose;
         public byte[] Profiles;
+        public string PluginStates;
         public BoundingSphereD Sphere;
 
         /// <summary>SE-2943: its box and rest flags when parked, for the offline row (placement's rest neighbors).</summary>
@@ -166,6 +167,7 @@ internal static partial class GhostGrids
             Builders = builders,
             Loose = CaptureLoose(unit),
             Profiles = profiles,
+            PluginStates = PluginHandoverService.Leaving(PluginHandoverService.Grids(grids)),
             Sphere = sphere,
             Rest = RestOf(grids),
             GridRows = rows,
@@ -214,7 +216,8 @@ internal static partial class GhostGrids
             parked.Profiles,
             parked.Sphere,
             loose: parked.Loose,
-            rest: parked.Rest
+            rest: parked.Rest,
+            pluginStates: parked.PluginStates ?? "{}"
         );
     }
 
@@ -238,14 +241,16 @@ internal static partial class GhostGrids
             "its parked state (the offer was refused)"
         );
         BuildLoose(unit, parked.Loose);
+        PluginHandoverService.Stayed(parked.Builders.Select(grid => grid.EntityId));
         Interlocked.Increment(ref m_unitThaws);
     }
 
     /// <summary>Game thread: the unit is offline or owned elsewhere: the parked copy goes (its state is saved).</summary>
     private static void DropParked(long unit, string why)
     {
-        if (!ParkedUnits.TryRemove(unit, out _))
+        if (!ParkedUnits.TryRemove(unit, out ParkedUnit parked))
             return;
+        PluginHandoverService.Left(parked.Builders.Select(grid => grid.EntityId));
         Interlocked.Increment(ref m_unitOffline);
         Log("unit " + unit + ": the parked state is dropped, " + why);
     }

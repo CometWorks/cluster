@@ -167,6 +167,23 @@ internal static partial class SelfTest
             "a new row of the id starts above its old epochs"
         );
         UnitAssert(!bed.Registry.UnitEnded(9001), "and is no longer ended");
+
+        bed.Registry.CloseNode("one", bed.Nodes["one"].Epoch);
+        UnitAssert(
+            UnitRefused(() => Regroup(bed, "one", [RegroupPart(9002, 0, 400, 1)])),
+            "a Closed owner cannot create a unit"
+        );
+        UnitAssert(
+            UnitRefused(() => Regroup(bed, "one", [], [new UnitRegroupEnd(9001, 1)])),
+            "a stale end is still refused"
+        );
+        Regroup(bed, "one", [], [new UnitRegroupEnd(9001, 3)]);
+        bed.Registry.MarkEmpty("one", bed.Nodes["one"].Epoch);
+        bed.Reopen();
+        UnitAssert(
+            bed.Registry.UnitEnded(9001) && bed.Registry.UnitSaveOf(9001) == null,
+            "last grid removed before shutdown stays gone"
+        );
     }
 
     /// <summary>

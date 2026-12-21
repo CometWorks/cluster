@@ -124,6 +124,7 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `OnAnnounce` | `GhostGrids.OnAnnounce` (`POST /cluster/ghost-announce`), guarded by `UnitNodeState.MayAck` |
 | `OnAck` | The announcement's answer, kept only for its own attempt (`FlipState.Acked`) |
 | `AtT` | `TickFlips` at T: `StopUnit` with the ack (`UnitNodeState.Stop`), else the next attempt |
+| Plugin callbacks at `AtT`, `OnEnd`, `OnStarted` and recovery | `StopUnitNow` captures `PluginHandoverService.Leaving` once after Stop. `SendEnd` and the stopped save carry the same hints. `StartFromShadow` delivers `Arrived` after promotion or rebuild. `DropStopped` calls `Left`, while `Resume` calls `Stayed` for the returning source. The callbacks have no separate ownership transitions. |
 | `Abandon` | `TickFlips` after `flip.attempts` announcements: `UnitNodeState.Abandon` |
 | `end` message | `SendEnd`: the final state on the shadow stream with the end marker, repeated until the target answers |
 | `OnEnd` | `GhostGrids.ApplyShadow` with the end marker: `UnitNodeState.OnEnd`, then `StartFromShadow`. The target keeps the resting pose during physics activation (`KeepAsleep`). `Test/unit_rest_pair_scenario.py` checks the effect of gravity outside the model. |
@@ -131,6 +132,7 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `OnStarted` | The end marker's answer (`started`), then `UnitNodeState.OnStarted` in `TickFlips` |
 | `Query` | `UnitService.SetQuery`: a stopped owner without "started", a shadow without a state or end marker, after `flip.queryMs` |
 | `Resume` | `GhostGrids.ReconcileUnit` and `Resume`: the newest of the stopped copy, the shadow and the Registry's auto-save, by stamp; once the node serves (`TickFlips` retries a unit it owns but holds no grids of) |
+| Safe zone of a simulated block | `StopUnitNow` closes grids with safe zone blocks at T. `BlockSafeZones.AddedToScene` and `Restore` exclude ghosts. `InPlaceCause` requires a rebuild so the owner alone restores the zone from the final builder. Nearby nodes enforce the reported settings with unsaved `BlockZoneReplicas`. These copies have no ownership role or upkeep. The model covers ownership, not report latency or zone settings. |
 | `role` = `sim` | The unit's grids are simulated entities on the node (`GhostGrids.Materialize`, or SE-2916 `StartInPlace` from the shadow's entities); every other role closes them or, at T, turns them into ghosts that are not simulated (`ToGhosts`) |
 | `reg.owner` = `Offline`, `reg.unl` | `UnitRow.Offline` (`Owner` is `GatewayRegistry.OfflineOwner`), `Unload` (pending, 0 without) and `Unloads` |
 | `RegUnload`, `RegLoad` | `GatewayRegistry.UnloadUnit`, `LoadUnit` (`POST /registry/units/unload`, `/load`) |
@@ -138,6 +140,7 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `offer` message | `UnitReport.Offer` (`UnitOffer`: the unload and the saved stamp), on every heartbeat while parked and saved |
 | `RegOnOffer` | `GatewayRegistry.OnOffer`, from `OnUnitReport` |
 | `OnUnload`, `OnRefuse`, `ParkSave` | `UnitNodeState.Park`, `OnRefuse`, `OnParkSaved`; `GhostGrids.ParkUnit`, `ThawUnit`, `SaveParked` (`Shared/Cluster/GhostGrids.Offline.cs`) |
+| Plugin state at park and regroup | `ParkUnit` captures the same hints as a flip. `DropParked` confirms departure and `ThawUnit` cancels it. Regroup saves and periodic saves carry built-in timers without notifying external handlers. |
 | `MayDrop` while parked | `GhostGrids.ParkedSaved` |
 
 Where the code differs from the model:

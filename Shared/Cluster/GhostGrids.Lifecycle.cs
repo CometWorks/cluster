@@ -204,6 +204,16 @@ internal static partial class GhostGrids
         UnitRegroupPlanner.Plan plan = UnitRegroupPlanner.Make(components, label, holding);
         if (plan == null)
             return;
+        SubmitRegroup(plan, byId, label, nowMs);
+    }
+
+    private static void SubmitRegroup(
+        UnitRegroupPlanner.Plan plan,
+        Dictionary<long, MyCubeGrid> byId,
+        Dictionary<long, long> label,
+        long nowMs
+    )
+    {
         // A grant on a unit the pass changes: the owner gives it back first (the model's GiveBack); the Registry
         // refuses a regroup of a unit with a grant pending.
         bool waiting = false;
@@ -236,6 +246,7 @@ internal static partial class GhostGrids
                 long Epoch,
                 long[] Grids,
                 MyObjectBuilder_EntityBase[] Entities,
+                string PluginStates,
                 long[] From
             )>();
         foreach ((long unit, long[] grids) in plan.Units)
@@ -252,6 +263,7 @@ internal static partial class GhostGrids
                     epochs.TryGetValue(unit, out long epoch) ? epoch : 0,
                     grids,
                     entities.ToArray(),
+                    PluginHandoverService.Checkpoint(grids),
                     UnitRegroupPlanner.SourcesOf(grids, label)
                 )
             );
@@ -383,6 +395,7 @@ internal static partial class GhostGrids
             long Epoch,
             long[] Grids,
             MyObjectBuilder_EntityBase[] Entities,
+            string PluginStates,
             long[] From
         )> parts,
         Dictionary<long, long> epochs,
@@ -404,7 +417,12 @@ internal static partial class GhostGrids
                         WallTicks = wall,
                         Grids = part.Entities.Length,
                         Body = Convert.ToBase64String(
-                            Zip(PartitionSaveFile.SerializeEntities(part.Entities.ToList()))
+                            Zip(
+                                PartitionSaveFile.SerializeEntities(
+                                    part.Entities.ToList(),
+                                    part.PluginStates
+                                )
+                            )
                         ),
                         part.From,
                     })
@@ -466,6 +484,7 @@ internal static partial class GhostGrids
             long Epoch,
             long[] Grids,
             MyObjectBuilder_EntityBase[] Entities,
+            string PluginStates,
             long[] From
         )> parts,
         Dictionary<long, long> created,

@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Hashing;
 using System.Runtime.InteropServices;
+using System.Text;
 using K4os.Compression.LZ4;
 using VRage.Game;
 using VRage.Library.Collections;
@@ -27,7 +28,11 @@ internal static class PartitionSaveFile
     private const byte Lz4 = 1;
     private const byte Zstd = 2;
 
-    public static byte[] SerializeEntities(IReadOnlyList<MyObjectBuilder_EntityBase> entities)
+    // A stopped unit appends its plugin hints after the counted entities. Older readers stop at the count.
+    public static byte[] SerializeEntities(
+        IReadOnlyList<MyObjectBuilder_EntityBase> entities,
+        string pluginStates = null
+    )
     {
         using BitStream stream = new BitStream();
         stream.ResetWrite();
@@ -38,12 +43,24 @@ internal static class PartitionSaveFile
             MySerializer.Write(stream, ref entity, MyObjectBuilderSerializerKeen.Dynamic);
         }
 
-        byte[] body = new byte[stream.BytePosition];
-        Marshal.Copy(stream.DataPointer, body, 0, body.Length);
+        int size = stream.BytePosition;
+        byte[] body = new byte[
+            size + (pluginStates == null ? 0 : Encoding.UTF8.GetByteCount(pluginStates))
+        ];
+        Marshal.Copy(stream.DataPointer, body, 0, size);
+        if (pluginStates != null)
+            Encoding.UTF8.GetBytes(pluginStates, 0, pluginStates.Length, body, size);
         return body;
     }
 
-    public static MyObjectBuilder_EntityBase[] DeserializeEntities(byte[] body, int entityCount)
+    public static MyObjectBuilder_EntityBase[] DeserializeEntities(byte[] body, int entityCount) =>
+        DeserializeEntities(body, entityCount, out _);
+
+    public static MyObjectBuilder_EntityBase[] DeserializeEntities(
+        byte[] body,
+        int entityCount,
+        out string pluginStates
+    )
     {
         if (body == null || entityCount < 0)
         {
@@ -60,6 +77,9 @@ internal static class PartitionSaveFile
                 MyObjectBuilderSerializerKeen.Dynamic
             );
         }
+        int size = stream.BytePosition;
+        pluginStates =
+            size < body.Length ? Encoding.UTF8.GetString(body, size, body.Length - size) : null;
         return entities;
     }
 

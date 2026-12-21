@@ -22,6 +22,10 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
   late-ack         every ack arrives after T: the owner gives the grant back and simulates on
   cut-before-t     the link between the nodes is cut before the announcement: the silent shadow asks, the probe ends
                    the grant, the owner keeps the unit at a new epoch
+  plugin-move      plugin state arrives once despite a lost started reply
+  plugin-save      recover a combat cooldown from the periodic save after a node kill
+  plugin-park      the station's combat cooldown and plugin state survive parking and loading on another node
+  plugin-stay      a stopped source that resumes gets Stayed, not Left
   cut-after-stop   the end marker never arrives: the Registry probes the target, the owner resumes at a new epoch
   cut-before-started  the target started but its answer is lost: the owner learns it from the Registry
   kill-presync     the owner is killed while its shadow is current: the unit resumes on whichever node the Registry
@@ -86,6 +90,10 @@ CASES = [
     "lost-ack",
     "late-ack",
     "cut-before-t",
+    "plugin-move",
+    "plugin-stay",
+    "plugin-park",
+    "plugin-save",
     "cut-after-stop",
     "cut-before-started",
     "two-flips",
@@ -566,6 +574,87 @@ def lobby_move(bench, case: Case) -> None:
         "node-1 back, the lobby stays on node-2 (pinned there)",
         lobby.get("owner") == N2 and summary.get("pin") == N2,
         json.dumps({"lobby": lobby, "unit": summary}),
+    )
+
+
+def plugin_flip(bench, case: Case, move: bool) -> None:
+    token = uuid.uuid4().hex
+    node(bench, N1, f"/plugin-handover?grid={case.grid}&state={token}")
+    node(bench, N2, "/plugin-handover")
+    if move:
+        case_cut_before_started(bench, case)
+    else:
+        case_cut_after_stop(bench, case)
+
+    for name, expected in (
+        (N1, [("Leaving", token), ("Left" if move else "Stayed", None)]),
+        (N2, [("Arrived", token)] if move else []),
+    ):
+        events = [
+            event
+            for event in node(bench, name, "/plugin-handover")["events"]
+            if event["grid"] == case.grid
+        ]
+        case.check(
+            f"{name} receives each plugin hook once on the game thread",
+            [(e["hook"], e.get("state")) for e in events] == expected
+            and all(e["gameThread"] for e in events),
+            json.dumps(events),
+        )
+
+
+def case_plugin_move(bench, case: Case) -> None:
+    plugin_flip(bench, case, True)
+
+
+def case_plugin_stay(bench, case: Case) -> None:
+    plugin_flip(bench, case, False)
+
+
+def case_plugin_park(bench, case: Case) -> None:
+    token = uuid.uuid4().hex
+    node(bench, N1, f"/plugin-handover?grid={case.grid}&state={token}")
+    node(bench, N2, "/plugin-handover")
+    path = f"/block-test-combat?grid={case.grid}&cooldown=600"
+    hit = node(bench, N1, path + "&damage=true", "POST")
+    case.check("the hit starts a cooldown", hit["remainingMs"] > 0, json.dumps(hit))
+    take_offline(bench, case)
+    bench.cluster.post(f"/registry/units/load?unit={case.grid}&node={N2}")
+    case.owner_is(N2)
+    combat = node(bench, N2, path, "POST")
+    case.check(
+        "the cooldown follows the station through its offline save",
+        0 < combat["remainingMs"] <= hit["remainingMs"],
+        json.dumps(combat),
+    )
+    for name, hooks in ((N1, ["Leaving", "Left"]), (N2, ["Arrived"])):
+        events = [
+            e
+            for e in node(bench, name, "/plugin-handover")["events"]
+            if e["grid"] == case.grid
+        ]
+        case.check(
+            f"{name} receives each park or load hook once",
+            [e["hook"] for e in events] == hooks
+            and events[0]["state"] == token
+            and all(e["gameThread"] for e in events),
+            json.dumps(events),
+        )
+
+
+def case_plugin_save(bench, case: Case) -> None:
+    path = f"/block-test-combat?grid={case.grid}&cooldown=600"
+    hit = node(bench, N1, path + "&damage=true", "POST")
+    case.check("the hit starts a cooldown", hit["remainingMs"] > 0, json.dumps(hit))
+    # Two save intervals cover a write already in flight when the hit landed.
+    time.sleep(5)
+    restart(bench, N1)
+    owner = case.owner_any()
+    combat = node(bench, owner, path, "POST")
+    case.check(
+        "the periodic save keeps the cooldown after a node kill",
+        0 < combat["remainingMs"] <= hit["remainingMs"],
+        json.dumps(combat),
     )
 
 

@@ -192,6 +192,27 @@ internal static partial class ClusterSelfTest
             throw new InvalidOperationException("The stale unlink changed the newer pair");
     }
 
+    private static void CheckBlockZoneReport()
+    {
+        const int count = 512;
+        var rows = new SafeZoneLedgerService.Zone[count];
+        var copies = new BlockZoneReplicas.Image[count];
+        string xml = AdminSafeZones.ToXml(
+            new MyObjectBuilder_SafeZone { Enabled = true, Radius = 50 }
+        );
+        for (int i = 0; i < count; i++)
+        {
+            rows[i] = new SafeZoneLedgerService.Zone(i + 1, 21, 22);
+            copies[i] = new BlockZoneReplicas.Image(i + 1, 1, i, 0, 0, 50, xml);
+        }
+        var report = new SafeZoneLedgerService.NodeZones("node-1", rows) { Copies = copies };
+        string payload = JsonSerializer.Serialize(report);
+        var read = SafeZoneLedgerService.Read(payload);
+        if (read.Copies?.Length != count || read.Copies[count - 1] != copies[count - 1])
+            throw new InvalidOperationException("The block safe zone report lost a zone");
+        Console.WriteLine($"Block safe zones: {count} copies, {payload.Length} characters");
+    }
+
     /// <summary>
     /// #1273 (race F31): node A's Set(Z) is applied at the World Authority but its answer is lost, node B's Remove(Z)
     /// follows, then A's outbox retries. The World Authority side is the real command ledger in front of the real set
@@ -287,8 +308,7 @@ internal static partial class ClusterSelfTest
             if (!freshIdPerAttempt)
                 Check(
                     offered[0] == "2",
-                    "the retry returns the newer set after Remove (version 2), got "
-                        + offered[0]
+                    "the retry returns the newer set after Remove (version 2), got " + offered[0]
                 );
             return zones.ContainsKey(Z);
         }

@@ -78,7 +78,8 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
         {
             var from = new UnitNode(node, nodeEpoch);
-            if (LiveUnitNode(node) != from)
+            // Closed owners can still account for a last grid deleted before the final pass.
+            if (LiveUnitNode(node, allowClosed: bodies.Length == 0) != from)
                 throw new RegistryConflictException(
                     $"node {node} at epoch {nodeEpoch} is not live"
                 );
@@ -997,10 +998,10 @@ internal sealed partial class GatewayRegistry
         || row.Epoch != node.Epoch
         || row.State is NodeState.Dead or NodeState.Empty;
 
-    private UnitNode? LiveUnitNode(string node) =>
+    private UnitNode? LiveUnitNode(string node, bool allowClosed = false) =>
         _state.Nodes.TryGetValue(node, out NodeRegistration? row)
         && row.Role == NodeRole.Regular
-        && row.State == NodeState.Active
+        && (row.State == NodeState.Active || allowClosed && row.State == NodeState.Closed)
             ? new UnitNode(row.Node, row.Epoch)
             : null;
 

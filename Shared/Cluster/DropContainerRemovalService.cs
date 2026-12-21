@@ -46,7 +46,7 @@ internal static class DropContainerRemovalService
     private static MySessionComponentContainerDropSystem System =>
         MySession.Static?.GetComponent<MySessionComponentContainerDropSystem>();
 
-    private sealed class RemovalHandover : IPluginGridHandover
+    private sealed class RemovalHandover : PluginHandoverService.IGridTimer
     {
         public byte[] Leaving(long gridId)
         {

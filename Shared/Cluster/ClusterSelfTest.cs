@@ -90,6 +90,7 @@ internal static partial class ClusterSelfTest
         ("admin-safezone-retry", AdminSafeZoneRetry),
         ("lobby-entry", LobbyEntry),
         ("lobby-respawn-departure", LobbyRespawnDeparture),
+        ("block-zone-report", CheckBlockZoneReport),
         ("planet-respawn-local", PlanetRespawnLocal),
         ("teleporter-pad-links", TeleporterPadLinks),
         ("ship-storage-takes", ShipStorageTakes),

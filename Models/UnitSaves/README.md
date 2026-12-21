@@ -45,6 +45,7 @@ as well: `unit-index-rebuild` and the rig `Test/unit_rebuild_scenario.py` (P2-UN
 
 | Model | Code |
 | --- | --- |
+| Plugin state in `Send` | `SaveUnitNow` snapshots only the built-in timers. `FinalPass` captures the plugin states once before close. `SendFinal` reuses them on retries and `GhostGrids.Resume` restores them after materialization. |
 | `Send` | `GhostGrids.TickUnitSaves` (periodic), `GhostGrids.FinalPass` and `SendFinal` in `Shared/Cluster/GhostGrids.Final.cs` (final, retried every second); one request per unit at a time (`Saving`, `FinalSave.Writing`) |
 | `LatePark` | `UnitNodeState.Apply` rejects unloads once the final pass starts. The heartbeat checks under the same lock that `UnitService.Owned` takes for the final pass. An earlier park leaves the simulated set before the pass takes its snapshot. `LatePark.cfg` reproduces an empty park overwriting the final save. |
 | `sentEpoch`, the `ResendAtNewEpoch` branch of `Send` | `FinalSave.Epoch`; `FinalUnitStep.Decide` (`Shared/Cluster/FinalUnitStep.cs`) answers `Resend` in `FinalPass` and `FinalSavesWritten`, which send the state again once the send still out is answered |
@@ -91,3 +92,7 @@ Models/check.sh UnitSaves --all      # with ValidatedLarge
 
 `Validated.cfg` reaches 63,425 distinct states, `ValidatedLarge.cfg` 1,840,694 (6 s), `GrantLost.cfg`
 9,793 (fewer than with the fence alone since SE-2943: one save per unit at a time).
+
+### Last grid removed just before shutdown
+
+`FinalEnd.tla` models a single unit with a save at its current epoch. `Delete` removes its last held grid before `Close` stops the regular unit pass. `FinalPass` waits for `Resume`, takes and closes a live grid in `Capture`, or submits an end-only regroup in `End`. The Registry accepts that end from the Closed owner at its current epoch. The row then no longer blocks `Empty`. The old behavior (`AllowEnd = FALSE`) leaves a saved row that can neither end nor receive a final save. The GhostFlip model covers the regroup's ownership checks.

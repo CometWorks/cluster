@@ -1,0 +1,205 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Sandbox.Common.ObjectBuilders;
+using Sandbox.Engine.Multiplayer;
+using Sandbox.Game.Entities;
+using Sandbox.Game.World;
+using SpaceEngineers.Game.Entities.Blocks.SafeZone;
+using VRage;
+using VRage.Network;
+using VRageMath;
+
+namespace ClusterPlugin;
+
+/// <summary>The owner's block alone pays upkeep. Other nodes enforce its settings with local, unsaved zones.</summary>
+internal static class BlockZoneReplicas
+{
+    internal sealed record Image(
+        long Block,
+        long Epoch,
+        double X,
+        double Y,
+        double Z,
+        double Radius,
+        string Xml
+    );
+
+    private sealed record Copy(MySafeZone Entity, Image Source);
+
+    private static readonly Dictionary<long, Copy> Copies = new();
+    private static readonly Dictionary<long, (string Settings, Image Image)> Published = new();
+    private static volatile Image[] received = Array.Empty<Image>();
+    private static Image[] applied;
+    private static double nextCheck;
+    internal static volatile bool Changed;
+
+    internal static void Install()
+    {
+        // The publicized server assembly exposes the events and their backing fields under the same names.
+        var zones = typeof(MySessionComponentSafeZones);
+        zones.GetEvent("OnAddSafeZone").AddEventHandler(null, (EventHandler)ZoneChanged);
+        zones.GetEvent("OnRemoveSafeZone").AddEventHandler(null, (EventHandler)ZoneChanged);
+        zones.GetEvent("OnSafeZoneUpdated").AddEventHandler(null, (Action<MySafeZone>)Updated);
+    }
+
+    private static void ZoneChanged(object sender, EventArgs args) => Updated(sender as MySafeZone);
+
+    private static void Updated(MySafeZone zone)
+    {
+        if (zone != null && zone.SafeZoneBlockId != 0 && zone.Save)
+            Changed = true;
+    }
+
+    internal static Image[] Capture()
+    {
+        var images = new List<Image>();
+        var active = new HashSet<long>();
+        foreach (MySafeZone zone in MySessionComponentSafeZones.SafeZones)
+        {
+            if (
+                !zone.Enabled
+                || zone.MarkedForClose
+                || zone.SafeZoneBlockId == 0
+                || !MyEntities.TryGetEntityById(
+                    zone.SafeZoneBlockId,
+                    out MySafeZoneBlock block,
+                    false
+                )
+                || block.m_safeZoneManager?.SafeZoneEntityId != zone.EntityId
+                || GhostGrids.IsGhost(block.CubeGrid)
+            )
+                continue;
+            var state = UnitService.StateOf(UnitService.UnitOf(block.CubeGrid.EntityId));
+            if (state.Role != UnitNodeState.Sim)
+                continue;
+            BoundingSphereD sphere = zone.PositionComp.WorldVolume;
+            try
+            {
+                var builder = (MyObjectBuilder_SafeZone)zone.GetObjectBuilder();
+                string settings = BlockSafeZones.Settings(builder);
+                if (
+                    !Published.TryGetValue(zone.EntityId, out var previous)
+                    || previous.Settings != settings
+                    || previous.Image.Epoch != state.Epoch
+                    || previous.Image.Block != block.EntityId
+                    || previous.Image.X != sphere.Center.X
+                    || previous.Image.Y != sphere.Center.Y
+                    || previous.Image.Z != sphere.Center.Z
+                )
+                    Published[zone.EntityId] = (
+                        settings,
+                        new Image(
+                            block.EntityId,
+                            state.Epoch,
+                            sphere.Center.X,
+                            sphere.Center.Y,
+                            sphere.Center.Z,
+                            sphere.Radius,
+                            AdminSafeZones.ToXml(builder)
+                        )
+                    );
+                images.Add(Published[zone.EntityId].Image);
+                active.Add(zone.EntityId);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(
+                    $"[ClusterPlugin] safe zone capture of block {block.EntityId} failed: {error.Message}"
+                );
+            }
+        }
+        if (Published.Count != images.Count)
+        {
+            foreach (long id in Published.Keys.Where(id => !active.Contains(id)).ToArray())
+                Published.Remove(id);
+        }
+        return images.ToArray();
+    }
+
+    internal static void Receive(IEnumerable<Image> images) =>
+        received = images
+            .GroupBy(image => image.Block)
+            .Select(g => g.OrderByDescending(x => x.Epoch).First())
+            .ToArray();
+
+    internal static void Forget(long block)
+    {
+        if (Copies.Remove(block, out var copy) && !copy.Entity.MarkedForClose)
+            copy.Entity.Close();
+    }
+
+    internal static void Update()
+    {
+        Image[] current = received;
+        double now = ClusterRuntime.LocalMilliseconds;
+        if (current == applied && now < nextCheck)
+            return;
+        nextCheck = now + 500;
+        applied = current;
+        if (current.Length == 0 && Copies.Count == 0)
+            return;
+        var keep = new HashSet<long>();
+        foreach (Image image in current)
+        {
+            if (
+                MyEntities.TryGetEntityById(image.Block, out MySafeZoneBlock local, false)
+                && !GhostGrids.IsGhost(local.CubeGrid)
+            )
+                continue;
+            if (
+                !GhostGrids.NearZone(
+                    new BoundingSphereD(new Vector3D(image.X, image.Y, image.Z), image.Radius)
+                )
+            )
+                continue;
+            try
+            {
+                Copies.TryGetValue(image.Block, out var copy);
+                if (copy != null && copy.Source == image && !copy.Entity.MarkedForClose)
+                {
+                    keep.Add(image.Block);
+                    continue;
+                }
+                var builder = AdminSafeZones.FromXml(image.Xml);
+                if (
+                    builder.SafeZoneBlockId != image.Block
+                    || !builder.Enabled
+                    || builder.PositionAndOrientation == null
+                )
+                    continue;
+
+                // A shadow may use the owner's real zone id before promotion. Its teardown must never remove the copy.
+                if (copy == null || copy.Entity.MarkedForClose)
+                {
+                    builder.EntityId = MyEntityIdentifier.AllocateId();
+                    var entity = (MySafeZone)
+                        MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false);
+                    entity.Save = false;
+                    Copies[image.Block] = new Copy(entity, image);
+                }
+                else
+                {
+                    builder.EntityId = copy.Entity.EntityId;
+                    // The owner already accepted the edit. The vanilla request path can silently reject it
+                    // against a zone that is still leaving this node, or write settings into a shadow.
+                    copy.Entity.InitInternal(builder);
+                    MyMultiplayer.RaiseStaticEvent(
+                        (IMyEventOwner x) => MySessionComponentSafeZones.UpdateSafeZone_Broadcast,
+                        builder
+                    );
+                    Copies[image.Block] = new Copy(copy.Entity, image);
+                }
+                keep.Add(image.Block);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(
+                    $"[ClusterPlugin] safe zone replica of block {image.Block} failed: {error.Message}"
+                );
+            }
+        }
+        foreach (long block in Copies.Keys.Where(block => !keep.Contains(block)).ToArray())
+            Forget(block);
+    }
+}

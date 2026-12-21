@@ -24,7 +24,7 @@ fork: `NoFork`)? And does the session, and the Registry's row, end up where the 
 | `alive` | node processes that are up |
 | `carrier` | the carrier unit: owner (a node or `Offline`), grant target, stopped past T |
 | `body` | where the body is: a node, `Transit` (in the carrier's final state, between T and the start), `Saved` (in an offline carrier's save), `Kept` (only in the Registry's save of the body alone, its node lost) or `Gone` (dead) |
-| `mode` | seated or standing on the carrier (rides its flips), or alone (stays on its node; `Hop` moves it to the carrier's node when placement leaves the carrier elsewhere) |
+| `mode` | `CharacterUnits.Bodies` and `AtStop` count only a `MyCockpit.Pilot` as seated. At stop the source releases remote controls before the grids become ghosts. The operator stays on the unit carrying the body. The body can be seated or standing on the carrier (rides its flips), or alone (stays on its node; `Hop` moves it to the carrier's node when placement leaves the carrier elsewhere) |
 | `moves` | counts the body's moves, death and respawn |
 | `online`, `session`, `left` | the client is connected, the node its session is on, `moves` when its last session ended |
 | `sent` | a node stopped the carrier with this body aboard and still holds the session |

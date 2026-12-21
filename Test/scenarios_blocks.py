@@ -1126,7 +1126,6 @@ def _block_zone_checks(bench, fixtures: Fixtures, block: int, settings: dict | N
         found = _poll(lambda: (lambda z: z if len(z[holder]) == 1 else None)(zones()), 30, 2) or zones()
         bench.record(f"zones-{leg}", found)
         here = found[holder]
-        elsewhere = {name: rows for name, rows in found.items() if name != holder and rows}
         if bench.check(f"{leg}: exactly one safe zone of the block on its node {holder}", len(here) == 1, json.dumps(found)):
             zone = {key: here[0][key] for key in ("entityId", "enabled", "radius", "allowed", "access")}
             if "zone" not in reference:
@@ -1135,7 +1134,44 @@ def _block_zone_checks(bench, fixtures: Fixtures, block: int, settings: dict | N
                             json.dumps(zone))
             bench.check(f"{leg}: the zone kept its entity id and settings", zone == reference["zone"],
                         f"{zone} != {reference['zone']}")
-        bench.check(f"{leg}: no safe zone of the block left on another node", not elsewhere, json.dumps(elsewhere))
+        if here and settings:
+            other = _other_regular(bench, holder)
+            center = ",".join(str(x) for x in here[0]["position"])
+            bench.cluster.handover_config({"ghost.testViewerAt": center})
+            try:
+
+                def protected():
+                    rows = zones()[other]
+                    if len(rows) == 1 and rows[0]["enabled"]:
+                        return rows[0]
+                    return None
+
+                replica = _poll(protected, 15, 0.25)
+                bench.record(f"replica-{leg}", replica or {})
+                bench.check(
+                    f"{leg}: the remote viewer gets a separate zone with the same protection",
+                    bool(replica)
+                    and replica["entityId"] != here[0]["entityId"]
+                    and not replica["shooting"]
+                    and replica["drilling"]
+                    and all(
+                        replica[k] == here[0][k]
+                        for k in ("enabled", "allowed", "access", "radius", "position")
+                    ),
+                    json.dumps(replica),
+                )
+            finally:
+                bench.cluster.handover_config({"ghost.testViewerAt": None})
+        bench.check(
+            f"{leg}: no stale owner zone on another node",
+            all(
+                row["entityId"] != reference["zone"]["entityId"]
+                for n, rows in found.items()
+                if n != holder
+                for row in rows
+            ),
+            json.dumps(found),
+        )
         state = fixtures.snapshot()["SafeZoneBlock"]
         facts = (state.get("block") or {}).get("facts") or {}
         bench.check(f"{leg}: the block points at a zone that exists on its node",
@@ -1191,11 +1227,54 @@ def p3_blk_05(bench) -> None:
                        for name in _regular_nodes(bench) for line in _lines(bench, name, DRIFT_LINE)})
 
     bench.check("no settings drift was logged through the journey", not drift(), "; ".join(drift())[:600])
-    bench.cluster.node(holder, f"/block-test-safezone-tamper?block={block}", "POST")
-    logged = _poll(lambda: drift() or None, 30, 2) or []
-    bench.record("drift-lines", logged)
-    bench.check("a settings change no player made is logged as drift, once, naming the field",
-                len(logged) == 1 and f"block={block}" in logged[0] and "actions:" in logged[0], "; ".join(logged)[:600])
+    other = _other_regular(bench, holder)
+
+    def copies(node):
+        return [
+            row
+            for row in bench.cluster.node(node, "/block-test-safezones")["zones"]
+            if row["block"] == block
+        ]
+
+    # The deliberate overlap blocks vanilla activation as well as settings reapplication.
+    active = bench.cluster.node(
+        holder, f"/block-test-safezone-enable?block={block}", "POST"
+    )
+    _require(
+        bench,
+        "the owner enabled the recreated zone after the overlap cleared",
+        active["enabled"],
+        json.dumps(active),
+    )
+    center = ",".join(str(x) for x in copies(holder)[0]["position"])
+    bench.cluster.handover_config({"ghost.testViewerAt": center})
+    try:
+        _require(
+            bench,
+            "a nearby viewer cannot shoot",
+            _poll(lambda: any(not r["shooting"] for r in copies(other)), 15, 0.25),
+        )
+        bench.cluster.node(holder, f"/block-test-safezone-tamper?block={block}", "POST")
+        bench.check(
+            "the owner allowing shooting reaches the viewer",
+            bool(_poll(lambda: any(r["shooting"] for r in copies(other)), 15, 0.25)),
+        )
+        logged = _poll(lambda: drift() or None, 30, 2) or []
+        bench.record("drift-lines", logged)
+        bench.check(
+            "a settings change no player made is logged as drift, once, naming the field",
+            len(logged) == 1
+            and f"block={block}" in logged[0]
+            and "actions:" in logged[0],
+            "; ".join(logged)[:600],
+        )
+        bench.cluster.node(holder, f"/block-test-safezone-off?block={block}", "POST")
+        bench.check(
+            "switching the block off removes both zones",
+            bool(_poll(lambda: not copies(holder) and not copies(other), 15, 0.25)),
+        )
+    finally:
+        bench.cluster.handover_config({"ghost.testViewerAt": None})
     bench.exercised(results=fixtures.results)
 
 
@@ -1600,7 +1679,12 @@ def p3_blk_09_race(bench) -> None:
     """#1273 (race F31): A's Set answered late, B's Remove, A's retry - the zone stays removed, and a new
     operation id per attempt (the known positive inside the section) brings it back."""
     from scenarios_ext import assert_node_sections
-    assert_node_sections(bench, "a retried change keeps its operation id; the ledger replays it", "admin-safezone-retry")
+    assert_node_sections(
+        bench,
+        "zone reports retain every block and retries keep their operation id",
+        "block-zone-report",
+        "admin-safezone-retry",
+    )
 
 
 SCENARIOS_BLOCKS = {
