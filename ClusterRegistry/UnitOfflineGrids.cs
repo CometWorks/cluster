@@ -136,6 +136,42 @@ internal sealed partial class GatewayRegistry
             return true;
         }
     }
+
+    /// <summary>The converter's (UnitConverter.cs) rows by grid: the offline partitions' from the freeze, and those of
+    /// the units' lists that hold for their newest save. Read before apply changes any save.</summary>
+    private static Dictionary<long, OfflineGrid> KnownGridRows(RegistryState state)
+    {
+        var known = new Dictionary<long, OfflineGrid>();
+        foreach (UnitGridRows rows in state.UnitGridRows.Values)
+            if (state.UnitSaves.GetValueOrDefault(rows.Unit)?.Stamp == rows.Stamp)
+                foreach (OfflineGrid grid in rows.Grids)
+                    known[grid.Id] = grid;
+        foreach (OfflinePartition row in state.OfflinePartitions.Values)
+        foreach (OfflineGrid grid in row.Grids ?? [])
+            known[grid.Id] = grid;
+        return known;
+    }
+
+    /// <summary>The converter: a unit's list for its new save when every grid of it is known, else none, so the nodes'
+    /// backfill reads the whole unit (it skips a unit with a list). Returns 1 when listed.</summary>
+    private static int ListUnitGrids(
+        RegistryState state,
+        long unit,
+        long stamp,
+        long[] grids,
+        Dictionary<long, OfflineGrid> known
+    )
+    {
+        if (!grids.All(known.ContainsKey))
+            return 0;
+        state.UnitGridRows[unit] = new UnitGridRows
+        {
+            Unit = unit,
+            Stamp = stamp,
+            Grids = [.. grids.Select(id => known[id])],
+        };
+        return 1;
+    }
 }
 
 internal sealed partial class DirectGateway

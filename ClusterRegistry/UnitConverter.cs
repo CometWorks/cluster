@@ -403,11 +403,14 @@ internal sealed partial class GatewayRegistry
                             entry
                         );
         }
+        // SE-2945: the grid lists of the units, from these rows and the format 1 units' lists, before a save changes.
+        Dictionary<long, OfflineGrid> known = KnownGridRows(state);
 
         long added = 0,
             replaced = 0,
             withProfiles = 0,
-            ledgersKnown = 0;
+            ledgersKnown = 0,
+            listed = 0;
         long wall = DateTime.UtcNow.Ticks;
         var ledgers = new List<ConvertedLedger>();
         foreach (string line in File.ReadLines(Path.Combine(output, "units.jsonl")))
@@ -445,6 +448,7 @@ internal sealed partial class GatewayRegistry
                     AtRest = unit.AtRest,
                     Static = unit.Static,
                 };
+                listed += ListUnitGrids(state, unit.Unit, old.Stamp + 1, unit.Grids, known);
                 row.Sphere ??= unit.Sphere;
                 // SE-2943: the extended unit's boxes cover the grids it took.
                 row.Box = unit.Box;
@@ -491,6 +495,7 @@ internal sealed partial class GatewayRegistry
                 AtRest = unit.AtRest,
                 Static = unit.Static,
             };
+            listed += ListUnitGrids(state, unit.Unit, wall, unit.Grids, known);
             if (unit.Profiles != null)
                 withProfiles++;
             if (unit.Grids.Length != 0)
@@ -554,7 +559,7 @@ internal sealed partial class GatewayRegistry
         store.Checkpoint();
         Console.WriteLine(
             $"applied (unit format {from} -> 2): {added} offline units added ({withProfiles} with offline profiles, "
-                + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, {parked} owned units parked, {boxed}/{state.Units.Count} units with grid boxes, "
+                + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, {listed}/{added + replaced} with grid lists, {parked} owned units parked, {boxed}/{state.Units.Count} units with grid boxes, "
                 + $"{characters.Length} bodies, {rows} character rows of {clients} clients ({state.CharacterSaves.Count} bodies alone; {unclaimed} bodies no client names), {homes} character homes cleared, {partitions} partition rows removed, "
                 + $"{archived} partition saves archived, unit.placement on, partitions.enabled false"
         );

@@ -245,3 +245,153 @@ internal static partial class SelfTest
         }
     }
 }
+
+internal static partial class SelfTest
+{
+    /// <summary>
+    /// SE-2945: <c>--convert-units apply</c> writes the grid list of every unit whose grids it knows, so a converted
+    /// world lists its parked ships at once instead of after the nodes' backfill (one unit per node every 10 s, hours
+    /// for a big world). It knows the grids of the offline partitions (their rows at the freeze) and those a format 1
+    /// unit's list held; a unit with a grid it doesn't know gets none and stays missing for the backfill.
+    /// </summary>
+    private static void TestConvertedUnitGridLists()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("convert-unit-grid-lists: " + what);
+        }
+        string root = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
+        TextWriter console = Console.Out;
+        try
+        {
+            Console.SetOut(TextWriter.Null);
+            string registry = Path.Combine(root, "registry");
+            string output = Path.Combine(root, "out");
+            Directory.CreateDirectory(output);
+            new GatewayRegistry(registry, Admission).Dispose();
+            GatewayRegistry.WriteConvertSource(registry);
+            File.WriteAllText(
+                Path.Combine(output, "result.json"),
+                """{"DryRun":false,"Format":2,"Problems":[],"Saves":[{"Id":"1:1:1","Partition":1,"Entities":3},{"Id":"2:1:1","Partition":2,"Entities":1}]}"""
+            );
+            string body = Convert.ToBase64String("body"u8.ToArray());
+            File.WriteAllLines(
+                Path.Combine(output, "units.jsonl"),
+                [
+                    // Both grids from the offline partition: listed.
+                    $$"""{"Unit":101,"Partition":1,"Grids":[101,102],"Members":[101,102],"Entities":2,"Sphere":[0,0,0,50],"Body":"{{body}}"}""",
+                    // One grid of the online partition 2, whose grids no row knows: left to the backfill.
+                    $$"""{"Unit":103,"Partition":1,"Grids":[103,201],"Members":[103,201],"Entities":2,"Sphere":[900,0,0,50],"Body":"{{body}}"}""",
+                    // The format 1 unit took loose ore: a newer save, its grid known from its list.
+                    $$"""{"Unit":300,"Partition":0,"Replace":true,"Grids":[300],"Members":[300,9001],"Entities":2,"Sphere":[5000,0,0,50],"Body":"{{body}}"}""",
+                ]
+            );
+            File.WriteAllText(Path.Combine(output, "characters.jsonl"), "");
+            Check(GatewayRegistry.ConvertUnits(["apply", registry, output]) == 0, "apply succeeds");
+            using var converted = new GatewayRegistry(registry, Admission);
+            OfflineUnitGridsAnswer answer = converted.OfflineUnitGrids(null);
+            string seen = System.Text.Json.JsonSerializer.Serialize(answer);
+            Check(
+                answer
+                    .Grids.Select(row => (row.Unit, row.Grid.Id))
+                    .SequenceEqual([(101, 101), (101, 102), (300, 300)]),
+                "the units whose grids are known list them, each naming its unit: " + seen
+            );
+            Check(
+                answer.Grids[0].Grid.Name == "Base"
+                    && answer.Grids[0].Grid.Owners.SequenceEqual([1000L])
+                    && answer.Grids[0].Grid.MassKg == 2500.5
+                    && answer.Grids[2].Grid.Name == "Old",
+                "a listed grid keeps the row it came from: " + seen
+            );
+            Check(answer.Unknown == 1, "only the unit with an unknown grid is unknown: " + seen);
+            Check(
+                converted.OfflineUnitGridsMissing(0, 10) is [{ Unit: 103 }],
+                "and only it is missing for the backfill"
+            );
+        }
+        finally
+        {
+            Console.SetOut(console);
+            Directory.Delete(root, true);
+        }
+    }
+}
+
+internal sealed partial class GatewayRegistry
+{
+    /// <summary>Self-test: a stopped registry in unit format 1 for <c>--convert-units apply</c>. Partition 1 is offline,
+    /// its row knows grids 101, 102 and 103; partition 2 was online at the clean stop. Unit 300 is a parked format 1
+    /// unit whose list a node reported for its save.</summary>
+    internal static void WriteConvertSource(string directory)
+    {
+        using var store = new RegistryStore(directory, typeof(RegistryState));
+        RegistryState state = store.Load<RegistryState>();
+        store.Attach(state);
+        SaveRegistration Save(ulong partition) =>
+            new(
+                new SaveId(partition, 1, 1),
+                "one",
+                1,
+                SaveKind.Periodic,
+                10,
+                "",
+                0,
+                ["one"],
+                DateTimeOffset.UnixEpoch
+            )
+            {
+                Entities = 1,
+            };
+        state.Saves["1:1:1"] = Save(1);
+        state.Saves["2:1:1"] = Save(2);
+        static OfflineGrid Grid(long id, string name, long owner) =>
+            new(id, name, true, true, 4, id, 0, 0, [owner]);
+        state.OfflinePartitions[1] = new OfflinePartition
+        {
+            Partition = 1,
+            Save = new SaveId(1, 1, 1),
+            Members = [101, 102, 103],
+            Grids =
+            [
+                Grid(101, "Base", 1000) with
+                {
+                    MassKg = 2500.5,
+                },
+                Grid(102, "Ship", 2000),
+                Grid(103, "Rover", 2000),
+            ],
+        };
+        state.Units[300] = new UnitRow
+        {
+            Unit = 300,
+            Owner = OfflineOwner,
+            Previous = OfflineOwner,
+            Epoch = 1,
+            Next = 2,
+            Offline = true,
+        };
+        state.UnitSaves[300] = new UnitSave
+        {
+            Unit = 300,
+            Epoch = 1,
+            Stamp = 5,
+            Grids = 1,
+            Body = "Ym9keQ==",
+        };
+        state.UnitGridRows[300] = new UnitGridRows
+        {
+            Unit = 300,
+            Stamp = 5,
+            Grids = [Grid(300, "Old", 3000)],
+        };
+        state.UnitFormat = 1;
+        state.CleanShutdown = new ShutdownMarker(
+            DateTimeOffset.UnixEpoch,
+            [new SaveId(2, 1, 1)],
+            []
+        );
+        store.Write(state);
+    }
+}

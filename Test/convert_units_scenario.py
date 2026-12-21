@@ -34,6 +34,10 @@ to-units`` (a dry run first, then the real one) and ``--convert-units apply``. C
 - the cluster starts on it warm (the stop marker names every unit), every station and the lounge are offline unit
   rows, no node holds them, and a load names node-2, which builds both grids of the rotor station and runs its
   programmable block on from the count it stopped with.
+- SE-2945: node-2's partitions go offline before the stop, so their grids have offline rows. Apply writes the grid list
+  of every unit whose grids those rows or a format 1 unit's list know, and only of those (the rotor station's partition
+  was online: its unit is left to the nodes' backfill). The lists are in registry.db before the cluster starts, so no
+  backfill wrote them, and the started Registry serves them;
 - SE-2945, on units alone: a lobby station made from a blueprint is placed alone in a unit of its own and confirmed,
   then moved to another site and confirmed again, in the same unit, with no partition in the logs.
 
@@ -56,6 +60,7 @@ from datetime import datetime, timezone
 
 import bench as bench_module
 from cluster import wait_until
+from scenarios_offline import _put_config
 from unit_lifecycle_scenario import LOBBY_BLUEPRINT
 
 N1, N2 = "node-1", "node-2"
@@ -243,6 +248,37 @@ def registry_counts(registry) -> dict:
         db.close()
 
 
+def grid_lists(registry) -> tuple[dict, dict, dict]:
+    """SE-2945: the offline partitions' grid ids, the units' grid lists and their saves' stamps."""
+    db = sqlite3.connect(f"file:{registry / 'registry.db'}?mode=ro", uri=True)
+    try:
+        found = db.execute("select v from state where k='OfflinePartitions'").fetchone()
+        offline = {
+            int(k): [g["id"] for g in (row.get("Grids") or [])]
+            for k, row in (json.loads(found[0]) if found else {}).items()
+        }
+        lists = {
+            int(k): json.loads(v)
+            for k, v in db.execute("select k, v from UnitGridRows").fetchall()
+        }
+        stamps = {
+            int(k): json.loads(v)["Stamp"]
+            for k, v in db.execute("select k, v from UnitSaves").fetchall()
+        }
+        return offline, lists, stamps
+    finally:
+        db.close()
+
+
+def current_lists(lists: dict, stamps: dict) -> dict[int, list[int]]:
+    """The grid ids of the lists that hold for their unit's newest save."""
+    return {
+        unit: sorted(g["id"] for g in row["Grids"])
+        for unit, row in lists.items()
+        if stamps.get(unit) == row["Stamp"]
+    }
+
+
 def stamp_format_1(registry) -> None:
     """The first converter's stamp, on a world whose only unit was made at runtime."""
     db = sqlite3.connect(registry / "registry.db")
@@ -308,6 +344,8 @@ def scenario(bench) -> None:
     bench.start_cluster()
     # A world from before SE-2939: grids stay in their partitions unless made units below.
     bench.cluster.handover_config({"unit.lifecycle": "false"})
+    # SE-2945: node-1's partitions stay online to the stop, so their units get no grid list from the converter.
+    _put_config(bench, N1, {"offline.enabled": "false"})
     rotor = spawn(bench, N1, 20000.0, rotor=True)
     plain = spawn(bench, N2, 40000.0, rotor=False)
     lounge = node(bench, N1, "/rich-test-spawn?kind=lounge&x=24000&y=0&z=0", "POST")[
@@ -367,6 +405,18 @@ def scenario(bench) -> None:
             "landed": landed,
             "apart": apart,
         },
+    )
+    # SE-2945: node-2's partitions go offline, their grids in the offers: the converter lists their units.
+    _put_config(
+        bench, N2, {"offline.graceSeconds": "0", "offline.minOnlineSeconds": "0"}
+    )
+    wait_until(
+        lambda: any(
+            r["grid"]["id"] == plain
+            for r in bench.cluster.get("/registry/partitions/offline/grids")["grids"]
+        ),
+        240,
+        "the plain station's partition goes offline",
     )
     time.sleep(3)
     before = runs(station(bench, N1, rotor))
@@ -514,6 +564,11 @@ def scenario(bench) -> None:
         and len(units[old]["members"]) == 2,
         json.dumps(units.get(old, {}).get("members")),
     )
+    offline_grids, old_lists, old_stamps = grid_lists(registry)
+    known = {g for grids in offline_grids.values() for g in grids} | {
+        g for grids in current_lists(old_lists, old_stamps).values() for g in grids
+    }
+    listable = {u for u, line in units.items() if set(line["grids"]) <= known}
     done = tool(
         bench,
         ["--convert-units", "apply", str(registry), str(work / "out")],
@@ -521,6 +576,29 @@ def scenario(bench) -> None:
     )
     bench.check(
         "apply", done.returncode == 0, done.stdout.strip() + done.stderr.strip()
+    )
+    _, new_lists, new_stamps = grid_lists(registry)
+    lists = current_lists(new_lists, new_stamps)
+    printed = re.search(r"(\d+)/(\d+) with grid lists", done.stdout)
+    bench.check(
+        "SE-2945: apply writes the grid list of every unit whose grids the offline rows or a format 1 list know, and of"
+        " no other unit; the plain station's is among them, the rotor station's (online partition) is not",
+        plain in listable
+        and rotor not in listable
+        and all(lists.get(u) == sorted(units[u]["grids"]) for u in listable)
+        and not any(u in lists for u in set(units) - listable)
+        and printed is not None
+        and int(printed[1]) == len(listable)
+        and int(printed[2]) == len(units),
+        json.dumps(
+            {
+                "offlinePartitions": len(offline_grids),
+                "listable": sorted(listable),
+                "listed": sorted(u for u in lists if u in units),
+                "unlisted": sorted(set(units) - listable),
+                "printed": printed[0] if printed else None,
+            }
+        ),
     )
     bench.check(
         "the unit simulated at the stop is parked",
@@ -671,6 +749,27 @@ def scenario(bench) -> None:
 
     bench.cluster.start()
     bench.cluster.wait_ready(serving=True)
+    # The converter's lists, served at once: a node's backfill posts no list for a unit that has one.
+    served = bench.cluster.get("/registry/units/offline/grids")
+    by_unit: dict[int, list[int]] = {}
+    for r in served["grids"]:
+        by_unit.setdefault(r["unit"], []).append(r["grid"]["id"])
+    offline_units = [
+        r["Unit"] for r in bench.cluster.get("/registry/units") if r["Offline"]
+    ]
+    bench.check(
+        "SE-2945: the started Registry lists every grid of the converted units with lists, each naming its unit; the"
+        " others are counted unknown",
+        all(sorted(by_unit.get(u, [])) == sorted(units[u]["grids"]) for u in listable)
+        and served["unknown"] <= len(offline_units) - len(listable),
+        json.dumps(
+            {
+                "unknown": served["unknown"],
+                "offlineUnits": len(offline_units),
+                "listed": {u: by_unit.get(u) for u in sorted(listable)},
+            }
+        ),
+    )
     lifecycle = bench.cluster.get("/registry/status").get("lifecycle") or {}
     named = {
         u["Unit"] for u in (lifecycle.get("LastShutdown") or {}).get("Units") or []

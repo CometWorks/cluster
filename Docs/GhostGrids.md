@@ -533,7 +533,10 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
 - `apply` adds the units as offline rows with their auto-saves and profiles, with the respawn points the offline
   partitions captured and the boxes and rest flags placement pairs resting units by (`Box`, `GridBoxes`, `AtRest`,
   `Static`; a format 1 unit gets them too), and writes each grid unit's ledger (block-limit usage, safe zones, antennas, grid spheres) from
-  what the offline rows knew of its grids. The character unit rows are written anew, for every client with a
+  what the offline rows knew of its grids. It also writes the grid list of each unit it adds or extends (SE-2945, see
+  "Units only") when the offline rows or the format 1 unit's list know every grid of it, so the parked ships are listed
+  at once; a unit with a grid of a partition that was online at the stop gets none, and the nodes' backfill reads it
+  from its save. The character unit rows are written anew, for every client with a
   character home or a row a running build reported (that one names the newer body): a client whose body was found
   gets a row whose carrier is the unit the body sits in or stands on, and a body alone gets carrier 0 and its builder
   in `CharacterSaves`. Since SE-2940 no partition holds a body, so the plan also hands to-units the bodies alone the

@@ -576,6 +576,7 @@ internal static partial class SelfTest
         ("partition-at", TestPartitionAt),
         ("admin-units", TestAdminUnits),
         ("unit-offline-grids", TestUnitOfflineGrids),
+        ("convert-unit-grid-lists", TestConvertedUnitGridLists),
         ("partition-cost-bridge", TestPartitionCostBridge),
         ("offline-grids", TestOfflineGrids),
         ("drain-offline", TestDrainOffline),
