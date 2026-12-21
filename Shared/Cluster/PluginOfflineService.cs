@@ -9,7 +9,8 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-903: plugins keeping partitions online (PluginSdk <c>RegisterOfflineBlocker</c>). Asked from
 /// <see cref="PartitionPersistence.OfflineMemberBlocker"/> on the game thread, per member of every partition the
-/// node might take offline. Nothing here outlives the process or follows a partition: each node asks the
+/// node might take offline. SE-2945: and once a second per grid of every unit this node simulates
+/// (<c>GhostGrids.UnitBlocker</c>); the unit's place carries the reason, and placement keeps a blocked unit loaded. Nothing here outlives the process or follows a partition: each node asks the
 /// blockers of its own plugins, which know their jobs.
 /// </summary>
 internal static class PluginOfflineService

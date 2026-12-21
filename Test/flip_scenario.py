@@ -48,6 +48,8 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    previewed site alone in its unit, confirmed by the unit's next save; the lobby reads unit, owner
                    node-1 and the landing at the medical room. Unloaded by hand, the lobby unit is loaded again within
                    seconds; node-1 killed, the lobby goes to node-2 and stays there
+  placement-blocked SE-2945: a plugin's offline blocker (PluginSdk RegisterOfflineBlocker) on the owner keeps the idle
+                   unit loaded with no player near; released, the unit unloads
   placement-idle   SE-2881: with unit.placement on and no player anywhere, the Gateway unloads the unit after
                    unit.idleSeconds (5 s here); run it last, it unloads every unit of the run
 
@@ -89,6 +91,7 @@ CASES = [
     "offline-refused",
     "kill-parked",
     "placement-pin",
+    "placement-blocked",
     "lobby-move",
     "keep-entity",
     "shadow-storm",
@@ -1038,6 +1041,40 @@ def case_placement_idle(bench, case: Case) -> None:
             json.dumps(states),
         )
     finally:
+        bench.cluster.handover_config(
+            {"unit.placement": None, "unit.idleSeconds": None}
+        )
+
+
+def case_placement_blocked(bench, case: Case) -> None:
+    """SE-2945: the owner's plugin blocks the station's grid; placement keeps the idle unit loaded until the blocker
+    lets go, then unloads it."""
+    owner = row(bench, case.grid)["Owner"]["Node"]
+    node(bench, owner, f"/plugin-offline?register=1&block={case.grid}")
+    bench.cluster.handover_config({"unit.placement": "true", "unit.idleSeconds": "5"})
+    try:
+        time.sleep(25)
+        r = row(bench, case.grid)
+        case.check(
+            "the blocked unit stays loaded on its owner past unit.idleSeconds",
+            not r["Offline"] and r["Owner"]["Node"] == owner and r["Grant"] is None,
+            json.dumps(r),
+        )
+        answer = node(bench, owner, "/plugin-offline")
+        case.check(
+            "the owner asked its plugin's blocker on the game thread",
+            answer["asked"] > 0 and not answer["offThread"],
+            json.dumps(answer),
+        )
+        node(bench, owner, f"/plugin-offline?unblock={case.grid}")
+        wait_until(
+            lambda: row(bench, case.grid)["Offline"],
+            120,
+            "placement-blocked: released, the idle unit unloads",
+        )
+        case.check("released, the idle unit unloads", True)
+    finally:
+        node(bench, owner, f"/plugin-offline?unblock={case.grid}&unregister=1")
         bench.cluster.handover_config(
             {"unit.placement": None, "unit.idleSeconds": None}
         )
