@@ -9,7 +9,7 @@ The main host (region ``home``) runs the Gateway, the Registry, the World Author
 host (region ``far``) runs the region relay and two regular nodes.
 
 Setup. The fixture world starts in partitions, as every scenario's does. Client 1 sits in the fixture ship's cockpit,
-client 2 stands 3 km away; both log off, the cluster stops cleanly, and the offline converter (Docs/GhostGrids.md
+client 2 stands 3 km away; both log off, the cluster stops cleanly (unit.lifecycle on throughout), and the offline converter (Docs/GhostGrids.md
 "Converting a world") turns the world into units with ``partitions.enabled`` false and ``unit.placement`` on. The
 cluster starts again on it. The region tier's confirm and dwell (120 s and 600 s in ``CostModel.Deployed()``) are cut
 to seconds through ``POST /balance/cost-model``.
@@ -30,7 +30,7 @@ Cases, in this order, each ending with a ``CASE <name>: PASS|FAIL`` line:
 Every case, and the run's end, counts the ``PARTITIONS OFF`` lines of the Gateway and every node: a run on units
 alone has none.
 
-Knobs: ``SE2943_CASES`` (default ``region,rotate,nodekill,linkcut``), ``SE2943_SHORT_CUT_S`` (default 30).
+Knobs: ``SE2943_CASES`` (default ``region,rotate,nodekill,linkcut``), ``SE2943_SHORT_CUT_S`` (default 30),\n``SE2943_CONVERTER_PACKAGE`` (a package folder whose Registry and MagnetarWorld convert the world; default the\ncluster's own).
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ import signal
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 from cluster import ClusterError, wait_until
 from scenarios_core import _enter_nearest_cockpit, _lines
@@ -64,6 +65,9 @@ CONFIG = {
     "flip.leadMs": "300",
     # Nothing unloads while the run goes on: a station without a player near would otherwise.
     "unit.idleSeconds": "3600",
+    # A join waits this long for a lost node's body alone before it falls back to the default backend. A body aboard
+    # a unit waits for the unit's next owner however long that takes (r8: at 10 s client 1 fell back to the home node,
+    # whose ghost player then force-reconnected it for 10 min).
     "character.lostNodeSeconds": "10",
     # A respawn at the ship's medical room holds the ship on the respawn node like a pin for 90 s: client 2 joins
     # without a body (the converter keeps no body alone of a logged-off player) and respawns aboard.
@@ -87,6 +91,7 @@ class Run:
         self.config = load()
         self.far_relay = multiregion.region_listen()
         self.ship = 0
+        self.alone_body = 0
         self.stations: list[int] = []
         self.timings: dict = {}
         self.cases: dict = {}
@@ -127,18 +132,20 @@ class Run:
         rows = _try(self.bench.cluster.node, node, "/units", timeout=10)
         return {r["unit"] for r in rows or [] if r.get("role") == "sim"}
 
-    def off_lines(self) -> dict[str, int]:
-        """PARTITIONS OFF lines per log of the run root (the Gateway's and every node's, the remote ones mirrored)."""
+    def off_lines(self, text: str = OFF) -> dict[str, int]:
+        """Lines holding ``text`` (PARTITIONS OFF by default) per log of the run root: the Gateway's and every
+        node's, the remote ones mirrored."""
         if self.bench.log_mirror is not None:
             self.bench.log_mirror.sync()
         counts: dict[str, int] = {}
         for path in sorted(self.bench.run_root.glob("*.log*")):
             name = path.name.split(".log")[0]
-            text = path.read_text(errors="replace")
-            counts[name] = counts.get(name, 0) + sum(OFF in line for line in text.splitlines())
+            content = path.read_text(errors="replace")
+            counts[name] = counts.get(name, 0) + sum(text in line for line in content.splitlines())
         for path in sorted(self.bench.run_root.glob("node-*-data/SpaceEngineersDedicated_*.log")):
             name = path.parent.name.removesuffix("-data") + " (game log)"
-            counts[name] = counts.get(name, 0) + sum(OFF in line for line in path.read_text(errors="replace").splitlines())
+            content = path.read_text(errors="replace")
+            counts[name] = counts.get(name, 0) + sum(text in line for line in content.splitlines())
         return counts
 
     def check_off(self, label: str) -> None:
@@ -178,7 +185,8 @@ class Run:
 
 
 def tool(bench, arguments: list[str], label: str) -> subprocess.CompletedProcess:
-    package = bench_module.HOST.package
+    # SE2943_CONVERTER_PACKAGE: the converter (Registry and MagnetarWorld) from another package than the cluster's.
+    package = Path(os.environ.get("SE2943_CONVERTER_PACKAGE") or bench_module.HOST.package)
     executable = {
         "registry": ["dotnet", str(package / "registry/ClusterRegistry.dll")],
         "world": ["dotnet", str(package / "tools/MagnetarWorld/MagnetarWorld.dll")],
@@ -194,8 +202,6 @@ def tool(bench, arguments: list[str], label: str) -> subprocess.CompletedProcess
 def setup(run: Run) -> bool:
     bench = run.bench
     bench.start_cluster()
-    # No unit before the conversion: the converter's plan wants every unit offline at the clean stop.
-    bench.cluster.handover_config({"unit.lifecycle": "false"})
     # The fixture stays on the home node: the converter reads the saves from this host's disk.
     bench.cluster.post("/automatic/pause")
     started = time.time()
@@ -208,6 +214,7 @@ def setup(run: Run) -> bool:
     here = next((n for n in ("node-1", *run.active(multiregion.MAIN_REGION))
                  if run.character(n, ALONE_CLIENT)), "node-1")
     body = run.character(here, ALONE_CLIENT)
+    run.alone_body = body
     bench.cluster.node(here, f"/test-position?entity={body}&relativeTo={body}&x=3000", "POST")
     time.sleep(15)  # the bodies' reports and character homes reach the Registry
     bench.record("setup-before-stop", {"cockpit": cockpit, "rows": (_try(bench.cluster.get, "/registry/character-units")
@@ -241,6 +248,9 @@ def setup(run: Run) -> bool:
     bench.record("convert-characters", [{k: v for k, v in c.items() if k != "Body"} for c in characters])
     bench.check("setup: the converter seated client 1 in its ship", counts.get("charactersSeated", 0) >= 1,
                 json.dumps(counts))
+    bench.check("setup: the converter kept client 2's lone body", counts.get("charactersLone", 0) >= 1,
+                json.dumps({"lone": counts.get("charactersLone"), "body": run.alone_body,
+                            "characters": [c.get("Entity") for c in characters]}))
 
     # The cluster again, on units. A multi-host start runs fresh node ids on every host.
     bench.cluster.start()
@@ -317,8 +327,18 @@ def case_region(run: Run) -> None:
                 json.dumps(bench.living_character(SHIP_CLIENT))[:200])
 
     # Client 2: its body alone, 10 km from everything.
+    dead_before = len(_lines(bench, "gateway", rf"Character unit of client {ALONE_CLIENT}: dead"))
     run.join(ALONE_CLIENT, run.far_relay)
     first2 = wait_until(lambda: run.node_of_body(ALONE_CLIENT), 120, "client 2's body on a node")
+    joined = run.row(ALONE_CLIENT)
+    died = _lines(bench, "gateway", rf"Character unit of client {ALONE_CLIENT}: dead")[dead_before:]
+    found = {"setupBody": run.alone_body, "row": joined, "deadLines": died,
+             # A loading client's node may report it dead for a heartbeat before the body binds (r9): the same body
+             # after that is still its own body, not a respawn.
+             "foundBody": joined.get("Character") == run.alone_body and not joined.get("Dead")}
+    bench.record("region-client2-body", found)
+    print(f"INFO client 2 (logged off) {'found its body' if found['foundBody'] else 'did not find its body'}: "
+          + json.dumps(found)[:300], flush=True)
     body = run.character(first2, ALONE_CLIENT)
     bench.cluster.node(first2, f"/test-position?entity={body}&relativeTo={body}&x=10000", "POST")
     asked = time.time()
@@ -405,6 +425,11 @@ def case_nodekill(run: Run) -> None:
     units = [u for u, r in run.units().items() if not r.get("Offline") and (r.get("Owner") or {}).get("Node") == node]
     time.sleep(8)  # every unit has a save of its current state (unit.saveSeconds 5)
     run.snapshot("nodekill-before")
+    fallback = rf"Client {SHIP_CLIENT} character .*falls back to the default backend"
+    rescue = rf"Force reconnect client {SHIP_CLIENT}: control-liveness-reconnect"
+    fallback_before, rescue_before = len(_lines(bench, "gateway", fallback)), len(_lines(bench, "gateway", rescue))
+    alarm = "ALARM control_liveness_failed"
+    alarms_before = sum(run.off_lines(alarm).values())
     killed = multiregion.signal_node(bench, node, signal.SIGKILL)
     asked = time.time()
     region = run.region(node)  # the host's region; the node-control view may drop the dead node
@@ -438,6 +463,18 @@ def case_nodekill(run: Run) -> None:
                 json.dumps({"row": row, "owner": run.owner(run.ship), "character": joined})[:300])
     joined2 = _try(run.join, ALONE_CLIENT, run.far_relay)
     bench.check("nodekill: client 2 joined again", bool(joined2), json.dumps(run.row(ALONE_CLIENT)))
+    time.sleep(30)  # a ghost player on another node would force-reconnect client 1 within this
+    fell = _lines(bench, "gateway", fallback)[fallback_before:]
+    rescues = _lines(bench, "gateway", rescue)[rescue_before:]
+    alarms = {k: v for k, v in run.off_lines(alarm).items() if v}
+    bench.check("nodekill: client 1, aboard its ship, waited for the ship's next owner (no fallback join)",
+                not fell, json.dumps(fell)[:300])
+    bench.check("nodekill: no control-liveness reconnect of client 1 and no control_liveness_failed alarm",
+                not rescues and sum(alarms.values()) == alarms_before,
+                json.dumps({"rescues": rescues[:5], "alarms": alarms, "alarmsBefore": alarms_before})[:400])
+    bench.check("nodekill: client 1 is still seated in its ship 30 s later",
+                (bench.living_character(SHIP_CLIENT) or {}).get("state") == "sitting"
+                and run.row(SHIP_CLIENT).get("Carrier") == run.ship, json.dumps(run.row(SHIP_CLIENT)))
     run.snapshot("nodekill-done")
     bench.record("nodekill", {"node": node, "others": others, "owners": owners, "client2": run.row(ALONE_CLIENT),
                               "timings": run.timings})
@@ -564,6 +601,12 @@ def p2_units_only_region(bench) -> None:
         print(f"CASE {name}: {run.cases[name]} ({len(checks) - len(failed)}/{len(checks)} checks)"
               + (f" failed: {'; '.join(failed)}" if failed else ""), flush=True)
     run.check_off("end")
+    ended = _lines(bench, "gateway", r"ended by ")
+    refused = _lines(bench, "gateway", r"end refused|never saved it")
+    bench.record("end-lines", {"endedBy": ended, "endRefused": refused})
+    print(f"INFO 'ended by' lines: {len(ended)}; end-guard lines: {len(refused)}", flush=True)
+    for line in (ended + refused)[:20]:
+        print("INFO   " + line[:300], flush=True)
     bench.record("timings", run.timings)
     bench.record("cases", run.cases)
     print("CASES " + " ".join(f"{k}={v}" for k, v in run.cases.items()), flush=True)

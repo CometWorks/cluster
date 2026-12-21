@@ -218,7 +218,8 @@ internal sealed partial class DirectGateway
     {
         GatewayRegistry registry = _registry!;
         long switchedMs = -1;
-        NodeRegistration source = ControlNode(registry, follow.Source);
+        // SE-2943: a source closed meanwhile still runs until it is Empty, and lets the body go.
+        NodeRegistration source = ControlNode(registry, follow.Source, closed: true);
         NodeRegistration target = ControlNode(registry, follow.Target);
         _clients.TryGetValue(follow.Client, out ClientSession? session);
         if (session?.Client == null)
@@ -323,11 +324,122 @@ internal sealed partial class DirectGateway
         }
     }
 
-    private static NodeRegistration ControlNode(GatewayRegistry registry, string node) =>
-        registry.Nodes().FirstOrDefault(x => x.Node == node && x.State == NodeState.Active)
+    private static NodeRegistration ControlNode(
+        GatewayRegistry registry,
+        string node,
+        bool closed = false
+    ) =>
+        registry
+            .Nodes()
+            .FirstOrDefault(x =>
+                x.Node == node
+                && (x.State == NodeState.Active || closed && x.State == NodeState.Closed)
+            )
             is { ControlEndpoint: { Length: > 0 } } found
             ? found
             : throw new InvalidOperationException($"node {node} is not active");
+
+    /// <summary>What a switch off a closing node does with a client's session (SE-2943).</summary>
+    internal enum CloseSwitch
+    {
+        /// <summary>No living body on the node: the session switches to the drain's target, as before.</summary>
+        Switch,
+
+        /// <summary>The body moves already, or goes with the unit it is aboard: the session follows it.</summary>
+        Stay,
+
+        /// <summary>A body alone on the node: the Gateway sends it, and the session follows.</summary>
+        SendBody,
+    }
+
+    /// <summary>
+    /// SE-2943: a session leaves a closing node with its body, never without it. Since SE-2940 no player is a partition
+    /// member, so every client went through the switch of the unpartitioned ones (<see cref="SwitchUnpartitionedOff"/>),
+    /// which put the session on the drain's target and left the body aboard its station on the closing node: the row
+    /// stayed on the Closed epoch, the target never connected the player, and the client was force-reconnected to the
+    /// main menu (smoke deploy 2026-12-20, rotation of local-node-0). Now a body aboard a unit the node simulates goes
+    /// with the unit's drain (the session follows the flip), a body alone by the Gateway's send, and a move under way
+    /// (a follow, a send, a body in a flip's final state) is left to finish.
+    /// </summary>
+    internal static CloseSwitch CloseSwitchOf(
+        CharacterUnitRow? row,
+        UnitRow? carrier,
+        string node,
+        long epoch,
+        bool moving
+    )
+    {
+        if (moving)
+            return CloseSwitch.Stay;
+        if (
+            row == null
+            || row.Dead
+            || row.Character == 0
+            || row.Node != node
+            || row.NodeEpoch != epoch
+        )
+            return CloseSwitch.Switch;
+        if (row.Transit)
+            return CloseSwitch.Stay;
+        if (row.Carrier == 0)
+            return CloseSwitch.SendBody;
+        return carrier is { Offline: false } && carrier.Owner.Node == node
+            ? CloseSwitch.Stay
+            : CloseSwitch.Switch;
+    }
+
+    /// <summary>SE-2943: true when <paramref name="session"/> stays on the closing <paramref name="source"/> with its body
+    /// (<see cref="CloseSwitchOf"/>); a body alone is sent to <paramref name="target"/>, the drain's receiver.</summary>
+    private bool StaysWithBody(ClientSession session, NodeRegistration source, string target)
+    {
+        GatewayRegistry registry = _registry!;
+        ulong client = session.ClientId;
+        CharacterUnitRow? row = registry.CharacterUnitOf(client);
+        UnitRow? carrier = row is { Carrier: not 0 } ? registry.UnitOwner(row.Carrier) : null;
+        switch (
+            CloseSwitchOf(
+                row,
+                carrier,
+                source.Node,
+                source.Epoch,
+                _characterFollows.ContainsKey(client)
+            )
+        )
+        {
+            case CloseSwitch.Switch:
+                return false;
+            case CloseSwitch.SendBody:
+                bool sent = SendBodyAlone(
+                    client,
+                    source.Node,
+                    target,
+                    $"its node {source.Node} closes"
+                );
+                Console.WriteLine(
+                    $"Client {client} stays on closing node {source.Node} with its body alone"
+                        + (sent ? $", which the Gateway sends to {target}" : ", whose send waits")
+                );
+                return true;
+            default:
+                Console.WriteLine(
+                    $"Client {client} stays on closing node {source.Node} with its body: "
+                        + (
+                            row is { Carrier: not 0, Transit: false }
+                            && !_characterFollows.ContainsKey(client)
+                                ? $"aboard unit {row.Carrier}, which the drain moves"
+                                : "its move is under way"
+                        )
+                );
+                return true;
+        }
+    }
+
+    /// <summary>SE-2943: the moves of bodies off <paramref name="node"/> still under way: the Gateway's follows and sends
+    /// from it, and bodies it reports in a flip's final state. A retiring node waits for them before it closes; closed
+    /// under a follow, the follow lost its source and force-reconnected the client.</summary>
+    private int BodyMovesFrom(GatewayRegistry registry, string node) =>
+        _characterFollows.Values.Count(x => x.Source == node)
+        + registry.CharacterUnits().Values.Count(x => x.Node == node && x.Transit && !x.Dead);
 
     private async Task<JsonElement> PostNode(NodeRegistration node, string route, string? body)
     {

@@ -104,7 +104,7 @@ public static class RemotePlayerMirrorService
 
     /// <summary>
     /// SE-1372: phantoms whose player attached here, dropped from <see cref="Installed"/> without a withdrawal. Their
-    /// MyPlayer is still on the clients here until <see cref="BeforeLocalPlayer"/> replaces it at the player's login.
+    /// MyPlayer is still on the clients here until <see cref="BeforeWorldRequest"/> replaces it at the player's login.
     /// </summary>
     private static readonly HashSet<(ulong SteamId, int SerialId)> Displaced = new();
 
@@ -604,31 +604,40 @@ public static class RemotePlayerMirrorService
     }
 
     /// <summary>
-    /// SE-1372: a player is about to get its real MyPlayer here (a fresh login, game thread), and vanilla's
-    /// OnPlayerCreated broadcast would leave the clients here with the phantom they already have, under the name it
-    /// was installed with. Withdraw the phantom's MyPlayer first. The member stays: vanilla sends its own member
-    /// message for the login, which replaces the name. The joining client gets the removal too, but it has no
-    /// MyPlayer of its own yet, so there is nothing for it to remove.
+    /// SE-1372: a client asks this node for its world (a fresh login, game thread), and its player will get its real
+    /// MyPlayer here. Vanilla's player message would leave the other clients here with the phantom they already have,
+    /// under the name it was installed with, so the phantom's MyPlayer is withdrawn first. The member stays: vanilla
+    /// sends its own member message for the login, which replaces the name.
+    /// The withdrawal goes out before the world, never at the player request (SE-2943). Vanilla sends the joining
+    /// client its player as PLAYER_DATA, which the client handles while it still buffers events, and the withdrawal
+    /// is an event: sent with the player request, it reached the client after its player, and the client removed its
+    /// own fresh MyPlayer. That player then never got the control of its body. Sent here, the joining client drops it
+    /// with the rest of what came before its world (the FLUSH at the end of the world snapshot).
     /// </summary>
-    internal static void BeforeLocalPlayer(ulong steamId, int serialId)
+    internal static void BeforeWorldRequest(ulong steamId)
     {
-        if (
-            !Enabled
-            || !Installed.Remove((steamId, serialId)) & !Displaced.Remove((steamId, serialId))
-        )
+        if (!Enabled)
             return;
-        Pending.Remove((steamId, serialId));
-        MyLog.Default?.WriteLineAndConsole(
-            $"[ClusterPlugin] player mirror phantom replaced by login steamId={steamId} serial={serialId} (SE-1372)"
+        var keys = new HashSet<(ulong SteamId, int SerialId)>(
+            Installed.Keys.Concat(Displaced).Where(key => key.SteamId == steamId)
         );
-        MyMultiplayer.RaiseStaticEvent(
-            (IMyEventOwner s) => MyPlayerCollection.OnPlayerRemoved,
-            steamId,
-            serialId
-        );
-        foreach (Holdings holdings in Held.Values.Concat(Carried.Values))
-            holdings.Players.Remove((steamId, serialId));
-        m_replacedByLogin++;
+        foreach ((ulong SteamId, int SerialId) key in keys)
+        {
+            Installed.Remove(key);
+            Displaced.Remove(key);
+            Pending.Remove(key);
+            MyLog.Default?.WriteLineAndConsole(
+                $"[ClusterPlugin] player mirror phantom replaced by login steamId={key.SteamId} serial={key.SerialId} (SE-1372)"
+            );
+            MyMultiplayer.RaiseStaticEvent(
+                (IMyEventOwner s) => MyPlayerCollection.OnPlayerRemoved,
+                key.SteamId,
+                key.SerialId
+            );
+            foreach (Holdings holdings in Held.Values.Concat(Carried.Values))
+                holdings.Players.Remove(key);
+            m_replacedByLogin++;
+        }
     }
 
     /// <summary>
