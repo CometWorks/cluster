@@ -519,9 +519,9 @@ internal sealed partial class GatewayRegistry
     /// lobbyUnit=v1: the spheres of every unit for the lobby site search, the measured place of an online unit and the
     /// parked sphere of an offline one, or null when an online unit has no recent place.
     /// </summary>
-    internal PartitionSphere[]? UnitObstacles()
+    internal ObstacleSphere[]? UnitObstacles()
     {
-        var spheres = new List<PartitionSphere>();
+        var spheres = new List<ObstacleSphere>();
         foreach (var view in UnitViews())
         {
             if (view.Place is { } place)
@@ -706,14 +706,14 @@ internal sealed partial class DirectGateway
 
     /// <summary>The spheres of every unit, or null when one is unaccounted for: a station asleep on another host still
     /// needs its clearance.</summary>
-    private PartitionSphere[]? LobbyObstacles() => _registry!.UnitObstacles();
+    private ObstacleSphere[]? LobbyObstacles() => _registry!.UnitObstacles();
 
     private static bool ClearLobbySite(
         Admin.LobbyPosition position,
-        IEnumerable<PartitionSphere> obstacles
+        IEnumerable<ObstacleSphere> obstacles
     )
     {
-        var site = new PartitionSphere(position.X, position.Y, position.Z, LobbyClearanceMetres);
+        var site = new ObstacleSphere(position.X, position.Y, position.Z, LobbyClearanceMetres);
         return obstacles.All(part => SphereGap(site, part) > 0);
     }
 
@@ -742,7 +742,7 @@ internal sealed partial class DirectGateway
     /// entities. Identical unit geometry gives an identical list, and the list is persisted before dispatch.
     /// </summary>
     internal static Admin.LobbyPosition[] LobbySiteCandidates(
-        IReadOnlyCollection<PartitionSphere> obstacles
+        IReadOnlyCollection<ObstacleSphere> obstacles
     )
     {
         var sites = new List<Admin.LobbyPosition>();

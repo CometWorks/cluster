@@ -544,7 +544,7 @@ internal static partial class SelfTest
                 && open[2] == new Admin.LobbyPosition(-150_000, 0, 0)
         );
         // A partition at the origin pushes the lobby out by more than 101 km of clearance.
-        PartitionSphere[] home = [new(0, 0, 0, 10_000)];
+        ObstacleSphere[] home = [new(0, 0, 0, 10_000)];
         var near = DirectGateway.LobbySiteCandidates(home);
         Assert(near[0] == new Admin.LobbyPosition(150_000, 0, 0));
         Assert(
@@ -558,7 +558,7 @@ internal static partial class SelfTest
         var crowded = DirectGateway.LobbySiteCandidates([.. home, new(150_000, 0, 0, 1_000)]);
         Assert(crowded[0] == new Admin.LobbyPosition(-150_000, 0, 0));
         // A world-sized blob leaves only the far rings, every one clear of it.
-        PartitionSphere[] blob = [new(0, 0, 0, 5_000_000)];
+        ObstacleSphere[] blob = [new(0, 0, 0, 5_000_000)];
         var far = DirectGateway.LobbySiteCandidates(blob);
         Assert(
             far.Length > 0

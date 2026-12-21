@@ -96,22 +96,6 @@ SecretRedactor.ConfigureFromEnvironment();
 Console.SetOut(new TimestampedWriter(SecretRedactor.Wrap(Console.Out)));
 Console.SetError(new TimestampedWriter(SecretRedactor.Wrap(Console.Error)));
 
-// `--bench-collapse [records]` measures the lineage-collapse closure at a scale the self-test cannot
-// reach. The self-test proves the 2026-08-22 rewrite is FAITHFUL (it recomputes the closure the old
-// way and compares every flag) over the ~40 records a test run produces, where an O(n^3) algorithm is
-// invisible. This measures the same two algorithms on the same synthetic lineage so the performance
-// claim rests on a number rather than on the exponent alone.
-int benchCollapse = Array.IndexOf(args, "--bench-collapse");
-if (benchCollapse >= 0)
-{
-    int records =
-        benchCollapse + 1 < args.Length && int.TryParse(args[benchCollapse + 1], out int parsed)
-            ? parsed
-            : 400;
-    SelfTest.BenchmarkCollapse(records);
-    return;
-}
-
 // Isolated crash-durability fixture; Environment.Exit bypasses Registry disposal/flush.
 int abandonedAllocation = Array.IndexOf(args, "--self-test-abandon-allocation");
 if (abandonedAllocation >= 0)

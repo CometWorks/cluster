@@ -51,7 +51,7 @@ internal static partial class SelfTest
                 registry.Heartbeat(row.Node, row.Epoch);
             }
             registry.BeginRetiring(["node-3"], "rotation");
-            // ScaleInPass: nodes whose report lists partitions, plus those a client is still loading on.
+            // ScaleInPass: the nodes a client is still loading on.
             HashSet<string> owning = [];
             owning.UnionWith(
                 DirectGateway.LoadingClientsByNode([(aether, false, three)], retiring).Keys

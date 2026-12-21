@@ -355,10 +355,7 @@ internal sealed partial class DirectGateway
     {
         GatewayRegistry registry = _registry!;
         HashSet<string> retiring = [.. registry.RetiringNodes()];
-        HashSet<string> owning =
-        [
-            .. reports.Where(x => x.Report.Partitions.Length != 0).Select(x => x.Node.Node),
-        ];
+        HashSet<string> owning = [];
         // SE-1448: a client still loading the world on a retiring node is in nothing its report lists (a first
         // join has no body until it spawns), so the node read as owning nothing, was closed and killed under the load:
         // octahedron-test 2026-11-13 20:34Z, AetherAdept on local-node-3. The node waits until the client is world-ready
@@ -465,9 +462,7 @@ internal sealed partial class DirectGateway
             retiring.Count == 0
                 ? null
                 : CapacityWarning(
-                    reports.Sum(x =>
-                        (double)x.Report.Partitions.Sum(p => p.SimLoadUs) + x.Report.UnitsLoadUs
-                    ),
+                    reports.Sum(x => x.Report.UnitsLoadUs),
                     reports.Count(x => !retiring.Contains(x.Node.Node)),
                     reports.All(x => x.Report.SimLoadSupported),
                     ScaleInMaxThreadShare

@@ -294,16 +294,7 @@ public static class ClusterNet
                 || p == "/registry/grants"
             )
                 return "R5";
-            if (
-                p.StartsWith("/registry/claims", StringComparison.Ordinal)
-                || p.StartsWith("/registry/partition-ids", StringComparison.Ordinal)
-                || p.StartsWith("/registry/topology", StringComparison.Ordinal)
-                || p.StartsWith("/registry/partitions/release", StringComparison.Ordinal)
-                || p.StartsWith("/registry/recoveries", StringComparison.Ordinal)
-                || p == "/registry/nodes/empty"
-                || p == "/registry/partitions"
-                    && !string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
-            )
+            if (p == "/registry/nodes/empty")
                 return "R4";
             return "R7";
         }

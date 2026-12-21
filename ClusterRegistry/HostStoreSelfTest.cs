@@ -72,13 +72,6 @@ internal static partial class SelfTest
         return f;
     }
 
-    /// <summary>The node's process dies: it stops heartbeating and its lease expires (outside a network window: Dead).</summary>
-    private static void Kill(NodeControlFixture f, string node)
-    {
-        f.Silent.Add(node);
-        f.Advance(15);
-    }
-
     // T-0340 step 4, the shared file rules (ClusterProtocol.HostSaveStore, the code both plugins run): the node's path is
     // the registry's; an install never replaces a file that is already the right one, under contention exactly one
     // writer puts it there; a second save with other content under the same id is refused; a fetched copy replaces a

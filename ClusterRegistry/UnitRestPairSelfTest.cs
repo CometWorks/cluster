@@ -420,7 +420,7 @@ internal static partial class SelfTest
                 Activator.CreateInstance(
                     pairType,
                     Activator.CreateInstance(served, nodes[i], bed.Nodes[nodes[i]].Epoch, "", null),
-                    new PartitionReport(3000, 1000, [], 0)
+                    new PartitionReport(3000, 1000, 0)
                 ),
                 i
             );

@@ -62,29 +62,4 @@ internal static partial class SelfTest
             "nobody reports for an offline unit"
         );
     }
-
-    /// <summary>A converted offline partition keeps only the points of its members; a list without any moved grid
-    /// stays the same string.</summary>
-    private static void TestUnitRespawnMovedPoints()
-    {
-        string both = "[" + RespawnPoint(11, 21) + "," + RespawnPoint(12, 22) + "]";
-        string kept = GatewayRegistry.PointsOfGrids(both, new HashSet<long> { 21 })!;
-        UnitAssert(
-            System.Text.Json.Nodes.JsonNode.Parse(kept)!.AsArray() is { Count: 1 } only
-                && GatewayRegistry.RespawnEntityOf(only[0]) == 11,
-            "the moved grid's room is dropped"
-        );
-        UnitAssert(
-            ReferenceEquals(
-                GatewayRegistry.PointsOfGrids(both, new HashSet<long> { 21, 22 }),
-                both
-            ),
-            "nothing moved, nothing changes"
-        );
-        UnitAssert(
-            GatewayRegistry.PointsOfGrids(null, new HashSet<long>()) == null
-                && GatewayRegistry.PointsOfGrids("[]", new HashSet<long>()) == "[]",
-            "no points stay no points"
-        );
-    }
 }

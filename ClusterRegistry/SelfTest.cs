@@ -13,166 +13,6 @@ namespace ClusterRegistry;
 
 internal static partial class SelfTest
 {
-    /// <summary>
-    /// Times the lineage-collapse closure, old algorithm against new, on a synthetic lineage of the
-    /// requested size. Not part of the self-test: it exists so the rewrite's cost claim can be stated
-    /// as a measurement instead of an exponent, at a scale a functional test never reaches (w19 had
-    /// 2253 lineage records after four hours; a self-test run produces about 40).
-    /// </summary>
-    /// <remarks>
-    /// The synthetic shape is the one the real registry produces: a chain of splits and merges where
-    /// each operation consumes the previous operation's outputs, so collapse has to propagate the
-    /// whole length of the chain - the case the old do/while converged on slowest. Only the LAST
-    /// operation's outputs get a save, so nothing collapses until the propagation reaches it.
-    /// </remarks>
-    internal static void BenchmarkCollapse(int records)
-    {
-        var inputs = new PartitionVersion[records][];
-        var outputs = new PartitionVersion[records][];
-        for (int i = 0; i < records; i++)
-        {
-            inputs[i] = [new PartitionVersion((ulong)(i + 1), 1)];
-            outputs[i] = [new PartitionVersion((ulong)(i + 2), 1)];
-        }
-        var durable = new HashSet<PartitionVersion> { new((ulong)(records + 1), 1) };
-
-        // The previous algorithm: rescan every record until a pass changes nothing, and for each
-        // unsatisfied output rescan every record again looking for a collapsed consumer.
-        var oldFlags = new bool[records];
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        bool changed;
-        do
-        {
-            changed = false;
-            for (int i = 0; i < records; i++)
-            {
-                if (oldFlags[i])
-                    continue;
-                bool collapsed = outputs[i]
-                    .All(output =>
-                        durable.Contains(output)
-                        || Enumerable
-                            .Range(0, records)
-                            .Any(j => oldFlags[j] && inputs[j].Contains(output))
-                    );
-                if (!collapsed)
-                    continue;
-                oldFlags[i] = true;
-                changed = true;
-            }
-        } while (changed);
-        clock.Stop();
-        TimeSpan before = clock.Elapsed;
-
-        // The current algorithm: one pass, then a worklist driven by which records produce a version
-        // that a just-collapsed record consumes.
-        var newFlags = new bool[records];
-        clock.Restart();
-        var byOutput = new Dictionary<PartitionVersion, List<int>>();
-        for (int i = 0; i < records; i++)
-            foreach (PartitionVersion output in outputs[i])
-            {
-                if (!byOutput.TryGetValue(output, out List<int>? producers))
-                    byOutput[output] = producers = [];
-                producers.Add(i);
-            }
-        var consumed = new HashSet<PartitionVersion>();
-        var pending = new Queue<int>(Enumerable.Range(0, records));
-        while (pending.Count != 0)
-        {
-            int index = pending.Dequeue();
-            if (newFlags[index])
-                continue;
-            if (
-                !outputs[index].All(output => durable.Contains(output) || consumed.Contains(output))
-            )
-                continue;
-            newFlags[index] = true;
-            foreach (PartitionVersion input in inputs[index])
-                if (consumed.Add(input) && byOutput.TryGetValue(input, out List<int>? enabled))
-                    foreach (int next in enabled)
-                        pending.Enqueue(next);
-        }
-        clock.Stop();
-        TimeSpan coldCurrent = clock.Elapsed;
-
-        if (!oldFlags.SequenceEqual(newFlags))
-            throw new InvalidOperationException("benchmark disagreement: the two closures differ");
-
-        // STEADY STATE, which is the honest per-call number: the registry persists the collapsed
-        // flags, so a save registration on a warm gateway finds everything already collapsed except
-        // whatever the newest operations added. Cold closure (above) is what a WAL replay or a burst
-        // that collapses a long chain pays; this is what an ordinary tee save pays.
-        var warmOld = (bool[])oldFlags.Clone();
-        warmOld[^1] = false;
-        var warmDurable = new HashSet<PartitionVersion>(durable);
-        clock.Restart();
-        do
-        {
-            changed = false;
-            for (int i = 0; i < records; i++)
-            {
-                if (warmOld[i])
-                    continue;
-                bool collapsed = outputs[i]
-                    .All(output =>
-                        warmDurable.Contains(output)
-                        || Enumerable
-                            .Range(0, records)
-                            .Any(j => warmOld[j] && inputs[j].Contains(output))
-                    );
-                if (!collapsed)
-                    continue;
-                warmOld[i] = true;
-                changed = true;
-            }
-        } while (changed);
-        clock.Stop();
-        TimeSpan warmBefore = clock.Elapsed;
-
-        var warmNew = (bool[])newFlags.Clone();
-        warmNew[^1] = false;
-        clock.Restart();
-        var warmConsumed = new HashSet<PartitionVersion>();
-        for (int i = 0; i < records; i++)
-            if (warmNew[i])
-                foreach (PartitionVersion input in inputs[i])
-                    warmConsumed.Add(input);
-        var warmPending = new Queue<int>();
-        for (int i = 0; i < records; i++)
-            if (!warmNew[i])
-                warmPending.Enqueue(i);
-        while (warmPending.Count != 0)
-        {
-            int index = warmPending.Dequeue();
-            if (warmNew[index])
-                continue;
-            if (
-                !outputs[index]
-                    .All(output => durable.Contains(output) || warmConsumed.Contains(output))
-            )
-                continue;
-            warmNew[index] = true;
-            foreach (PartitionVersion input in inputs[index])
-                if (warmConsumed.Add(input) && byOutput.TryGetValue(input, out List<int>? enabled))
-                    foreach (int next in enabled)
-                        warmPending.Enqueue(next);
-        }
-        clock.Stop();
-        Console.WriteLine(
-            $"  steady state (all but one record already collapsed, i.e. an ordinary save "
-                + $"registration): previous {warmBefore.TotalMilliseconds:F2} ms, current {clock.Elapsed.TotalMilliseconds:F2} ms"
-        );
-        clock.Restart();
-        clock.Stop();
-        Console.WriteLine(
-            $"lineage collapse over {records} records, chained so collapse propagates the "
-                + $"full length: previous {before.TotalMilliseconds:F1} ms, current {coldCurrent.TotalMilliseconds:F1} ms "
-                + $"({(coldCurrent.TotalMilliseconds <= 0.05 ? ">1000" : (before.TotalMilliseconds / coldCurrent.TotalMilliseconds).ToString("F0"))}x), "
-                + $"same {newFlags.Count(x => x)} records collapsed"
-        );
-    }
-
     private const string CurrentToken = "Y3VycmVudC10ZXN0LXRva2VuLTAxMjM0NTY3ODkwMTIzNDU=";
     private const string PreviousToken = "cHJldmlvdXMtdGVzdC10b2tlbi0wMTIzNDU2Nzg5MDEyMzQ1";
     private static readonly NodeAdmission Admission = new(
@@ -374,7 +214,6 @@ internal static partial class SelfTest
         ("unit-npc-census", TestUnitNpcCensus),
         ("unit-npc-convert", TestUnitNpcConvert),
         ("units-only-occupancy", TestUnitsOnlyOccupancy),
-        ("unit-respawn-moved-points", TestUnitRespawnMovedPoints),
         ("unit-placement", TestUnitPlacement),
         ("unit-control-reassign", TestUnitControlReassign),
         ("unit-control-closed-previous", TestUnitControlClosedPrevious),
@@ -423,7 +262,7 @@ internal static partial class SelfTest
         ("admin-units", TestAdminUnits),
         ("unit-offline-grids", TestUnitOfflineGrids),
         ("convert-unit-grid-lists", TestConvertedUnitGridLists),
-        ("partition-cost-bridge", TestPartitionCostBridge),
+        ("node-report-legacy-rows", TestNodeReportLegacyRows),
         ("json-streaming", TestJsonStreaming),
         ("json-keepalive-latency", TestJsonKeepAliveLatency),
         ("http-nodelay-latency", TestHttpNoDelayLatency),
@@ -7303,13 +7142,6 @@ internal static partial class SelfTest
         );
 
     /// <summary>
-    /// T-0237: a recovered copy is ordered against the character's home by home VERSIONS stamped into the save,
-    /// not by wall-clock stamps. The clock steps BACKWARD between the save and the home change (an NTP step):
-    /// the time rule would keep the stale copy, the version rule drops it. A stamped save without a stamp for a
-    /// character never overrides that home, and a home partition that does not hold the body protects the copy.
-    /// </summary>
-    /// <summary>T-0231: GET /registry/partitions?partition=N answers that one row, or none; the unfiltered report is unchanged.</summary>
-    /// <summary>
     /// T-0229: responses stream with per-string redaction. The redacted text equals the old whole-body redaction for
     /// a plain token, a key is redacted too, and a large document streams without large-object copies (the old
     /// path allocated ~6x the body; the Registry peaked at 4-4.6 GB on the 40-125 MB documents the rotator polls).
@@ -7692,12 +7524,6 @@ internal static partial class SelfTest
         }
     }
 
-    /// <summary>
-    /// Orchestration §3.3 / Partitioning §6.10 containment: consecutive same-signature validation aborts
-    /// block a partition's scheduling with exponential backoff; a new signature restarts the count; and
-    /// the three - only three - clear conditions each work: committed handover, membership change
-    /// (covered by the lineage path), admin trigger.
-    /// </summary>
     /// <summary>
     /// Orchestration §5.1 run-root provenance: same-identity reuse is a legal warm start, a different
     /// world against the same durable root is refused at construction with both identities named, and
@@ -8193,48 +8019,6 @@ internal static partial class SelfTest
             "self-test failed: expected registry busy (retryable) answer"
         );
     }
-
-    internal sealed record CostEncounterSide(
-        ulong Id,
-        double X,
-        int Members,
-        int Pcu,
-        long Bytes,
-        ulong[] Clients
-    );
-
-    internal sealed record CostEncounter(
-        string Name,
-        CostEncounterSide[] Source,
-        CostEncounterSide[] Target,
-        ulong ExpectMoving,
-        bool ExpectToTarget
-    );
-
-    private static readonly CostEncounter[] DefaultCostEncounters =
-    [
-        new(
-            "character with client travels to the base",
-            [new(1, 0, 1, 0, 10_000, [77])],
-            [new(2, 2000, 8, 5000, 2_066_000, [])],
-            1,
-            true
-        ),
-        new(
-            "same encounter from the target side back",
-            [new(2, 0, 8, 5000, 2_066_000, [])],
-            [new(1, 2000, 1, 0, 10_000, [77])],
-            1,
-            false
-        ),
-        new(
-            "clientless crumb moves before a client switch",
-            [new(1, 0, 1, 10, 14_000, [])],
-            [new(2, 2000, 1, 0, 10_000, [77])],
-            1,
-            true
-        ),
-    ];
 
     /// <summary>
     /// T-0296 r3: the end of a switch must end the switch on every exit. The player binding re-attach inside it times

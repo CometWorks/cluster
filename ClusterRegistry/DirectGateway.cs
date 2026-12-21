@@ -797,7 +797,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             ?? throw new InvalidDataException("Empty node report from " + endpoint);
     }
 
-    private static double SphereGap(PartitionSphere a, PartitionSphere b)
+    private static double SphereGap(ObstacleSphere a, ObstacleSphere b)
     {
         double x = a.X - b.X;
         double y = a.Y - b.Y;
@@ -5373,18 +5373,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             .Select(address => address.Address)
             .ToHashSet()
     );
-
-    private static bool SameHost(string a, string b) =>
-        string.Equals(HostOf(a), HostOf(b), StringComparison.OrdinalIgnoreCase);
-
-    private static string HostOf(string endpoint)
-    {
-        string host = endpoint;
-        int colon = host.LastIndexOf(':');
-        if (colon > 0 && host.IndexOf(':') == colon || host.StartsWith('['))
-            host = host.Substring(0, colon);
-        return host.Trim('[', ']');
-    }
 
     private static bool OnGatewayHost(string endpoint)
     {

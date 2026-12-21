@@ -4376,7 +4376,6 @@ internal sealed partial class GatewayRegistry : IDisposable
     private void NormalizeState()
     {
         _state.PluginStore.Validate();
-        DropMovedRespawnPoints();
         _state.NodeControl ??= new();
         _state.NodeHistory ??= [];
         // SE-2367: absent in older states; a loaded dictionary has the default comparer.
@@ -5614,12 +5613,6 @@ internal sealed class AdminOperationRecord
 }
 
 internal class RegistryConflictException(string message) : InvalidOperationException(message);
-
-/// <summary>SE-2345: a partition SaveId catalogued with other content. A 409 like any conflict; its name in the answer tells
-/// the node its sequence is taken (SaveSequencePolicy.ContentConflict), not that its ownership is fenced, so it moves on
-/// to a free number instead of counting the refusal toward closing the partition.</summary>
-internal sealed class SaveContentConflictException(string message)
-    : RegistryConflictException(message);
 
 /// <summary>A conflict that resolves by itself with time (a live lease that will lapse) — answered
 /// as 503 so the registrant's retry loop rides it out, where a 409 is a definitive rejection the

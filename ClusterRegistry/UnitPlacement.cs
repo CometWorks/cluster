@@ -57,8 +57,8 @@ internal sealed partial class DirectGateway
             || on
         );
 
-    /// <summary>SE-2917: each node's sim load this pass, us/s: its partitions' measured load (units included), plus
-    /// and minus the units placement moved in the pass.</summary>
+    /// <summary>SE-2917: each node's sim load this pass, us/s: its units' measured load, plus and minus the units
+    /// placement moved in the pass.</summary>
     private readonly Dictionary<string, double> _spreadLoad = [];
 
     private UnitSpread Spread(
@@ -74,10 +74,7 @@ internal sealed partial class DirectGateway
             .ToDictionary(node => node.Node, node => node.Host ?? "");
         _spreadLoad.Clear();
         foreach ((ServedNode node, PartitionReport report) in reports)
-            // SE-2939: plus the node's units, whose grids are in no partition.
-            _spreadLoad[node.Node] =
-                report.Partitions.Sum(partition => (double)partition.SimLoadUs)
-                + report.UnitsLoadUs;
+            _spreadLoad[node.Node] = report.UnitsLoadUs;
         string[] candidates =
         [
             .. hosts.Keys.Where(node =>

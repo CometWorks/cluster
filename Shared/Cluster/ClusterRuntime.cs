@@ -1845,7 +1845,7 @@ public static class ClusterRuntime
         GroupPoolScrubber.Update(); // T-0147, drops pooled grid groups that pin closed grids; CLUSTER_GROUP_SCRUB_SECONDS (default 60)
         ClientChildRepair.Update(); // T-0225, re-sends block child replicables a client lacks; CLUSTER_CHILD_REPAIR_SECONDS (default 5)
         VoxelRegionService.Update(); // SE-2534, edited planet regions for clients with OctahedronMod
-        ClientLayerRefresh.Update(); // T-0300, early update-layer refresh on motion (CLUSTER_LAYER_REFRESH_METERS, default 500) and partition import
+        ClientLayerRefresh.Update(); // T-0300, early update-layer refresh on motion (CLUSTER_LAYER_REFRESH_METERS, default 500)
         AntennaGraphService.Update();
         LaserCallUpService.Update();
         OfflineRateCache.Update();

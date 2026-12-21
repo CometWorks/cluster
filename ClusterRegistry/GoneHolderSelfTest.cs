@@ -30,17 +30,4 @@ internal static partial class SelfTest
 
     private static string SavePathOf(string node, SaveId id) =>
         $"/run/{node}-data/cluster/saves/P-{id.Partition:X16}/g{id.Generation:X8}-s{id.Sequence:X8}.mps";
-
-    private static void AssertConflict(Action action, string what)
-    {
-        try
-        {
-            action();
-        }
-        catch (RegistryConflictException)
-        {
-            return;
-        }
-        throw new InvalidOperationException($"gone-holder: expected a refusal: {what}");
-    }
 }

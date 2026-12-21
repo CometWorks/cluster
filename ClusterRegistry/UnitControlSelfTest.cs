@@ -12,24 +12,6 @@ internal static partial class SelfTest
             throw new InvalidOperationException("unit control: " + what);
     }
 
-    private static T Refused<T>(Func<T> action, string what)
-        where T : class
-    {
-        try
-        {
-            action();
-        }
-        catch (RegistryConflictException conflict)
-        {
-            UnitControlAssert(
-                conflict.Message.Contains("partitions are off", StringComparison.Ordinal),
-                what + " refused for the switch, not for: " + conflict.Message
-            );
-            return null!;
-        }
-        throw new InvalidOperationException("unit control: " + what + " was not refused");
-    }
-
     /// <summary>A lost owner's unit goes back to the owner before its last flip whatever its region (it may hold the
     /// flip's final state, GhostFlip AnyNodeOnLoss), else stays in its region: the region's nodes, those on a host holding
     /// a copy of the current save first.</summary>
