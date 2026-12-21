@@ -11,3 +11,5 @@ SendValidatedLarge.cfg   CharacterUnits.tla pass            manual
 SendJoinBeforeReport.cfg CharacterUnits.tla violates:NoFork ci
 SendValidatedLive.cfg    CharacterUnits.tla pass            manual
 LostCarrierReport.cfg    CharacterUnits.tla violates:NoFork ci
+StaleCarrier.cfg         CarrierReports.tla violates:NoFalseClose ci
+CurrentCarrier.cfg       CarrierReports.tla pass                  ci
