@@ -425,6 +425,12 @@ internal static class CharacterUnits
             sent.Add(entry);
         }
 
+        // A retained ghost never runs MyRemoteControl.Closing to return control to the operator.
+        foreach (MyCubeGrid grid in grids)
+        foreach (MyRemoteControl remote in grid.GetFatBlocks<MyRemoteControl>())
+            if (remote.ControllerInfo.Controller != null)
+                remote.ForceReleaseControl();
+
         foreach (MyCubeGrid grid in grids)
         foreach (MyCockpit seat in grid.GetFatBlocks<MyCockpit>())
             if (seat.Pilot is MyCharacter pilot)

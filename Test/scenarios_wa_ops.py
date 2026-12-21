@@ -339,6 +339,10 @@ def p2_wa_rc_home(bench) -> None:
         not sent,
         str(sent),
     )
+    reconnects = _lines(bench, "gateway", rf"Force reconnect client {CLIENT_ID}:")
+    bench.check(
+        "the operator kept the same connection", not reconnects, str(reconnects)
+    )
     bench.record("rc-home-characters", _try(bench.cluster.node, "node-1", "/characters"))
     bench.check("node-1 released the remote control before closing the departing grid",
                 bool(_lines(bench, "node-1", rf"remote control released before handover close: block={block}\b")))
