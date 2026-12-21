@@ -236,8 +236,10 @@ def case_region(run: Run) -> None:
                 (bench.living_character(SHIP_CLIENT) or {}).get("state") == "sitting",
                 json.dumps({"row": row, "character": bench.living_character(SHIP_CLIENT)})[:300])
     if run.region(first) != multiregion.MAIN_REGION:
-        # The join loaded the ship on a far node: bring it home first, so the region tier has a move to make.
+        # The join loaded the ship on a far node, or the region tier moved it there before the row above: bring it
+        # home first, so the region tier has a move to make. Moves before this pin are not the one checked below.
         run.pin(run.ship, run.active(multiregion.MAIN_REGION)[0], "the ship on the home node")
+        since = time.strftime("%H:%M:%S")
     home = run.owner(run.ship)
     asked = time.time()
     back = rf"Unit placement: unit {run.ship} granted to {home} "
