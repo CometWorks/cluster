@@ -1207,17 +1207,15 @@ internal sealed partial class ClusterControlServer
                 }
             }
             // T-0347: the cluster stop's fallback when the registry is unreachable (PartitionPersistence.RequestLocalStop).
-            // Only sets flags; the game thread writes the Finals and ends the process.
+            // Only sets flags; the game thread ends the process.
             if (
                 context.Request.HttpMethod == "POST"
                 && path.EndsWith("/local-stop", StringComparison.OrdinalIgnoreCase)
             )
             {
                 if (m_persistence == null)
-                    throw new InvalidOperationException(
-                        "The node has no partition persistence yet"
-                    );
-                // It owns no partitions and would exit at once, under the nodes it serves; the stop does not ask it.
+                    throw new InvalidOperationException("The node has not joined the cluster yet");
+                // It would exit at once, under the nodes it serves; the stop does not ask it.
                 if (ClusterRuntime.IsWorldAuthority)
                     throw new InvalidOperationException("The World Authority has no local stop");
                 double stopBudget = double.TryParse(

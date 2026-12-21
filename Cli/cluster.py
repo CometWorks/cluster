@@ -3418,13 +3418,11 @@ class Cluster:
         return graceful
 
     def local_stop(self, grace: float, error: Exception) -> bool:
-        """T-0347: the stop when the registry does not answer. The graceful path needs it (it closes the nodes,
-        takes their releases and hears them Empty), and without it this used to SIGKILL every node at once: no
-        Final saves, the world back at its last periodic saves (r113 drill D4, 2026-10-01). Instead every node
-        is asked on its own control port for a local stop: it writes a final save of each unit it owns to its
-        own save store, journals the ones the registry could not be told about, and exits; the next start
-        reports the journals before recovery (LateSaves.cs). Nodes get the grace less 20 s; what is still
-        alive at the grace is SIGKILLed as before.
+        """T-0347: the stop when the registry does not answer. The graceful path needs it (it closes the nodes and
+        hears them Empty once their units' final saves are in the registry). Every node is asked on its own control
+        port for a local stop instead, and exits at once without a save: a unit save goes to the registry, which is
+        not there, so the next start takes each unit from its last auto-save. Nodes get the grace less 20 s; what
+        is still alive at the grace is SIGKILLed.
 
         Always False: the registry was not there to record a clean shutdown, the World Authority's global save
         is not covered, and the next start is a Recovery start - the caller's exit code must say so."""
@@ -3446,7 +3444,7 @@ class Cluster:
             self.kill()
             return False
         print(f"[cluster] graceful shutdown unavailable ({error}); {accepted} node(s) asked for a local stop "
-              f"(Final saves to their own stores, {budget:.0f} s): "
+              f"(exit without a save, {budget:.0f} s): "
               + "; ".join(f"{host}: " + ", ".join(f"{node.get('node')}"
                                                  + (f" FAILED {node['error']}" if "error" in node else "")
                                                  for node in nodes) for host, nodes in asked.items() if nodes))
@@ -3464,15 +3462,13 @@ class Cluster:
             time.sleep(1 if not multi else 3)
         survivors = left()
         if survivors:
-            print(f"[cluster] local stop incomplete after {grace:.0f}s; terminating {len(survivors)} node process(es) "
-                  "whose Finals may be missing")
+            print(f"[cluster] local stop incomplete after {grace:.0f}s; terminating {len(survivors)} node process(es)")
             local = [pid for pid in survivors if isinstance(pid, int)]
             if local:
                 self._dump_survivor(local)
         else:
-            print(f"[cluster] local stop: every node exited after {time.time() - started:.0f}s; each node log says "
-                  "'local stop complete' or INCOMPLETE; terminating the rest (not a clean shutdown: the next start "
-                  "is a Recovery start that reports the journaled Finals)")
+            print(f"[cluster] local stop: every node exited after {time.time() - started:.0f}s; terminating the rest "
+                  "(not a clean shutdown: the next start is a Recovery start from the units' last auto-saves)")
         self.kill()
         return False
 
@@ -3868,7 +3864,7 @@ class Cluster:
         return self.get(f"/diag?depth={depth}" + ("&" + query if query else ""))
 
     def handover_config(self, updates: dict | None = None) -> dict:
-        """HandoverImprovements.md §2: the runtime handover knobs. GET without updates; PUT merges
+        """The runtime config (Docs/GhostGrids.md "Configuration"). GET without updates; PUT merges
         {key: value} (value None removes the key), the gateway fans it out to every Active node."""
         if not updates:
             return self.get("/admin/v1/handover-config")["data"]
@@ -4150,7 +4146,7 @@ def main(argv: list[str] | None = None) -> int:
                              " such as to-handover); CLUSTER_SPLIT_STEP overrides")
     parser.add_argument("--node-env", action="append", default=[], metavar="[NODE:]KEY=VALUE",
                         help="extra environment for every node process, or for one node with a node-id"
-                             " prefix (node-1:CLUSTER_CONCEALMENT=on); repeatable")
+                             " prefix (node-1:CLUSTER_RPC_TRACE=1); repeatable")
     parser.add_argument("--gateway-arg", action="append", default=[], metavar="ARG",
                         help="extra Gateway argument appended to the CLI's own; repeatable"
                              " (CLUSTER_GATEWAY_ARGS, shell-split, is the environment form)")
@@ -4221,7 +4217,8 @@ def main(argv: list[str] | None = None) -> int:
     diag.add_argument("--cursor")
     diag.add_argument("--registry", choices=["full", "summary"], default="full",
                       help="summary: the EntityId issue log summarised (for pollers)")
-    config = commands.add_parser("config", help="runtime handover config (HandoverImprovements.md §2)")
+    config = commands.add_parser("config", help="runtime config (/admin/v1/handover-config, Docs/GhostGrids.md"
+                                                 " \"Configuration\")")
     config.add_argument("action", choices=["get", "set"])
     config.add_argument("pairs", nargs="*", help="key=value for set; key= (empty) restores the node default")
     trigger = commands.add_parser("trigger", help="run a scheduled maintenance task now (§11.2)")

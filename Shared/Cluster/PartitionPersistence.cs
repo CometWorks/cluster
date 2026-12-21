@@ -59,11 +59,9 @@ internal sealed partial class PartitionPersistence
 
     /// <summary>
     /// T-0347: a cluster stop with the registry unreachable asked this node for a LOCAL stop (RequestLocalStop). The
-    /// graceful path cannot run - it is the registry that closes the nodes, takes their releases and hears them Empty -
-    /// and the stop used to SIGKILL every node at once, so the world fell back to the last periodic saves. In a local
-    /// stop the node writes a Final save of every partition it owns to its own save store, releases nothing, and exits.
-    /// A Final the registry cannot be told about is journaled (UnregisteredFinals); the next start reports the journal
-    /// before any recovery claim (ReportUnregisteredFinals) and the registry catalogues what is still the newest state.
+    /// graceful path cannot run - it is the registry that closes the nodes and hears them Empty once their units' final
+    /// saves are in. In a local stop the node exits at once without a save: a unit save goes to the registry, which is
+    /// not there, so the next start takes each unit from its last auto-save.
     /// </summary>
     private volatile bool m_localStop;
     private long m_localStopDeadlineTicks;
@@ -1248,7 +1246,7 @@ internal sealed partial class PartitionPersistence
             MyLog.Default?.WriteLineAndConsole(
                 "[ClusterPlugin] local stop requested within "
                     + budgetSeconds.ToString("F0", CultureInfo.InvariantCulture)
-                    + " s, nothing released (registry "
+                    + " s, exits without a save (registry "
                     + (RegistryHeld ? "unreachable" : "not held unreachable")
                     + ", T-0347)"
             );
