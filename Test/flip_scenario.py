@@ -48,6 +48,11 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    previewed site alone in its unit, confirmed by the unit's next save; the lobby reads unit, owner
                    node-1 and the landing at the medical room. Unloaded by hand, the lobby unit is loaded again within
                    seconds; node-1 killed, the lobby goes to node-2 and stays there
+  trash-arrival    SE-2961: a station with a rotor and its top (two grids) flips to node-2, then is unloaded and loaded
+                   on node-1: in the first frames each start leaves the grids, while the trash could take none of them
+                   (arrival grace); after the grace their rotor link keeps them
+  trash-debris     SE-2961: a station of one grid flips to node-2 in place: the trash can't take it while its arrival
+                   grace runs, and can once the grace (unit.arrivalGraceSeconds, 3 s here) ends
   placement-idle   SE-2881: with unit.placement on and no player anywhere, the Gateway unloads the unit after
                    unit.idleSeconds (5 s here); run it last, it unloads every unit of the run
 
@@ -91,6 +96,8 @@ CASES = [
     "placement-pin",
     "lobby-move",
     "keep-entity",
+    "trash-arrival",
+    "trash-debris",
     "shadow-storm",
     "placement-idle",
 ]
@@ -1023,6 +1030,93 @@ def case_keep_entity(bench, case: Case) -> None:
             )
 
 
+ARRIVAL_FRAMES = 60
+ARRIVAL_GRACE = 3
+
+
+def arrival_grace(bench) -> None:
+    """A short unit.arrivalGraceSeconds; a build without the key (before SE-2961) keeps none to shorten."""
+    try:
+        bench.cluster.handover_config({"unit.arrivalGraceSeconds": str(ARRIVAL_GRACE)})
+    except (
+        Exception
+    ) as exception:  # noqa: BLE001 - the build before the fix rejects the key
+        bench.record("arrival-grace-config", str(exception))
+
+
+def watch_arrival(bench, name: str, unit: int) -> None:
+    node(
+        bench,
+        name,
+        f"/trash-test-arrival-watch?units={unit}&frames={ARRIVAL_FRAMES}",
+        "POST",
+    )
+
+
+def arrival(bench, case: Case, name: str, grids: int) -> list:
+    """The trash's view of each grid of the unit over its first frames on ``name``."""
+    return wait_until(
+        lambda: len(rows := node(bench, name, "/trash-test-arrival-watch")) >= grids
+        and all(r["frames"] >= ARRIVAL_FRAMES for r in rows)
+        and rows,
+        60,
+        f"{case.name}: {name} watched the unit's {grids} grids start",
+    )
+
+
+def check_arrival(case: Case, rows: list, start: str) -> None:
+    case.check(
+        f"{start}: the trash could take no grid in its first {ARRIVAL_FRAMES} frames",
+        all(r["eligible"] == 0 for r in rows),
+        json.dumps(rows),
+    )
+    case.bench.record(f"{case.name}-{start}", rows)
+
+
+def case_trash_arrival(bench, case: Case) -> None:
+    arrival_grace(bench)
+    watch_arrival(bench, N2, case.grid)
+    case.grant()
+    case.flip()
+    case.owner_is(N2)
+    check_arrival(case, arrival(bench, case, N2, 2), "flip to node-2")
+    watch_arrival(bench, N1, case.grid)
+    unload(bench, case)
+    wait_until(
+        lambda: row(bench, case.grid)["Offline"],
+        60,
+        "trash-arrival: the Registry takes the unit offline",
+    )
+    loaded = time.monotonic()
+    bench.cluster.post(f"/registry/units/load?unit={case.grid}&node={N1}")
+    case.owner_is(N1, timeout=60)
+    check_arrival(case, arrival(bench, case, N1, 2), "load on node-1")
+    time.sleep(max(0.0, loaded + ARRIVAL_GRACE + 2 - time.monotonic()))
+    rows = node(bench, N1, "/trash-test-arrival-watch")
+    case.check(
+        "after the grace the rotor link keeps both grids",
+        len(rows) == 2 and not any(r["graceNow"] or r["eligibleNow"] for r in rows),
+        json.dumps(rows),
+    )
+
+
+def case_trash_debris(bench, case: Case) -> None:
+    arrival_grace(bench)
+    watch_arrival(bench, N2, case.grid)
+    case.grant()
+    started = time.monotonic()
+    case.flip()
+    case.owner_is(N2)
+    check_arrival(case, arrival(bench, case, N2, 1), "flip to node-2")
+    time.sleep(max(0.0, started + ARRIVAL_GRACE + 2 - time.monotonic()))
+    rows = node(bench, N2, "/trash-test-arrival-watch")
+    case.check(
+        "abandoned debris is the trash's again once the grace ends",
+        len(rows) == 1 and rows[0]["eligibleNow"] and not rows[0]["graceNow"],
+        json.dumps(rows),
+    )
+
+
 def case_placement_idle(bench, case: Case) -> None:
     bench.cluster.handover_config({"unit.placement": "true", "unit.idleSeconds": "5"})
     try:
@@ -1240,7 +1334,7 @@ def run(bench, selected: list[str], credentials: bool = False) -> None:
                 bench,
                 name,
                 index,
-                rotor=name == "offline",
+                rotor=name in ("offline", "trash-arrival"),
                 medbay=name == "lobby-move",
             )
             globals()["case_" + name.replace("-", "_")](bench, case)
