@@ -39,9 +39,25 @@ from cluster import CRASH_ENV
 
 MANAGE_TOKEN = base64.b64encode(b"manage-token-0123456789012345678901").decode()
 QUERY_TOKEN = "query-token-for-admin-api-test"
-READ_ROUTES = ["/health", "/capabilities", "/status", "/plan", "/recovery-readiness", "/nodes",
-               "/world-authority", "/partitions", "/snapshots", "/config", "/clients",
-               "/admission/bans", "/events", "/operations", "/diag"]
+READ_ROUTES = [
+    "/health",
+    "/capabilities",
+    "/status",
+    "/plan",
+    "/recovery-readiness",
+    "/nodes",
+    "/world-authority",
+    "/units",
+    "/units/at?x=0&y=0&z=0",
+    "/partitions",
+    "/snapshots",
+    "/config",
+    "/clients",
+    "/admission/bans",
+    "/events",
+    "/operations",
+    "/diag",
+]
 # Loopback-free ports of their own, offset by the host's port base.
 CONTROL_PORT = 29957 + HOST.port_base
 BACKEND_PORT = 28957 + HOST.port_base
@@ -205,12 +221,28 @@ def p3_adm_02(bench) -> None:
                 denied.append(f"{route}={status}")
         bench.check("a query-scope token reads every route", not denied, ", ".join(denied))
         refused = []
-        mutations = (("/save-all", "POST", {}),
-                     ("/config", "PUT", {"expectedRevision": 0, "slots": [
-                         {"slotKey": "slot-1", "host": "host-1", "role": "Regular", "goal": "Wanted"}]}),
-                     ("/gateway/restart", "POST", {}),
-                     ("/admission/bans", "POST", {"userId": 76561190000000001}),
-                     ("/triggers/balance", "POST", {}))
+        mutations = (
+            ("/save-all", "POST", {}),
+            (
+                "/config",
+                "PUT",
+                {
+                    "expectedRevision": 0,
+                    "slots": [
+                        {
+                            "slotKey": "slot-1",
+                            "host": "host-1",
+                            "role": "Regular",
+                            "goal": "Wanted",
+                        }
+                    ],
+                },
+            ),
+            ("/gateway/restart", "POST", {}),
+            ("/characters/76561190000000001/reset", "POST", {}),
+            ("/admission/bans", "POST", {"userId": 76561190000000001}),
+            ("/triggers/balance", "POST", {}),
+        )
         for index, (route, method, request_body) in enumerate(mutations):
             status, _, payload = gateway.request(route, method, token=QUERY_TOKEN, key=f"scope-{index}", body=request_body)
             if status != 403 or payload.get("error", {}).get("code") != "authorization_denied":
