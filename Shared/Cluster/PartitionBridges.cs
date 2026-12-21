@@ -193,6 +193,7 @@ internal static class PartitionBridges
 
         // Search all core pairs before relaxing the power requirement. A smaller cut
         // through a powered ship can otherwise hide a viable cut through several wrecks.
+        FlowGraph graph = null;
         return Best(CutKind.Remove) ?? Best(CutKind.MoveUnpowered) ?? Best(CutKind.Move) ?? none;
 
         Result Best(CutKind allowed)
@@ -225,7 +226,8 @@ internal static class PartitionBridges
                     .Take(Candidates)
             )
             {
-                HashSet<int> cut = MinCut(source, sink, adjacent, capacity, limit);
+                graph ??= new FlowGraph(adjacent);
+                HashSet<int> cut = graph.MinCut(source, sink, capacity, limit);
                 if (cut == null || cut.Count > MaxCut)
                     continue;
                 Result found = Split(cut, source, sink);
@@ -270,83 +272,103 @@ internal static class PartitionBridges
 
     private const int Unbounded = int.MaxValue / 2;
 
-    /// <summary>
-    /// Minimum-capacity vertex cut between two non-adjacent vertices, null when its capacity is over
-    /// <paramref name="limit"/>. Each vertex v is split into in (2v) and out (2v+1) joined by its capacity (s and t
-    /// unbounded); links are out-to-in both ways with unbounded capacity. Every BFS augmentation (Edmonds-Karp)
-    /// carries at least 1, so it stops after at most limit + 1 searches; a path through uncuttable vertices only
-    /// carries an unbounded amount and ends it at once.
-    /// </summary>
-    private static HashSet<int> MinCut(
-        int s,
-        int t,
-        HashSet<int>[] adjacent,
-        int[] vertexCapacity,
-        long limit
-    )
+    // One network per Find. Every sink and eligibility pass uses the same edge order.
+    private sealed class FlowGraph
     {
-        int nodes = adjacent.Length * 2;
-        List<int> to = new List<int>(),
-            capacity = new List<int>();
-        List<int>[] edges = new List<int>[nodes];
-        for (int n = 0; n < nodes; n++)
-            edges[n] = new List<int>();
-        void Edge(int from, int into, int cap)
+        private readonly List<int>[] edges;
+        private readonly int[] to;
+        private readonly int[] vertexEdge;
+        private readonly int[] capacity;
+        private readonly int[] via;
+        private readonly Queue<int> queue;
+
+        internal FlowGraph(HashSet<int>[] adjacent)
         {
-            edges[from].Add(to.Count);
-            to.Add(into);
-            capacity.Add(cap);
-            edges[into].Add(to.Count);
-            to.Add(from);
-            capacity.Add(0);
-        }
-        for (int v = 0; v < adjacent.Length; v++)
-        {
-            Edge(2 * v, 2 * v + 1, v == s || v == t ? Unbounded : vertexCapacity[v]);
-            foreach (int w in adjacent[v])
-                Edge(2 * v + 1, 2 * w, Unbounded);
-        }
-        int source = 2 * s + 1,
-            sink = 2 * t;
-        int[] via = new int[nodes];
-        long flow = 0;
-        while (true)
-        {
+            int nodes = adjacent.Length * 2;
+            edges = new List<int>[nodes];
             for (int n = 0; n < nodes; n++)
-                via[n] = -1;
-            via[source] = -2;
-            Queue<int> queue = new Queue<int>();
-            queue.Enqueue(source);
-            while (queue.Count != 0 && via[sink] == -1)
+                edges[n] = new List<int>(adjacent[n / 2].Count + 1);
+            to = new int[2 * (adjacent.Length + adjacent.Sum(set => set.Count))];
+            capacity = new int[to.Length];
+            vertexEdge = new int[adjacent.Length];
+            via = new int[nodes];
+            queue = new Queue<int>(nodes);
+
+            int next = 0;
+            void Edge(int from, int into)
             {
-                int n = queue.Dequeue();
-                foreach (int e in edges[n])
-                    if (capacity[e] > 0 && via[to[e]] == -1)
-                    {
-                        via[to[e]] = e;
-                        queue.Enqueue(to[e]);
-                    }
+                edges[from].Add(next);
+                to[next++] = into;
+                edges[into].Add(next);
+                to[next++] = from;
             }
-            if (via[sink] == -1)
-                break;
-            int bottleneck = Unbounded;
-            for (int n = sink; n != source; n = to[via[n] ^ 1])
-                bottleneck = Math.Min(bottleneck, capacity[via[n]]);
-            flow += bottleneck;
-            if (flow > limit)
-                return null;
-            for (int n = sink; n != source; n = to[via[n] ^ 1])
+            for (int v = 0; v < adjacent.Length; v++)
             {
-                capacity[via[n]] -= bottleneck;
-                capacity[via[n] ^ 1] += bottleneck;
+                vertexEdge[v] = next;
+                Edge(2 * v, 2 * v + 1);
+                foreach (int w in adjacent[v])
+                    Edge(2 * v + 1, 2 * w);
             }
         }
-        // The cut: vertices whose in-node the residual graph reaches from the source and whose out-node it does not.
-        HashSet<int> cut = new HashSet<int>();
-        for (int v = 0; v < adjacent.Length; v++)
-            if (via[2 * v] != -1 && via[2 * v + 1] == -1)
-                cut.Add(v);
-        return cut;
+
+        /// <summary>
+        /// Minimum-capacity vertex cut between two non-adjacent vertices, null when its capacity is over
+        /// <paramref name="limit"/>. Each vertex v is split into in (2v) and out (2v+1) joined by its capacity (s and t
+        /// unbounded); links are out-to-in both ways with unbounded capacity. Every BFS augmentation (Edmonds-Karp)
+        /// carries at least 1, so it stops after at most limit + 1 searches; a path through uncuttable vertices only
+        /// carries an unbounded amount and ends it at once.
+        /// </summary>
+        internal HashSet<int> MinCut(int s, int t, int[] vertexCapacity, long limit)
+        {
+            // Reset both directions even after an over-limit search returned early.
+            for (int e = 0; e < capacity.Length; e += 2)
+            {
+                capacity[e] = Unbounded;
+                capacity[e + 1] = 0;
+            }
+            for (int v = 0; v < vertexEdge.Length; v++)
+                capacity[vertexEdge[v]] = v == s || v == t ? Unbounded : vertexCapacity[v];
+            int source = 2 * s + 1,
+                sink = 2 * t;
+            long flow = 0;
+            while (true)
+            {
+                for (int n = 0; n < via.Length; n++)
+                    via[n] = -1;
+                via[source] = -2;
+                queue.Clear();
+                queue.Enqueue(source);
+                while (queue.Count != 0 && via[sink] == -1)
+                {
+                    int n = queue.Dequeue();
+                    foreach (int e in edges[n])
+                        if (capacity[e] > 0 && via[to[e]] == -1)
+                        {
+                            via[to[e]] = e;
+                            queue.Enqueue(to[e]);
+                        }
+                }
+                if (via[sink] == -1)
+                    break;
+                int bottleneck = Unbounded;
+                for (int n = sink; n != source; n = to[via[n] ^ 1])
+                    bottleneck = Math.Min(bottleneck, capacity[via[n]]);
+                flow += bottleneck;
+                if (flow > limit)
+                    return null;
+                for (int n = sink; n != source; n = to[via[n] ^ 1])
+                {
+                    capacity[via[n]] -= bottleneck;
+                    capacity[via[n] ^ 1] += bottleneck;
+                }
+            }
+            // The cut: vertices whose in-node the residual graph reaches from the source and whose out-node it does not.
+            HashSet<int> cut = new HashSet<int>();
+            for (int v = 0; v < vertexEdge.Length; v++)
+                if (via[2 * v] != -1 && via[2 * v + 1] == -1)
+                    cut.Add(v);
+            return cut;
+        }
     }
 
     private static double Gap(PartitionMembership.Member a, PartitionMembership.Member b)
