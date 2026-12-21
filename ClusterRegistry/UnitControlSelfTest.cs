@@ -78,7 +78,7 @@ internal static partial class SelfTest
                     {
                         foreach (NodeRegistration row in nodes.Values)
                             if (!silent.Contains(row.Node))
-                                registry.Heartbeat(row.Node, row.Epoch, []);
+                                registry.Heartbeat(row.Node, row.Epoch);
                     }
                 );
                 registry.ExpireLeases();
@@ -198,8 +198,8 @@ internal static partial class SelfTest
                 for (double left = seconds; left > 0; left -= 4)
                 {
                     now += TimeSpan.FromSeconds(Math.Min(4, left));
-                    registry.Heartbeat(m1.Node, m1.Epoch, []);
-                    registry.Heartbeat(m2.Node, m2.Epoch, []);
+                    registry.Heartbeat(m1.Node, m1.Epoch);
+                    registry.Heartbeat(m2.Node, m2.Epoch);
                     registry.ExpireLeases();
                 }
             }

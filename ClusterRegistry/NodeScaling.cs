@@ -3,7 +3,7 @@ using System.Net;
 namespace ClusterRegistry;
 
 /// <summary>
-/// T-0312 online node scaling, registry half: the desired number of partition-hosting (regular, non-spare)
+/// T-0312 online node scaling, registry half: the desired number of unit-hosting (regular, non-spare)
 /// nodes, persisted so a registry restart keeps it, and the set of nodes being retired by a scale-in.
 ///
 /// The registry does not start or stop processes. A launcher (Cli/cluster.py <c>Cluster.scale_step</c>, run by
@@ -22,7 +22,7 @@ internal sealed class ScaleState
     /// <summary>Scale-in past the capacity check was requested explicitly.</summary>
     public bool Force { get; set; }
 
-    /// <summary>Nodes draining for a scale-in: no new content, their partitions leave, then close.</summary>
+    /// <summary>Nodes draining for a scale-in: no new content, their units leave, then close.</summary>
     public List<string> Retiring { get; set; } = [];
 
     /// <summary>Nodes a scale-in finished with (Empty or Dead): the launcher stops and forgets them.</summary>
@@ -209,15 +209,8 @@ internal sealed partial class GatewayRegistry
                         $"Scale: node {node} retired ({row?.State.ToString() ?? "gone"}); the launcher stops it"
                     );
                 }
-                // The node's REPORT decides. A registry row the report does not list is memberless (its content
-                // left, r34 2026-09-30 node-4 / 286401) and only the close releases it - through the node's own
-                // drain, which releases memberless partitions. Waiting for the row blocked the scale-in forever.
-                // A Recovering row is a load in flight whose entities are not reported yet: that one waits.
-                else if (
-                    row.State == NodeState.Active
-                    && !owningSomething.Contains(node)
-                    && !_state.Partitions.Values.Any(p => p.Node == node && p.Recovering)
-                )
+                // The node's REPORT decides.
+                else if (row.State == NodeState.Active && !owningSomething.Contains(node))
                     toClose.Add(node);
             }
             if (changed)
@@ -237,7 +230,7 @@ internal sealed partial class GatewayRegistry
         _state.Scale.Retiring.Remove(node);
     }
 
-    public ScaleStatus Scale(bool balancerIdle)
+    public ScaleStatus Scale()
     {
         lock (_lock)
         {
@@ -265,9 +258,7 @@ internal sealed partial class GatewayRegistry
                     .Order(StringComparer.Ordinal),
             ];
             string[] spares = [.. _state.SpareNodes.Order(StringComparer.Ordinal)];
-            string? blocked = RecoveryPending()
-                ? "partitions are still unowned or recovering"
-                : null;
+            string? blocked = null;
             string phase;
             if (scale.Target is not int target)
                 phase = "unset";
@@ -282,10 +273,7 @@ internal sealed partial class GatewayRegistry
                     scale.ReachedAt = now;
                     Persist();
                 }
-                phase =
-                    balancerIdle && now - scale.ReachedAt >= TimeSpan.FromSeconds(60)
-                        ? "settled"
-                        : "settling";
+                phase = now - scale.ReachedAt >= TimeSpan.FromSeconds(60) ? "settled" : "settling";
             }
             return new ScaleStatus(
                 scale.Target,
@@ -308,24 +296,24 @@ internal sealed partial class GatewayRegistry
 internal sealed partial class DirectGateway
 {
     /// <summary>A decrease warns (T-0312 refused; T-0320 obeys) when the remaining nodes would each carry more than this
-    /// share of one game thread (sim-us/s over 1e6), measured from the nodes' partition loads.</summary>
+    /// share of one game thread (sim-us/s over 1e6), measured from the nodes' load reports.</summary>
     private static readonly double ScaleInMaxThreadShare = EnvDouble(
         "CLUSTER_SCALE_IN_MAX_THREAD_SHARE",
         0.7
     );
     private string? _scaleInWarning;
 
-    /// <summary>T-0320: the projected partition work per remaining serving node when it exceeds the thread-share limit,
+    /// <summary>T-0320: the projected simulation work per remaining serving node when it exceeds the thread-share limit,
     /// else null. Only ever a warning: a decrease is obeyed regardless.</summary>
     internal static string? CapacityWarning(double work, int remaining, bool measured, double limit)
     {
         if (remaining <= 0)
-            return "no serving node would remain to carry the partitions";
+            return "no serving node would remain to carry the units";
         if (!measured)
             return null;
         double perNode = work / remaining;
         return perNode > limit * 1_000_000
-            ? $"projected load {perNode / 1e6:F2} game threads of partition work on each of the {remaining} remaining serving node(s) (limit {limit:F2}); obeyed anyway"
+            ? $"projected load {perNode / 1e6:F2} game threads of simulation work on each of the {remaining} remaining serving node(s) (limit {limit:F2}); obeyed anyway"
             : null;
     }
 
@@ -338,25 +326,6 @@ internal sealed partial class DirectGateway
         )
             ? value
             : fallback;
-
-    /// <summary>
-    /// No balance pin live, the balancer not paused for a rotation or scale-in, and 60 s without a move since it last moved or resumed.
-    /// A paused balancer is not idle: r34 2026-09-30 4->7 read "settled" at 21:45:31 while balancing was paused
-    /// for the new nodes' 90 s rotation window, a second before it resumed and started filling them.
-    /// </summary>
-    private bool BalancerIdle()
-    {
-        lock (_balanceMigrations)
-            if (_balanceMigrations.Values.Any(pin => pin.Expires >= DateTime.UtcNow))
-                return false;
-        // A recovery pause ("unowned or recovering") flickers with every offline wake and is not counted;
-        // counting it would hold "settled", and the rotator with it, for as long as players roam.
-        if (_balancePauseReason is RotationPause or "scale-in drain in flight")
-            return false;
-        DateTime quietSince =
-            _lastBalanceMove > _balanceResumedAt ? _lastBalanceMove : _balanceResumedAt;
-        return DateTime.UtcNow - quietSince > TimeSpan.FromSeconds(60);
-    }
 
     /// <summary>SE-2913: how long a retiring node waits for its units before it closes anyway.</summary>
     private static readonly TimeSpan UnitDrainPatience = TimeSpan.FromMinutes(5);
@@ -371,15 +340,13 @@ internal sealed partial class DirectGateway
     private HashSet<string> ScaleInPass((ServedNode Node, PartitionReport Report)[] reports)
     {
         GatewayRegistry registry = _registry!;
-        if (registry.RecoveryPending())
-            return [.. registry.RetiringNodes()];
         HashSet<string> retiring = [.. registry.RetiringNodes()];
         HashSet<string> owning =
         [
             .. reports.Where(x => x.Report.Partitions.Length != 0).Select(x => x.Node.Node),
         ];
-        // SE-1448: a client still loading the world on a retiring node is in no partition its report lists (a first
-        // join has none until it spawns), so the node read as owning nothing, was closed and killed under the load:
+        // SE-1448: a client still loading the world on a retiring node is in nothing its report lists (a first
+        // join has no body until it spawns), so the node read as owning nothing, was closed and killed under the load:
         // octahedron-test 2026-11-13 20:34Z, AetherAdept on local-node-3. The node waits until the client is world-ready
         // and past the post-ready settle (T-0238), the same rule the drains apply to a client-bearing move.
         DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -470,7 +437,7 @@ internal sealed partial class DirectGateway
         // T-0320: WHICH nodes retire is node control's decision (NodeControl.cs: the oldest serving node of the host
         // over its target, or the node named by remove/recycle), made when the target changes. This pass only drains.
         // Capacity is a WARNING, never a refusal (spec: "obeyed with a warning showing the projected load"): the
-        // MEASURED partition work (sim-us/s of game thread) spread over the nodes that stay. Not passLoad: the
+        // MEASURED simulation work (sim-us/s of game thread) spread over the nodes that stay. Not passLoad: the
         // effective load adds the time a slow node is missing (EffectiveNodeLoad), which reads as several threads on
         // a node still loading.
         string? warning =
@@ -535,7 +502,7 @@ internal sealed partial class DirectGateway
     /// <summary>GET/POST /registry/scale body: the registry's scale status.</summary>
     private object ScaleView()
     {
-        ScaleStatus status = _registry!.Scale(BalancerIdle());
+        ScaleStatus status = _registry!.Scale();
         return new
         {
             target = status.Target,

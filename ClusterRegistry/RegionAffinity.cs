@@ -24,8 +24,8 @@ internal sealed record RegionInputs(
 }
 
 /// <summary>
-/// SE-2195: the balancer's region memory, held by the caller so the planners stay pure. Per partition: the region the
-/// unit holding it prefers and since when, and its last region move. Plus the counters of §6.4.
+/// SE-2195: the region tier's memory, held by the caller so the planners stay pure. Per unit: the region it prefers and
+/// since when, and its last region move. Plus the counters of §6.4.
 /// </summary>
 internal sealed class RegionAffinityState
 {
@@ -57,7 +57,7 @@ internal sealed class RegionAffinityState
             RegionMovesWithPlayers++;
     }
 
-    /// <summary>Forget partitions no report names any more, so the maps stay the size of the world.</summary>
+    /// <summary>Forget units no report names any more, so the maps stay the size of the world.</summary>
     public void Retain(IReadOnlySet<ulong> live)
     {
         foreach (ulong id in Preferred.Keys.Where(id => !live.Contains(id)).ToArray())

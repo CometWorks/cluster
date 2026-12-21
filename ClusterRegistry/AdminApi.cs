@@ -293,7 +293,8 @@ internal sealed partial class DirectGateway
             )
         )
         {
-            WriteAdminEnvelope(context, _registry.AdminPartitions());
+            // wire: Quasar's partitions panel still polls this; there are none (SE-2946).
+            WriteAdminEnvelope(context, Array.Empty<Admin.PartitionSummary>());
             return;
         }
         if (

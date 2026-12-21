@@ -38,8 +38,7 @@ internal sealed partial class GatewayRegistry
         if (gap < threshold || now - since < threshold)
             return;
         DateTimeOffset expires = now + _leaseTtl;
-        int nodes = 0,
-            partitions = 0;
+        int nodes = 0;
         foreach (NodeRegistration node in _state.Nodes.Values)
             if (
                 node.State is NodeState.Active or NodeState.Closed
@@ -57,17 +56,10 @@ internal sealed partial class GatewayRegistry
             && authority.LeaseExpires < expires
         )
             authority.LeaseExpires = expires;
-        foreach (PartitionOwnership owner in _state.Partitions.Values)
-            if (owner.Node != null && owner.LeaseExpires > since && owner.LeaseExpires < expires)
-            {
-                owner.LeaseExpires = expires;
-                Touch(owner);
-                partitions++;
-            }
         LeaseStallShields++;
         Console.WriteLine(
             $"registry: the lease sweep ran {gap.TotalSeconds:F1} s after the previous one (the registry was busy): "
-                + $"{nodes} node and {partitions} partition lease(s) renewed for one TTL"
+                + $"{nodes} node lease(s) renewed for one TTL"
         );
     }
 
@@ -90,20 +82,4 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
             Thread.Sleep(duration);
     }
-
-    /// <summary>
-    /// What PlanRetention's live-cover walk brought back from the archive, summed into one log line instead of one
-    /// per partition and one per save whose files archive retention deleted (about 165,000 lines in 16 s on the
-    /// restored live catalogue).
-    /// </summary>
-    private sealed class RehydrateTally
-    {
-        public int Partitions,
-            Saves,
-            Unrecoverable,
-            PartlyDeleted;
-    }
-
-    /// <summary>Set while PlanRetention walks the live covers: Rehydrate and NoteArchiveRetention count into it.</summary>
-    private RehydrateTally? _rehydrateTally;
 }

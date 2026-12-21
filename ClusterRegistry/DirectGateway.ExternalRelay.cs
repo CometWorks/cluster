@@ -524,19 +524,6 @@ internal sealed partial class DirectGateway
                 return;
             }
             bool waitingForAccess = !_admission.PlayerAccess.Allows(userId, DateTimeOffset.UtcNow);
-            if (!waitingForAccess && JoinHeldForHomeRecovery(userId))
-            {
-                // T-0298, the T-0197 correction on the Steam path: a refusal here is a failed login. After every
-                // restart all character homes are offline, so every player's FIRST join asked for its home's load
-                // and was refused; the second attempt got in (Viktor, r33 21:11:12 refused, home online 21:11:18,
-                // 21:11:32 in). gateway-rs holds a Steam join on "hold" and re-asks every second until
-                // Config.joinHoldSeconds, so each re-ask comes back here until the home is claimed. T-0365: it
-                // accepts the P2P session at the first hold and keeps what the client sends (its login), which
-                // arrives here as the ClientMessage right after the accept; left unaccepted for a 41 s hold the
-                // login was lost and the accepted session was ended as one without a login.
-                HoldJoin(request, userId, null, "character home partition is recovering", null);
-                return;
-            }
             ClientRoute? route = null;
             string? deferred = waitingForAccess ? "waiting for player access" : null;
             try
@@ -574,7 +561,7 @@ internal sealed partial class DirectGateway
             Console.WriteLine($"Accepted client {userId} from steam:{userId} (relay)");
             if (route != null)
                 Console.WriteLine(
-                    $"Resolved client {userId} partition {route.Partition} to {route.Node} epoch {route.Epoch} at {backend}"
+                    $"Resolved client {userId} to {route.Node} epoch {route.Epoch} at {backend}"
                 );
         }
         catch (Exception e)
@@ -1400,8 +1387,6 @@ internal sealed partial class DirectGateway
         if (!_nodes.TryGetValue(endpoint, out NodeLink? link))
             return;
         link.LastActivity = DateTimeOffset.UtcNow;
-        if (StaleTargetAck(link, target.ClientId, kind))
-            return;
         lock (target.RelayLock)
         {
             if (!ReferenceEquals(target.Link, link))

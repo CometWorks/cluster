@@ -87,9 +87,8 @@ internal static partial class SelfTest
                 );
                 registry.MarkEmpty(late.Node, late.Epoch);
                 AssertConflict(() => registry.AllocateEntityIdRange(late.Node, late.Epoch));
-                // The premises: an Empty incarnation draws no block, owns nothing and sources no handover.
+                // The premise: an Empty incarnation draws no block.
                 AssertConflict(() => registry.AllocateNetworkIdBlock(late.Node, late.Epoch));
-                AssertConflict(() => registry.ClaimPartition(5, late.Node, late.Epoch, 0));
                 AssertConflict(() => registry.AllocateNetworkIdBlock(one.Node, one.Epoch));
             }
             using (GatewayRegistry restarted = Open(directory))
@@ -156,19 +155,16 @@ internal static partial class SelfTest
                     "one Closed node keeps every block, the Empty node's too (its ids may have moved to the Closed one)"
                 );
                 // 4. Dead is final as Empty is: the lease runs out, the incarnation is fenced, the next start frees.
-                underClosedNode.Heartbeat("n1", 3, []);
+                underClosedNode.Heartbeat("n1", 3);
                 now += lease + lease + TimeSpan.FromSeconds(1);
                 underClosedNode.ExpireLeases();
-                AssertConflict(() => underClosedNode.Heartbeat("n1", 3, []));
+                AssertConflict(() => underClosedNode.Heartbeat("n1", 3));
                 AssertConflict(() => underClosedNode.AllocateNetworkIdBlock("n1", 3));
                 NodeRegistration target = Register(
                     underClosedNode,
                     "n4",
                     "127.0.0.1:27022",
                     Guid.NewGuid()
-                );
-                AssertConflict(() =>
-                    underClosedNode.Begin("dead-source", 9, "n1", 3, 0, target.Node, target.Epoch)
                 );
                 Check(
                     underClosedNode.NetworkIdBlocks().Length == 2,

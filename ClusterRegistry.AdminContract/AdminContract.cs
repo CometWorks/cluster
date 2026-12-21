@@ -252,7 +252,7 @@ public sealed record ClientSummary(
     string AdmissionState,
     bool? IsAdmin,
     string? Node,
-    ulong? Partition,
+    ulong? Partition, // wire: the route's partition; 0 or null since SE-2946
     DateTimeOffset ConnectedAt,
     DateTimeOffset LastClientActivity,
     // units=v1: the player's character (its body's entity id) and the unit it rides, 0 when alone; null when the
@@ -433,6 +433,7 @@ public enum AdminHealth
 public sealed record ClusterCounts(
     int ConnectedClients,
     int Nodes,
+    // wire: Partitions, Saves, Handovers and IncompleteHandovers are always 0 since SE-2946.
     int Partitions,
     int Saves,
     int Handovers,
@@ -468,7 +469,7 @@ public sealed record NodeStatus(
     DateTimeOffset Registered,
     DateTimeOffset LeaseExpires,
     long SimulationFrame,
-    int QuarantinedPartitions,
+    int QuarantinedPartitions, // wire: always 0 since SE-2946
     string? Host,
     bool LeaseFresh,
     bool Spare = false,
@@ -476,6 +477,7 @@ public sealed record NodeStatus(
     DateTimeOffset? RotationDue = null
 );
 
+/// <summary>wire: the rows of <c>GET /admin/v1/partitions</c>, which answers an empty list since SE-2946.</summary>
 public sealed record PartitionSummary(
     ulong Partition,
     string? Node,
@@ -530,7 +532,7 @@ public sealed record SnapshotSummary(
     string SnapshotId,
     AdminSnapshotKind Kind,
     long ClusterTime,
-    int Partitions,
+    int Partitions, // wire: always 0 since SE-2946
     bool HasGlobal,
     int VoxelMaps,
     string[] Dirty
@@ -562,10 +564,10 @@ public sealed record NodePlan(
 public sealed record RecoveryReadiness(
     RecoveryReadinessState State,
     RecoveryPoint? LatestPoint,
-    long? MaxPartitionSaveAgeSeconds,
+    long? MaxPartitionSaveAgeSeconds, // wire: null since SE-2946
     long? GlobalSaveAgeSeconds,
     long? MaxVoxelJournalAgeSeconds,
-    ArtifactCoverage PartitionSaves,
+    ArtifactCoverage PartitionSaves, // wire: always empty since SE-2946
     ArtifactCoverage GlobalState,
     ArtifactCoverage Voxels,
     RegistryDurability Registry,
@@ -714,7 +716,7 @@ public sealed record OperatorNode(
     DateTimeOffset? ServingSince,
     double? AgeSeconds,
     OperatorNodeState State,
-    int Partitions,
+    int Partitions, // wire: always 0 since SE-2946
     int Clients,
     OperatorNodeStop? Stop,
     string? Replaces,
@@ -724,7 +726,7 @@ public sealed record OperatorNode(
 );
 
 /// <summary>A stop request: kind remove|recycle|decrease|failed, who (admin actor + free-text requestedBy), why, and
-/// when the graceful drain is forced (<c>Deadline</c>; it moves out while partitions recover).</summary>
+/// when the graceful drain is forced (<c>Deadline</c>).</summary>
 public sealed record OperatorNodeStop(
     string Kind,
     string Actor,
@@ -780,7 +782,7 @@ public sealed record NodeHistoryEntry(
     string Why,
     bool Forced,
     string? ReplacedBy,
-    int PartitionsAtStop
+    int PartitionsAtStop // wire: always 0 since SE-2946
 );
 
 /// <summary>GET /admin/v1/node-control/history?limit&amp;cursor&amp;host, newest first; pass <c>NextCursor</c> as <c>cursor</c> for the next page.</summary>

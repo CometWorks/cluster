@@ -167,7 +167,7 @@ internal static partial class SelfTest
                 for (double left = seconds; left > 0; left -= 4)
                 {
                     now += TimeSpan.FromSeconds(Math.Min(4, left));
-                    registry.Heartbeat(m1.Node, m1.Epoch, []);
+                    registry.Heartbeat(m1.Node, m1.Epoch);
                     registry.ExpireLeases();
                 }
             }
@@ -457,7 +457,7 @@ internal static partial class SelfTest
                 registry.CopyStore(Path.Combine(backup, RegistryStore.FileName));
                 now += TimeSpan.FromSeconds(1);
                 foreach (NodeRegistration node in new[] { m1, r1, r2, u1 })
-                    registry.Heartbeat(node.Node, node.Epoch, []);
+                    registry.Heartbeat(node.Node, node.Epoch);
                 DurabilityAssert(SaveOf(registry, TestUnit, m1, 200), "newer save");
                 DurabilityAssert(Behind(), "the newer save is not copied yet");
                 File.Delete(Path.Combine(copies, "u1", $"U-{TestUnit}-100.json"));
@@ -666,8 +666,8 @@ internal static partial class SelfTest
             for (int i = 0; i < 40; i++)
             {
                 now += TimeSpan.FromSeconds(5);
-                restored.Heartbeat(a.Node, a.Epoch, []);
-                restored.Heartbeat(b.Node, b.Epoch, []);
+                restored.Heartbeat(a.Node, a.Epoch);
+                restored.Heartbeat(b.Node, b.Epoch);
                 restored.ExpireLeases();
             }
             UnitRow[] rows = restored.Units();

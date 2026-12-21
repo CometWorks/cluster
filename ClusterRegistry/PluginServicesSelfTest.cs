@@ -81,9 +81,9 @@ internal static partial class SelfTest
             );
             var first = Register(registry, "node-1", "127.0.0.1:28431", Guid.NewGuid());
             var idle = Register(registry, "node-2", "127.0.0.1:28432", Guid.NewGuid());
-            registry.Heartbeat(wa.Node, wa.Epoch, [], serving: true);
-            registry.Heartbeat(first.Node, first.Epoch, [], serving: true);
-            registry.Heartbeat(idle.Node, idle.Epoch, [], serving: false);
+            registry.Heartbeat(wa.Node, wa.Epoch, serving: true);
+            registry.Heartbeat(first.Node, first.Epoch, serving: true);
+            registry.Heartbeat(idle.Node, idle.Epoch, serving: false);
             var request = new PluginRequest
             {
                 Plugin = "example",
@@ -145,7 +145,7 @@ internal static partial class SelfTest
             using (var registry = new GatewayRegistry(directory, Admission, () => now))
             {
                 var first = Register(registry, "first", "127.0.0.1:28417", Guid.NewGuid());
-                registry.Heartbeat(first.Node, first.Epoch, [], serving: true);
+                registry.Heartbeat(first.Node, first.Epoch, serving: true);
                 var read = new PluginRequest
                 {
                     Plugin = "example",
@@ -172,7 +172,6 @@ internal static partial class SelfTest
                 Assert(registry.PluginOperation(write).Record.Version.Revision == 1);
                 write.OperationId = Guid.NewGuid();
                 Assert(registry.PluginOperation(write).Code == PluginResultCode.Conflict);
-                registry.ClaimPartition(42, first.Node, first.Epoch, 0);
                 var owner = registry.PluginOperation(
                     new PluginRequest
                     {
@@ -187,7 +186,8 @@ internal static partial class SelfTest
                         },
                     }
                 );
-                Assert(owner.Code == PluginResultCode.Success);
+                // SE-2946: an id that is no unit has no owner.
+                Assert(owner.Code == PluginResultCode.Unavailable);
                 // SE-2891: a unit id resolves to the unit's owner at the unit epoch, and a fence on it validates
                 const long unitId = 72_057_600_000_000_001;
                 var unitOwner = new PluginRequest
@@ -232,7 +232,7 @@ internal static partial class SelfTest
                     Topic = "echo",
                     Source = first.Node,
                     Incarnation = first.Epoch,
-                    Destination = owner.Owner,
+                    Destination = unitFence.Owner,
                     Payload = [42],
                 };
                 Assert(
@@ -312,7 +312,7 @@ internal static partial class SelfTest
                         Action = "validate",
                         Node = first.Node,
                         Incarnation = first.Epoch,
-                        Fence = owner.Owner,
+                        Fence = unitFence.Owner,
                     }
                 );
                 Assert(
@@ -321,7 +321,7 @@ internal static partial class SelfTest
                 );
                 write.OperationId = Guid.NewGuid();
                 write.Key = "owned";
-                write.Fence = owner.Owner;
+                write.Fence = unitFence.Owner;
                 Assert(registry.PluginOperation(write).Code == PluginResultCode.Success);
                 registry.PutNodeSlot(
                     "plugin-slot",
@@ -358,7 +358,7 @@ internal static partial class SelfTest
             using var recovered = new GatewayRegistry(directory, Admission, () => now);
             Assert(recovered.PluginOperation(lifecycle).Code == PluginResultCode.Success);
             var second = Register(recovered, "second", "127.0.0.1:28418", Guid.NewGuid());
-            recovered.Heartbeat(second.Node, second.Epoch, [], serving: true);
+            recovered.Heartbeat(second.Node, second.Epoch, serving: true);
             var result = recovered.PluginOperation(
                 new PluginRequest
                 {

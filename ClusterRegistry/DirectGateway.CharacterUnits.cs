@@ -354,7 +354,7 @@ internal sealed partial class DirectGateway
     /// <summary>
     /// The automatic loop's check of character units: a connected client whose session is on another node than the
     /// one its row names (its body), with no follow under way, is reconnected after the grace, and the join routes it
-    /// to its body. The character unit counterpart of <see cref="ReconnectSessionsAwayFromBody"/>.
+    /// to its body. It replaces the partition-era reconnect of sessions away from their body.
     /// </summary>
     private void ReconnectSessionsAwayFromCharacter(ServedNode[] served)
     {

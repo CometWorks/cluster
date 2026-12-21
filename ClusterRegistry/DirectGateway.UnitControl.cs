@@ -99,7 +99,15 @@ internal sealed partial class DirectGateway
         if (pause != _unitPauseText)
         {
             Console.WriteLine(
-                pause != null ? "Unit region tier paused: " + pause : "Unit region tier resumed"
+                pause == null ? "Unit region tier resumed"
+                : pause == missing
+                    // The node load report (GET /cluster/partitions): the transport error says why a node is silent.
+                    ? "Unit region tier paused: "
+                        + pause
+                        + " ("
+                        + string.Join("; ", silent.Select(x => x.Node.Node + ": " + x.Error))
+                        + ")"
+                : "Unit region tier paused: " + pause
             );
             _unitPauseText = pause;
         }

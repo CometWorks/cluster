@@ -194,8 +194,6 @@ internal static partial class SelfTest
     [
         ("accounting-clock", TestAccountingClock),
         ("diagnostic-reports", TestDiagnosticReports),
-        ("handover-capture-deferral-reports", TestHandoverCaptureDeferralReports),
-        ("import-timeout", TestImportTimeout),
         ("linux-limits", TestLinuxLimits),
         ("endpoints", TestEndpoints),
         ("option-environment", TestOptionEnvironment),
@@ -245,7 +243,6 @@ internal static partial class SelfTest
         ("steam-logon", TestSteamLogon),
         ("maintenance-pause", TestMaintenancePause),
         ("thaw-disconnected-link", TestThawDisconnectedLink),
-        ("client-placement", TestClientPlacement),
         ("plugin-persistence", TestPluginPersistence),
         ("admin-admission", TestAdminAdmission),
         ("ban-overrides-restart", TestBanOverridesRestart),
@@ -255,7 +252,7 @@ internal static partial class SelfTest
         ("node-moderation", TestNodeModeration),
         ("admin-artifacts", TestAdminArtifacts),
         ("registry-copy", TestRegistryCopy),
-        ("registry-backup-retention", TestRegistryBackupRetention),
+        ("registry-rebuild", TestRegistryRebuild),
         ("registry-backup-time", TestRegistryBackupTime),
         ("packet-queue", TestPacketQueue),
         ("multiplexing", TestMultiplexing),
@@ -274,15 +271,11 @@ internal static partial class SelfTest
         ("region-reserve", TestRegionReserveMath),
         ("region-reserve-scenario", TestRegionReserveScenario),
         ("region-public-binds", TestRegionPublicBinds),
-        ("held-partition-notice", TestHeldPartitionNotice),
         ("steam-external", TestSteamExternal),
         ("steam-reopen-without-login", TestSteamReopenWithoutLogin),
         ("steam-node-dead", TestSteamNodeDead),
         ("steam-deferred-route", TestSteamDeferredRoute),
-        ("steam-home-recovery-hold", TestSteamHomeRecoveryHold),
         ("steam-admitted-while-paused", TestSteamAdmittedWhilePaused),
-        ("joining-client-placement", TestJoiningClientPlacement),
-        ("join-waits-for-moving-home", TestJoinWaitsForMovingHome),
         ("cost-model-overrides", TestCostModelOverrides),
         ("cost-model-override-race", TestCostModelOverrideRace),
         ("control-bodyless-post", TestControlBodylessPost),
@@ -291,17 +284,12 @@ internal static partial class SelfTest
         ("loading-silence", TestLoadingSilence),
         ("attach-retry-switch-hold", TestAttachRetrySwitchHold),
         ("join-accept-stale-peer", TestJoinAcceptStalePeer),
-        ("handover-capture", TestHandoverCapture),
-        ("handover-telemetry", TestHandoverTelemetry),
         ("handover-config", TestHandoverConfig),
         ("spare-nodes", TestSpareNodes),
-        ("node-pair", TestNodePair),
         ("vanilla-join-codec", TestVanillaJoinCodec),
         ("admission", TestAdmission),
         ("node-admission", TestNodeAdmission),
         ("world-settings-hash", TestWorldSettingsHash),
-        ("topology-replay-after-close", TestTopologyReplayAfterClose),
-        ("async-apply-contract", TestAsyncApplyContract),
         ("node-scaling", TestNodeScaling),
         ("retiring-loading-client", TestRetiringLoadingClient),
         ("node-control-ids", TestNodeControlIds),
@@ -312,77 +300,25 @@ internal static partial class SelfTest
         ("node-control-history", TestNodeControlHistory),
         ("node-control-hosts-file", TestNodeControlHostsFile),
         ("node-control-selectors", TestNodeControlSelectors),
-        ("gone-holder-release", TestGoneHolderRelease),
-        ("gone-holder-release-off-lock", TestGoneHolderReleaseOffLock),
-        ("gone-holder-archive-cache", TestGoneHolderArchiveCache),
-        ("gone-holder-evacuation", TestGoneHolderEvacuation),
-        ("host-store-rekey", TestHostStoreRekey),
-        ("host-store-previous-package", TestHostStorePreviousPackage),
-        ("host-store-node-stop", TestHostStoreNodeStop),
-        ("host-store-grant", TestHostStoreGrant),
         ("host-store-install", TestHostStoreInstall),
-        ("host-store-deletes", TestHostStoreDeletes),
         ("host-store-globals", TestHostStoreGlobals),
         ("host-store-mode", TestHostStoreMode),
-        ("host-store-corruption", TestHostStoreCorruption),
-        ("host-store-fresh-start", TestHostStoreFreshStart),
-        ("host-store-unmoved", TestHostStoreUnmoved),
-        ("host-store-release", TestHostStoreRelease),
-        ("host-store-adopt", TestHostStoreAdopt),
         ("save-file-worker", TestSaveFileWorker),
-        ("replica-budget", TestReplicaBudget),
         ("voxel-carry-policy", TestVoxelCarryPolicy),
         ("voxel-compaction", TestVoxelCompaction),
         ("redeliver-policy", TestRedeliverPolicy),
         ("link-mtu", TestLinkMtu),
         ("standby-gives-up", TestStandbyGivesUp),
-        ("save-sequence-after-rollback", TestSaveSequenceAfterRollback),
-        ("save-sequence-collision", TestSaveSequenceCollision),
         ("global-save-stale", TestGlobalSaveStale),
         ("sigterm-flush", TestSigtermFlush),
-        ("replica-alarm", TestReplicaAlarm),
         ("diag-stopped-rows", TestDiagSkipsStoppedRows),
         ("provenance", TestProvenance),
-        ("character-homes", TestCharacterHomes),
-        ("character-home-writer-fence", TestCharacterHomeWriterFence),
-        ("character-reap-permits", TestCharacterReapPermits),
         ("allocation-crash-durability", TestAllocationCrashDurability),
         ("commit-flush", TestCommitFlush),
         ("plain-gateway-restart", TestPlainGatewayRestart),
         ("network-id-cold-start-reclaim", TestNetworkIdColdStartReclaim),
-        ("character-home-lineage", TestCharacterHomeFollowsLineage),
-        ("restart-reconciliation", TestRestartReconciliationDecision),
-        ("handover-adopt-ready-transport-failure", TestHandoverAdoptReadyTransportFailure),
-        ("handover-balance-readiness-budget", TestHandoverBalanceReadinessBudget),
-        ("handover-abort-readopts-on-source", TestHandoverAbortReadoptsOnSource),
-        ("handover-late-import", TestHandoverLateImportFenced),
-        ("handover-unfenced", TestUnfencedHandover),
-        ("handover-adopt-on-ready", TestHandoverAdoptOnReady),
-        ("handover-cut-keeps-client", TestHandoverCutKeepsClient),
-        ("handover-persistence-fail-closed", TestHandoverPersistenceFailClosed),
-        ("handover-crew-adopts", TestHandoverCrewAdopts),
-        ("handover-crew-switch-parallel", TestHandoverCrewSwitchParallel),
-        ("capture-gzip", TestCaptureGzip),
-        ("handover-import-failure-readopts", TestHandoverImportFailureReadopts),
-        ("handover-silent-target-keeps-client", TestHandoverSilentTargetKeepsClient),
-        ("handover-silent-source-tee", TestHandoverSilentSourceTee),
-        ("first-attach-detaches-stale-binding", TestFirstAttachDetachesStaleBinding),
-        ("held-line-lagging-attach", TestHeldLineLaggingAttach),
-        ("held-line-joined-elsewhere", TestHeldLineJoinedElsewhere),
         ("control-body-stall", TestControlBodyStall),
-        ("held-line-tee-wait", TestHeldLineTeeWait),
-        ("handover-stale-detach-ack", TestHandoverStaleDetachAck),
-        ("handover-switch-failure", TestHandoverSwitchFailure),
-        ("handover-claim-pending-retry", TestHandoverClaimPendingRetry),
-        ("handover-owner-row-released-in-flight", TestHandoverOwnerRowReleasedInFlight),
-        ("handover-reconcile-stale-source", TestHandoverReconcileStaleSource),
-        ("handover-reconcile-reregistered", TestHandoverReconcileReregistered),
-        ("handover-reconcile-held-lease", TestHandoverReconcileHeldLease),
-        ("stale-source-release", TestStaleSourceRelease),
-        ("late-capture-thaw", TestLateCaptureThaw),
         ("live-process-hold", TestLiveProcessHold),
-        ("handover-reconcile-committed-pruned", TestHandoverReconcileCommittedPruned),
-        ("handover-finalization-lease", TestHandoverFinalizationLease),
         ("store-recovery", TestStoreRecovery),
         ("store-growth", TestStoreGrowth),
         ("world-authority", TestWorldAuthority),
@@ -391,19 +327,12 @@ internal static partial class SelfTest
         ("global-replica-reservation", TestGlobalReplicaReservation),
         ("global-holder-withdraw", TestGlobalHolderWithdraw),
         ("global-retention", TestGlobalRetention),
-        ("copy-trim", TestCopyTrim),
         ("voxel-catalog", TestVoxelCatalog),
         ("voxel-journal-new-authority", TestVoxelJournalNewAuthority), // SE-2123
         ("voxel-catalog-report", TestVoxelCatalogReport), // SE-2123, SE-2393
         ("world-authority-shutdown", TestWorldAuthorityShutdown),
         ("global-save-stands-without-authority", TestGlobalSaveStandsWithoutAuthority),
         ("simulation-stall", TestSimulationStall),
-        ("retirement-index", TestRetirementIndex),
-        ("replica-work-draining", TestReplicaWorkDraining),
-        ("replica-work-order", TestReplicaWorkOrder),
-        ("replica-work-spread", TestReplicaWorkSpread),
-        ("replica-queue", TestReplicaQueue),
-        ("save-archive", TestSaveArchive),
         ("snapshot-expiry", TestSnapshotExpiry),
         ("lease-stall-shield", TestLeaseStallShield),
         ("lease-self-fence", TestLeaseSelfFence),
@@ -465,41 +394,21 @@ internal static partial class SelfTest
         ("unit-heartbeat-http", TestUnitHeartbeatHttp),
         ("unit-withdraw", TestUnitWithdraw),
         ("unit-save", TestUnitSave),
-        ("archive-retention", TestArchiveRetention),
-        ("archive-retention-guards", TestArchiveRetentionGuards),
-        ("archive-retention-first-sight", TestArchiveRetentionFirstSight),
-        ("archive-retention-pace", TestArchiveRetentionPace),
-        ("archive-retention-knob", TestArchiveRetentionKnob),
-        ("archive-retention-node-held", TestArchiveRetentionNodeHeld),
         ("relay-ipc", TestRelayIpc),
         ("steam-skins", TestSteamSkins),
         ("relay-ipc-stale-answer", TestRelayIpcStaleAnswer),
         ("relay-ipc-dispose-mid-send", TestRelayIpcDisposeMidSend),
-        ("corrupt-partition", TestCorruptPartition),
-        ("invariant-audit-releasing", TestInvariantAuditReleasingSource),
-        ("session-away-from-body", TestSessionsAwayFromBody),
         ("finish-switching", TestFinishSwitching),
         ("node-plan", TestNodePlan),
-        ("shutdown-unsaved-split-output", TestShutdownUnsavedSplitOutput),
-        ("shutdown-memberless-unsaved", TestShutdownMemberlessUnsaved),
-        ("lineage-cover-walk", TestLineageCoverWalk),
-        ("lineage-same-pass", TestLineageSamePass),
-        ("cover-ignores-stamps", TestCoverIgnoresStamps),
-        ("deep-lineage-chain", TestDeepLineageChain),
-        ("partition-id-claimed-elsewhere", TestPartitionIdClaimedElsewhere),
         ("admin-units", TestAdminUnits),
         ("partition-cost-bridge", TestPartitionCostBridge),
-        ("partitions-report-filter", TestPartitionsReportFilter),
         ("json-streaming", TestJsonStreaming),
         ("json-keepalive-latency", TestJsonKeepAliveLatency),
         ("http-nodelay-latency", TestHttpNoDelayLatency),
         ("multihost-node-addressing", TestMultiHostNodeAddressing),
         ("multihost-credential-rule", TestMultiHostCredentialRule),
         ("multihost-start-credentials", TestMultiHostStartCredentials),
-        ("multihost-replica-hosts", TestMultiHostReplicaHosts),
         ("multihost-network-window", TestMultiHostNetworkWindow),
-        ("multihost-window-hold-readers", TestMultiHostWindowHoldReaders),
-        ("multihost-window-hold-begin", TestMultiHostWindowHoldBegin),
         ("multihost-transport-counters", TestMultiHostTransportCounters),
     ];
 
@@ -533,7 +442,6 @@ internal static partial class SelfTest
             )
                 continue;
             GatewayRegistry.StoreDivergence = null;
-            GatewayRegistry.ReplicaDivergence = null;
             void RunSection()
             {
                 body();
@@ -541,11 +449,6 @@ internal static partial class SelfTest
                     throw new InvalidOperationException(
                         "store verifier: " + divergence.Message,
                         divergence
-                    );
-                if (GatewayRegistry.ReplicaDivergence is { } replica)
-                    throw new InvalidOperationException(
-                        "replica queue verifier: " + replica.Message,
-                        replica
                     );
             }
             if (!keepGoing)
@@ -593,14 +496,7 @@ internal static partial class SelfTest
                 "ERROR_REPORTING_CONTEXT",
                 "{\"runId\":\"test-run\"}"
             );
-            DiagnosticReports.Write(
-                "handover_failure",
-                "Transfer failed",
-                new IOException("capture error"),
-                "transfer-1",
-                7,
-                "import"
-            );
+            DiagnosticReports.Write("test", "Write failed", new IOException("capture error"));
             using var report = System.Text.Json.JsonDocument.Parse(
                 File.ReadAllBytes(Directory.GetFiles(directory, "*.json").Single())
             );
@@ -608,14 +504,6 @@ internal static partial class SelfTest
             Assert(
                 report.RootElement.GetProperty("context").GetProperty("runId").GetString()
                     == "test-run"
-            );
-            Assert(
-                report.RootElement.GetProperty("context").GetProperty("transferId").GetString()
-                    == "transfer-1"
-            );
-            Assert(
-                report.RootElement.GetProperty("context").GetProperty("partitionId").GetString()
-                    == "7"
             );
             Assert(
                 report.RootElement.GetProperty("exception").GetString()!.Contains("capture error")
@@ -993,56 +881,14 @@ internal static partial class SelfTest
                     && plan.SpawnAllowed
             );
 
-            PartitionOwnership owner = registry.ClaimPartition(1, node.Node, node.Epoch, 0);
-            Admin.RecoveryReadiness missingRecovery = registry.AdminRecoveryReadiness();
-            Assert(
-                missingRecovery.State == Admin.RecoveryReadinessState.NotReconstructible
-                    && missingRecovery.Missing.Single()
-                        == new Admin.MissingArtifact("partition", "1")
-            );
-            registry.RegisterSave(
-                new SaveId(1, owner.Generation, 1),
-                node.Node,
-                node.Epoch,
-                SaveKind.Periodic,
-                1,
-                "checksum",
-                1,
-                "node-1/save-1"
-            );
+            Assert(registry.AdminRecoveryReadiness().Risks.Contains("noReconstructibleSnapshot"));
             registry.CreateOnlineSnapshot("online-1", 1);
-            Admin.RecoveryReadiness recovery = registry.AdminRecoveryReadiness();
-            Assert(
-                recovery.State == Admin.RecoveryReadinessState.AtRisk
-                    && recovery.LatestPoint?.Consistency == Admin.RecoveryConsistency.CutConsistent
-                    && recovery.PartitionSaves is { Required: 1, Covered: 1, MinimumCopies: 1 }
-                    && recovery.Risks.Contains("partitionSingleCopy")
-            );
-
-            NodeRegistration replica = Register(
-                registry,
-                "node-2",
-                "127.0.0.1:28418",
-                Guid.NewGuid()
-            );
-            registry.PutNodeSlot("slot-2", "host-2", NodeRole.Regular, NodeDesiredState.Wanted);
-            registry.ExecutorHeartbeat(
-                "executor-2",
-                [new("slot-2", "attempt-2", SpawnState.Ready, "node-2", null)]
-            );
-            registry.RegisterHolder(
-                new SaveId(1, owner.Generation, 1),
-                replica.Node,
-                replica.Epoch,
-                1,
-                "checksum",
-                "node-2/save-1",
-                "http://127.0.0.1:29418"
-            );
             Admin.RecoveryReadiness ready = registry.AdminRecoveryReadiness();
+            // wire: the partition coverage stays in the contract, always empty (SE-2946).
             Assert(
                 ready.State == Admin.RecoveryReadinessState.Ready
-                    && ready.PartitionSaves is { MinimumCopies: 2, MinimumDistinctHosts: 2 }
+                    && ready.LatestPoint?.Consistency == Admin.RecoveryConsistency.CutConsistent
+                    && ready.PartitionSaves is { Required: 0, Covered: 0 }
             );
 
             var options = new System.Text.Json.JsonSerializerOptions(
@@ -1299,15 +1145,6 @@ internal static partial class SelfTest
                     emitted.Contains(("cluster.phase", null))
                         && emitted.Contains(("node.registered", "node-1"))
                 );
-                // T-0207: A PARTITION ROW MUST NOT BE ABLE TO MOVE WITHOUT SAYING SO. Four occurrences
-                // of the startup-claim race were diagnosed down to "what advanced this partition to
-                // generation 1", and none could be answered: the event log carried node lifecycle only,
-                // so every claim, release, lease expiry, handover and topology write was invisible. The
-                // two asserts below are the ones that would have failed before that was fixed.
-                registry.ClaimPartition(7UL, node.Node, node.Epoch, 0);
-                Assert(emitted.Contains(("partition.claimed", "7")));
-                registry.ReleasePartition(7UL, node.Node, node.Epoch, 1);
-                Assert(emitted.Contains(("partition.released", "7")));
                 registry.CloseNode(node.Node, node.Epoch);
                 Assert(emitted.Contains(("node.closing", "node-1")));
                 registry.BeginShutdown(emergency: false, TimeSpan.Zero);
@@ -1562,32 +1399,12 @@ internal static partial class SelfTest
             Admin.WorldAuthorityStatus wa = registry.AdminWorldAuthority();
             Assert(wa.Node == null && wa.Generation == 0);
 
-            PartitionOwnership owner = registry.ClaimPartition(1, node.Node, node.Epoch, 0);
-            Admin.PartitionSummary partition = registry.AdminPartitions().Single();
-            Assert(
-                partition.Partition == 1
-                    && partition.Node == "node-1"
-                    && partition.Generation == owner.Generation
-                    && !partition.Quarantined
-                    && !partition.Retired
-            );
-
-            registry.RegisterSave(
-                new SaveId(1, owner.Generation, 1),
-                node.Node,
-                node.Epoch,
-                SaveKind.Periodic,
-                1,
-                "checksum",
-                1,
-                "node-1/save-1"
-            );
             registry.CreateOnlineSnapshot("online-1", 1);
             Admin.SnapshotSummary snapshot = registry.AdminSnapshots().Single();
             Assert(
                 snapshot.SnapshotId == "online-1"
                     && snapshot.Kind == Admin.AdminSnapshotKind.Online
-                    && snapshot.Partitions == 1
+                    && snapshot.Partitions == 0
                     && snapshot.Dirty.Length == 0
             );
 
@@ -1854,18 +1671,7 @@ internal static partial class SelfTest
         try
         {
             using var registry = new GatewayRegistry(Path.Combine(directory, "live"), Admission);
-            NodeRegistration node = Register(registry, "node-1", "127.0.0.1:28417", Guid.NewGuid());
-            PartitionOwnership owner = registry.ClaimPartition(1, node.Node, node.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(1, owner.Generation, 1),
-                node.Node,
-                node.Epoch,
-                SaveKind.Periodic,
-                1,
-                "checksum",
-                1,
-                "node-1/save-1"
-            );
+            Register(registry, "node-1", "127.0.0.1:28417", Guid.NewGuid());
             // Not yet flushed when the copy starts: the copy writes pending mutations out first.
             registry.CreateOnlineSnapshot("before-copy", 1);
 
@@ -1875,15 +1681,11 @@ internal static partial class SelfTest
             {
                 for (int sequence = 2; !stop.IsCancellationRequested; sequence++)
                 {
-                    registry.RegisterSave(
-                        new SaveId(1, owner.Generation, sequence),
-                        node.Node,
-                        node.Epoch,
-                        SaveKind.Periodic,
-                        sequence,
-                        "checksum",
-                        1,
-                        "node-1/save-" + sequence
+                    registry.PutNodeSlot(
+                        "slot-" + sequence,
+                        "host-1",
+                        NodeRole.Regular,
+                        NodeDesiredState.Wanted
                     );
                     registry.Flush();
                 }
@@ -1995,109 +1797,6 @@ internal static partial class SelfTest
         }
     }
 
-    private static void TestRegistryBackupRetention()
-    {
-        string directory = Path.Combine(
-            Path.GetTempPath(),
-            "cluster-gateway-registry-backup-retention-self-test-" + Guid.NewGuid()
-        );
-        string copy = Path.Combine(directory, "copy");
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-        static void Check(bool value, string what)
-        {
-            if (!value)
-                throw new InvalidOperationException("registry-backup-retention: " + what);
-        }
-        try
-        {
-            using var registry = new GatewayRegistry(
-                Path.Combine(directory, "live"),
-                Admission,
-                () => now,
-                TimeSpan.FromDays(1)
-            );
-            NodeRegistration node = Register(registry, "node-1", "127.0.0.1:28417", Guid.NewGuid());
-            PartitionOwnership owner = registry.ClaimPartition(1, node.Node, node.Epoch, 0);
-            void Save(int sequence) =>
-                registry.RegisterSave(
-                    new SaveId(1, owner.Generation, sequence),
-                    node.Node,
-                    node.Epoch,
-                    SaveKind.Periodic,
-                    sequence,
-                    "checksum",
-                    1,
-                    "node-1/save-" + sequence
-                );
-            for (int sequence = 1; sequence <= 3; sequence++)
-                Save(sequence);
-            Directory.CreateDirectory(copy);
-            registry.CopyStore(
-                Path.Combine(copy, RegistryStore.FileName),
-                "registry-backup-1",
-                now + TimeSpan.FromHours(6)
-            );
-            for (int sequence = 4; sequence <= 6; sequence++)
-                Save(sequence);
-            for (int pass = 0; pass < 3; pass++)
-                registry.PlanRetention();
-
-            string[] Deleting() =>
-                registry.PendingDeletes(node.Node, node.Epoch).Select(x => x.Location).ToArray();
-            string[] live;
-            using (var copied = new GatewayRegistry(copy, Admission))
-                live = copied
-                    .Saves()
-                    .Where(x => !x.PendingDelete)
-                    .SelectMany(x => x.Locations)
-                    .ToArray();
-            Check(
-                live.Order().SequenceEqual(["node-1/save-1", "node-1/save-2", "node-1/save-3"]),
-                "the copy catalogues the three saves before it"
-            );
-            Check(
-                !Deleting().Intersect(live).Any(),
-                "retention deletes a save the outstanding backup catalogues"
-            );
-
-            // Released: retention catches up and deletes the three oldest.
-            Check(
-                registry.ReleaseBackupHold("registry-backup-1")
-                    && !registry.ReleaseBackupHold("registry-backup-1"),
-                "release ends the hold once"
-            );
-            registry.PlanRetention();
-            Check(Deleting().Order().SequenceEqual(live), "a released hold still keeps saves");
-
-            // Expired: a hold the backup never released ends at its TTL.
-            foreach (DeleteDirective deletion in registry.PendingDeletes(node.Node, node.Epoch))
-                registry.AcknowledgeDelete(deletion.SaveId, deletion.Location);
-            Check(Deleting().Length == 0, "acknowledged deletes are done");
-            registry.CopyStore(
-                Path.Combine(directory, "copy-2.db"),
-                "registry-backup-2",
-                now + TimeSpan.FromHours(6)
-            );
-            for (int sequence = 7; sequence <= 9; sequence++)
-                Save(sequence);
-            registry.PlanRetention();
-            Check(Deleting().Length == 0, "an outstanding hold lets retention delete");
-            now += TimeSpan.FromHours(7);
-            registry.PlanRetention();
-            Check(
-                Deleting()
-                    .Order()
-                    .SequenceEqual(["node-1/save-4", "node-1/save-5", "node-1/save-6"]),
-                "an expired hold still keeps saves"
-            );
-            Check(!registry.ReleaseBackupHold("registry-backup-2"), "the expired hold is gone");
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
     private static void TestPacketQueue()
     {
         var bounded = new DirectGateway.BoundedPacketQueue(5, TimeSpan.MaxValue);
@@ -2132,170 +1831,8 @@ internal static partial class SelfTest
         Assert(Windows(DirectGateway.ServerBacklogBytes) == 3);
     }
 
-    private static void TestHandoverCapture()
-    {
-        static byte[] Capture(params (ulong Client, string State)[] clients)
-        {
-            using MemoryStream stream = new();
-            using (BinaryWriter writer = new(stream, System.Text.Encoding.UTF8, leaveOpen: true))
-            {
-                writer.Write(-1);
-                writer.Write(2);
-                writer.Write(clients.Length);
-                foreach ((ulong client, string state) in clients)
-                {
-                    writer.Write(client);
-                    writer.Write(System.Text.Encoding.UTF8.GetByteCount(state));
-                }
-                writer.Write(0);
-                writer.Write(2);
-                foreach ((ulong _, string state) in clients)
-                    writer.Write(System.Text.Encoding.UTF8.GetBytes(state));
-                writer.Write(new byte[] { 4, 5 });
-            }
-            return stream.ToArray();
-        }
-
-        HandoverCapture capture = HandoverCapture.Parse(Capture((7, "1,2")));
-        Assert(capture.StateFor(7) == "1,2");
-        Assert(capture.NetworkState == string.Empty);
-        Assert(capture.Sector.SequenceEqual(new byte[] { 4, 5 }));
-
-        // A multi-client capture keeps each client's view separate and addressable by id: the
-        // whole point of the format-2 change is that one freeze serves every rider of a partition.
-        HandoverCapture crew = HandoverCapture.Parse(Capture((7, "a"), (9, "bb"), (11, "")));
-        Assert(crew.ClientStates.Count == 3);
-        Assert(
-            crew.StateFor(7) == "a" && crew.StateFor(9) == "bb" && crew.StateFor(11) == string.Empty
-        );
-        Assert(crew.ClientStateBytes == 3);
-        Assert(crew.Sector.SequenceEqual(new byte[] { 4, 5 }));
-        AssertThrows(() => crew.StateFor(13));
-
-        // A clientless capture carries no views at all.
-        Assert(HandoverCapture.Parse(Capture()).ClientStates.Count == 0);
-
-        // A format-1 payload must be rejected outright, not mis-sliced: its first word is a
-        // non-negative client-state length where format 2 writes the -1 marker.
-        AssertThrows(() =>
-            HandoverCapture.Parse([3, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 49, 44, 50, 4, 5])
-        );
-        AssertThrows(() => HandoverCapture.Parse([255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0]));
-    }
-
-    /// The fenced transfer's node-pair resolution: any distinct active regular pair, either
-    /// direction - the symmetry P3-CLU-01/02 stand on. A closing source is legal (draining),
-    /// a non-active target, a WA, or a backend mismatch is not.
-    private static void TestNodePair()
-    {
-        static NodeRegistration Node(
-            string name,
-            string backend,
-            string control,
-            NodeState state = NodeState.Active,
-            NodeRole role = NodeRole.Regular
-        ) =>
-            new(
-                name,
-                1,
-                backend,
-                DateTimeOffset.UtcNow,
-                state,
-                Role: role,
-                ControlEndpoint: control
-            );
-        NodeRegistration[] nodes =
-        [
-            Node("node-1", "127.0.0.1:28417", "http://127.0.0.1:29417"),
-            Node("node-2", "127.0.0.1:28418", "http://127.0.0.1:29418"),
-            Node("node-3", "127.0.0.1:28419", "http://127.0.0.1:29419"),
-            Node("wa-1", "127.0.0.1:28420", "http://127.0.0.1:29420", role: NodeRole.WA),
-        ];
-        static IPEndPoint Backend(int port) => new(IPAddress.Loopback, port);
-
-        var forward = DirectGateway.ResolveNodePair(
-            nodes,
-            "127.0.0.1:29417",
-            "127.0.0.1:29418",
-            Backend(28418)
-        );
-        Assert(forward is { Source.Node: "node-1", Target.Node: "node-2" });
-        // The reverse direction resolves the same way - node-2 can give a player back.
-        var reverse = DirectGateway.ResolveNodePair(
-            nodes,
-            "127.0.0.1:29418",
-            "127.0.0.1:29417",
-            Backend(28417)
-        );
-        Assert(reverse is { Source.Node: "node-2", Target.Node: "node-1" });
-        // Any third-node pair, and scheme-carrying endpoint arguments, resolve too.
-        Assert(
-            DirectGateway.ResolveNodePair(
-                nodes,
-                "http://127.0.0.1:29417/",
-                "127.0.0.1:29419",
-                Backend(28419)
-            )
-                is { Source.Node: "node-1", Target.Node: "node-3" }
-        );
-        // Backend must match the target registration.
-        Assert(
-            DirectGateway.ResolveNodePair(
-                nodes,
-                "127.0.0.1:29417",
-                "127.0.0.1:29418",
-                Backend(28419)
-            ) == null
-        );
-        // The WA never serves partitions.
-        Assert(
-            DirectGateway.ResolveNodePair(
-                nodes,
-                "127.0.0.1:29420",
-                "127.0.0.1:29418",
-                Backend(28418)
-            ) == null
-        );
-        Assert(
-            DirectGateway.ResolveNodePair(
-                nodes,
-                "127.0.0.1:29417",
-                "127.0.0.1:29420",
-                Backend(28420)
-            ) == null
-        );
-        // A closing source still drains; a closed target accepts nothing.
-        nodes[0].State = NodeState.Closed;
-        Assert(
-            DirectGateway.ResolveNodePair(
-                nodes,
-                "127.0.0.1:29417",
-                "127.0.0.1:29418",
-                Backend(28418)
-            )
-                is { Source.Node: "node-1" }
-        );
-        Assert(
-            DirectGateway.ResolveNodePair(
-                nodes,
-                "127.0.0.1:29418",
-                "127.0.0.1:29417",
-                Backend(28417)
-            ) == null
-        );
-        // Distinct nodes required.
-        Assert(
-            DirectGateway.ResolveNodePair(
-                nodes,
-                "127.0.0.1:29418",
-                "127.0.0.1:29418",
-                Backend(28418)
-            ) == null
-        );
-    }
-
     // HotSpareNodes.md: a spare can be designated before its process registers, the flag rides the
-    // node id across re-registration, a spare claims no recoveries and cannot be a handover target,
+    // node id across re-registration, a spare claims no recoveries,
     // activation clears the flag, and the designation survives a gateway restart through the WAL.
     private static void TestSpareNodes()
     {
@@ -2317,15 +1854,6 @@ internal static partial class SelfTest
                 // from activation - so its idle time never counts against the lifetime.
                 Assert(one.Activated == one.Registered && two.Activated == null);
                 Assert(registry.ClaimRecoveries("node-2", two.Epoch, []).Length == 0);
-                try
-                {
-                    registry.Begin("h-1", 7, "node-1", one.Epoch, 0, "node-2", two.Epoch);
-                    Assert(false);
-                }
-                catch (RegistryConflictException error)
-                {
-                    Assert(error.Message.Contains("hot spare"));
-                }
                 // Re-registration (crash + resurrection) keeps the designation.
                 NodeRegistration reborn = registry.RegisterNode(
                     Join("node-2", "two", Guid.NewGuid())
@@ -2431,39 +1959,6 @@ internal static partial class SelfTest
         {
             Directory.Delete(directory, true);
         }
-    }
-
-    private static void TestHandoverTelemetry()
-    {
-        HandoverTelemetry telemetry = new();
-        HandoverTelemetry.Transfer first = telemetry.Begin(
-            "t-0",
-            7,
-            "node-1",
-            "node-2",
-            1,
-            1200,
-            3
-        );
-        Assert(telemetry.Stamp("t-0", "begun") is >= 0);
-        Assert(telemetry.Stamp("t-0", "released") >= first.States[0].AtMs);
-        Assert(telemetry.Stamp("unknown", "begun") == null);
-        Assert(first.States.Count == 2 && first.States[1].State == "released");
-        // Node-reported hitches file on the transfer they name; hitches outside a transfer are dropped.
-        telemetry.Hitch("t-0", "node-2", "import", 312.5, DateTime.UtcNow);
-        telemetry.Hitch(null, "node-2", "none", 150, DateTime.UtcNow);
-        telemetry.Hitch("unknown", "node-2", "capture", 150, DateTime.UtcNow);
-        Assert(
-            first.Hitches.Count == 1
-                && first.Hitches[0] is { Node: "node-2", Phase: "import", Ms: 312.5 }
-        );
-        // The ring evicts oldest-first and forgets evicted ids.
-        for (int i = 1; i <= 600; i++)
-            telemetry.Begin($"t-{i}", (ulong)i, "node-1", "node-2", 0, null, null);
-        Assert(telemetry.Stamp("t-0", "late") == null);
-        object[] snapshot = telemetry.Snapshot();
-        Assert(snapshot.Length == 512);
-        Assert(telemetry.Stamp("t-600", "released") != null);
     }
 
     // Golden fixtures produced by the real VRage.Network serializer (VRage/MySerializer over
@@ -3019,369 +2514,6 @@ internal static partial class SelfTest
     }
 
     /// <summary>
-    /// The pin half of the keystone deadlock: a client route may outvote a "no clients"
-    /// node report only inside the settling grace, never forever. Before the fix, a
-    /// partition whose report kept contradicting its route deferred every handover for
-    /// the life of the cluster (w19 2026-08-19: 24 of 26 rotator move refusals were
-    /// route pins, and every pinned row that outlived its node's drain became a stranded
-    /// partition).
-    /// </summary>
-    /// <summary>
-    /// The retirement index must agree with the scan it replaced on every partition, including
-    /// the case that motivated the scan's "latest record wins" rule: an id consumed by one
-    /// operation and RE-CREATED as a later one's output is live, not retired (judging by Any()
-    /// retired 16 live partitions in 2026-08-11). Differential, so the index cannot drift from
-    /// the semantics without this failing.
-    /// </summary>
-    /// <summary>
-    /// RecoveryPending() gates balance initiation, so its release condition is load-bearing: the
-    /// first -glb2 boot (2026-08-24 17:23) paused balancing for the life of the process because
-    /// eight RETIRED tombstone rows still carried a stale Recovering flag - a lease expiry returns
-    /// a mid-recovery partition to unowned WITHOUT clearing Recovering, and retirement never
-    /// touches the flag either. A retired partition can never be recovered, so it is never pending.
-    /// </summary>
-    /// <summary>
-    /// T-0222: ReplicaWork picked by SaveId, whose CompareTo ignores the partition, so a quiet partition's
-    /// generation-1 sequence-1 save ranked below every busy partition's save and was never replicated.
-    /// The order is now: a save whose holder is draining, then a partition's newest save ahead of the
-    /// ones it supersedes, then the most recent first. Oldest-first (the first fix) starved every save
-    /// made after the 2026-09-23 07:03 deploy: the ~20k-save backlog the old order left behind took
-    /// all 9933 replica copies of the next hour. Newest-first drains that backlog with the spare
-    /// capacity instead (new newest-of-partition saves were ~18/min against ~158 copies/min).
-    /// </summary>
-    /// <summary>
-    /// T-0222: every polling node was handed the same top-ranked save (node-1 and node-4 both directed to
-    /// 181545:1:1 at 11:44), so copies landed three to five times over while other saves kept one. A
-    /// handed-out save is reserved for its replicator for a minute: the next poller gets the next save,
-    /// the replicator itself may ask again, and the reservation lapses if it never registers.
-    /// </summary>
-    private static void TestReplicaWorkSpread()
-    {
-        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        try
-        {
-            DateTimeOffset now = DateTimeOffset.UnixEpoch;
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(600)
-            );
-            NodeRegistration one = Register(registry, "one", "ep1", Guid.NewGuid());
-            NodeRegistration two = Register(registry, "two", "ep2", Guid.NewGuid());
-            NodeRegistration three = Register(registry, "three", "ep3", Guid.NewGuid());
-            PartitionOwnership a = registry.ClaimPartition(1, one.Node, one.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(1, a.Generation, 1),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "a",
-                1,
-                "one/a",
-                "http://one"
-            );
-            now += TimeSpan.FromSeconds(1);
-            PartitionOwnership b = registry.ClaimPartition(2, one.Node, one.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(2, b.Generation, 1),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "b",
-                2,
-                "one/b",
-                "http://one"
-            );
-            ReplicaDirective toTwo = registry.ReplicaWork(two.Node, two.Epoch).Single();
-            ReplicaDirective toThree = registry.ReplicaWork(three.Node, three.Epoch).Single();
-            Assert(toTwo.SaveId.Partition != toThree.SaveId.Partition); // two pollers, two different saves
-            Assert(
-                registry.ReplicaWork(two.Node, two.Epoch).Single().SaveId.Partition
-                    == toTwo.SaveId.Partition
-            ); // its own reservation does not hide it
-            registry.RegisterHolder(
-                toTwo.SaveId,
-                two.Node,
-                two.Epoch,
-                1,
-                toTwo.Checksum,
-                "two/x",
-                "http://two"
-            );
-            // three never registers its copy: after the reservation lapses, two may take that save.
-            Assert(registry.ReplicaWork(two.Node, two.Epoch).Length == 0);
-            now += TimeSpan.FromSeconds(61);
-            Assert(
-                registry.ReplicaWork(two.Node, two.Epoch).Single().SaveId.Partition
-                    == toThree.SaveId.Partition
-            );
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    /// <summary>
-    /// T-0227: the replica queue is kept incrementally. A save catalogued after the queue was built is
-    /// served at once, without a full ranking; a save that reaches two holders drops out; a node-state
-    /// change (here a drain) rebuilds it. Every answer here and in every other section is also checked
-    /// against the brute-force choice, and the queue against a full ranking after every write.
-    /// </summary>
-    private static void TestReplicaQueue()
-    {
-        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        try
-        {
-            DateTimeOffset now = DateTimeOffset.UnixEpoch;
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(600)
-            );
-            NodeRegistration one = Register(registry, "one", "ep1", Guid.NewGuid());
-            NodeRegistration two = Register(registry, "two", "ep2", Guid.NewGuid());
-            NodeRegistration three = Register(registry, "three", "ep3", Guid.NewGuid());
-            PartitionOwnership a = registry.ClaimPartition(1, one.Node, one.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(1, a.Generation, 1),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "a",
-                1,
-                "one/a",
-                "http://one"
-            );
-            ReplicaDirective first = registry.ReplicaWork(two.Node, two.Epoch).Single();
-            Assert(first.SaveId.Partition == 1 && registry.ReplicaRebuilds == 1);
-            PartitionOwnership b = registry.ClaimPartition(2, one.Node, one.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(2, b.Generation, 1),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "b",
-                2,
-                "one/b",
-                "http://one"
-            );
-            // The new save is served straight away, from the incremental queue.
-            ReplicaDirective second = registry.ReplicaWork(three.Node, three.Epoch).Single();
-            Assert(second.SaveId.Partition == 2 && registry.ReplicaRebuilds == 1);
-            // Save 1 reaches two holders and leaves the queue; save 2 is reserved for three.
-            registry.RegisterHolder(
-                first.SaveId,
-                two.Node,
-                two.Epoch,
-                1,
-                "a",
-                "two/a",
-                "http://two"
-            );
-            Assert(
-                registry.ReplicaWork(two.Node, two.Epoch).Length == 0
-                    && registry.ReplicaRebuilds == 1
-            );
-            // Draining the only holder of save 2 is a node-state change: the queue is rebuilt.
-            registry.CloseNode(one.Node, one.Epoch, TimeSpan.FromSeconds(5));
-            Assert(
-                registry.ReplicaWork(three.Node, three.Epoch).Single().SaveId.Partition == 2
-                    && registry.ReplicaRebuilds == 2
-            );
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    /// <summary>
-    /// Heap shrink: a retired partition that no live cover and no snapshot needs has its saves moved to
-    /// the archive table - out of memory, never deleted - and survives a restart that way; one a live
-    /// cover still needs, or a snapshot pins, stays. A live partition that falls back on an archived
-    /// ancestor brings it back, and keeps it while it is needed.
-    /// </summary>
-    private static void TestSaveArchive()
-    {
-        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        try
-        {
-            DateTimeOffset now = DateTimeOffset.UnixEpoch;
-            SaveId parentSave,
-                pinnedSave,
-                neededSave;
-            ulong first;
-            ulong[] done,
-                open,
-                pinnedOut;
-            using (
-                var registry = new GatewayRegistry(
-                    directory,
-                    Admission,
-                    () => now,
-                    TimeSpan.FromSeconds(600)
-                )
-            )
-            {
-                NodeRegistration one = Register(registry, "one", "ep1", Guid.NewGuid());
-                NodeRegistration two = Register(registry, "two", "ep2", Guid.NewGuid());
-                SaveId Save(ulong partition, int sequence, long time)
-                {
-                    long generation = registry
-                        .Partitions()
-                        .Single(x => x.Partition == partition)
-                        .Generation;
-                    var id = new SaveId(partition, generation, sequence);
-                    registry.RegisterSave(
-                        id,
-                        one.Node,
-                        one.Epoch,
-                        SaveKind.Periodic,
-                        1,
-                        $"c{partition}.{sequence}",
-                        time,
-                        $"one/{partition}.{sequence}",
-                        "http://one"
-                    );
-                    return id;
-                }
-                LineageRecord Split(ulong partition, long time, out ulong[] outputs)
-                {
-                    long generation = registry
-                        .Partitions()
-                        .Single(x => x.Partition == partition)
-                        .Generation;
-                    outputs = registry.AllocatePartitionIds(one.Node, one.Epoch, 2);
-                    return registry.ApplyLineage(
-                        $"split-{partition}",
-                        LineageKind.Split,
-                        one.Node,
-                        one.Epoch,
-                        [new(partition, generation)],
-                        outputs,
-                        new()
-                        {
-                            [outputs[0]] = [(long)partition * 10 + 1],
-                            [outputs[1]] = [(long)partition * 10 + 2],
-                        },
-                        time
-                    );
-                }
-                ulong[] roots = registry.AllocatePartitionIds(one.Node, one.Epoch, 3);
-                first = roots[0];
-                ulong second = roots[1],
-                    third = roots[2];
-                // first: split, both outputs saved since -> nothing live needs it: archived.
-                registry.ClaimPartition(first, one.Node, one.Epoch, 0);
-                Save(first, 1, 10);
-                parentSave = Save(first, 2, 11);
-                Split(first, 20, out done);
-                foreach (ulong output in done)
-                    Save(output, 1, 30);
-                // second: split, one output never saved -> its cover is 2's save: kept.
-                registry.ClaimPartition(second, one.Node, one.Epoch, 0);
-                neededSave = Save(second, 1, 12);
-                Split(second, 21, out open);
-                Save(open[0], 1, 31);
-                // third: split and fully superseded, but a snapshot pins its save: kept.
-                registry.ClaimPartition(third, one.Node, one.Epoch, 0);
-                pinnedSave = Save(third, 1, 13);
-                registry.CreateSnapshot("pin", SnapshotKind.Online, 14, [pinnedSave], []);
-                Split(third, 22, out pinnedOut);
-                foreach (ulong output in pinnedOut)
-                    Save(output, 1, 32);
-
-                // Retention as before: the retired partition keeps its newest save and drops the older one.
-                // Its pending delete holds the archive back until the holder acknowledges it.
-                DeleteDirective older = registry
-                    .PlanRetention()
-                    .Single(x => x.SaveId.Partition == first);
-                Assert(older.SaveId != parentSave && registry.ArchivedPartitionCount == 0);
-                Assert(registry.AcknowledgeDelete(older.SaveId, older.Location));
-                Assert(registry.PlanRetention().All(x => x.SaveId.Partition != first)); // archived, never deleted
-                SaveRegistration[] saves = registry.Saves();
-                Assert(
-                    saves.All(x => x.SaveId.Partition != first)
-                        && registry.ArchivedPartitionCount == 1
-                );
-                Assert(
-                    saves.Any(x => x.SaveId == neededSave) && saves.Any(x => x.SaveId == pinnedSave)
-                );
-                // Live covers are untouched, and asking them reads nothing back.
-                Assert(registry.ResolveCover(done[0]).Single().Save.SaveId.Partition == done[0]);
-                Assert(registry.ResolveCover(open[1]).Single().Save.SaveId == neededSave);
-                Assert(registry.ArchiveRehydrations == 0);
-                // A second pass is idle: nothing left to archive, nothing re-read.
-                registry.PlanRetention();
-                Assert(registry.ArchivedPartitionCount == 1 && registry.ArchiveRehydrations == 0);
-                // The owner reports the only copy of done[0]'s save corrupt: its cover now falls back on
-                // the split parent, which comes back from the archive whole.
-                SaveId lost = registry.Saves().Single(x => x.SaveId.Partition == done[0]).SaveId;
-                registry.ReportCorruption(lost, one.Node, two.Node, two.Epoch);
-                SaveCover fallback = registry.ResolveCover(done[0]).Single();
-                Assert(
-                    fallback.Save.SaveId == parentSave
-                        && fallback.EntityIds!.SequenceEqual([(long)first * 10 + 1])
-                );
-                Assert(registry.ArchiveRehydrations == 1 && registry.ArchivedPartitionCount == 0);
-                Assert(registry.Saves().Count(x => x.SaveId.Partition == first) == 1);
-                // Needed again, so the next pass keeps it in memory.
-                registry.PlanRetention();
-                Assert(
-                    registry.ArchivedPartitionCount == 0
-                        && registry.Saves().Any(x => x.SaveId == parentSave)
-                );
-                // A fresh copy of done[0] makes it redundant again: archived on the next pass.
-                registry.RegisterSave(
-                    new SaveId(done[0], lost.Generation, 2),
-                    one.Node,
-                    one.Epoch,
-                    SaveKind.Periodic,
-                    1,
-                    "fresh",
-                    40,
-                    "one/fresh",
-                    "http://one"
-                );
-                registry.PlanRetention();
-                Assert(
-                    registry.ArchivedPartitionCount == 1
-                        && registry.Saves().All(x => x.SaveId.Partition != first)
-                );
-                registry.Checkpoint();
-            }
-            // A restart keeps the archive out of memory and the covers as they were.
-            using (
-                var reopened = new GatewayRegistry(
-                    directory,
-                    Admission,
-                    () => now,
-                    TimeSpan.FromSeconds(600)
-                )
-            )
-            {
-                Assert(
-                    reopened.ArchivedPartitionCount == 1
-                        && reopened.Saves().All(x => x.SaveId.Partition != first)
-                );
-                Assert(reopened.ResolveCover(done[1]).Single().Save.SaveId.Partition == done[1]);
-                Assert(reopened.ArchiveRehydrations == 0);
-            }
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    /// <summary>
     /// T-0229 relay IPC transport: Hello both ways, request/answer correlation, relay-initiated
     /// requests reach the handler and are answered on their correlation, binary bodies, a relay that
     /// goes silent is dropped after the missed-heartbeat limit, and a new relay is then accepted.
@@ -3851,499 +2983,6 @@ internal static partial class SelfTest
             Assert(server.Connected && server.PeerLosses == 1);
     }
 
-    private static void TestReplicaWorkOrder()
-    {
-        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        try
-        {
-            DateTimeOffset now = DateTimeOffset.UnixEpoch;
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(600)
-            );
-            NodeRegistration one = Register(registry, "one", "ep1", Guid.NewGuid());
-            NodeRegistration two = Register(registry, "two", "ep2", Guid.NewGuid());
-            NodeRegistration three = Register(registry, "three", "ep3", Guid.NewGuid());
-            // Quiet partition 2: one save, generation 1 sequence 1, made FIRST.
-            PartitionOwnership quiet = registry.ClaimPartition(2, one.Node, one.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(2, quiet.Generation, 1),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "q",
-                1,
-                "one/q",
-                "http://one"
-            );
-            now += TimeSpan.FromSeconds(10);
-            // Busy partition 1: high sequences, made later - the old SaveId order picked these first.
-            PartitionOwnership busy = registry.ClaimPartition(1, one.Node, one.Epoch, 0);
-            for (int sequence = 1; sequence <= 9; sequence++)
-            {
-                registry.RegisterSave(
-                    new SaveId(1, busy.Generation, sequence),
-                    one.Node,
-                    one.Epoch,
-                    SaveKind.Periodic,
-                    1,
-                    "b" + sequence,
-                    1 + sequence,
-                    "one/b" + sequence,
-                    "http://one"
-                );
-                now += TimeSpan.FromSeconds(1);
-            }
-            ReplicaDirective first = registry.ReplicaWork(two.Node, two.Epoch).Single();
-            Assert(first.SaveId.Partition == 1 && first.SaveId.Sequence == 9); // most recent newest-of-partition: b9, not the backlog
-            registry.RegisterHolder(
-                first.SaveId,
-                two.Node,
-                two.Epoch,
-                1,
-                "b9",
-                "two/b9",
-                "http://two"
-            );
-            ReplicaDirective second = registry.ReplicaWork(two.Node, two.Epoch).Single();
-            Assert(second.SaveId.Partition == 2); // the quiet save before b1..b8, which are newer but superseded
-            registry.RegisterHolder(
-                second.SaveId,
-                two.Node,
-                two.Epoch,
-                1,
-                "q",
-                "two/q",
-                "http://two"
-            );
-            // A quiet partition with no second copy anywhere, then a newer save of the busy partition,
-            // whose predecessor b9 already has two holders: the unprotected one goes first.
-            PartitionOwnership lonely = registry.ClaimPartition(4, one.Node, one.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(4, lonely.Generation, 1),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "z",
-                30,
-                "one/z",
-                "http://one"
-            );
-            now += TimeSpan.FromSeconds(5);
-            registry.RegisterSave(
-                new SaveId(1, busy.Generation, 10),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "b10",
-                31,
-                "one/b10",
-                "http://one"
-            );
-            ReplicaDirective exposed = registry.ReplicaWork(two.Node, two.Epoch).Single();
-            Assert(exposed.SaveId.Partition == 4); // not b10: partition 1 is covered by b9, partition 4 by nothing
-            registry.RegisterHolder(
-                exposed.SaveId,
-                two.Node,
-                two.Epoch,
-                1,
-                "z",
-                "two/z",
-                "http://two"
-            );
-            // A second covered partition saves after b10: covered saves go oldest-first, so b10 still
-            // comes first - newest-first starved a quiet covered partition behind busy ones (12:57).
-            now += TimeSpan.FromSeconds(5);
-            registry.RegisterSave(
-                new SaveId(2, quiet.Generation, 2),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "q2",
-                32,
-                "one/q2",
-                "http://one"
-            );
-            ReplicaDirective covered = registry.ReplicaWork(two.Node, two.Epoch).Single();
-            Assert(covered.SaveId.Partition == 1 && covered.SaveId.Sequence == 10); // then the older covered newest save
-            // A save held only by a draining node jumps the queue.
-            PartitionOwnership leaving = registry.ClaimPartition(3, three.Node, three.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(3, leaving.Generation, 1),
-                three.Node,
-                three.Epoch,
-                SaveKind.Periodic,
-                1,
-                "l",
-                20,
-                "three/l",
-                "http://three"
-            );
-            registry.CloseNode(three.Node, three.Epoch, TimeSpan.FromSeconds(5));
-            ReplicaDirective third = registry.ReplicaWork(two.Node, two.Epoch).Single();
-            Assert(third.SaveId.Partition == 3);
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    /// <summary>
-    /// T-0217: ReplicaWork gave a Closed (draining) node partition replica directives, and the save
-    /// grant it then asked for refused it ("Node 'node-N' epoch E is Closed", 409) - once per rotation
-    /// on w32. A draining node must get no NEW partition directive, while an Active one still gets the
-    /// same save; a directive fetched just before the close still gets its grant and registers.
-    /// </summary>
-    private static void TestReplicaWorkDraining()
-    {
-        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        try
-        {
-            DateTimeOffset now = DateTimeOffset.UnixEpoch;
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(10)
-            );
-            NodeRegistration one = Register(registry, "one", "ep1", Guid.NewGuid());
-            NodeRegistration two = Register(registry, "two", "ep2", Guid.NewGuid());
-            PartitionOwnership owner = registry.ClaimPartition(1, one.Node, one.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(1, owner.Generation, 1),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "hash",
-                1,
-                "one/save",
-                "http://one"
-            );
-            ReplicaDirective[] active = registry.ReplicaWork(two.Node, two.Epoch);
-            Assert(active.Length == 1 && active[0].SaveId.Partition == 1 && !active[0].Global);
-            registry.CloseNode(two.Node, two.Epoch, TimeSpan.FromSeconds(5));
-            Assert(registry.ReplicaWork(two.Node, two.Epoch).All(directive => directive.Global));
-            // A directive fetched just before the close must still complete: the grant is issued to
-            // the Closed requester, and the holder it registers is accepted.
-            TransferGrant grant = registry.IssueGrant(
-                new GrantRequest(
-                    "save",
-                    string.Empty,
-                    1,
-                    owner.Generation,
-                    1,
-                    two.Node,
-                    two.Epoch,
-                    one.Node
-                )
-            );
-            Assert(grant.Receiver == one.Node);
-            registry.RegisterHolder(
-                new SaveId(1, owner.Generation, 1),
-                two.Node,
-                two.Epoch,
-                1,
-                "hash",
-                "two/save",
-                "http://two"
-            );
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    /// <summary>
-    /// T-0198: a partition whose saves are all catalogued but whose holders are gone is claimable by
-    /// nobody (ResolveCover asks about holders and answers empty) and reapable by nobody (the sweep's
-    /// cheap early-out only counts catalogue rows). It used to sit that way in silence, holding
-    /// RecoveryPending() - and therefore the balancer - for the life of the process: sirius bench
-    /// P3-PLR-01 run .3, 2026-09-20, where node-1 died before any copy of partition 3 had replicated
-    /// off it. The row must still be kept (an operator may yet bring the data back) and the sweep
-    /// must SAY so, once, naming the partition and the nodes that last held it.
-    /// </summary>
-    /// <summary>
-    /// SE-2299: a partition whose only save a live holder read and reported corrupt is reaped after the grace, with a
-    /// warning that its content is lost. Before, it stayed stranded for good: live had three such partitions after a
-    /// host crash left their only Periodic saves as 0-byte files, and a restore of that data kept them unowned.
-    /// A partition whose copy is fine is kept.
-    /// </summary>
-    private static void TestCorruptPartition()
-    {
-        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        TextWriter console = Console.Out;
-        var log = new StringWriter();
-        try
-        {
-            Console.SetOut(log);
-            DateTimeOffset now = DateTimeOffset.UnixEpoch;
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(10)
-            );
-            NodeRegistration one = Register(registry, "one", "ep-one", Guid.NewGuid());
-            foreach (ulong partition in new ulong[] { 7, 8 })
-            {
-                PartitionOwnership owner = registry.ClaimPartition(
-                    partition,
-                    one.Node,
-                    one.Epoch,
-                    0
-                );
-                registry.RegisterSave(
-                    new SaveId(partition, owner.Generation, 1),
-                    one.Node,
-                    one.Epoch,
-                    SaveKind.Periodic,
-                    18589,
-                    "hash",
-                    1,
-                    $"one/save-{partition}",
-                    "http://one/control"
-                );
-                registry.ReleasePartition(partition, one.Node, one.Epoch, owner.Generation);
-            }
-            // "one" reads 7's file on a recovery and finds it empty: it is alive and reports its own copy.
-            registry.ReportCorruption(
-                new SaveId(7, registry.GetPartitionOwner(7).Generation - 1, 1),
-                one.Node,
-                one.Node,
-                one.Epoch
-            );
-            for (int minute = 0; minute < 7; minute++)
-            {
-                Elapse(
-                    ref now,
-                    TimeSpan.FromMinutes(1),
-                    () => registry.Heartbeat(one.Node, one.Epoch, [])
-                );
-                registry.ExpireLeases();
-            }
-            string said = log.ToString();
-            if (registry.Partitions().Any(row => row.Partition == 7))
-                throw new InvalidOperationException(
-                    "corrupt-partition: partition 7, whose only copy is corrupt, is kept: " + said
-                );
-            Assert(said.Contains("reaped partition 7, its content is lost"));
-            Assert(!said.Contains("partition 7 is stranded"));
-            Assert(registry.Partitions().Any(row => row.Partition == 8 && row.Node == null));
-            Assert(!said.Contains("partition 8"));
-        }
-        finally
-        {
-            Console.SetOut(console);
-            Directory.Delete(directory, true);
-        }
-    }
-
-    private static void TestRetirementIndex()
-    {
-        static PartitionVersion V(ulong partition) => new(partition, 1, 0);
-        LineageRecord Rec(string id, long clusterTime, ulong[] inputs, ulong[] outputs) =>
-            new(
-                id,
-                LineageKind.Merge,
-                [.. inputs.Select(V)],
-                [.. outputs.Select(V)],
-                [],
-                clusterTime,
-                false
-            );
-
-        // 1 merged away; 2 merged away then re-emitted later; 3 only ever an output;
-        // 4 and 5 tie on ClusterTime (earlier record must win); 6 never named at all.
-        List<LineageRecord> lineage =
-        [
-            Rec("a", 100, [1, 2], [10]),
-            Rec("b", 200, [7], [2]),
-            Rec("c", 150, [8], [3]),
-            Rec("d", 300, [4, 5], [11]),
-            Rec("e", 300, [12], [4]),
-        ];
-
-        // The predicate exactly as it read before the index existed.
-        bool Scan(ulong partition) =>
-            lineage
-                .Where(x =>
-                    x.Inputs.Any(y => y.Partition == partition)
-                    || x.Outputs.Any(y => y.Partition == partition)
-                )
-                .OrderByDescending(x => x.ClusterTime)
-                .FirstOrDefault()
-                is { } latest
-            && latest.Inputs.Any(y => y.Partition == partition)
-            && latest.Outputs.All(y => y.Partition != partition);
-
-        // The index exactly as GatewayRegistry maintains it.
-        Dictionary<ulong, (long ClusterTime, bool Retired)> index = [];
-        foreach (LineageRecord record in lineage)
-        foreach (
-            ulong partition in record
-                .Inputs.Select(x => x.Partition)
-                .Concat(record.Outputs.Select(x => x.Partition))
-                .Distinct()
-        )
-        {
-            if (
-                index.TryGetValue(partition, out (long ClusterTime, bool Retired) current)
-                && current.ClusterTime >= record.ClusterTime
-            )
-                continue;
-            index[partition] = (
-                record.ClusterTime,
-                record.Inputs.Any(y => y.Partition == partition)
-                    && record.Outputs.All(y => y.Partition != partition)
-            );
-        }
-        bool Indexed(ulong partition) =>
-            index.TryGetValue(partition, out (long ClusterTime, bool Retired) e) && e.Retired;
-
-        for (ulong partition = 0; partition <= 13; partition++)
-            Assert(Scan(partition) == Indexed(partition));
-
-        // And the specific claims, so a future refactor cannot satisfy the differential by
-        // breaking both sides the same way.
-        Assert(Indexed(1)); // consumed at 100, never re-emitted
-        Assert(!Indexed(2)); // consumed at 100, RE-EMITTED at 200
-        Assert(!Indexed(3)); // only ever an output
-        // Tie at 300 between "d" (4 as INPUT) and "e" (4 as OUTPUT). A stable
-        // OrderByDescending keeps list order among equal keys, so "d" wins and 4 reads as
-        // retired - and the index reproduces that by refusing to overwrite on >= rather
-        // than >. This assertion was written backwards first; the differential loop above
-        // caught it, which is the point of having both.
-        Assert(Indexed(4));
-        Assert(Indexed(5)); // consumed at 300, never re-emitted
-        Assert(!Indexed(6)); // never named by any record
-        Assert(!Indexed(13)); // beyond every id mentioned
-    }
-
-    private static void TestSessionsAwayFromBody()
-    {
-        DateTimeOffset start = DateTimeOffset.UnixEpoch;
-        TimeSpan grace = TimeSpan.FromSeconds(30);
-        Dictionary<ulong, DateTimeOffset> since = [];
-        static DirectGateway.SessionPlacement P(
-            ulong client,
-            string? sessionNode,
-            ulong partition,
-            string? owner,
-            bool recovering = false,
-            bool switching = false
-        ) => new(client, sessionNode, partition, owner, recovering, switching);
-
-        // Session and owner agree: nothing recorded.
-        var due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-2", 1, "node-2")],
-            since,
-            start,
-            grace
-        );
-        Assert(due.Count == 0 && since.Count == 0);
-
-        // Apart, inside the grace: dated, not due.
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-2", 1, "node-4")],
-            since,
-            start,
-            grace
-        );
-        Assert(due.Count == 0 && since.TryGetValue(10, out DateTimeOffset dated) && dated == start);
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-2", 1, "node-4")],
-            since,
-            start + grace - TimeSpan.FromSeconds(1),
-            grace
-        );
-        Assert(due.Count == 0);
-
-        // Past the grace: due once, naming both nodes and the age; the record stands until the caller clears it.
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-2", 1, "node-4")],
-            since,
-            start + grace,
-            grace
-        );
-        Assert(
-            due.Count == 1
-                && due[0].Client == 10
-                && due[0].Partition == 1
-                && due[0].OwnerNode == "node-4"
-                && due[0].SessionNode == "node-2"
-                && due[0].Seconds >= grace.TotalSeconds
-        );
-
-        // Agreement again (the session moved, or the partition came back) clears the record.
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-4", 1, "node-4")],
-            since,
-            start + grace + TimeSpan.FromSeconds(1),
-            grace
-        );
-        Assert(due.Count == 0 && since.Count == 0);
-
-        // The mismatch is the switch itself, the partition is unowned or still recovering, or the
-        // session's backend is not a served node: none of these is "away", and each clears the record.
-        since[10] = start;
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-2", 1, "node-4", switching: true)],
-            since,
-            start + grace,
-            grace
-        );
-        Assert(due.Count == 0 && since.Count == 0);
-        since[10] = start;
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-2", 1, null)],
-            since,
-            start + grace,
-            grace
-        );
-        Assert(due.Count == 0 && since.Count == 0);
-        since[10] = start;
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-2", 1, "node-4", recovering: true)],
-            since,
-            start + grace,
-            grace
-        );
-        Assert(due.Count == 0 && since.Count == 0);
-        since[10] = start;
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, null, 1, "node-4")],
-            since,
-            start + grace,
-            grace
-        );
-        Assert(due.Count == 0 && since.Count == 0);
-
-        // A client that is gone is forgotten; a client that stays apart keeps its original date.
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-2", 1, "node-4"), P(11, "node-2", 2, "node-5")],
-            since,
-            start,
-            grace
-        );
-        Assert(due.Count == 0 && since.Count == 2);
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(11, "node-2", 2, "node-5")],
-            since,
-            start + grace,
-            grace
-        );
-        Assert(due.Count == 1 && due[0].Client == 11 && since.Count == 1 && since.ContainsKey(11));
-    }
-
     private static void AssertFrame(byte[] actual, byte[] expected, int usedBitsInLastByte)
     {
         Assert(actual.Length == expected.Length);
@@ -4354,97 +2993,6 @@ internal static partial class SelfTest
         );
         int mask = (1 << usedBitsInLastByte) - 1;
         Assert((actual[^1] & mask) == (expected[^1] & mask));
-    }
-
-    // A rejoin has to land on the node holding the player's body. The live client route is soft
-    // (Gateway §6.3) and does not survive a restart, so the character home is what answers the join
-    // after one - and it has to fail soft, not throw, when the body's partition is not loadable.
-    private static void TestCharacterHomes()
-    {
-        string directory = Path.Combine(
-            Path.GetTempPath(),
-            "cluster-gateway-home-self-test-" + Guid.NewGuid()
-        );
-        DateTimeOffset now = DateTimeOffset.UnixEpoch;
-        try
-        {
-            using (
-                var registry = new GatewayRegistry(
-                    directory,
-                    Admission,
-                    () => now,
-                    TimeSpan.FromSeconds(10)
-                )
-            )
-            {
-                NodeRegistration node = Register(registry, "first", "one", Guid.NewGuid());
-                PartitionOwnership owner = registry.ClaimPartition(1, node.Node, node.Epoch, 0);
-                Assert(registry.ResolveClientRoute(42) == null);
-                AssertArgument(() => ReportCharacterHome(registry, 42, 7, 0, 1, "first"));
-                AssertArgument(() => ReportCharacterHome(registry, 42, 7, 900, 0, "first"));
-                ReportCharacterHome(registry, 42, 7, 900, 1, "first");
-                Assert(
-                    registry.GetCharacterHome(42)
-                        is { Identity: 7, Entity: 900, Partition: 1, Node: "first" }
-                );
-                // Never routed, never heartbeaten: the body's partition alone answers the join.
-                Assert(registry.RoutedPartition(42) == null);
-                Assert(
-                    registry.ResolveClientRoute(42)
-                        is { Partition: 1, Node: "first", Endpoint: "one" }
-                );
-                // T-0234: the offline/release guards see where the joining client is headed before any node
-                // reports it, without making it a live placement (the fail-soft join below still holds).
-                Assert(
-                    registry.RoutedPartition(42) == 1 && registry.GetClientPartition(42) == null
-                );
-                now += TimeSpan.FromSeconds(121);
-                Assert(registry.RoutedPartition(42) == null);
-                now -= TimeSpan.FromSeconds(121);
-                registry.Heartbeat(node.Node, node.Epoch, [new(1, owner.Generation)]);
-                registry.RegisterSave(
-                    new SaveId(1, owner.Generation, 1),
-                    node.Node,
-                    node.Epoch,
-                    SaveKind.Final,
-                    1,
-                    "drain",
-                    1,
-                    "one/final"
-                );
-                registry.Checkpoint();
-            }
-            using (
-                var restarted = new GatewayRegistry(
-                    directory,
-                    Admission,
-                    () => now,
-                    TimeSpan.FromSeconds(10)
-                )
-            )
-            {
-                Assert(restarted.GetCharacterHome(42) is { Entity: 900, Partition: 1 });
-                Assert(restarted.ResolveClientRoute(42) is { Partition: 1, Node: "first" });
-                Assert(!restarted.PendingHomeRecovery(42)); // owned: the route answers, no hold
-                now += TimeSpan.FromSeconds(11);
-                Assert(restarted.ExpireLeases() == 1);
-                // The home outlives the node that reported it; with nowhere to send the client the
-                // join falls back to the default backend rather than failing.
-                Assert(
-                    restarted.GetCharacterHome(42)?.Entity == 900
-                        && restarted.ResolveClientRoute(42) == null
-                );
-                // The §6.4 join hold: unowned but recoverable is the drain window - the join defers
-                // so the retry lands on the recovered body instead of forking a fresh one on the
-                // default backend. A client with no recorded home has nothing to wait for.
-                Assert(restarted.PendingHomeRecovery(42));
-                Assert(!restarted.PendingHomeRecovery(43));
-            }
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
     }
 
     // T-0391: the live override of a cost-model knob changes exactly the named field and refuses what it cannot apply.
@@ -4521,590 +3069,6 @@ internal static partial class SelfTest
         Assert(model == new CostModel(), "the input model is untouched");
     }
 
-    private static void TestJoinWaitsForMovingHome()
-    {
-        string directory = Path.Combine(
-            Path.GetTempPath(),
-            "cluster-gateway-moving-home-self-test-" + Guid.NewGuid()
-        );
-        DateTimeOffset now = DateTimeOffset.UnixEpoch;
-        try
-        {
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(10)
-            );
-            NodeRegistration first = Register(registry, "first", "one", Guid.NewGuid());
-            NodeRegistration second = Register(registry, "second", "two", Guid.NewGuid());
-            PartitionOwnership owner = registry.ClaimPartition(1, first.Node, first.Epoch, 0);
-            ReportCharacterHome(registry, 42, 7, 900, 1, "first");
-            Assert(registry.RouteClient(43, 1) is { Partition: 1, Node: "first" });
-            Assert(
-                !registry.PendingHomeRecovery(42)
-                    && registry.ResolveClientRoute(42) is { Partition: 1, Node: "first" }
-            );
-            HandoverRecord moving = registry.Begin(
-                "co-location",
-                1,
-                first.Node,
-                first.Epoch,
-                owner.Generation,
-                second.Node,
-                second.Epoch
-            );
-            Assert(registry.PendingHomeRecovery(42)); // the join is held, not routed to the source
-            AssertBusy(() => registry.ResolveClientRoute(43)); // a live placement is transient, not wrong
-            registry.Abort(moving.Id);
-            Assert(
-                !registry.PendingHomeRecovery(42)
-                    && registry.ResolveClientRoute(42) is { Partition: 1, Node: "first" }
-            );
-            Assert(registry.ResolveClientRoute(43) is { Partition: 1, Node: "first" });
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    private static long ReportCharacterHome(
-        GatewayRegistry registry,
-        ulong client,
-        long identity,
-        long entity,
-        ulong partition,
-        string node
-    )
-    {
-        NodeRegistration writer = registry.Nodes().Single(x => x.Node == node);
-        long generation =
-            registry.Partitions().SingleOrDefault(x => x.Partition == partition)?.Generation ?? 0;
-        return registry.SetCharacterHome(
-            client,
-            identity,
-            entity,
-            partition,
-            node,
-            writer.Epoch,
-            generation,
-            registry.GetCharacterHome(client)?.Version ?? 0,
-            registry.GetCharacterHome(client)?.WriteRevision ?? 0
-        );
-    }
-
-    private static void SeedLegacyCharacterHome(
-        GatewayRegistry registry,
-        ulong client,
-        CharacterHome home
-    )
-    {
-        // The lineage migration test needs a home written BEFORE retirements were repointed.
-        // Seed precisely that legacy row; a new report against a retired claim must now fail.
-        object state = typeof(GatewayRegistry)
-            .GetField(
-                "_state",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance
-            )!
-            .GetValue(registry)!;
-        var homes =
-            (Dictionary<ulong, CharacterHome>)
-                state.GetType().GetProperty("CharacterHomes")!.GetValue(state)!;
-        homes[client] = home;
-    }
-
-    private static void TestCharacterHomeWriterFence()
-    {
-        string directory = Directory.CreateTempSubdirectory("home-writer-fence-").FullName;
-        DateTimeOffset now = DateTimeOffset.UnixEpoch;
-        try
-        {
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(10)
-            );
-            NodeRegistration first = Register(registry, "first", "one", Guid.NewGuid());
-            NodeRegistration second = Register(registry, "second", "two", Guid.NewGuid());
-            PartitionOwnership old = registry.ClaimPartition(1, first.Node, first.Epoch, 0);
-            PartitionOwnership current = registry.ClaimPartition(2, second.Node, second.Epoch, 0);
-            ReportCharacterHome(registry, 42, 7, 900, 1, first.Node);
-            // The HTTP handler decoded A's report before its ownership changed. Hold it here,
-            // accept B's valid report, then let the delayed handler reach the Registry lock.
-            long oldVersion = registry.GetCharacterHome(42)!.Version;
-            long oldRevision = registry.GetCharacterHome(42)!.WriteRevision;
-            CharacterHome? expected = null;
-            using var decoded = new System.Threading.ManualResetEventSlim();
-            using var resume = new System.Threading.ManualResetEventSlim();
-            Task<bool> delayed = Task.Run(() =>
-            {
-                decoded.Set();
-                if (!resume.Wait(TimeSpan.FromSeconds(5)))
-                    throw new TimeoutException("home report seam");
-                try
-                {
-                    registry.SetCharacterHome(
-                        42,
-                        7,
-                        900,
-                        1,
-                        first.Node,
-                        first.Epoch,
-                        old.Generation,
-                        oldVersion,
-                        oldRevision
-                    );
-                    return false;
-                }
-                catch (RegistryConflictException)
-                {
-                    return true;
-                }
-            });
-            try
-            {
-                Assert(decoded.Wait(TimeSpan.FromSeconds(5)));
-                registry.ReleasePartition(1, first.Node, first.Epoch, old.Generation);
-                registry.ClaimPartition(1, second.Node, second.Epoch, 0);
-                ReportCharacterHome(registry, 42, 7, 901, 2, second.Node);
-                expected = registry.GetCharacterHome(42);
-            }
-            finally
-            {
-                resume.Set();
-            }
-            bool fenced = delayed.GetAwaiter().GetResult();
-            if (!fenced || registry.GetCharacterHome(42) != expected)
-                throw new InvalidOperationException(
-                    "character-home-writer-fence: delayed former owner overwrote current home"
-                );
-            // Both partitions can remain owned when the character moves. The older captured
-            // report must still lose to the already-recorded home, without changing its version.
-            PartitionOwnership another = registry.ClaimPartition(3, second.Node, second.Epoch, 0);
-            long capturedVersion = expected!.Version;
-            ReportCharacterHome(registry, 42, 7, 902, 3, second.Node);
-            CharacterHome latest = registry.GetCharacterHome(42)!;
-            AssertConflict(() =>
-                registry.SetCharacterHome(
-                    42,
-                    7,
-                    901,
-                    2,
-                    second.Node,
-                    second.Epoch,
-                    current.Generation,
-                    capturedVersion,
-                    latest.WriteRevision
-                )
-            );
-            Assert(registry.GetCharacterHome(42) == latest);
-            AssertConflict(() =>
-                registry.SetCharacterHome(
-                    42,
-                    7,
-                    902,
-                    3,
-                    second.Node,
-                    second.Epoch + 1,
-                    another.Generation,
-                    latest.Version,
-                    latest.WriteRevision
-                )
-            );
-            AssertConflict(() =>
-                registry.SetCharacterHome(
-                    42,
-                    7,
-                    902,
-                    3,
-                    second.Node,
-                    second.Epoch,
-                    another.Generation + 1,
-                    latest.Version,
-                    latest.WriteRevision
-                )
-            );
-            now += TimeSpan.FromSeconds(10);
-            AssertConflict(() =>
-                registry.SetCharacterHome(
-                    42,
-                    7,
-                    902,
-                    3,
-                    second.Node,
-                    second.Epoch,
-                    another.Generation,
-                    latest.Version,
-                    latest.WriteRevision
-                )
-            ); // unchanged is also fenced
-            Assert(registry.GetCharacterHome(42) == latest); // durable read survives expiry
-            registry.Heartbeat(
-                second.Node,
-                second.Epoch,
-                [new(2, current.Generation), new(3, another.Generation)]
-            );
-            registry.CloseNode(second.Node, second.Epoch, TimeSpan.FromMinutes(1));
-            Assert(ReportCharacterHome(registry, 42, 7, 902, 3, second.Node) == latest.Version);
-            registry.RecordLineage(
-                "home-retirement",
-                LineageKind.Merge,
-                [new(2, current.Generation), new(3, another.Generation)],
-                [new(3, another.Generation + 1)],
-                null,
-                10
-            );
-            AssertConflict(() =>
-                registry.SetCharacterHome(
-                    43,
-                    8,
-                    903,
-                    2,
-                    second.Node,
-                    second.Epoch,
-                    current.Generation,
-                    0,
-                    0
-                )
-            );
-            NodeRegistration third = Register(registry, "third", "three", Guid.NewGuid());
-            now += TimeSpan.FromSeconds(9);
-            PartitionOwnership fresh = registry.ClaimPartition(9, third.Node, third.Epoch, 0);
-            now += TimeSpan.FromSeconds(2);
-            Assert(fresh.LeaseExpires > now);
-            AssertConflict(() =>
-                registry.SetCharacterHome(
-                    49,
-                    9,
-                    909,
-                    9,
-                    third.Node,
-                    third.Epoch,
-                    fresh.Generation,
-                    0,
-                    0
-                )
-            ); // node lease expired, partition lease live
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    private static void TestCharacterReapPermits()
-    {
-        string directory = Directory.CreateTempSubdirectory("character-reap-").FullName;
-        DateTimeOffset now = DateTimeOffset.UnixEpoch;
-        try
-        {
-            using (
-                var registry = new GatewayRegistry(
-                    directory,
-                    Admission,
-                    () => now,
-                    TimeSpan.FromSeconds(10)
-                )
-            )
-            {
-                NodeRegistration one = Register(registry, "one", "one", Guid.NewGuid());
-                NodeRegistration two = Register(registry, "two", "two", Guid.NewGuid());
-                PartitionOwnership x = registry.ClaimPartition(1, one.Node, one.Epoch, 0);
-                PartitionOwnership y = registry.ClaimPartition(2, two.Node, two.Epoch, 0);
-                ReportCharacterHome(registry, 42, 7, 901, 2, two.Node);
-                CharacterHome lookup = registry.GetCharacterHome(42)!;
-                // Hold the worker's old home answer while a fresh game frame selects X.
-                // Control executes the old lookup -> queued-close policy; production uses grant.
-                using var observed = new System.Threading.ManualResetEventSlim();
-                using var resume = new System.Threading.ManualResetEventSlim();
-                int closed = 0;
-                Task worker = Task.Run(() =>
-                {
-                    observed.Set();
-                    if (!resume.Wait(TimeSpan.FromSeconds(5)))
-                        throw new TimeoutException("character reap seam");
-                    if (
-                        Environment.GetEnvironmentVariable("CLUSTER_TEST_CHARACTER_REAP_LEGACY")
-                        == "1"
-                    )
-                    {
-                        if (lookup.Entity != 900)
-                            closed++; // original asynchronous stale-home decision
-                    }
-                    else
-                    {
-                        try
-                        {
-                            registry.AuthorizeCharacterReap(
-                                42,
-                                7,
-                                900,
-                                one.Node,
-                                one.Epoch,
-                                1,
-                                x.Generation,
-                                lookup.Version,
-                                lookup.WriteRevision
-                            );
-                            closed++;
-                        }
-                        catch (RegistryConflictException) { }
-                    }
-                });
-                try
-                {
-                    Assert(observed.Wait(TimeSpan.FromSeconds(5)));
-                    ReportCharacterHome(registry, 42, 7, 900, 1, one.Node);
-                }
-                finally
-                {
-                    resume.Set();
-                }
-                worker.GetAwaiter().GetResult();
-                if (closed != 0)
-                    throw new InvalidOperationException(
-                        "character-reap-permits: old home answer authorized closing the new current body"
-                    );
-                Assert(registry.GetCharacterHome(42)!.Entity == 900);
-
-                ReportCharacterHome(registry, 42, 7, 901, 2, two.Node);
-                CharacterHome home = registry.GetCharacterHome(42)!;
-                var grant = registry.AuthorizeCharacterReap(
-                    42,
-                    7,
-                    900,
-                    one.Node,
-                    one.Epoch,
-                    1,
-                    x.Generation,
-                    home.Version,
-                    home.WriteRevision
-                );
-                Assert(
-                    grant
-                        == registry.AuthorizeCharacterReap(
-                            42,
-                            7,
-                            900,
-                            one.Node,
-                            one.Epoch,
-                            1,
-                            x.Generation,
-                            home.Version,
-                            home.WriteRevision
-                        )
-                ); // response-loss replay
-                Assert(registry.GetCharacterHome(42)!.Version == home.Version); // recovery stamp unchanged
-                long pendingRevision = registry.GetCharacterHome(42)!.WriteRevision;
-                AssertConflict(() =>
-                    registry.SetCharacterHome(
-                        42,
-                        7,
-                        900,
-                        1,
-                        one.Node,
-                        one.Epoch,
-                        x.Generation,
-                        home.Version,
-                        pendingRevision
-                    )
-                ); // current candidate blocked even with fresh token
-                registry.ResolveCharacterReap(42, grant);
-                CharacterHome resolved = registry.GetCharacterHome(42)!;
-                registry.ResolveCharacterReap(42, grant);
-                Assert(registry.GetCharacterHome(42) == resolved); // acknowledgement idempotent
-                AssertConflict(() =>
-                    registry.SetCharacterHome(
-                        42,
-                        7,
-                        900,
-                        1,
-                        one.Node,
-                        one.Epoch,
-                        x.Generation,
-                        home.Version,
-                        pendingRevision
-                    )
-                ); // delayed during-permit request, permit now absent
-                ReportCharacterHome(registry, 42, 7, 900, 1, one.Node); // fresh capture after refusal works
-
-                // A delayed pending response after cancellation must not produce another close.
-                var queue = new ClusterProtocol.CharacterReapQueue();
-                Assert(queue.Enqueue(42, grant));
-                Assert(!queue.FinishLookup()); // producer queued after the previous frame's drain
-                Assert(queue.TryTake(out var consumed) && consumed.Consumed);
-                Assert(queue.Unresolved().Length == 0); // consume is not permission to ACK before close finishes
-                consumed.FinishExecution();
-                queue.Resolved(consumed);
-                Assert(!queue.Enqueue(42, grant));
-                var newer = grant with
-                {
-                    Operation = Guid.NewGuid(),
-                    Revision = grant.Revision + 2,
-                };
-                Assert(queue.Enqueue(42, newer));
-                Assert(queue.TryTake(out var newerWork));
-                queue.Resolved(consumed); // old ACK cannot remove a newer local work item
-                Assert(queue.Contains(42));
-                newerWork.FinishExecution();
-                queue.Resolved(newerWork);
-                Assert(!queue.Enqueue(42, grant)); // old grant after a newer operation
-                Assert(queue.FinishLookup()); // all producer responses drained: release resolved watermarks
-
-                // Pending permission survives Registry restart, then transfers to the actual new owner.
-                ReportCharacterHome(registry, 42, 7, 901, 2, two.Node);
-                home = registry.GetCharacterHome(42)!;
-                grant = registry.AuthorizeCharacterReap(
-                    42,
-                    7,
-                    900,
-                    one.Node,
-                    one.Epoch,
-                    1,
-                    x.Generation,
-                    home.Version,
-                    home.WriteRevision
-                );
-                registry.RegisterSave(
-                    new SaveId(1, x.Generation, 1),
-                    one.Node,
-                    one.Epoch,
-                    SaveKind.Final,
-                    1,
-                    "reap",
-                    1,
-                    "one/reap",
-                    "http://one/control"
-                );
-                registry.ReleasePartition(1, one.Node, one.Epoch, x.Generation);
-                PartitionOwnership moved = registry.ClaimPartition(1, two.Node, two.Epoch, null);
-                Assert(registry.PendingCharacterReaps(two.Node, two.Epoch).Length == 1);
-                home = registry.GetCharacterHome(42)!;
-                var takeover = registry.AuthorizeCharacterReap(
-                    42,
-                    7,
-                    900,
-                    two.Node,
-                    two.Epoch,
-                    1,
-                    moved.Generation,
-                    home.Version,
-                    home.WriteRevision
-                );
-                Assert(takeover.Operation == grant.Operation && takeover.Revision > grant.Revision);
-                AssertConflict(() => registry.ResolveCharacterReap(42, grant));
-                Assert(registry.GetCharacterHome(42)!.PendingReap == takeover);
-                PartitionOwnership output = registry.ClaimPartition(3, two.Node, two.Epoch, 0);
-                registry.RecordLineage(
-                    "reap-candidate-merge",
-                    LineageKind.Merge,
-                    [new(1, moved.Generation), new(3, output.Generation)],
-                    [new(3, output.Generation + 1)],
-                    null,
-                    10
-                );
-                string pending = System.Text.Json.JsonSerializer.Serialize(
-                    registry.PendingCharacterReaps(two.Node, two.Epoch)
-                );
-                Assert(pending.Contains("\"partition\":3"));
-                home = registry.GetCharacterHome(42)!;
-                var topologyTakeover = registry.AuthorizeCharacterReap(
-                    42,
-                    7,
-                    900,
-                    two.Node,
-                    two.Epoch,
-                    3,
-                    output.Generation,
-                    home.Version,
-                    home.WriteRevision
-                );
-                AssertConflict(() => registry.ResolveCharacterReap(42, takeover));
-                Assert(
-                    topologyTakeover.Partition == 3 && topologyTakeover.Revision > takeover.Revision
-                );
-                registry.RecordLineage(
-                    "reap-seated-split",
-                    LineageKind.Split,
-                    [new(3, output.Generation)],
-                    [new(10, 1), new(11, 1)],
-                    new Dictionary<ulong, long[]> { [10] = [990], [11] = [991, 992, 993] },
-                    20,
-                    new Dictionary<ulong, long[]> { [10] = [900], [11] = [] }
-                );
-                Assert(registry.GetCharacterHome(42)!.PendingReapPartition == 10);
-                PartitionOwnership seatedOutput = registry.ClaimPartition(
-                    10,
-                    two.Node,
-                    two.Epoch,
-                    0
-                );
-                home = registry.GetCharacterHome(42)!;
-                var seatedGrant = registry.AuthorizeCharacterReap(
-                    42,
-                    7,
-                    900,
-                    two.Node,
-                    two.Epoch,
-                    10,
-                    seatedOutput.Generation,
-                    home.Version,
-                    home.WriteRevision
-                );
-                AssertConflict(() => registry.ResolveCharacterReap(42, topologyTakeover));
-                Assert(seatedGrant.Partition == 10);
-            }
-            using (
-                var restarted = new GatewayRegistry(
-                    directory,
-                    Admission,
-                    () => now,
-                    TimeSpan.FromSeconds(10)
-                )
-            )
-            {
-                CharacterHome persisted = restarted.GetCharacterHome(42)!;
-                Assert(persisted.PendingReap != null && persisted.Entity == 901);
-                NodeRegistration replacement = Register(
-                    restarted,
-                    "two",
-                    "replacement",
-                    Guid.NewGuid()
-                );
-                Assert(persisted.PendingReapPartition == 10);
-                PartitionOwnership claim = restarted.ClaimPartition(
-                    10,
-                    replacement.Node,
-                    replacement.Epoch,
-                    null
-                );
-                var replacementGrant = restarted.AuthorizeCharacterReap(
-                    42,
-                    7,
-                    900,
-                    replacement.Node,
-                    replacement.Epoch,
-                    10,
-                    claim.Generation,
-                    persisted.Version,
-                    persisted.WriteRevision
-                );
-                Assert(replacementGrant.Epoch != persisted.PendingReap!.Epoch);
-                AssertConflict(() => restarted.ResolveCharacterReap(42, persisted.PendingReap!));
-                restarted.ResolveCharacterReap(42, replacementGrant);
-                Assert(restarted.GetCharacterHome(42)!.PendingReap == null);
-                Assert(restarted.GetCharacterHome(42)!.WriteRevision > persisted.WriteRevision);
-                Assert(restarted.GetCharacterHome(42)!.Version == persisted.Version);
-            }
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
     internal static void AllocateAndAbandon(string directory)
     {
         // Intentionally no using/Dispose: emulate a process loss after the allocation replies.
@@ -5176,8 +3140,8 @@ internal static partial class SelfTest
     }
 
     /// <summary>
-    /// A node registration and a handover commit are durable before they are answered: the directory copied right after
-    /// each (no Dispose, as after a crash) reopens without a reissued epoch and with the committed row.
+    /// A node registration is durable before it is answered: the directory copied right after it (no Dispose, as after
+    /// a crash) reopens without a reissued epoch.
     /// </summary>
     private static void TestCommitFlush()
     {
@@ -5194,8 +3158,6 @@ internal static partial class SelfTest
         try
         {
             using var registry = new GatewayRegistry(directory, Admission);
-            NodeRegistration source = Register(registry, "source", "source", Guid.NewGuid());
-            NodeRegistration target = Register(registry, "target", "target", Guid.NewGuid());
             Register(registry, "restarting", "restarting", Guid.NewGuid());
             NodeRegistration second = Register(
                 registry,
@@ -5207,24 +3169,6 @@ internal static partial class SelfTest
                 Assert(
                     Register(crashed, "restarting", "restarting", Guid.NewGuid()).Epoch
                         == second.Epoch + 1
-                );
-
-            PartitionOwnership owner = registry.ClaimPartition(1, source.Node, source.Epoch, 0);
-            registry.Begin(
-                "h",
-                1,
-                source.Node,
-                source.Epoch,
-                owner.Generation,
-                target.Node,
-                target.Epoch
-            );
-            registry.Activate("h");
-            long committed = registry.Commit("h").CommittedGeneration!.Value;
-            using (var crashed = new GatewayRegistry(Copy(), Admission))
-                Assert(
-                    crashed.OwnedAt(1, target.Node, target.Epoch, committed)
-                        && crashed.Get("h") is { State: HandoverState.Committed }
                 );
         }
         finally
@@ -5253,7 +3197,7 @@ internal static partial class SelfTest
             }
             using var restarted = new GatewayRegistry(directory, Admission, () => now);
             Assert(restarted.Lifecycle().Phase == ClusterPhase.Bootstrapping);
-            restarted.Heartbeat(node.Node, node.Epoch, []);
+            restarted.Heartbeat(node.Node, node.Epoch);
             Assert(restarted.Lifecycle().Phase == ClusterPhase.Serving);
         }
         finally
@@ -5350,114 +3294,6 @@ internal static partial class SelfTest
             {
                 Directory.Delete(directory, true);
             }
-        }
-    }
-
-    private static void TestCharacterHomeFollowsLineage()
-    {
-        string directory = Path.Combine(
-            Path.GetTempPath(),
-            "cluster-gateway-home-lineage-self-test-" + Guid.NewGuid()
-        );
-        DateTimeOffset now = DateTimeOffset.UnixEpoch;
-        try
-        {
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(10)
-            );
-            NodeRegistration node = Register(registry, "first", "one", Guid.NewGuid());
-            PartitionOwnership one = registry.ClaimPartition(1, node.Node, node.Epoch, 0);
-            PartitionOwnership two = registry.ClaimPartition(2, node.Node, node.Epoch, 0);
-            ReportCharacterHome(registry, 42, 7, 900, 1, "first");
-            Assert(registry.ResolveClientRoute(42) is { Partition: 1 });
-            // The boarding merge: the pilot's own partition folds into the ship's and is retired.
-            registry.RecordLineage(
-                "board",
-                LineageKind.Merge,
-                [new(1, one.Generation), new(2, two.Generation)],
-                [new(2, two.Generation + 1)],
-                null,
-                10
-            );
-            Assert(registry.GetCharacterHome(42) is { Partition: 2, Entity: 900 });
-            Assert(registry.ResolveClientRoute(42) is { Partition: 2, Node: "first" });
-            // A home persisted before homes were re-pointed still names the retired id: the join
-            // follows the lineage to the live partition rather than falling back.
-            SeedLegacyCharacterHome(registry, 43, new CharacterHome(8, 901, 1, "first", now));
-            Assert(registry.ResolveClientRoute(43) is { Partition: 2, Node: "first" });
-            Assert(!registry.PendingHomeRecovery(43));
-            // A split sends each home to the output that holds its body.
-            registry.RecordLineage(
-                "split",
-                LineageKind.Split,
-                [new(2, two.Generation)],
-                [new(3, 1), new(4, 1)],
-                new Dictionary<ulong, long[]> { [3] = [900], [4] = [901, 902] },
-                20
-            );
-            Assert(registry.GetCharacterHome(42) is { Partition: 3 });
-            // T-0252: a pilot seated in a ship is not a member - the ship is. A split must send the away
-            // pilot's placement AND home to the output whose grid seats it, not the most populated one.
-            PartitionOwnership three = registry.ClaimPartition(3, node.Node, node.Epoch, 0);
-            ReportCharacterHome(registry, 45, 10, 950, 3, "first");
-            registry.RouteClient(45, 3, 950);
-            registry.RecordLineage(
-                "seated-split",
-                LineageKind.Split,
-                [new(3, three.Generation)],
-                [new(20, 1), new(21, 1)],
-                new Dictionary<ulong, long[]> { [20] = [960], [21] = [961, 962, 963] },
-                25,
-                new Dictionary<ulong, long[]> { [20] = [950], [21] = [] }
-            );
-            Assert(registry.GetCharacterHome(45) is { Partition: 20, Entity: 950 });
-            Assert(registry.GetClientPartition(45) is { Partition: 20, Entity: 950 });
-            // Without the seated hint the old fallback (most populated output) still applies.
-            registry.ClaimPartition(21, node.Node, node.Epoch, null);
-            ReportCharacterHome(registry, 46, 11, 970, 21, "first");
-            registry.RecordLineage(
-                "unseated-split",
-                LineageKind.Split,
-                [new(21, 1)],
-                [new(22, 1), new(23, 1)],
-                new Dictionary<ulong, long[]> { [22] = [961], [23] = [962, 963] },
-                26
-            );
-            Assert(registry.GetCharacterHome(46) is { Partition: 23 });
-            // Home 43 still names the retired 1 (a stale home is only followed, never rewritten in
-            // place): two hops, 1 -> 2 -> 4, resolved by the body it holds.
-            registry.ClaimPartition(4, node.Node, node.Epoch, 0);
-            Assert(registry.ResolveClientRoute(43) is { Partition: 4, Node: "first" });
-            SeedLegacyCharacterHome(registry, 44, new CharacterHome(9, 902, 1, "first", now));
-            Assert(!registry.PendingHomeRecovery(44));
-            Assert(registry.ResolveClientRoute(44) is { Partition: 4, Node: "first" });
-            // A home three days old sits hundreds of retirements behind the live partition (w29
-            // 2026-09-08: 146-351 hops). Chain 300 merges off partition 4, each retiring the last,
-            // and the stale home 43 (1 -> 2 -> 4 -> 1000 -> ... -> 1299) must still land on the live end.
-            ulong live = 4;
-            for (ulong next = 1000; next <= 1299; next++)
-            {
-                registry.ClaimPartition(next, node.Node, node.Epoch, 0);
-                registry.RecordLineage(
-                    "chain" + next,
-                    LineageKind.Merge,
-                    [new(live, 1), new(next, 1)],
-                    [new(next, 2)],
-                    null,
-                    20 + (long)next
-                );
-                live = next;
-            }
-            Assert(registry.ResolveClientRoute(43) is { Partition: 1299, Node: "first" });
-            Assert(registry.ResolveClientRoute(44) is { Partition: 1299, Node: "first" });
-            Assert(!registry.PendingHomeRecovery(43));
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
         }
     }
 
@@ -5635,8 +3471,6 @@ internal static partial class SelfTest
                     }
                 )
             );
-            AssertConflict(() => registry.ClaimPartition(1, authority.Node, authority.Epoch, 0));
-            AssertConflict(() => registry.AllocatePartitionIds(authority.Node, authority.Epoch, 1));
             GlobalSaveRegistration global = registry.RegisterGlobalSave(
                 new(authority.AuthorityGeneration, 1),
                 authority.Node,
@@ -5669,7 +3503,7 @@ internal static partial class SelfTest
             Assert(snapshot.GlobalRef == global.SaveId && snapshot.Dirty.Length == 0);
 
             now += TimeSpan.FromSeconds(6);
-            registry.Heartbeat(authority.Node, authority.Epoch, []);
+            registry.Heartbeat(authority.Node, authority.Epoch);
             now += TimeSpan.FromSeconds(5);
             Assert(
                 registry.ExpireLeases() == 0 && registry.WorldAuthority().Node == authority.Node
@@ -5729,7 +3563,7 @@ internal static partial class SelfTest
                 registry.NewestGlobalSave()?.SaveId == replacementGlobal.SaveId
                     && registry.NewestGlobalSaveForRecovery()?.SaveId == replacementGlobal.SaveId
             );
-            AssertConflict(() => registry.Heartbeat(authority.Node, authority.Epoch, []));
+            AssertConflict(() => registry.Heartbeat(authority.Node, authority.Epoch));
         }
         finally
         {
@@ -5753,26 +3587,16 @@ internal static partial class SelfTest
                 TimeSpan.FromMinutes(2)
             );
             NodeRegistration node = Register(registry, "stalled", "local", Guid.NewGuid());
-            PartitionOwnership owner = registry.ClaimPartition(1, node.Node, node.Epoch, 0);
-            registry.Heartbeat(
-                node.Node,
-                node.Epoch,
-                [new(1, owner.Generation)],
-                simulationFrame: 1
-            );
+            registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 1);
             now += TimeSpan.FromSeconds(45); // SimulationStallDrain (SE-2013)
             Assert(
-                registry
-                    .Heartbeat(
-                        node.Node,
-                        node.Epoch,
-                        [new(1, owner.Generation)],
-                        simulationFrame: 1
-                    )
-                    .State == NodeState.Closed
+                registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 1).State
+                    == NodeState.Closed
             );
             now += TimeSpan.FromSeconds(45); // SimulationStallKill is 90 s after the last frame
-            Assert(registry.ExpireLeases() == 1 && registry.GetPartitionOwner(1).Node == null);
+            Assert(
+                registry.ExpireLeases() == 1 && registry.Nodes().Single().State == NodeState.Dead
+            );
         }
         finally
         {
@@ -6083,9 +3907,9 @@ internal static partial class SelfTest
                 for (int i = 0; i < seconds; i += 5)
                 {
                     now += TimeSpan.FromSeconds(5);
-                    registry.Heartbeat(authority.Node, authority.Epoch, []);
+                    registry.Heartbeat(authority.Node, authority.Epoch);
                     foreach (NodeRegistration node in nodes)
-                        registry.Heartbeat(node.Node, node.Epoch, []);
+                        registry.Heartbeat(node.Node, node.Epoch);
                     registry.ExpireLeases();
                 }
             }
@@ -6475,7 +4299,7 @@ internal static partial class SelfTest
             for (int i = 0; i < 4; i++)
             {
                 now += TimeSpan.FromSeconds(5);
-                registry.Heartbeat(regular.Node, regular.Epoch, []);
+                registry.Heartbeat(regular.Node, regular.Epoch);
                 registry.ExpireLeases();
             }
             Assert(
@@ -6607,7 +4431,7 @@ internal static partial class SelfTest
             for (int i = 0; i < 4; i++)
             {
                 now += TimeSpan.FromSeconds(5);
-                registry.Heartbeat(regular.Node, regular.Epoch, []);
+                registry.Heartbeat(regular.Node, regular.Epoch);
                 registry.ExpireLeases();
             }
             AssertConflict(() =>
@@ -6819,12 +4643,6 @@ internal static partial class SelfTest
                         Guid.NewGuid()
                     );
                     NodeRegistration authority = Authority(registry);
-                    PartitionOwnership owner = registry.ClaimPartition(
-                        1,
-                        regular.Node,
-                        regular.Epoch,
-                        0
-                    );
                     registry.RegisterVoxelBase(
                         "EarthLike",
                         1,
@@ -6844,17 +4662,6 @@ internal static partial class SelfTest
                     );
                     registry.BeginShutdown(false, TimeSpan.FromMinutes(1));
                     now += TimeSpan.FromSeconds(1);
-                    registry.RegisterSave(
-                        new SaveId(1, owner.Generation, 1),
-                        regular.Node,
-                        regular.Epoch,
-                        SaveKind.Final,
-                        1,
-                        "final",
-                        1,
-                        "node/final"
-                    );
-                    registry.ReleasePartition(1, regular.Node, regular.Epoch, owner.Generation);
                     registry.MarkEmpty(regular.Node, regular.Epoch);
                     final = new GlobalSaveId(authority.AuthorityGeneration, 1);
                     registry.RegisterGlobalSave(
@@ -7106,470 +4913,6 @@ internal static partial class SelfTest
         {
             Directory.Delete(directory, true);
         }
-    }
-
-    /// <summary>
-    /// KI-15: no registry API may hand out a live SaveRegistration. The response is serialised by
-    /// WriteJson OUTSIDE the lock, and SaveRegistration carries four mutable collections, so a
-    /// concurrent replica registration threw "Collection was modified" out of
-    /// HashSet&lt;string&gt;.Enumerator.MoveNext inside System.Text.Json and failed a node's
-    /// /registry/recoveries/claim with a 500 (node-1, 2026-08-22 06:19:12). ToArray() on the
-    /// outside is not a snapshot of the inside. This asserts isolation on the three paths that
-    /// were still returning live references: ClaimRecoveries, Cover and the public ResolveCover.
-    /// </summary>
-    /// <summary>
-    /// The cover walk through splits and merges, now served by the per-partition producer index
-    /// (99fa47e). A partition with no save of its own resolves to its split parent's save filtered
-    /// to the members it took; a merge output resolves to every input's cover. A 400-record chain
-    /// of retirements behind the live end - the shape that spun the 2026-09-08 cold start for
-    /// minutes per partition - resolves in well under a second.
-    /// </summary>
-    private static void TestLineageCoverWalk()
-    {
-        string directory = Path.Combine(
-            Path.GetTempPath(),
-            "cluster-gateway-cover-walk-self-test-" + Guid.NewGuid()
-        );
-        try
-        {
-            using var registry = new GatewayRegistry(directory, Admission);
-            NodeRegistration node = Register(registry, "node-1", "127.0.0.1:28417", Guid.NewGuid());
-            PartitionOwnership one = registry.ClaimPartition(1, node.Node, node.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(1, one.Generation, 1),
-                node.Node,
-                node.Epoch,
-                SaveKind.Periodic,
-                1,
-                "checksum",
-                1,
-                "node-1/save-1"
-            );
-            // Split 1 -> 10 (members 900) + 11 (members 901, 902); neither output has a save.
-            registry.RecordLineage(
-                "split",
-                LineageKind.Split,
-                [new(1, one.Generation)],
-                [new(10, 1), new(11, 1)],
-                new Dictionary<ulong, long[]> { [10] = [900], [11] = [901, 902] },
-                20
-            );
-            SaveCover[] ten = registry.ResolveCover(10);
-            Assert(
-                ten.Length == 1 && ten[0].Save.SaveId.Partition == 1 && ten[0].EntityIds is [900]
-            ); // the parent's save, filtered to 10's members
-            SaveCover[] eleven = registry.ResolveCover(11);
-            Assert(eleven.Length == 1 && eleven[0].EntityIds is [901, 902]);
-            // Merge 10 + 11 -> 12: the cover is both inputs' covers.
-            registry.RecordLineage(
-                "merge",
-                LineageKind.Merge,
-                [new(10, 1), new(11, 1)],
-                [new(12, 1)],
-                null,
-                30
-            );
-            SaveCover[] twelve = registry.ResolveCover(12);
-            Assert(twelve.Length == 2 && twelve.All(c => c.Save.SaveId.Partition == 1));
-            Assert(
-                twelve.Any(c => c.EntityIds is [900]) && twelve.Any(c => c.EntityIds is [901, 902])
-            );
-            // A long chain of merges retiring the last (the live end hundreds of hops from the
-            // save) still resolves - and fast.
-            ulong live = 12;
-            for (ulong next = 13; next <= 412; next++)
-            {
-                registry.RecordLineage(
-                    "chain" + next,
-                    LineageKind.Merge,
-                    [new(live, 1)],
-                    [new(next, 1)],
-                    null,
-                    40 + (long)next
-                );
-                live = next;
-            }
-            Stopwatch clock = Stopwatch.StartNew();
-            SaveCover[] far = registry.ResolveCover(live);
-            Assert(far.Length == 2 && far.All(c => c.Save.SaveId.Partition == 1));
-            Assert(clock.ElapsedMilliseconds < 1000);
-        }
-        finally
-        {
-            try
-            {
-                Directory.Delete(directory, true);
-            }
-            catch
-            { /* best effort */
-            }
-        }
-    }
-
-    /// <summary>
-    /// T-0223: a drain releases a member-less split output before its first save. It is unowned, has
-    /// no catalogued save and can never get one once every node is Closed, so the stop must not wait
-    /// for it (2026-09-23 06:57: 120 s, then the gateway was SIGKILLed). It is still recorded dirty,
-    /// so the next start is a Recovery start that recovers it through the split lineage.
-    /// </summary>
-    private static void TestShutdownUnsavedSplitOutput()
-    {
-        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        DateTimeOffset now = DateTimeOffset.UnixEpoch;
-        try
-        {
-            using (var registry = new GatewayRegistry(directory, Admission, () => now))
-            {
-                NodeRegistration node = Register(registry, "node", "local", Guid.NewGuid());
-                PartitionOwnership parent = registry.ClaimPartition(1, node.Node, node.Epoch, 0);
-                registry.RegisterSave(
-                    new SaveId(1, parent.Generation, 1),
-                    node.Node,
-                    node.Epoch,
-                    SaveKind.Periodic,
-                    1,
-                    "p",
-                    1,
-                    "node/p"
-                );
-                PartitionOwnership kept = registry.ClaimPartition(10, node.Node, node.Epoch, 0);
-                PartitionOwnership empty = registry.ClaimPartition(11, node.Node, node.Epoch, 0);
-                registry.RecordLineage(
-                    "split",
-                    LineageKind.Split,
-                    [new(1, parent.Generation)],
-                    [new(10, kept.Generation), new(11, empty.Generation)],
-                    new Dictionary<ulong, long[]> { [10] = [900], [11] = [901] },
-                    20
-                );
-                registry.RegisterSave(
-                    new SaveId(10, kept.Generation, 1),
-                    node.Node,
-                    node.Epoch,
-                    SaveKind.Final,
-                    1,
-                    "f",
-                    2,
-                    "node/f"
-                );
-                registry.ReleasePartition(10, node.Node, node.Epoch, kept.Generation);
-                registry.ReleasePartition(11, node.Node, node.Epoch, empty.Generation); // the member-less drain release
-                registry.ReleasePartition(1, node.Node, node.Epoch, parent.Generation); // retired by the split
-                Assert(registry.GetPartitionOwner(11) is { Node: null }); // kept: its lineage protects it
-                registry.CloseNode(node.Node, node.Epoch, TimeSpan.FromSeconds(5));
-                registry.MarkEmpty(node.Node, node.Epoch);
-                registry.BeginShutdown(false, TimeSpan.FromMinutes(1));
-                Assert(registry.ShutdownReady());
-                ClusterLifecycle down = registry.CompleteShutdown(false);
-                Assert(
-                    down.Phase == ClusterPhase.Down
-                        && down.LastShutdown!.Dirty.Contains("partition:11")
-                );
-            }
-            using var next = new GatewayRegistry(directory, Admission, () => now);
-            Assert(next.Lifecycle().Startup == StartupKind.Recovery);
-            Assert(next.ResolveCover(11).Length == 1);
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    /// <summary>
-    /// #1292: the same release, flagged member-less by the drain, reaps the row - the stop is clean and the start
-    /// after it is not a Recovery start (octahedron-1191 2026-10-21: 836 and 922 dirty at every stop). A piece whose
-    /// cover holds a character's home body is kept: that body is content the stop's disconnect removed.
-    /// </summary>
-    private static void TestShutdownMemberlessUnsaved()
-    {
-        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        DateTimeOffset now = DateTimeOffset.UnixEpoch;
-        try
-        {
-            foreach (bool home in new[] { false, true })
-            {
-                string run = Path.Combine(directory, home ? "home" : "plain");
-                using (var registry = new GatewayRegistry(run, Admission, () => now))
-                {
-                    NodeRegistration node = Register(registry, "node", "local", Guid.NewGuid());
-                    PartitionOwnership parent = registry.ClaimPartition(
-                        1,
-                        node.Node,
-                        node.Epoch,
-                        0
-                    );
-                    registry.RegisterSave(
-                        new SaveId(1, parent.Generation, 1),
-                        node.Node,
-                        node.Epoch,
-                        SaveKind.Periodic,
-                        2,
-                        "p",
-                        1,
-                        "node/p"
-                    );
-                    if (home)
-                        ReportCharacterHome(registry, 42, 7, 901, 1, node.Node);
-                    PartitionOwnership kept = registry.ClaimPartition(10, node.Node, node.Epoch, 0);
-                    PartitionOwnership piece = registry.ClaimPartition(
-                        11,
-                        node.Node,
-                        node.Epoch,
-                        0
-                    );
-                    registry.RecordLineage(
-                        "split",
-                        LineageKind.Split,
-                        [new(1, parent.Generation)],
-                        [new(10, kept.Generation), new(11, piece.Generation)],
-                        new Dictionary<ulong, long[]> { [10] = [900], [11] = [901] },
-                        20
-                    );
-                    registry.RegisterSave(
-                        new SaveId(10, kept.Generation, 1),
-                        node.Node,
-                        node.Epoch,
-                        SaveKind.Final,
-                        1,
-                        "f",
-                        2,
-                        "node/f"
-                    );
-                    registry.ReleasePartition(
-                        10,
-                        node.Node,
-                        node.Epoch,
-                        kept.Generation,
-                        memberless: true
-                    ); // has its own save: stays
-                    registry.ReleasePartition(
-                        11,
-                        node.Node,
-                        node.Epoch,
-                        piece.Generation,
-                        memberless: true
-                    );
-                    registry.ReleasePartition(1, node.Node, node.Epoch, parent.Generation);
-                    Assert(registry.GetPartitionOwner(10) is { Node: null });
-                    Assert(registry.Partitions().Any(x => x.Partition == 11) == home);
-                    registry.CloseNode(node.Node, node.Epoch, TimeSpan.FromSeconds(5));
-                    registry.MarkEmpty(node.Node, node.Epoch);
-                    registry.BeginShutdown(false, TimeSpan.FromMinutes(1));
-                    Assert(registry.ShutdownReady());
-                    ClusterLifecycle down = registry.CompleteShutdown(false);
-                    Assert(down.Phase == ClusterPhase.Down);
-                    Assert(down.LastShutdown!.Dirty.SequenceEqual(home ? ["partition:11"] : []));
-                }
-                using var next = new GatewayRegistry(run, Admission, () => now);
-                Assert(
-                    next.Lifecycle().Startup == (home ? StartupKind.Recovery : StartupKind.Warm)
-                );
-                Assert(next.Partitions().Any(x => x.Partition == 11) == home);
-            }
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    private static void TestHandoverFinalizationLease()
-    {
-        string directory = Path.Combine(
-            Path.GetTempPath(),
-            "cluster-gateway-handover-lease-self-test-" + Guid.NewGuid()
-        );
-        DateTimeOffset now = DateTimeOffset.UnixEpoch;
-        try
-        {
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(3)
-            );
-            NodeRegistration source = Register(registry, "source", "source", Guid.NewGuid());
-            NodeRegistration target = Register(registry, "target", "target", Guid.NewGuid());
-            PartitionOwnership owner = registry.ClaimPartition(1, source.Node, source.Epoch, 0);
-            registry.Begin(
-                "handover",
-                1,
-                source.Node,
-                source.Epoch,
-                owner.Generation,
-                target.Node,
-                target.Epoch
-            );
-            registry.Activate("handover");
-            HandoverRecord committed = registry.Commit("handover");
-            DateTimeOffset finalizationExpiry = now + GatewayRegistry.HandoverFinalizationLease;
-            Assert(
-                registry.GetPartitionOwner(1).LeaseExpires == finalizationExpiry
-                    && target.LeaseExpires == finalizationExpiry
-            );
-
-            registry.Heartbeat(target.Node, target.Epoch, []);
-            Assert(target.LeaseExpires == finalizationExpiry);
-
-            NodeRegistration reportedTarget = Register(
-                registry,
-                "reported-target",
-                "reported-target",
-                Guid.NewGuid()
-            );
-            PartitionOwnership secondOwner = registry.ClaimPartition(
-                2,
-                source.Node,
-                source.Epoch,
-                0
-            );
-            registry.Begin(
-                "reported",
-                2,
-                source.Node,
-                source.Epoch,
-                secondOwner.Generation,
-                reportedTarget.Node,
-                reportedTarget.Epoch
-            );
-            registry.Activate("reported");
-            HandoverRecord reported = registry.Commit("reported");
-            registry.Heartbeat(
-                reportedTarget.Node,
-                reportedTarget.Epoch,
-                [new(2, reported.CommittedGeneration!.Value)]
-            );
-            Assert(
-                reportedTarget.LeaseExpires == now + TimeSpan.FromSeconds(3)
-                    && registry.GetPartitionOwner(2).LeaseExpires == reportedTarget.LeaseExpires
-            );
-
-            now += TimeSpan.FromSeconds(3);
-            Assert(
-                registry.ExpireLeases() == 1 && registry.GetPartitionOwner(1).Node == target.Node
-            );
-            now = finalizationExpiry - TimeSpan.FromMilliseconds(1);
-            Assert(
-                registry.ExpireLeases() == 0 && registry.GetPartitionOwner(1).Node == target.Node
-            );
-            now = finalizationExpiry;
-            Assert(registry.ExpireLeases() == 1);
-            Assert(
-                registry.GetPartitionOwner(1) is { Node: null, Generation: var generation }
-                    && generation == committed.CommittedGeneration!.Value + 1
-            );
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    private static void TestRestartReconciliationDecision()
-    {
-        var begun = new HandoverRecord(
-            "h",
-            1,
-            "source",
-            1,
-            4,
-            "target",
-            1,
-            HandoverState.Begun,
-            null
-        );
-        var committed = new HandoverRecord(
-            "h",
-            1,
-            "source",
-            1,
-            4,
-            "target",
-            1,
-            HandoverState.Committed,
-            5
-        );
-        var missing = new DirectGateway.TransferProbe(true, null);
-        var unreachable = new DirectGateway.TransferProbe(false, null);
-        var source = new DirectGateway.TransferProbe(
-            true,
-            new(true, false, false, false, false, 0, false, false, false)
-        );
-        var target = new DirectGateway.TransferProbe(
-            true,
-            new(false, true, true, false, true, 0, false, false, false)
-        );
-
-        Assert(
-            DirectGateway.DecideReconciliation(
-                begun,
-                unreachable,
-                missing,
-                false,
-                false,
-                true,
-                false
-            ) == DirectGateway.ReconciliationAction.Wait
-        );
-        Assert(
-            DirectGateway.DecideReconciliation(
-                begun,
-                unreachable,
-                missing,
-                false,
-                false,
-                false,
-                false
-            ) == DirectGateway.ReconciliationAction.Recover
-        );
-        Assert(
-            DirectGateway.DecideReconciliation(begun, source, target, false, false, true, true)
-                == DirectGateway.ReconciliationAction.Abort
-        );
-        Assert(
-            DirectGateway.DecideReconciliation(begun, missing, target, false, false, false, true)
-                == DirectGateway.ReconciliationAction.Complete
-        );
-        Assert(
-            DirectGateway.DecideReconciliation(begun, missing, missing, false, false, false, false)
-                == DirectGateway.ReconciliationAction.Recover
-        );
-        // T-0296 round 2: the target owns the committed generation and does not know the transfer (swept) - complete, never
-        // release its live row (handover-reconcile-committed-pruned); without the live ownership it is still Recover.
-        Assert(
-            DirectGateway.DecideReconciliation(
-                committed,
-                missing,
-                missing,
-                false,
-                true,
-                false,
-                true
-            ) == DirectGateway.ReconciliationAction.Complete
-        );
-        Assert(
-            DirectGateway.DecideReconciliation(
-                committed,
-                missing,
-                missing,
-                false,
-                false,
-                false,
-                true
-            ) == DirectGateway.ReconciliationAction.Recover
-        );
-        Assert(
-            DirectGateway.DecideReconciliation(
-                committed,
-                missing,
-                missing,
-                false,
-                false,
-                false,
-                false
-            ) == DirectGateway.ReconciliationAction.Recover
-        );
     }
 
     private static void TestMultiplexing() => RunMultiplexing(gatewayRs: null);
@@ -8338,118 +5681,6 @@ internal static partial class SelfTest
     private static void TestSteamNodeDead() => SteamReopenWithoutLogin(registryDead: true);
 
     /// <summary>
-    /// T-0237 step 3: a Steam join whose route is "come back shortly" (the home partition offline and
-    /// loading) is resolved again at admission instead of landing on the default backend.
-    /// </summary>
-    /// <summary>
-    /// T-0298: a Steam join (gateway-rs) whose character home is recovering is HELD over the relay IPC, not
-    /// refused. The refusal failed every player's first login after a restart (all homes offline).
-    /// </summary>
-    private static void TestSteamHomeRecoveryHold()
-    {
-        string directory = Directory
-            .CreateTempSubdirectory("relay-steam-home-hold-selftest-")
-            .FullName;
-        string registryDirectory = Path.Combine(directory, "registry");
-        const ulong user = 76561198223054696;
-        using (
-            var registry = new GatewayRegistry(
-                registryDirectory,
-                Admission,
-                leaseTtl: TimeSpan.FromMinutes(10)
-            )
-        )
-        {
-            NodeRegistration node = Register(registry, "first", "127.0.0.1:1", Guid.NewGuid());
-            PartitionOwnership owner = registry.ClaimPartition(1, node.Node, node.Epoch, 0);
-            ReportCharacterHome(registry, user, 7, 900, 1, "first");
-            registry.RegisterSave(
-                new SaveId(1, owner.Generation, 1),
-                node.Node,
-                node.Epoch,
-                SaveKind.Final,
-                1,
-                "drain",
-                1,
-                "one/final"
-            );
-            registry.ReleasePartition(1, node.Node, node.Epoch, owner.Generation);
-            Assert(registry.PendingHomeRecovery(user));
-            registry.Checkpoint();
-        }
-        string path = Path.Combine(directory, "gateway-relay.sock");
-        var options = new GatewayOptions(
-            new(IPAddress.Loopback, FreeUdpPort()),
-            new(IPAddress.Loopback, FreeUdpPort()),
-            null,
-            false,
-            null,
-            null,
-            null,
-            registryDirectory,
-            TimeSpan.FromMinutes(10),
-            Admission,
-            null,
-            [],
-            SteamListen: new(IPAddress.Loopback, FreeUdpPort()),
-            ExternalRelay: true,
-            RelaySocket: path
-        );
-        using var gateway = new DirectGateway(options);
-        try
-        {
-            var gatewayThread = new Thread(() =>
-            {
-                try
-                {
-                    gateway.Run();
-                }
-                catch (Exception e)
-                {
-                    Console.Error.WriteLine("steam-home-recovery-hold gateway failed: " + e);
-                }
-            })
-            {
-                IsBackground = true,
-                Name = "Gateway-Steam-Home-Hold-Self-Test",
-            };
-            gatewayThread.Start();
-            using var relay = new ScriptedRelay(path);
-            relay.Read(RelayIpcType.Config);
-            for (uint ask = 0; ask < 2; ask++) // the first ask and one gateway-rs re-ask
-            {
-                relay.Send(
-                    RelayIpcType.JoinRequest,
-                    0x500 + ask,
-                    new
-                    {
-                        clientId = user,
-                        session = 9UL,
-                        service = "Steam",
-                        name = (string?)null,
-                        remote = $"steam:{user}",
-                    }
-                );
-                string? decision = relay
-                    .Read(RelayIpcType.JoinAnswer, m => m.Correlation == 0x500 + ask)
-                    .Json.GetProperty("decision")
-                    .GetString();
-                Console.WriteLine($"steam-home-recovery-hold: ask {ask} answered {decision}");
-                Assert(decision == "hold");
-            }
-            gateway.Stop();
-        }
-        finally
-        {
-            try
-            {
-                Directory.Delete(directory, recursive: true);
-            }
-            catch (IOException) { }
-        }
-    }
-
-    /// <summary>
     /// T-0357 (2026-10-01 23:44:39): a Steam join admitted and bound while the gateway was still --paused for
     /// the boot was not attached, nothing retried, and gateway-rs's 10 s backlog age force-reconnected it two
     /// seconds before the /resume. Against a scripted relay and a scripted World Authority: the binding is
@@ -8691,15 +5922,13 @@ internal static partial class SelfTest
 
     private static void TestSteamDeferredRoute()
     {
-        var home = new ClientRoute(7, 72295, "node-3", 33, 2, "127.0.0.1:28419");
+        var home = new ClientRoute(7, "node-3", 33, "127.0.0.1:28419");
         TimeSpan step = TimeSpan.FromMilliseconds(20);
         int calls = 0;
         ClientRoute? LoadsOnThird()
         {
             if (++calls < 3)
-                throw new RegistryBusyException(
-                    $"partition 72295 is offline and loading (call {calls})"
-                );
+                throw new RegistryBusyException($"the body is offline and loading (call {calls})");
             return home;
         }
         var (route, last, gaveUp) = DirectGateway
@@ -9796,7 +7025,6 @@ internal static partial class SelfTest
                         ) != null
                     );
                 }
-                Assert(Surface("handover-capture").Writes == HandoverCapture.Format);
                 Assert(
                     Surface("plugin-bus").Writes
                         == new PluginSdk.Clustering.PluginRequest().Protocol
@@ -10421,147 +7649,6 @@ internal static partial class SelfTest
         }
     }
 
-    private static void TestPartitionsReportFilter()
-    {
-        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        TextWriter console = Console.Out;
-        try
-        {
-            Console.SetOut(new StringWriter());
-            DateTimeOffset now = DateTimeOffset.UnixEpoch.AddHours(1);
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(10)
-            );
-            NodeRegistration one = Register(registry, "one", "ep-one", Guid.NewGuid());
-            registry.Heartbeat(one.Node, one.Epoch, []);
-            registry.ClaimPartition(40, one.Node, one.Epoch, 0);
-            registry.ClaimPartition(41, one.Node, one.Epoch, 0);
-            int all = registry.PartitionsReport().Length;
-            object[] single = registry.PartitionsReport(only: 41);
-            Assert(
-                all >= 2
-                    && single.Length == 1
-                    && System
-                        .Text.Json.JsonSerializer.Serialize(single[0])
-                        .Contains("\"Partition\":41")
-            );
-            Assert(registry.PartitionsReport(only: 999).Length == 0);
-        }
-        finally
-        {
-            Console.SetOut(console);
-            Directory.Delete(directory, true);
-        }
-    }
-
-    /// <summary>
-    /// T-0237: an automatic handover must not move the partition a still-joining client is placed in or has its home
-    /// body in (w33 2026-09-27 12:12:22: 91594 moved with pilot-79 while Pilot-103, placed there and seated, was 7 s
-    /// from world-ready; 103 got a new body and the seated one was despawned as a duplicate).
-    /// </summary>
-    private static void TestJoiningClientPlacement()
-    {
-        DateTimeOffset now = DateTimeOffset.UnixEpoch.AddHours(1);
-        var placement = new Dictionary<ulong, ulong>
-        {
-            [103] = 91594,
-            [79] = 91594,
-            [7] = 500,
-            [8] = 600,
-        };
-        var home = new Dictionary<ulong, ulong>
-        {
-            [103] = 91594,
-            [79] = 91594,
-            [7] = 91594,
-            [8] = 600,
-        };
-        ulong Check(params (ulong, bool, DateTimeOffset)[] sessions) =>
-            DirectGateway.JoiningClientPlacedIn(
-                sessions,
-                91594,
-                c => placement.TryGetValue(c, out ulong p) ? p : null,
-                c => home.TryGetValue(c, out ulong h) ? h : null,
-                now
-            );
-        static void Assert(bool value, string what)
-        {
-            if (!value)
-                throw new InvalidOperationException("joining-client-placement: " + what);
-        }
-        DateTimeOffset longAgo = now - TimeSpan.FromMinutes(5),
-            justNow = now - TimeSpan.FromSeconds(3);
-        Assert(
-            Check((79, true, longAgo), (103, false, default)) == 103,
-            "a client still loading the world defers its partition (Pilot-103)"
-        );
-        Assert(
-            Check((79, true, longAgo), (103, true, justNow)) == 103,
-            "a client ready under the settle still defers it"
-        );
-        Assert(
-            Check((79, true, longAgo), (103, true, longAgo)) == 0,
-            "settled clients do not defer it"
-        );
-        Assert(
-            Check((7, false, default)) == 7,
-            "a joining client whose HOME body is there defers it, wherever it is placed"
-        );
-        Assert(
-            Check((8, false, default)) == 0,
-            "a joining client placed and homed elsewhere does not"
-        );
-        Assert(Check() == 0, "no sessions, no deferral");
-        // T-0296 r3: the client-bearing drains (CloseNode, DrainClosedNodes) and the operator /handover move a partition
-        // with the crew its node REPORTS. A client still joining into the same partition is not in that report, so the
-        // same Pilot-103 interleaving ran there unguarded: the partition leaves with pilot-79, 103's body with it.
-        ulong Blocker(
-            bool settleCrew,
-            ulong[] crew,
-            params (ulong, bool, DateTimeOffset)[] sessions
-        ) =>
-            DirectGateway.ClientBearingMoveBlocker(
-                sessions,
-                crew,
-                91594,
-                c => placement.TryGetValue(c, out ulong p) ? p : null,
-                c => home.TryGetValue(c, out ulong h) ? h : null,
-                now,
-                settleCrew
-            );
-        Assert(
-            Blocker(true, [79], (79, true, longAgo), (103, false, default)) == 103,
-            "a drain with crew 79 defers while 103 is still loading into the partition"
-        );
-        Assert(
-            Blocker(false, [79], (79, true, longAgo), (103, true, justNow)) == 103,
-            "an operator handover with crew 79 is refused while 103 is inside its settle"
-        );
-        Assert(
-            Blocker(true, [79], (79, true, longAgo), (7, false, default)) == 7,
-            "a joining client whose HOME body is there defers the drain"
-        );
-        Assert(
-            Blocker(true, [79, 103], (79, true, longAgo), (103, true, longAgo)) == 0,
-            "a settled crew moves"
-        );
-        Assert(
-            Blocker(true, [79], (79, true, longAgo), (8, false, default)) == 0,
-            "a client joining elsewhere does not defer it"
-        );
-        Assert(
-            Blocker(true, [79, 103], (79, true, longAgo), (103, true, justNow)) == 103,
-            "a drain waits out a crew member's post-ready settle (T-0238)"
-        );
-        Assert(
-            Blocker(false, [79, 103], (79, true, longAgo), (103, true, justNow)) == 0,
-            "an operator handover of a just-ready crew is honoured as asked"
-        );
-    }
-
     private static NodeRegistration Register(
         GatewayRegistry registry,
         string node,
@@ -10673,11 +7760,10 @@ internal static partial class SelfTest
                 n2 = Register(registry, "node-2", "127.0.0.1:27102", Guid.NewGuid());
                 n3 = Register(registry, "node-3", "127.0.0.1:27103", Guid.NewGuid());
                 foreach (NodeRegistration n in new[] { n1, n2, n3 })
-                    registry.Heartbeat(n.Node, n.Epoch, []);
-                PartitionOwnership owned = registry.ClaimPartition(40, n3.Node, n3.Epoch, 0);
-                Check(registry.Scale(true).Phase == "unset", "no target yet: phase unset");
+                    registry.Heartbeat(n.Node, n.Epoch);
+                Check(registry.Scale().Phase == "unset", "no target yet: phase unset");
                 long revision = registry.SetScaleTarget(2, force: false);
-                ScaleStatus status = registry.Scale(true);
+                ScaleStatus status = registry.Scale();
                 Check(
                     revision == 1
                         && status.Target == 2
@@ -10691,7 +7777,7 @@ internal static partial class SelfTest
                     "only a serving regular can retire"
                 );
                 Check(
-                    registry.Scale(true).Serving.SequenceEqual(["node-1", "node-2"]),
+                    registry.Scale().Serving.SequenceEqual(["node-1", "node-2"]),
                     "a retiring node no longer counts as serving"
                 );
                 // No new content onto a retiring node: recovery claims come back empty (not an error), and
@@ -10702,25 +7788,16 @@ internal static partial class SelfTest
                 );
                 Check(
                     registry.SettleRetiring(new HashSet<string> { "node-3" }).Length == 0,
-                    "a retiring node that still owns a partition is not closed"
+                    "a retiring node that still owns something is not closed"
                 );
                 // Supersede: raising the target back takes the not-yet-closed retiring node back.
                 registry.SetScaleTarget(3, force: false);
                 Check(
-                    registry.RetiringNodes().Length == 0
-                        && registry.Scale(true).Serving.Length == 3,
+                    registry.RetiringNodes().Length == 0 && registry.Scale().Serving.Length == 3,
                     "a raised target cancels retiring"
                 );
                 registry.SetScaleTarget(2, force: true);
                 registry.BeginRetiring(["node-3"], "test again");
-                // r34 2026-09-30 7->5: node-4 drained every member but still held a MEMBERLESS partition row (its
-                // grid had left); the report listed nothing, the row blocked the close, the scale-in waited forever.
-                // Closing is what releases such a row (the node's drain), so the report decides, not the row.
-                Check(
-                    registry.SettleRetiring(new HashSet<string>()).SequenceEqual(["node-3"]),
-                    "a retiring node whose report owns nothing is closed although a memberless row still names it"
-                );
-                registry.ReleasePartition(40, n3.Node, n3.Epoch, owned.Generation);
                 string[] toClose = registry.SettleRetiring(new HashSet<string>());
                 Check(
                     toClose.SequenceEqual(["node-3"]),
@@ -10730,7 +7807,7 @@ internal static partial class SelfTest
                 registry.CloseNode(n3.Node, n3.Epoch, TimeSpan.FromSeconds(60));
                 registry.MarkEmpty(n3.Node, n3.Epoch);
                 registry.SettleRetiring(new HashSet<string>());
-                status = registry.Scale(true);
+                status = registry.Scale();
                 Check(
                     status.Retired.SequenceEqual(["node-3"]) && status.Retiring.Length == 0,
                     "an Empty retiring node is retired"
@@ -10739,7 +7816,7 @@ internal static partial class SelfTest
             }
             using (var reopened = new GatewayRegistry(directory, Admission))
             {
-                ScaleStatus status = reopened.Scale(true);
+                ScaleStatus status = reopened.Scale();
                 Check(
                     status.Target == 2
                         && status.Revision == 3
@@ -10748,7 +7825,7 @@ internal static partial class SelfTest
                 );
                 Register(reopened, "node-3", "127.0.0.1:27103", Guid.NewGuid());
                 Check(
-                    reopened.Scale(true).Retired.Length == 0,
+                    reopened.Scale().Retired.Length == 0,
                     "a retired node that registers again is no longer retired"
                 );
             }
@@ -10763,222 +7840,6 @@ internal static partial class SelfTest
                 Directory.Delete(directory, true);
             }
             catch { }
-        }
-    }
-
-    private static void TestTopologyReplayAfterClose()
-    {
-        string directory = Path.Combine(
-            Path.GetTempPath(),
-            "cluster-gateway-self-test-" + Guid.NewGuid()
-        );
-        try
-        {
-            using var registry = new GatewayRegistry(directory, Admission);
-            Guid instance = Guid.NewGuid();
-            NodeRegistration node = Register(registry, "n1", "127.0.0.1:27016", instance);
-            PartitionOwnership parent = registry.ClaimPartition(60, node.Node, node.Epoch, 0);
-            PartitionOwnership other = registry.ClaimPartition(61, node.Node, node.Epoch, 0);
-            ulong[] outputs = registry.AllocatePartitionIds(node.Node, node.Epoch, 2);
-            PartitionVersion input = new(60, parent.Generation);
-            Dictionary<ulong, long[]> members = new() { [outputs[0]] = [1], [outputs[1]] = [2] };
-            LineageRecord committed = registry.ApplyLineage(
-                "lost-reply",
-                LineageKind.Split,
-                node.Node,
-                node.Epoch,
-                [input],
-                outputs,
-                members,
-                5
-            );
-            registry.CloseNode(node.Node, node.Epoch, TimeSpan.FromMinutes(1));
-            LineageRecord replayed = registry.ApplyLineage(
-                "lost-reply",
-                LineageKind.Split,
-                node.Node,
-                node.Epoch,
-                [input],
-                outputs,
-                members,
-                5
-            );
-            Assert(replayed.Outputs.SequenceEqual(committed.Outputs));
-            Assert(
-                committed.Outputs.All(x =>
-                    registry.GetPartitionOwner(x.Partition).Node == node.Node
-                )
-            );
-            AssertConflict(() =>
-                registry.ApplyLineage(
-                    "lost-reply",
-                    LineageKind.Split,
-                    node.Node,
-                    node.Epoch,
-                    [input],
-                    outputs.Reverse().ToArray(),
-                    members,
-                    5
-                )
-            );
-            AssertConflict(() =>
-                registry.ApplyLineage(
-                    "new-after-close",
-                    LineageKind.Merge,
-                    node.Node,
-                    node.Epoch,
-                    [new(61, other.Generation)],
-                    [61],
-                    null,
-                    6
-                )
-            );
-            // An old incarnation's replay is fenced by the epoch, even for a recorded op id.
-            NodeRegistration again = Register(registry, "n1", "127.0.0.1:27016", Guid.NewGuid());
-            Assert(again.Epoch != node.Epoch);
-            AssertConflict(() =>
-                registry.ApplyLineage(
-                    "lost-reply",
-                    LineageKind.Split,
-                    node.Node,
-                    node.Epoch,
-                    [input],
-                    outputs,
-                    members,
-                    5
-                )
-            );
-            Console.WriteLine(
-                "topology-replay-after-close: exact replay by the Closed writer returned the committed outputs; differing, new and old-incarnation requests refused"
-            );
-        }
-        finally
-        {
-            if (Directory.Exists(directory))
-                Directory.Delete(directory, true);
-        }
-    }
-
-    /// <summary>
-    /// T-0354: what the node's asynchronous apply relies on. It no longer claims a split's output ids (they come
-    /// allocated from its reserve), it repeats an unanswered request unchanged, and while the answer is out its
-    /// heartbeat reports the ownership the request makes beside the ownership it knows.
-    /// </summary>
-    private static void TestAsyncApplyContract()
-    {
-        string directory = Path.Combine(
-            Path.GetTempPath(),
-            "cluster-gateway-self-test-" + Guid.NewGuid()
-        );
-        try
-        {
-            DateTimeOffset now = DateTimeOffset.UnixEpoch;
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(10)
-            );
-            NodeRegistration node = Register(registry, "n1", "127.0.0.1:27016", Guid.NewGuid());
-            PartitionOwnership parent = registry.ClaimPartition(70, node.Node, node.Epoch, 0);
-            ulong[] reserve = registry.AllocatePartitionIds(node.Node, node.Epoch, 3);
-            ulong[] outputs = [reserve[0], reserve[1]];
-            ulong stray = reserve[2];
-            PartitionVersion input = new(70, parent.Generation);
-            Dictionary<ulong, long[]> members = new() { [outputs[0]] = [1], [outputs[1]] = [2] };
-            // What the node reports while a request is queued: the row it knows, and the rows the request will make.
-            PartitionVersion[] report =
-            [
-                input,
-                new(outputs[0], 1),
-                new(outputs[1], 1),
-                new(stray, 1),
-            ];
-            registry.Heartbeat(node.Node, node.Epoch, report);
-            foreach (ulong id in reserve)
-                AssertArgument(() => registry.GetPartitionOwner(id)); // reporting a row does not make it
-            // Outputs that were allocated and never claimed are accepted; the apply makes their rows at generation 1.
-            LineageRecord committed = registry.ApplyLineage(
-                "t0354-split",
-                LineageKind.Split,
-                node.Node,
-                node.Epoch,
-                [input],
-                outputs,
-                members,
-                5
-            );
-            Assert(
-                committed.Outputs.All(x =>
-                    x.Generation == 1 && registry.GetPartitionOwner(x.Partition).Node == node.Node
-                )
-            );
-            // The answer is lost. For longer than a lease the node knows only the retired input, but its heartbeat
-            // names the outputs at the generation the apply gives them: their leases must hold, nothing is released.
-            for (int second = 0; second < 30; second++)
-            {
-                now += TimeSpan.FromSeconds(1);
-                registry.Heartbeat(node.Node, node.Epoch, report);
-                registry.ExpireLeases();
-            }
-            Assert(
-                outputs.All(id =>
-                    registry.GetPartitionOwner(id).Node == node.Node
-                    && registry.GetPartitionOwner(id).Generation == 1
-                )
-            );
-            // The same request again is answered as recorded and applies nothing twice.
-            int lineage = registry.Lineage().Length;
-            LineageRecord replayed = registry.ApplyLineage(
-                "t0354-split",
-                LineageKind.Split,
-                node.Node,
-                node.Epoch,
-                [input],
-                outputs,
-                members,
-                5
-            );
-            Assert(
-                replayed.Outputs.SequenceEqual(committed.Outputs)
-                    && registry.Lineage().Length == lineage
-            );
-            // Falsifier: the same change under a NEW op id (a node that reverted and proposed again) is refused for good.
-            AssertConflict(() =>
-                registry.ApplyLineage(
-                    "t0354-split-again",
-                    LineageKind.Split,
-                    node.Node,
-                    node.Epoch,
-                    [input],
-                    outputs,
-                    members,
-                    5
-                )
-            );
-            // A new layout's claim: the first request expects generation 0. With its answer lost, the same request is a
-            // generation conflict - so the node repeats it without the expectation and gets its own row back.
-            PartitionOwnership claimed = registry.ClaimPartition(stray, node.Node, node.Epoch, 0);
-            Assert(claimed.Generation == 1);
-            AssertConflict(() => registry.ClaimPartition(stray, node.Node, node.Epoch, 0));
-            PartitionOwnership again = registry.ClaimPartition(stray, node.Node, node.Epoch, null);
-            Assert(
-                again.Generation == 1
-                    && again.Node == node.Node
-                    && registry.GetPartitionOwner(stray).Generation == 1
-            );
-            // Had the first claim never arrived, the repeat makes the row, at the same generation.
-            ulong late = registry.AllocatePartitionIds(node.Node, node.Epoch, 1)[0];
-            Assert(registry.ClaimPartition(late, node.Node, node.Epoch, null).Generation == 1);
-            Console.WriteLine(
-                "async-apply-contract: unclaimed allocated ids accepted as split outputs; reported expected rows kept their leases for 30 s; "
-                    + "op-id replay answered as recorded, a new op id refused; a claim replay without the expectation returned the node's row"
-            );
-        }
-        finally
-        {
-            if (Directory.Exists(directory))
-                Directory.Delete(directory, true);
         }
     }
 
@@ -11006,12 +7867,12 @@ internal static partial class SelfTest
         {
             string clean = Path.Combine(directory, "clean");
             List<string> nodes = ["node-0"];
-            List<ulong> partitions = [];
+            List<string> slots = [];
             List<uint> blocks = [];
             var random = new Random(0x47575902);
             string lastCrash,
                 previousCrash = "";
-            (string[] Nodes, ulong[] Partitions, uint[] Blocks) last,
+            (string[] Nodes, string[] Slots, uint[] Blocks) last,
                 previous = ([], [], []);
             using (
                 var registry = new GatewayRegistry(clean, Admission, () => DateTimeOffset.UnixEpoch)
@@ -11041,9 +7902,14 @@ internal static partial class SelfTest
                             nodes.Add(node);
                             break;
                         case 1:
-                            ulong partition = (ulong)i;
-                            registry.ClaimPartition(partition, owner.Node, owner.Epoch, 0);
-                            partitions.Add(partition);
+                            string slot = "slot-" + i;
+                            registry.PutNodeSlot(
+                                slot,
+                                "host",
+                                NodeRole.Regular,
+                                NodeDesiredState.Wanted
+                            );
+                            slots.Add(slot);
                             break;
                         default:
                             NetworkIdBlock block = registry.AllocateNetworkIdBlock(
@@ -11055,7 +7921,11 @@ internal static partial class SelfTest
                     }
                     registry.Flush();
                     (previous, previousCrash) = (last, lastCrash);
-                    last = (nodes.Order().ToArray(), partitions.Order().ToArray(), [.. blocks]);
+                    last = (
+                        nodes.Order().ToArray(),
+                        slots.Order(StringComparer.Ordinal).ToArray(),
+                        [.. blocks]
+                    );
                     lastCrash = CopyStore(clean, Path.Combine(directory, "crash-" + i));
                     using var recovered = new GatewayRegistry(
                         CopyStore(lastCrash, Path.Combine(directory, "open-" + i)),
@@ -11151,7 +8021,6 @@ internal static partial class SelfTest
         try
         {
             string idle = Path.Combine(directory, "idle");
-            long generation;
             using (
                 var registry = new GatewayRegistry(
                     idle,
@@ -11162,13 +8031,17 @@ internal static partial class SelfTest
             )
             {
                 NodeRegistration node = Register(registry, "first", "one", Guid.NewGuid());
-                generation = registry.ClaimPartition(1, node.Node, node.Epoch, 0).Generation;
-                for (ulong partition = 2; partition <= 400; partition++)
-                    registry.ClaimPartition(partition, node.Node, node.Epoch, 0);
+                for (int slot = 1; slot <= 400; slot++)
+                    registry.PutNodeSlot(
+                        "slot-" + slot,
+                        "host",
+                        NodeRole.Regular,
+                        NodeDesiredState.Wanted
+                    );
                 registry.Flush();
-                // The first weight-bearing heartbeat is a material change and commits once...
+                // A heartbeat with a new load report is a material change and commits once...
                 long commits = registry.StoreCommits;
-                registry.Heartbeat(node.Node, node.Epoch, [new(1, generation, 5)]);
+                registry.Heartbeat(node.Node, node.Epoch, projectedLoad: 1);
                 registry.Flush();
                 Assert(registry.StoreCommits == commits + 1);
                 commits = registry.StoreCommits;
@@ -11176,19 +8049,14 @@ internal static partial class SelfTest
                 for (int i = 1; i <= 3600; i++)
                 {
                     now += TimeSpan.FromSeconds(1);
-                    registry.Heartbeat(
-                        node.Node,
-                        node.Epoch,
-                        [new(1, generation, 5)],
-                        simulationFrame: 60 * i
-                    );
+                    registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 60 * i);
                 }
                 registry.Flush();
                 Assert(registry.StoreCommits == commits);
-                // A changed member count is durable state again - and the commit carries a handful of
-                // rows (the weight row, the renewed partition row, changed small-state rows), not 400.
+                // A changed load report is durable state again - and the commit carries a handful of
+                // rows (the node row, changed small-state rows), not the 400 slot rows.
                 long rows = registry.StoreRowsWritten;
-                registry.Heartbeat(node.Node, node.Epoch, [new(1, generation, 7)]);
+                registry.Heartbeat(node.Node, node.Epoch, projectedLoad: 2);
                 registry.Flush();
                 Assert(registry.StoreCommits == commits + 1);
                 Assert(registry.StoreRowsWritten - rows is > 0 and <= 12);
@@ -11207,10 +8075,9 @@ internal static partial class SelfTest
             {
                 Assert(restarted.ExpireLeases() == 0);
                 Assert(restarted.Nodes().Single() is { Node: "first", State: NodeState.Active });
-                Assert(restarted.GetPartitionOwner(1).Node == "first");
                 // ...while a node still silent when the hold lifts expires as before.
                 now += TimeSpan.FromSeconds(11);
-                Assert(restarted.ExpireLeases() == 400);
+                Assert(restarted.ExpireLeases() == 1);
                 Assert(restarted.Nodes().Single().State == NodeState.Dead);
             }
 
@@ -11229,7 +8096,8 @@ internal static partial class SelfTest
                     TimeSpan.FromSeconds(10)
                 );
                 NodeRegistration node = Register(registry, "audited", "one", Guid.NewGuid());
-                long claimed = registry.ClaimPartition(5, node.Node, node.Epoch, 0).Generation;
+                registry.CreateUnit(5, node.Node);
+                long epoch = registry.UnitOwner(5)!.Epoch;
                 registry.Flush();
                 registry.TestUntrackedChange(5, 100);
                 registry.Flush();
@@ -11247,7 +8115,7 @@ internal static partial class SelfTest
                     () => now,
                     TimeSpan.FromSeconds(10)
                 );
-                Assert(reopened.GetPartitionOwner(5).Generation == claimed + 100);
+                Assert(reopened.UnitOwner(5)!.Epoch == epoch + 100);
             }
             finally
             {
@@ -11262,12 +8130,16 @@ internal static partial class SelfTest
 
     private static void AssertRegistryShadow(
         GatewayRegistry registry,
-        (string[] Nodes, ulong[] Partitions, uint[] Blocks) shadow
+        (string[] Nodes, string[] Slots, uint[] Blocks) shadow
     )
     {
         Assert(registry.Nodes().Select(x => x.Node).Order().SequenceEqual(shadow.Nodes));
         Assert(
-            registry.Partitions().Select(x => x.Partition).Order().SequenceEqual(shadow.Partitions)
+            registry
+                .NodePlan()
+                .Select(x => x.SlotKey)
+                .Order(StringComparer.Ordinal)
+                .SequenceEqual(shadow.Slots)
         );
         Assert(registry.NetworkIdBlocks().Select(x => x.Start).SequenceEqual(shadow.Blocks));
     }

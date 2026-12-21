@@ -88,7 +88,7 @@ internal sealed partial class GatewayRegistry
                     simulating != null ? LobbySpawnOf(simulating, anchor) : null
                 );
             }
-            ulong partition = LivePartition(anchor.Partition, anchor.GridId);
+            ulong partition = anchor.Partition;
             var owner = _state.Partitions.GetValueOrDefault(partition);
             string? node =
                 owner != null && !owner.Recovering && owner.LeaseExpires > _clock()
@@ -137,7 +137,7 @@ internal sealed partial class GatewayRegistry
                 return (
                     anchor,
                     partition != 0
-                        ? ResolveClientRoute(client, new ClientPartition(partition, anchor.GridId))
+                        ? LobbyPartitionRoute(client, partition)
                         : UnitLobbyRoute(client, node),
                     landing
                 );
@@ -177,7 +177,7 @@ internal sealed partial class GatewayRegistry
         }
         else
         {
-            partition = LivePartition(anchor.Partition, anchor.GridId);
+            partition = anchor.Partition;
             if (
                 _state.Partitions.TryGetValue(partition, out var owner)
                 && owner.Node != null
@@ -211,7 +211,7 @@ internal sealed partial class GatewayRegistry
     /// partition to resolve, so the route names the node alone.</summary>
     private ClientRoute UnitLobbyRoute(ulong client, NodeRegistration node) =>
         ManagedNodeReady(node)
-            ? new ClientRoute(client, 0, node.Node, node.Epoch, 0, node.Endpoint)
+            ? new ClientRoute(client, node.Node, node.Epoch, node.Endpoint)
             : throw new RegistryBusyException(
                 $"Client {client} lobby node {node.Node} is not serving yet ({node.State})"
             );
@@ -240,11 +240,21 @@ internal sealed partial class GatewayRegistry
         && node.LeaseExpires > _clock()
         && _clock() - node.AccessLobbyReportedAt < TimeSpan.FromSeconds(5);
 
+    /// <summary>SE-2946: no partition is retired (there is no lineage). Goes with the lobby partition paths (SE-2945).</summary>
+    private static bool IsRetired(ulong partition) => false;
+
+    /// <summary>SE-2946: there are no partitions, so a lobby or home that still names one has no route. Goes with the lobby
+    /// partition paths (SE-2945).</summary>
+    private static ClientRoute LobbyPartitionRoute(ulong client, ulong partition) =>
+        throw new RegistryConflictException(
+            $"Client {client} partition {partition} is not known to the registry"
+        );
+
     internal bool HasAccessLobbyCharacterHome(ulong client)
     {
         lock (_lock)
             return _state.CharacterHomes.TryGetValue(client, out var home)
-                && !IsRetired(LiveHomePartition(home));
+                && !IsRetired(home.Partition);
     }
 
     internal (ClientRoute Route, bool AwaitCharacter)? ResolveAccessLobbyJoin(
@@ -257,7 +267,7 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
         {
             var home = _state.CharacterHomes.GetValueOrDefault(client);
-            ulong homePartition = home == null ? 0 : LiveHomePartition(home);
+            ulong homePartition = home == null ? 0 : home.Partition;
             ClientPartition? location = _state.ClientPartitions.GetValueOrDefault(client);
             if ((location == null || IsRetired(location.Partition)) && home != null)
                 location = new ClientPartition(homePartition, home.Entity);
@@ -265,7 +275,7 @@ internal sealed partial class GatewayRegistry
                 return (lobbyRoute, false);
             try
             {
-                var route = ResolveClientRoute(client, location);
+                var route = LobbyPartitionRoute(client, location.Partition);
                 var node = _state.Nodes[route.Node];
                 if (!LobbyNodeReady(node, grid))
                     return null;
@@ -290,16 +300,9 @@ internal sealed partial class GatewayRegistry
                             $"Guest {client}: {node.Node} confirmed character {home.Entity} absent from"
                                 + $" home partition {homePartition}; joining the lobby on {lobbyRoute.Node}"
                         );
-                        // A unit lobby (lobbyUnit=v1) routes to a node, not a partition.
-                        if (lobbyRoute.Partition != 0)
-                            _joining[client] = (
-                                lobbyRoute.Partition,
-                                _clock() + JoiningPlacementTtl
-                            );
                         return (lobbyRoute, false);
                     }
                 }
-                _joining[client] = (route.Partition, _clock() + JoiningPlacementTtl);
                 return (route, home != null && !IsRetired(homePartition));
             }
             catch (Exception error)
@@ -491,11 +494,7 @@ internal sealed partial class GatewayRegistry
         && _state.Partitions.TryGetValue(reply.Partition, out var owner)
         && !owner.Recovering
         && !IsRetired(reply.Partition)
-        && !node.Quarantined.Contains(reply.Partition)
-        && !(
-            intent.Update.Partition is ulong initial
-            && LivePartition(initial, reply.GridEntityId) != reply.Partition
-        )
+        && !(intent.Update.Partition is ulong initial && initial != reply.Partition)
         && owner.Node == node.Node
         && owner.Epoch == node.Epoch
         && owner.Generation == reply.Generation
@@ -558,9 +557,7 @@ internal sealed partial class GatewayRegistry
     }
 
     private ulong LobbyPartitionLocked() =>
-        _state.LobbyAnchor is { Dedicated: true, Unit: 0 } anchor
-            ? LivePartition(anchor.Partition, anchor.GridId)
-            : 0;
+        _state.LobbyAnchor is { Dedicated: true, Unit: 0 } anchor ? anchor.Partition : 0;
 
     /// <summary>
     /// lobbyUnit=v1: the offline unit that holds <paramref name="grid"/>, or null. The Registry keeps no grid list of a
@@ -757,8 +754,7 @@ internal sealed partial class GatewayRegistry
                     && owner.Node == node.Node
                     && owner.Epoch == node.Epoch
                     && owner.Generation == located.Generation
-                    && owner.LeaseExpires > _clock()
-                    && !node.Quarantined.Contains(located.Partition);
+                    && owner.LeaseExpires > _clock();
     }
 }
 
@@ -958,9 +954,7 @@ internal sealed partial class DirectGateway
         if (_registry.UnitObstacles() is not { } units)
             return null;
         spheres.AddRange(units);
-        return _registry.AdminPartitions().All(p => p.Retired || seen.Contains(p.Partition))
-            ? [.. spheres]
-            : null;
+        return [.. spheres];
     }
 
     private static bool ClearLobbySite(

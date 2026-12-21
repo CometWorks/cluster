@@ -21,7 +21,7 @@ internal static partial class SelfTest
                         ControlEndpoint = "http://localhost:1",
                     }
                 );
-                r.Heartbeat(node.Node, node.Epoch, []);
+                r.Heartbeat(node.Node, node.Epoch);
                 var desired = new Admin.LobbyUpdate(
                     0,
                     BlueprintXml: "<Definitions/>",
@@ -90,99 +90,8 @@ internal static partial class SelfTest
                 r.ReserveLobby(Begin(r, "create"), desired);
                 Assert(r.PendingLobby is { Dispatched: true } && r.PendingLobby.Grid == grid);
             }
-            using (var r = new GatewayRegistry(dir, Admission))
-            {
-                var intent = r.PendingLobby!;
-                Assert(intent.Operation == operation && intent.Grid == grid && intent.Dispatched);
-                var node = r.Nodes().Single();
-                r.Heartbeat(node.Node, node.Epoch, []);
-                var owner = r.ClaimPartition(21, node.Node, node.Epoch, 0);
-                var result = new LobbyNodeReply(
-                    "ready",
-                    grid,
-                    21,
-                    owner.Generation,
-                    "Faction Hall",
-                    1e7,
-                    0,
-                    0,
-                    null
-                );
-                Assert(
-                    !r.AcceptLobby(intent, node, result with { Generation = owner.Generation + 1 })
-                );
-                Assert(!r.AcceptLobby(intent, node, result with { GridEntityId = grid + 1 }));
-                // lobbySpawn=v1: the node's spawn report rides on the reply; a warning never refuses the lobby.
-                var spawn = new Admin.LobbySpawn(
-                    "none",
-                    null,
-                    0,
-                    0,
-                    ClusterPlugin.LobbySpawnPolicy.NoBlockWarning
-                );
-                Assert(r.AcceptLobby(intent, node, result with { Spawn = spawn }));
-                var created = r.AdminOperationView(operation)!;
-                Assert(
-                    created.State == Admin.AdminOperationState.Succeeded
-                        && created.Result!["x"] == "10000000"
-                        && created.Result["partition"] == "21"
-                        && created.Result["converted"] == "false"
-                );
-                Assert(
-                    Admin.LobbySpawn.FromOperationResult(created.Result)
-                        is { Selection: "none", Block: null } read
-                        && read.Warning == spawn.Warning
-                );
-                // The status shows the owner's latest report for this station, and nothing for another station.
-                Assert(r.LobbyStatus().Spawn == null);
-                r.Heartbeat(
-                    node.Node,
-                    node.Epoch,
-                    [],
-                    liveness: true,
-                    lobbySpawn: new(grid, 0, spawn)
-                );
-                Assert(r.LobbyStatus() is { Owner: not null, Spawn.Selection: "none" });
-                r.Heartbeat(
-                    node.Node,
-                    node.Epoch,
-                    [],
-                    liveness: true,
-                    lobbySpawn: new(grid + 1, 0, spawn)
-                );
-                Assert(r.LobbyStatus().Spawn == null);
-                r.Heartbeat(node.Node, node.Epoch, [], liveness: true);
-                Assert(r.LobbyStatus().Spawn == null);
-                // Lobby mode follows the dedicated station's partition.
-                Assert(r.LobbyStatus().Anchor!.Dedicated && r.LobbyPartition() == 21);
-                Assert(r.AdminPartitions().Single(p => p.Lobby).Partition == 21);
-                var stale = Begin(r, "stale");
-                r.ReserveLobby(stale, new(0, grid));
-                Assert(stale.ErrorCode == "revision_mismatch" && r.PendingLobby == null);
-                // Moving the bound station goes to its owner and rebinds it at the new site.
-                var relocate = Begin(r, "relocate");
-                r.ReserveLobby(relocate, new(1, grid, Position: new(2e7, 0, 0)));
-                var moving = r.PendingLobby!;
-                Assert(moving.Grid == grid && moving.Node == node.Node && moving.Update.Moves);
-                Assert(!r.AcceptLobby(moving, node, result with { X = 2e7 }));
-                moving = r.MarkLobbyDispatched(moving);
-                Assert(
-                    !r.AcceptLobby(moving, node, result with { GridEntityId = grid + 1, X = 2e7 })
-                );
-                Assert(!r.AcceptLobby(moving, node, result));
-                Assert(!r.AcceptLobby(moving, node, result with { X = 2e7, Status = "pending" }));
-                Assert(r.AcceptLobby(moving, node, result with { X = 2e7 }));
-                Assert(
-                    r.LobbyStatus()
-                        is { Revision: 2, Anchor.Position.X: 2e7, Anchor.MoveRevision: 2 }
-                        && r.PendingLobby == null
-                );
-            }
-            using var reopened = new GatewayRegistry(dir, Admission);
-            Assert(
-                reopened.LobbyStatus().Anchor is { MoveRevision: 2, Position.X: 2e7 }
-                    && reopened.PendingLobby == null
-            );
+            // (The partition lobby station's acceptance, status and move went with the partitions, SE-2946; the unit
+            // station's are in lobby-unit.)
             TestLobbySiteCandidates();
         }
         finally
@@ -221,7 +130,7 @@ internal static partial class SelfTest
                         ControlEndpoint = "http://localhost:1",
                     }
                 );
-                r.Heartbeat(node.Node, node.Epoch, []);
+                r.Heartbeat(node.Node, node.Epoch);
                 return node;
             }
             var a = Node("a");
@@ -282,9 +191,9 @@ internal static partial class SelfTest
                 new(1e7, 2, 0),
                 MoveRevision: 1
             );
-            r.Heartbeat(a.Node, a.Epoch, [], liveness: true, accessLobby: report);
+            r.Heartbeat(a.Node, a.Epoch, liveness: true, accessLobby: report);
             Assert(
-                r.ResolveAccessLobby(5) is { Route: { Partition: 0, Node: "a" } route }
+                r.ResolveAccessLobby(5) is { Route: { Node: "a" } route }
                     && route.Endpoint == a.Endpoint
             );
             Assert(r.AccessLobbyLanding() is { X: 1e7, Y: 2 });
@@ -391,38 +300,7 @@ internal static partial class SelfTest
             );
             Assert(r.OfflineUnitHolding(annex) == hall && r.HasOfflineUnits());
 
-            // A station placed into a partition becomes a unit of its own, in a world of units only.
-            var create = r.BeginAdminOperation(
-                "lobby-set",
-                "create",
-                "admin",
-                "create",
-                null,
-                out _
-            );
-            r.ReserveLobby(
-                create,
-                new(1, BlueprintXml: "<Definitions/>", Position: new(3e7, 0, 0))
-            );
-            var building = r.MarkLobbyDispatched(r.PendingLobby!);
-            var partition = r.ClaimPartition(31, b.Node, b.Epoch, 0);
-            var placed = new LobbyNodeReply(
-                "pending",
-                building.Grid,
-                31,
-                partition.Generation,
-                "New",
-                3e7,
-                0,
-                0,
-                "Waiting for the station to split into its own partition."
-            );
-            Assert(!r.MakeLobbyUnit(building, b, placed with { X = 0 }));
-            Assert(!r.MakeLobbyUnit(building, a, placed));
-            Assert(r.MakeLobbyUnit(building, b, placed));
-            Assert(r.UnitOwner(building.Grid) is { Owner.Node: "b", Epoch: 1 });
-            Assert(!r.MakeLobbyUnit(building, b, placed));
-            r.RejectLobby(building, "placement_unconfirmed", "self-test");
+            // (A station placed into a partition becoming a unit of its own went with the partitions, SE-2946.)
 
             // The anchor and its unit survive a restart.
             r.Dispose();

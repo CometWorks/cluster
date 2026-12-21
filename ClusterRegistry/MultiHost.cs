@@ -519,8 +519,8 @@ internal static class StartCredentials
 /// <summary>
 /// T-0321 P4: the nightly network windows (hosts file v2 <c>network.networkWindows</c>). Inside a window, plus a grace,
 /// the lease of a node on another host than the gateway is HELD instead of expiring: a LAN blip must not fence a healthy
-/// remote node, whose return would then self-fence it without saving and recover its partitions from replicas. Its
-/// partitions stay owned (no recovery claim) and balancing pauses. Outside the windows the normal TTL applies at once,
+/// remote node, whose return would then self-fence it without saving. Its units stay where they are and the unit region
+/// tier pauses. Outside the windows the normal TTL applies at once,
 /// so a host really lost at 04:00 is recovered right after the window. Off unless <c>CLUSTER_NETWORK_WINDOWS</c> is set.
 /// </summary>
 internal sealed class NetworkWindows(
@@ -668,7 +668,7 @@ internal sealed partial class GatewayRegistry
     /// A region host's link-loss window is left out as well: the Registry opens it only when no node of the host is
     /// heard, and a region node cut off on its own while the others are heard is declared Dead one TTL after its lapse
     /// (SE-2508). The answer cannot know which cut comes, so a region node holds after the TTL like any other and runs
-    /// on when the link is back; the window keeps its partitions meanwhile.
+    /// on when the link is back; the window keeps its units meanwhile.
     /// </summary>
     public TimeSpan LeaseGuarantee(string node)
     {
@@ -691,49 +691,6 @@ internal sealed partial class GatewayRegistry
     /// <summary>An executor lease of a remote host is held inside a window as well (its host agent keeps its session).</summary>
     private bool ExecutorLeaseHeld(string host, DateTimeOffset now) =>
         LeaseHold is { } hold && hold.Remote(host) && hold.Active(now) || LinkLossOpen(host, now);
-
-    private readonly HashSet<ulong> _heldDeferredRecoveries = [];
-
-    /// <summary>
-    /// T-0296 r2: a newer save of the partition than the newest USABLE one is held by a node whose lease is held.
-    /// HolderUsable reads a held holder as unusable, so recovery would otherwise restore an older save (everything since
-    /// lost) instead of waiting the hold out - the hold's own promise is "no recovery until the window ends". #1282: the
-    /// same for the live-process hold (#1218): a frozen node whose host still reports it running holds the newest save
-    /// for up to LiveProcessGrace, and recovery waits that out rather than restore an older save. Caller holds _lock.
-    /// </summary>
-    private bool NewerSaveHeld(ulong partition, DateTimeOffset now)
-    {
-        if (LeaseHold is null && LiveProcessGrace <= TimeSpan.Zero && RegionLinkHosts.Count == 0)
-            return false;
-        SaveRegistration? usable = Newest(partition, long.MaxValue);
-        bool held = SavesOf(partition)
-            .Any(save =>
-                !save.PendingDelete
-                && (usable == null || save.SaveId.CompareTo(usable.SaveId) > 0)
-                && save.LocationHolders.Values.Any(holder =>
-                    !save.CorruptHolders.Contains(holder)
-                    // T-0340: a host holder is held when its store is (every node of the host lapsed, one of them held).
-                    && (
-                        _hostStore && IsHostHolder(holder)
-                            ? StoreState(HostOfHolder(holder)!) == HostStoreState.Held
-                        // Step 6: a released holder's files lie on its host; they are held when that host's nodes are.
-                        : ReleasedHolderHost(holder) is { } released
-                            ? StoreState(released) == HostStoreState.Held
-                        : _state.Nodes.TryGetValue(holder, out NodeRegistration? row)
-                            && row.State is NodeState.Active or NodeState.Closed
-                            && LeaseHeld(row, now)
-                    )
-                )
-            );
-        if (!held)
-            _heldDeferredRecoveries.Remove(partition);
-        else if (_heldDeferredRecoveries.Add(partition))
-            Console.WriteLine(
-                $"lease hold: recovery of partition {partition} waits - its newest save is held by a node whose lease is "
-                    + $"held (network window or live process) (the newest usable save is {(usable == null ? "none" : usable.SaveId.ToString())})"
-            );
-        return held;
-    }
 
     /// <summary>
     /// T-0327: the nodes whose lease has lapsed and is held by a network window right now. Such a node is unreachable
@@ -766,7 +723,7 @@ internal sealed partial class GatewayRegistry
 
     private static readonly IReadOnlySet<string> EmptyNodeSet = new HashSet<string>();
 
-    /// <summary>For the balancer: a window is active and some remote node's lease has lapsed - its partitions are frozen.</summary>
+    /// <summary>For the unit region tier: a window is active and some remote node's lease has lapsed - its units are frozen.</summary>
     public bool LeaseHoldActive()
     {
         lock (_lock)

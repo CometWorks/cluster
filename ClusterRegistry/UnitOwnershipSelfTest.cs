@@ -39,7 +39,7 @@ internal static partial class SelfTest
         public UnitMessage[] Beat(string node, params UnitReport[] reports)
         {
             NodeRegistration row = Nodes[node];
-            Registry.Heartbeat(row.Node, row.Epoch, []);
+            Registry.Heartbeat(row.Node, row.Epoch);
             return Registry.UnitHeartbeat(row.Node, row.Epoch, reports);
         }
 
@@ -54,7 +54,7 @@ internal static partial class SelfTest
                 {
                     foreach (NodeRegistration row in Nodes.Values)
                         if (!m_silent.Contains(row.Node))
-                            Registry.Heartbeat(row.Node, row.Epoch, []);
+                            Registry.Heartbeat(row.Node, row.Epoch);
                 }
             );
             Registry.ExpireLeases();
@@ -73,7 +73,7 @@ internal static partial class SelfTest
                 {
                     foreach (NodeRegistration row in Nodes.Values)
                         if (!m_silent.Contains(row.Node))
-                            Registry.Heartbeat(row.Node, row.Epoch, []);
+                            Registry.Heartbeat(row.Node, row.Epoch);
                 }
             );
 

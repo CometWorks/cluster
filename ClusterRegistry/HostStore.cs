@@ -17,12 +17,12 @@ namespace ClusterRegistry;
 /// host at the exact catalogued location, a <c>.mps</c> under the run root. Proven by the self-test section
 /// <c>host-store-previous-package</c>, and only while node control is active - without it nothing is a gone holder
 /// and no node on another host could fetch the file - so the re-key does not run otherwise. One limit: that package
-/// proxies partition saves only, so a host-held global save has no replica source there (the World Authority still
+/// proxied partition saves only, so a host-held global save has no replica source there (the World Authority still
 /// reads it from its host's disk, and its next global save replicates as before). The World Authority always runs on
 /// the gateway host, where its global saves' store is; a rollback with it anywhere else is out of scope.
 ///
 /// SE-1346 added retention for global saves (GlobalRetention.cs): their delete directives go to node holders and host
-/// holders alike, through the host's delete turn like a partition save's.
+/// holders alike, through the host's delete turn.
 /// </summary>
 /// <summary>
 /// T-0340 step 2: what a host's save store can do for the catalogue.
@@ -63,7 +63,7 @@ internal sealed partial class GatewayRegistry
     private static bool IsHostHolder(string holder) =>
         holder.StartsWith(HostHolderPrefix, StringComparison.Ordinal);
 
-    /// <summary>Where <paramref name="host"/>'s copy of a partition save lies: the node's own function
+    /// <summary>Where <paramref name="host"/>'s copy of a save lies (a global save's id has partition 0): the node's own function
     /// (<see cref="ClusterProtocol.HostSaveStore"/>). The registry never takes this path from a request.</summary>
     internal static string HostStorePath(string runRoot, string host, SaveId id) =>
         ClusterProtocol.HostSaveStore.PartitionSave(
@@ -95,13 +95,6 @@ internal sealed partial class GatewayRegistry
     {
         lock (_lock)
             return new(_state.HostStoreAliases, StringComparer.Ordinal);
-    }
-
-    /// <summary>Self-test: the archived save rows as stored.</summary>
-    internal Dictionary<string, byte[]> ArchivedRowBytes()
-    {
-        lock (_lock)
-            return _store.ArchivedRowsFresh();
     }
 
     /// <summary>
@@ -281,13 +274,10 @@ internal sealed partial class GatewayRegistry
             );
             return;
         }
-        if (!_hostStore)
-            _replicaQueueReady = false; // host holders are ranked by the host rules from here on
         _hostStore = true;
         var unmoved = new List<string>();
         int aliases = _state.HostStoreAliases.Count,
             rows = _state.Nodes.Count,
-            saves = 0,
             globals = 0;
         foreach (
             string node in _state
@@ -296,15 +286,6 @@ internal sealed partial class GatewayRegistry
                 .ToArray()
         )
             HostOfLegacyHolder(node);
-        foreach (SaveRegistration save in _state.Saves.Values)
-        {
-            if (RekeyToHostStore(save, unmoved))
-            {
-                Touch(save);
-                saves++;
-            }
-            EnsureHostRows(save.LocationHolders);
-        }
         foreach (GlobalSaveRegistration global in _state.GlobalSaves.Values)
         {
             if (
@@ -330,19 +311,14 @@ internal sealed partial class GatewayRegistry
                 $"WARNING: host store: {unmoved.Count} location(s) are not in the store (no file of the catalogued size at the store path the "
                     + $"registry sees); they stay node-held at their old paths: {string.Join(", ", unmoved.Take(5))}{(unmoved.Count > 5 ? ", ..." : "")}"
             );
-        if (
-            saves == 0
-            && globals == 0
-            && aliases == _state.HostStoreAliases.Count
-            && rows == _state.Nodes.Count
-        )
+        if (globals == 0 && aliases == _state.HostStoreAliases.Count && rows == _state.Nodes.Count)
             return;
         Persist();
         FlushState();
         Console.WriteLine(
-            $"registry: host store: re-keyed {saves} save(s) and {globals} global save(s) to host holders under "
+            $"registry: host store: re-keyed {globals} global save(s) to host holders under "
                 + $"{Path.Combine(RunRoot, "saves")}; {_state.Nodes.Count - rows} host row(s) added, "
-                + $"{_state.HostStoreAliases.Count} legacy node id(s) mapped to their host ({_archivedPartitions.Count} archived partition(s) re-key when read)"
+                + $"{_state.HostStoreAliases.Count} legacy node id(s) mapped to their host"
         );
     }
 
@@ -375,19 +351,9 @@ internal sealed partial class GatewayRegistry
             : HostStoreState.Lost;
     }
 
-    /// <summary>Self-test and diag: a host store's state.</summary>
-    internal HostStoreState HostStoreStateOf(string host)
-    {
-        lock (_lock)
-            return StoreState(host);
-    }
-
     /// <summary>How many hosts must hold a save: two while two hosts are planned to serve, else one. From the PLAN, not
     /// from the hosts that happen to have an Active node now: a stopped node or a dark host changes nothing.</summary>
     private int HostCopyTarget() => Math.Min(2, Control.Hosts.Values.Count(x => x.Serving > 0));
-
-    /// <summary>The copy target the replica queue was ranked with (a change rebuilds it).</summary>
-    private int _replicaCopyTarget;
 
     /// <summary>A save with a host holder is judged by hosts alone; a node-held location it still has (registered by a
     /// node that does not write into the store yet) is re-keyed by the next load.</summary>
@@ -399,70 +365,6 @@ internal sealed partial class GatewayRegistry
             if (IsHostHolder(holder))
                 return true;
         return false;
-    }
-
-    /// <summary>Enough hosts hold an intact copy: every store but a Lost one counts. Reads the queue's holder snapshot, like
-    /// <see cref="Satisfied"/>. A node stopping or dying on a host changes none of this.</summary>
-    private bool HostSatisfied(SaveRegistration save)
-    {
-        int copies = 0;
-        var hosts = new List<string?>();
-        foreach (string holder in save.LocationHolders.Values)
-            if (
-                IsHostHolder(holder)
-                && !save.CorruptHolders.Contains(holder)
-                && _replicaHolderMap.TryGetValue(holder, out HolderState state)
-                && state.Store is not (null or HostStoreState.Lost)
-            )
-            {
-                copies++;
-                hosts.Add(HostOfHolder(holder));
-            }
-        // SE-2197: with region hosts, one copy is on a main host.
-        return copies >= _replicaCopyTarget && !MainCopyMissing(hosts);
-    }
-
-    /// <summary>
-    /// Whether <paramref name="node"/> should copy a host-held save now: its host holds no intact copy, fewer hosts than
-    /// the target do, nobody else has it reserved, its host has room, and some Serving store can serve it.
-    /// </summary>
-    private bool HostEligibleReplica(SaveRegistration save, string node, DateTimeOffset now)
-    {
-        if (PlanHostOf(node) is not { } host || !HostAboveDiskFloor(host))
-            return false;
-        int copies = 0;
-        var hosts = new List<string?>();
-        foreach (string holder in save.LocationHolders.Values)
-        {
-            if (!IsHostHolder(holder) || save.CorruptHolders.Contains(holder))
-                continue;
-            string holding = HostOfHolder(holder)!;
-            if (string.Equals(holding, host, StringComparison.OrdinalIgnoreCase))
-                return false;
-            if (StoreState(holding) != HostStoreState.Lost)
-            {
-                copies++;
-                hosts.Add(holding);
-            }
-        }
-        // SE-2197: while no main host holds a copy, only a main host's copy counts toward the target.
-        bool mainMissing = copies != 0 && MainCopyMissing(hosts);
-        if (
-            mainMissing
-                ? IsRegionHost(host) && copies >= HostCopyTarget() - 1
-                : copies >= HostCopyTarget()
-        )
-            return false;
-        if (
-            _replicaReservations.TryGetValue(
-                save.SaveId,
-                out (string Node, DateTimeOffset Until) reservation
-            )
-            && reservation.Node != node
-            && reservation.Until > now
-        )
-            return false;
-        return ReplicaSources(save).Length != 0;
     }
 
     /// <summary>
@@ -520,14 +422,14 @@ internal sealed partial class GatewayRegistry
         return false;
     }
 
-    private (DateTimeOffset At, Dictionary<string, int> Saves, int Unmoved)? _hostStoreCounts;
+    private (DateTimeOffset At, int Unmoved)? _hostStoreCounts;
 
     /// <summary>
-    /// Registry status (<c>hostStore</c>): whether the catalogue is in host-store mode, each host store's state and how
-    /// many catalogued partition saves it holds, how many locations (partition and global saves) are still node-held
-    /// at a legacy path (<c>unmoved</c>), and the live nodes that were NOT told to use the store (their saves are
-    /// node-held), and the size of the alias map (<c>aliases</c>). A bench and cluster-status assert the mode on it. The save counts walk the in-memory catalogue
-    /// at most once a minute - status is polled - and leave archived partitions' saves out. Caller holds _lock.
+    /// Registry status (<c>hostStore</c>): whether the catalogue is in host-store mode, each host store's state, how
+    /// many global save locations are still node-held at a legacy path (<c>unmoved</c>), the live nodes that were NOT
+    /// told to use the store (their saves are node-held), and the size of the alias map (<c>aliases</c>). A bench and
+    /// cluster-status assert the mode on it. The unmoved count walks the catalogue at most once a minute - status is
+    /// polled. Caller holds _lock.
     /// </summary>
     private object HostStoreStatus()
     {
@@ -552,28 +454,18 @@ internal sealed partial class GatewayRegistry
             || now - counts.At >= TimeSpan.FromMinutes(1)
         )
         {
-            counts = (now, new Dictionary<string, int>(StringComparer.Ordinal), 0);
-            foreach (SaveRegistration save in _state.Saves.Values)
-            foreach (string holder in save.LocationHolders.Values)
-                if (HostOfHolder(holder) is { } host)
-                    counts.Saves[host] = counts.Saves.GetValueOrDefault(host) + 1;
-                else
-                    counts.Unmoved++;
+            counts = (now, 0);
             foreach (GlobalSaveRegistration global in _state.GlobalSaves.Values)
                 counts.Unmoved += global.LocationHolders.Values.Count(holder =>
                     !IsHostHolder(holder)
                 );
             _hostStoreCounts = counts;
         }
-        foreach (
-            string host in Control
-                .Hosts.Keys.Concat(counts.Saves.Keys)
-                .Distinct(StringComparer.Ordinal)
-        )
+        foreach (string host in Control.Hosts.Keys)
             hosts[host] = new
             {
                 state = StoreState(host).ToString(),
-                saves = counts.Saves.GetValueOrDefault(host),
+                saves = 0, // wire: the partition saves a store held, always 0 since SE-2946
             };
         return new
         {
@@ -725,12 +617,6 @@ internal sealed partial class GatewayRegistry
         ];
     }
 
-    // ---- Step 6: stopped rows release without the archive; a released holder's catalogued files stay served.
-
-    /// <summary>Self-test switch that restores the release pass before step 6 - in store mode too it keeps every row an
-    /// archived save names - to earn the red of host-store-release.</summary>
-    internal static bool HostStoreReleaseChecksArchive;
-
     /// <summary>Self-test switch: without it a released holder's files are not served (what a bare release would do), to
     /// show that host-store-release can tell.</summary>
     internal static bool ServeReleasedHolders = true;
@@ -774,67 +660,4 @@ internal sealed partial class GatewayRegistry
     /// holder is, T-0348): no node there - a host cut - and it is not offered.</summary>
     private bool ReleasedHolderServed(string holder) =>
         ReleasedHolderHost(holder) is { } host && HostServers(host).Length != 0;
-
-    // ---- Step 3: save grants bound to (save id, host).
-
-    /// <summary>
-    /// The host a save grant request is for, when the save is held there by the host: the request names the host holder
-    /// as its receiver, or (the current node plugin, which was told a "proxy") a node and the catalogued location that
-    /// the host holds. Null: not a host-held location, the receiver-bound grant applies. Caller holds _lock.
-    /// </summary>
-    private string? HostOfGrant(GrantRequest request)
-    {
-        if (
-            !_hostStore
-            || !TryGetSave(
-                Key(new SaveId(request.Partition, request.Generation, request.Sequence)),
-                out SaveRegistration? save
-            )
-        )
-            return null;
-        string? holder =
-            request.Location != null ? save.LocationHolders.GetValueOrDefault(request.Location)
-            : IsHostHolder(request.Receiver) ? request.Receiver
-            : null;
-        if (holder == null || !IsHostHolder(holder))
-            return null;
-        string host = HostOfHolder(holder)!;
-        if (!save.LocationHolders.ContainsValue(holder) || save.CorruptHolders.Contains(holder))
-            throw new RegistryConflictException(
-                $"Save grant: host '{host}' holds no intact copy of save {save.SaveId}"
-            );
-        if (StoreState(host) != HostStoreState.Serving)
-            throw new RegistryConflictException(
-                $"Save grant: no node of host '{host}' can serve save {save.SaveId} now"
-            );
-        return host;
-    }
-
-    /// <summary>The servers of a host grant, and the host's turn moves on. Caller holds _lock.</summary>
-    private HolderProxy[] NextHostServers(string host)
-    {
-        HolderProxy[] servers = HostServers(host);
-        _hostServerCursor[host] = _hostServerCursor.GetValueOrDefault(host) + 1;
-        return servers;
-    }
-
-    /// <summary>
-    /// Who may consume a host grant: a registered incarnation (the caller checked node and epoch) that is not Dead and
-    /// that node control runs on the grant's host - the plan's host, not the one the process reports. A stopped node is
-    /// in no plan, so neither its stale process nor anything else answering on its old port can; the node that took
-    /// over the port is a server of the host in its own right.
-    /// </summary>
-    private bool MayServeHostGrant(NodeRegistration receiver, string host) =>
-        receiver.State != NodeState.Dead
-        && string.Equals(PlanHostOf(receiver.Node), host, StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>Self-test: how many saves wait for a copy.</summary>
-    internal int ReplicaQueueDepth()
-    {
-        lock (_lock)
-        {
-            RefreshReplicaQueue(_clock());
-            return _replicaQueue.Count;
-        }
-    }
 }

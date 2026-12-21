@@ -47,8 +47,6 @@ internal static partial class SelfTest
             );
             fleet.Revisions["wa"] = current;
             fleet.Beat();
-            fleet.Own(1, "r1");
-            fleet.Own(2, "r2");
             fleet.Tick(2);
             Check(fleet.Registry.Lifecycle().Phase == ClusterPhase.Serving, "the cluster serves");
             Check(

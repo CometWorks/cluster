@@ -18,9 +18,8 @@ internal sealed record HostStoreAdoptFile(
 internal sealed record HostStoreAdoptRequest(string Host, bool Commit, HostStoreAdoptFile[] Files);
 
 /// <summary>Per file: <c>Status</c> (see <see cref="GatewayRegistry.HostStoreAdopt"/>) and the catalogue's size and checksum.
-/// <c>ArchiveFilesDue</c> (T-0400): the save is archived and its partition is past the archive retention age
-/// (retention.archiveFileDays) - its files are due for deletion, so a sweep may delete the file instead of adopting it
-/// (the registry still names that location until a commit path for it exists).</summary>
+/// <c>Archived</c> and <c>ArchiveFilesDue</c> were about archived partition saves; SE-2946 catalogues none, so both are
+/// false (wire: host agents before SE-2946 read them).</summary>
 internal sealed record HostStoreAdoptResult(
     string Status,
     long? SizeBytes = null,
@@ -31,26 +30,22 @@ internal sealed record HostStoreAdoptResult(
 
 /// <summary>
 /// T-0340 step 7: the host agent's file move, registry side. A world from before store mode keeps its saves in node data
-/// dirs, node-held; on r113 every stopped row was pinned by such locations (265k archived saves, ~10 GB, many only in
-/// stopped nodes' dirs). The load-time re-key (<see cref="RekeyCatalogueToHostStore"/>) needs the registry to SEE the
-/// store file, which it can only on its own host, and it never rewrites archived rows. This route is the per-file
-/// evidence the host agent brings instead, for any host, in memory and in the archive:
+/// dirs, node-held. The load-time re-key (<see cref="RekeyCatalogueToHostStore"/>) needs the registry to SEE the store
+/// file, which it can only on its own host. This route is the per-file evidence the host agent brings instead, for any
+/// host:
 /// <list type="number">
 /// <item>the agent asks (Commit false) what each legacy file of a stopped dir is to the catalogue;</item>
 /// <item>it links the files the catalogue names into its host's store (link(2): same file system, no copy, never
 /// replacing a file) and verifies them;</item>
-/// <item>it commits: the registry re-keys exactly that node's location of that save to the host holder - in memory,
-/// or by rewriting the archived row in place (a partition is NOT read back: that would put 265k archived saves in
-/// front of the replica queue) - and writes it durably before it answers;</item>
+/// <item>it commits: the registry re-keys exactly that node's location of that save to the host holder and writes it
+/// durably before it answers;</item>
 /// <item>only a file answered <c>rekeyed</c> or <c>hostHeld</c> may then be deleted from the node dir.</item>
 /// </list>
 /// Statuses: <c>adopt</c> (would re-key), <c>rekeyed</c>, <c>hostHeld</c> (the node's copy is no longer catalogued and
 /// this host's store holds the save), <c>unnamed</c> (the save is catalogued but names neither the node's copy nor this
-/// host), <c>uncatalogued</c> (no such save, in memory or archived), <c>live</c> (the node is not gone), <c>mismatch</c>
-/// (size or checksum differ from the catalogue), <c>wrongHost</c> (the node ran on another host), <c>corrupt</c> (the
-/// node's or the host's copy is marked corrupt), <c>pendingDelete</c>, <c>busy</c> (#1276: a recovery claim or an
-/// unexpired grant still names the node's copy; a later sweep moves it), <c>invalid</c>. A file answered anything but the
-/// first four is left where it is.
+/// host), <c>uncatalogued</c> (no such global save; every partition save, SE-2946), <c>live</c> (the node is not gone),
+/// <c>mismatch</c> (size or checksum differ from the catalogue), <c>wrongHost</c> (the node ran on another host),
+/// <c>pendingDelete</c>, <c>invalid</c>. A file answered anything but the first four is left where it is.
 /// </summary>
 internal sealed partial class GatewayRegistry
 {
@@ -75,11 +70,9 @@ internal sealed partial class GatewayRegistry
                 );
             var results = new HostStoreAdoptResult[files.Length];
             int rekeyed = 0;
-            HashSet<ulong> claimed = AdoptClaimedPartitions();
-            HashSet<string> granted = AdoptGrantedLocations();
             for (int i = 0; i < files.Length; i++)
             {
-                results[i] = AdoptOne(files[i], host, request.Commit, claimed, granted);
+                results[i] = AdoptOne(files[i], host, request.Commit);
                 if (results[i].Status == "rekeyed")
                     rekeyed++;
             }
@@ -105,56 +98,7 @@ internal sealed partial class GatewayRegistry
     /// <summary>Locations the host agents' evidence re-keyed since this registry started (status hostStore.adopted).</summary>
     internal long HostStoreAdopted;
 
-    /// <summary>Self-test: state or archive changes not yet written.</summary>
-    internal bool StatePendingWrite
-    {
-        get
-        {
-            lock (_lock)
-                return _dirty || _store.PendingRows != 0;
-        }
-    }
-
-    /// <summary>#1276 (T-0296 F33): a recovery claim hands the node its cover at the legacy paths, and the node fetches them
-    /// later through the gone-holder proxy under a grant bound to that path. A re-key commits the agent to unlinking the
-    /// path at once, so that fetch fails and the node silently loads an older fallback. Off only for the self-test's red.</summary>
-    internal static bool AdoptHoldsClaimedSaves = true;
-
-    /// <summary>The partitions whose saves a recovery claim may still fetch: every Recovering row and every partition its
-    /// cover reaches (a split or merge cover names its ancestors' saves). The fallbacks are saves of the same partitions.</summary>
-    private HashSet<ulong> AdoptClaimedPartitions()
-    {
-        HashSet<ulong> claimed = [];
-        if (!AdoptHoldsClaimedSaves)
-            return claimed;
-        foreach (PartitionOwnership owner in _state.Partitions.Values.Where(x => x.Recovering))
-        {
-            claimed.Add(owner.Partition);
-            foreach (SaveCover item in ResolveCover(owner.Partition, long.MaxValue, null, []))
-                claimed.Add(item.Save.SaveId.Partition);
-        }
-        return claimed;
-    }
-
-    /// <summary>The locations an unexpired proxied grant binds: its fetch reads exactly that path.</summary>
-    private HashSet<string> AdoptGrantedLocations()
-    {
-        DateTimeOffset now = _clock();
-        return AdoptHoldsClaimedSaves
-            ? _grants
-                .Values.Where(x => x.Location != null && x.Expires > now)
-                .Select(x => x.Location!)
-                .ToHashSet(StringComparer.Ordinal)
-            : [];
-    }
-
-    private HostStoreAdoptResult AdoptOne(
-        HostStoreAdoptFile file,
-        string host,
-        bool commit,
-        HashSet<ulong> claimed,
-        HashSet<string> granted
-    )
+    private HostStoreAdoptResult AdoptOne(HostStoreAdoptFile file, string host, bool commit)
     {
         string node = file.Node ?? "";
         if (node.Length == 0 || IsHostHolder(node))
@@ -165,7 +109,9 @@ internal sealed partial class GatewayRegistry
                 && row.State is NodeState.Active or NodeState.Closed
         )
             return new("live");
-        if (file.Global)
+        // SE-2946: only global saves are catalogued; a partition save's file is left where it is.
+        if (!file.Global)
+            return new("uncatalogued");
         {
             var id = new GlobalSaveId(file.Generation, file.Sequence);
             if (!_state.GlobalSaves.TryGetValue(GlobalKey(id), out GlobalSaveRegistration? global))
@@ -174,7 +120,6 @@ internal sealed partial class GatewayRegistry
                 global.Locations,
                 global.LocationHolders,
                 global.HolderEndpoints,
-                null,
                 global.Node,
                 global.SizeBytes,
                 global.Checksum,
@@ -183,84 +128,9 @@ internal sealed partial class GatewayRegistry
                 file,
                 host,
                 commit,
-                () => Touch(global),
-                archived: false,
-                busy: false,
-                granted
+                () => Touch(global)
             );
         }
-        var saveId = new SaveId(file.Partition, file.Generation, file.Sequence);
-        string key = Key(saveId);
-        if (_state.Saves.TryGetValue(key, out SaveRegistration? save))
-            return AdoptLocation(
-                save.Locations,
-                save.LocationHolders,
-                save.HolderEndpoints,
-                save.CorruptHolders,
-                save.Node,
-                save.SizeBytes,
-                save.Checksum,
-                save.PendingDelete,
-                HostStorePath(RunRoot, host, saveId),
-                file,
-                host,
-                commit,
-                () => Touch(save),
-                archived: false,
-                claimed.Contains(file.Partition),
-                granted
-            );
-        if (
-            !_archivedPartitions.ContainsKey(file.Partition)
-            || _store.ReadArchived(file.Partition, key) is not { } stored
-        )
-            return new("uncatalogued");
-        SaveRegistration archived =
-            JsonSerializer.Deserialize<SaveRegistration>(stored.Value)
-            ?? throw new InvalidDataException($"Archived save {key} is empty");
-        // As Rehydrate reads it: a location without a holder is the writer's.
-        foreach (string location in archived.Locations)
-            archived.LocationHolders.TryAdd(location, archived.Node);
-        // T-0400: the answer says whether the partition's files are due under archive retention; a copy adopted into a
-        // store of a partition already swept re-opens its sweep, or that store file would never be deleted.
-        RegistryStore.ArchiveStamp? stamp = _store.ReadStamp(file.Partition);
-        int days = ArchiveFileDays();
-        bool due =
-            days > 0
-            && stamp != null
-            && stamp.ArchivedMs <= (_clock() - TimeSpan.FromDays(days)).ToUnixTimeMilliseconds();
-        HostStoreAdoptResult result = AdoptLocation(
-            archived.Locations,
-            archived.LocationHolders,
-            archived.HolderEndpoints,
-            archived.CorruptHolders,
-            archived.Node,
-            archived.SizeBytes,
-            archived.Checksum,
-            archived.PendingDelete,
-            HostStorePath(RunRoot, host, saveId),
-            file,
-            host,
-            commit,
-            () =>
-                _store.Rearchive(
-                    file.Partition,
-                    key,
-                    stored.Generation,
-                    stored.Located,
-                    archived,
-                    typeof(SaveRegistration)
-                ),
-            archived: true,
-            claimed.Contains(file.Partition),
-            granted
-        );
-        if (result.Status == "rekeyed" && stamp is { Swept: true })
-        {
-            _store.Stamp(file.Partition, stamp.ArchivedMs);
-            _archiveRetentionLegacy -= stamp.Legacy;
-        }
-        return result with { ArchiveFilesDue = due };
     }
 
     /// <summary>The re-key of one node's copy of one save to <paramref name="host"/>'s store, on the host agent's evidence
@@ -271,7 +141,6 @@ internal sealed partial class GatewayRegistry
         HashSet<string> locations,
         Dictionary<string, string> holders,
         Dictionary<string, string> endpoints,
-        HashSet<string>? corrupt,
         string writer,
         long size,
         string checksum,
@@ -280,10 +149,7 @@ internal sealed partial class GatewayRegistry
         HostStoreAdoptFile file,
         string host,
         bool commit,
-        Action touch,
-        bool archived,
-        bool busy,
-        HashSet<string> granted
+        Action touch
     )
     {
         string hostKey = HostHolder(host);
@@ -296,25 +162,20 @@ internal sealed partial class GatewayRegistry
                     ? "hostHeld"
                     : "unnamed",
                 size,
-                checksum,
-                archived
+                checksum
             );
         if (pendingDelete)
-            return new("pendingDelete", size, checksum, archived);
+            return new("pendingDelete", size, checksum);
         string? known = KnownHostOfLegacyHolder(file.Node);
         if (known != null && !string.Equals(known, host, StringComparison.OrdinalIgnoreCase))
-            return new("wrongHost", size, checksum, archived);
+            return new("wrongHost", size, checksum);
         if (
             file.SizeBytes != size
             || !string.Equals(file.Checksum, checksum, StringComparison.OrdinalIgnoreCase)
         )
-            return new("mismatch", size, checksum, archived);
-        if (corrupt != null && (corrupt.Contains(file.Node) || corrupt.Contains(hostKey)))
-            return new("corrupt", size, checksum, archived);
-        if (busy || mine.Any(granted.Contains))
-            return new("busy", size, checksum, archived);
+            return new("mismatch", size, checksum);
         if (!commit)
-            return new("adopt", size, checksum, archived);
+            return new("adopt", size, checksum);
         // The file is on this host's disk: that is where the node's files are, whatever a guess would have said. A known
         // host is frozen as it is (it equals this one); an unknown one is frozen to this host.
         if (known == null)
@@ -332,7 +193,7 @@ internal sealed partial class GatewayRegistry
         holders[store] = hostKey;
         EnsureHostRow(host);
         touch();
-        return new("rekeyed", size, checksum, archived);
+        return new("rekeyed", size, checksum);
     }
 
     /// <summary><see cref="HostOfLegacyHolder"/> without its last resort (the gateway host) and without freezing anything:
