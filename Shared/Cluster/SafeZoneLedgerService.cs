@@ -247,9 +247,10 @@ public static class SafeZoneLedgerService
         }
     }
 
-    private static NodeZones Read(string payload)
+    internal static NodeZones Read(string payload)
     {
-        if (payload == null || payload.Length > 1024 * 1024)
+        // Active zones now carry their builders in addition to the ledger rows.
+        if (payload == null || payload.Length > 16 * 1024 * 1024)
             throw new InvalidOperationException("Invalid safe zone report");
         NodeZones report =
             JsonSerializer.Deserialize<NodeZones>(payload)
@@ -260,6 +261,11 @@ public static class SafeZoneLedgerService
             || report.Zones == null
             || report.Zones.Length > MaxZonesPerReport
             || report.Zones.Any(zone => zone == null)
+            || report.Copies is { } images
+                && (
+                    images.Length > MaxZonesPerReport
+                    || images.Any(image => image == null || string.IsNullOrEmpty(image.Xml))
+                )
         )
             throw new InvalidOperationException("Invalid safe zone report");
         return report;

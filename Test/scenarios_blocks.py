@@ -1268,6 +1268,16 @@ def p3_blk_05(bench) -> None:
             if row["block"] == block
         ]
 
+    # The deliberate overlap blocks vanilla activation as well as settings reapplication.
+    active = bench.cluster.node(
+        holder, f"/block-test-safezone-enable?block={block}", "POST"
+    )
+    _require(
+        bench,
+        "the owner enabled the recreated zone after the overlap cleared",
+        active["enabled"],
+        json.dumps(active),
+    )
     center = ",".join(str(x) for x in copies(holder)[0]["position"])
     bench.cluster.handover_config({"ghost.testViewerAt": center})
     try:
@@ -1702,7 +1712,12 @@ def p3_blk_09_race(bench) -> None:
     """#1273 (race F31): A's Set answered late, B's Remove, A's retry - the zone stays removed, and a new
     operation id per attempt (the known positive inside the section) brings it back."""
     from scenarios_ext import assert_node_sections
-    assert_node_sections(bench, "a retried change keeps its operation id; the ledger replays it", "admin-safezone-retry")
+    assert_node_sections(
+        bench,
+        "zone reports retain every block and retries keep their operation id",
+        "block-zone-report",
+        "admin-safezone-retry",
+    )
 
 
 SCENARIOS_BLOCKS = {
