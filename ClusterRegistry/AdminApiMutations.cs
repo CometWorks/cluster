@@ -257,6 +257,19 @@ internal sealed partial class DirectGateway
             }
         }
         if (
+            context.Request.HttpMethod == "POST"
+            && path.StartsWith(prefix + "/characters/", StringComparison.OrdinalIgnoreCase)
+            && path.EndsWith("/reset", StringComparison.OrdinalIgnoreCase)
+            && ulong.TryParse(
+                path[(prefix + "/characters/").Length..^"/reset".Length],
+                out ulong resetClient
+            )
+        )
+        {
+            AdminResetCharacter(context, actor, resetClient);
+            return;
+        }
+        if (
             context.Request.HttpMethod == "PUT"
             && path.StartsWith(prefix + "/node-control/hosts/", StringComparison.OrdinalIgnoreCase)
         )
@@ -1042,6 +1055,43 @@ internal sealed partial class DirectGateway
                     ["cooldown"] = request.Reconnect ? "false" : "true",
                 }
             );
+        }
+        WriteOperation(context, record);
+    }
+
+    /// <summary>characterReset=v1: the last resort for a player a stale character unit row locks out
+    /// (<see cref="GatewayRegistry.ResetCharacterRow"/>, the same as <c>POST /registry/character-units/reset</c>).</summary>
+    private void AdminResetCharacter(HttpListenerContext context, AdminActor actor, ulong client)
+    {
+        if (client == 0)
+        {
+            WriteAdminError(context, 400, "invalid_arguments", "A non-zero client is required.");
+            return;
+        }
+        AdminOperationRecord? record = BeginMutation(
+            context,
+            actor,
+            "character-reset",
+            client.ToString(),
+            client.ToString(),
+            out bool replayed
+        );
+        if (record == null)
+            return;
+        if (!replayed)
+        {
+            CharacterUnitRow? dropped = _registry!.ResetCharacterRow(client);
+            var result = new Dictionary<string, string>
+            {
+                ["client"] = client.ToString(),
+                ["dropped"] = dropped == null ? "false" : "true",
+            };
+            if (dropped != null)
+            {
+                result["node"] = dropped.Node;
+                result["nodeEpoch"] = dropped.NodeEpoch.ToString();
+            }
+            _registry.CompleteAdminOperation(record.OperationId, result);
         }
         WriteOperation(context, record);
     }

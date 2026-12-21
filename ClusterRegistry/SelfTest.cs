@@ -595,6 +595,7 @@ internal static partial class SelfTest
         ("admin-units", TestAdminUnits),
         ("unit-offline-grids", TestUnitOfflineGrids),
         ("convert-unit-grid-lists", TestConvertedUnitGridLists),
+        ("admin-character-reset", TestAdminCharacterReset),
         ("partition-cost-bridge", TestPartitionCostBridge),
         ("offline-grids", TestOfflineGrids),
         ("drain-offline", TestDrainOffline),
