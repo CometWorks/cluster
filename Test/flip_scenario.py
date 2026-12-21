@@ -1349,6 +1349,9 @@ def case_drain_parking(bench, case: Case) -> None:
         resumed >= newest > at_unload,
         f"runs {at_unload} at the unload, {newest} when last seen on node-1, {resumed} on node-2",
     )
+    # Closed for good at that epoch: the other cases need a node-1 again.
+    restart(bench, N1)
+    case.finish(N2, newest, "the state node-1 parked")
 
 
 def case_placement_pin(bench, case: Case) -> None:
