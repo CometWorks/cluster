@@ -570,6 +570,15 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
   plan answers "already converted: nothing to do" with a plan of no saves, to-units passes that on and apply of its
   output changes nothing, so a deploy hook can run the three steps on every update. Apply of any other output to it is
   refused. A plan that fails prints its reason and writes it into the plan file's `problems`.
+- `cleanup` deletes the partition save files the conversion archived. Nothing else does: archive retention went with
+  the partitions (SE-2946), so without it the whole pre-conversion world stays on every host for good.
+  `--convert-units cleanup REGISTRY_DIR LIST_JSON [--min-hours H] [--delete]` lists every `P-…/g…-s….mps` file the
+  archived save rows still name, and with `--delete` deletes the ones on this machine, removes emptied partition
+  folders and records the cleanup in the Registry (`UnitConversion`). The other hosts' files are in the list for the
+  caller to delete there. It answers "not yet" (exit 0, an empty list) until the converted cluster has run and
+  stopped cleanly since apply and `H` hours have passed (24 by default). That is the rollback window: the run that
+  converts never deletes a file, so a rollback in that run, or from the Quasar backup taken before the conversion,
+  still has the world. A deploy hook calls it at the start of every later update.
 
 The live Octahedron backup of 2026-12-20 03:12Z (2728 partition saves) converted with 0 problems into 4220 units
 holding all 5491 grids: 4781 physical groups, of which 561 rest links joined grids into 194 units. 73 bodies were
