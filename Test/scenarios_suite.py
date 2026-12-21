@@ -65,16 +65,16 @@ def route_state(bench, node_id: str, method: str, path: str) -> tuple[str, str]:
 
 
 def some_entity(bench, timeout: float = 90) -> int:
-    """Any entity node-1 hosts. Its partitions load a moment after "Game ready" (the registry
-    assigns them), so an empty report right after startup means "not yet"."""
+    """A grid node-1 simulates: a unit is named by the entity id of a grid it was made from. The units load a moment
+    after "Game ready", so an empty report right after startup means "not yet"."""
     deadline = time.monotonic() + timeout
     while True:
-        partitions = bench.cluster.node("node-1", "/partitions")
-        for partition in partitions if isinstance(partitions, list) else partitions.get("partitions", []):
-            for member in partition.get("members") or partition.get("entities") or []:
-                return int(member["id"] if isinstance(member, dict) else member)
+        units = bench.cluster.node("node-1", "/units")
+        for row in units or []:
+            if row.get("role") == "sim":
+                return int(row["unit"])
         if time.monotonic() >= deadline:
-            raise ClusterError("node-1 hosts no entity: " + json.dumps(partitions)[:300])
+            raise ClusterError("node-1 simulates no unit: " + json.dumps(units)[:300])
         time.sleep(2)
 
 

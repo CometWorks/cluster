@@ -42,8 +42,8 @@ import json
 import time
 
 from cluster import ClusterError, wait_until
-from scenarios import _all_partitions
-from scenarios_core import _lines, _partitions
+from scenarios import _all_partitions, _partition_of
+from scenarios_core import _lines
 from scenarios_recovery import RECOVERY_TIMEOUT
 
 NODE = "node-1"
@@ -59,12 +59,9 @@ def _require(bench, label: str, passed, detail: str = "") -> None:
 
 
 def _home(bench, grid: int) -> int | None:
-    """The id of the node-1 partition that holds the grid, once the registry says node-1 owns it."""
-    for row in _partitions(bench, NODE):
-        if any(member.get("id") == grid for member in row.get("members") or []):
-            pid = int(row["id"])
-            return pid if _all_partitions(bench).get(pid) == NODE else None
-    return None
+    """The unit that holds the grid, once node-1 simulates it and the Registry says node-1 owns it."""
+    unit = _partition_of(bench, NODE, grid)
+    return unit if unit and _all_partitions(bench).get(unit) == NODE else None
 
 
 def _alive(bench, name: str) -> bool:
