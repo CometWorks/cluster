@@ -242,9 +242,12 @@ def case_offline_pcu(bench, fx: Fixture, index: int) -> None:
         json.dumps({"unitPcu": unit_pcu, "before": before, "online": online}),
     )
     fx.unload("offline-pcu", grid)
+    # A converted world (--partitions-off) has offline units of its own under the same origin.
+    parked = online["origins"].get("offline:partitions", 0)
     offline = (
         poll(
-            lambda: (p := fx.pcu())["origins"].get("offline:partitions", 0) == unit_pcu
+            lambda: (p := fx.pcu())["origins"].get("offline:partitions", 0)
+            == parked + unit_pcu
             and p["total"] == online["total"]
             and p,
             SETTLE,
@@ -263,7 +266,7 @@ def case_offline_pcu(bench, fx: Fixture, index: int) -> None:
     )
     bench.check(
         f"offline-pcu: the offline unit's {unit_pcu} PCU stay in the World Authority's ledger (offline origin)",
-        offline["origins"].get("offline:partitions", 0) == unit_pcu,
+        offline["origins"].get("offline:partitions", 0) == parked + unit_pcu,
         json.dumps(offline),
     )
     bench.check(
