@@ -170,7 +170,8 @@ internal static partial class GhostGrids
         long baseStamp,
         Dictionary<long, GridState> grids,
         Dictionary<long, GridState> baseline,
-        bool end = false
+        bool end = false,
+        string pluginStates = null
     )
     {
         using MemoryStream memory = new MemoryStream();
@@ -227,6 +228,8 @@ internal static partial class GhostGrids
             writer.Write(gone.Count);
             foreach (long grid in gone)
                 writer.Write(grid);
+            if (end && pluginStates != null)
+                writer.Write(pluginStates);
         }
         return Zip(memory.ToArray());
     }
@@ -249,6 +252,7 @@ internal static partial class GhostGrids
 
         /// <summary>SE-2852: the source's final state, the end marker: the target starts on it.</summary>
         public bool End;
+        public string PluginStates;
         public bool Snapshot => BaseStamp == 0;
     }
 
@@ -288,6 +292,8 @@ internal static partial class GhostGrids
         int gone = reader.ReadInt32();
         for (int i = 0; i < gone; i++)
             message.Gone.Add(reader.ReadInt64());
+        if (message.End && reader.BaseStream.Position < reader.BaseStream.Length)
+            message.PluginStates = reader.ReadString();
         return message;
     }
 
@@ -879,7 +885,8 @@ internal static partial class GhostGrids
                 });
             },
             periodicEpoch: epoch,
-            loose: CaptureLoose(unit)
+            loose: CaptureLoose(unit),
+            pluginStates: PluginHandoverService.Checkpoint(builders.Select(grid => grid.EntityId))
         );
         return stamp;
     }
@@ -901,7 +908,8 @@ internal static partial class GhostGrids
         VRageMath.BoundingSphereD? sphere = null,
         long periodicEpoch = 0,
         MyObjectBuilder_EntityBase[] loose = null,
-        UnitRest? rest = null
+        UnitRest? rest = null,
+        string pluginStates = null
     )
     {
         bool periodic = periodicEpoch != 0;
@@ -917,7 +925,8 @@ internal static partial class GhostGrids
                         builders
                             .Cast<MyObjectBuilder_EntityBase>()
                             .Concat(loose ?? Array.Empty<MyObjectBuilder_EntityBase>())
-                            .ToList()
+                            .ToList(),
+                        pluginStates
                     )
                 );
                 if (periodic)
@@ -1157,6 +1166,7 @@ internal static partial class GhostGrids
         public long WallTicks;
         public Dictionary<long, GridState> Grids = new();
         public long States;
+        public string PluginStates;
         public long Patched;
         public long Rebuilt;
 
@@ -1347,6 +1357,7 @@ internal static partial class GhostGrids
         }
         shadow.Stamp = message.Stamp;
         shadow.WallTicks = message.WallTicks;
+        shadow.PluginStates = message.PluginStates;
         shadow.LastStateMs = Environment.TickCount64;
         shadow.States++;
         shadow.Patched += patched;

@@ -98,7 +98,7 @@ public static class MySessionComponentTrashPatch
 
     // T-0303: carry the absolute expiry through the existing per-grid handover hooks. Restarting the
     // 300 s interval on every move would let balancing keep debris protected indefinitely.
-    private sealed class TrashGraceHandover : IPluginGridHandover
+    private sealed class TrashGraceHandover : PluginHandoverService.IGridTimer
     {
         public byte[] Leaving(long gridId)
         {

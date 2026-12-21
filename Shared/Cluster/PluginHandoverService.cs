@@ -17,6 +17,19 @@ namespace ClusterPlugin;
 /// </summary>
 internal static class PluginHandoverService
 {
+    // Only the built-in timer handlers can be sampled without announcing a transfer.
+    internal interface IGridTimer : IPluginGridHandover { }
+
+    internal static string Checkpoint(IEnumerable<long> grids)
+    {
+        string timers = Capture(
+            grids.ToHashSet(),
+            Snapshot().Where(pair => pair.Value is IGridTimer).ToArray(),
+            new()
+        );
+        return timers == null ? null : "timers:" + timers;
+    }
+
     private const char Separator = '\n';
 
     /// <summary>All plugins' states for one capture; beyond it the remaining states are dropped (logged).</summary>
@@ -121,6 +134,15 @@ internal static class PluginHandoverService
                 states[id.ToString()] = own = new Dictionary<string, byte[]>();
             own[AsleepKey] = new byte[] { 1 };
         }
+        return Capture(grids, handlers, states);
+    }
+
+    private static string Capture(
+        HashSet<long> grids,
+        KeyValuePair<string, IPluginGridHandover>[] handlers,
+        Dictionary<string, Dictionary<string, byte[]>> states
+    )
+    {
         if (handlers.Length == 0 || grids.Count == 0)
             return states.Count == 0 ? null : JsonSerializer.Serialize(states);
         long total = 0;
@@ -272,6 +294,11 @@ internal static class PluginHandoverService
         var handlers = Snapshot();
         if (handlers.Length == 0)
             return;
+        if (pluginStates?.StartsWith("timers:", StringComparison.Ordinal) == true)
+        {
+            pluginStates = pluginStates.Substring("timers:".Length);
+            handlers = handlers.Where(pair => pair.Value is IGridTimer).ToArray();
+        }
         Dictionary<string, Dictionary<string, byte[]>> states = null;
         if (!string.IsNullOrEmpty(pluginStates))
             try

@@ -71,6 +71,11 @@ def run(bench) -> None:
     )["token"]
     (grid,) = result(bench, token)
     unit = loose_case.units_of([grid])[grid]
+    cooldown = f"/block-test-combat?grid={grid}&cooldown=600"
+    hit = node(bench, N1, cooldown + "&damage=true", "POST")
+    loose_case.check(
+        "the hit starts a combat cooldown", hit["remainingMs"] > 0, json.dumps(hit)
+    )
     node(bench, N1, f"/test-spawn-floating?{loose_case.point(dx=6)}", "POST")
     bag = node(bench, N1, f"/bag-test-spawn?{loose_case.point(dy=6)}&count=1", "POST")[
         "bags"
@@ -175,6 +180,15 @@ def run(bench) -> None:
         sorted(i for held in back.values() for i in held) == sorted(ids),
         json.dumps(back),
     )
+
+    holder = next((name for name, found in back.items() if found), None)
+    if holder:
+        combat = node(bench, holder, cooldown, "POST")
+        loose_case.check(
+            "the combat cooldown survives the warm start",
+            0 < combat["remainingMs"] <= hit["remainingMs"],
+            json.dumps(combat),
+        )
 
     # The merge is in the final save: node-1 applied it before it took the keeper's final state, took none of the
     # ended unit, and the keeper resumed with both grids. (After the load the unit pass may split the ship off again
