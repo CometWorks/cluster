@@ -10064,6 +10064,10 @@ internal sealed partial class GatewayRegistry : IDisposable
         /// <summary>SE-2941: the ledger facts of each unit as its owner last reported them (UnitLedgers.cs).</summary>
         public TrackedDictionary<long, UnitLedger> UnitLedgers { get; set; } = [];
 
+        /// <summary>SE-2945: the grids of each unit's save as a node read them, for the offline units' grid lists
+        /// (UnitOfflineGrids.cs).</summary>
+        public TrackedDictionary<long, UnitGridRows> UnitGridRows { get; set; } = [];
+
         /// <summary>SE-2939: what each regroup did to each unit, for an import of host copies (UnitOwnership.cs).</summary>
         public TrackedDictionary<long, UnitLineage> UnitLineage { get; set; } = [];
 

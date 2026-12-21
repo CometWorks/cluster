@@ -66,6 +66,14 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   is listed as missing too, and the Final fills in only those. The nodes fill those in from
   the Final, one row per node every `offline.gridBackfillSeconds`, with `GET .../grids/missing?after=&limit=` and `POST .../grids`.
   A row a load has claimed is listed until it drops, so prefer what the nodes report for the same id.
+- **Offline unit grids** (SE-2945): `GET /registry/units/offline/grids[?owner=<identityId>]` answers
+  `{unknown, grids: [{unit, offlineAt, grid: {...}}]}`, the grids of the offline units in the same row format, by unit
+  and grid id. With partitions off no offline partition exists, so this is where the lists of parked ships read from.
+  The rows hold for one save of the unit: the owner posts them for the save it parks the unit with (`POST
+  /registry/units/offline/grids`, `{unit, stamp, grids}`, `{set}`; refused unless `stamp` is the unit's newest save
+  and it has no rows yet), and a newer save makes them stale. `unknown` counts the offline units without rows; the nodes
+  read them from the save, one unit per node every `offline.gridBackfillSeconds`, with `GET .../grids/missing?after=&limit=`
+  (`[{unit, stamp}]`). Rows read from a save have no m, g, mg, f, p or t.
 - **Voxel reset occupancy** (SE-1595): `GET /registry/voxel-reset-occupancy` answers
   `{complete, reason, ageSeconds, spheres, remembered, memberless}`. `spheres` are the `[x,y,z,r]` member spheres of
   every partition in the last complete report pass plus those of every offline partition. SE-1706: a live partition

@@ -208,33 +208,25 @@ public sealed class GridListCommand : CommandModule
     {
         using HttpClient client = ClusterHttp.Client(Timeout);
         ClusterRuntime.AuthorizeRegistryClient(client);
-        string root = Environment.GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")?.TrimEnd('/');
-        string text = await client
-            .GetStringAsync(
-                root
-                    + "/registry/partitions/offline/grids?owner="
-                    + identity.ToString(CultureInfo.InvariantCulture)
-            )
+        // SE-2945: the offline units' grids, and the offline partitions' while partitions are on.
+        AdminMenuService.OfflineGrids answer = await OfflineUnitGrids
+            .FetchAsync(client, identity)
             .ConfigureAwait(false);
-        using JsonDocument document = JsonDocument.Parse(text);
-        var grids = new List<Line>();
-        foreach (JsonElement row in document.RootElement.GetProperty("grids").EnumerateArray())
-        {
-            JsonElement grid = row.GetProperty("grid");
-            grids.Add(
-                new Line(
-                    grid.GetProperty("id").GetInt64(),
-                    grid.GetProperty("n").GetString(),
-                    grid.GetProperty("l").GetBoolean() ? "Large" : "Small",
-                    grid.GetProperty("b").GetInt32(),
-                    grid.GetProperty("x").GetDouble(),
-                    grid.GetProperty("y").GetDouble(),
-                    grid.GetProperty("z").GetDouble(),
+        return (
+            answer
+                .Grids.Select(grid => new Line(
+                    grid.Id,
+                    grid.Name,
+                    grid.Large ? "Large" : "Small",
+                    grid.Blocks,
+                    grid.X,
+                    grid.Y,
+                    grid.Z,
                     true
-                )
-            );
-        }
-        return (grids, document.RootElement.GetProperty("unknown").GetInt32());
+                ))
+                .ToList(),
+            answer.Unknown
+        );
     }
 
     private static string Format(long identity, string caller, List<Line> grids, bool complete)

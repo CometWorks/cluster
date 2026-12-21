@@ -113,24 +113,38 @@ internal sealed partial class ClusterControlServer
     private static LobbyResult ProbeGuestHome(LobbyRequest request)
     {
         ulong partition = request.Partition;
+        bool partitionSettled =
+            partition != 0
+            && request.Generation > 0
+            && m_persistence.OwnedGeneration(partition) == request.Generation
+            && !m_persistence.ClaimPending(partition)
+            && !m_persistence.Offlining(partition)
+            && !m_partitions.IsStartupFenced(partition)
+            && !m_partitions.HoldTopology;
+        // lobbyUnit=v1: a body in a character unit has no partition. Aboard a unit, this node simulates that unit.
+        bool carrierSettled =
+            request.Unit != 0
+            && SimulatesSettled(request.Unit)
+            && UnitService.StateOf(request.Unit).Epoch == request.UnitEpoch;
         if (
-            request.Character == 0
-            || request.Identity == 0
-            || request.Generation <= 0
-            || partition == 0
+            LobbyStationRules.GuestHomeHold(
+                request.Character,
+                request.Identity,
+                partition,
+                request.Generation,
+                partitionSettled,
+                request.Unit,
+                carrierSettled
+            ) is
+            { } hold
         )
-            return new("invalid", "Specify the recorded character and its owned partition.");
-        if (
-            m_persistence.OwnedGeneration(partition) != request.Generation
-            || m_persistence.ClaimPending(partition)
-            || m_persistence.Offlining(partition)
-            || m_partitions.IsStartupFenced(partition)
-            || m_partitions.HoldTopology
-        )
-            return new("pending", "Character home ownership is changing.");
-        var layout = m_partitions.Peek(partition);
-        if (layout.HasPending || layout.Members.Any(ClusterRuntime.IsFrozen))
-            return new("pending", "Character home is loading or moving.");
+            return new(hold.Status, hold.Reason);
+        if (partition != 0)
+        {
+            var layout = m_partitions.Peek(partition);
+            if (layout.HasPending || layout.Members.Any(ClusterRuntime.IsFrozen))
+                return new("pending", "Character home is loading or moving.");
+        }
 
         // FindCharacter also checks cockpit pilots, which may be outside the scene entity set.
         static bool Living(MyCharacter body) =>
@@ -266,10 +280,28 @@ internal sealed partial class ClusterControlServer
         // A move converts a ship to a station itself; every other mode needs a station already.
         if (!grid.IsStatic && request.Mode != "move")
             return new("invalid", "The anchor must be a live, static station grid.");
-        // lobbyUnit=v1: a grid of a unit takes the unit path.
-        if (UnitService.UnitOf(grid.EntityId) is var unit and not 0)
-            return ApplyUnitLobby(grid, unit, request);
         var position = grid.PositionComp.GetPosition();
+        switch (LobbyPathOf(grid))
+        {
+            // lobbyUnit=v1: a grid of a unit takes the unit path.
+            case LobbyStationRules.Path.Unit:
+                return ApplyUnitLobby(grid, UnitService.UnitOf(grid.EntityId), request);
+            case LobbyStationRules.Path.Foreign:
+                return new("missing", "The grid is not on this node.");
+            case LobbyStationRules.Path.WaitForUnit:
+                var (waiting, why) = LobbyStationRules.Waiting(request.Mode);
+                return new(
+                    waiting,
+                    why,
+                    grid.EntityId,
+                    0,
+                    0,
+                    grid.DisplayName,
+                    position.X,
+                    position.Y,
+                    position.Z
+                );
+        }
         ulong partition = m_partitions.Holder(grid.EntityId);
         if (request.Partition != 0 && partition != request.Partition)
             return new("conflict", "The station no longer belongs to the observed partition.");
@@ -369,6 +401,26 @@ internal sealed partial class ClusterControlServer
             UnitEpoch: epoch,
             MoveStamp: m_lobbyPlaced.GetValueOrDefault(grid.EntityId)
         );
+    }
+
+    /// <summary>
+    /// SE-2945: the path the station takes on this node (<see cref="LobbyStationRules.Of"/>). With partitions off,
+    /// a grid outside the units is in nothing: it goes to the unit pass as a new grid, which makes it a unit of its
+    /// own.
+    /// </summary>
+    private static LobbyStationRules.Path LobbyPathOf(MyCubeGrid grid)
+    {
+        long id = grid.EntityId;
+        bool waiting = UnitService.IsUnitGrid(id);
+        var path = LobbyStationRules.Of(
+            UnitService.UnitOf(id),
+            waiting,
+            GhostGrids.IsGhost(grid),
+            PartitionManager.On
+        );
+        if (path == LobbyStationRules.Path.WaitForUnit && !waiting && grid.Save)
+            UnitService.MarkNew(id);
+        return path;
     }
 
     /// <summary>lobbyUnit=v1: this node simulates <paramref name="unit"/> and is not handing it over.</summary>
@@ -533,8 +585,30 @@ internal sealed partial class ClusterControlServer
             || grid.MarkedForClose
         )
             return new("missing", "The grid is not on this node.");
-        if (UnitService.UnitOf(grid.EntityId) is var unit and not 0)
+        var path = LobbyPathOf(grid);
+        if (path == LobbyStationRules.Path.Foreign)
+            return new("missing", "The grid is not on this node.");
+        if (path == LobbyStationRules.Path.WaitForUnit)
         {
+            // SE-2945: the Gateway looks again once the unit pass gave the grid its unit.
+            var (waiting, why) = LobbyStationRules.Waiting(request.Mode);
+            var here = grid.PositionComp.GetPosition();
+            return new(
+                waiting,
+                why,
+                grid.EntityId,
+                0,
+                0,
+                grid.DisplayName,
+                here.X,
+                here.Y,
+                here.Z,
+                grid.IsStatic
+            );
+        }
+        if (path == LobbyStationRules.Path.Unit)
+        {
+            long unit = UnitService.UnitOf(grid.EntityId);
             // lobbyUnit=v1: the node that simulates the grid's unit owns it.
             var at = grid.PositionComp.GetPosition();
             bool settled = SimulatesSettled(unit);
@@ -685,8 +759,8 @@ internal sealed partial class ClusterControlServer
             grid?.Close();
             throw new InvalidDataException("The server could not build the complete station.");
         }
-        // SE-2939: the lobby station stays a partition's grid; its anchor save and readiness are the partition's.
-        GhostGrids.AddOutsideUnits(grid);
+        // SE-2945: added as every new grid is, so the unit pass makes the station a unit of its own (SE-2939).
+        MyEntities.Add(grid);
         return grid;
     }
 }

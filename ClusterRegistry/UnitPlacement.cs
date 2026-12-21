@@ -739,12 +739,30 @@ internal sealed partial class DirectGateway
     /// player has no body yet, so no player pulls the unit while the node waits to respawn it. Once the player is
     /// aboard, placement keeps the unit with the player anyway. A manual pin wins over a summons.
     /// </summary>
-    internal DateTime SummonUnit(long unit, string node)
+    /// <paramref name="reason"/> is the node's, for the log: "remote use" or "remote pull" from OfflineUnitService, none
+    /// (a respawn) from UnitRespawns.
+    internal DateTime SummonUnit(long unit, string node, string? reason = null)
     {
         DateTime until = DateTime.UtcNow.AddSeconds(OfflineConfig("unit.summonSeconds", 90));
         _unitSummons[unit] = (node, until);
-        Console.WriteLine($"Unit placement: unit {unit} summoned to {node} for a respawn");
+        Console.WriteLine(
+            $"Unit placement: unit {unit} summoned to {node} for {SummonReason(reason)}"
+        );
         return until;
+    }
+
+    /// <summary>A node's summons reason as the log shows it: a respawn without one, else its first line, at most 40
+    /// characters of letters, digits, spaces and dashes.</summary>
+    internal static string SummonReason(string? reason)
+    {
+        string text = new string(
+            (reason ?? "")
+                .Split('\n')[0]
+                .Where(c => char.IsLetterOrDigit(c) || c is ' ' or '-')
+                .Take(40)
+                .ToArray()
+        ).Trim();
+        return text.Length == 0 ? "a respawn" : text;
     }
 
     /// <summary>The node <paramref name="unit"/> is pinned or summoned to, null for none; drops an expired summons.</summary>

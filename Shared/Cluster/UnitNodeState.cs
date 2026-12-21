@@ -58,6 +58,10 @@ internal sealed class UnitNodeState
     /// the unit. The owner (sim), a stopped source and a parked owner keep them.</summary>
     public static bool ClosesGrids(string role) => role is not (Sim or Stopped or Parked);
 
+    /// <summary>SE-2939 (gap 12): the node simulates, shadows, holds stopped or parked, or was granted this unit, so
+    /// it runs at full rate, never dormant. Only a plain ghost lets it sleep.</summary>
+    public bool KeepsNodeAwake => Role != Ghost || FlipGrant > 0;
+
     public long Unit { get; }
 
     /// <summary><see cref="Ghost"/>, <see cref="Shadow"/>, <see cref="Sim"/>, <see cref="Stopped"/> or

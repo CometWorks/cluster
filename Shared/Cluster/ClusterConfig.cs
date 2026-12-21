@@ -516,7 +516,7 @@ public static class ClusterConfig
         ["offline.rewakeWindowSeconds"] = "900",
         ["offline.rewakeHoldSeconds"] = "1800",
         ["offline.offerGrids"] = "true", // SE-810: an offline offer carries the partition's grids; false leaves them to the backfill
-        ["offline.gridBackfillSeconds"] = "10", // SE-810: per node, one offline row without grids read from its Final
+        ["offline.gridBackfillSeconds"] = "10", // SE-810: per node, one offline row without grids read from its Final; SE-2945: and one offline unit from its save
         // Read by the GATEWAY and the World Authority from this same document: a client-bearing
         // partition or a player closer than wakeMeters (sphere gap) loads an offline partition, any
         // other partition at the co-location envelope D + m; both with a closing-speed lookahead of

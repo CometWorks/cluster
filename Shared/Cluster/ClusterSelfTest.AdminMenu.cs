@@ -191,7 +191,72 @@ internal static partial class ClusterSelfTest
             "unindexed offline areas line"
         );
 
+        OfflineUnitRules(Check);
         CycleRules(Check);
+    }
+
+    /// <summary>
+    /// SE-2945: with partitions off the offline grids come from the offline units. A row of either Registry route reads
+    /// the same, a unit's names its unit, and a row action on it loads the unit here instead of skipping it.
+    /// </summary>
+    private static void OfflineUnitRules(Action<bool, string> Check)
+    {
+        AdminMenuService.OfflineGrids units = OfflineUnitGrids.Parse(
+            """{"unknown":2,"grids":[{"unit":7001,"offlineAt":"2026-12-21T00:00:00+00:00","grid":"""
+                + """{"id":7010,"n":"Ship","l":false,"s":false,"b":3,"x":4,"y":5,"z":6,"o":[2000],"m":12.5}}]}"""
+        );
+        Check(
+            units
+                is {
+                    Unknown: 2,
+                    Grids: [
+                        {
+                            Id: 7010,
+                            Name: "Ship",
+                            Large: false,
+                            Blocks: 3,
+                            X: 4,
+                            Z: 6,
+                            Owners: [2000],
+                            Mass: 12.5,
+                            Unit: 7001,
+                        },
+                    ]
+                },
+            "a unit's row names its unit"
+        );
+        AdminMenuService.OfflineGrids partitions = OfflineUnitGrids.Parse(
+            """{"unknown":0,"grids":[{"partition":9,"offlineAt":"2026-12-21T00:00:00+00:00","grid":"""
+                + """{"id":5,"n":"Base","l":true,"s":true,"b":12,"x":1,"y":2,"z":3,"o":[]}}]}"""
+        );
+        Check(
+            partitions is { Unknown: 0, Grids: [{ Id: 5, Unit: 0, Mass: null }] },
+            "a partition's row names no unit"
+        );
+        Check(
+            AdminMenuService.OfflineNode(units.Grids[0]) == "unit:7001"
+                && AdminMenuService.OfflineNode(partitions.Grids[0]) == AdminMenuService.OfflineTag,
+            "a unit's grid is remembered with its unit"
+        );
+        Check(
+            AdminMenuService.Outcome(
+                MyEntityList.EntityListAction.Remove,
+                new Dictionary<string, int>(),
+                0,
+                0,
+                0,
+                Array.Empty<string>(),
+                2
+            )
+                == "Admin Remove: 2 parked offline, loading on this server: try again in a few seconds.",
+            "parked line"
+        );
+        Check(
+            AdminMenuService.CycleLine(
+                new AdminMenuService.Pick(3, 7010, 4, 5, 6, false, "Ship") { Node = "unit:7001" }
+            ) == "Cycle Objects: Ship [offline], value 3, at 4 5 6",
+            "a pick in an offline unit reads offline"
+        );
     }
 
     /// <summary>

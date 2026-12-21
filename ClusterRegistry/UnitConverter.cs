@@ -41,7 +41,8 @@ internal sealed partial class GatewayRegistry
         bool DryRun,
         int Format,
         ConvertedSave[] Saves,
-        string[] Problems
+        string[] Problems,
+        bool Converted = false
     );
 
     private sealed record ConvertedUnit(
@@ -110,23 +111,80 @@ internal sealed partial class GatewayRegistry
             );
             return 2;
         }
-        using var store = new RegistryStore(args[1], typeof(RegistryState));
-        if (!store.HasState())
-            throw new InvalidOperationException("No registry in " + args[1]);
-        RegistryState state = store.Load<RegistryState>();
-        // Before any change: the tracked tables record what is written.
-        store.Attach(state);
-        if (state.CleanShutdown == null)
-            throw new InvalidOperationException(
-                "The registry has no clean shutdown: stop the cluster before converting it"
+        try
+        {
+            using var store = new RegistryStore(args[1], typeof(RegistryState));
+            if (!store.HasState())
+                throw new InvalidOperationException("No registry in " + args[1]);
+            RegistryState state = store.Load<RegistryState>();
+            // Before any change: the tracked tables record what is written.
+            store.Attach(state);
+            if (state.CleanShutdown == null)
+                throw new InvalidOperationException(
+                    "The registry has no clean shutdown: stop the cluster before converting it"
+                );
+            if (state.UnitFormat >= 2)
+                return AlreadyConverted(state, args[0], args[2]);
+            return args[0] == "plan"
+                ? ConvertPlan(state, args[2])
+                : ConvertApply(store, state, args[2]);
+        }
+        catch (Exception e)
+            when (args[0] == "plan" && e is InvalidOperationException or InvalidDataException)
+        {
+            // A refused plan still leaves a plan file that says why, for a caller that reads only the plan.
+            Console.WriteLine("plan: refused: " + e.Message);
+            File.WriteAllText(
+                args[2],
+                JsonSerializer.Serialize(
+                    new
+                    {
+                        saves = Array.Empty<object>(),
+                        problems = new[] { "refused: " + e.Message },
+                    }
+                )
             );
-        if (state.UnitFormat >= 2)
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// An update of a cluster converted before, the normal case once the world is on units: the plan says there is
+    /// nothing to do (format 2, no save), to-units passes it on, and apply of that output changes nothing. Apply of any
+    /// other output is refused: the world is converted already.
+    /// </summary>
+    private static int AlreadyConverted(RegistryState state, string step, string path)
+    {
+        string what =
+            $"already converted (unit format {state.UnitFormat}, {state.Units.Count} units, {state.Partitions.Count} partitions): nothing to do";
+        if (step == "plan")
+        {
+            File.WriteAllText(
+                path,
+                JsonSerializer.Serialize(
+                    new
+                    {
+                        format = state.UnitFormat,
+                        converted = true,
+                        saves = Array.Empty<object>(),
+                        problems = Array.Empty<string>(),
+                    },
+                    new JsonSerializerOptions { WriteIndented = true }
+                )
+            );
+            Console.WriteLine("plan: " + what);
+            return 0;
+        }
+        string resultPath = Path.Combine(path, "result.json");
+        ConvertResult? result = File.Exists(resultPath)
+            ? JsonSerializer.Deserialize<ConvertResult>(File.ReadAllText(resultPath), ConvertJson)
+            : null;
+        if (result is not { Converted: true })
             throw new InvalidOperationException(
                 $"The registry is already in unit format {state.UnitFormat}"
             );
-        return args[0] == "plan"
-            ? ConvertPlan(state, args[2])
-            : ConvertApply(store, state, args[2]);
+        Console.WriteLine("apply: " + what);
+        return 0;
     }
 
     private static int ConvertPlan(RegistryState state, string planPath)
@@ -234,16 +292,25 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>SE-2911: a converted unit's respawn points: the grid half's, each replaced by the point its offline
     /// partition captured when there is one (that one knows power and oxygen).</summary>
-    private static string? UnitPoints(string? converted, Dictionary<long, JsonNode> captured)
+    private static string? UnitPoints(
+        long unit,
+        string? converted,
+        Dictionary<long, JsonNode> captured
+    )
     {
         if (converted is not { Length: > 2 } || JsonNode.Parse(converted) is not JsonArray points)
             return null;
         return new JsonArray([
             .. points.Select(point =>
-                (
+            {
+                JsonNode? copy = (
                     captured.TryGetValue(RespawnEntityOf(point), out var known) ? known : point
-                )?.DeepClone()
-            ),
+                )?.DeepClone();
+                // A captured point names its old partition; a unit's points name the unit, as UnitRespawns serves them.
+                if (copy is JsonObject fields)
+                    fields["PartitionId"] = unit;
+                return copy;
+            }),
         ]).ToJsonString();
     }
 
@@ -336,11 +403,14 @@ internal sealed partial class GatewayRegistry
                             entry
                         );
         }
+        // SE-2945: the grid lists of the units, from these rows and the format 1 units' lists, before a save changes.
+        Dictionary<long, OfflineGrid> known = KnownGridRows(state);
 
         long added = 0,
             replaced = 0,
             withProfiles = 0,
-            ledgersKnown = 0;
+            ledgersKnown = 0,
+            listed = 0;
         long wall = DateTime.UtcNow.Ticks;
         var ledgers = new List<ConvertedLedger>();
         foreach (string line in File.ReadLines(Path.Combine(output, "units.jsonl")))
@@ -378,6 +448,7 @@ internal sealed partial class GatewayRegistry
                     AtRest = unit.AtRest,
                     Static = unit.Static,
                 };
+                listed += ListUnitGrids(state, unit.Unit, old.Stamp + 1, unit.Grids, known);
                 row.Sphere ??= unit.Sphere;
                 // SE-2943: the extended unit's boxes cover the grids it took.
                 row.Box = unit.Box;
@@ -404,7 +475,7 @@ internal sealed partial class GatewayRegistry
                 GridBoxes = unit.GridBoxes,
                 AtRest = unit.AtRest,
                 Static = unit.Static,
-                RespawnPoints = UnitPoints(unit.Respawns, captured),
+                RespawnPoints = UnitPoints(unit.Unit, unit.Respawns, captured),
             };
             // A unit's resume credits the offline interval from the profiles of an offline save (SE-2880).
             state.UnitSaves[unit.Unit] = new UnitSave
@@ -424,6 +495,7 @@ internal sealed partial class GatewayRegistry
                 AtRest = unit.AtRest,
                 Static = unit.Static,
             };
+            listed += ListUnitGrids(state, unit.Unit, wall, unit.Grids, known);
             if (unit.Profiles != null)
                 withProfiles++;
             if (unit.Grids.Length != 0)
@@ -468,6 +540,11 @@ internal sealed partial class GatewayRegistry
                 ),
         ];
         (int rows, int clients, int unclaimed) = KeepCharacters(state, characters);
+        // The character homes name the partitions bodies were in. Those are gone, and a home left behind routes its
+        // client's join to a partition no one owns (the Gateway's "home partition ... not known to the registry") and
+        // pins it as client-bearing. The character unit rows took over what the homes knew.
+        int homes = state.CharacterHomes.Count;
+        state.CharacterHomes.Clear();
         int parked = ParkOwnedUnits(state);
         int boxed = state.Units.Values.Count(row => row.GridBoxes is { Length: > 0 });
         (int partitions, int archived) = RetireAllPartitions(store, state);
@@ -482,8 +559,8 @@ internal sealed partial class GatewayRegistry
         store.Checkpoint();
         Console.WriteLine(
             $"applied (unit format {from} -> 2): {added} offline units added ({withProfiles} with offline profiles, "
-                + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, {parked} owned units parked, {boxed}/{state.Units.Count} units with grid boxes, "
-                + $"{characters.Length} bodies, {rows} character rows of {clients} clients ({state.CharacterSaves.Count} bodies alone; {unclaimed} bodies no client names), {partitions} partition rows removed, "
+                + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, {listed}/{added + replaced} with grid lists, {parked} owned units parked, {boxed}/{state.Units.Count} units with grid boxes, "
+                + $"{characters.Length} bodies, {rows} character rows of {clients} clients ({state.CharacterSaves.Count} bodies alone; {unclaimed} bodies no client names), {homes} character homes cleared, {partitions} partition rows removed, "
                 + $"{archived} partition saves archived, unit.placement on, partitions.enabled false"
         );
         return 0;

@@ -45,7 +45,10 @@ internal sealed record GuestHomeProbe(
     ClientRoute Route,
     string Control,
     CharacterHome Home,
-    long PlacementEntity
+    long PlacementEntity,
+    // lobbyUnit=v1: the unit a body in a character unit is aboard and that unit's epoch (0 for a body alone).
+    long Unit = 0,
+    long UnitEpoch = 0
 );
 
 internal sealed partial class GatewayRegistry
@@ -256,6 +259,11 @@ internal sealed partial class GatewayRegistry
     {
         lock (_lock)
         {
+            // lobbyUnit=v1 (SE-2945): a character unit row names the body; with partitions off nothing else does.
+            if (_state.CharacterUnits.TryGetValue(client, out var body))
+                return ResolveUnitGuestJoin(client, lobbyRoute, grid, body, hasLivingBody);
+            if (!PartitionsOn)
+                return (lobbyRoute, false);
             var home = _state.CharacterHomes.GetValueOrDefault(client);
             ulong homePartition = home == null ? 0 : LiveHomePartition(home);
             ClientPartition? location = _state.ClientPartitions.GetValueOrDefault(client);

@@ -218,6 +218,7 @@ public static class ClusterRuntime
                 ClusterConfig.GetBool("dormant.enabled")
                 && m_persistence != null
                 && m_persistence.DormantEligible()
+                && !UnitService.KeepsAwake
                 && (
                     Sandbox.Game.Multiplayer.Sync.Clients == null
                     || Sandbox.Game.Multiplayer.Sync.Clients.Count <= 1
@@ -743,6 +744,8 @@ public static class ClusterRuntime
         ReplicationTypeTablePatch.Enabled = true;
         MyMultiplayerServerBaseSeams.ClusterAdjustUpdateTime = vanilla =>
             MyTimeSpan.FromMilliseconds(ClusterMilliseconds(vanilla.Milliseconds));
+        MyMultiplayerServerBaseSeams.ClusterBeforeWorldRequest =
+            RemotePlayerMirrorService.BeforeWorldRequest;
         MySessionSeams.ClusterAdjustElapsedGameTime = session =>
         {
             if (Maintenance.Held == null)
@@ -1969,6 +1972,7 @@ public static class ClusterRuntime
         PositionRegistryService.Update();
         OfflinePartitionService.Update(); // T-0193: the World Authority's offline table poll and player wake pass
         OfflineUnitService.Update(); // SE-2941: offline units' ledgers, reported by their owners, read by the World Authority
+        OfflineUnitGrids.Update(); // SE-2945: the offline units' grid rows a park didn't report, read from their saves
         NpcCensusService.Update(); // #1354: the cluster-wide NPC census, polled every 5 s
         UnknownOwnerGuard.Update(); // #1365: grids owned by an identity this node does not know, one walk a minute
         // Measurement only, throttled to one walk per 3600 frames. See PhysicsBodyCensus.
