@@ -495,14 +495,14 @@ internal static partial class ClusterSelfTest
             ClusterConfig.Normalize("fast.enterMps", "650.5") == "650.5",
             "fast.enterMps refused a number"
         );
-        // T-0400: read by the gateway only; the nodes must accept the fan-out with the same integer rule.
+        // Read by the gateway only; the nodes must accept the fan-out with the same integer rule.
         Assert(
-            ClusterConfig.DefaultOf("retention.archiveFileDays") == "7",
-            "retention.archiveFileDays defaults to 7"
+            ClusterConfig.DefaultOf("rotation.lifetimeSeconds") == "7200",
+            "rotation.lifetimeSeconds defaults to 7200"
         );
         Assert(
-            ClusterConfig.Normalize("retention.archiveFileDays", " 0 ") == "0",
-            "retention.archiveFileDays refused 0 (off)"
+            ClusterConfig.Normalize("rotation.lifetimeSeconds", " 0 ") == "0",
+            "rotation.lifetimeSeconds refused 0 (off)"
         );
         // Booleans take any case and nothing else.
         Assert(
@@ -518,9 +518,9 @@ internal static partial class ClusterSelfTest
                 ("fast.exitFraction", "auto"),
                 ("hitch.thresholdMs", "1.5"),
                 ("hitch.thresholdMs", "auto"),
-                ("retention.archiveFileDays", "-1"),
-                ("retention.archiveFileDays", "7.5"),
-                ("retention.archiveFileDays", "off"),
+                ("rotation.lifetimeSeconds", "-1"),
+                ("rotation.lifetimeSeconds", "7.5"),
+                ("rotation.lifetimeSeconds", "off"),
                 ("physics.skipIdleWorlds", "1"),
                 ("physics.skipIdleWorlds", "on"),
                 ("physics.skipIdleWorlds", "yes"),

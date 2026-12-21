@@ -303,11 +303,6 @@ public static class ClusterConfig
         ["offline.callUpPerMinute"] = "6",
         ["offline.callUpNoticeSeconds"] = "2",
         ["offline.quietMeters"] = "8000",
-        // GATEWAY only: the highest member speed, in m/s, the velocity lookahead of co-location and of the offline wake
-        // counts; a pair's closing speed is capped at twice this. Set it to the world's top speed when a mod raises it
-        // (Relative Top Speed at 360 m/s: 360), or a fast pair gets less warning than the relocation lead. Listed here so
-        // the fan-out of the gateway's document is not refused by the nodes; they never read it.
-        ["lookahead.maxSpeed"] = "100",
         // WA only (SE-1867): a character registry change of only suit gauges (health, energy, oxygen) is published to the
         // nodes at most every gaugePublishSeconds; body, owner, despawn and toggle changes go out at once. 0 = every change.
         ["characters.gaugePublishSeconds"] = "10",
@@ -499,10 +494,6 @@ public static class ClusterConfig
         // while its links re-form (T-0254's 60 s). Not the trash's 300 s recovery grace: an offline wake is a recovery
         // load and the woken partition goes offline again before that ends. A bench sets a few seconds.
         ["gridDelete.linkSettleSeconds"] = "60",
-        // T-0400, GATEWAY only (the registry's retention pass): the files of the saves of a partition ARCHIVED more than
-        // this many days ago are deleted from the per-host stores (the registry rows stay). 0 = off. Listed here so the
-        // fan-out of the gateway's document is not refused by the nodes; they never read it.
-        ["retention.archiveFileDays"] = "7",
     };
     private static readonly object m_lock = new object();
     private static Dictionary<string, string> m_values = new Dictionary<string, string>(Defaults);
@@ -597,8 +588,8 @@ public static class ClusterConfig
     }
 
     /// <summary>
-    /// SE-2946: the partitions' knobs, gone with them. An update that still sets one is applied without it rather than
-    /// refused, so a deployment config written before SE-2946 keeps working.
+    /// SE-2946: the partitions' knobs, gone with them, and the Gateway knobs nothing reads any more. An update that still
+    /// sets one is applied without it rather than refused, so a deployment config written before SE-2946 keeps working.
     /// wire: Registries before SE-2946 fan out documents that may set these.
     /// </summary>
     private static readonly HashSet<string> Retired = new HashSet<string>
@@ -632,6 +623,7 @@ public static class ClusterConfig
         "import.thawEnsureGroups",
         "import.thawEnsureSpace",
         "import.warmup",
+        "lookahead.maxSpeed",
         "offline.graceSeconds",
         "offline.gridBackfillSeconds",
         "offline.leadSeconds",
@@ -667,6 +659,7 @@ public static class ClusterConfig
         "recovery.releaseDestroyed",
         "recovery.releaseEmpty",
         "release.closePerFrame",
+        "retention.archiveFileDays",
         "roll.maxHandoverAborts",
         "tee.async",
         "voxel.behindClaimHoldSeconds",
