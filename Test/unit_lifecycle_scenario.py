@@ -768,11 +768,13 @@ def mark(bench, text: str, name: str = N1) -> None:
 
 
 def case_dormancy(bench, case: Case) -> None:
-    # The bench world's own grids are partitions of one node: that node has owned a partition and never goes dormant
-    # again. The other one is a units-only node, the case's node.
-    held_by = {name: members(bench, name) for name in (N1, N2)}
+    # The bench world's own grids are partitions of node-1 and node-2: a node that has owned a partition never goes
+    # dormant again. With dormancy selected the bench starts a third regular node, which holds none: a units-only
+    # node, the case's node.
+    regular = [n.node_id for n in bench.cluster.config.nodes if n.node_id != WA]
+    held_by = {name: members(bench, name) for name in regular}
     case.record("members", held_by)
-    free = [name for name in (N1, N2) if not held_by[name]]
+    free = [name for name in regular if not held_by[name]]
     if not case.check(
         "a regular node holds no partition member",
         bool(free),
@@ -908,6 +910,10 @@ def case_dormancy(bench, case: Case) -> None:
         f"after the load {on} runs at full rate",
         loaded["fps"] > 30,
         json.dumps(loaded),
+    )
+    after = members(bench, on)
+    case.check(
+        f"{on} still holds no partition member", not after, json.dumps(after)[:300]
     )
 
 
@@ -1092,7 +1098,7 @@ def main() -> int:
     def scenario(bench):
         run(bench, selected)
 
-    scenario.regular_nodes = 2
+    scenario.regular_nodes = 3 if "dormancy" in selected else 2
     outcome = bench_module.run_scenario(
         scenario, "P2-UNIT-LIFECYCLE", "SE-2939: every grid is a unit", "2", results
     )
