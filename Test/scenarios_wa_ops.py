@@ -329,6 +329,20 @@ def p2_wa_rc_home(bench) -> None:
 
     view = _poll(back_in_body, 60)
     bench.record("rc-home-view", view or _try(api.get_view))
+    sent = _lines(
+        bench,
+        "node-1",
+        rf"character of client {CLIENT_ID} (seated in|standing on) unit {rc_partition} sent to ",
+    )
+    bench.check(
+        "the operator's body stayed behind when the remote grid moved",
+        not sent,
+        str(sent),
+    )
+    reconnects = _lines(bench, "gateway", rf"Force reconnect client {CLIENT_ID}:")
+    bench.check(
+        "the operator kept the same connection", not reconnects, str(reconnects)
+    )
     bench.record("rc-home-characters", _try(bench.cluster.node, "node-1", "/characters"))
     bench.check("node-1 released the remote control before closing the departing grid",
                 bool(_lines(bench, "node-1", rf"remote control released before handover close: block={block}\b")))
