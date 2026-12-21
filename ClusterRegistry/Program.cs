@@ -140,7 +140,13 @@ if (convertUnits >= 0)
     {
         Environment.ExitCode = GatewayRegistry.ConvertUnits(args[(convertUnits + 1)..]);
     }
-    catch (Exception e) when (e is InvalidOperationException or InvalidDataException)
+    catch (Exception e)
+        when (e
+                is InvalidOperationException
+                    or InvalidDataException
+                    or IOException
+                    or System.Text.Json.JsonException
+        )
     {
         Console.Error.WriteLine("error: " + e.Message);
         Environment.ExitCode = 2;

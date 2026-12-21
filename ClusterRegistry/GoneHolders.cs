@@ -412,9 +412,6 @@ internal sealed partial class GatewayRegistry
                 named.Add(handover.SourceNode);
                 named.Add(handover.TargetNode);
             }
-        foreach (OfflinePartition row in _state.OfflinePartitions.Values)
-            if (row.LoadRequestedNode != null)
-                named.Add(row.LoadRequestedNode);
         return named;
     }
 

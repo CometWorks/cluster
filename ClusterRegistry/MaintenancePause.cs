@@ -67,10 +67,6 @@ internal sealed partial class GatewayRegistry
 
     private bool HoldsPartitions(NodeRegistration node) =>
         _state.Partitions.Values.Any(p => p.Node == node.Node && p.Epoch == node.Epoch);
-
-    // A node the barrier does not count takes no partition while the pause holds.
-    private bool UncountedDuringPause(NodeRegistration node) =>
-        _maintenanceId != null && !PauseAcknowledged(node, _clock()) && !HoldsPartitions(node);
 }
 
 internal sealed partial class DirectGateway

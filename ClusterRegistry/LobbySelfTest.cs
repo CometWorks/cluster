@@ -177,105 +177,10 @@ internal static partial class SelfTest
                         is { Revision: 2, Anchor.Position.X: 2e7, Anchor.MoveRevision: 2 }
                         && r.PendingLobby == null
                 );
-                ulong piece = r.AllocatePartitionIds(node.Node, node.Epoch, 1).Single();
-                r.ApplyLineage(
-                    "split-with-lobby",
-                    LineageKind.Split,
-                    node.Node,
-                    node.Epoch,
-                    [new(21, owner.Generation)],
-                    [21, piece],
-                    new() { [21] = [42], [piece] = [grid] },
-                    100
-                );
-                Assert(r.LobbyStatus().Anchor!.Partition == piece);
-                Assert(
-                    r.LobbyPartition() == piece
-                        && r.AdminPartitions().Single(p => p.Lobby).Partition == piece
-                );
-                var replace = Begin(r, "replace");
-                r.ReserveLobby(replace, new(2, grid + 7));
-                r.RejectLobby(r.PendingLobby!, "grid_not_found", "Unknown grid");
-                Assert(r.LobbyStatus().Anchor?.GridId == grid && r.LobbyStatus().Revision == 2);
-                Assert(r.LivePartitionsServed() && r.OfflinePartitionHolding(grid) == null);
-                var holder = r.GetPartitionOwner(piece);
-                r.RegisterSave(
-                    new SaveId(piece, holder.Generation, 1),
-                    node.Node,
-                    node.Epoch,
-                    SaveKind.Final,
-                    1,
-                    "a",
-                    1,
-                    "lobby/1",
-                    "http://localhost:1"
-                );
-                r.TakeOffline(
-                    new OfflineRequest(
-                        piece,
-                        node.Node,
-                        node.Epoch,
-                        holder.Generation,
-                        1,
-                        1e7,
-                        0,
-                        0,
-                        10,
-                        [
-                            [1e7, 0, 0, 10],
-                        ],
-                        [grid],
-                        100,
-                        "[]",
-                        "[]"
-                    )
-                );
-                Assert(
-                    r.IsOffline(piece)
-                        && r.LobbyStatus().Anchor?.GridId == grid
-                        && r.LobbyStatus() is { Owner: null, State: "offline" }
-                );
-                Assert(r.OfflineRow(piece)?.LoadRequestedNode == null);
-                // A grid asleep in an offline partition is named by its row.
-                Assert(r.OfflinePartitionHolding(grid) == piece && r.LobbyPartition() == piece);
-                // An automatic placement matches its reply against the candidates persisted at dispatch.
-                var pick = Begin(r, "auto-pick");
-                r.ReserveLobby(pick, new(2, 99));
-                var auto = r.PendingLobby!;
-                Admin.LobbyPosition[] sites = [new(3e7, 0, 0), new(0, 3e7, 0)];
-                auto = r.MarkLobbyDispatched(auto, sites, converts: true);
-                Assert(auto.Sites == sites && auto.Converts);
-                var peer = r.ClaimPartition(77, node.Node, node.Epoch, 0);
-                var ship = new LobbyNodeReply(
-                    "ready",
-                    99,
-                    77,
-                    peer.Generation,
-                    "Ship",
-                    0,
-                    3e7,
-                    0,
-                    null
-                );
-                Assert(!r.AcceptLobby(auto, node, ship with { Y = 2e7 }));
-                Assert(r.AcceptLobby(auto, node, ship));
-                var converted = r.AdminOperationView(pick.OperationId)!.Result!;
-                Assert(converted["converted"] == "true" && converted["y"] == "30000000");
-                Assert(
-                    r.LobbyStatus().Anchor is { GridId: 99, Dedicated: true, MoveRevision: 3 }
-                        && r.LobbyPartition() == 77
-                );
-                // The former lobby partition is ordinary again.
-                Assert(
-                    r.AdminPartitions()
-                        .Where(p => p.Lobby)
-                        .Select(p => p.Partition)
-                        .SequenceEqual([77ul])
-                );
             }
             using var reopened = new GatewayRegistry(dir, Admission);
             Assert(
-                reopened.LobbyStatus().Anchor is { Name: "Ship", MoveRevision: 3, Dedicated: true }
+                reopened.LobbyStatus().Anchor is { MoveRevision: 2, Position.X: 2e7 }
                     && reopened.PendingLobby == null
             );
             TestLobbySiteCandidates();
@@ -512,8 +417,6 @@ internal static partial class SelfTest
                 0,
                 "Waiting for the station to split into its own partition."
             );
-            Assert(!r.MakeLobbyUnit(building, b, placed));
-            SetUnitFormat(r, 1);
             Assert(!r.MakeLobbyUnit(building, b, placed with { X = 0 }));
             Assert(!r.MakeLobbyUnit(building, a, placed));
             Assert(r.MakeLobbyUnit(building, b, placed));
@@ -561,15 +464,6 @@ internal static partial class SelfTest
             )!
             .SetValue(gateway, registry);
         return gateway;
-    }
-
-    /// <summary>Marks the registry as converted into units, as <c>--convert-units apply</c> does.</summary>
-    private static void SetUnitFormat(GatewayRegistry registry, int format)
-    {
-        const System.Reflection.BindingFlags flags =
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
-        object state = typeof(GatewayRegistry).GetField("_state", flags)!.GetValue(registry)!;
-        state.GetType().GetProperty("UnitFormat")!.SetValue(state, format);
     }
 
     private static void TestLobbySiteCandidates()

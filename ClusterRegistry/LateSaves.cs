@@ -15,8 +15,6 @@ internal sealed record LateSaveReport(
     string? Homes = null
 );
 
-internal sealed record LateSaveRequest(LateSaveReport[]? Saves);
-
 internal sealed record LateSaveVerdict(
     ulong Partition,
     long Generation,

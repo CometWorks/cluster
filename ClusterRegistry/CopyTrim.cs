@@ -55,8 +55,6 @@ internal sealed partial class GatewayRegistry
             _state.Partitions.TryGetValue(partition, out PartitionOwnership? owner);
             if (
                 owner?.Recovering == true
-                || _state.OfflinePartitions.TryGetValue(partition, out OfflinePartition? offline)
-                    && offline.LoadRequestedNode != null
                 || _replicaReservations.TryGetValue(
                     save.SaveId,
                     out (string Node, DateTimeOffset Until) reservation

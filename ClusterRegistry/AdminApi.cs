@@ -265,8 +265,6 @@ internal sealed partial class DirectGateway
             );
             return;
         }
-        if (HandleAdminOfflineRead(context, path))
-            return;
         if (HandleAdminUnitRead(context, path))
             return;
         if (

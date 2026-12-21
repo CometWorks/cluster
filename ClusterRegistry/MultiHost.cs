@@ -150,6 +150,9 @@ internal sealed partial class DirectGateway
         }
     }
 
+    /// <summary>The most a node's rejection envelope may hold before the gateway stops reading it.</summary>
+    internal const int PeerMetadataLimit = 8 * 1024 * 1024;
+
     /// <summary>The gateway's own calls to nodes: a node that refuses the gateway's credential is judged like a peer report.</summary>
     private sealed class NodeCallHandler(DirectGateway gateway) : DelegatingHandler
     {
@@ -167,7 +170,7 @@ internal sealed partial class DirectGateway
                     // Peer rejection envelopes are metadata too. This handler runs before
                     // the caller sees headers, so it must not bypass its deadline or cap.
                     await response
-                        .Content.LoadIntoBufferAsync(OfflineMetadataLimit, cancellationToken)
+                        .Content.LoadIntoBufferAsync(PeerMetadataLimit, cancellationToken)
                         .WaitAsync(cancellationToken)
                         .ConfigureAwait(false);
                     string body = await response

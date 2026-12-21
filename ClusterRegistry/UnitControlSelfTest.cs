@@ -1,8 +1,7 @@
 namespace ClusterRegistry;
 
 /// <summary>
-/// SE-2943: the control plane on units. The switch (partitions.enabled false refuses and reports every partition
-/// operation), the reassignment of a lost owner's units by region, save copy and host, no unit move across a link-loss
+/// SE-2943: the control plane on units. The reassignment of a lost owner's units by region, save copy and host, no unit move across a link-loss
 /// window, the drain of a retiring node's units to its receiver, and the region tier on character rows.
 /// </summary>
 internal static partial class SelfTest

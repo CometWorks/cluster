@@ -17,6 +17,11 @@ namespace ClusterRegistry;
 ///
 /// Both refuse a registry without a clean shutdown (a running or crashed cluster) or one already in format 2. Take a
 /// backup first: apply changes registry.db in place. The save files are left as they are.
+///
+/// SE-2946: <c>--convert-units apply --fresh REGISTRY_DIR SEED_DIR</c> starts a new world on units: it creates the
+/// registry of a fresh cluster in unit format 2 from <c>MagnetarWorld to-units --split</c>'s output, through the same
+/// steps as apply. It refuses a registry that holds anything, and writes no wall-clock time, so the same seed gives
+/// the same registry.db.
 /// </summary>
 internal sealed partial class GatewayRegistry
 {
@@ -104,10 +109,13 @@ internal sealed partial class GatewayRegistry
 
     internal static int ConvertUnits(string[] args)
     {
+        if (args is ["apply", "--fresh", string registry, string seed])
+            return ConvertFresh(registry, seed);
         if (args.Length != 3 || args[0] is not ("plan" or "apply"))
         {
             Console.Error.WriteLine(
                 "usage: --convert-units plan REGISTRY_DIR PLAN_JSON | apply REGISTRY_DIR OUTPUT_DIR"
+                    + " | apply --fresh REGISTRY_DIR SEED_DIR"
             );
             return 2;
         }
@@ -350,7 +358,43 @@ internal sealed partial class GatewayRegistry
         );
     }
 
-    private static int ConvertApply(RegistryStore store, RegistryState state, string output)
+    /// <summary>
+    /// SE-2946: the registry of a new world, from a seed's unit output. Every row a conversion writes, with Stamp 1 and
+    /// no wall time on the saves; no clean shutdown, so the first start is a recovery start with nothing to recover.
+    /// </summary>
+    private static int ConvertFresh(string directory, string seed)
+    {
+        Directory.CreateDirectory(directory);
+        using var store = new RegistryStore(directory, typeof(RegistryState));
+        RegistryState state = store.HasState() ? store.Load<RegistryState>() : new RegistryState();
+        if (
+            state.Units.Count != 0
+            || state.Partitions.Count != 0
+            || state.Saves.Count != 0
+            || state.OfflinePartitions.Count != 0
+            || state.Nodes.Count != 0
+            || state.CharacterUnits.Count != 0
+            || state.GlobalSaves.Count != 0
+        )
+            throw new InvalidOperationException(
+                $"The registry in {directory} is not empty ({state.Units.Count} units, {state.Partitions.Count} partitions, "
+                    + $"{state.Nodes.Count} nodes): --fresh only creates a new one"
+            );
+        // The plugin store's id is the one random value a new registry has: here it follows the seed's units.
+        using (FileStream units = File.OpenRead(Path.Combine(seed, "units.jsonl")))
+            state.PluginStore.StoreId = new Guid(
+                System.Security.Cryptography.SHA256.HashData(units).AsSpan(0, 16)
+            );
+        store.Attach(state);
+        return ConvertApply(store, state, seed, fresh: true);
+    }
+
+    private static int ConvertApply(
+        RegistryStore store,
+        RegistryState state,
+        string output,
+        bool fresh = false
+    )
     {
         ConvertResult result =
             JsonSerializer.Deserialize<ConvertResult>(
@@ -368,8 +412,8 @@ internal sealed partial class GatewayRegistry
                 "The grid half reported problems; fix them first: "
                     + string.Join("; ", result.Problems)
             );
-        // Every source still the one the grid half read: nothing changed the world since the plan.
-        foreach (ConvertedSave converted in result.Saves)
+        // Every source still the one the grid half read: nothing changed the world since the plan. A seed has none.
+        foreach (ConvertedSave converted in fresh ? [] : result.Saves)
             if (!state.Saves.ContainsKey(converted.Id))
                 throw new InvalidOperationException(converted.Id + " is no longer catalogued");
 
@@ -408,7 +452,9 @@ internal sealed partial class GatewayRegistry
             replaced = 0,
             withProfiles = 0,
             ledgersKnown = 0;
-        long wall = DateTime.UtcNow.Ticks;
+        // A fresh registry's saves carry no wall time (0 is unknown) and the first stamp, so its bytes follow the seed.
+        long wall = fresh ? 0 : DateTime.UtcNow.Ticks;
+        long stamp = fresh ? 1 : wall;
         var ledgers = new List<ConvertedLedger>();
         foreach (string line in File.ReadLines(Path.Combine(output, "units.jsonl")))
         {
@@ -479,7 +525,7 @@ internal sealed partial class GatewayRegistry
                 Unit = unit.Unit,
                 Node = "",
                 Epoch = 1,
-                Stamp = wall,
+                Stamp = stamp,
                 WallTicks = wall,
                 Grids = unit.Entities,
                 Body = unit.Body,
@@ -546,8 +592,6 @@ internal sealed partial class GatewayRegistry
 
         // A converted world's grids are all offline units: placement loads them near players.
         state.HandoverConfig["unit.placement"] = "true";
-        // SE-2943: and it runs on units alone: no partition comes back, and one that does is an error.
-        state.HandoverConfig[GatewayRegistry.PartitionsEnabledKey] = "false";
         int from = state.UnitFormat;
         state.UnitFormat = 2;
         store.Write(state);
@@ -556,7 +600,8 @@ internal sealed partial class GatewayRegistry
             $"applied (unit format {from} -> 2): {added} offline units added ({withProfiles} with offline profiles, "
                 + $"{ledgersKnown}/{ledgers.Count} grid units with known usage), {replaced} format 1 units extended, {parked} owned units parked, {boxed}/{state.Units.Count} units with grid boxes, "
                 + $"{characters.Length} bodies, {rows} character rows of {clients} clients ({state.CharacterSaves.Count} bodies alone; {unclaimed} bodies no client names), {homes} character homes cleared, {partitions} partition rows removed, "
-                + $"{archived} partition saves archived, unit.placement on, partitions.enabled false"
+                + $"{archived} partition saves archived, unit.placement on"
+                + (fresh ? ", fresh registry" : "")
         );
         return 0;
     }

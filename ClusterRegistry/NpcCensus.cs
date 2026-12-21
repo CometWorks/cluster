@@ -51,3 +51,36 @@ internal sealed record NpcGrid(
     [JsonIgnore]
     public bool IsNpc => Kind != "unowned";
 }
+
+/// <summary>#1354: the cluster-wide NPC census every node polls (GET /registry/npc-census). Online and Offline count the NPC
+/// grids (the kinds keep and npc); Grids also holds the unowned ones (#1379).</summary>
+internal sealed record NpcCensus(
+    // Seconds since the report pass the online rows come from. The node adds its own time since the answer.
+    [property: JsonPropertyName("ageSeconds")] double AgeSeconds,
+    [property: JsonPropertyName("online")] int Online,
+    [property: JsonPropertyName("offline")] int Offline,
+    [property: JsonPropertyName("grids")] NpcGrid[] Grids,
+    // SE-1316: the unix second the newest registry backup finished (its artifact released), null since the gateway started.
+    // The nodes' bot ship cleanup runs on each new one and removes only ships that were already unused when it was taken.
+    [property:
+        JsonPropertyName("backupAt"),
+        JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    ] long? BackupAt = null,
+    [property: JsonPropertyName("encounters")] Dictionary<long, long>? Encounters = null
+);
+
+internal sealed partial class DirectGateway
+{
+    /// <summary>SE-1316: the unix second the newest stored registry backup was released, 0 = none since start.</summary>
+    private long _lastBackupAt;
+
+    /// <summary>
+    /// SE-2946: the partition report pass and the offline partition rows this merged are gone, so the census holds no
+    /// grids and no encounters until the unit reports feed it (SE-2941). It still carries the backup time.
+    /// </summary>
+    private NpcCensus? NpcCensusNow()
+    {
+        long backupAt = Interlocked.Read(ref _lastBackupAt);
+        return new NpcCensus(0, 0, 0, [], backupAt == 0 ? null : backupAt);
+    }
+}

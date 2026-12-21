@@ -871,7 +871,7 @@ internal static partial class SelfTest
             Check(
                 refused
                     && registry.HandoverConfigRevision == 0
-                    && registry.HandoverConfig().Values.Count == 0,
+                    && registry.HandoverConfig().Values.Count == 1,
                 "a bad value refuses the whole update"
             );
             HandoverConfigDocument set = registry.SetHandoverConfig(

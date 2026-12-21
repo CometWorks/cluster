@@ -40,23 +40,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private readonly HttpClient _importHttp;
     private readonly SemaphoreSlim _rotation = new(1, 1);
 
-    /// <summary>SE1-0084: set by POST /registry/report-now, a node whose member entered or left the fast state.
-    /// The automatic loop then starts its next pass at once instead of after its one second wait.</summary>
-    private readonly AutoResetEvent _passNow = new(false);
-
-    /// <summary>
-    /// T-0392 (CH 2026-10-06 12:13, pacing A/B term 6): every handover runs under <see cref="_rotation"/>, so a slower
-    /// import (import.activateMsPerSecond) costs cluster-wide rotation time, not one node's. Logs how long a handover
-    /// waited for the semaphore: always for pull demands, forced handovers and close-node (one line per handover), and
-    /// for the automatic loop's pass only when it waited a second or more (it takes the semaphore every pass).
-    /// </summary>
-    private void WaitRotation(string source, ulong? partition, bool always)
-    {
-        long started = System.Diagnostics.Stopwatch.GetTimestamp();
-        _rotation.Wait();
-        LogRotationWait(source, partition, always, started);
-    }
-
     private async Task WaitRotationAsync(string source, bool always)
     {
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -131,8 +114,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private Thread? _backThread;
     private Thread? _controlThread;
     private Thread? _automaticThread;
-    private readonly object _pullLock = new();
-    private readonly Dictionary<ulong, DateTimeOffset> _pullCooldowns = new();
     private Thread? _leaseThread;
     private volatile bool _running;
     private volatile bool _paused;
@@ -259,6 +240,26 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     && data.TryGetValue("endpoint", out string? endpoint)
                 )
                     ThreadPool.QueueUserWorkItem(_ => OnRegistryNodeDead(target, endpoint));
+            };
+            // The managed roll's sim speed gate reads the unit loop's newest complete pass of node load reports.
+            _registry.SimulationRatios = () =>
+                _lastNodeReports is { } pass
+                && DateTime.UtcNow - pass.At <= TimeSpan.FromSeconds(30)
+                    ? pass.Reports.ToDictionary(x => x.Node, x => x.Report.SimulationRatio)
+                    : null;
+            // SE-2498: a node that simulates no unit ticks at dormant.hz by design, so the gate leaves it out.
+            _registry.DormantNodes = () =>
+            {
+                if (
+                    _lastNodeReports is not { } pass
+                    || DateTime.UtcNow - pass.At > TimeSpan.FromSeconds(30)
+                )
+                    return null;
+                HashSet<string?> busy = [.. _registry.UnitOccupants().Select(x => x.Node)];
+                return pass
+                    .Reports.Where(x => !busy.Contains(x.Node))
+                    .Select(x => x.Node)
+                    .ToHashSet();
             };
             // T-0321 P4: lease hold for remote nodes inside the configured network windows (off unless configured).
             _registry.LeaseHold = NetworkWindows.FromEnvironment();
@@ -779,8 +780,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         return $"{e.GetType().FullName}: {SecretRedactor.Redact(e.Message)}; first frame: {frame ?? "none of ours"}";
     }
 
-    private string? _missingReports;
-
     /// <summary>
     /// T-0296 r4: the partition reports of one automatic pass. The loop asked every serving node in turn and the first
     /// one that did not answer (connection refused while its row is still Active, or /partitions waiting more than the
@@ -1049,34 +1048,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         return due;
     }
 
-    /// <summary>
-    /// True once a client route to this partition has been contradicted by every node
-    /// report for longer than <see cref="RouteOverReportGrace"/>: the owning node has said
-    /// "no client on this partition" for the whole window, so the route is stale and must
-    /// stop blocking disposal. A missing entry means no scheduler pass has observed the
-    /// disagreement yet - the conservative case, so the pin stands.
-    /// </summary>
-    /// <summary>
-    /// SE-1553: whether a connected client routed to a partition still refuses its release. Not for a Closed node:
-    /// it releases a partition only after its drain registered the Final and unloaded it, and the registry routes
-    /// no join to a Closed node, so the routed client cannot be served there. Refusing kept the partition on the
-    /// closed node for the whole <see cref="RouteOverReportGrace"/> while the client it was kept for could not join
-    /// (octahedron 2026-11-14 19:11 and 20:11 CET, 117 refusals for one client). Released, recovery loads the Final
-    /// on a serving node and the client's route resolves there.
-    /// </summary>
-    internal static bool ReleaseRoutePinApplies(bool pinStale, NodeState? releasingNode) =>
-        !pinStale && releasingNode != NodeState.Closed;
-
     private bool RoutePinStale(ulong partition) =>
         _routeContradictedSince.TryGetValue(partition, out DateTimeOffset since)
         && DateTimeOffset.UtcNow - since >= RouteOverReportGrace;
-
-    /// <summary>
-    /// Clients with a pending §7.4 directed move (teleport/admin move): their side of a co-location
-    /// encounter moves regardless of §7.5 price. Registered by the node's teleport handler, consumed
-    /// when the client's switch lands, expired if no encounter ever materializes.
-    /// </summary>
-    private readonly Dictionary<ulong, DateTimeOffset> _teleportIntents = new();
 
     /// <summary>
     /// The §6.4 join hold: a client whose body sits in a mid-drain (unowned-but-recoverable)
@@ -1095,11 +1069,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             return false;
         }
         DateTimeOffset first = _homeRecoveryWaits.GetOrAdd(clientId, _ => DateTimeOffset.UtcNow);
-        // T-0193: a home in an offline partition is a directed load in flight (PendingHomeRecovery asked
-        // for it); a big base can take longer than a drain's re-home to come up, so it gets the longer hold.
-        TimeSpan hold = _registry.HomeOffline(clientId)
-            ? TimeSpan.FromSeconds(120)
-            : TimeSpan.FromSeconds(30);
+        TimeSpan hold = TimeSpan.FromSeconds(30);
         if (DateTimeOffset.UtcNow - first >= hold)
             return false;
         Console.WriteLine($"Join of client {clientId} deferred: its character home is recovering");
@@ -3676,18 +3646,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 WriteJson(context, 200, new { user = userId, injected = result.ToString() });
                 return;
             }
-            // SE1-0084: a node's member entered or left the fast state; pull every report now (AutomaticHandoverLoop).
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/report-now", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                _passNow.Set();
-                FastPartitionCounters.PassRequest();
-                WriteJson(context, 200, new { requested = true });
-                return;
-            }
             if (
                 _registry != null
                 && context.Request.HttpMethod == "GET"
@@ -3978,73 +3936,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
-                && path.Equals("/registry/character-homes", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                // Where a client's character lives, so a rejoin can be answered with the node holding
-                // the body instead of the default backend (Clustering §6.4). Nodes report it for the
-                // players they host; the last report survives the log-off, which is the whole point.
-                ulong homeClient = ulong.Parse(Required(context, "client"));
-                if (context.Request.HttpMethod == "GET")
-                {
-                    WriteJson(
-                        context,
-                        200,
-                        _registry.GetCharacterHome(homeClient)
-                            ?? throw new ArgumentException(
-                                $"No character home for client {homeClient}"
-                            )
-                    );
-                    return;
-                }
-                if (IsControlVerb(context))
-                {
-                    try
-                    {
-                        long version = _registry.SetCharacterHome(
-                            homeClient,
-                            long.Parse(Required(context, "identity")),
-                            long.Parse(Required(context, "entity")),
-                            ulong.Parse(Required(context, "partition")),
-                            Required(context, "node"),
-                            long.Parse(Required(context, "epoch")),
-                            long.Parse(Required(context, "generation")),
-                            long.Parse(Required(context, "expectedVersion")),
-                            long.Parse(Required(context, "expectedWriteRevision"))
-                        );
-                        WriteJson(
-                            context,
-                            200,
-                            new
-                            {
-                                stored = true,
-                                version,
-                                writeRevision = _registry
-                                    .GetCharacterHome(homeClient)!
-                                    .WriteRevision,
-                            }
-                        );
-                    }
-                    catch (RegistryConflictException error)
-                    {
-                        CharacterHome? current = _registry.GetCharacterHome(homeClient);
-                        WriteJson(
-                            context,
-                            409,
-                            new
-                            {
-                                stored = false,
-                                error = error.Message,
-                                version = current?.Version ?? 0,
-                                writeRevision = current?.WriteRevision ?? 0,
-                            }
-                        );
-                    }
-                    return;
-                }
-            }
-            if (
-                _registry != null
                 && path.Equals("/registry/character-reaps", StringComparison.OrdinalIgnoreCase)
             )
             {
@@ -4115,195 +4006,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     );
                 else
                     WriteJson(context, 404, new { error = "The lobby is not ready." });
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/teleport-intents", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                // Partitioning.md §7.4: the node that just teleported (or admin-moved) a character
-                // registers the client here, so the co-location that resolves the resulting cross-node
-                // gap moves the CHARACTER side to the destination's owner instead of §7.5-pricing the
-                // encounter (which would pull a small destination partition to the player).
-                ulong travellingClient = ulong.Parse(Required(context, "client"));
-                lock (_teleportIntents)
-                    _teleportIntents[travellingClient] = DateTimeOffset.UtcNow;
-                WriteJson(context, 200, new { accepted = true, client = travellingClient });
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/pull-demands", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                // WA-4/WA-6 on-demand partition pull: a node reports that a client it hosts demanded a grid
-                // another node antenna-publishes. The gateway owns the transfer: a fenced clientless handover
-                // of the grid's partition to the demanding node, after which vanilla on-demand replication
-                // serves the client's next attempt. Clientless refuses partitions holding clients by design.
-                ulong pullPartition = ulong.Parse(Required(context, "partition"));
-                string pullSource = Required(context, "source");
-                string pullTarget = Required(context, "target");
-                PartitionOwnership pullOwner;
-                try
-                {
-                    pullOwner = _registry.GetPartitionOwner(pullPartition);
-                }
-                catch (Exception)
-                {
-                    // A demand can race the owner's death and lease expiry; refuse it cleanly - the
-                    // caller retries after recovery reassigns the partition.
-                    WriteJson(
-                        context,
-                        200,
-                        new { accepted = false, reason = "partition ownership is unavailable" }
-                    );
-                    return;
-                }
-                if (pullOwner.Node != pullSource)
-                {
-                    WriteJson(
-                        context,
-                        200,
-                        new
-                        {
-                            accepted = false,
-                            reason = "partition is not owned by the reported source",
-                        }
-                    );
-                    return;
-                }
-                NodeRegistration? pullSourceNode = _registry
-                    .Nodes()
-                    .SingleOrDefault(node =>
-                        node.Node == pullSource
-                        && node.Role == NodeRole.Regular
-                        && node.State == NodeState.Active
-                    );
-                NodeRegistration? pullTargetNode = _registry
-                    .Nodes()
-                    .SingleOrDefault(node =>
-                        node.Node == pullTarget
-                        && node.Role == NodeRole.Regular
-                        && node.State == NodeState.Active
-                    );
-                if (
-                    pullSourceNode?.ControlEndpoint == null
-                    || pullTargetNode?.ControlEndpoint == null
-                )
-                {
-                    WriteJson(
-                        context,
-                        200,
-                        new
-                        {
-                            accepted = false,
-                            reason = "source or target node is not active with a control endpoint",
-                        }
-                    );
-                    return;
-                }
-                // Read the source now: a pin may be newer than the scheduler's cached report.
-                if (
-                    GetPartitions(StripScheme(pullSourceNode.ControlEndpoint))
-                        .Partitions.Any(p =>
-                            p.Id == pullPartition && p.RemoteUsers is { Length: > 0 }
-                        ) || _registry.HasRemoteUse(pullPartition)
-                )
-                {
-                    WriteJson(context, 200, new { accepted = false, reason = "remote-use" });
-                    return;
-                }
-                lock (_pullLock)
-                {
-                    if (
-                        _pullCooldowns.TryGetValue(pullPartition, out DateTimeOffset lastPull)
-                        && DateTimeOffset.UtcNow - lastPull < TimeSpan.FromSeconds(60)
-                    )
-                    {
-                        WriteJson(context, 200, new { accepted = false, reason = "cooldown" });
-                        return;
-                    }
-                    _pullCooldowns[pullPartition] = DateTimeOffset.UtcNow;
-                }
-                // T-0296 r3: a retiring target is draining; the scale-in pass would pin the pulled partition straight out again.
-                if (_registry.IsRetiring(pullTarget))
-                {
-                    WriteJson(
-                        context,
-                        200,
-                        new
-                        {
-                            accepted = false,
-                            reason = "the target node is retiring (draining for node control)",
-                        }
-                    );
-                    return;
-                }
-                Console.WriteLine(
-                    $"Pull demand partition {pullPartition} {pullSource} -> {pullTarget}"
-                        + $" grid {context.Request.QueryString["grid"]} client {context.Request.QueryString["client"]}"
-                );
-                WaitRotation("pull", pullPartition, true);
-                try
-                {
-                    if (_registry?.MaintenanceId != null)
-                        throw new RegistryBusyException("Maintenance pause in progress");
-                    WhenRegistryApplied(
-                            pullPartition,
-                            () =>
-                                FencedClientlessHandover(
-                                    StripScheme(pullSourceNode.ControlEndpoint),
-                                    StripScheme(pullTargetNode.ControlEndpoint),
-                                    EndpointParser.Parse(
-                                        pullTargetNode.Endpoint,
-                                        DirectTransportConstants.DefaultPort
-                                    ),
-                                    pullPartition
-                                ),
-                            roundTrip: LinkRoundTrip()
-                        )
-                        .GetAwaiter()
-                        .GetResult();
-                }
-                catch (Exception exception)
-                {
-                    // The source can die between its last heartbeat and the fenced handover (it still
-                    // reads as Active here). Nothing was transferred - refuse cleanly; the caller's
-                    // retry lands after recovery reassigns the partition.
-                    Console.WriteLine(
-                        $"Pull demand partition {pullPartition} refused: {exception.Message}"
-                    );
-                    WriteJson(
-                        context,
-                        200,
-                        new
-                        {
-                            accepted = false,
-                            reason = exception.Message == "remote-use"
-                                ? "remote-use"
-                                : "the source node did not serve the handover",
-                        }
-                    );
-                    return;
-                }
-                finally
-                {
-                    _rotation.Release();
-                }
-                WriteJson(
-                    context,
-                    200,
-                    new
-                    {
-                        accepted = true,
-                        partition = pullPartition,
-                        source = pullSource,
-                        target = pullTarget,
-                    }
-                );
                 return;
             }
             if (
@@ -4736,62 +4438,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/partitions", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+                && path.Equals("/registry/npc-census", StringComparison.OrdinalIgnoreCase)
             )
             {
-                string? expected = context.Request.QueryString["expectedGeneration"];
-                WriteJson(
-                    context,
-                    200,
-                    _registry.ClaimPartition(
-                        ulong.Parse(Required(context, "partition")),
-                        Required(context, "node"),
-                        long.Parse(Required(context, "epoch")),
-                        expected == null ? null : long.Parse(expected)
-                    )
-                );
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/partition-ids", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                WriteJson(
-                    context,
-                    200,
-                    _registry.AllocatePartitionIds(
-                        Required(context, "node"),
-                        long.Parse(Required(context, "epoch")),
-                        int.Parse(Required(context, "count"))
-                    )
-                );
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/topology", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                TopologyRequest request = ReadJson<TopologyRequest>(context);
-                WriteJson(
-                    context,
-                    200,
-                    _registry.ApplyLineage(
-                        request.OpId,
-                        request.Kind,
-                        request.Node,
-                        request.Epoch,
-                        request.Inputs,
-                        request.OutputIds,
-                        request.Members,
-                        request.ClusterTime,
-                        request.Seated
-                    )
-                );
+                if (NpcCensusNow() is { } census)
+                    WriteJson(context, 200, census, redact: false);
+                else
+                    WriteJson(context, 503, new { error = "no NPC census yet" });
                 return;
             }
             if (
@@ -4803,19 +4457,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 )
             )
             {
-                WriteJson(
-                    context,
-                    200,
-                    VoxelResetOccupancy.Build(
-                        DateTime.UtcNow,
-                        null,
-                        _registry.OfflinePartitions(0).Partitions,
-                        _registry.LivePartitions(),
-                        _voxelResetMemory,
-                        _registry.UnitOccupants()
-                    ),
-                    redact: false
-                );
+                WriteJson(context, 200, VoxelResetOccupancyNow(), redact: false);
                 return;
             }
             if (path.Equals("/registry/voxel-resets", StringComparison.OrdinalIgnoreCase))
@@ -4844,97 +4486,26 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 )
             )
             {
-                HandleOfflineRoutes(context, path);
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "GET"
-                && path.Equals("/registry/partitions", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                // ?partition=N: that one row (or []). The whole report is ~40 MB / 232k rows on w32, and a node
-                // asking about one partition used to fetch all of it (T-0231).
-                string? one = context.Request.QueryString["partition"];
-                WriteJson(
-                    context,
-                    200,
-                    _registry.PartitionsReport(
-                        only: string.IsNullOrEmpty(one) ? null : ulong.Parse(one)
-                    )
-                );
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "GET"
-                && path.Equals("/registry/quarantine", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                WriteJson(context, 200, _registry.QuarantinedPartitions());
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/partitions/release", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                ulong releasePartition = ulong.Parse(Required(context, "partition"));
-                // Same guard as /registry/lineage below: a partition routed to a connected
-                // client is not disposable, however empty its node report looks right now -
-                // but the report only LAGS the registry for seconds, so the pin expires with
-                // the rest of the route-over-report rule. Release is non-destructive: it
-                // hands the row to recovery, which resurrects its newest save on a live
-                // node, so a stale pin blocking it strands the content AND parks the node
-                // (w19 partition 1780: a clean drain Final, reported nowhere, held node-3
-                // past its kill deadline). Retirement below keeps the unconditional guard -
-                // that one destroys reachability.
-                string releaseNode = Required(context, "node");
+                // wire: nodes before SE-2946 read this. The World Authority polls the offline partitions every second,
+                // and the admin menu and !grids list read their grids; there are none.
                 if (
-                    ReleaseRoutePinApplies(
-                        RoutePinStale(releasePartition),
-                        _registry.Nodes().FirstOrDefault(x => x.Node == releaseNode)?.State
+                    context.Request.HttpMethod == "GET"
+                    && path.Equals(
+                        "/registry/partitions/offline",
+                        StringComparison.OrdinalIgnoreCase
                     )
                 )
-                    foreach (ulong releaseClient in _clients.Keys)
-                    {
-                        if (_registry.RoutedPartition(releaseClient) == releasePartition)
-                            throw new RegistryConflictException(
-                                $"Partition {releasePartition} is routed to connected client {releaseClient}; refusing release"
-                            );
-                    }
-                WriteJson(
-                    context,
-                    200,
-                    _registry.ReleasePartition(
-                        releasePartition,
-                        releaseNode,
-                        long.Parse(Required(context, "epoch")),
-                        long.Parse(Required(context, "generation")),
-                        memberless: context.Request.QueryString["memberless"] == "true",
-                        failedRecovery: context.Request.QueryString["failed"] == "true"
+                    WriteJson(context, 200, new { Revision = 0L, Unchanged = true });
+                else if (
+                    context.Request.HttpMethod == "GET"
+                    && path.Equals(
+                        "/registry/partitions/offline/grids",
+                        StringComparison.OrdinalIgnoreCase
                     )
-                );
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/recoveries/claim", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                RecoveryRequest request = ReadJson<RecoveryRequest>(context);
-                WriteJson(
-                    context,
-                    200,
-                    _registry.ClaimRecoveries(
-                        request.Node,
-                        request.Epoch,
-                        request.Partitions,
-                        request.DirectedOnly
-                    )
-                );
+                )
+                    WriteJson(context, 200, new { unknown = 0, grids = Array.Empty<object>() });
+                else
+                    WriteJson(context, 404, new { error = "no such route" });
                 return;
             }
             if (
@@ -4944,97 +4515,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             )
             {
                 WriteJson(context, 200, new { expired = _registry.ExpireLeases() });
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/handovers/begin", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                HandoverRequest request = ReadJson<HandoverRequest>(context);
-                WriteJson(
-                    context,
-                    200,
-                    _registry.Begin(
-                        request.Id,
-                        request.Partition,
-                        request.SourceNode,
-                        request.SourceEpoch,
-                        request.SourceGeneration,
-                        request.TargetNode,
-                        request.TargetEpoch
-                    )
-                );
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/grants", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                WriteJson(
-                    context,
-                    200,
-                    _registry.IssueGrant(ReadJson<GrantRequest>(context)),
-                    redact: false
-                );
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/grants/validate", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                _registry.ValidateGrant(ReadJson<GrantValidation>(context));
-                WriteJson(context, 200, new { valid = true });
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.StartsWith("/registry/handovers/", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                string id = Required(context, "id");
-                HandoverRecord handover = path[20..].ToLowerInvariant() switch
-                {
-                    "activate" => _registry.Activate(id),
-                    "commit" => _registry.Commit(id),
-                    "abort" => _registry.Abort(id),
-                    _ => throw new ArgumentException("Unknown handover action"),
-                };
-                WriteJson(context, 200, handover);
-                return;
-            }
-            if (
-                context.Request.HttpMethod == "GET"
-                && path.Equals("/registry/handovers/history", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                WriteJson(context, 200, _handoverTelemetry.Snapshot());
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "GET"
-                && path.Equals("/registry/handovers", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                string? id = context.Request.QueryString["id"];
-                if (id == null)
-                    WriteJson(context, 200, _registry.Incomplete());
-                else
-                {
-                    HandoverRecord? handover = _registry.Get(id);
-                    WriteJson(
-                        context,
-                        handover == null ? 404 : 200,
-                        handover ?? (object)new { error = "handover not found" }
-                    );
-                }
                 return;
             }
             // TestPlan §1.4 / P3-REC-01: deterministically answer one node's registration, heartbeats,
@@ -5053,110 +4533,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 WriteJson(context, 200, new { slot, rejected = armed });
                 return;
             }
-            // Orchestration §3.3: the HandoverBlocked table and its admin clear trigger.
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "GET"
-                && path.Equals("/registry/handover-blocked", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                WriteJson(context, 200, _registry.HandoverBlocks());
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals(
-                    "/registry/handover-blocked/clear",
-                    StringComparison.OrdinalIgnoreCase
-                )
-            )
-            {
-                ulong blockedPartition = ulong.Parse(Required(context, "partition"));
-                WriteJson(
-                    context,
-                    200,
-                    new
-                    {
-                        partition = blockedPartition,
-                        cleared = _registry.ClearHandoverBlock(blockedPartition),
-                    }
-                );
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/saves", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                var metadata = ClusterProtocol.ControlBody.Metadata(context);
-                string? sequence = context.Request.QueryString["sequence"];
-                if (sequence != null)
-                {
-                    WriteJson(
-                        context,
-                        200,
-                        _registry.RegisterSave(
-                            new SaveId(
-                                ulong.Parse(Required(context, "partition")),
-                                long.Parse(Required(context, "generation")),
-                                long.Parse(sequence)
-                            ),
-                            Required(context, "node"),
-                            long.Parse(Required(context, "epoch")),
-                            Enum.Parse<SaveKind>(Required(context, "kind"), true),
-                            long.Parse(Required(context, "size")),
-                            Required(context, "checksum"),
-                            long.Parse(Required(context, "clusterTime")),
-                            ClusterProtocol.ControlBody.Required(metadata, "location"),
-                            context.Request.QueryString["control"] ?? string.Empty,
-                            ParseHomeStamps(metadata["homes"]),
-                            int.TryParse(context.Request.QueryString["entities"], out int entities)
-                            && entities >= 0
-                                ? entities
-                                : null
-                        )
-                    );
-                    return;
-                }
-                ulong[] partitions = ClusterProtocol
-                    .ControlBody.Required(metadata, "partitions")
-                    .Split(',', StringSplitOptions.RemoveEmptyEntries)
-                    .Select(ulong.Parse)
-                    .ToArray();
-                string? created = context.Request.QueryString["created"];
-                WriteJson(
-                    context,
-                    200,
-                    _registry.RegisterSave(
-                        Required(context, "id"),
-                        Required(context, "node"),
-                        long.Parse(Required(context, "epoch")),
-                        long.Parse(Required(context, "generation")),
-                        partitions,
-                        ClusterProtocol.ControlBody.Required(metadata, "location"),
-                        created == null ? DateTimeOffset.UtcNow : DateTimeOffset.Parse(created)
-                    )
-                );
-                return;
-            }
             if (
                 _registry != null
                 && context.Request.HttpMethod == "POST"
                 && path.Equals("/registry/saves/late", StringComparison.OrdinalIgnoreCase)
             )
             {
-                // T-0347 (LateSaves.cs): the Finals of a local stop, reported from the writers' journals at the next start.
-                WriteJson(
-                    context,
-                    200,
-                    _registry.RegisterLateSaves(
-                        Required(context, "node"),
-                        long.Parse(Required(context, "epoch")),
-                        ReadJson<LateSaveRequest>(context).Saves ?? []
-                    )
-                );
+                // wire: nodes before SE-2946 read this. They report their stop's partition Finals at every start (an
+                // empty list with partitions off) and retry a failed answer until it is one: an empty array is.
+                WriteJson(context, 200, Array.Empty<object>());
                 return;
             }
             if (
@@ -5197,22 +4582,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     context,
                     200,
                     _registry.HostStoreAdopt(ReadJson<HostStoreAdoptRequest>(context))
-                );
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "GET"
-                && path.Equals(
-                    "/registry/host-store/archived-partitions",
-                    StringComparison.OrdinalIgnoreCase
-                )
-            )
-            {
-                WriteJson(
-                    context,
-                    200,
-                    new { partitions = _registry.HostStoreArchivedPartitions() }
                 );
                 return;
             }
@@ -5441,32 +4810,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             if (
                 _registry != null
                 && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/saves/holders", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                var metadata = ClusterProtocol.ControlBody.Metadata(context);
-                WriteJson(
-                    context,
-                    200,
-                    _registry.RegisterHolder(
-                        new SaveId(
-                            ulong.Parse(Required(context, "partition")),
-                            long.Parse(Required(context, "generation")),
-                            long.Parse(Required(context, "sequence"))
-                        ),
-                        Required(context, "node"),
-                        long.Parse(Required(context, "epoch")),
-                        long.Parse(Required(context, "size")),
-                        Required(context, "checksum"),
-                        ClusterProtocol.ControlBody.Required(metadata, "location"),
-                        Required(context, "control")
-                    )
-                );
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
                 && path.Equals("/registry/global-saves/holders", StringComparison.OrdinalIgnoreCase)
             )
             {
@@ -5508,158 +4851,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         Required(context, "control")
                     )
                 );
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/saves/amend", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                var metadata = ClusterProtocol.ControlBody.Metadata(context);
-                WriteJson(
-                    context,
-                    200,
-                    _registry.AmendSave(
-                        new SaveId(
-                            ulong.Parse(Required(context, "partition")),
-                            long.Parse(Required(context, "generation")),
-                            long.Parse(Required(context, "sequence"))
-                        ),
-                        Required(context, "node"),
-                        long.Parse(Required(context, "epoch")),
-                        long.Parse(Required(context, "size")),
-                        Required(context, "checksum"),
-                        long.Parse(Required(context, "clusterTime")),
-                        ClusterProtocol.ControlBody.Required(metadata, "location")
-                    )
-                );
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/saves/corruption", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                _registry.ReportCorruption(
-                    new SaveId(
-                        ulong.Parse(Required(context, "partition")),
-                        long.Parse(Required(context, "generation")),
-                        long.Parse(Required(context, "sequence"))
-                    ),
-                    Required(context, "holder"),
-                    Required(context, "reporter"),
-                    long.Parse(Required(context, "epoch"))
-                );
-                WriteJson(context, 200, new { quarantined = true });
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "GET"
-                && path.Equals("/registry/saves", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                // ?partition=N: that partition's saves only. Nodes always asked with it but got the WHOLE catalogue
-                // (6.1 MB on w32 2026-09-25) and filtered locally - and a draining node's final-replication wait asks
-                // once per drained partition every 500 ms for up to 10 s.
-                string? onePartition = context.Request.QueryString["partition"];
-                WriteJson(
-                    context,
-                    200,
-                    string.IsNullOrEmpty(onePartition)
-                        ? _registry.Saves()
-                        : _registry.SavesFor(ulong.Parse(onePartition))
-                );
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "GET"
-                && path.Equals("/registry/saves/resolve", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                SaveCover[] cover = _registry.ResolveCover(
-                    ulong.Parse(Required(context, "partition"))
-                );
-                WriteJson(context, cover.Length == 0 ? 404 : 200, cover);
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/rebuild", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                WriteJson(
-                    context,
-                    200,
-                    _registry.RebuildCatalog(ReadJson<RebuildRequest>(context))
-                );
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/lineage", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                LineageRequest request = ReadJson<LineageRequest>(context);
-                // The same invariant FencedClientlessHandover enforces for transfers, applied to
-                // retirement: a partition routed to a CONNECTED client is not empty, whatever the
-                // node report told the caller (the report lags the registry for seconds after a
-                // switch). Retiring it out from under the client is how world 12's dissolutions
-                // turned the fleet into unpartitioned zombies - refuse instead.
-                //
-                // ...and it expires the same way, for the same reason. This guard read the raw
-                // route with no expiry while the transfer path learned to age it out, so the
-                // retirement half stayed pinned forever on a route no node has confirmed since.
-                // w19 2026-08-20: partition 3190 held pilot-3's character, every node reported it
-                // clientless, and node-3 sat Closed 48+ minutes retrying this exact merge every
-                // 5 minutes while the whole fleet's rotation halted behind it (pick_slot defers
-                // every slot while a Regular is Closed). The old comment here promised "the caller
-                // retries a later cycle, by which time the report and the registry agree" - which
-                // is only true once something expires the route, and nothing did.
-                foreach (ulong lineageClient in _clients.Keys)
-                {
-                    if (
-                        _registry.GetClientPartition(lineageClient) is not { } lineagePlacement
-                        || !request.Inputs.Any(x => x.Partition == lineagePlacement.Partition)
-                    )
-                        continue;
-                    if (!RoutePinStale(lineagePlacement.Partition))
-                        throw new RegistryConflictException(
-                            $"Partition {lineagePlacement.Partition} is routed to connected client {lineageClient}; refusing lineage '{request.OpId}'"
-                        );
-                    Console.WriteLine(
-                        $"Partition {lineagePlacement.Partition} is routed to connected client "
-                            + $"{lineageClient} but its node has reported it clientless for at least "
-                            + $"{RouteOverReportGrace.TotalSeconds:F0}s; retiring it on the node's report "
-                            + $"(lineage '{request.OpId}')"
-                    );
-                }
-                WriteJson(
-                    context,
-                    200,
-                    _registry.RecordLineage(
-                        request.OpId,
-                        request.Kind,
-                        request.Inputs,
-                        request.Outputs,
-                        request.Members,
-                        request.ClusterTime
-                    )
-                );
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "GET"
-                && path.Equals("/registry/lineage", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                WriteJson(context, 200, _registry.Lineage());
                 return;
             }
             if (
@@ -5755,39 +4946,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         long.Parse(Required(context, "epoch"))
                     )
                 );
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "GET"
-                && path.Equals("/registry/saves/newest", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                SaveRegistration? save = _registry.NewestSave(
-                    ulong.Parse(Required(context, "partition"))
-                );
-                WriteJson(
-                    context,
-                    save == null ? 404 : 200,
-                    save is null ? new { error = "save not found" } : (object)save
-                );
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod is "GET" or "POST"
-                && path.Equals("/registry/saves/cover", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                ulong[] partitions = (
-                    ClusterProtocol.ControlBody.Read(context, "partitions")
-                    ?? throw new ArgumentException("Missing partitions")
-                )
-                    .Split(',', StringSplitOptions.RemoveEmptyEntries)
-                    .Select(ulong.Parse)
-                    .ToArray();
-                SaveRegistration[] saves = _registry.Cover(partitions);
-                WriteJson(context, saves.Length == 0 && partitions.Length != 0 ? 404 : 200, saves);
                 return;
             }
 
@@ -10612,10 +9770,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             !path.StartsWith("/registry/", StringComparison.OrdinalIgnoreCase)
             || IsAdminRoute(path)
             || path.Equals("/registry/nodes", StringComparison.OrdinalIgnoreCase)
-            || path.Equals("/registry/grants/validate", StringComparison.OrdinalIgnoreCase)
         )
-            return path.Equals("/registry/nodes", StringComparison.OrdinalIgnoreCase)
-                || path.Equals("/registry/grants/validate", StringComparison.OrdinalIgnoreCase);
+            return path.Equals("/registry/nodes", StringComparison.OrdinalIgnoreCase);
         string supplied = context.Request.Headers["Authorization"] ?? string.Empty;
         const string prefix = "Bearer ";
         return supplied.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
@@ -12116,27 +11272,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
     }
 
-    private sealed record LineageRequest(
-        string OpId,
-        LineageKind Kind,
-        PartitionVersion[] Inputs,
-        PartitionVersion[] Outputs,
-        Dictionary<ulong, long[]>? Members,
-        long ClusterTime
-    );
-
-    private sealed record TopologyRequest(
-        string OpId,
-        LineageKind Kind,
-        string Node,
-        long Epoch,
-        PartitionVersion[] Inputs,
-        ulong[] OutputIds,
-        Dictionary<ulong, long[]>? Members,
-        long ClusterTime,
-        Dictionary<ulong, long[]>? Seated = null
-    );
-
     private sealed record SnapshotRequest(
         string SnapshotId,
         SnapshotKind Kind,
@@ -12145,16 +11280,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         string[] Dirty,
         GlobalSaveId? GlobalRef = null,
         VoxelRef[]? VoxelRefs = null
-    );
-
-    private sealed record HandoverRequest(
-        string Id,
-        ulong Partition,
-        string SourceNode,
-        long SourceEpoch,
-        long SourceGeneration,
-        string TargetNode,
-        long TargetEpoch
     );
 
     private sealed record HeartbeatRequest(
@@ -12278,19 +11403,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     && behind.GetValueOrDefault(x.Node)
                 )
             );
-
-    // SE-1076: ServerDataWanted asks the node for MyCachedServerItem.GetServerData() in its next heartbeat's ServerData
-    // (base64), which the Steam frontend publishes as the "sc" rules of the server details. A node without the field
-    // never sends it; a registry without it never asks.
-    // T-0339 (design C): TopologyTransfer tells the node this registry applies a transfer (GatewayRegistry.IsTransfer); a
-    // registry without the field is one that refuses it, and the node then makes the split and the merge instead.
-    // SE-2412: DirectedOnly asks for the node's directed offline loads alone (its voxel replica is behind).
-    private sealed record RecoveryRequest(
-        string Node,
-        long Epoch,
-        ulong[] Partitions,
-        bool DirectedOnly = false
-    );
 
     private sealed record NodeSlotRequest(
         string SlotKey,
@@ -12427,4 +11539,24 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             : session.AccessLobby,
                 }
             );
+}
+
+internal sealed partial class DirectGateway
+{
+    /// <summary>SE-1706: GET /registry/voxel-resets, the newest reset per voxel storage the World Authority posted.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _voxelResets =
+        new(StringComparer.Ordinal);
+
+    /// <summary>A number from the handover-config document the nodes read, else <paramref name="fallback"/>.</summary>
+    private double HandoverSetting(string key, double fallback) =>
+        _registry != null
+        && _registry.HandoverConfig().Values.TryGetValue(key, out string? value)
+        && double.TryParse(
+            value,
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out double parsed
+        )
+            ? parsed
+            : fallback;
 }

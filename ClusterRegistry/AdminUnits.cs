@@ -174,6 +174,9 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary><c>GET /admin/v1/units/at</c>: the unit whose sphere holds the point, else the nearest one.</summary>
+    /// <summary>The largest coordinate magnitude a position query takes.</summary>
+    internal const double MaxCoordinate = 1e12;
+
     internal Admin.UnitAtPosition AdminUnitAt(double x, double y, double z)
     {
         GatewayRegistry registry = _registry!;
@@ -267,10 +270,10 @@ internal sealed partial class DirectGateway
                     System.Globalization.CultureInfo.InvariantCulture,
                     out double value
                 )
-                && Math.Abs(value) <= PartitionAt.MaxCoordinate
+                && Math.Abs(value) <= MaxCoordinate
                     ? value
                     : throw new ArgumentException(
-                        $"Query parameter '{key}' must be a number of magnitude at most {PartitionAt.MaxCoordinate:0e0}"
+                        $"Query parameter '{key}' must be a number of magnitude at most {MaxCoordinate:0e0}"
                     );
             WriteAdminEnvelope(
                 context,

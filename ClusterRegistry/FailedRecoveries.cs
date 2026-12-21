@@ -54,15 +54,6 @@ internal sealed partial class GatewayRegistry
         );
     }
 
-    /// <summary>Whether no node may be handed the partition for recovery now: it is in its failure backoff, or a live node
-    /// has quarantined it. Caller holds _lock.</summary>
-    private bool RecoveryHeldBack(ulong partition, DateTimeOffset now) =>
-        _failedRecoveries.TryGetValue(partition, out var failed) && now < failed.RetryAt
-        || _state.Nodes.Values.Any(node =>
-            node.State is NodeState.Active or NodeState.Closed
-            && node.Quarantined.Contains(partition)
-        );
-
     /// <summary>Test seam: failed recovery loads in a row of the partition (0 = none).</summary>
     internal int FailedRecoveriesForTest(ulong partition)
     {

@@ -33,6 +33,15 @@ internal sealed partial class DirectGateway
         _unitControlThread.Start();
     }
 
+    /// <summary>The newest complete pass of node load reports (GET /cluster/partitions: the node's load, sim speed and
+    /// the units' measured cost), for the managed roll's sim speed gate. Null before the first complete pass.</summary>
+    private sealed record NodeReportPass(
+        DateTime At,
+        (string Node, PartitionReport Report)[] Reports
+    );
+
+    private volatile NodeReportPass? _lastNodeReports;
+
     private void UnitControlLoop()
     {
         while (_running)
@@ -64,6 +73,11 @@ internal sealed partial class DirectGateway
             silent
         );
         string? missing = MissingReportPause([.. silent.Select(x => x.Node.Node)]);
+        if (missing == null)
+            _lastNodeReports = new(
+                DateTime.UtcNow,
+                [.. reports.Select(x => (x.Node.Node, x.Report))]
+            );
         ReconnectSessionsAwayFromCharacter(served);
         if (registry.MaintenanceId != null)
             return;
