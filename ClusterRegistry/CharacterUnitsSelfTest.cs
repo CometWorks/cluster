@@ -249,6 +249,22 @@ internal static partial class SelfTest
         );
         UnitAssert(RouteNode(bounce) == "one", "the pilot's route follows the carrier back");
 
+        using var failed = new UnitBed();
+        failed.Pass(TimeSpan.FromSeconds(1));
+        long epoch = failed.Registry.GrantUnit(TestUnit, "two");
+        var transit = Body(failed.NowMs, carrier: TestUnit, transit: true);
+        Report(failed, "one", transit);
+        failed.Beat("two", UnitReportOf(UnitReport.Sim, epoch));
+        failed.Pass(TimeSpan.FromSeconds(1));
+        failed.Registry.SettleCarrierFollow(CharacterClient, TestUnit, epoch - 1, "one", "two");
+        UnitAssert(Holds(failed), "a different grant must not release the join");
+        failed.Registry.SettleCarrierFollow(CharacterClient, TestUnit, epoch, "one", "two");
+        Report(failed, "one", transit);
+        UnitAssert(
+            RouteNode(failed) == "two",
+            "a refused adoption leaves the join on the carrier owner even without a pilot report"
+        );
+
         // A send of a body alone: the guard holds off while it runs.
         using var send = new UnitBed();
         send.Pass(TimeSpan.FromSeconds(1));
