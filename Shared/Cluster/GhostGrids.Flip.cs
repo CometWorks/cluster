@@ -612,7 +612,7 @@ internal static partial class GhostGrids
         if (live)
         {
             Log("unit " + unit + " is owned elsewhere: its grids here close");
-            CloseNow(UnitGrids(unit));
+            CloseWithPilots(UnitGrids(unit));
             UnitService.SetUnitGrids(unit, Array.Empty<long>());
         }
     }
@@ -1073,6 +1073,24 @@ internal static partial class GhostGrids
     }
 
     private static void CloseNow(IEnumerable<MyCubeGrid> grids) => CloseNow(grids.Cast<MyEntity>());
+
+    /// <summary>
+    /// Game thread: closes a unit's <paramref name="grids"/> whose state went into a save or to another node, with the
+    /// bodies seated in them. A server's cockpit that closes with its pilot ejects the pilot into the world
+    /// (<c>MyCockpit.Closing</c> → <c>RemovePilot</c>): the body stayed behind as a lone body while the save still had
+    /// it seated, and the two copies took turns in the Registry's row once the unit loaded elsewhere. Each pilot closes
+    /// first, which empties its seat.
+    /// </summary>
+    private static void CloseWithPilots(List<MyCubeGrid> grids) =>
+        CloseNow(
+            grids
+                .SelectMany(grid => grid.GetFatBlocks<MyShipController>())
+                .Select(seat => seat.Pilot)
+                .Where(pilot => pilot is { MarkedForClose: false })
+                .Cast<MyEntity>()
+                .Concat(grids)
+                .ToList()
+        );
 
     internal static object FlipStatus(bool reset)
     {

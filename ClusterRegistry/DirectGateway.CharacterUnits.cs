@@ -516,6 +516,8 @@ internal sealed partial class DirectGateway
         {
             foreach (CharacterLoad load in _registry.CharacterLoadsDue())
                 _ = LoadSavedBody(load);
+            foreach (CharacterDuplicate duplicate in _registry.CharacterDuplicatesDue())
+                _ = CloseDuplicate(duplicate);
             foreach (
                 (
                     ulong client,
@@ -563,6 +565,29 @@ internal sealed partial class DirectGateway
     }
 
     private readonly ConcurrentDictionary<ulong, DateTimeOffset> _characterAwaySince = new();
+
+    /// <summary>Has a node close its second living copy of a body, without saving it (GatewayRegistry.DuplicateIgnored).</summary>
+    private async Task CloseDuplicate(CharacterDuplicate duplicate)
+    {
+        try
+        {
+            JsonElement closed = await PostNode(
+                ControlNode(_registry!, duplicate.Close),
+                $"character-close?client={duplicate.Client}&character={duplicate.Character}",
+                null
+            );
+            Console.WriteLine(
+                $"Character of client {duplicate.Client}: close of the copy on {duplicate.Close}: {closed}"
+            );
+            _registry!.CharacterDuplicateClosed(duplicate.Client);
+        }
+        catch (Exception error)
+        {
+            Console.WriteLine(
+                $"Character of client {duplicate.Client}: close of the copy on {duplicate.Close} failed: {error.Message}"
+            );
+        }
+    }
 
     /// <summary>Brings a body alone whose node was lost back from its save (GatewayRegistry.LoadSavedBody).</summary>
     private async Task LoadSavedBody(CharacterLoad load)

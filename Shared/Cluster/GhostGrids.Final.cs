@@ -154,7 +154,7 @@ internal static partial class GhostGrids
             if (builders.Length == 0)
                 continue;
             MyObjectBuilder_EntityBase[] loose = CaptureLoose(unit);
-            CloseNow(grids);
+            CloseWithPilots(grids);
             CloseLoose(unit);
             UnitService.SetUnitGrids(unit, Array.Empty<long>());
             FinalSaves[unit] = new FinalSave
