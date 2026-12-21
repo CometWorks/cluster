@@ -3,7 +3,7 @@
 import json
 from uuid import UUID
 
-from cluster import ClusterHttpError, wait_until
+from cluster import wait_until
 from scenarios_blocks import _identity
 import scenarios_contracts
 from scenarios_contracts import (
@@ -21,32 +21,27 @@ from scenarios_contracts import (
     _restart,
 )
 from scenarios_recovery import RECOVERY_TIMEOUT, _nodes
-from scenarios_saves import _newest
 from scenarios_wa_ops import _require
 
 
-def _capture(bench, origin, partition):
-    def sequence():
-        return ((_newest(bench, partition) or {}).get("SaveId") or {}).get(
-            "Sequence", 0
+def _capture(bench, origin, unit):
+    """Waits for two new auto-saves of the unit `origin` simulates. Units save on their own every
+    unit.saveSeconds when they changed, or once their last save is unit.saveMaxSeconds old, so the
+    scenario sets both low. The first new save may have been taken before the call; the second
+    one holds what the unit had by then."""
+
+    def stamp():
+        return (
+            bench.cluster.get(f"/registry/unit-copies/stamp?unit={unit}").get("stamp")
+            or 0
         )
 
-    def queue():
-        try:
-            bench.cluster.node(origin, f"/save-capture?partition={partition}", "POST")
-            return True
-        except ClusterHttpError as error:
-            if error.status == 409:
-                return False
-            raise
-
-    # The next registered save could already be in flight when the observation was made.
-    # The following one must contain a capture from after that observation.
     for _ in range(2):
-        before = sequence()
-        wait_until(queue, RECOVERY_TIMEOUT, f"queue a save of {partition}")
+        before = stamp()
         wait_until(
-            lambda: sequence() > before, RECOVERY_TIMEOUT, f"new save of {partition}"
+            lambda: stamp() > before,
+            RECOVERY_TIMEOUT,
+            f"a new save of unit {unit} from {origin}",
         )
 
 
