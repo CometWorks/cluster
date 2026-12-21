@@ -795,8 +795,13 @@ def wait_up(bench, name: str) -> None:
 def case_kill_presync(bench, case: Case) -> None:
     case.grant()
     before = last_runs(bench, N1, case.grid)
-    # One auto-save interval later the Registry holds a state at least this new.
-    time.sleep(2.5)
+    sampled_at = time.time()
+    wait_until(
+        lambda: saved_after(admin_unit(bench, case.grid).get("save"), sampled_at),
+        30,
+        "kill-presync: the Registry holds a save newer than the sampled run count",
+        interval=0.25,
+    )
     restart(bench, N1)
     # The shadow's query and the lease race: the probe binds node-2 to "not started" while node-1's lease lasts, and
     # the lost owner's unit then goes to the least loaded node; once the lease is over the grant's target takes it.
