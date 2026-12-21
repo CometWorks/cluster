@@ -2,7 +2,7 @@
 
 SE-2849, the prototype of SE-2837's unit ownership. A ghost is a copy of a grid that another node simulates. The node
 that shows the ghost never simulates it: it builds the grid from the source's builder, keeps its physics out of Havok,
-gives neither the grid nor its blocks any updates, never saves it and never counts it as a partition member. Each frame
+gives neither the grid nor its blocks any updates and never saves it. Each frame
 it puts the ghost where the source's last movement record says the grid is now, and the game's replication shows the
 ghost to that node's clients like any other grid.
 
@@ -11,7 +11,7 @@ flip are below; the GhostFlip model (`Models/GhostFlip`) holds their requirement
 
 ## Unit ownership
 
-A unit is a connected grid group, the thing one node simulates once units take the place of partitions. The Registry
+A unit is a connected grid group, the thing one node simulates. The cluster runs on units only (see "Units only"). The Registry
 keeps an owner row per unit (`ClusterRegistry/UnitOwnership.cs`, SE-2850): the owner and its unit epoch, the owner
 before the last flip, and at most one pending grant to a target node. It talks to the nodes only in the heartbeat. A
 node reports each unit it holds anything of (its role and epoch, the decisions it has handled, a query, a grant it
@@ -136,11 +136,6 @@ Registry names the target as the unit's owner, the Gateway takes the client's vi
 session and has the target adopt the client, and lets the source drop what it kept (`/cluster/character-drop`). A
 logged-off player's body moves the same way, without the switch. If the source resumes the unit instead, the follow
 ends and the source keeps the body. The CharacterUnits model checks these rules (`Models/CharacterUnits`).
-
-**Partitions.** A unit's grids leave the partitions: the census skips them (`UnitService.IsUnitGrid`), so partition
-saves, handover captures and offline unloads don't hold them. A partition whose last member became a unit grid is
-released like one whose last member was destroyed: an empty Final, then the Registry reaps the row. A recovery
-therefore can't load the grid again next to the unit.
 
 ### Keeping the entity
 
@@ -269,24 +264,24 @@ Placement unloads it (`POST /registry/units/unload?unit=`) and loads it again on
 4. The parked owner drops its copy once it hears that no node owns the unit. A lost parked owner's unit is reassigned
    like any other (it never went offline), and resumes from the parked save.
 5. A load names a node at a new epoch. The node resumes the unit from the auto-save and credits the offline interval
-   with the saved profiles, as an offline partition's wake does.
+   with the saved profiles (the offline compensation model, `Shared/Cluster/Offline`).
 
 A later save of the unit carries no profiles, so the credit applies only to the interval since the park.
 
 The world export (`POST /admin/v1/world-exports`) writes every unit's auto-save from the Registry to a folder beside
 its staging folder and passes it to `MagnetarWorld to-vanilla --units` (SE-2941). The unit grids go into the world
-first, so they win over a stale copy in a partition save. That includes units that are online: the export takes the
-Registry's newest auto-save, not the owner's live state.
+first, so they win over a stale copy left in an old save file. That includes units that are online: the export takes
+the Registry's newest auto-save, not the owner's live state.
 
 ## Units in the cluster services
 
-The services that learned about grids from partitions and offline partitions see units too (SE-2941):
+The cluster services see units (SE-2941):
 
 - Ledgers of offline units. Every 5 s the owner captures, per unit it simulates, the block-limit usage per builder,
   the safe zones that are on, the antenna proxies and the grid spheres (`OfflineUnitService`), and reports them to the
   Registry (`POST /registry/unit-ledgers?node=`) when they change: at once for a new shape, at most once a minute for
   a move. The Registry keeps the ledger of a unit with its row and drops it with the row. The World Authority polls
-  `GET /registry/unit-ledgers`, which lists the offline units only, and adds them where it adds offline partitions:
+  `GET /registry/unit-ledgers`, which lists the offline units only, and adds them to
   the PCU and block limits, the safe zone ledger, the antenna graph (origin `unit:ID`) and the jump obstacles. A laser
   call-up or a remote pull that reaches an offline unit loads it on the caller's node
   (`POST /registry/units/load`).
@@ -297,18 +292,19 @@ The services that learned about grids from partitions and offline partitions see
   simulating node runs them. When a flip keeps the entity, the new owner adopts the offers from the newest state the
   shadow got, and the old owner writes its offers back into the block and lets them go.
 - Ship storage refuses to store a ghost or shadow, and its sweep of stored ships leaves copies to the unit's owner.
-- Voxel reset and `partitionAt`. Units are occupants: an online unit at its owner's newest reported place, an offline
-  one at its parked sphere, each grown by `unit.looseMeters` for the floating objects and bags the unit adopts, and
-  a 10 m sphere at each of its far riders (`/registry/units/riders`). A unit with no known place makes the occupancy incomplete, so the reset waits. `partitionAt`
-  answers a position in an online unit with its owner node and no partition.
+- Voxel reset and `partitionAt` (the route keeps its name). Units are occupants: an online unit at its owner's newest
+  reported place, an offline one at its parked sphere, each grown by `unit.looseMeters` for the floating objects and bags the unit adopts, and
+  a 10 m sphere at each of its far riders (`/registry/units/riders`). A unit with no known place makes the occupancy
+  incomplete, so the reset waits. `partitionAt` answers a position within the sync distance of a unit with the unit and
+  its owner node; its `partition` is always null.
 - Cleaners. The wreckage cleaner, the bot ship cleaner, the unvisited NPC sweeper and the drop container removal act on
   a group only when one holder owns it here. A unit this node simulates, outside a flip, is such a holder
   (`UnitHolders`), so wrecks, idle bot ships, unvisited NPC grids and expired drops that are units get removed by their
   owner node.
 - Remote pull and remote use. A pull of a unit grid summons the unit to the puller's node
-  (`POST /registry/units/summon`) instead of a partition handover. While a client uses a unit from afar (a remote
-  control, a pinned terminal or camera, its body elsewhere), the node summons the unit to itself again, so placement
-  doesn't unload or move it, as a partition in use is kept online by its report.
+  (`POST /registry/units/summon`). While a client uses a unit from afar (a remote control, a pinned terminal or
+  camera, its body elsewhere), the node summons the unit to itself again, so placement doesn't unload or move it.
+
 ### Save durability
 
 A unit's auto-save is committed to `registry.db` before the owner's post is answered, every host keeps copies of every unit's save
@@ -317,19 +313,15 @@ A unit's auto-save is committed to `registry.db` before the owner's post is answ
 
 ## Respawning in a unit
 
-A unit's grids are in no partition, so the partitions' respawn lists never had their medical rooms and survival kits
-(SE-2911). A respawn at one of them waited on the respawn screen until the node gave up after 5 minutes, silently. A
-converted world was worse: its offline partitions still listed the rooms that had moved into units, and a respawn there
-loaded a partition that no longer held the room.
+The medical rooms and survival kits of units are listed through the Registry (SE-2911):
 
 - The node that simulates a unit reports the unit's respawn points to the Registry
   (`POST /registry/units/respawns?node=`) when they change, and a change of only positions and oxygen levels at most
   once a minute. The Registry keeps them on the unit row, from the owner only, and an offline unit keeps the points
-  its owner last reported. The converter seeds them: the points the offline partition captured, else one per medical
-  room or survival kit in the save, counted as working.
-- The World Authority reads every unit's points (`GET /registry/units/respawns`) every 5 s and lists them with the
-  offline partitions' points, origin `unit:ID`. A registry in unit format 1 drops an offline partition's points whose
-  grid is no longer a member, so an already converted world stops listing moved rooms.
+  its owner last reported. The converter seeds them: the points the old offline partition captured, else one per
+  medical room or survival kit in the save, counted as working.
+- The World Authority reads every unit's points (`GET /registry/units/respawns`) every 5 s and lists them, origin
+  `unit:ID`.
 - A node leaves a room on a ghost, a shadow or a unit stopped there out of its own list; the World Authority's list has
   it.
 - A respawn the World Authority places in `unit:ID` respawns at once when the player's node simulates the unit.
@@ -343,7 +335,7 @@ loaded a partition that no longer held the room.
 
 ## Characters
 
-A player's character is a unit of its own (SE-2940): the client goes where its body is, not where a partition is.
+A player's character is a unit of its own (SE-2940): the client goes where its body is.
 
 - Every regular node reports the bodies it holds once a second in its heartbeat (`Characters`): online players,
   logged-off bodies, pilots of its grids, and bodies it sent away at T. A report names the unit the body sits in or
@@ -356,8 +348,7 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   player died on. It waits while the body moves with its carrier, until a report newer than the client's last log-off
   has come in (10 s at most), and while the body's node is lost (`character.lostNodeSeconds`, 120 s). A body aboard
   an offline unit loads the unit for the join, on the node it was on if that node serves.
-- No partition holds a character (`PartitionManager.IsMember`). A body aboard a unit lives in the unit's save. A body
-  alone has a save of its own in the Registry (`CharacterSaves`): its node sends the character's builder with its
+- A body aboard a unit lives in the unit's save. A body alone has a save of its own in the Registry (`CharacterSaves`): its node sends the character's builder with its
   report every `unit.saveSeconds` (120 s), online or not, and at once when the body steps off a unit or its player
   logs off or on; a death drops it. A node loss costs a body alone at most that interval of what it did, inventory
   included, the same as a unit's grids. The save is the character's builder XML in base64, a few KB for an empty
@@ -383,16 +374,16 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   so it doesn't hop back and forth between two near units. Once aboard, the body rides the unit's flips. A hop gives
   way when its body sits down (the flip takes it), dies, or the target is lost: the source keeps the body.
 - A connected session that stays on another node than its body for `SessionAwayGrace` is reconnected, which routes
-  it to the body. A client without a row still goes by its partition.
+  it to the body. A client without a row goes to the default backend.
 - The spawn, encounter and drop directors resolve a player's node through `GET /registry/client-routes`, so they
   follow the row too.
-- A respawn screen's preview of a medical room in a unit summons the unit to the player's node instead of switching
-  the client by partition (SE-2936: the switch named the unit id as a partition, which the Gateway refused).
+- A respawn screen's preview of a medical room in a unit summons the unit to the player's node (SE-2936).
 
 ## Placement
 
-With `unit.placement` on, the Gateway places units on every automatic balance pass (SE-2881,
-`ClusterRegistry/UnitPlacement.cs`). Players are the online characters the nodes report (SE-2940, see "Characters");
+The Gateway places units once a second, in its unit control loop (SE-2881, `ClusterRegistry/UnitPlacement.cs`,
+`DirectGateway.UnitControl.cs`). `unit.placement` is on by default; `false` stops it, for a test that places units by
+hand. Players are the online characters the nodes report (SE-2940, see "Characters");
 each unit's owner reports where the unit is, once a second in its heartbeat.
 
 - Of the players within `unit.wakeMeters`, a unit belongs to the one with the shortest time to contact: the gap over
@@ -407,9 +398,8 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
 - A unit with a player seated in it is granted like any other, and the player goes with it. One with only a
   logged-off player's body aboard unloads, the body with it.
 - A fast player counts for none of these until it slows down (SE-2899): one moving at `unit.fastMps` (500 m/s) or
-  more, on foot or riding (a seated or standing player moves with its ship). Until SE-2913 this used the
-  partitions' `fast.enterMps`, so a ship at 360 m/s past a station pulled none of the units it could hit. A ship in a trade lane so wakes no
-  unit along its way and pulls none to its node.
+  more, on foot or riding (a seated or standing player moves with its ship). A ship in a trade lane so wakes no unit
+  along its way and pulls none to its node.
 
 Placement sends units away from an overloaded player's node (SE-2913, SE-2917, `unit.spread`). Only a unit the
 player may reach soon has to be on the player's node: one within the player's near range, `unit.nearMeters` or the
@@ -419,8 +409,8 @@ the receiving node. On the test cluster a shadow state took 25 to 46 ms of the r
 start 9 to 24 ms (0.3.97, `/cluster/unit-flips` and `/cluster/ghosts`), about 150 ms per move. So a unit moves away
 only when all of these hold:
 
-- the player's node is over its load budget, `unit.nodeLoadUs` (600 000 us/s): the sum of its partitions' measured sim
-  load, units included. On the test cluster the player's node held sim speed 1.0 up to about 600 000 us/s, and below
+- the player's node is over its load budget, `unit.nodeLoadUs` (600 000 us/s): its units' measured sim load
+  (`unitsLoadUs` in the node's load report). On the test cluster the player's node held sim speed 1.0 up to about 600 000 us/s, and below
   0.9 a fifth of the time above it;
 - the unit has stayed beyond the near range for `unit.spreadSeconds`;
 - a node takes it and stays at 85% of the budget or under;
@@ -434,12 +424,11 @@ player comes within the near range, then flips to the player's node, whatever th
 be simulated there.
 
 Placement is paced (SE-2913). Each node has at most `unit.maxPendingMoves` grants in flight and takes as many loads
-per pass, the units nearest to a player first. A rotation that moved a player's partition once granted all 214 units
-around it in one pass; the shadow streams and flips starved both nodes, the old node missed its lease and the world
-froze for the player. No unit goes to a retiring node. A retiring node's unit goes to the node of a player within
-`unit.wakeMeters` and unloads otherwise; one near a player of the retiring node itself waits for that player's partition
-to move. With partitions off (see "Units only") that unit goes to the node's drain receiver instead, with the player
-in it. The node closes once its units are gone, or after 5 minutes; units left on it then count as lost and the
+per pass, the units nearest to a player first. Granting all 214 units around a player in one pass once starved both
+nodes with shadow streams and flips; the old node missed its lease and the world froze for the player. No unit goes to
+a retiring node. A retiring node's unit goes to the node of a player within `unit.wakeMeters` and unloads otherwise;
+one near a player of the retiring node itself goes to the node's drain receiver (see "Drains"), with the player in
+it. The node closes once its units are gone, or after 5 minutes; units left on it then count as lost and the
 Registry reassigns them.
 
 Units that rest on each other end up on one node (SE-2943, `ClusterRegistry/UnitRestPlacement.cs`). A node joins
@@ -485,8 +474,10 @@ itself is `DirectGateway.DecideUnit`, checked by the Registry self-test section 
 ## Converting a world
 
 A world converts once, on a stopped cluster: SE-2882 wrote unit format 1 (grid groups without a pilot), SE-2944 unit
-format 2, which leaves no partition. A format 2 build converts a world in format 0 or 1. Back up the run root first;
-the conversion changes `registry.db` in place.
+format 2, which leaves no partition. This build runs only format 2, and still reads a world in format 0 or 1 to
+convert it. A registry in format 0 or 1 that still holds partition rows, partition saves or offline partitions refuses
+to start, with a message that names the three steps below; one that holds none of them (a new, empty registry) starts
+as format 2. Back up the run root first; the conversion changes `registry.db` in place.
 
 ```
 dotnet registry/ClusterRegistry.dll --convert-units plan RUN_ROOT/gateway-registry plan.json
@@ -495,9 +486,9 @@ dotnet tools/MagnetarWorld/MagnetarWorld.dll to-units plan.json out
 dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-registry out
 ```
 
-- `plan` needs a clean shutdown. It lists the current save of every partition (the shutdown's manifest and the offline
-  partitions' Finals). When the registry already has units (format 1, or units made at runtime) it also writes their
-  auto-saves to `plan.json.units.jsonl`, next to the plan.
+- `plan` needs a clean shutdown. It lists the current save of every partition of the old world (the shutdown's
+  manifest and the offline partitions' Finals). When the registry already has units (format 1, or units made at
+  runtime) it also writes their auto-saves to `plan.json.units.jsonl`, next to the plan.
 - `to-units` reads each save (checking its checksum against the catalogue) and splits it into physical groups
   (mechanical, connector and landing gear links). Every group with a grid becomes a unit, seated pilots included: a
   pilot, also in a cryo chamber or a bed, stays in its cockpit's builder. The unit id is the group's lowest grid id.
@@ -537,14 +528,12 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
   Registry already saved; they take the same rule, and one standing on a unit goes into it. A body only a format 1
   unit's save holds keeps its row. A client whose body is in no save gets no row, so its client joins as before (the node restores a
   parked body, or the player respawns). Then it removes every partition: the rows go, every catalogued partition save
-  moves to the archive with a stamp (as retention archives a retired partition's; the files stay), and the offline
-  rows, the client routes and the shutdown manifests' entries are cleared, so the next start is warm with no partition
-  to load. The character homes go too: each names the partition its body was in, and a home left behind sent its
-  client's join looking for a partition no one owns. A unit's respawn points name the unit, not the partition they
-  were captured in. It turns `unit.placement` on and `partitions.enabled` off (see "Units only"), and stamps the registry unit
-  format 2. The world folder's `catalog-seed.json` stays: the converter only sees the Registry and the saves, and a
-  node with partitions off skips the seed. A registry in a newer format than the
-  build knows is refused at start, and a format 2 one isn't converted again: on it, the
+  moves to the archive with a stamp (the files stay on disk; nothing deletes them), and the offline rows, the client
+  routes and the shutdown manifests' entries are cleared, so the next start is warm with no partition to load. The
+  character homes go too: each names the partition its body was in. A unit's respawn points name the unit, not the
+  partition they were captured in. It turns `unit.placement` on and stamps the registry unit format 2. The world
+  folder's `catalog-seed.json` stays; no node reads it. A registry in a newer format than the build knows is refused
+  at start, and a format 2 one isn't converted again: on it, the
   plan answers "already converted: nothing to do" with a plan of no saves, to-units passes that on and apply of its
   output changes nothing, so a deploy hook can run the three steps on every update. Apply of any other output to it is
   refused. A plan that fails prints its reason and writes it into the plan file's `problems`.
@@ -558,15 +547,36 @@ removes parked bodies, or the home's partition was retired). By grid boxes, a lo
 neighbor (2 units have one). All 4220 unit rows got their grid boxes (3984 at rest, 940 static). Plan, to-units and
 apply took 17, 51 and 29 seconds; to-units peaked at 3.7 GB and `registry.db` grew from 1.3 to 1.9 GB.
 
+### A fresh world
+
+A new world starts on units too (SE-2946). `MagnetarWorld to-split VANILLA SPLIT` writes the split world and, in
+`SPLIT/units-seed/`, its units in the layout `to-units` writes: it runs `to-units --split SPLIT SPLIT/units-seed`,
+which takes the plan from the split's own seed (`catalog-seed.json` and its saves) instead of a Registry plan, and
+keeps every body alone that has an identity, since no client has a home yet. Then
+
+```
+dotnet registry/ClusterRegistry.dll --convert-units apply --fresh REGISTRY_DIR SPLIT/units-seed
+```
+
+creates the registry of the new cluster through the same steps as `apply`, in unit format 2 with `unit.placement` on.
+It refuses a registry that holds anything and writes no wall-clock time, so the same seed gives the same
+`registry.db`. The cluster CLI's `fresh` (`Cli/cluster.py` `seed_registry`, see ClusterCLI.md) and the managed
+deployment's world conversion (`Cli/managed_deployment.py` `fresh_registry`, see ManagedDeployment.md) run it before
+the Gateway first starts. A split made by a build from before SE-2946 has no `units-seed/`, and both refuse it.
+
+Rig: `Test/units_fresh_world_scenario.py` (P2-UNIT-FRESH) starts the example world fresh, has a client paste a grid,
+checks that it becomes a unit, then stops the cluster cleanly and starts it again: the start is warm and the grid is
+back on one node, in its unit.
+
 ## Every grid a unit
 
 With `unit.lifecycle` on (SE-2939) a node gives every grid that appears on it a unit, whatever made the grid: built,
 pasted, a projection welded, split off, an NPC or encounter spawn, a drop container, a respawn pod, a ship taken from
-storage. The lobby station is the exception: it stays its partition's grid, because the lobby's anchor save
-and readiness are the partition's. `Models/GhostFlip/UnitLifecycle.tla` checks the rules below (README, "UnitLifecycle").
+storage. A lobby station the node creates is the exception: the node adds it outside the units
+(`GhostGrids.AddOutsideUnits`), and with no partition to hold it, it stays pending. The lobby station on units: SE-2945.
+`Models/GhostFlip/UnitLifecycle.tla` checks the rules below (README, "UnitLifecycle").
 
-1. A grid added to the scene that is no ghost, no unit's grid and no partition's member is marked new. No partition
-   counts it from then on. Grids a node builds from a unit's copy (resume, flip start, thaw) are not new.
+1. A grid added to the scene that is no ghost and no unit's grid is marked new. Grids a node builds from a unit's copy (resume, flip start, thaw) are not new.
 2. Once every `unit.lifecycleMs` the node's unit pass looks at the grids of the units it holds (owned at the row's
    epoch, simulated, no flip or park on the way), the new grids, and everything docked to them. Each connected group
    (`MyCubeGridGroups.Static.Physical`) belongs to the unit whose root grid is in it. When there are several, the
@@ -578,7 +588,7 @@ and readiness are the partition's. `Models/GhostFlip/UnitLifecycle.tla` checks t
    both are at rest (under `unit.restSpeedCms`) and their boxes are within `unit.restJoinMeters`. Grids already in
    one unit stay linked within `unit.restLeaveMeters`, so a ship lifting off or a rover rolling across the pad
    doesn't flap, and a unit loaded from its save stays whole. A grid passing by without stopping never joins. A
-   partition's grid nearby is left out.
+   grid kept outside the units nearby (the lobby station) is left out.
 3. The pass sends all of it to the Registry as one request (`POST /registry/units/regroup`), with the auto-save of
    every unit it creates or changes, taken on the game thread. The Registry applies the whole request or none of it.
    It refuses a part whose row is not the node's at that epoch, is offline, or has a grant or probe pending. A
@@ -611,8 +621,7 @@ Rules the model found:
 - Splitting a unit and saving the new unit later loses a grid, or duplicates it, if the node crashes in between.
   That's why the saves travel with the regroup.
 
-Loose entities count in no partition either, and nothing about them needs a partition (`UnitRegroupPlanner.Ride`).
-Each pass, the nearest unit the node simulates adopts:
+Loose entities ride units (`UnitRegroupPlanner.Ride`). Each pass, the nearest unit the node simulates adopts:
 
 - every floating object and inventory bag within `unit.looseMeters` of the unit's sphere;
 - beyond that, bags (a dead player's items) at any distance. These are the unit's far riders.
@@ -629,32 +638,24 @@ same rule as SE-2940's `CharacterUnits.CarrierOf`. A flip takes exactly those bo
 unit as their carrier. Any other body is a body alone with its own save
 ([SE-2940](https://tasks.cometworks.se/tasks/SE-2940)). A seated pilot is in its cockpit's builder already.
 
-A unit built from a copy (its auto-save, or the stopped or parked state) gets the clean-ups of a partition recovery:
-it waits for the voxel fence around its saved grids (`voxel.fenceSeconds` at most); a pilot whose body is already on
+A unit built from a copy (its auto-save, or the stopped or parked state) gets these clean-ups: it waits for the voxel fence around its saved grids (`voxel.fenceSeconds` at most); a pilot whose body is already on
 the node leaves the seat (a logged-off pilot has no live body and stays seated); a seat's stray character goes; and a grid that is now counted in another unit on the node
 is left out.
 
-Placement reads the load of a node's units: the partition report carries `unitsLoadUs`, and each unit grid gets the
-per-grid cost (`MemberCostUs`) that a partition's member gets. Before this a units-only node reported no load.
+Placement reads the load of a node's units: the node's load report (`GET /cluster/partitions`, the name kept for
+older Registries) carries `unitsLoadUs`, and each unit grid gets its per-grid cost (`MemberCostUs`).
 
 ## Units only
 
-`partitions.enabled` (SE-2943, default `true` until SE-2946 deletes the partition code) switches partitions off. A
-world converted to unit format 2 starts with it `false` (see "Converting a world"). With it off:
+The cluster runs on units only (SE-2946). A grid is a unit's, a character is a character unit, and the Registry keeps
+no partition: no partition ownership, saves, handovers, splits and merges, offline partitions or partition balancer.
+The Gateway's unit control loop runs every second (`DirectGateway.UnitControl.cs`): it reads the nodes' load reports,
+drains retiring nodes, places units, then runs the region tier. A new world starts on units (see "A fresh world"),
+and an old one is converted once (see "Converting a world"). The partition runtime knobs are retired: an update that
+still sets one is applied without it (`ClusterConfig.Retired`).
 
-- The Registry refuses every partition write with a 409 and an error line: claims, id allocation, saves, handovers,
-  offline partitions (take offline, load). Recovery claims come back empty. A node that still reports a partition with
-  members gets an error line once per partition. Each line starts with `PARTITIONS OFF:`, and the Registry counts them.
-- The invariant audit reports every partition row and every reported partition as `partitions-off`.
-- The nodes refuse the same work on their side, with `[ClusterPlugin] PARTITIONS OFF: refused ...`: no census, no
-  allocator, no claims or recovery claims, no partition saves or offline loads, and a 409 on the capture, snapshot,
-  presync, import, commit, save-capture, restore-partition and quarantine-repair routes. Drain and Empty work without
-  partitions.
-- The Gateway's automatic pass (balancer, split and merge, offline loads) stops. A unit control loop runs every second
-  instead (`DirectGateway.UnitControl.cs`): scale-in, placement, then the region tier.
-
-So the log of a units-only run has no `PARTITIONS OFF` line; any one of them is a defect. The lobby station is still a
-partition grid: one created with partitions off stays pending.
+During a rolling update the Gateway swaps first, so a new Registry answers older nodes' partition routes with empty
+answers (GatewayAPI.md, "Kept for nodes before SE-2946").
 
 ### Drains
 
@@ -668,12 +669,16 @@ for 120 s keeps it too, or drops it when it was already released. Nothing is pin
 
 ### Region tier
 
-A player's units and body move to the player's region by the rule partitions used (see `GlobalLoadBalancing.md`): a
-region's want is its players through the region's relay plus 0.5 x the owners' share of the group's PCU, with
-hysteresis 0.5, a 120 s confirm and a 600 s dwell (`CostModel.Deployed()`). A group is a carrier unit with the
-characters aboard it, or one body alone. The pass moves at most one group per region pair, and never one on a
-retiring or held node, in a flip, unloading or offline. Bots don't count. It pauses with the partition tier's pauses
-(link loss, a missing report, a rotation, a scale-in, the network window). Otherwise unit spread stays inside a region.
+A player's units and body move to the player's region (`DirectGateway.UnitRegions.cs`, `RegionAffinity.cs`). A group
+is a carrier unit with the characters aboard it, or one body alone. A region's want is the group's players who come in
+through the region's relay plus 0.5 x the PCU share of the carrier's builders whose home region it is. A player's home
+region is where the player played the most minutes, with a 14-day half-life, kept in `player-regions.json` beside the
+registry. A group moves when its preferred region beats its current one by 0.5 (hysteresis), has done so for 120 s
+without a break, and none of its players or its carrier changed region in the last 600 s (`CostModel.Deployed()`). It
+goes to the serving, non-retiring node of that region with the fewest units: a carrier by a grant, a body alone by a
+send. The pass moves at most one group per region pair, and never one on a retiring or held node, in a flip,
+unloading or offline. Bots don't count. It pauses during a link loss, a missing node report, a rotation, a scale-in
+drain and the network window, and while automatic moves are suspended. Otherwise unit spread stays inside a region.
 
 ### Node loss and link loss
 
@@ -693,7 +698,8 @@ Self-tests: `unit-control-switch`, `unit-control-reassign`, `unit-control-closed
 
 ## Configuration
 
-Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`:
+Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store keeps its old name), defaults in
+`ClusterConfig.cs`. The partition knobs are retired: an update that still sets one is accepted and the key ignored.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -722,7 +728,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `flip.attempts` | 3 | announcements before the owner gives the grant back |
 | `flip.queryMs` | 5000 | a frozen unit's nodes ask the Registry after this long |
 | `flip.auto` | false | flip every granted unit once its shadow holds a state (benches) |
-| `unit.placement` | false | the Gateway places units (see "Placement"); the owners flip what it grants |
+| `unit.placement` | true | the Gateway places units (see "Placement"); the owners flip what it grants; `false` for tests that place units by hand |
 | `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
 | `unit.maxPendingMoves` | 8 | placement's grants in flight to one node, and loads on one node per pass, at most |
@@ -740,7 +746,6 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `respawns.refusalGraceSeconds` | 20 | a respawn the World Authority keeps refusing is given up after this |
 | `unit.lifecycle` | true | every grid is a unit (see "Every grid a unit") |
 | `unit.lifecycleMs` | 1000 | the unit pass runs this often |
-| `partitions.enabled` | true | partitions on; off runs the cluster on units alone (see "Units only") |
 | `unit.regroupHoldMs` | 0 | test seam (SE-2942): the node applies a regroup the Registry took this much later, so a rig can stop the cluster in between |
 | `unit.restJoinMeters` | 1 | grids at rest whose boxes are this close are one unit, lock or no lock |
 | `unit.restLeaveMeters` | 5 | grids of one unit stay one unit until their boxes are this far apart |
@@ -839,14 +844,11 @@ The last three have no option yet: they belong to the placement that asks for fl
   shadow follows them.
 - A shadow's state is applied on the game thread in one piece: 1.8 ms for the 22-block test station (P2-GHOST-SHADOW).
   Large units will need the apply spread over frames.
-- A unit grid leaves its partition when the unit is made; until the partition's next save (or its release, when the
-  grid was its last member), a crash of the owner could let a recovery load the grid from the old partition save.
-  The world export is safe from that: it writes unit grids first and leaves the partition copies out.
 - A logged-off body alone is not in the world of a node that restarts: it comes back from its save when its player
   joins.
 - Loose entities stay on the node in a flip; the target's unit pass adopts what is near it there.
 - A ship docked to the lobby station pulls the station into its unit, and the lobby's anchor checks then wait for a
-  partition that no longer holds it. Lobby anchors on units are future work.
+  partition that no longer exists. The lobby station on units: SE-2945.
 - Characters, floating objects and voxels are never ghosted.
 - Offline units keep their whole state in the Registry's store as base64; the converter's dry run
   ([SE-2883](https://tasks.cometworks.se/tasks/SE-2883)) measures what that costs for a live world.
