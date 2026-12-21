@@ -27,20 +27,10 @@ internal static partial class SelfTest
                 }
             );
             NodeRegistration one = Register(registry, "one", "ep1", Guid.NewGuid());
-            ulong partition = registry.AllocatePartitionIds(one.Node, one.Epoch, 1)[0];
-            registry.ClaimPartition(partition, one.Node, one.Epoch, 0);
-            long generation = registry
-                .Partitions()
-                .Single(x => x.Partition == partition)
-                .Generation;
             void Beat()
             {
-                registry.Heartbeat(authority.Node, authority.Epoch, []);
-                registry.Heartbeat(
-                    one.Node,
-                    one.Epoch,
-                    [new PartitionVersion(partition, generation, 0)]
-                );
+                registry.Heartbeat(authority.Node, authority.Epoch);
+                registry.Heartbeat(one.Node, one.Epoch);
             }
             Beat();
             registry.ExpireLeases();
@@ -71,7 +61,6 @@ internal static partial class SelfTest
                     .All(x => x.State == NodeState.Active)
             );
             Assert(registry.WorldAuthority() is { Node: "wa-1" });
-            Assert(registry.Partitions().Single(x => x.Partition == partition).Node == one.Node);
 
             // Control: the shield is one TTL, not immunity. The WA stops heartbeating and is Dead after its lease.
             DateTime deadline = DateTime.UtcNow + ttl * 3;
@@ -80,18 +69,14 @@ internal static partial class SelfTest
                 && DateTime.UtcNow < deadline
             )
             {
-                registry.Heartbeat(
-                    one.Node,
-                    one.Epoch,
-                    [new PartitionVersion(partition, generation, 0)]
-                );
+                registry.Heartbeat(one.Node, one.Epoch);
                 Thread.Sleep(200);
             }
             stop.Cancel();
             sweeper.Join();
             Assert(registry.Nodes().Single(x => x.Node == "wa-1").State == NodeState.Dead);
             Assert(registry.Nodes().Single(x => x.Node == "one").State == NodeState.Active);
-            AssertConflict(() => registry.Heartbeat(authority.Node, authority.Epoch, []));
+            AssertConflict(() => registry.Heartbeat(authority.Node, authority.Epoch));
             Assert(registry.LeaseStallShields == 1);
         }
         finally

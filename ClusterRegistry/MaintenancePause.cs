@@ -38,10 +38,9 @@ internal sealed partial class GatewayRegistry
         node.SimulationProgress = now;
     }
 
-    // SE-2830: a regular node with no partition row has nothing to simulate, so the pause does not wait for it. A
-    // hot spare that a rotation restarted just before the request held every player for its world load. Such a node
-    // takes no recovery claim until it has acknowledged (ClaimRecoveries), so it cannot start simulating a partition
-    // behind the barrier.
+    // SE-2830: a regular node with nothing to simulate is not waited for: a hot spare that a rotation restarted just
+    // before the request held every player for its world load. That test read the partition rows, which are gone
+    // (SE-2946), so no regular node is waited for: the known units-only gap of counting the nodes that own units.
     internal bool AllPaused()
     {
         lock (_lock)
@@ -55,7 +54,7 @@ internal sealed partial class GatewayRegistry
                         n.State == NodeState.Active
                             && (n.Serving || n.Spare)
                             && PauseAcknowledged(n, now)
-                        || n.Role == NodeRole.Regular && !HoldsPartitions(n)
+                        || n.Role == NodeRole.Regular
                     );
         }
     }
@@ -64,9 +63,6 @@ internal sealed partial class GatewayRegistry
         _pausedNodes.TryGetValue((node.Node, node.Epoch), out var report)
         && now - report.Seen < _leaseTtl
         && now < node.LeaseExpires;
-
-    private bool HoldsPartitions(NodeRegistration node) =>
-        _state.Partitions.Values.Any(p => p.Node == node.Node && p.Epoch == node.Epoch);
 }
 
 internal sealed partial class DirectGateway
@@ -96,7 +92,7 @@ internal sealed partial class DirectGateway
     private void PauseWorld()
     {
         if (!_rotation.Wait(TimeSpan.FromSeconds(1)))
-            throw new InvalidOperationException("A partition transfer is in progress.");
+            throw new InvalidOperationException("A node rotation is in progress.");
         try
         {
             if (PauseRefusal() is { } reason)

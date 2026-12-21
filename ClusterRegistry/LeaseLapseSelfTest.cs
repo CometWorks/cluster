@@ -43,26 +43,22 @@ internal static partial class SelfTest
             {
                 one = Register(registry, "one", "ep-one", Guid.NewGuid());
                 two = Register(registry, "two", "ep-two", Guid.NewGuid());
-                registry.ClaimPartition(1, one.Node, one.Epoch, 0);
                 registry.ExpireLeases(); // a sweep has run: the Registry is past its start-up hold
 
                 // "one" goes silent past its lease; "two" heartbeats; the sweep has not run since.
                 Elapse(
                     ref now,
                     TimeSpan.FromSeconds(11),
-                    () => registry.Heartbeat(two.Node, two.Epoch, [])
+                    () => registry.Heartbeat(two.Node, two.Epoch)
                 );
                 Assert(registry.Nodes().Single(x => x.Node == "one").State == NodeState.Active);
-                Assert(Refused(() => registry.Heartbeat(one.Node, one.Epoch, [])));
-                Assert(Refused(() => registry.ClaimPartition(2, one.Node, one.Epoch, 0)));
+                Assert(Refused(() => registry.Heartbeat(one.Node, one.Epoch)));
                 Assert(Refused(() => registry.ClaimRecoveries(one.Node, one.Epoch, [])));
                 // The control: the node that kept its lease is answered.
-                registry.Heartbeat(two.Node, two.Epoch, []);
-                registry.ClaimPartition(3, two.Node, two.Epoch, 0);
-                // The sweep then does what the refusal promised: "one" is Dead and partition 1 is free.
+                registry.Heartbeat(two.Node, two.Epoch);
+                // The sweep then does what the refusal promised: "one" is Dead.
                 registry.ExpireLeases();
                 Assert(registry.Nodes().Single(x => x.Node == "one").State == NodeState.Dead);
-                Assert(registry.GetPartitionOwner(1)?.Node == null);
             }
 
             // A restarted Gateway holds every lease for one TTL: "two" was silent through the restart and is answered.
@@ -76,7 +72,7 @@ internal static partial class SelfTest
                 )
             )
             {
-                registry.Heartbeat(two.Node, two.Epoch, []);
+                registry.Heartbeat(two.Node, two.Epoch);
                 registry.ExpireLeases();
                 Assert(registry.Nodes().Single(x => x.Node == "two").State == NodeState.Active);
             }
@@ -104,9 +100,9 @@ internal static partial class SelfTest
             NodeRegistration node = Register(registry, "one", "ep-one", Guid.NewGuid());
             registry.ExpireLeases();
             now += TimeSpan.FromSeconds(2);
-            Assert(Refused(() => registry.Heartbeat(node.Node, node.Epoch, [])));
+            Assert(Refused(() => registry.Heartbeat(node.Node, node.Epoch)));
             Thread.Sleep(600);
-            registry.Heartbeat(node.Node, node.Epoch, []);
+            registry.Heartbeat(node.Node, node.Epoch);
             registry.ExpireLeases();
             Assert(registry.Nodes().Single(x => x.Node == "one").State == NodeState.Active);
         }

@@ -98,7 +98,7 @@ internal static partial class SelfTest
             );
 
             // 18:48:15: it wakes. Its heartbeat renews the lease: no fence, no players dropped.
-            registry.Heartbeat(frozen.Node, frozen.Epoch, []);
+            registry.Heartbeat(frozen.Node, frozen.Epoch);
             Check(
                 State(frozen) == NodeState.Active && registry.ExpireLeases() == 0 && Live(frozen),
                 "the woken node renews its lease"
@@ -122,12 +122,7 @@ internal static partial class SelfTest
             NodeRegistration stalled = Start("stalled", 5);
             long frame = 100;
             void Beat(long simulationFrame) =>
-                registry.Heartbeat(
-                    stalled.Node,
-                    stalled.Epoch,
-                    [],
-                    simulationFrame: simulationFrame
-                );
+                registry.Heartbeat(stalled.Node, stalled.Epoch, simulationFrame: simulationFrame);
             void Freeze(int seconds)
             {
                 for (int second = 1; second <= seconds; second++)

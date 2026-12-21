@@ -36,7 +36,7 @@ internal static partial class SelfTest
             )
             {
                 var node = Register(registry, "node", "127.0.0.1:28417", Guid.NewGuid());
-                registry.Heartbeat(node.Node, node.Epoch, [], serving: true);
+                registry.Heartbeat(node.Node, node.Epoch, serving: true);
                 PluginRequest Request(string plugin, string key) =>
                     new()
                     {
@@ -61,7 +61,7 @@ internal static partial class SelfTest
                     Assert(registry.StoreCommits > commits); // durable before acknowledged (the first also commits the baseline)
                 }
                 // A coalesced non-plugin mutation pending at a plugin write rides its commit.
-                registry.ClaimPartition(42, node.Node, node.Epoch, 0);
+                registry.PutNodeSlot("slot-42", "host", NodeRole.Regular, NodeDesiredState.Wanted);
                 var last = Request("one", "last");
                 last.Expected = registry.PluginOperation(last).Record.Version;
                 last.Action = "cas";
@@ -77,7 +77,7 @@ internal static partial class SelfTest
                 using (var recovered = new GatewayRegistry(crash, Admission, () => now))
                 {
                     var next = Register(recovered, "next", "127.0.0.1:28418", Guid.NewGuid());
-                    recovered.Heartbeat(next.Node, next.Epoch, [], serving: true);
+                    recovered.Heartbeat(next.Node, next.Epoch, serving: true);
                     var read = Request("one", "last");
                     read.Node = next.Node;
                     read.Incarnation = next.Epoch;
@@ -86,12 +86,12 @@ internal static partial class SelfTest
                             .PluginOperation(read)
                             .Record.Payload.SequenceEqual(new byte[] { 42 })
                     );
-                    Assert(recovered.Partitions().Any(p => p.Partition == 42));
+                    Assert(recovered.NodePlan().Any(x => x.SlotKey == "slot-42"));
                 }
                 registry.Checkpoint();
                 string checkpoint = CopyStore(source, Path.Combine(root, "checkpoint"));
                 using (var recovered = new GatewayRegistry(checkpoint, Admission, () => now))
-                    Assert(recovered.Partitions().Any(p => p.Partition == 42));
+                    Assert(recovered.NodePlan().Any(x => x.SlotKey == "slot-42"));
                 now = now.AddSeconds(1);
                 for (int i = 0; i < 11; i++)
                 {

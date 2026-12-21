@@ -281,8 +281,7 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>
     /// Every generation starts with the approved spare slots, before any node registers, so no spare is ever
-    /// placement-eligible. At runtime the set moves: a promoted spare serves and the dead node's slot comes back as
-    /// the spare (PromoteSparesForDeadNodes). Replaying a generation keeps the moved set.
+    /// placement-eligible. Replaying a generation keeps the set.
     /// </summary>
     private void SeedManagedSpares(ManagedDeployment deployment)
     {
@@ -302,29 +301,11 @@ internal sealed partial class GatewayRegistry
             node.State = NodeState.Dead;
             node.Serving = false;
         }
-        foreach (var owner in _state.Partitions.Values)
-        {
-            owner.Node = null;
-            owner.Epoch = 0;
-            owner.Generation++;
-            owner.LeaseExpires = DateTimeOffset.MinValue;
-            owner.Recovering = false;
-            Touch(owner);
-        }
         _state.WorldAuthority.Node = null;
         _state.WorldAuthority.Epoch = 0;
         _state.WorldAuthority.Generation++;
         _state.WorldAuthority.LeaseExpires = DateTimeOffset.MinValue;
         _state.WorldAuthority.ControlEndpoint = null;
-        foreach (
-            var handover in _state.Handovers.Values.Where(h =>
-                h.State is HandoverState.Begun or HandoverState.Active
-            )
-        )
-        {
-            handover.State = HandoverState.Aborted;
-            Touch(handover);
-        }
         _state.AdminOperations.Clear();
     }
 

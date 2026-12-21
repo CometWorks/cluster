@@ -253,7 +253,6 @@ internal static partial class SelfTest
         ("admin-artifacts", TestAdminArtifacts),
         ("registry-copy", TestRegistryCopy),
         ("registry-rebuild", TestRegistryRebuild),
-        ("registry-backup-retention", TestRegistryBackupRetention),
         ("registry-backup-time", TestRegistryBackupTime),
         ("packet-queue", TestPacketQueue),
         ("multiplexing", TestMultiplexing),
@@ -301,21 +300,10 @@ internal static partial class SelfTest
         ("node-control-history", TestNodeControlHistory),
         ("node-control-hosts-file", TestNodeControlHostsFile),
         ("node-control-selectors", TestNodeControlSelectors),
-        ("gone-holder-release", TestGoneHolderRelease),
-        ("gone-holder-release-off-lock", TestGoneHolderReleaseOffLock),
-        ("gone-holder-archive-cache", TestGoneHolderArchiveCache),
-        ("gone-holder-evacuation", TestGoneHolderEvacuation),
-        ("host-store-rekey", TestHostStoreRekey),
-        ("host-store-node-stop", TestHostStoreNodeStop),
         ("host-store-install", TestHostStoreInstall),
-        ("host-store-deletes", TestHostStoreDeletes),
         ("host-store-globals", TestHostStoreGlobals),
         ("host-store-mode", TestHostStoreMode),
-        ("host-store-fresh-start", TestHostStoreFreshStart),
-        ("host-store-unmoved", TestHostStoreUnmoved),
-        ("host-store-adopt", TestHostStoreAdopt),
         ("save-file-worker", TestSaveFileWorker),
-        ("replica-budget", TestReplicaBudget),
         ("voxel-carry-policy", TestVoxelCarryPolicy),
         ("voxel-compaction", TestVoxelCompaction),
         ("redeliver-policy", TestRedeliverPolicy),
@@ -323,7 +311,6 @@ internal static partial class SelfTest
         ("standby-gives-up", TestStandbyGivesUp),
         ("global-save-stale", TestGlobalSaveStale),
         ("sigterm-flush", TestSigtermFlush),
-        ("replica-alarm", TestReplicaAlarm),
         ("diag-stopped-rows", TestDiagSkipsStoppedRows),
         ("provenance", TestProvenance),
         ("allocation-crash-durability", TestAllocationCrashDurability),
@@ -340,16 +327,12 @@ internal static partial class SelfTest
         ("global-replica-reservation", TestGlobalReplicaReservation),
         ("global-holder-withdraw", TestGlobalHolderWithdraw),
         ("global-retention", TestGlobalRetention),
-        ("copy-trim", TestCopyTrim),
         ("voxel-catalog", TestVoxelCatalog),
         ("voxel-journal-new-authority", TestVoxelJournalNewAuthority), // SE-2123
         ("voxel-catalog-report", TestVoxelCatalogReport), // SE-2123, SE-2393
         ("world-authority-shutdown", TestWorldAuthorityShutdown),
         ("global-save-stands-without-authority", TestGlobalSaveStandsWithoutAuthority),
         ("simulation-stall", TestSimulationStall),
-        ("replica-work-order", TestReplicaWorkOrder),
-        ("replica-work-spread", TestReplicaWorkSpread),
-        ("replica-queue", TestReplicaQueue),
         ("snapshot-expiry", TestSnapshotExpiry),
         ("lease-stall-shield", TestLeaseStallShield),
         ("lease-self-fence", TestLeaseSelfFence),
@@ -411,17 +394,10 @@ internal static partial class SelfTest
         ("unit-heartbeat-http", TestUnitHeartbeatHttp),
         ("unit-withdraw", TestUnitWithdraw),
         ("unit-save", TestUnitSave),
-        ("archive-retention", TestArchiveRetention),
-        ("archive-retention-guards", TestArchiveRetentionGuards),
-        ("archive-retention-first-sight", TestArchiveRetentionFirstSight),
-        ("archive-retention-pace", TestArchiveRetentionPace),
-        ("archive-retention-knob", TestArchiveRetentionKnob),
-        ("archive-retention-node-held", TestArchiveRetentionNodeHeld),
         ("relay-ipc", TestRelayIpc),
         ("steam-skins", TestSteamSkins),
         ("relay-ipc-stale-answer", TestRelayIpcStaleAnswer),
         ("relay-ipc-dispose-mid-send", TestRelayIpcDisposeMidSend),
-        ("session-away-from-body", TestSessionsAwayFromBody),
         ("finish-switching", TestFinishSwitching),
         ("node-plan", TestNodePlan),
         ("admin-units", TestAdminUnits),
@@ -432,7 +408,6 @@ internal static partial class SelfTest
         ("multihost-node-addressing", TestMultiHostNodeAddressing),
         ("multihost-credential-rule", TestMultiHostCredentialRule),
         ("multihost-start-credentials", TestMultiHostStartCredentials),
-        ("multihost-replica-hosts", TestMultiHostReplicaHosts),
         ("multihost-network-window", TestMultiHostNetworkWindow),
         ("multihost-transport-counters", TestMultiHostTransportCounters),
     ];
@@ -467,7 +442,6 @@ internal static partial class SelfTest
             )
                 continue;
             GatewayRegistry.StoreDivergence = null;
-            GatewayRegistry.ReplicaDivergence = null;
             void RunSection()
             {
                 body();
@@ -475,11 +449,6 @@ internal static partial class SelfTest
                     throw new InvalidOperationException(
                         "store verifier: " + divergence.Message,
                         divergence
-                    );
-                if (GatewayRegistry.ReplicaDivergence is { } replica)
-                    throw new InvalidOperationException(
-                        "replica queue verifier: " + replica.Message,
-                        replica
                     );
             }
             if (!keepGoing)
@@ -527,14 +496,7 @@ internal static partial class SelfTest
                 "ERROR_REPORTING_CONTEXT",
                 "{\"runId\":\"test-run\"}"
             );
-            DiagnosticReports.Write(
-                "handover_failure",
-                "Transfer failed",
-                new IOException("capture error"),
-                "transfer-1",
-                7,
-                "import"
-            );
+            DiagnosticReports.Write("test", "Write failed", new IOException("capture error"));
             using var report = System.Text.Json.JsonDocument.Parse(
                 File.ReadAllBytes(Directory.GetFiles(directory, "*.json").Single())
             );
@@ -542,14 +504,6 @@ internal static partial class SelfTest
             Assert(
                 report.RootElement.GetProperty("context").GetProperty("runId").GetString()
                     == "test-run"
-            );
-            Assert(
-                report.RootElement.GetProperty("context").GetProperty("transferId").GetString()
-                    == "transfer-1"
-            );
-            Assert(
-                report.RootElement.GetProperty("context").GetProperty("partitionId").GetString()
-                    == "7"
             );
             Assert(
                 report.RootElement.GetProperty("exception").GetString()!.Contains("capture error")
@@ -927,56 +881,14 @@ internal static partial class SelfTest
                     && plan.SpawnAllowed
             );
 
-            PartitionOwnership owner = registry.ClaimPartition(1, node.Node, node.Epoch, 0);
-            Admin.RecoveryReadiness missingRecovery = registry.AdminRecoveryReadiness();
-            Assert(
-                missingRecovery.State == Admin.RecoveryReadinessState.NotReconstructible
-                    && missingRecovery.Missing.Single()
-                        == new Admin.MissingArtifact("partition", "1")
-            );
-            registry.RegisterSave(
-                new SaveId(1, owner.Generation, 1),
-                node.Node,
-                node.Epoch,
-                SaveKind.Periodic,
-                1,
-                "checksum",
-                1,
-                "node-1/save-1"
-            );
+            Assert(registry.AdminRecoveryReadiness().Risks.Contains("noReconstructibleSnapshot"));
             registry.CreateOnlineSnapshot("online-1", 1);
-            Admin.RecoveryReadiness recovery = registry.AdminRecoveryReadiness();
-            Assert(
-                recovery.State == Admin.RecoveryReadinessState.AtRisk
-                    && recovery.LatestPoint?.Consistency == Admin.RecoveryConsistency.CutConsistent
-                    && recovery.PartitionSaves is { Required: 1, Covered: 1, MinimumCopies: 1 }
-                    && recovery.Risks.Contains("partitionSingleCopy")
-            );
-
-            NodeRegistration replica = Register(
-                registry,
-                "node-2",
-                "127.0.0.1:28418",
-                Guid.NewGuid()
-            );
-            registry.PutNodeSlot("slot-2", "host-2", NodeRole.Regular, NodeDesiredState.Wanted);
-            registry.ExecutorHeartbeat(
-                "executor-2",
-                [new("slot-2", "attempt-2", SpawnState.Ready, "node-2", null)]
-            );
-            registry.RegisterHolder(
-                new SaveId(1, owner.Generation, 1),
-                replica.Node,
-                replica.Epoch,
-                1,
-                "checksum",
-                "node-2/save-1",
-                "http://127.0.0.1:29418"
-            );
             Admin.RecoveryReadiness ready = registry.AdminRecoveryReadiness();
+            // wire: the partition coverage stays in the contract, always empty (SE-2946).
             Assert(
                 ready.State == Admin.RecoveryReadinessState.Ready
-                    && ready.PartitionSaves is { MinimumCopies: 2, MinimumDistinctHosts: 2 }
+                    && ready.LatestPoint?.Consistency == Admin.RecoveryConsistency.CutConsistent
+                    && ready.PartitionSaves is { Required: 0, Covered: 0 }
             );
 
             var options = new System.Text.Json.JsonSerializerOptions(
@@ -1233,15 +1145,6 @@ internal static partial class SelfTest
                     emitted.Contains(("cluster.phase", null))
                         && emitted.Contains(("node.registered", "node-1"))
                 );
-                // T-0207: A PARTITION ROW MUST NOT BE ABLE TO MOVE WITHOUT SAYING SO. Four occurrences
-                // of the startup-claim race were diagnosed down to "what advanced this partition to
-                // generation 1", and none could be answered: the event log carried node lifecycle only,
-                // so every claim, release, lease expiry, handover and topology write was invisible. The
-                // two asserts below are the ones that would have failed before that was fixed.
-                registry.ClaimPartition(7UL, node.Node, node.Epoch, 0);
-                Assert(emitted.Contains(("partition.claimed", "7")));
-                registry.ReleasePartition(7UL, node.Node, node.Epoch, 1);
-                Assert(emitted.Contains(("partition.released", "7")));
                 registry.CloseNode(node.Node, node.Epoch);
                 Assert(emitted.Contains(("node.closing", "node-1")));
                 registry.BeginShutdown(emergency: false, TimeSpan.Zero);
@@ -1496,32 +1399,12 @@ internal static partial class SelfTest
             Admin.WorldAuthorityStatus wa = registry.AdminWorldAuthority();
             Assert(wa.Node == null && wa.Generation == 0);
 
-            PartitionOwnership owner = registry.ClaimPartition(1, node.Node, node.Epoch, 0);
-            Admin.PartitionSummary partition = registry.AdminPartitions().Single();
-            Assert(
-                partition.Partition == 1
-                    && partition.Node == "node-1"
-                    && partition.Generation == owner.Generation
-                    && !partition.Quarantined
-                    && !partition.Retired
-            );
-
-            registry.RegisterSave(
-                new SaveId(1, owner.Generation, 1),
-                node.Node,
-                node.Epoch,
-                SaveKind.Periodic,
-                1,
-                "checksum",
-                1,
-                "node-1/save-1"
-            );
             registry.CreateOnlineSnapshot("online-1", 1);
             Admin.SnapshotSummary snapshot = registry.AdminSnapshots().Single();
             Assert(
                 snapshot.SnapshotId == "online-1"
                     && snapshot.Kind == Admin.AdminSnapshotKind.Online
-                    && snapshot.Partitions == 1
+                    && snapshot.Partitions == 0
                     && snapshot.Dirty.Length == 0
             );
 
@@ -1788,18 +1671,7 @@ internal static partial class SelfTest
         try
         {
             using var registry = new GatewayRegistry(Path.Combine(directory, "live"), Admission);
-            NodeRegistration node = Register(registry, "node-1", "127.0.0.1:28417", Guid.NewGuid());
-            PartitionOwnership owner = registry.ClaimPartition(1, node.Node, node.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(1, owner.Generation, 1),
-                node.Node,
-                node.Epoch,
-                SaveKind.Periodic,
-                1,
-                "checksum",
-                1,
-                "node-1/save-1"
-            );
+            Register(registry, "node-1", "127.0.0.1:28417", Guid.NewGuid());
             // Not yet flushed when the copy starts: the copy writes pending mutations out first.
             registry.CreateOnlineSnapshot("before-copy", 1);
 
@@ -1809,15 +1681,11 @@ internal static partial class SelfTest
             {
                 for (int sequence = 2; !stop.IsCancellationRequested; sequence++)
                 {
-                    registry.RegisterSave(
-                        new SaveId(1, owner.Generation, sequence),
-                        node.Node,
-                        node.Epoch,
-                        SaveKind.Periodic,
-                        sequence,
-                        "checksum",
-                        1,
-                        "node-1/save-" + sequence
+                    registry.PutNodeSlot(
+                        "slot-" + sequence,
+                        "host-1",
+                        NodeRole.Regular,
+                        NodeDesiredState.Wanted
                     );
                     registry.Flush();
                 }
@@ -1926,109 +1794,6 @@ internal static partial class SelfTest
         {
             if (Directory.Exists(root))
                 Directory.Delete(root, true);
-        }
-    }
-
-    private static void TestRegistryBackupRetention()
-    {
-        string directory = Path.Combine(
-            Path.GetTempPath(),
-            "cluster-gateway-registry-backup-retention-self-test-" + Guid.NewGuid()
-        );
-        string copy = Path.Combine(directory, "copy");
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-        static void Check(bool value, string what)
-        {
-            if (!value)
-                throw new InvalidOperationException("registry-backup-retention: " + what);
-        }
-        try
-        {
-            using var registry = new GatewayRegistry(
-                Path.Combine(directory, "live"),
-                Admission,
-                () => now,
-                TimeSpan.FromDays(1)
-            );
-            NodeRegistration node = Register(registry, "node-1", "127.0.0.1:28417", Guid.NewGuid());
-            PartitionOwnership owner = registry.ClaimPartition(1, node.Node, node.Epoch, 0);
-            void Save(int sequence) =>
-                registry.RegisterSave(
-                    new SaveId(1, owner.Generation, sequence),
-                    node.Node,
-                    node.Epoch,
-                    SaveKind.Periodic,
-                    sequence,
-                    "checksum",
-                    1,
-                    "node-1/save-" + sequence
-                );
-            for (int sequence = 1; sequence <= 3; sequence++)
-                Save(sequence);
-            Directory.CreateDirectory(copy);
-            registry.CopyStore(
-                Path.Combine(copy, RegistryStore.FileName),
-                "registry-backup-1",
-                now + TimeSpan.FromHours(6)
-            );
-            for (int sequence = 4; sequence <= 6; sequence++)
-                Save(sequence);
-            for (int pass = 0; pass < 3; pass++)
-                registry.PlanRetention();
-
-            string[] Deleting() =>
-                registry.PendingDeletes(node.Node, node.Epoch).Select(x => x.Location).ToArray();
-            string[] live;
-            using (var copied = new GatewayRegistry(copy, Admission))
-                live = copied
-                    .Saves()
-                    .Where(x => !x.PendingDelete)
-                    .SelectMany(x => x.Locations)
-                    .ToArray();
-            Check(
-                live.Order().SequenceEqual(["node-1/save-1", "node-1/save-2", "node-1/save-3"]),
-                "the copy catalogues the three saves before it"
-            );
-            Check(
-                !Deleting().Intersect(live).Any(),
-                "retention deletes a save the outstanding backup catalogues"
-            );
-
-            // Released: retention catches up and deletes the three oldest.
-            Check(
-                registry.ReleaseBackupHold("registry-backup-1")
-                    && !registry.ReleaseBackupHold("registry-backup-1"),
-                "release ends the hold once"
-            );
-            registry.PlanRetention();
-            Check(Deleting().Order().SequenceEqual(live), "a released hold still keeps saves");
-
-            // Expired: a hold the backup never released ends at its TTL.
-            foreach (DeleteDirective deletion in registry.PendingDeletes(node.Node, node.Epoch))
-                registry.AcknowledgeDelete(deletion.SaveId, deletion.Location);
-            Check(Deleting().Length == 0, "acknowledged deletes are done");
-            registry.CopyStore(
-                Path.Combine(directory, "copy-2.db"),
-                "registry-backup-2",
-                now + TimeSpan.FromHours(6)
-            );
-            for (int sequence = 7; sequence <= 9; sequence++)
-                Save(sequence);
-            registry.PlanRetention();
-            Check(Deleting().Length == 0, "an outstanding hold lets retention delete");
-            now += TimeSpan.FromHours(7);
-            registry.PlanRetention();
-            Check(
-                Deleting()
-                    .Order()
-                    .SequenceEqual(["node-1/save-4", "node-1/save-5", "node-1/save-6"]),
-                "an expired hold still keeps saves"
-            );
-            Check(!registry.ReleaseBackupHold("registry-backup-2"), "the expired hold is gone");
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
         }
     }
 
@@ -2749,190 +2514,6 @@ internal static partial class SelfTest
     }
 
     /// <summary>
-    /// The pin half of the keystone deadlock: a client route may outvote a "no clients"
-    /// node report only inside the settling grace, never forever. Before the fix, a
-    /// partition whose report kept contradicting its route deferred every handover for
-    /// the life of the cluster (w19 2026-08-19: 24 of 26 rotator move refusals were
-    /// route pins, and every pinned row that outlived its node's drain became a stranded
-    /// partition).
-    /// </summary>
-    /// <summary>
-    /// The retirement index must agree with the scan it replaced on every partition, including
-    /// the case that motivated the scan's "latest record wins" rule: an id consumed by one
-    /// operation and RE-CREATED as a later one's output is live, not retired (judging by Any()
-    /// retired 16 live partitions in 2026-08-11). Differential, so the index cannot drift from
-    /// the semantics without this failing.
-    /// </summary>
-    /// <summary>
-    /// RecoveryPending() gates balance initiation, so its release condition is load-bearing: the
-    /// first -glb2 boot (2026-08-24 17:23) paused balancing for the life of the process because
-    /// eight RETIRED tombstone rows still carried a stale Recovering flag - a lease expiry returns
-    /// a mid-recovery partition to unowned WITHOUT clearing Recovering, and retirement never
-    /// touches the flag either. A retired partition can never be recovered, so it is never pending.
-    /// </summary>
-    /// <summary>
-    /// T-0222: ReplicaWork picked by SaveId, whose CompareTo ignores the partition, so a quiet partition's
-    /// generation-1 sequence-1 save ranked below every busy partition's save and was never replicated.
-    /// The order is now: a save whose holder is draining, then a partition's newest save ahead of the
-    /// ones it supersedes, then the most recent first. Oldest-first (the first fix) starved every save
-    /// made after the 2026-09-23 07:03 deploy: the ~20k-save backlog the old order left behind took
-    /// all 9933 replica copies of the next hour. Newest-first drains that backlog with the spare
-    /// capacity instead (new newest-of-partition saves were ~18/min against ~158 copies/min).
-    /// </summary>
-    /// <summary>
-    /// T-0222: every polling node was handed the same top-ranked save (node-1 and node-4 both directed to
-    /// 181545:1:1 at 11:44), so copies landed three to five times over while other saves kept one. A
-    /// handed-out save is reserved for its replicator for a minute: the next poller gets the next save,
-    /// the replicator itself may ask again, and the reservation lapses if it never registers.
-    /// </summary>
-    private static void TestReplicaWorkSpread()
-    {
-        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        try
-        {
-            DateTimeOffset now = DateTimeOffset.UnixEpoch;
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(600)
-            );
-            NodeRegistration one = Register(registry, "one", "ep1", Guid.NewGuid());
-            NodeRegistration two = Register(registry, "two", "ep2", Guid.NewGuid());
-            NodeRegistration three = Register(registry, "three", "ep3", Guid.NewGuid());
-            PartitionOwnership a = registry.ClaimPartition(1, one.Node, one.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(1, a.Generation, 1),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "a",
-                1,
-                "one/a",
-                "http://one"
-            );
-            now += TimeSpan.FromSeconds(1);
-            PartitionOwnership b = registry.ClaimPartition(2, one.Node, one.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(2, b.Generation, 1),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "b",
-                2,
-                "one/b",
-                "http://one"
-            );
-            ReplicaDirective toTwo = registry.ReplicaWork(two.Node, two.Epoch).Single();
-            ReplicaDirective toThree = registry.ReplicaWork(three.Node, three.Epoch).Single();
-            Assert(toTwo.SaveId.Partition != toThree.SaveId.Partition); // two pollers, two different saves
-            Assert(
-                registry.ReplicaWork(two.Node, two.Epoch).Single().SaveId.Partition
-                    == toTwo.SaveId.Partition
-            ); // its own reservation does not hide it
-            registry.RegisterHolder(
-                toTwo.SaveId,
-                two.Node,
-                two.Epoch,
-                1,
-                toTwo.Checksum,
-                "two/x",
-                "http://two"
-            );
-            // three never registers its copy: after the reservation lapses, two may take that save.
-            Assert(registry.ReplicaWork(two.Node, two.Epoch).Length == 0);
-            now += TimeSpan.FromSeconds(61);
-            Assert(
-                registry.ReplicaWork(two.Node, two.Epoch).Single().SaveId.Partition
-                    == toThree.SaveId.Partition
-            );
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    /// <summary>
-    /// T-0227: the replica queue is kept incrementally. A save catalogued after the queue was built is
-    /// served at once, without a full ranking; a save that reaches two holders drops out; a node-state
-    /// change (here a drain) rebuilds it. Every answer here and in every other section is also checked
-    /// against the brute-force choice, and the queue against a full ranking after every write.
-    /// </summary>
-    private static void TestReplicaQueue()
-    {
-        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        try
-        {
-            DateTimeOffset now = DateTimeOffset.UnixEpoch;
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(600)
-            );
-            NodeRegistration one = Register(registry, "one", "ep1", Guid.NewGuid());
-            NodeRegistration two = Register(registry, "two", "ep2", Guid.NewGuid());
-            NodeRegistration three = Register(registry, "three", "ep3", Guid.NewGuid());
-            PartitionOwnership a = registry.ClaimPartition(1, one.Node, one.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(1, a.Generation, 1),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "a",
-                1,
-                "one/a",
-                "http://one"
-            );
-            ReplicaDirective first = registry.ReplicaWork(two.Node, two.Epoch).Single();
-            Assert(first.SaveId.Partition == 1 && registry.ReplicaRebuilds == 1);
-            PartitionOwnership b = registry.ClaimPartition(2, one.Node, one.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(2, b.Generation, 1),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "b",
-                2,
-                "one/b",
-                "http://one"
-            );
-            // The new save is served straight away, from the incremental queue.
-            ReplicaDirective second = registry.ReplicaWork(three.Node, three.Epoch).Single();
-            Assert(second.SaveId.Partition == 2 && registry.ReplicaRebuilds == 1);
-            // Save 1 reaches two holders and leaves the queue; save 2 is reserved for three.
-            registry.RegisterHolder(
-                first.SaveId,
-                two.Node,
-                two.Epoch,
-                1,
-                "a",
-                "two/a",
-                "http://two"
-            );
-            Assert(
-                registry.ReplicaWork(two.Node, two.Epoch).Length == 0
-                    && registry.ReplicaRebuilds == 1
-            );
-            // Draining the only holder of save 2 is a node-state change: the queue is rebuilt.
-            registry.CloseNode(one.Node, one.Epoch, TimeSpan.FromSeconds(5));
-            Assert(
-                registry.ReplicaWork(three.Node, three.Epoch).Single().SaveId.Partition == 2
-                    && registry.ReplicaRebuilds == 2
-            );
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    /// <summary>
     /// T-0229 relay IPC transport: Hello both ways, request/answer correlation, relay-initiated
     /// requests reach the handler and are answered on their correlation, binary bodies, a relay that
     /// goes silent is dropped after the missed-heartbeat limit, and a new relay is then accepted.
@@ -3402,266 +2983,6 @@ internal static partial class SelfTest
             Assert(server.Connected && server.PeerLosses == 1);
     }
 
-    private static void TestReplicaWorkOrder()
-    {
-        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        try
-        {
-            DateTimeOffset now = DateTimeOffset.UnixEpoch;
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(600)
-            );
-            NodeRegistration one = Register(registry, "one", "ep1", Guid.NewGuid());
-            NodeRegistration two = Register(registry, "two", "ep2", Guid.NewGuid());
-            NodeRegistration three = Register(registry, "three", "ep3", Guid.NewGuid());
-            // Quiet partition 2: one save, generation 1 sequence 1, made FIRST.
-            PartitionOwnership quiet = registry.ClaimPartition(2, one.Node, one.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(2, quiet.Generation, 1),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "q",
-                1,
-                "one/q",
-                "http://one"
-            );
-            now += TimeSpan.FromSeconds(10);
-            // Busy partition 1: high sequences, made later - the old SaveId order picked these first.
-            PartitionOwnership busy = registry.ClaimPartition(1, one.Node, one.Epoch, 0);
-            for (int sequence = 1; sequence <= 9; sequence++)
-            {
-                registry.RegisterSave(
-                    new SaveId(1, busy.Generation, sequence),
-                    one.Node,
-                    one.Epoch,
-                    SaveKind.Periodic,
-                    1,
-                    "b" + sequence,
-                    1 + sequence,
-                    "one/b" + sequence,
-                    "http://one"
-                );
-                now += TimeSpan.FromSeconds(1);
-            }
-            ReplicaDirective first = registry.ReplicaWork(two.Node, two.Epoch).Single();
-            Assert(first.SaveId.Partition == 1 && first.SaveId.Sequence == 9); // most recent newest-of-partition: b9, not the backlog
-            registry.RegisterHolder(
-                first.SaveId,
-                two.Node,
-                two.Epoch,
-                1,
-                "b9",
-                "two/b9",
-                "http://two"
-            );
-            ReplicaDirective second = registry.ReplicaWork(two.Node, two.Epoch).Single();
-            Assert(second.SaveId.Partition == 2); // the quiet save before b1..b8, which are newer but superseded
-            registry.RegisterHolder(
-                second.SaveId,
-                two.Node,
-                two.Epoch,
-                1,
-                "q",
-                "two/q",
-                "http://two"
-            );
-            // A quiet partition with no second copy anywhere, then a newer save of the busy partition,
-            // whose predecessor b9 already has two holders: the unprotected one goes first.
-            PartitionOwnership lonely = registry.ClaimPartition(4, one.Node, one.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(4, lonely.Generation, 1),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "z",
-                30,
-                "one/z",
-                "http://one"
-            );
-            now += TimeSpan.FromSeconds(5);
-            registry.RegisterSave(
-                new SaveId(1, busy.Generation, 10),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "b10",
-                31,
-                "one/b10",
-                "http://one"
-            );
-            ReplicaDirective exposed = registry.ReplicaWork(two.Node, two.Epoch).Single();
-            Assert(exposed.SaveId.Partition == 4); // not b10: partition 1 is covered by b9, partition 4 by nothing
-            registry.RegisterHolder(
-                exposed.SaveId,
-                two.Node,
-                two.Epoch,
-                1,
-                "z",
-                "two/z",
-                "http://two"
-            );
-            // A second covered partition saves after b10: covered saves go oldest-first, so b10 still
-            // comes first - newest-first starved a quiet covered partition behind busy ones (12:57).
-            now += TimeSpan.FromSeconds(5);
-            registry.RegisterSave(
-                new SaveId(2, quiet.Generation, 2),
-                one.Node,
-                one.Epoch,
-                SaveKind.Periodic,
-                1,
-                "q2",
-                32,
-                "one/q2",
-                "http://one"
-            );
-            ReplicaDirective covered = registry.ReplicaWork(two.Node, two.Epoch).Single();
-            Assert(covered.SaveId.Partition == 1 && covered.SaveId.Sequence == 10); // then the older covered newest save
-            // A save held only by a draining node jumps the queue.
-            PartitionOwnership leaving = registry.ClaimPartition(3, three.Node, three.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(3, leaving.Generation, 1),
-                three.Node,
-                three.Epoch,
-                SaveKind.Periodic,
-                1,
-                "l",
-                20,
-                "three/l",
-                "http://three"
-            );
-            registry.CloseNode(three.Node, three.Epoch, TimeSpan.FromSeconds(5));
-            ReplicaDirective third = registry.ReplicaWork(two.Node, two.Epoch).Single();
-            Assert(third.SaveId.Partition == 3);
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    private static void TestSessionsAwayFromBody()
-    {
-        DateTimeOffset start = DateTimeOffset.UnixEpoch;
-        TimeSpan grace = TimeSpan.FromSeconds(30);
-        Dictionary<ulong, DateTimeOffset> since = [];
-        static DirectGateway.SessionPlacement P(
-            ulong client,
-            string? sessionNode,
-            ulong partition,
-            string? owner,
-            bool recovering = false,
-            bool switching = false
-        ) => new(client, sessionNode, partition, owner, recovering, switching);
-
-        // Session and owner agree: nothing recorded.
-        var due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-2", 1, "node-2")],
-            since,
-            start,
-            grace
-        );
-        Assert(due.Count == 0 && since.Count == 0);
-
-        // Apart, inside the grace: dated, not due.
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-2", 1, "node-4")],
-            since,
-            start,
-            grace
-        );
-        Assert(due.Count == 0 && since.TryGetValue(10, out DateTimeOffset dated) && dated == start);
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-2", 1, "node-4")],
-            since,
-            start + grace - TimeSpan.FromSeconds(1),
-            grace
-        );
-        Assert(due.Count == 0);
-
-        // Past the grace: due once, naming both nodes and the age; the record stands until the caller clears it.
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-2", 1, "node-4")],
-            since,
-            start + grace,
-            grace
-        );
-        Assert(
-            due.Count == 1
-                && due[0].Client == 10
-                && due[0].Partition == 1
-                && due[0].OwnerNode == "node-4"
-                && due[0].SessionNode == "node-2"
-                && due[0].Seconds >= grace.TotalSeconds
-        );
-
-        // Agreement again (the session moved, or the partition came back) clears the record.
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-4", 1, "node-4")],
-            since,
-            start + grace + TimeSpan.FromSeconds(1),
-            grace
-        );
-        Assert(due.Count == 0 && since.Count == 0);
-
-        // The mismatch is the switch itself, the partition is unowned or still recovering, or the
-        // session's backend is not a served node: none of these is "away", and each clears the record.
-        since[10] = start;
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-2", 1, "node-4", switching: true)],
-            since,
-            start + grace,
-            grace
-        );
-        Assert(due.Count == 0 && since.Count == 0);
-        since[10] = start;
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-2", 1, null)],
-            since,
-            start + grace,
-            grace
-        );
-        Assert(due.Count == 0 && since.Count == 0);
-        since[10] = start;
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-2", 1, "node-4", recovering: true)],
-            since,
-            start + grace,
-            grace
-        );
-        Assert(due.Count == 0 && since.Count == 0);
-        since[10] = start;
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, null, 1, "node-4")],
-            since,
-            start + grace,
-            grace
-        );
-        Assert(due.Count == 0 && since.Count == 0);
-
-        // A client that is gone is forgotten; a client that stays apart keeps its original date.
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(10, "node-2", 1, "node-4"), P(11, "node-2", 2, "node-5")],
-            since,
-            start,
-            grace
-        );
-        Assert(due.Count == 0 && since.Count == 2);
-        due = DirectGateway.SessionsAwayFromBody(
-            [P(11, "node-2", 2, "node-5")],
-            since,
-            start + grace,
-            grace
-        );
-        Assert(due.Count == 1 && due[0].Client == 11 && since.Count == 1 && since.ContainsKey(11));
-    }
-
     private static void AssertFrame(byte[] actual, byte[] expected, int usedBitsInLastByte)
     {
         Assert(actual.Length == expected.Length);
@@ -3876,7 +3197,7 @@ internal static partial class SelfTest
             }
             using var restarted = new GatewayRegistry(directory, Admission, () => now);
             Assert(restarted.Lifecycle().Phase == ClusterPhase.Bootstrapping);
-            restarted.Heartbeat(node.Node, node.Epoch, []);
+            restarted.Heartbeat(node.Node, node.Epoch);
             Assert(restarted.Lifecycle().Phase == ClusterPhase.Serving);
         }
         finally
@@ -4150,8 +3471,6 @@ internal static partial class SelfTest
                     }
                 )
             );
-            AssertConflict(() => registry.ClaimPartition(1, authority.Node, authority.Epoch, 0));
-            AssertConflict(() => registry.AllocatePartitionIds(authority.Node, authority.Epoch, 1));
             GlobalSaveRegistration global = registry.RegisterGlobalSave(
                 new(authority.AuthorityGeneration, 1),
                 authority.Node,
@@ -4184,7 +3503,7 @@ internal static partial class SelfTest
             Assert(snapshot.GlobalRef == global.SaveId && snapshot.Dirty.Length == 0);
 
             now += TimeSpan.FromSeconds(6);
-            registry.Heartbeat(authority.Node, authority.Epoch, []);
+            registry.Heartbeat(authority.Node, authority.Epoch);
             now += TimeSpan.FromSeconds(5);
             Assert(
                 registry.ExpireLeases() == 0 && registry.WorldAuthority().Node == authority.Node
@@ -4244,7 +3563,7 @@ internal static partial class SelfTest
                 registry.NewestGlobalSave()?.SaveId == replacementGlobal.SaveId
                     && registry.NewestGlobalSaveForRecovery()?.SaveId == replacementGlobal.SaveId
             );
-            AssertConflict(() => registry.Heartbeat(authority.Node, authority.Epoch, []));
+            AssertConflict(() => registry.Heartbeat(authority.Node, authority.Epoch));
         }
         finally
         {
@@ -4268,26 +3587,16 @@ internal static partial class SelfTest
                 TimeSpan.FromMinutes(2)
             );
             NodeRegistration node = Register(registry, "stalled", "local", Guid.NewGuid());
-            PartitionOwnership owner = registry.ClaimPartition(1, node.Node, node.Epoch, 0);
-            registry.Heartbeat(
-                node.Node,
-                node.Epoch,
-                [new(1, owner.Generation)],
-                simulationFrame: 1
-            );
+            registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 1);
             now += TimeSpan.FromSeconds(45); // SimulationStallDrain (SE-2013)
             Assert(
-                registry
-                    .Heartbeat(
-                        node.Node,
-                        node.Epoch,
-                        [new(1, owner.Generation)],
-                        simulationFrame: 1
-                    )
-                    .State == NodeState.Closed
+                registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 1).State
+                    == NodeState.Closed
             );
             now += TimeSpan.FromSeconds(45); // SimulationStallKill is 90 s after the last frame
-            Assert(registry.ExpireLeases() == 1 && registry.GetPartitionOwner(1).Node == null);
+            Assert(
+                registry.ExpireLeases() == 1 && registry.Nodes().Single().State == NodeState.Dead
+            );
         }
         finally
         {
@@ -4598,9 +3907,9 @@ internal static partial class SelfTest
                 for (int i = 0; i < seconds; i += 5)
                 {
                     now += TimeSpan.FromSeconds(5);
-                    registry.Heartbeat(authority.Node, authority.Epoch, []);
+                    registry.Heartbeat(authority.Node, authority.Epoch);
                     foreach (NodeRegistration node in nodes)
-                        registry.Heartbeat(node.Node, node.Epoch, []);
+                        registry.Heartbeat(node.Node, node.Epoch);
                     registry.ExpireLeases();
                 }
             }
@@ -4990,7 +4299,7 @@ internal static partial class SelfTest
             for (int i = 0; i < 4; i++)
             {
                 now += TimeSpan.FromSeconds(5);
-                registry.Heartbeat(regular.Node, regular.Epoch, []);
+                registry.Heartbeat(regular.Node, regular.Epoch);
                 registry.ExpireLeases();
             }
             Assert(
@@ -5122,7 +4431,7 @@ internal static partial class SelfTest
             for (int i = 0; i < 4; i++)
             {
                 now += TimeSpan.FromSeconds(5);
-                registry.Heartbeat(regular.Node, regular.Epoch, []);
+                registry.Heartbeat(regular.Node, regular.Epoch);
                 registry.ExpireLeases();
             }
             AssertConflict(() =>
@@ -5334,12 +4643,6 @@ internal static partial class SelfTest
                         Guid.NewGuid()
                     );
                     NodeRegistration authority = Authority(registry);
-                    PartitionOwnership owner = registry.ClaimPartition(
-                        1,
-                        regular.Node,
-                        regular.Epoch,
-                        0
-                    );
                     registry.RegisterVoxelBase(
                         "EarthLike",
                         1,
@@ -5359,17 +4662,6 @@ internal static partial class SelfTest
                     );
                     registry.BeginShutdown(false, TimeSpan.FromMinutes(1));
                     now += TimeSpan.FromSeconds(1);
-                    registry.RegisterSave(
-                        new SaveId(1, owner.Generation, 1),
-                        regular.Node,
-                        regular.Epoch,
-                        SaveKind.Final,
-                        1,
-                        "final",
-                        1,
-                        "node/final"
-                    );
-                    registry.ReleasePartition(1, regular.Node, regular.Epoch, owner.Generation);
                     registry.MarkEmpty(regular.Node, regular.Epoch);
                     final = new GlobalSaveId(authority.AuthorityGeneration, 1);
                     registry.RegisterGlobalSave(
@@ -6630,15 +5922,13 @@ internal static partial class SelfTest
 
     private static void TestSteamDeferredRoute()
     {
-        var home = new ClientRoute(7, 72295, "node-3", 33, 2, "127.0.0.1:28419");
+        var home = new ClientRoute(7, "node-3", 33, "127.0.0.1:28419");
         TimeSpan step = TimeSpan.FromMilliseconds(20);
         int calls = 0;
         ClientRoute? LoadsOnThird()
         {
             if (++calls < 3)
-                throw new RegistryBusyException(
-                    $"partition 72295 is offline and loading (call {calls})"
-                );
+                throw new RegistryBusyException($"the body is offline and loading (call {calls})");
             return home;
         }
         var (route, last, gaveUp) = DirectGateway
@@ -8470,11 +7760,10 @@ internal static partial class SelfTest
                 n2 = Register(registry, "node-2", "127.0.0.1:27102", Guid.NewGuid());
                 n3 = Register(registry, "node-3", "127.0.0.1:27103", Guid.NewGuid());
                 foreach (NodeRegistration n in new[] { n1, n2, n3 })
-                    registry.Heartbeat(n.Node, n.Epoch, []);
-                PartitionOwnership owned = registry.ClaimPartition(40, n3.Node, n3.Epoch, 0);
-                Check(registry.Scale(true).Phase == "unset", "no target yet: phase unset");
+                    registry.Heartbeat(n.Node, n.Epoch);
+                Check(registry.Scale().Phase == "unset", "no target yet: phase unset");
                 long revision = registry.SetScaleTarget(2, force: false);
-                ScaleStatus status = registry.Scale(true);
+                ScaleStatus status = registry.Scale();
                 Check(
                     revision == 1
                         && status.Target == 2
@@ -8488,7 +7777,7 @@ internal static partial class SelfTest
                     "only a serving regular can retire"
                 );
                 Check(
-                    registry.Scale(true).Serving.SequenceEqual(["node-1", "node-2"]),
+                    registry.Scale().Serving.SequenceEqual(["node-1", "node-2"]),
                     "a retiring node no longer counts as serving"
                 );
                 // No new content onto a retiring node: recovery claims come back empty (not an error), and
@@ -8499,25 +7788,16 @@ internal static partial class SelfTest
                 );
                 Check(
                     registry.SettleRetiring(new HashSet<string> { "node-3" }).Length == 0,
-                    "a retiring node that still owns a partition is not closed"
+                    "a retiring node that still owns something is not closed"
                 );
                 // Supersede: raising the target back takes the not-yet-closed retiring node back.
                 registry.SetScaleTarget(3, force: false);
                 Check(
-                    registry.RetiringNodes().Length == 0
-                        && registry.Scale(true).Serving.Length == 3,
+                    registry.RetiringNodes().Length == 0 && registry.Scale().Serving.Length == 3,
                     "a raised target cancels retiring"
                 );
                 registry.SetScaleTarget(2, force: true);
                 registry.BeginRetiring(["node-3"], "test again");
-                // r34 2026-09-30 7->5: node-4 drained every member but still held a MEMBERLESS partition row (its
-                // grid had left); the report listed nothing, the row blocked the close, the scale-in waited forever.
-                // Closing is what releases such a row (the node's drain), so the report decides, not the row.
-                Check(
-                    registry.SettleRetiring(new HashSet<string>()).SequenceEqual(["node-3"]),
-                    "a retiring node whose report owns nothing is closed although a memberless row still names it"
-                );
-                registry.ReleasePartition(40, n3.Node, n3.Epoch, owned.Generation);
                 string[] toClose = registry.SettleRetiring(new HashSet<string>());
                 Check(
                     toClose.SequenceEqual(["node-3"]),
@@ -8527,7 +7807,7 @@ internal static partial class SelfTest
                 registry.CloseNode(n3.Node, n3.Epoch, TimeSpan.FromSeconds(60));
                 registry.MarkEmpty(n3.Node, n3.Epoch);
                 registry.SettleRetiring(new HashSet<string>());
-                status = registry.Scale(true);
+                status = registry.Scale();
                 Check(
                     status.Retired.SequenceEqual(["node-3"]) && status.Retiring.Length == 0,
                     "an Empty retiring node is retired"
@@ -8536,7 +7816,7 @@ internal static partial class SelfTest
             }
             using (var reopened = new GatewayRegistry(directory, Admission))
             {
-                ScaleStatus status = reopened.Scale(true);
+                ScaleStatus status = reopened.Scale();
                 Check(
                     status.Target == 2
                         && status.Revision == 3
@@ -8545,7 +7825,7 @@ internal static partial class SelfTest
                 );
                 Register(reopened, "node-3", "127.0.0.1:27103", Guid.NewGuid());
                 Check(
-                    reopened.Scale(true).Retired.Length == 0,
+                    reopened.Scale().Retired.Length == 0,
                     "a retired node that registers again is no longer retired"
                 );
             }
@@ -8587,12 +7867,12 @@ internal static partial class SelfTest
         {
             string clean = Path.Combine(directory, "clean");
             List<string> nodes = ["node-0"];
-            List<ulong> partitions = [];
+            List<string> slots = [];
             List<uint> blocks = [];
             var random = new Random(0x47575902);
             string lastCrash,
                 previousCrash = "";
-            (string[] Nodes, ulong[] Partitions, uint[] Blocks) last,
+            (string[] Nodes, string[] Slots, uint[] Blocks) last,
                 previous = ([], [], []);
             using (
                 var registry = new GatewayRegistry(clean, Admission, () => DateTimeOffset.UnixEpoch)
@@ -8622,9 +7902,14 @@ internal static partial class SelfTest
                             nodes.Add(node);
                             break;
                         case 1:
-                            ulong partition = (ulong)i;
-                            registry.ClaimPartition(partition, owner.Node, owner.Epoch, 0);
-                            partitions.Add(partition);
+                            string slot = "slot-" + i;
+                            registry.PutNodeSlot(
+                                slot,
+                                "host",
+                                NodeRole.Regular,
+                                NodeDesiredState.Wanted
+                            );
+                            slots.Add(slot);
                             break;
                         default:
                             NetworkIdBlock block = registry.AllocateNetworkIdBlock(
@@ -8636,7 +7921,11 @@ internal static partial class SelfTest
                     }
                     registry.Flush();
                     (previous, previousCrash) = (last, lastCrash);
-                    last = (nodes.Order().ToArray(), partitions.Order().ToArray(), [.. blocks]);
+                    last = (
+                        nodes.Order().ToArray(),
+                        slots.Order(StringComparer.Ordinal).ToArray(),
+                        [.. blocks]
+                    );
                     lastCrash = CopyStore(clean, Path.Combine(directory, "crash-" + i));
                     using var recovered = new GatewayRegistry(
                         CopyStore(lastCrash, Path.Combine(directory, "open-" + i)),
@@ -8732,7 +8021,6 @@ internal static partial class SelfTest
         try
         {
             string idle = Path.Combine(directory, "idle");
-            long generation;
             using (
                 var registry = new GatewayRegistry(
                     idle,
@@ -8743,13 +8031,17 @@ internal static partial class SelfTest
             )
             {
                 NodeRegistration node = Register(registry, "first", "one", Guid.NewGuid());
-                generation = registry.ClaimPartition(1, node.Node, node.Epoch, 0).Generation;
-                for (ulong partition = 2; partition <= 400; partition++)
-                    registry.ClaimPartition(partition, node.Node, node.Epoch, 0);
+                for (int slot = 1; slot <= 400; slot++)
+                    registry.PutNodeSlot(
+                        "slot-" + slot,
+                        "host",
+                        NodeRole.Regular,
+                        NodeDesiredState.Wanted
+                    );
                 registry.Flush();
-                // The first weight-bearing heartbeat is a material change and commits once...
+                // A heartbeat with a new load report is a material change and commits once...
                 long commits = registry.StoreCommits;
-                registry.Heartbeat(node.Node, node.Epoch, [new(1, generation, 5)]);
+                registry.Heartbeat(node.Node, node.Epoch, projectedLoad: 1);
                 registry.Flush();
                 Assert(registry.StoreCommits == commits + 1);
                 commits = registry.StoreCommits;
@@ -8757,19 +8049,14 @@ internal static partial class SelfTest
                 for (int i = 1; i <= 3600; i++)
                 {
                     now += TimeSpan.FromSeconds(1);
-                    registry.Heartbeat(
-                        node.Node,
-                        node.Epoch,
-                        [new(1, generation, 5)],
-                        simulationFrame: 60 * i
-                    );
+                    registry.Heartbeat(node.Node, node.Epoch, simulationFrame: 60 * i);
                 }
                 registry.Flush();
                 Assert(registry.StoreCommits == commits);
-                // A changed member count is durable state again - and the commit carries a handful of
-                // rows (the weight row, the renewed partition row, changed small-state rows), not 400.
+                // A changed load report is durable state again - and the commit carries a handful of
+                // rows (the node row, changed small-state rows), not the 400 slot rows.
                 long rows = registry.StoreRowsWritten;
-                registry.Heartbeat(node.Node, node.Epoch, [new(1, generation, 7)]);
+                registry.Heartbeat(node.Node, node.Epoch, projectedLoad: 2);
                 registry.Flush();
                 Assert(registry.StoreCommits == commits + 1);
                 Assert(registry.StoreRowsWritten - rows is > 0 and <= 12);
@@ -8788,10 +8075,9 @@ internal static partial class SelfTest
             {
                 Assert(restarted.ExpireLeases() == 0);
                 Assert(restarted.Nodes().Single() is { Node: "first", State: NodeState.Active });
-                Assert(restarted.GetPartitionOwner(1).Node == "first");
                 // ...while a node still silent when the hold lifts expires as before.
                 now += TimeSpan.FromSeconds(11);
-                Assert(restarted.ExpireLeases() == 400);
+                Assert(restarted.ExpireLeases() == 1);
                 Assert(restarted.Nodes().Single().State == NodeState.Dead);
             }
 
@@ -8810,7 +8096,8 @@ internal static partial class SelfTest
                     TimeSpan.FromSeconds(10)
                 );
                 NodeRegistration node = Register(registry, "audited", "one", Guid.NewGuid());
-                long claimed = registry.ClaimPartition(5, node.Node, node.Epoch, 0).Generation;
+                registry.CreateUnit(5, node.Node);
+                long epoch = registry.UnitOwner(5)!.Epoch;
                 registry.Flush();
                 registry.TestUntrackedChange(5, 100);
                 registry.Flush();
@@ -8828,7 +8115,7 @@ internal static partial class SelfTest
                     () => now,
                     TimeSpan.FromSeconds(10)
                 );
-                Assert(reopened.GetPartitionOwner(5).Generation == claimed + 100);
+                Assert(reopened.UnitOwner(5)!.Epoch == epoch + 100);
             }
             finally
             {
@@ -8843,12 +8130,16 @@ internal static partial class SelfTest
 
     private static void AssertRegistryShadow(
         GatewayRegistry registry,
-        (string[] Nodes, ulong[] Partitions, uint[] Blocks) shadow
+        (string[] Nodes, string[] Slots, uint[] Blocks) shadow
     )
     {
         Assert(registry.Nodes().Select(x => x.Node).Order().SequenceEqual(shadow.Nodes));
         Assert(
-            registry.Partitions().Select(x => x.Partition).Order().SequenceEqual(shadow.Partitions)
+            registry
+                .NodePlan()
+                .Select(x => x.SlotKey)
+                .Order(StringComparer.Ordinal)
+                .SequenceEqual(shadow.Slots)
         );
         Assert(registry.NetworkIdBlocks().Select(x => x.Start).SequenceEqual(shadow.Blocks));
     }

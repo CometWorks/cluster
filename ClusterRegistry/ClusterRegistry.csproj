@@ -28,8 +28,6 @@
     <Compile Include="../Shared/Cluster/Transport/GlobalWire.cs" Link="Protocol/GlobalWire.cs" />
     <Compile Include="../Shared/Cluster/Transport/LinkLossHold.cs" Link="Protocol/LinkLossHold.cs" />
     <Compile Include="../Shared/Cluster/KnownDlcs.cs" Link="Protocol/KnownDlcs.cs" />
-    <Compile Include="../Shared/Cluster/ProxiedSavePath.cs" Link="Protocol/ProxiedSavePath.cs" />
-    <!-- T-0347: the node's journal of Final saves the registry never catalogued, so the registry self-test reads what the node writes. -->
     <!-- T-0368: the node's voxel carry policy, so its rules run in the registry self-test (the plugin's sections need a live node). -->
     <Compile Include="../Shared/Cluster/VoxelCarryPolicy.cs" Link="Protocol/VoxelCarryPolicy.cs" />
     <!-- SE-1595: the World Authority's voxel reset rules and edit ledger, run in the registry self-test. -->
@@ -43,9 +41,6 @@
     <Compile Include="../Shared/Cluster/RedeliverPolicy.cs" Link="Protocol/RedeliverPolicy.cs" />
     <!-- SE-2422: the warm standby World Authority gives up when no Gateway answers. -->
     <Compile Include="../Shared/Cluster/StandbyWait.cs" Link="Protocol/StandbyWait.cs" />
-    <!-- SE-2345: the node's save numbering rules, run against the real RegisterSave in the registry self-test. -->
-    <Compile Include="../Shared/Cluster/SaveSequencePolicy.cs" Link="Protocol/SaveSequencePolicy.cs" />
-    <!-- SE-2338: how the owner reads a refused offline offer, run against the real TakeOffline in the registry self-test. -->
     <!-- SE-2340: when a node holds its simulation for want of an answered heartbeat, run in the registry self-test. -->
     <Compile Include="../Shared/Cluster/MaintenancePause.cs" Link="Protocol/MaintenancePause.cs" />
     <Compile Include="../Shared/Cluster/LeaseSelfFence.cs" Link="Protocol/LeaseSelfFence.cs" />
@@ -64,8 +59,6 @@
     <!-- SE1-0018: the PluginSdk contract the cluster needs, shared with the plugins' runtime check. -->
     <Compile Include="../Shared/Cluster/PluginSdkContract.cs" Link="Protocol/PluginSdkContract.cs" />
     <Compile Include="../Shared/Cluster/Compatibility.cs" Link="Protocol/Compatibility.cs" />
-    <!-- T-0374: the placeholder id range a Closed node may claim for its drain handover. -->
-    <Compile Include="../Shared/Cluster/PlaceholderPartitionIds.cs" Link="Protocol/PlaceholderPartitionIds.cs" />
     <!-- lobbySpawn=v1: which respawn block access guests land at, so its rules run in the registry self-test. -->
     <Compile Include="../Shared/Cluster/LobbySpawnPolicy.cs" Link="Protocol/LobbySpawnPolicy.cs" />
     <PackageReference Include="LiteNetLib" Version="1.3.1" />

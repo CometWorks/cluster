@@ -124,9 +124,7 @@ public static class ClusterNet
     }
 
     public static bool IsGrantRoute(string path) =>
-        path.EndsWith("/prepare-import", StringComparison.OrdinalIgnoreCase)
-        || path.EndsWith("/import", StringComparison.OrdinalIgnoreCase)
-        || path.EndsWith("/save-file", StringComparison.OrdinalIgnoreCase);
+        path.EndsWith("/save-file", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The node-to-node routes (CHANNELS.md N2-N12, and the gateway's C5 forward): the join token opens them.</summary>
     public static bool IsPeerRoute(string path, string method)
@@ -135,8 +133,6 @@ public static class ClusterNet
         return route
                 is "global-save-file"
                     or "voxel-base-file"
-                    or "snapshot"
-                    or "capture-result"
                     or "igc-deliver"
                     or "mod-deliver"
                     or "mod-locate"
@@ -326,8 +322,6 @@ public static class ClusterNet
                 return "N1";
             if (route == "global-save-file")
                 return "N2";
-            if (route is "snapshot" or "capture-result")
-                return "N4";
             if (route.StartsWith("voxel-journal", StringComparison.Ordinal))
                 return "N5";
             if (route == "voxel-base-file")

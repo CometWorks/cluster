@@ -15,9 +15,9 @@ internal sealed partial class GatewayRegistry : IDisposable
     private static readonly TimeSpan SimulationStallDrain = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan SimulationStallKill = TimeSpan.FromSeconds(90);
 
-    // The stall budget while a node reports recovery loads in flight - loading a partition freezes
-    // its game thread legitimately. Drain must stay well above the largest single-partition load;
-    // kill is the hard cap that still reaps a genuinely hung loader.
+    // The stall budget while a node reports loads in flight (RecoveryLoadsPending, the voxel journal
+    // applies since SE-2946) - a load can freeze its game thread legitimately. Kill is the hard cap that
+    // still reaps a genuinely hung loader.
     private static readonly TimeSpan SimulationStallRecoveryDrain = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan SimulationStallRecoveryKill = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan ExecutorSilence = TimeSpan.FromSeconds(60);
@@ -87,33 +87,6 @@ internal sealed partial class GatewayRegistry : IDisposable
     // a tiny cap.
     private readonly long _checkpointWalBytes;
     private readonly object _lock = new();
-
-    /// <summary>T-0251: when each partition last came online on a node (an offline load); the balancer
-    /// leaves a fresh arrival where it landed for CLUSTER_BALANCE_RESIDENCE_SECONDS. Not persisted: a
-    /// restart starts everyone fresh.</summary>
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, DateTime> _arrivals =
-        new();
-
-    /// <summary>T-0251: when the partition last arrived on a node, if recorded.</summary>
-    public DateTime? ArrivedAt(ulong partition) =>
-        _arrivals.TryGetValue(partition, out DateTime at) ? at : null;
-
-    /// <summary>T-0251: a split hands its input's arrival to every output (#1304: merges and transfers no longer call it). A split gives
-    /// every child a fresh id, so without this a pilot spawning at the Earth base and flying off (a
-    /// [216,1] split, 31 on node-1 in 10 min on 2026-09-26) re-ID'd the base and released its residence:
-    /// the balancer could move it right after it landed.</summary>
-    public void CarryArrival(IEnumerable<ulong> inputs, IEnumerable<ulong> outputs)
-    {
-        DateTime? latest = inputs
-            .Select(ArrivedAt)
-            .Where(x => x.HasValue)
-            .DefaultIfEmpty(null)
-            .Max();
-        if (latest is not DateTime at)
-            return;
-        foreach (ulong output in outputs)
-            _arrivals.AddOrUpdate(output, at, (_, old) => old > at ? old : at);
-    }
 
     // Lock-occupancy sampler (w19, 2026-08-20). Handover p50 tripled while the
     // workload did not: partition size flat, node PCU flat, handover volume
@@ -256,333 +229,6 @@ internal sealed partial class GatewayRegistry : IDisposable
     );
 
     /// <summary>
-    /// Saves grouped by partition. Newest(), NewestForRecovery(), NewestCatalogued() and the
-    /// save-sequence fence all used to scan EVERY catalogued save on every call, and all four sit
-    /// on the handover, recovery and periodic-save paths under the global registry lock. Three
-    /// hours of w18 catalogued 8361 saves for 1451 partitions, so each of those lookups walked
-    /// 8361 registrations to find the ~6 that belonged to the partition asked about - the cost of
-    /// a handover grew with the age of the run, which is the O(N^2) the latency hunt was after.
-    /// Derived state: deliberately NOT part of RegistryState (serialising it would double the
-    /// snapshot), rebuilt from _state.Saves in NormalizeState(), which every load path - fresh
-    /// snapshot and WAL replay alike - passes through before the registry serves anything.
-    /// </summary>
-    private readonly Dictionary<ulong, List<SaveRegistration>> _savesByPartition = [];
-
-    private IReadOnlyList<SaveRegistration> SavesOf(ulong partition)
-    {
-        if (_savesByPartition.TryGetValue(partition, out List<SaveRegistration>? saves))
-            return saves;
-        if (
-            _archivedPartitions.ContainsKey(partition)
-            && Rehydrate(partition)
-            && _savesByPartition.TryGetValue(partition, out saves)
-        )
-            return saves;
-        return [];
-    }
-
-    /// <summary>The saves held in memory, never reading the archive: for the replica queue (archived
-    /// saves are not replicated) and for walks that must not pull a whole partition back in.</summary>
-    private IReadOnlyList<SaveRegistration> InMemorySavesOf(ulong partition) =>
-        _savesByPartition.TryGetValue(partition, out List<SaveRegistration>? saves) ? saves : [];
-
-    /// <summary>Whether the partition catalogues any save, in memory or archived, without loading the archive.</summary>
-    private bool HasCatalogued(ulong partition) =>
-        _savesByPartition.ContainsKey(partition) || _archivedPartitions.ContainsKey(partition);
-
-    /// <summary>
-    /// Heap shrink (2026-09-24). A retired partition's saves stay catalogued as a safety margin
-    /// (PlanRetention's keepRetired), and on w32 those were 194,152 of 194,814 saves and 509 MB of
-    /// an 816 MB registry heap, loaded and walked for nothing. Once no live partition's cover and no
-    /// snapshot references any of them, PlanRetention moves the whole partition's saves to the
-    /// ArchivedSaves table (the same transaction that removes them from Saves) and forgets them in
-    /// memory. What stays in memory is this summary: partition -> newest generation with a location
-    /// (-1 when none), which is all OutputIsDurable and "does it have saves" need.
-    ///
-    /// Invariant: a partition's saves are either all in memory or all archived. Any lookup that
-    /// needs an archived save (SavesOf, TryGetSave, PutSave) brings the WHOLE partition back first
-    /// (<see cref="Rehydrate"/>). Archived saves are never replicated; their rows are never deleted, and their FILES only
-    /// by archive retention (T-0400, ArchiveRetention.cs) once the partition has been archived long enough.
-    /// </summary>
-    private readonly Dictionary<ulong, long> _archivedPartitions = [];
-    internal long ArchivedPartitionsTotal,
-        RehydratedPartitions,
-        ArchiveMilliseconds;
-    private static readonly int ArchiveBatch = EnvInt("CLUSTER_ARCHIVE_BATCH", 5000);
-
-    /// <summary>Set by the self-test and by PlanRetention's retired-partition walk: SavesOf answers from memory only.</summary>
-    private bool _archiveReadOnly;
-
-    /// <summary>Brings every archived save of <paramref name="partition"/> back into memory. Caller holds _lock.</summary>
-    private bool Rehydrate(ulong partition)
-    {
-        if (_archiveReadOnly || !_archivedPartitions.Remove(partition))
-            return false;
-        // T-0400: out of the archive retention sweep; a file handed out for deletion is no longer offered.
-        HashSet<(string Key, string Location)>? handedOut = ForgetArchiveSweep(partition);
-        List<(string Key, byte[] Value)> rows = _store.Unarchive(partition);
-        int restored = 0;
-        var named = new HashSet<string>(StringComparer.Ordinal);
-        foreach ((string key, byte[] value) in rows)
-        {
-            SaveRegistration save =
-                JsonSerializer.Deserialize<SaveRegistration>(value)
-                ?? throw new InvalidDataException($"Archived save {key} is empty");
-            NoteArchiveRetention(key, save, handedOut);
-            NodeIdsOf(save, named);
-            foreach (string location in save.Locations)
-                save.LocationHolders.TryAdd(location, save.Node);
-            // T-0340: the load does not rewrite archived rows; a legacy holder is re-keyed here, through the alias map.
-            if (_hostStore)
-                RekeyToHostStore(save);
-            // Endpoints recorded while the save was archived were never written to it.
-            foreach (
-                string holder in save
-                    .LocationHolders.Values.Distinct(StringComparer.Ordinal)
-                    .ToArray()
-            )
-                if (
-                    _state.Nodes.TryGetValue(holder, out NodeRegistration? node)
-                    && !string.IsNullOrWhiteSpace(node.ControlEndpoint)
-                )
-                    save.HolderEndpoints[holder] = node.ControlEndpoint;
-            if (_state.Saves.ContainsKey(key))
-                continue;
-            PutSave(key, save);
-            restored++;
-        }
-        RehydratedPartitions++;
-        // T-0323: an archived reference to a gone node may have come back into memory; let the release pass re-check the
-        // ids these rows name. T-0296: ONLY those - the rest are still named by rows that stay archived, and clearing the
-        // whole cache made the next pass rescan every archive-named gone id (~0.3 s each on w33).
-        UncacheArchiveReferences(named);
-        if (_rehydrateTally is { } tally)
-        {
-            tally.Partitions++;
-            tally.Saves += restored;
-        }
-        else
-            Console.WriteLine(
-                $"registry: partition {partition}: {restored} archived save(s) brought back into memory"
-            );
-        _dirty = true;
-        return true;
-    }
-
-    /// <summary>A save by key, bringing its partition back from the archive when it is there.</summary>
-    private bool TryGetSave(
-        string key,
-        [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out SaveRegistration save
-    )
-    {
-        if (_state.Saves.TryGetValue(key, out save))
-            return true;
-        int colon = key.IndexOf(':');
-        if (
-            colon > 0
-            && ulong.TryParse(
-                key.AsSpan(0, colon),
-                System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture,
-                out ulong partition
-            )
-            && _archivedPartitions.ContainsKey(partition)
-            && Rehydrate(partition)
-        )
-            return _state.Saves.TryGetValue(key, out save);
-        return false;
-    }
-
-    /// <summary>
-    /// Moves up to <see cref="ArchiveBatch"/> retired partitions' saves to the archive: partitions
-    /// none of whose saves is in <paramref name="needed"/> (a live partition's cover or a snapshot
-    /// reference), with no delete still pending and no owner. Caller holds _lock and persists.
-    /// </summary>
-    private int ArchiveRetired(HashSet<SaveId> needed)
-    {
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        List<ulong> eligible = [];
-        foreach ((ulong partition, List<SaveRegistration> saves) in _savesByPartition)
-        {
-            if (eligible.Count >= ArchiveBatch)
-                break;
-            if (!IsRetired(partition))
-                continue;
-            if (
-                _state.Partitions.TryGetValue(partition, out PartitionOwnership? owner)
-                && (owner.Node != null || owner.Recovering)
-            )
-                continue;
-            // SE-1347: nor while a trimmed copy waits for its ack (the archive keeps no pending deletes).
-            if (
-                saves.Any(save =>
-                    save.PendingDelete
-                    || save.TrimmedLocations != null
-                    || needed.Contains(save.SaveId)
-                    || _replicaReservations.ContainsKey(save.SaveId)
-                )
-            )
-                continue;
-            eligible.Add(partition);
-        }
-        int archived = 0;
-        foreach (ulong partition in eligible)
-        {
-            long located = -1;
-            foreach (SaveRegistration save in _savesByPartition[partition].ToArray())
-            {
-                string key = Key(save.SaveId);
-                bool hasLocation = save.Locations.Count != 0;
-                if (hasLocation)
-                    located = Math.Max(located, save.SaveId.Generation);
-                _store.Archive(
-                    partition,
-                    key,
-                    save.SaveId.Generation,
-                    hasLocation,
-                    save,
-                    typeof(SaveRegistration)
-                );
-                RemoveSave(key);
-                archived++;
-            }
-            _archivedPartitions[partition] = located;
-            // T-0400: archive retention counts its age from here; same write as the move.
-            _store.Stamp(partition, _clock().ToUnixTimeMilliseconds());
-            ArchivedPartitionsTotal++;
-        }
-        ArchiveMilliseconds += clock.ElapsedMilliseconds;
-        if (eligible.Count != 0)
-            Console.WriteLine(
-                $"registry: archived {archived} save(s) of {eligible.Count} retired partition(s) in {clock.ElapsedMilliseconds} ms"
-                    + $" ({_archivedPartitions.Count} partitions archived, {_state.Saves.Count} saves in memory)"
-            );
-        return archived;
-    }
-
-    /// <summary>
-    /// Handovers by partition, and by the node incarnation they target. Both keys are fixed when the
-    /// record is created and the record is mutated in place afterwards, so these indexes only ever
-    /// need maintaining at the single write site.
-    /// </summary>
-    /// <remarks>
-    /// <c>_state.Handovers</c> is never pruned - aborted, committed and reconciled records accumulate
-    /// for the life of the registry - so every linear scan of it cost more the longer the cluster had
-    /// been up. Two of those scans were on the hot path: Begin() asked "does this partition already
-    /// have an incomplete handover", which is the FIRST registry mutation of every transfer and so was
-    /// O(handovers-so-far) per handover, i.e. quadratic over a run; and the 1 Hz heartbeat asked
-    /// whether this node incarnation had a committed handover still awaiting finalization, per node,
-    /// per second, under the registry lock. Same shape the per-partition save index was introduced to
-    /// kill (see <see cref="_savesByPartition"/>).
-    /// </remarks>
-    private readonly Dictionary<ulong, List<HandoverRecord>> _handoversByPartition = [];
-    private readonly Dictionary<
-        (string Node, long Epoch),
-        List<HandoverRecord>
-    > _handoversByTarget = [];
-
-    private void IndexHandover(HandoverRecord handover)
-    {
-        if (
-            !_handoversByPartition.TryGetValue(
-                handover.Partition,
-                out List<HandoverRecord>? byPartition
-            )
-        )
-            _handoversByPartition[handover.Partition] = byPartition = [];
-        byPartition.Add(handover);
-        var target = (handover.TargetNode, handover.TargetEpoch);
-        if (!_handoversByTarget.TryGetValue(target, out List<HandoverRecord>? byTarget))
-            _handoversByTarget[target] = byTarget = [];
-        byTarget.Add(handover);
-    }
-
-    private IReadOnlyList<HandoverRecord> HandoversOf(ulong partition) =>
-        _handoversByPartition.TryGetValue(partition, out List<HandoverRecord>? handovers)
-            ? handovers
-            : [];
-
-    private IReadOnlyList<HandoverRecord> HandoversTargeting(string node, long epoch) =>
-        _handoversByTarget.TryGetValue((node, epoch), out List<HandoverRecord>? handovers)
-            ? handovers
-            : [];
-
-    /// <summary>Lineage records by operation id, for the idempotency check both lineage paths do.</summary>
-    /// <remarks>
-    /// The check was a linear scan of the lineage list on every split and merge - and the list only
-    /// grows (w19: 2253 records in four hours) - so retrying an op cost more the longer the run had
-    /// been going. Under the registry lock, like everything else here.
-    /// </remarks>
-    private readonly Dictionary<string, LineageRecord> _lineageByOpId = [];
-
-    /// <summary>
-    /// Whether two member maps are the same, compared structurally.
-    /// </summary>
-    /// <remarks>
-    /// This used to be <c>JsonSerializer.Serialize(a) == JsonSerializer.Serialize(b)</c>: it built two
-    /// JSON strings of every member entity id in the operation purely to answer a yes/no, on a retry
-    /// path, with the registry lock held. It also made the answer depend on key ORDER, which a
-    /// dictionary does not promise - two equal maps that enumerated differently would have been
-    /// reported as a conflicting re-record.
-    /// </remarks>
-    private static bool SameMembers(Dictionary<ulong, long[]> left, Dictionary<ulong, long[]> right)
-    {
-        if (ReferenceEquals(left, right))
-            return true;
-        if (left.Count != right.Count)
-            return false;
-        foreach (KeyValuePair<ulong, long[]> entry in left)
-            if (
-                !right.TryGetValue(entry.Key, out long[]? other)
-                || !entry.Value.SequenceEqual(other)
-            )
-                return false;
-        return true;
-    }
-
-    private void IndexSave(SaveRegistration save)
-    {
-        if (
-            !_savesByPartition.TryGetValue(save.SaveId.Partition, out List<SaveRegistration>? saves)
-        )
-            _savesByPartition[save.SaveId.Partition] = saves = [];
-        saves.Add(save);
-    }
-
-    /// <summary>Catalogues a save and keeps <see cref="_savesByPartition"/> in step. Every write
-    /// to _state.Saves goes through here so the index cannot drift from the state it indexes.</summary>
-    private void PutSave(string key, SaveRegistration save)
-    {
-        if (_archivedPartitions.ContainsKey(save.SaveId.Partition))
-            Rehydrate(save.SaveId.Partition);
-        if (_state.Saves.TryGetValue(key, out SaveRegistration? replaced))
-            DropFromIndex(replaced.SaveId);
-        _state.Saves[key] = save;
-        IndexSave(save);
-        MarkReplicaDirty(save.SaveId.Partition);
-        if (replaced != null)
-            MarkReplicaDirty(replaced.SaveId.Partition);
-    }
-
-    private void RemoveSave(string key)
-    {
-        if (!_state.Saves.TryGetValue(key, out SaveRegistration? save))
-            return;
-        _state.Saves.Remove(key);
-        DropFromIndex(save.SaveId);
-        MarkReplicaDirty(save.SaveId.Partition);
-    }
-
-    private void DropFromIndex(SaveId id)
-    {
-        if (!_savesByPartition.TryGetValue(id.Partition, out List<SaveRegistration>? saves))
-            return;
-        saves.RemoveAll(x => x.SaveId == id);
-        if (saves.Count == 0)
-            _savesByPartition.Remove(id.Partition);
-    }
-
-    /// <summary>
     /// Optional ordered event sink (Orchestration.md §12): phase changes, node lifecycle
     /// transitions, and alarms as they commit. Set after construction by the Gateway; invoked
     /// inside the registry lock, so the sink must only append, never call back in.
@@ -594,36 +240,6 @@ internal sealed partial class GatewayRegistry : IDisposable
         string? target = null,
         IReadOnlyDictionary<string, string>? data = null
     ) => EventSink?.Invoke(type, target, data);
-
-    /// <summary>Every write to a partition row, in the event log.
-    ///
-    /// T-0207 spent four occurrences and two nights asking "what advanced partition N to generation 1
-    /// before the only node that could own it had ever claimed it", and could not answer it: the event
-    /// log records node lifecycle only, so a partition row could be created, re-owned and advanced
-    /// without leaving one line anywhere. ClaimPartition is not even the only writer - a lease expiry,
-    /// a release, a handover commit or abort, a topology merge and a registry rebuild all move a
-    /// generation, and three of them leave the row UNOWNED at the new generation, which is exactly the
-    /// state the failures are found in. A snapshot answers "what is the state"; only this answers
-    /// "how did it get there", and a rare race never needs the first one.</summary>
-    private void EmitPartition(
-        string what,
-        ulong partition,
-        string? node,
-        long epoch,
-        long generation,
-        string reason
-    ) =>
-        Emit(
-            "partition." + what,
-            partition.ToString(),
-            new Dictionary<string, string>
-            {
-                ["node"] = node ?? "",
-                ["epoch"] = epoch.ToString(),
-                ["generation"] = generation.ToString(),
-                ["reason"] = reason,
-            }
-        );
 
     public GatewayRegistry(
         string directory,
@@ -674,9 +290,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 migrate = File.Exists(_snapshotPath) || File.Exists(_walPath);
             }
             bool formatRaised = RequireUnitFormat(directory);
-            // Before NormalizeState: the lineage index asks OutputIsDurable, which reads the archive summary.
-            foreach ((ulong partition, long generation) in _store.ArchivedPartitions())
-                _archivedPartitions[partition] = generation;
             NormalizeState();
             _store.Attach(_state);
             if (migrate)
@@ -686,16 +299,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 Persist();
                 FlushState();
             }
-            // The invariant (a partition all in memory or all archived) repaired, should a crash or an
-            // older build ever have left saves on both sides: the archived ones join the live ones.
-            foreach (
-                ulong partition in _archivedPartitions
-                    .Keys.Where(_savesByPartition.ContainsKey)
-                    .ToArray()
-            )
-                Rehydrate(partition);
-            // T-0400: every archived partition has an archive stamp from here on.
-            StampArchiveAtLoad();
             RekeyCatalogueToHostStore();
         }
         catch
@@ -1195,7 +798,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 && existing
                     is { Role: NodeRole.Regular, State: NodeState.Active or NodeState.Closed }
             )
-                ReplaceRestartedIncarnation(existing, _clock());
+                ReplaceRestartedIncarnation(existing);
             long epoch = _state.Nodes.TryGetValue(node, out NodeRegistration? old)
                 ? old.Epoch + 1
                 : 1;
@@ -1251,12 +854,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 // the scan reads headers off disk roots, where no control endpoint exists. The holder's
                 // own registration is the first moment the registry can complete those entries; without
                 // it a rebuilt save can never be offered as a cross-host replica source.
-                foreach (SaveRegistration save in _state.Saves.Values)
-                    if (save.LocationHolders.ContainsValue(node))
-                    {
-                        save.HolderEndpoints[node] = request.ControlEndpoint;
-                        Touch(save);
-                    }
                 foreach (GlobalSaveRegistration save in _state.GlobalSaves.Values)
                     if (save.LocationHolders.ContainsValue(node))
                     {
@@ -1311,99 +908,19 @@ internal sealed partial class GatewayRegistry : IDisposable
         Flush();
     }
 
-    /// <summary>Quarantine state as reported by live nodes' heartbeats - a poisoned partition must be
-    /// findable at the registry, not only on the node that holds it.</summary>
-    public PartitionOwnership ClaimPartition(
-        ulong partition,
-        string node,
-        long epoch,
-        long? expectedGeneration
-    )
+    /// <summary>Where a joining or connected client goes: its character unit's node, or null for the default backend. A busy
+    /// exception holds the join.</summary>
+    public ClientRoute? ResolveClientRoute(ulong client)
     {
         lock (_lock)
-        {
-            RequireNotTestRejected(node);
-            RequireRegularActiveNode(node, epoch);
-            RefusePartitionsOff($"claim of partition {partition} by {node} epoch {epoch}");
-            _state.Partitions.TryGetValue(partition, out PartitionOwnership? old);
-            // T-0193: an offline partition comes back only through a directed recovery claim. A startup
-            // claim naming one is a node's stale seed or template copy - the offline Final is the truth.
-            if (_state.OfflinePartitions.ContainsKey(partition))
-                throw new RegistryConflictException(
-                    $"Partition {partition} is offline; it loads only through a directed recovery claim"
-                );
-            // SE-835: no row with saves is a partition reaped as empty (ReapIfEmpty). A claim would start it again at
-            // generation 1, below those saves: a node's stale world seed, and its saves would be the "superseded" ones.
-            if (old == null && HasCatalogued(partition))
-                throw new RegistryConflictException(
-                    $"Partition {partition} was reaped as empty; its row does not come back from a seed"
-                );
-            long generation = old?.Generation ?? 0;
-            if (expectedGeneration.HasValue && expectedGeneration.Value != generation)
-                throw new RegistryConflictException(
-                    $"Partition {partition} is generation {generation}, not {expectedGeneration.Value}"
-                );
-            if (old?.Node == node && old.Epoch == epoch)
-                return old;
-            // T-0296 r2: a partition whose remote owner is held by a network window (T-0321 P4) is still owned.
-            if (
-                old?.Node != null
-                && _state.Nodes.TryGetValue(old.Node, out NodeRegistration? ownerNode)
-                && ownerNode.Epoch == old.Epoch
-                && ownerNode.State is NodeState.Active or NodeState.Closed
-                && PartitionLeaseLive(old, ownerNode, _clock())
-            )
-                throw new RegistryConflictException(
-                    $"Partition {partition} is owned by live node '{old.Node}'"
-                );
-            var ownership = new PartitionOwnership(
-                partition,
-                node,
-                epoch,
-                generation + 1,
-                _clock() + _leaseTtl
-            );
-            _state.Partitions[partition] = ownership;
-            EmitPartition(
-                "claimed",
-                partition,
-                node,
-                epoch,
-                ownership.Generation,
-                old is null ? "claim-created-row" : "claim"
-            );
-            PersistOwnership();
-            return ownership;
-        }
-    }
-
-    /// <summary>Quarantine state as reported by live nodes' heartbeats - a poisoned partition must be
-    /// findable at the registry, not only on the node that holds it.</summary>
-    public object[] QuarantinedPartitions()
-    {
-        lock (_lock)
-            return _state
-                .Nodes.Values.Where(node =>
-                    node.State is NodeState.Active or NodeState.Closed
-                    && node.Quarantined.Length > 0
-                )
-                .SelectMany(node =>
-                    node.Quarantined.Select(partition =>
-                        (object)new { node.Node, Partition = partition }
-                    )
-                )
-                .ToArray();
+            return ResolveCharacterRoute(client, out ClientRoute? route) ? route : null;
     }
 
     public NodeRegistration Heartbeat(
         string node,
         long epoch,
-        PartitionVersion[] ownerships,
-        ClientPartitionReport[]? clientPartitions = null,
         long? simulationFrame = null,
         SaveFailureReport? saveFailure = null,
-        long? recoveryCapacity = null,
-        ulong[]? quarantined = null,
         long? projectedLoad = null,
         long? loadCapacity = null,
         long? recoveryLoadsPending = null,
@@ -1414,7 +931,6 @@ internal sealed partial class GatewayRegistry : IDisposable
         bool liveness = false,
         AccessLobbyReport? accessLobby = null,
         LobbySpawnReport? lobbySpawn = null,
-        ulong[]? recoveryClaimsLoading = null,
         string? maintenanceId = null,
         long maintenancePulse = 0
     )
@@ -1437,11 +953,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 configurationVerified,
                 configurationFailure
             );
-            // The registration heartbeat carries no ownership report (it posts an empty list every second next to the
-            // persistence heartbeat): read as one, it wiped what the node simulates and the audit went blind.
-            if (!LivenessIsNoReport || !liveness)
-                RecordReportedOwnerships(node, epoch, ownerships);
-            NotePartitionsReported(node, epoch, ownerships);
             bool nowServing = (serving ?? true) && ManagedNodeReady(current);
             if (current.Serving != nowServing)
             {
@@ -1462,17 +973,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             // volatile fields (leases, simulation progress, executor freshness) are re-established
             // by NormalizeState and the 1 Hz heartbeats after a restart.
             bool dirty = current.State == NodeState.Active && LeavePlainBootstrapping();
-            if (quarantined != null && !quarantined.SequenceEqual(current.Quarantined))
-            {
-                current.Quarantined = quarantined;
-                dirty = true;
-            }
             DateTimeOffset now = _clock();
-            if (recoveryCapacity.HasValue && current.RecoveryCapacity != recoveryCapacity.Value)
-            {
-                current.RecoveryCapacity = recoveryCapacity.Value;
-                dirty = true;
-            }
             if (projectedLoad.HasValue && current.ProjectedLoad != projectedLoad.Value)
             {
                 current.ProjectedLoad = projectedLoad.Value;
@@ -1509,11 +1010,9 @@ internal sealed partial class GatewayRegistry : IDisposable
                     current.SimulationFrame = simulationFrame.Value;
                     current.SimulationProgress = now;
                 }
-                // A node loading recovery claims holds its game thread inside the import for however
-                // long the content takes - frames legitimately freeze for minutes on a station-sized
-                // partition. Fencing it as stalled re-offers everything it just claimed and killed
-                // node-3 on every boot (2026-08-11). While the node reports recovery loads in flight
-                // it gets the long budget; the hard cap still catches a loader that is truly hung.
+                // A node loading content can hold its game thread for minutes (2026-08-11: node-3 was
+                // fenced on every boot). While the node reports loads in flight it gets the long budget;
+                // the hard cap still catches a loader that is truly hung.
                 else if (
                     current.State == NodeState.Active
                     && now - current.SimulationProgress
@@ -1540,91 +1039,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                 );
                 authority.LeaseExpires = expires;
             }
-            bool finalizing = HandoversTargeting(node, epoch)
-                .Any(handover =>
-                    handover.State == HandoverState.Committed
-                    && _state.Partitions.TryGetValue(
-                        handover.Partition,
-                        out PartitionOwnership? owner
-                    )
-                    && owner.Generation == handover.CommittedGeneration
-                    && owner.LeaseExpires > expires
-                    && !ownerships.Any(x =>
-                        x.Partition == owner.Partition && x.Generation == owner.Generation
-                    )
-                );
-            if (!finalizing || current.LeaseExpires < expires)
-                current.LeaseExpires = expires;
+            current.LeaseExpires = expires;
             LinkLossHeard(current, now);
-            foreach (PartitionVersion version in ownerships)
-                if (
-                    _state.Partitions.TryGetValue(version.Partition, out PartitionOwnership? owner)
-                    && owner.Node == node
-                    && owner.Epoch == epoch
-                    && owner.Generation == version.Generation
-                )
-                {
-                    owner.LeaseExpires = expires;
-                    Touch(owner);
-                    // SE-2199: a granted claim rides the heartbeat before its save is loaded (T-0295). It stays
-                    // Recovering until it is loaded: a join routed there earlier finds no body and is offered a
-                    // respawn (a seated pilot rejoining after a dead-node recovery, real-client case 6).
-                    if (
-                        owner.Recovering
-                        && recoveryClaimsLoading?.Contains(version.Partition) != true
-                    )
-                    {
-                        owner.Recovering = false;
-                        dirty = true;
-                    }
-                }
-            foreach (ClientPartitionReport route in clientPartitions ?? [])
-                if (
-                    route.Partition != 0
-                    && _state.Partitions.TryGetValue(route.Partition, out PartitionOwnership? owner)
-                    && owner.Node == node
-                    && owner.Epoch == epoch
-                    && owner.Generation == route.Generation
-                    && ownerships.Any(x =>
-                        x.Partition == route.Partition && x.Generation == owner.Generation
-                    )
-                )
-                {
-                    var location = new ClientPartition(route.Partition, route.Entity);
-                    if (_state.ClientPartitions.GetValueOrDefault(route.Client) != location)
-                    {
-                        _state.ClientPartitions[route.Client] = location;
-                        dirty = true;
-                    }
-                }
-            // Retain the owner's reported member counts: once the owner dies these are the only
-            // accurate projected weights for its partitions (lineage may be empty or stale).
-            // T-0193: an offline partition is back once its new owner reports it WITH members - a pending
-            // claim is reported too, at zero members, and must not end the offline state before the load.
-            foreach (PartitionVersion version in ownerships)
-                if (
-                    version.Members > 0
-                    && _state.OfflinePartitions.ContainsKey(version.Partition)
-                    && _state.Partitions.TryGetValue(
-                        version.Partition,
-                        out PartitionOwnership? loaded
-                    )
-                    && loaded.Node == node
-                    && loaded.Epoch == epoch
-                    && loaded.Generation == version.Generation
-                    && _state.OfflinePartitions.Remove(version.Partition)
-                )
-                    dirty = true;
-            foreach (PartitionVersion version in ownerships)
-                if (
-                    version.Members > 0
-                    && _state.PartitionWeights.GetValueOrDefault(version.Partition)
-                        != version.Members
-                )
-                {
-                    _state.PartitionWeights[version.Partition] = version.Members;
-                    dirty = true;
-                }
             AdvanceManagedReadiness();
             if (dirty)
                 Persist();
@@ -1692,10 +1108,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 return current;
             if (current.State != NodeState.Closed)
                 throw new RegistryConflictException($"Node '{node}' epoch {epoch} is not closed");
-            if (_state.Partitions.Values.Any(x => x.Node == node && x.Epoch == epoch))
-                throw new RegistryConflictException(
-                    $"Node '{node}' epoch {epoch} still owns partitions"
-                );
             // SE-2943: not yet, rather than no (503, the drain asks again; a 409 would fence the node).
             if (UnitsHoldingEmpty(node, epoch) is { } holding)
                 throw new RegistryBusyException($"Node '{node}' epoch {epoch}: {holding}");
@@ -1721,539 +1133,12 @@ internal sealed partial class GatewayRegistry : IDisposable
         }
     }
 
-    /// <param name="memberless">The owner holds no member of the partition (a drain's member-less release, T-0048):
-    /// see <see cref="ReapIfMemberlessUnsaved"/>.</param>
-    public PartitionOwnership ReleasePartition(
-        ulong partition,
-        string node,
-        long epoch,
-        long generation,
-        bool memberless = false,
-        bool failedRecovery = false
-    )
-    {
-        lock (_lock)
-        {
-            if (RequireNode(node, epoch).State == NodeState.Dead)
-                throw new RegistryConflictException($"Node '{node}' epoch {epoch} is dead");
-            if (
-                _state.Partitions.TryGetValue(partition, out PartitionOwnership? released)
-                && released.Generation == generation + 1
-                && (released.Node != node || released.Epoch != epoch)
-            )
-                return released;
-            PartitionOwnership owner = RequireOwner(partition, node, epoch, generation);
-            owner.Node = null;
-            owner.Epoch = 0;
-            owner.Generation++;
-            owner.LeaseExpires = DateTimeOffset.MinValue;
-            Touch(owner);
-            EmitPartition("released", partition, null, 0, owner.Generation, "release");
-            if (failedRecovery)
-                NoteFailedRecovery(partition, node); // SE-1161 (FailedRecoveries.cs)
-            if (!ReapIfStillborn(owner) && !(memberless && ReapIfMemberlessUnsaved(owner)))
-                ReapIfEmpty(owner);
-            PersistOwnership();
-            return owner;
-        }
-    }
-
-    /// <summary>
-    /// #1292: remove a row its owner released with NO members before any save of its own was catalogued. Its
-    /// only content is its lineage cover - the parent's save from before the split, cut to the members it had
-    /// at the mint - and the owner says those members are gone. Kept, the row is "unsaved state" at every
-    /// stop (ShutdownDirtyState): Closed nodes cannot claim it, so the stop records it dirty, and a stop
-    /// before the next start's recovery backlog reaches it records it dirty again (octahedron-1191,
-    /// 2026-10-21: split outputs 836 (an NPC grid MES removed) and 922 (a meteor) released at 04:33Z, still
-    /// dirty after a 66 s start, and Quasar refused update, restore and delete without a clean shutdown).
-    /// Recovering it only brings back what was removed. Not while a client is routed to it or a character
-    /// calls it, or anything in its cover, home: a body the stop's disconnect removed is content, and its
-    /// cover is the only copy (T-0048). Caller holds _lock and persists.
-    /// </summary>
-    private bool ReapIfMemberlessUnsaved(PartitionOwnership owner)
-    {
-        ulong partition = owner.Partition;
-        if (
-            owner.Node != null
-            || HasCatalogued(partition)
-            || IsRetired(partition)
-            || _state.OfflinePartitions.ContainsKey(partition)
-        )
-            return false;
-        if (_state.ClientPartitions.Values.Any(client => client.Partition == partition))
-            return false;
-        List<SaveCover> cover;
-        try
-        {
-            cover = ResolveCover(partition, long.MaxValue, null, []);
-        }
-        catch (InvalidDataException)
-        {
-            return false;
-        } // cyclic lineage: not this release's call
-        if (cover.Any(item => item.EntityIds == null))
-            return false;
-        HashSet<long> entities = cover.SelectMany(item => item.EntityIds!).ToHashSet();
-        if (
-            _state.CharacterHomes.Values.Any(home =>
-                home.Partition == partition || entities.Contains(home.Entity)
-            )
-        )
-            return false;
-        _state.Partitions.Remove(partition);
-        _state.PartitionWeights.Remove(partition);
-        _unownedSince.Remove(partition);
-        EmitPartition("reaped", partition, null, 0, owner.Generation, "memberless-unsaved");
-        Console.WriteLine(
-            $"reaped member-less partition {partition}: released with no members before its first save;"
-                + $" its cover of {entities.Count} entit{(entities.Count == 1 ? "y" : "ies")} is not recovered"
-        );
-        return true;
-    }
-
-    /// <summary>
-    /// Remove a just-released ownership row that recovery could never act on: no catalogued save at
-    /// any generation and no lineage record means the partition was minted but never materialized -
-    /// its members either never existed durably or moved on under another id before the first
-    /// capture. Left in place such a row sits "unowned and not recovering" forever and reads as an
-    /// outage (partition 498, minted on a draining node and killed with it, 2026-08-15). A fresh
-    /// split's seed partitions are protected by their Split lineage, and anything that ever
-    /// catalogued a save is protected by the save index. Caller holds _lock and persists.
-    /// </summary>
-    private bool ReapIfStillborn(PartitionOwnership owner)
-    {
-        if (owner.Node != null)
-            return false;
-        ulong partition = owner.Partition;
-        if (HasCatalogued(partition))
-            return false;
-        // _retirement carries an entry for every partition any lineage record mentions as an input or
-        // an output, which is exactly the question the two nested Any() scans over the whole lineage
-        // list were asking.
-        if (_retirement.ContainsKey(partition))
-            return false;
-        _state.Partitions.Remove(partition);
-        _state.PartitionWeights.Remove(partition);
-        EmitPartition("reaped", partition, null, 0, owner.Generation, "stillborn");
-        Console.WriteLine(
-            $"reaped stillborn partition {partition}: released with no catalogued saves and no lineage"
-        );
-        return true;
-    }
-
-    /// <summary>
-    /// Remove an unowned row whose newest catalogued save - taken at the generation just released, with no
-    /// lineage record after it - holds NO entities: there is nothing to recover, and recovering it anyway only
-    /// hands an empty partition to the next node, which holds it unreported until its drain releases it again.
-    /// T-0237 w32 2026-09-25: partition 227687's only member was a stale standing body; node-4's reaper removed
-    /// it, its drain released the memberless row unowned (05:57), node-1 recovered generation 8 with 0 members
-    /// (06:03) and held it unreported for hours - a cycle, one lap per drain. Not while a client is routed to
-    /// it, a character calls it home, or it is an offline row. Caller holds _lock and persists.
-    /// </summary>
-    private bool ReapIfEmpty(PartitionOwnership owner)
-    {
-        if (!EmptyAndUnclaimed(owner, out SaveRegistration? newest))
-            return false;
-        ulong partition = owner.Partition;
-        _state.Partitions.Remove(partition);
-        _state.PartitionWeights.Remove(partition);
-        _unownedSince.Remove(partition);
-        EmitPartition("reaped", partition, null, 0, owner.Generation, "empty");
-        Console.WriteLine(
-            $"reaped empty partition {partition}: unowned at generation {owner.Generation} and its newest save "
-                + $"{newest!.Id} ({newest.Kind}) holds no entities - nothing to recover"
-        );
-        return true;
-    }
-
-    /// <summary>
-    /// SE-2299: every location of every save is held by a node that reported its copy corrupt. Unlike a dead holder,
-    /// whose copy may come back with it, a live node read the file and found it bad, so no node will ever recover the
-    /// partition and the row only stays stranded. Live lost three partitions this way after a host crash: each had a
-    /// single unsynced Periodic save, catalogued with its size, and both copies were 0 bytes.
-    /// </summary>
-    private bool EveryCopyCorrupt(IReadOnlyList<SaveRegistration> saves) =>
-        saves.Count != 0
-        && saves.All(save =>
-            save.Locations.Count != 0
-            && save.Locations.All(location =>
-                save.CorruptHolders.Contains(
-                    save.LocationHolders.GetValueOrDefault(location, save.Node)
-                )
-            )
-        );
-
-    /// <summary>A client is routed to the partition or a character calls it home: not reaped. Caller holds _lock.</summary>
-    private bool Claimed(ulong partition) =>
-        _state.ClientPartitions.Values.Any(client => client.Partition == partition)
-        || _state.CharacterHomes.Values.Any(home => home.Partition == partition);
-
-    /// <summary>The <see cref="ReapIfEmpty"/> test without the removal, so a caller enumerating the rows can
-    /// collect and reap afterwards. Caller holds _lock.</summary>
-    private bool EmptyAndUnclaimed(PartitionOwnership owner, out SaveRegistration? newest)
-    {
-        newest = null;
-        if (owner.Node != null)
-            return false;
-        ulong partition = owner.Partition;
-        if (IsRetired(partition) || _state.OfflinePartitions.ContainsKey(partition))
-            return false;
-        if (
-            NewestCatalogued(partition) is not { Entities: 0 } save
-            || save.SaveId.Generation != owner.Generation - 1
-        )
-            return false;
-        if (
-            _retirement.TryGetValue(
-                partition,
-                out (long ClusterTime, bool Retired, int Index) entry
-            )
-            && entry.ClusterTime > save.ClusterTime
-        )
-            return false;
-        if (_state.ClientPartitions.Values.Any(client => client.Partition == partition))
-            return false;
-        if (_state.CharacterHomes.Values.Any(home => home.Partition == partition))
-            return false;
-        newest = save;
-        return true;
-    }
-
-    /// <summary>How long a row must sit unowned before the sweep treats it as dead rather than
-    /// as one recovery has simply not reached yet. Far beyond a lease TTL and beyond any recovery
-    /// cycle - ClaimRecoveries hands out one partition per request, so a backlog drains slowly and
-    /// must not be mistaken for abandonment.</summary>
-    private static readonly TimeSpan UnownedReapGrace = TimeSpan.FromMinutes(5);
-
-    /// <summary>First time each currently-unowned row was SEEN unowned by the sweep. In memory
-    /// only and deliberately so: after a restart every surviving orphan starts its grace afresh at
-    /// load, which is the correct reading - a row that came back unowned from disk has already had
-    /// a whole run to be recovered.</summary>
-    private readonly Dictionary<ulong, DateTimeOffset> _unownedSince = [];
-
-    /// <summary>Partitions already reported stranded, so the 1 Hz sweep states it once rather than
-    /// every second. Cleared the moment the row is owned, recovering, retired or reachable again,
-    /// so a partition that strands twice is reported twice.</summary>
-    private readonly HashSet<ulong> _strandedReported = [];
-
-    /// <summary>
-    /// Sweep unowned rows that no recovery can ever claim, and that no path will ever retire.
-    ///
-    /// ClaimRecoveries only offers a partition whose ResolveCover is non-empty, and nothing
-    /// retires a row that never got that far, so a partition fenced before its first save is
-    /// unowned, unclaimable and permanent. It reports forever as "N partition(s) unowned and not
-    /// recovering" - the health gate the endurance harness refuses to start against.
-    ///
-    /// <see cref="ReapIfStillborn"/> already removes exactly this shape, but only from
-    /// <see cref="Release"/>. A lease EXPIRY produces the same orphan by a different path and
-    /// never reaps, which is how these accumulate.
-    ///
-    /// The condition is "nothing to lose", tested twice over: no catalogued save for the partition
-    /// at any generation, AND an empty recovery cover, so no save is reachable through lineage
-    /// either (a split's seed partitions have no save of their own but DO resolve a cover through
-    /// the parent, and are spared by that second test).
-    ///
-    /// The grace is what separates this from ReapIfStillborn's caller-intends-disposal contract:
-    /// a freshly expired row looks identical to a dead one and is routinely re-claimed, so reaping
-    /// on sight broke restart-reconciliation and handover-finalization-lease in the self-test.
-    ///
-    /// 2026-08-20: partitions 8294, 8295, 8304, 8305, 8610, 8611 - each minted, fenced by the
-    /// topology-WAL rejection before its first save, then lease-expired 15s later. Zero .mps files
-    /// on disk (control: live partitions carry 52-59), cover resolves [], no lineage record names
-    /// them, and six hours plus two restarts later they still blocked the run.
-    ///
-    /// Caller holds _lock. Returns the number reaped so the caller can persist.
-    /// </summary>
-    private int ReapUnrecoverable(DateTimeOffset now)
-    {
-        int reaped = 0;
-        // Only the rows this sweep can act on are copied out (the loop below removes rows). A ToArray of the whole
-        // table - which keeps every RETIRED row, 242k on w32 - put ~2 MB on the LOH every second on this 1 Hz sweep
-        // (222 MB in a 2-minute allocation trace, 2026-09-25). _unownedSince forgets rows that left the candidate set.
-        List<PartitionOwnership> candidates = [];
-        foreach (PartitionOwnership row in _state.Partitions.Values)
-            if (row.Node == null && !row.Recovering && !IsRetired(row.Partition))
-                candidates.Add(row);
-        if (_unownedSince.Count != 0 || _strandedReported.Count != 0)
-        {
-            HashSet<ulong> candidateIds = candidates.Select(row => row.Partition).ToHashSet();
-            foreach (
-                ulong gone in _unownedSince.Keys.Where(id => !candidateIds.Contains(id)).ToArray()
-            )
-                _unownedSince.Remove(gone);
-            foreach (
-                ulong gone in _strandedReported.Where(id => !candidateIds.Contains(id)).ToArray()
-            )
-                StrandedCleared(gone, "it has an owner again");
-        }
-        foreach (PartitionOwnership owner in candidates)
-        {
-            ulong partition = owner.Partition;
-            if (owner.Node != null || owner.Recovering || IsRetired(partition))
-            {
-                _unownedSince.Remove(partition);
-                StrandedCleared(partition, "it has an owner again");
-                continue;
-            }
-            if (!_unownedSince.TryGetValue(partition, out DateTimeOffset since))
-            {
-                _unownedSince[partition] = now;
-                continue;
-            }
-            if (now - since < UnownedReapGrace)
-                continue;
-            // SavesOf, not a scan of every catalogued save: this runs once per unowned partition on
-            // the 1 Hz lease sweep, under the registry lock, and _savesByPartition exists precisely
-            // so this question costs a dictionary lookup.
-            IReadOnlyList<SaveRegistration> saves = SavesOf(partition);
-            if (saves.Count != 0)
-            {
-                // T-0198: a catalogued save is worth something only while some node can still serve
-                // the file. When the sole holder dies with the partition on it, the rows stay, so
-                // this early-out fires - but ResolveCover, which DOES ask about holders, answers
-                // empty, so ClaimRecoveries skips the partition too (line ~996, silently). The row
-                // is then neither claimable nor reapable, RecoveryPending() latches, the balancer
-                // stays paused and nothing ever says which partition or why: sirius bench
-                // P3-PLR-01 run .3, 2026-09-20, partition 3 unowned from 00:15:25 to the end of
-                // the run. Reachability is asked here with a single pass over this partition's own
-                // saves - the same holder-usability rule Newest() applies - and never with a
-                // lineage walk, which is what this early-out exists to avoid.
-                if (saves.Any(Reachable))
-                {
-                    StrandedCleared(partition, "a holder of its saves is usable again");
-                    continue;
-                }
-                // SE-2514: a copy on a region host whose link-loss window holds is not lost, only out of reach until
-                // the window closes: a return makes it usable again, a window that runs out declares its holder Dead
-                // and the next pass judges it as usual. Until then the partition stays pending, not stranded.
-                if (saves.Any(save => HeldByLinkLoss(save, now)))
-                    continue;
-                if (EveryCopyCorrupt(saves) && !Claimed(partition))
-                {
-                    _state.Partitions.Remove(partition);
-                    _state.PartitionWeights.Remove(partition);
-                    _unownedSince.Remove(partition);
-                    _strandedReported.Remove(partition);
-                    EmitPartition("reaped", partition, null, 0, owner.Generation, "corrupt");
-                    Console.WriteLine(
-                        $"WARNING: reaped partition {partition}, its content is lost: every copy of all"
-                            + $" {saves.Count} catalogued save(s) was reported corrupt by the node that holds it"
-                            + $" ({string.Join(", ", saves.Select(save => save.Id))})"
-                    );
-                    reaped++;
-                    continue;
-                }
-                if (_strandedReported.Add(partition))
-                {
-                    string[] holders = saves
-                        .SelectMany(SaveHolders)
-                        .Distinct(StringComparer.Ordinal)
-                        .OrderBy(holder => holder, StringComparer.Ordinal)
-                        .ToArray();
-                    Console.WriteLine(
-                        $"partition {partition} is stranded: unowned for {(now - since).TotalSeconds:F0}s"
-                            + $" with {saves.Count} catalogued save(s) and no usable holder for any of them"
-                            + $" (last held by {(holders.Length == 0 ? "no node on record" : string.Join(", ", holders))});"
-                            + " no node can claim it, the sweep will not reap it, and recovery and"
-                            + " balancing stay pending until an operator decides"
-                    );
-                }
-                continue;
-            }
-            List<SaveCover> cover;
-            try
-            {
-                cover = ResolveCover(partition, long.MaxValue, null, []);
-            }
-            catch (InvalidDataException)
-            {
-                continue;
-            } // cyclic lineage: not this sweep's call
-            if (cover.Count != 0)
-                continue;
-            _state.Partitions.Remove(partition);
-            _state.PartitionWeights.Remove(partition);
-            _unownedSince.Remove(partition);
-            EmitPartition("reaped", partition, null, 0, 0, "unrecoverable");
-            Console.WriteLine(
-                $"reaped unrecoverable partition {partition}: unowned for "
-                    + $"{(now - since).TotalSeconds:F0}s with no catalogued save at any generation "
-                    + "and an empty recovery cover"
-            );
-            reaped++;
-        }
-        return reaped;
-    }
-
-    /// <summary>
-    /// T-0246: partitions of a dead node reserved for the hot spare promoted in its place, with the
-    /// spare's incarnation and the moment any node may claim them again. Memory only, like
-    /// _replicaReservations: a lost reservation just makes the partition claimable by anyone, which
-    /// is the pre-T-0246 behaviour.
-    /// </summary>
-    private readonly Dictionary<
-        ulong,
-        (string Node, long Epoch, DateTimeOffset Until)
-    > _spareRecoveries = [];
-
-    /// <summary>
-    /// How long a promoted spare has the dead node's partitions to itself. A live spare claims within
-    /// a second or two: the node's claim poll runs at 1 Hz (PartitionPersistence.ReplicationLoop) and
-    /// wakes a dormant spare from inside the claim response, and on w33 (2026-09-25 23:25:43) node-2
-    /// and node-1 claimed node-4's partitions 2 s after its lease expired. That poll shares its thread
-    /// with ApplyDeletes and one whole-save replica copy, so a busy pass delays it by seconds, not by
-    /// tens of seconds. A spare that DIES drops its reservations the moment it is declared Dead, which
-    /// is at most one lease TTL away - so the window is never shorter than two TTLs, and the fallback to
-    /// the loaded survivors never races the spare's own Dead verdict. At the live 15 s TTL that is 30 s:
-    /// a wedged spare costs the dead node's content at most ~30 s of extra downtime over today.
-    /// </summary>
-    private TimeSpan SpareRecoveryWindow =>
-        TimeSpan.FromTicks(Math.Max(TimeSpan.FromSeconds(30).Ticks, 2 * _leaseTtl.Ticks));
-
-    /// <summary>
-    /// T-0246 (Viktor 2026-09-25: "If the node is not functional, then it should be replaced with the
-    /// hot spare with the online partitions reloaded"). For each regular that died holding partitions,
-    /// promote a live hot spare and reserve every one of those partitions for it. (Until T-0320 the dead
-    /// slot was designated the spare in its place; ids are never reused now, and the node-control planner
-    /// refills the spare with a new id. A managed deployment still does it the old way: its slots are fixed.) Without this, the survivor that polled first took
-    /// each partition: w33 23:25:45, node-2 already at 25 partitions and 46 clients claimed node-4's
-    /// 396-member Earth-base partition 517 and fell to 0.55x, while the rotator only activated the
-    /// spare 9 s later, with nothing left for it to recover.
-    ///
-    /// The oldest-registered spare on the dead node's host goes first (the warmest, as the rotator's activate_spare picks), and
-    /// the dead node with the most partitions gets it when two die at once and spares run short; the
-    /// rest recover the old way. Nothing is promoted during a cluster shutdown. Caller holds _lock and
-    /// persists.
-    /// </summary>
-    private void PromoteSparesForDeadNodes(
-        HashSet<(string Node, long Epoch)> dead,
-        Dictionary<string, ulong[]> lostByDeadNode,
-        DateTimeOffset now
-    )
-    {
-        if (lostByDeadNode.Count == 0 || _state.Phase is ClusterPhase.Draining or ClusterPhase.Down)
-            return;
-        List<NodeRegistration> spares =
-        [
-            .. _state
-                .Nodes.Values.Where(x =>
-                    x.Role == NodeRole.Regular
-                    && x.State == NodeState.Active
-                    && _state.SpareNodes.Contains(x.Node)
-                    && x.LeaseExpires > now
-                    && !dead.Contains((x.Node, x.Epoch))
-                    && _state.NodeControl.Live.GetValueOrDefault(x.Node)?.Stop == null
-                )
-                .OrderBy(x => x.Registered)
-                .ThenBy(x => x.Node, StringComparer.Ordinal),
-        ];
-        foreach (
-            (string deadNode, ulong[] lost) in lostByDeadNode
-                .OrderByDescending(entry => entry.Value.Length)
-                .ThenBy(entry => entry.Key, StringComparer.Ordinal)
-        )
-        {
-            if (spares.Count == 0)
-                break;
-            // T-0312: a retiring node that dies is not replaced by a spare - the scale-in wanted it gone.
-            // T-0320: nor is any node being stopped (remove/recycle/decrease).
-            NodeRecord? deadRecord = _state.NodeControl.Live.GetValueOrDefault(deadNode);
-            if (
-                !_state.Nodes.TryGetValue(deadNode, out NodeRegistration? deadRow)
-                || deadRow.Role != NodeRole.Regular
-                || _state.SpareNodes.Contains(deadNode)
-                || _state.Scale.Retiring.Contains(deadNode)
-                || deadRecord?.Stop is { Kind: not "failed" }
-            )
-                continue;
-            // T-0320: a spare on the dead node's host first. With per-host targets a spare from another host would
-            // leave that host one serving node over its target (and the planner would drain its oldest to match).
-            string? deadHost = HostOfNode(deadNode);
-            NodeRegistration? spare =
-                spares.FirstOrDefault(x =>
-                    deadHost != null
-                    && string.Equals(
-                        HostOfNode(x.Node),
-                        deadHost,
-                        StringComparison.OrdinalIgnoreCase
-                    )
-                ) ?? (NodeControlActive ? null : spares[0]);
-            if (spare == null)
-                continue;
-            spares.Remove(spare);
-            _state.SpareNodes.Remove(spare.Node);
-            spare.Spare = false;
-            spare.Activated = now;
-            Emit(
-                "node.spare",
-                spare.Node,
-                new Dictionary<string, string> { ["spare"] = false.ToString() }
-            );
-            // A managed deployment's slot pool is fixed (#1195): the dead node's slot comes back as the spare, so its
-            // next incarnation registers holding nothing and the spare count is refilled.
-            if (_state.ManagedDeployment is not null)
-            {
-                _state.SpareNodes.Add(deadNode);
-                deadRow.Spare = true;
-                deadRow.Activated = null;
-                Emit(
-                    "node.spare",
-                    deadNode,
-                    new Dictionary<string, string> { ["spare"] = true.ToString() }
-                );
-            }
-            // T-0320: the dead id is never re-designated as the spare (ids are never reused); its record says who
-            // replaced it, and the planner refills the host's spare with a new id.
-            if (_state.NodeControl.Live.TryGetValue(spare.Node, out NodeRecord? spareRecord))
-            {
-                spareRecord.Intent = NodeIntent.Serving;
-                if (deadRecord != null)
-                {
-                    deadRecord.ReplacedBy = spare.Node;
-                    spareRecord.Replaces = deadNode;
-                }
-            }
-            Emit(
-                "node.activated",
-                spare.Node,
-                new Dictionary<string, string>
-                {
-                    ["host"] = deadHost ?? "",
-                    ["replaces"] = deadNode,
-                }
-            );
-            DateTimeOffset until = now + SpareRecoveryWindow;
-            foreach (ulong partition in lost)
-                _spareRecoveries[partition] = (spare.Node, spare.Epoch, until);
-            Console.WriteLine(
-                $"hot spare {spare.Node} epoch={spare.Epoch} replaces dead {deadNode}: its {lost.Length} partition(s) "
-                    + $"[{string.Join(",", lost.OrderBy(x => x))}] are reserved for recovery on {spare.Node} for "
-                    + $"{SpareRecoveryWindow.TotalSeconds:F0}s"
-            );
-        }
-    }
-
-    /// <summary>
-    /// T-0246: drops every spare reservation that has done its job (the partition is owned again, or
-    /// retired) or can no longer do it (the spare's incarnation is not Active, or the window ran out),
-    /// saying which when the partition is released to any node. Caller holds _lock.
-    /// </summary>
     /// <summary>
     /// #1195: Host relaunches a crashed managed slot at once, and its new process can register before the old incarnation's
-    /// lease runs out (live: 13 s against a 15 s lease). That incarnation is dead: its partitions are released and a spare
-    /// replaces it as ExpireLeases would have, and this slot registers as the new spare. Without it the row is overwritten,
-    /// no death is seen, and the loaded survivors recover the partitions.
-    /// #1206: released here, not by the next expiry pass. A reservation on a row that is still owned reads as one that has
-    /// done its job, so the first claim poll of any node before that pass dropped it in silence and the partition went to
-    /// whoever asked next (sirius 2026-10-20 16:10: a survivor got one of the spare's two partitions).
+    /// lease runs out (live: 13 s against a 15 s lease). That incarnation is dead: say so, as ExpireLeases would have.
     /// Caller holds _lock, before the new registration replaces <paramref name="old"/>.
     /// </summary>
-    private void ReplaceRestartedIncarnation(NodeRegistration old, DateTimeOffset now)
-    {
-        PartitionOwnership[] owned =
-        [
-            .. _state.Partitions.Values.Where(x => x.Node == old.Node && x.Epoch == old.Epoch),
-        ];
+    private void ReplaceRestartedIncarnation(NodeRegistration old) =>
         Emit(
             "node.dead",
             old.Node,
@@ -2264,73 +1149,12 @@ internal sealed partial class GatewayRegistry : IDisposable
                 ["reason"] = "restarted",
             }
         );
-        if (owned.Length == 0)
-            return;
-        foreach (PartitionOwnership owner in owned)
-        {
-            Console.WriteLine(
-                $"restarted incarnation released partition={owner.Partition} node={owner.Node} epoch={owner.Epoch} "
-                    + $"generation={owner.Generation} leaseExpires={owner.LeaseExpires:O} now={now:O}"
-            );
-            ReleaseOwnership(owner, "restarted");
-        }
-        PromoteSparesForDeadNodes(
-            [(old.Node, old.Epoch)],
-            new() { [old.Node] = [.. owned.Select(x => x.Partition)] },
-            now
-        );
-    }
-
-    private void PruneSpareRecoveries(DateTimeOffset now)
-    {
-        if (_spareRecoveries.Count == 0)
-            return;
-        foreach (
-            (
-                ulong partition,
-                (string Node, long Epoch, DateTimeOffset Until) reservation
-            ) in _spareRecoveries.ToArray()
-        )
-        {
-            bool open =
-                _state.Partitions.TryGetValue(partition, out PartitionOwnership? row)
-                && row.Node == null
-                && !IsRetired(partition);
-            bool spareLive =
-                _state.Nodes.TryGetValue(reservation.Node, out NodeRegistration? spare)
-                && spare.Epoch == reservation.Epoch
-                && spare.State == NodeState.Active;
-            if (open && spareLive && now < reservation.Until)
-                continue;
-            _spareRecoveries.Remove(partition);
-            if (open)
-                Console.WriteLine(
-                    $"partition {partition} is no longer reserved for hot spare {reservation.Node} epoch={reservation.Epoch}: "
-                        + (
-                            spareLive
-                                ? $"not claimed within {SpareRecoveryWindow.TotalSeconds:F0}s"
-                                : "that incarnation is no longer Active"
-                        )
-                        + "; any node may recover it"
-                );
-        }
-    }
-
-    private void ReleaseOwnership(PartitionOwnership owner, string reason)
-    {
-        owner.Node = null;
-        owner.Epoch = 0;
-        owner.Generation++;
-        owner.LeaseExpires = DateTimeOffset.MinValue;
-        Touch(owner);
-        EmitPartition("released", owner.Partition, null, 0, owner.Generation, reason);
-    }
 
     /// <summary>
     /// SE-214: a managed node declared Dead while its host still reports its process running has hung: nothing else stops
     /// that process (NodeControlOnDeath is unmanaged only, and the fenced-exit watchdog needs a running heartbeat thread),
     /// so the slot would stay on the zombie forever. The executor kills exactly this incarnation and reports Gone. No grace
-    /// first: the stall or the live-process hold has already waited, and the node has lost its partitions. The kill counts
+    /// first: the stall or the live-process hold has already waited, and the node is already Dead. The kill counts
     /// as a spawn failure so a slot that hangs on every start backs off. The node id keeps each slot's failure distinct:
     /// nodes that all hang together (a saturated host) must not read as a global spawn halt, which a Ready report ends and
     /// a halted slot can never send. Caller holds _lock and persists.
@@ -2377,11 +1201,11 @@ internal sealed partial class GatewayRegistry : IDisposable
     }
 
     /// <summary>
-    /// SE-2235: ends a node epoch that still holds its lease but cannot be reached, so whatever it was about to do
-    /// fails at the Registry (grant validation, handover commit) and its partitions are recovered elsewhere. Used for
-    /// the target of a handover whose source has been held frozen past its cap. False when that epoch is not live.
+    /// SE-2235: ends a node epoch that still holds its lease, as an expired lease would. Its production caller, the
+    /// partition handover's frozen-source cap, is gone (SE-2946); the self-test fences a node with it. False when that
+    /// epoch is not live.
     /// </summary>
-    public bool DeclareDead(string node, long epoch, string reason)
+    internal bool DeclareDead(string node, long epoch, string reason)
     {
         lock (_lock)
         {
@@ -2407,8 +1231,8 @@ internal sealed partial class GatewayRegistry : IDisposable
             ShieldLeasesAfterStall(now);
             if (now < _expiryHoldUntil && _declaredDead.Count == 0)
                 return 0;
-            // T-0321 P4: a remote node's lease is held inside a configured network window (LeaseHeld): not Dead, and its
-            // partitions below keep their owner, so a LAN blip recovers nothing and fences nobody. #1218: so is the lease
+            // T-0321 P4: a remote node's lease is held inside a configured network window (LeaseHeld): not Dead, so a
+            // LAN blip fences nobody. #1218: so is the lease
             // of a node whose host still reports its process running, for up to LiveProcessGrace (a frozen process).
             HashSet<(string Node, long Epoch)> dead = _state
                 .Nodes.Values.Where(x =>
@@ -2492,125 +1316,20 @@ internal sealed partial class GatewayRegistry : IDisposable
                 _state.WorldAuthority.ControlEndpoint = null;
                 _state.WorldAuthority.Generation++;
             }
-            // A partition mid-handover is deliberately frozen on its source, so its owner answers
-            // for it through the transfer protocol, not through lease renewal. Time-expiring it
-            // here is what let a recovery sweep claim a partition out from under its own in-flight
-            // handover and fence the live transfer. Owner death still expires it, and a wedged
-            // handover is bounded by its own finalization lease and reconciliation.
-            // ...but only while the source is still ALIVE to answer for it. A handover whose
-            // source node/epoch no longer exists has no transfer in flight to fence against: it
-            // can never commit (the source is gone), and it cannot be aborted either, because
-            // Abort -> RequireOwner fences on the same stale epoch. Left exempt, its partition is
-            // pinned to a dead epoch of a live node forever - it never expires, so recovery never
-            // sees it, so the node that "owns" it can never be retired.
-            //
-            // 2026-08-20 23:52, w20: node-5 drained to 0 partitions and could not be killed -
-            // "could not dispose of empty partition 5619: 409 Partition 5619 ownership is fenced",
-            // then "NOT killing it (parked for 5 min)". 5619's row sat at node-5 epoch 43 with a
-            // lease three hours stale while node-5 ran epoch 46, held open by a handover begun
-            // before the restart (source node-3 epoch 43; node-3 was on epoch 48). That is the
-            // same head-of-line rotation stall partition 8563 caused for three hours earlier the
-            // same day. Its 59 catalogued saves were recoverable the whole time.
-            HashSet<ulong> transferring = _state
-                .Handovers.Values.Where(x =>
-                    x.State is HandoverState.Begun or HandoverState.Active
-                    && _state.Nodes.TryGetValue(x.SourceNode, out NodeRegistration? source)
-                    && source.Epoch == x.SourceEpoch
-                    && source.State is NodeState.Active or NodeState.Closed
-                )
-                .Select(x => x.Partition)
-                .ToHashSet();
-            PartitionOwnership[] expired = _state
-                .Partitions.Values.Where(x =>
-                    x.Node != null
-                    && (
-                        dead.Contains((x.Node, x.Epoch))
-                        || x.LeaseExpires <= now
-                            && !transferring.Contains(x.Partition)
-                            && !(
-                                _state.Nodes.TryGetValue(x.Node, out NodeRegistration? holder)
-                                && holder.Epoch == x.Epoch
-                                && (LeaseHeld(holder, now) || RegionPartitionGrace(holder, x, now))
-                            )
-                    )
-                )
-                .ToArray();
-            // Taken before the loop below forgets the owners.
-            Dictionary<string, ulong[]> lostByDeadNode = expired
-                .Where(x => dead.Contains((x.Node!, x.Epoch)))
-                .GroupBy(x => x.Node!)
-                .ToDictionary(
-                    group => group.Key,
-                    group => group.Select(x => x.Partition).ToArray()
-                );
-            foreach (PartitionOwnership owner in expired)
-            {
-                Console.WriteLine(
-                    $"lease expired partition={owner.Partition} node={owner.Node} epoch={owner.Epoch} "
-                        + $"generation={owner.Generation} leaseExpires={owner.LeaseExpires:O} now={now:O}"
-                );
-                ReleaseOwnership(owner, "lease-expired");
-            }
             foreach ((string deadNode, long _) in dead)
                 if (
                     _state.Nodes.TryGetValue(deadNode, out NodeRegistration? deadRow)
                     && deadRow.Role == NodeRole.Regular
                 )
-                    NodeControlOnDeath(
-                        deadNode,
-                        lostByDeadNode.GetValueOrDefault(deadNode)?.Length ?? 0,
-                        now
-                    );
-            PromoteSparesForDeadNodes(dead, lostByDeadNode, now);
-            PruneSpareRecoveries(now);
-            int reaped = ReapUnrecoverable(now);
+                    NodeControlOnDeath(deadNode, now);
             long offlineRevision = _state.OfflineRevision;
-            AuditInvariants(now);
             bool units = ReconcileUnits();
             if (units)
                 PersistOwnership();
-            if (
-                dead.Count != 0
-                || expired.Length != 0
-                || reaped != 0
-                || offlineRevision != _state.OfflineRevision
-            )
+            if (dead.Count != 0 || offlineRevision != _state.OfflineRevision)
                 Persist();
-            return expired.Length;
+            return dead.Count;
         }
-    }
-
-    /// <summary>
-    /// Whether any partition is still mid-recovery: claimed but not yet imported, or unowned and not
-    /// retired (waiting for a claimant). The balancer waits this out - node loads are not the
-    /// cluster's real shape until the content is back, and a plan made against half-loaded nodes
-    /// moves the wrong things (2026-08-24 16:51: a cold-start pass read excess 20947.00 because only
-    /// one node had registered content). Unowned-unrecoverable rows are reaped by the sweep, so this
-    /// cannot latch permanently.
-    /// </summary>
-    /// <remarks>
-    /// T-0198: a STRANDED row - unowned past the grace with catalogued saves no live node can serve -
-    /// is excluded too, for the same reason a retired one is. Nothing will ever claim it, so counting
-    /// it pauses the balancer for the life of the process over content that is not coming back on its
-    /// own. The row itself is kept and the sweep has said so by name; the exclusion is lifted the
-    /// moment a holder is usable again, so a node that returns with its data restores the pause.
-    ///
-    /// Retired rows are excluded from BOTH terms: the live w23 registry carries retired tombstones
-    /// whose Recovering flag was never cleared (retired mid-claim; partition 2 among 8 such rows,
-    /// 2026-08-24 17:36), and counting them latched the balance pause for the life of the process
-    /// on the first -glb2 boot. A retired partition can never be recovered, so it is never pending.
-    /// </remarks>
-    public bool RecoveryPending()
-    {
-        lock (_lock)
-            return _state.Partitions.Values.Any(x =>
-                !IsRetired(x.Partition)
-                && !_strandedReported.Contains(x.Partition)
-                && (
-                    x.Recovering
-                    || x.Node == null && !_state.OfflinePartitions.ContainsKey(x.Partition)
-                )
-            );
     }
 
     /// <summary>
@@ -2644,31 +1363,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 ? null
                 : $"{node.Node} {(node.State == NodeState.Closed ? "closed" : "settling")}";
         }
-    }
-
-    /// <summary>
-    /// The projected member weight of a partition: the last owner's heartbeat-reported member
-    /// count if one was ever retained, else the newest lineage record that names it.
-    /// Unknown weight counts as one member so it never blocks an unlimited node.
-    /// </summary>
-    private long PartitionWeight(ulong partition)
-    {
-        if (_state.PartitionWeights.TryGetValue(partition, out long reported) && reported > 0)
-            return reported;
-        for (int i = _state.Lineage.Count - 1; i >= 0; i--)
-            if (
-                _state.Lineage[i].Members != null
-                && _state.Lineage[i].Members.TryGetValue(partition, out long[]? members)
-            )
-                return members.Length;
-        return 1;
-    }
-
-    public PartitionOwnership GetPartitionOwner(ulong partition)
-    {
-        lock (_lock)
-            return _state.Partitions.GetValueOrDefault(partition)
-                ?? throw new ArgumentException($"Partition {partition} has no registered owner");
     }
 
     public NodeRegistration GetNodeByEndpoint(string endpoint)
@@ -2710,198 +1404,6 @@ internal sealed partial class GatewayRegistry : IDisposable
             .ThenByDescending(x => x.Registered)
             .FirstOrDefault();
 
-    /// <summary>
-    /// True when the client's last-known body sits in a partition that is momentarily unowned (or
-    /// still loading) but recoverable - the drain/recovery window. Admitting the client now would
-    /// land it on the default backend and spawn a fresh body seconds before the real one is
-    /// imported, forking the player's progress into a duplicate; a transient join refusal makes
-    /// the client retry after the auto-claim lands.
-    /// </summary>
-    public bool PendingHomeRecovery(ulong client)
-    {
-        lock (_lock)
-        {
-            // SE-2940: a character unit's join is held by its route (ResolveCharacterRoute).
-            if (
-                _state.ClientPartitions.ContainsKey(client)
-                || _state.CharacterUnits.ContainsKey(client)
-            )
-                return false;
-            if (!_state.CharacterHomes.TryGetValue(client, out CharacterHome? home))
-                return false;
-            ulong partition = LiveHomePartition(home);
-            if (IsRetired(partition))
-                return false;
-            if (!_state.Partitions.TryGetValue(partition, out PartitionOwnership? owner))
-                return false;
-            bool unready = owner.Node == null || owner.Recovering || owner.LeaseExpires <= _clock();
-            // T-0237: a home that is MOVING is the same window from the other side. The route would name the
-            // source, and the body leaves with the partition: w33 2026-09-27 20:12:11 Pilot-038's home 111231 was
-            // co-located node-2 -> node-1 while its join was being answered, the client was routed to node-2, got
-            // a fresh body there, and node-1 despawned the seated one as a duplicate. Hold until it has landed.
-            if (owner.Node != null && PartitionMoving(partition))
-                return true;
-            // T-0193: a home inside an offline partition (a body left in a cryo chamber) is demand - the
-            // join is held while a directed load brings the partition up on the emptiest serving node (T-0337).
-            return unready && ResolveCover(partition, long.MaxValue, null, []).Count != 0;
-        }
-    }
-
-    public ClientRoute? ResolveClientRoute(ulong client)
-    {
-        lock (_lock)
-        {
-            if (ResolveCharacterRoute(client, out ClientRoute? characterRoute))
-                return characterRoute;
-            if (_state.ClientPartitions.TryGetValue(client, out ClientPartition? location))
-            {
-                // A live placement that will not resolve is deliberately fatal (§6.3, and the
-                // self-test asserts it): the partition is mid-rotation or recovering, it *will* come
-                // back, and answering the default backend meanwhile forks a duplicate body.
-                // A retired partition never comes back, so the same throw strands the client for the
-                // rest of the run - it retries into an identical refusal forever, and the 1 Hz
-                // heartbeat that would repair the binding only runs for a client that has already
-                // attached. Drop the dead placement instead and fall through to the home path, which
-                // fails soft into a fresh join. The body went with the partition, so there is no
-                // surviving character for that join to duplicate.
-                if (!IsRetired(location.Partition))
-                    return ResolveClientRoute(client, location);
-                _state.ClientPartitions.Remove(client);
-                Persist();
-            }
-            // No live session for this client, so derive the route from where its character was last
-            // seen (Clustering §6.4 Join). The partition id outlives handovers - ownership moves, the id
-            // does not - so this stays correct however far the body has travelled since, and ownership
-            // is durable, so it is still answerable after a Gateway restart.
-            if (!_state.CharacterHomes.TryGetValue(client, out CharacterHome? home))
-                return null;
-            ulong partition = LiveHomePartition(home);
-            try
-            {
-                ClientRoute route = ResolveClientRoute(
-                    client,
-                    new ClientPartition(partition, home.Entity)
-                );
-                _joining[client] = (route.Partition, _clock() + JoiningPlacementTtl);
-                return route;
-            }
-            catch (Exception failure)
-                when (failure is RegistryConflictException or RegistryBusyException)
-            {
-                // The partition is unloaded, recovering, or owned by a node that is not currently
-                // active. Answering null sends the client to the default backend, which is the old
-                // behaviour and no worse; refusing the join outright would be. Say so: this fallback
-                // is where a second body gets spawned, and it used to be silent (w29 pilot-10).
-                //
-                // T-0197 SPLIT THE REASON IN TWO AND THIS PATH DELIBERATELY KEEPS TREATING THEM THE
-                // SAME. Only a LIVE PLACEMENT is worth holding a join for: there the client has a
-                // node it was just on and a body to go back to. Here there is no session, only a
-                // recorded home, and the case where holding would be right - unowned but
-                // recoverable - is already held one level up by PendingHomeRecovery, before the
-                // route is ever asked for. Holding here as well would turn every join that arrives
-                // while any home partition is briefly unroutable into a 20 s wait for a client
-                // that has nothing to wait for.
-                Console.WriteLine(
-                    $"Client {client} character home partition {home.Partition}"
-                        + (partition != home.Partition ? $" (now {partition})" : "")
-                        + $" entity {home.Entity} did not resolve: {failure.Message}; the join falls back to the default backend"
-                );
-                return null;
-            }
-        }
-    }
-
-    /// <summary>Records a client's character home and answers its version (see <see cref="CharacterHome.Version"/>).</summary>
-    public long SetCharacterHome(
-        ulong client,
-        long identity,
-        long entity,
-        ulong partition,
-        string node,
-        long epoch,
-        long generation,
-        long expectedVersion,
-        long expectedWriteRevision
-    )
-    {
-        if (client == 0 || entity == 0 || partition == 0)
-            throw new ArgumentException("Client, entity and partition are required");
-        lock (_lock)
-        {
-            // T-0304: validate even unchanged reports. A delayed writer must not spend a new
-            // home version after its node/claim was fenced, retired or stopped renewing.
-            RequireCharacterHomeWriter(partition, node, epoch, generation);
-            CharacterHome? previous = _state.CharacterHomes.GetValueOrDefault(client);
-            // T-0305: validate before the unchanged shortcut too. A permit's candidate cannot
-            // become a current home while its authorized close can still execute.
-            if (
-                (previous?.WriteRevision ?? 0) != expectedWriteRevision
-                || previous?.PendingReap?.Entity == entity
-            )
-                throw new RegistryConflictException(
-                    $"Client {client} character home write revision changed or reap is pending"
-                );
-            var home = new CharacterHome(identity, entity, partition, node, _clock());
-            if (
-                _state.CharacterHomes.TryGetValue(client, out CharacterHome? existing)
-                && existing
-                    == home with
-                    {
-                        Updated = existing.Updated,
-                        Version = existing.Version,
-                        WriteRevision = existing.WriteRevision,
-                        PendingReap = existing.PendingReap,
-                        PendingReapPartition = existing.PendingReapPartition,
-                    }
-            )
-            {
-                if (existing.Version != 0)
-                    return existing.Version; // unchanged - do not spend a WAL write per report
-                // A home recorded before versions existed gets one on its first report, without moving Updated.
-                _state.CharacterHomes[client] = existing with
-                {
-                    Version = ++_state.HomeVersion,
-                    WriteRevision = existing.WriteRevision + 1,
-                };
-                Persist();
-                return _state.CharacterHomes[client].Version;
-            }
-            // Ownership alone cannot order two still-owned partitions when a character moves
-            // between them. Compare the observed home version at this same linearization point.
-            if ((_state.CharacterHomes.GetValueOrDefault(client)?.Version ?? 0) != expectedVersion)
-                throw new RegistryConflictException(
-                    $"Client {client} character home version changed"
-                );
-            _state.CharacterHomes[client] = home with
-            {
-                Version = ++_state.HomeVersion,
-                WriteRevision = (previous?.WriteRevision ?? 0) + 1,
-                PendingReap = previous?.PendingReap,
-                PendingReapPartition = previous?.PendingReapPartition ?? 0,
-            };
-            Persist();
-            return _state.CharacterHomes[client].Version;
-        }
-    }
-
-    /// <summary>SE-1487 forget player: drops the client's character home once the World Authority has removed the player.
-    /// Kept while a character reap is pending, so the reap's executor still finds its permit.</summary>
-    public bool ForgetCharacterHome(ulong client)
-    {
-        lock (_lock)
-        {
-            if (
-                !_state.CharacterHomes.TryGetValue(client, out CharacterHome? home)
-                || home.PendingReap != null
-            )
-                return false;
-            _state.CharacterHomes.Remove(client);
-            Persist();
-            Flush();
-            return true;
-        }
-    }
-
     /// <summary>Reconcile an unconfirmed forget under its original WA ledger GUID.</summary>
     internal bool ResumePlayerForget(string operationId)
     {
@@ -2924,106 +1426,6 @@ internal sealed partial class GatewayRegistry : IDisposable
             );
             Persist();
             return true;
-        }
-    }
-
-    public CharacterHome? GetCharacterHome(ulong client)
-    {
-        lock (_lock)
-            return _state.CharacterHomes.GetValueOrDefault(client);
-    }
-
-    public ClientRoute RouteClient(ulong client, ulong partition, long entity = 0)
-    {
-        if (client == 0 || partition == 0)
-            throw new ArgumentException("Client and partition are required");
-        lock (_lock)
-        {
-            var location = new ClientPartition(partition, entity);
-            ClientRoute route = ResolveClientRoute(client, location);
-            _state.ClientPartitions[client] = location;
-            Persist();
-            return route;
-        }
-    }
-
-    public ClientPartition? GetClientPartition(ulong client)
-    {
-        lock (_lock)
-            return _state.ClientPartitions.GetValueOrDefault(client);
-    }
-
-    /// <summary>
-    /// SE-1241: where a client is now, for the operator view: its placement (or, before a node reports one,
-    /// <paramref name="routedPartition"/>, the partition its route was resolved to) and that partition's current
-    /// owner, null while it has none. A handover moves the owner, not the Gateway's cached route, so the cached
-    /// route kept naming the node a player had left - an idle hot spare showed 8 routed players. Read only,
-    /// unlike ResolveClientRoute, which requests offline loads and records joins.
-    /// </summary>
-    public (ulong Partition, string? Node)? CurrentPlacement(ulong client, ulong? routedPartition)
-    {
-        lock (_lock)
-        {
-            ulong? partition = _state.ClientPartitions.TryGetValue(
-                client,
-                out ClientPartition? placed
-            )
-                ? placed.Partition
-                : routedPartition;
-            if (partition is not ulong id)
-                return null;
-            return (
-                id,
-                _state.Partitions.TryGetValue(id, out PartitionOwnership? owner) ? owner.Node : null
-            );
-        }
-    }
-
-    /// <summary>
-    /// T-0234: where a client that joined by its character home is headed, until a node reports it. The node
-    /// reports a client's partition only once the client has a body or controls something, so for the whole
-    /// join window the gateway's "routed to connected client" offline and release guards had nothing to match: w32 2026-09-24
-    /// 06:57:32 pilot-58 resolved 204479 by its home and node-2 committed 204479 offline 8 s later, 3 s before
-    /// the client was world-ready. Transient on purpose: writing ClientPartitions instead would turn the home
-    /// path's soft fallback (null, join held by PendingHomeRecovery) into the live placement's hard refusal on
-    /// the client's next join.
-    /// </summary>
-    private readonly Dictionary<ulong, (ulong Partition, DateTimeOffset Until)> _joining = [];
-    private static readonly TimeSpan JoiningPlacementTtl = TimeSpan.FromSeconds(120);
-
-    /// <summary>The partition a client is routed to: its reported placement, else a fresh home-path resolve (T-0234).</summary>
-    public ulong? RoutedPartition(ulong client)
-    {
-        lock (_lock)
-        {
-            if (_state.ClientPartitions.TryGetValue(client, out ClientPartition? placement))
-                return placement.Partition;
-            if (_joining.TryGetValue(client, out var joining))
-            {
-                if (joining.Until > _clock())
-                    return joining.Partition;
-                _joining.Remove(client);
-            }
-            return null;
-        }
-    }
-
-    public ulong[] ClientPartitionIds()
-    {
-        lock (_lock)
-            return _state.ClientPartitions.Values.Select(x => x.Partition).ToArray();
-    }
-
-    public ClientRoute? RestoreClientRoute(ulong client, ClientPartition? location)
-    {
-        lock (_lock)
-        {
-            if (location == null)
-                _state.ClientPartitions.Remove(client);
-            else
-                _state.ClientPartitions[client] = location;
-            Persist();
-            return location == null ? null : ResolveClientRoute(client, location);
         }
     }
 
@@ -3245,12 +1647,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                 .Distinct()
                 .Order()
                 .ToArray();
-            SaveId[] manifest = _state
-                .Partitions.Keys.Where(x => !IsRetired(x))
-                .Select(ShutdownSave)
-                .Where(x => x != null)
-                .Select(x => x!.SaveId)
-                .ToArray();
+            // SE-2946: no partition saves; the manifest field stays empty (old markers are the converter's).
+            SaveId[] manifest = [];
             GlobalSaveId? globalRef = ShutdownGlobalSave()?.SaveId;
             VoxelRef[] voxelRefs = VoxelCut();
             // SE-2942: every unit whose save stands for the stop; the others are in dirty.
@@ -3491,8 +1889,8 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// <summary>T-0344: under a tenth of the space left (~6,500 blocks, weeks at 10 blocks/h): plan a clean stop and start.</summary>
     internal const long NetworkIdBlocksLow = (long)((1UL << 32) / NetworkIdBlockSize / 10);
 
-    /// <summary>Active OR Closed (#1302): a draining node still creates entities - antenna proxies for the
-    /// partitions that just left it, a recovery it claimed before the stop - and each needs a network id.
+    /// <summary>Active OR Closed (#1302): a draining node still creates entities (antenna proxies, units it
+    /// loads before the stop), and each needs a network id.
     /// Refusing a Closed node threw the 409 out of its game loop and stopped it mid-drain. The block is
     /// recorded like any other and only a cold start with no node Active or Closed frees it (T-0344).</summary>
     public NetworkIdBlock AllocateNetworkIdBlock(string node, long epoch)
@@ -3584,243 +1982,6 @@ internal sealed partial class GatewayRegistry : IDisposable
     {
         lock (_lock)
             return _state.NetworkIdBlocks.OrderBy(x => x.Start).ToArray();
-    }
-
-    public PartitionOwnership[] Partitions()
-    {
-        lock (_lock)
-            return _state.Partitions.Values.OrderBy(x => x.Partition).ToArray();
-    }
-
-    /// <summary>The partitions one node incarnation owns.</summary>
-    /// <remarks>
-    /// The heartbeat used to reach this through <see cref="Partitions"/>, which sorts and copies the
-    /// WHOLE partition table before the caller throws away every row that belongs to another node -
-    /// per node, per second, under the registry lock (w18 ran 1451 partitions and 5 nodes, so ~7000
-    /// sorted rows a second of pure garbage, in front of every Begin, grant and commit that needed
-    /// the same lock). Filtering first keeps the same rows in the same order.
-    /// </remarks>
-    public PartitionOwnership[] PartitionsOwnedBy(string node, long epoch)
-    {
-        lock (_lock)
-            return _state
-                .Partitions.Values.Where(x => x.Node == node && x.Epoch == epoch)
-                .OrderBy(x => x.Partition)
-                .ToArray();
-    }
-
-    /// <summary>The HTTP report: ownership plus whether the partition is a retired lineage husk,
-    /// so lanes can tell "unowned because merged away" from "unowned and waiting for recovery".</summary>
-    public object[] PartitionsReport(bool summary = false, ulong? only = null)
-    {
-        lock (_lock)
-        {
-            IEnumerable<PartitionOwnership> rows =
-                only is not { } one ? _state.Partitions.Values
-                : _state.Partitions.TryGetValue(one, out PartitionOwnership? row) ? [row]
-                : Array.Empty<PartitionOwnership>();
-            return rows
-            // summary: only rows that are not settled history. A retired row matters only while it still
-            // says Recovering; the rest (195k of 196k on w32) are counted by PartitionCounts.
-            .Where(x => !summary || !IsRetired(x.Partition) || x.Recovering)
-                .OrderBy(x => x.Partition)
-                .Select(x =>
-                    (object)
-                        new
-                        {
-                            x.Partition,
-                            x.Node,
-                            x.Epoch,
-                            x.Generation,
-                            x.LeaseExpires,
-                            x.Recovering,
-                            Retired = IsRetired(x.Partition),
-                            Offline = _state.OfflinePartitions.ContainsKey(x.Partition),
-                        }
-                )
-                .ToArray();
-        }
-    }
-
-    /// <summary>Row counts behind a summary <see cref="PartitionsReport"/>, so a reader of the trimmed list
-    /// still knows how many retired rows it left out.</summary>
-    public object PartitionCounts()
-    {
-        lock (_lock)
-        {
-            int retired = 0,
-                owned = 0,
-                offline = 0,
-                unowned = 0;
-            foreach (PartitionOwnership row in _state.Partitions.Values)
-            {
-                if (IsRetired(row.Partition))
-                    retired++;
-                else if (row.Node != null)
-                    owned++;
-                else if (_state.OfflinePartitions.ContainsKey(row.Partition))
-                    offline++;
-                else
-                    unowned++;
-            }
-            return new
-            {
-                total = _state.Partitions.Count,
-                retired,
-                owned,
-                offline,
-                unowned,
-            };
-        }
-    }
-
-    public LineageRecord[] Lineage()
-    {
-        lock (_lock)
-            return _state.Lineage.ToArray();
-    }
-
-    public ulong[] AllocatePartitionIds(string node, long epoch, int count)
-    {
-        lock (_lock)
-        {
-            RequireRegularActiveNode(node, epoch);
-            RefusePartitionsOff($"allocation of {count} partition id(s) by {node} epoch {epoch}");
-            if (count < 1 || count > 1024)
-                throw new ArgumentOutOfRangeException(nameof(count));
-            List<ulong> ids = [];
-            while (ids.Count < count)
-            {
-                ulong id = _state.NextPartitionId++;
-                if (id == 0)
-                    throw new RegistryConflictException("Partition ID space is exhausted");
-                if (
-                    !_state.Partitions.ContainsKey(id) && !_state.AllocatedPartitionIds.Contains(id)
-                )
-                    ids.Add(id);
-            }
-            foreach (ulong id in ids)
-                _state.AllocatedPartitionIds.Add(id);
-            Persist();
-            return ids.ToArray();
-        }
-    }
-
-    public SaveRegistration RegisterSave(
-        SaveId id,
-        string node,
-        long epoch,
-        SaveKind kind,
-        long sizeBytes,
-        string checksum,
-        long clusterTime,
-        string location,
-        string control = "",
-        Dictionary<long, long>? homeStamps = null,
-        int? entities = null
-    )
-    {
-        lock (_lock)
-        {
-            NodeRegistration current = RequireNode(node, epoch);
-            RefusePartitionsOff($"{kind} save {id} of {node} epoch {epoch}");
-            if (current.State is NodeState.Dead or NodeState.Empty)
-                throw new RegistryConflictException(
-                    $"Node '{node}' epoch {epoch} cannot register a {kind} save while {current.State}"
-                );
-            if (
-                !_state.Partitions.TryGetValue(id.Partition, out PartitionOwnership? owner)
-                || owner.Node != node
-                || owner.Epoch != epoch
-                || owner.Generation != id.Generation
-            )
-                throw new RegistryConflictException($"Save {id} is fenced by partition ownership");
-            if (
-                id.Sequence < 1
-                || sizeBytes < 0
-                || string.IsNullOrWhiteSpace(checksum)
-                || string.IsNullOrWhiteSpace(location)
-            )
-                throw new ArgumentException(
-                    "A save requires a positive sequence, non-negative size, checksum, and location"
-                );
-            _failedRecoveries.Remove(id.Partition); // SE-1161: a node holds it and saves it, so its load worked
-
-            string key = Key(id);
-            if (TryGetSave(key, out SaveRegistration? old))
-            {
-                if (
-                    old.Kind != kind
-                    || old.SizeBytes != sizeBytes
-                    || old.Checksum != checksum
-                    || old.ClusterTime != clusterTime
-                )
-                    throw new SaveContentConflictException(
-                        $"Save {id} is already registered differently"
-                    );
-                if (old.Locations.Contains(location))
-                    return Snapshot(old); // KI-15: never hand out the live registration
-                old.Locations.Add(location);
-                CancelTrim(old, location);
-                string again = RegisteringHolder(
-                    node,
-                    location,
-                    host => HostStorePath(RunRoot, host, id)
-                );
-                old.LocationHolders[location] = again;
-                if (again == node && !string.IsNullOrWhiteSpace(control))
-                    old.HolderEndpoints[node] = control;
-                Touch(old);
-                Persist();
-                return Snapshot(old); // KI-15: never hand out the live registration
-            }
-
-            RequireNewerSequence(
-                $"Save {id}",
-                id.Sequence,
-                SavesOf(id.Partition)
-                    .Where(x => x.SaveId.Generation == id.Generation)
-                    .Select(x => x.SaveId.Sequence)
-                    .DefaultIfEmpty(0)
-                    .Max()
-            );
-
-            var save = new SaveRegistration(
-                id,
-                node,
-                epoch,
-                kind,
-                sizeBytes,
-                checksum,
-                clusterTime,
-                [location],
-                _clock()
-            )
-            {
-                HomeStamps = homeStamps,
-                Entities = entities,
-            };
-            string holder = RegisteringHolder(
-                node,
-                location,
-                host => HostStorePath(RunRoot, host, id)
-            );
-            save.LocationHolders[location] = holder;
-            if (holder == node && !string.IsNullOrWhiteSpace(control))
-                save.HolderEndpoints[node] = control;
-            PutSave(key, save);
-            UpdateCollapsed();
-            // SE-2339: the owner of a claimed offline row saved the partition: its state is not the row's Final any
-            // more (a wake's AdoptRecovered Final holds the settled profile). Without this the row outlived a claimant
-            // that died before its first report, and the next load found a paid save and no profile.
-            if (
-                _state.OfflinePartitions.TryGetValue(id.Partition, out OfflinePartition? row)
-                && row.Save != id
-            )
-                _state.OfflinePartitions.Remove(id.Partition);
-            Persist();
-            return Snapshot(save); // KI-15: never hand out the live registration
-        }
     }
 
     /// <summary>
@@ -4268,50 +2429,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 .ToArray();
     }
 
-    public SaveRegistration RegisterHolder(
-        SaveId id,
-        string node,
-        long epoch,
-        long sizeBytes,
-        string checksum,
-        string location,
-        string control
-    )
-    {
-        lock (_lock)
-        {
-            RequireLiveNode(node, epoch);
-            if (
-                !TryGetSave(Key(id), out SaveRegistration? save)
-                || save.SizeBytes != sizeBytes
-                || save.Checksum != checksum
-            )
-                throw new RegistryConflictException(
-                    $"Replica holder metadata does not match save {id}"
-                );
-            if (string.IsNullOrWhiteSpace(location) || string.IsNullOrWhiteSpace(control))
-                throw new ArgumentException("Replica location and control endpoint are required");
-            save.Locations.Add(location);
-            CancelTrim(save, location);
-            string holder = RegisteringHolder(
-                node,
-                location,
-                host => HostStorePath(RunRoot, host, id)
-            );
-            save.LocationHolders[location] = holder;
-            if (holder == node)
-                save.HolderEndpoints[node] = control;
-            save.CorruptHolders.Remove(holder);
-            Touch(save);
-            _replicaReservations.Remove(id);
-            _replicaCopies++;
-            Persist();
-            // The caller serialises this AFTER the lock is gone, so it must not
-            // be the live registration (KI-15).
-            return Snapshot(save);
-        }
-    }
-
     public GlobalSaveRegistration RegisterGlobalHolder(
         GlobalSaveId id,
         string node,
@@ -4427,53 +2544,8 @@ internal sealed partial class GatewayRegistry : IDisposable
         lock (_lock)
         {
             NodeRegistration requester = RequireLiveNode(node, epoch);
-            // A draining (Closed) node takes no NEW partition replica work: it is leaving (T-0217).
-            // Globals need no grant, so it still takes those.
-            // T-0323: every copy spends the cluster's byte budget (ReplicaPacing.cs); with it spent nobody is handed a
-            // partition save, and the queue is not even walked. The best-ranked save goes out first once it refills.
+            // Only global saves are copied here (SE-2946); a draining (Closed) node still takes those.
             DateTimeOffset now = _clock();
-            SampleReplicaAlarm(now);
-            SaveRegistration? save =
-                requester.State != NodeState.Active
-                || !_replicaBudget.Available(ReplicaBytesPerSecond, now)
-                    ? null
-                    : NextReplica(node);
-            // A copy that only moves the save off gone holders waits for the evacuation budget too (it ranks last,
-            // so nothing more urgent is waiting behind it).
-            bool evacuation = save != null && IsEvacuation(save);
-            if (evacuation && !_evacuateBudget.Available(EvacuateBytesPerSecond, now))
-                save = null;
-            if (save != null)
-            {
-                // Live holders by their own endpoint; a gone holder (its process is gone) through a proxy on its host (T-0323).
-                HolderSource[] sources = ReplicaSources(save);
-                if (sources.Length != 0)
-                {
-                    _replicaBudget.Spend(save.SizeBytes);
-                    if (evacuation)
-                        _evacuateBudget.Spend(save.SizeBytes);
-                    if (_replicaReservations.Count > 4096)
-                        foreach (
-                            SaveId stale in _replicaReservations
-                                .Where(x => x.Value.Until <= _clock())
-                                .Select(x => x.Key)
-                                .ToArray()
-                        )
-                            _replicaReservations.Remove(stale);
-                    _replicaReservations[save.SaveId] = (node, _clock() + ReplicaReservation);
-                    return
-                    [
-                        new ReplicaDirective(save.SaveId, save.SizeBytes, save.Checksum, sources),
-                    ];
-                }
-            }
-            // Global saves replicate the same way: without a second holder the World Authority's
-            // checkpoint dies with its host, and a replacement WA on a fresh root has no source.
-            // T-0340: a host-held global save is judged by hosts and served by a live node of a holding host (HostStore.cs).
-            // T-0397: one node copies a global at a time (a reservation, as for partition saves) and the copies spend their
-            // own byte budget. Without both, every live node took the same newest under-held global at once: after one node
-            // retired at 10:46:47 (2026-10-04, r91) the nodes made ~10,000 copies of ~1,000 under-held globals (~2.9 GB) in
-            // 6 min, and every serving node on both hosts dropped single sim seconds every ~8 s for those 6 min.
             HashSet<GlobalSaveId>? required = GlobalReplicasRequired();
             GlobalSaveRegistration? global = _state
                 .GlobalSaves.Values.Where(item =>
@@ -4627,29 +2699,10 @@ internal sealed partial class GatewayRegistry : IDisposable
         && reservation.Until > now;
 
     /// <summary>
-    /// The save <paramref name="node"/> should copy next, among those with fewer than two usable holders.
-    /// Ordered by exposure, not by SaveId: SaveId.CompareTo ranks generation then sequence and ignores the
-    /// partition, so "newest first" always served busy partitions' high generations and a quiet
-    /// partition's first save (generation 1, sequence 1) ranked last of all. Replication runs at 85-91 %
-    /// of the save rate, so those were never reached: 48 % of partitions whose latest save was 1-3 h old
-    /// had no second copy, and a drain that released two of them left recovery claiming saves nobody
-    /// could serve, 45 times in 36 s (T-0222, 2026-09-23 06:44). Now: a save whose holder is draining
-    /// first, then a partition's newest save ahead of the older ones it supersedes, then a LIVE
-    /// partition's ahead of a retired one's (the registry keeps ~181k retired partitions, whose saves
-    /// made up most of the 38k single-holder newest saves at 11:44), then a partition
-    /// with NO replicated save at all ahead of one whose older save already has two holders, then the
-    /// most recent first. Oldest-first starved every save made after the 07:03 deploy behind the
-    /// backlog; plain newest-first spent the copies (~163/min) on busy partitions' every new save
-    /// (~170/min), all of which already had a replicated predecessor, and left quiet live partitions
-    /// with a single copy: 8 of 16 whose latest save was 5+ min old (10:24). Unprotected partitions
-    /// arrive at the rate of new and split partitions, well below the copy rate. The order is kept
-    /// incrementally in ReplicaQueue.cs (T-0227).
-    /// </summary>
-    /// <summary>
     /// Saves handed to a replicator and not yet registered back, so the next poller is not handed the
     /// same one. Without it every polling node got the same top-ranked save: at 11:44 on e391945 node-1
     /// and node-4 were both directed to 181545:1:1, and the registry held 34,047 saves with FIVE holders
-    /// and 8,681 with four while 38,656 had one (T-0222). Memory only; an expired or lost reservation
+    /// and 8,681 with four while 38,656 had one (T-0222, partition saves then; global copies now). Memory only; an expired or lost reservation
     /// just makes the save eligible again. NOTE: this makes GET /registry/replicas state-changing - a
     /// manual probe of it reserves the answer for the node it named.
     /// </summary>
@@ -4657,66 +2710,9 @@ internal sealed partial class GatewayRegistry : IDisposable
     [];
     private static readonly TimeSpan ReplicaReservation = TimeSpan.FromSeconds(60);
 
-    private static bool Better(ReplicaRank a, ReplicaRank b) =>
-        a.Evacuate != b.Evacuate ? !a.Evacuate
-        : a.AtRisk != b.AtRisk ? a.AtRisk
-        : a.Newest != b.Newest ? a.Newest
-        : a.Live != b.Live ? a.Live
-        : a.Exposed != b.Exposed ? a.Exposed
-        // Exposed saves are few (new and split partitions), so the freshest first. A covered one waits
-        // oldest-first: busy partitions add a covered save every minute, and newest-first left a quiet
-        // partition's newest save single-copied for 28 min behind them (2026-09-23 12:57, 2550e87).
-        : a.Exposed ? a.Created > b.Created
-        : a.Created < b.Created;
-
-    private int UsableHolders(SaveRegistration candidate)
-    {
-        int count = 0,
-            index = 0;
-        foreach (string holder in candidate.LocationHolders.Values)
-            if (
-                !RepeatedHolder(candidate.LocationHolders, holder, index++)
-                && !candidate.CorruptHolders.Contains(holder)
-                && HolderUsable(holder)
-            )
-                count++;
-        return count;
-    }
-
-    // A holder with two locations counts once. Values.Distinct() allocated a HashSet per save, and the
-    // ranking runs over every catalogued save (195k on w32): 43.5 MB per ranking under the registry lock
-    // (T-0227, 2026-09-23). A save has a handful of holders, so an earlier-duplicate scan over the struct
-    // enumerator is cheaper and allocates nothing.
-    private static bool RepeatedHolder(Dictionary<string, string> holders, string holder, int index)
-    {
-        int position = 0;
-        foreach (string earlier in holders.Values)
-        {
-            if (position++ == index)
-                return false;
-            if (string.Equals(earlier, holder, StringComparison.Ordinal))
-                return true;
-        }
-        return false;
-    }
-
-    public void ReportCorruption(SaveId id, string holder, string reporter, long reporterEpoch)
-    {
-        lock (_lock)
-        {
-            RequireLiveNode(reporter, reporterEpoch);
-            SaveRegistration save =
-                (TryGetSave(Key(id), out SaveRegistration? found) ? found : null)
-                ?? throw new ArgumentException($"Save {id} does not exist");
-            if (save.CorruptHolders.Add(holder))
-                Persist();
-            Touch(save);
-        }
-    }
-
     /// <summary>T-0296 r2: a lapsed lease that a network window holds (T-0321 P4, <see cref="LeaseHeld"/>) is live for every
-    /// reader that would otherwise act on the node or its partition as gone - the hold must not mean "alive" to ExpireLeases
-    /// and "dead" to the handover reconciler or a claim. Caller holds _lock.</summary>
+    /// reader that would otherwise act on the node as gone - the hold must not mean "alive" to ExpireLeases and "dead" to
+    /// another reader. Caller holds _lock.</summary>
     private bool NodeLeaseLive(NodeRegistration node, DateTimeOffset now) =>
         node.LeaseExpires > now || LeaseHeld(node, now);
 
@@ -4728,515 +2724,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 && registration.Epoch == epoch
                 && registration.State is NodeState.Active or NodeState.Closed
                 && NodeLeaseLive(registration, _clock());
-    }
-
-    private bool PartitionLeaseLive(
-        PartitionOwnership owner,
-        NodeRegistration holder,
-        DateTimeOffset now
-    ) =>
-        owner.LeaseExpires > now
-        || holder.Node == owner.Node && holder.Epoch == owner.Epoch && LeaseHeld(holder, now);
-
-    // Compatibility for the original one-save-id API. New callers should provide a SaveId and metadata.
-    public SaveRegistration RegisterSave(
-        string id,
-        string node,
-        long epoch,
-        long generation,
-        ulong[] partitions,
-        string location,
-        DateTimeOffset created
-    )
-    {
-        ulong[] cover = partitions.Distinct().Order().ToArray();
-        if (cover.Length != 1)
-            throw new ArgumentException("Persistence saves identify exactly one partition");
-        lock (_lock)
-        {
-            RefusePartitionsOff($"save {id} of partition {cover[0]} by {node} epoch {epoch}");
-            SaveRegistration? existing = _state.Saves.Values.FirstOrDefault(x => x.LegacyId == id);
-            if (existing != null)
-            {
-                if (
-                    existing.SaveId.Partition == cover[0]
-                    && existing.SaveId.Generation == generation
-                    && existing.Locations.SequenceEqual([location])
-                )
-                    return Snapshot(existing); // KI-15: never hand out the live registration
-                throw new RegistryConflictException(
-                    $"Save '{id}' is already registered differently"
-                );
-            }
-            long sequence =
-                _state
-                    .Saves.Values.Where(x =>
-                        x.SaveId.Partition == cover[0] && x.SaveId.Generation == generation
-                    )
-                    .Select(x => x.SaveId.Sequence)
-                    .DefaultIfEmpty(0)
-                    .Max() + 1;
-            var saveId = new SaveId(cover[0], generation, sequence);
-            RegisterSave(saveId, node, epoch, SaveKind.Periodic, 0, id, created.UtcTicks, location);
-            // Stamp the legacy id on the LIVE row, not on what the write path returned. Since
-            // KI-15 (dd71d1e) that return is a snapshot, so `save.LegacyId = id` was writing to a
-            // copy and the catalogued row kept LegacyId null. Everything that identifies a save by
-            // its legacy id then missed it: the idempotency lookup above found nothing and
-            // registered a SECOND row for every re-registration of the same id, and
-            // SaveRegistration.Id fell back to the numeric "partition:generation:sequence" key.
-            SaveRegistration live = _state.Saves[Key(saveId)];
-            live.LegacyId = id;
-            Touch(live);
-            Persist();
-            return Snapshot(live); // KI-15: never hand out the live registration
-        }
-    }
-
-    public LineageRecord RecordLineage(
-        string opId,
-        LineageKind kind,
-        PartitionVersion[] inputs,
-        PartitionVersion[] outputs,
-        Dictionary<ulong, long[]>? members,
-        long clusterTime,
-        Dictionary<ulong, long[]>? seated = null
-    )
-    {
-        lock (_lock)
-        {
-            if (inputs.Length == 0 || outputs.Length == 0 || string.IsNullOrWhiteSpace(opId))
-                throw new ArgumentException("Lineage requires an id, inputs, and outputs");
-            if (
-                kind == LineageKind.Split
-                && (members == null || outputs.Any(x => !members.ContainsKey(x.Partition)))
-            )
-                throw new ArgumentException("Split lineage requires every output's member list");
-            if (kind == LineageKind.Merge && members is { Count: > 0 })
-                throw new ArgumentException("Merge lineage does not carry member lists");
-            // SE-2332: the cover walk orders a record against the saves of an id it keeps by the generation it gives
-            // that id (ApplyLineage moves it one on), so a record that keeps an id at its input generation could not
-            // be told apart from a save of that generation.
-            if (
-                outputs.Any(output =>
-                    inputs.Any(input =>
-                        input.Partition == output.Partition && output.Generation <= input.Generation
-                    )
-                )
-            )
-                throw new ArgumentException(
-                    "A lineage output that keeps an input's id must be at a later generation than that input"
-                );
-            foreach (PartitionVersion input in inputs)
-                _state.OfflinePartitions.Remove(input.Partition);
-            var record = new LineageRecord(
-                opId,
-                kind,
-                inputs,
-                outputs,
-                members ?? [],
-                clusterTime,
-                false
-            );
-            LineageRecord? old = _lineageByOpId.GetValueOrDefault(opId);
-            if (old != null)
-            {
-                if (
-                    old.Kind == kind
-                    && old.Inputs.SequenceEqual(inputs)
-                    && old.Outputs.SequenceEqual(outputs)
-                    && SameMembers(old.Members, members ?? [])
-                    && old.ClusterTime == clusterTime
-                )
-                    return old;
-                throw new RegistryConflictException(
-                    $"Lineage operation '{opId}' is already recorded differently"
-                );
-            }
-            _state.Lineage.Add(record);
-            IndexLineage(record);
-            // A recorded lineage retires its inputs just as surely as ApplyLineage does, so it
-            // must repair client state the same way - this path (the rotator's retire-empty
-            // merge) used to leave any placement naming an input pointing at a partition that
-            // no longer exists, which strands the client on an eternal "not currently available"
-            // conflict (world 10, six pilots; world 12, fleet-wide).
-            RepointClientState(
-                kind,
-                inputs,
-                outputs.Select(x => x.Partition).ToArray(),
-                members ?? [],
-                seated
-            );
-            UpdateCollapsed();
-            Persist();
-            return record;
-        }
-    }
-
-    public LineageRecord ApplyLineage(
-        string opId,
-        LineageKind kind,
-        string node,
-        long epoch,
-        PartitionVersion[] inputs,
-        ulong[] outputIds,
-        Dictionary<ulong, long[]>? members,
-        long clusterTime,
-        Dictionary<ulong, long[]>? seated = null
-    )
-    {
-        lock (_lock)
-        {
-            if (
-                inputs.Length == 0
-                || outputIds.Length == 0
-                || outputIds.Distinct().Count() != outputIds.Length
-                || string.IsNullOrWhiteSpace(opId)
-            )
-                throw new ArgumentException(
-                    "Lineage requires an id and distinct inputs and outputs"
-                );
-            LineageRecord? old = _lineageByOpId.GetValueOrDefault(opId);
-            if (old != null)
-            {
-                // T-0308: the node retries with the same op id when the reply is lost, and a graceful
-                // stop may close it in between. Answer an exact replay from the same incarnation even
-                // when Closed: refusing it made the node revert layouts the registry had committed.
-                RequireLiveNode(node, epoch);
-                if (
-                    old.Kind == kind
-                    && old.Inputs.SequenceEqual(inputs)
-                    && old.Outputs.Select(x => x.Partition).SequenceEqual(outputIds)
-                    && SameMembers(old.Members, members ?? [])
-                    && old.ClusterTime == clusterTime
-                )
-                    return old;
-                throw new RegistryConflictException(
-                    $"Lineage operation '{opId}' is already recorded differently"
-                );
-            }
-            RequireActiveNode(node, epoch);
-            foreach (PartitionVersion input in inputs)
-                RequireOwner(input.Partition, node, epoch, input.Generation);
-            if (
-                kind == LineageKind.Merge
-                && (
-                    outputIds.Length != 1
-                    || !inputs.Any(x => x.Partition == outputIds[0])
-                    || members is { Count: > 0 }
-                )
-            )
-                throw new ArgumentException(
-                    "Merge output must be one surviving input and carries no member lists"
-                );
-            // T-0339 (design C): a transfer is the one split with two inputs - see IsTransfer. A registry without it answers
-            // this message (HTTP 400), which is what the node falls back to a split and a merge on.
-            bool transfer = kind == LineageKind.Split && inputs.Length == 2;
-            if (
-                kind == LineageKind.Split
-                && (
-                    inputs.Length != 1 && !transfer
-                    || members == null
-                    || outputIds.Any(x => !members.ContainsKey(x))
-                )
-            )
-                throw new ArgumentException(
-                    "Split requires one input and every output's member list"
-                );
-            if (
-                transfer
-                && (
-                    inputs[0].Partition == inputs[1].Partition
-                    || outputIds.Length != 2
-                    || outputIds[0] != inputs[0].Partition
-                    || outputIds[1] != inputs[1].Partition
-                    || members!.Values.Any(x => x.Length == 0)
-                    || members.Values.SelectMany(x => x).Distinct().Count()
-                        != members.Values.Sum(x => x.Length)
-                )
-            )
-                throw new ArgumentException(
-                    "A transfer's outputs are its two inputs in input order (source, target), each with a non-empty member list, the lists disjoint"
-                );
-            foreach (ulong id in outputIds.Where(x => inputs.All(y => y.Partition != x)))
-                if (
-                    !_state.AllocatedPartitionIds.Contains(id)
-                    || _state.Partitions.TryGetValue(id, out PartitionOwnership? allocatedOwner)
-                        && (
-                            allocatedOwner.Node != node
-                            || allocatedOwner.Epoch != epoch
-                            || allocatedOwner.Generation != 1
-                        )
-                )
-                    throw new PartitionIdConflictException(
-                        $"Partition {id} was not allocated or is already in use"
-                    );
-
-            DateTimeOffset expires = _clock() + _leaseTtl;
-            foreach (PartitionVersion input in inputs)
-            {
-                PartitionOwnership owner = _state.Partitions[input.Partition];
-                owner.Node = null;
-                owner.Epoch = 0;
-                owner.Generation++;
-                owner.LeaseExpires = DateTimeOffset.MinValue;
-                Touch(owner);
-                EmitPartition(
-                    "released",
-                    input.Partition,
-                    null,
-                    0,
-                    owner.Generation,
-                    "topology-input"
-                );
-            }
-            PartitionVersion[] outputs = outputIds
-                .Select(id =>
-                {
-                    long generation =
-                        (inputs.FirstOrDefault(x => x.Partition == id)?.Generation ?? 0) + 1;
-                    _state.Partitions[id] = new PartitionOwnership(
-                        id,
-                        node,
-                        epoch,
-                        generation,
-                        expires
-                    );
-                    EmitPartition("claimed", id, node, epoch, generation, "topology-output");
-                    _state.AllocatedPartitionIds.Remove(id);
-                    return new PartitionVersion(id, generation);
-                })
-                .ToArray();
-            foreach (PartitionVersion input in inputs)
-                _state.OfflinePartitions.Remove(input.Partition);
-            var record = new LineageRecord(
-                opId,
-                kind,
-                inputs,
-                outputs,
-                members ?? [],
-                clusterTime,
-                false
-            );
-            _state.Lineage.Add(record);
-            IndexLineage(record);
-            RepointClientState(kind, inputs, outputIds, members ?? [], seated);
-            // #1304: only a split re-IDs content that landed. A merge survivor and both sides of a transfer keep their own
-            // arrival: octahedron-1191's lane partitions absorbed a just-woken parked grid every 1-2 min, took its arrival
-            // each time and stayed residence held for hours (2930 merged 2956 at 11:44:59, 41 s after it came ONLINE).
-            if (kind == LineageKind.Split && !transfer)
-                CarryArrival(inputs.Select(x => x.Partition), outputIds);
-            UpdateCollapsed();
-            Persist();
-            return record;
-        }
-    }
-
-    /// <summary>
-    /// A lineage retires its inputs, so every client-side pointer naming an input has to move to
-    /// an output or it dangles - the live placement (ClientPartitions) and the character home
-    /// (CharacterHomes) alike. Only the placement used to move (w29 2026-09-07, pilot-10): a
-    /// seated body reports no home, so the home stayed at the pre-boarding partition, the boarding
-    /// merge retired that id, and the rejoin after the next restart resolved the retired id, fell
-    /// back to the default backend and spawned a second body while the first sat in the ship's
-    /// save - the half-seated pilot that never re-seats (T-0065).
-    /// <para>
-    /// Merge: everything lands on the surviving output. Split: the output holding the entity, else
-    /// the one holding the client's home entity, else the most populated - a miss (entity 0 from
-    /// RouteClient's default, a seated character whose own id is not a top-most member, or a body
-    /// that moved in the same tick) must not delete a binding, and all outputs live on the same
-    /// node, so any output keeps the client routable and the next report refines it (KI-2).
-    /// </para>
-    /// </summary>
-    private void RepointClientState(
-        LineageKind kind,
-        PartitionVersion[] inputs,
-        ulong[] outputIds,
-        Dictionary<ulong, long[]> members,
-        Dictionary<ulong, long[]>? seated = null
-    )
-    {
-        // T-0252: a seated body is not a top-most member - its ship is - so a split used to send a DISCONNECTED
-        // pilot's placement and home to the most populated output, and the next report that "refines it" never
-        // comes while the pilot is away. w33 2026-09-26 08:51:34: 10343 split into 10579 (2 members) and 10580
-        // (Pilot-111's ship with the pilot's seated body); the rejoin at 08:56:47 resolved 10670, 10580 went offline
-        // unrequested, the client respawned a second body and lost it to the duplicate election. The node now
-        // sends each output's seated pilots beside its members; they are a placement hint only (never a member,
-        // so partition weights and save covers are unchanged).
-        bool bySeat = false;
-        ulong Holding(long entity)
-        {
-            if (entity == 0)
-                return 0;
-            ulong member = outputIds.FirstOrDefault(id =>
-                members.TryGetValue(id, out long[]? held) && held.Contains(entity)
-            );
-            if (member != 0 || seated == null)
-                return member;
-            ulong seat = outputIds.FirstOrDefault(id =>
-                seated.TryGetValue(id, out long[]? pilots) && pilots.Contains(entity)
-            );
-            bySeat |= seat != 0;
-            return seat;
-        }
-        // T-0339 (design C): both outputs of a transfer are its inputs, and only the moved members change partition. A
-        // client none of whose entities is in either list stays where it is - the most populated output (a split's
-        // guess) would move a client of the source to the target for nothing.
-        bool transfer = IsTransfer(kind, inputs, outputIds);
-        ulong Output(long entity, long homeEntity, ulong current)
-        {
-            if (kind == LineageKind.Merge)
-                return outputIds[0];
-            ulong chosen = Holding(entity);
-            if (chosen == 0 && homeEntity != entity)
-                chosen = Holding(homeEntity);
-            return chosen != 0 ? chosen
-                : transfer ? current
-                : outputIds.MaxBy(id =>
-                    members.TryGetValue(id, out long[]? held) ? held.Length : 0
-                );
-        }
-        // A kept-ID split or member transfer can move just the lobby grid out of a still-live partition.
-        if (
-            _state.LobbyAnchor is { } lobby
-            && inputs.Any(input => input.Partition == lobby.Partition)
-        )
-        {
-            ulong holding = Holding(lobby.GridId);
-            ulong destination =
-                holding != 0 ? holding
-                : kind == LineageKind.Merge ? outputIds[0]
-                : outputIds.Contains(lobby.Partition) ? lobby.Partition
-                : 0;
-            _state.LobbyAnchor = lobby with { Partition = destination };
-        }
-        foreach ((ulong client, ClientPartition location) in _state.ClientPartitions.ToArray())
-        {
-            if (!inputs.Any(x => x.Partition == location.Partition))
-                continue;
-            long homeEntity = _state.CharacterHomes.TryGetValue(client, out CharacterHome? home)
-                ? home.Entity
-                : 0;
-            bySeat = false;
-            _state.ClientPartitions[client] = location with
-            {
-                Partition = Output(location.Entity, homeEntity, location.Partition),
-            };
-            if (bySeat)
-                Console.WriteLine(
-                    $"Lineage: client {client} placement followed its seated body to partition {_state.ClientPartitions[client].Partition} (T-0252)"
-                );
-        }
-        foreach ((ulong client, CharacterHome home) in _state.CharacterHomes.ToArray())
-        {
-            CharacterHome updated = home;
-            if (inputs.Any(x => x.Partition == home.Partition))
-            {
-                bySeat = false;
-                updated = updated with
-                {
-                    Partition = Output(home.Entity, home.Entity, home.Partition),
-                };
-                if (bySeat)
-                    Console.WriteLine(
-                        $"Lineage: client {client} home body {home.Entity} followed its seat to partition {updated.Partition} (T-0252)"
-                    );
-            }
-            // The authorization's executor token stays fixed. Its durable locator follows the
-            // candidate (including a seated pilot), so a new owner can take over after a split.
-            if (
-                home.PendingReap is { } permit
-                && inputs.Any(x =>
-                    x.Partition
-                    == (
-                        home.PendingReapPartition != 0
-                            ? home.PendingReapPartition
-                            : permit.Partition
-                    )
-                )
-            )
-                updated = updated with
-                {
-                    PendingReapPartition = Output(
-                        permit.Entity,
-                        permit.Entity,
-                        home.PendingReapPartition != 0
-                            ? home.PendingReapPartition
-                            : permit.Partition
-                    ),
-                };
-            if (updated != home)
-                _state.CharacterHomes[client] = updated;
-        }
-    }
-
-    /// <summary>
-    /// The partition a character home stands for today: the recorded one while it lives, else the
-    /// lineage followed forward through every retirement. A home written before
-    /// <see cref="RepointClientState"/> covered homes still names a retired id in the persisted
-    /// state, and the join must land on the body, not on the default backend.
-    /// </summary>
-    private ulong LiveHomePartition(CharacterHome home) =>
-        LivePartition(home.Partition, home.Entity);
-
-    /// <summary>
-    /// SE-1189: the partition that holds <paramref name="entity"/> today, from one that may have been split or merged
-    /// away since: a respawn screen's list names the medbay's partition as it was when the list loaded.
-    /// </summary>
-    public ulong LivePartitionOf(ulong partition, long entity)
-    {
-        lock (_lock)
-            return LivePartition(partition, entity);
-    }
-
-    private ulong LivePartition(ulong partition, long entity)
-    {
-        // Every hop is one index lookup, and there is no small hop budget: a pilot away for three
-        // days came back to a home 146-351 merges and splits behind the live partition (w29
-        // 2026-09-08 06:16, Pilot-011/012/014/016/018/019/022), and a 64-hop cap left every one of
-        // them on a retired id - "is not currently available", default backend, a second body, and
-        // the registry then despawned the body they had come back for. The visited set is the
-        // cycle guard; the count is a sanity bound, not a budget.
-        HashSet<ulong> visited = [];
-        for (int hop = 0; hop < 1_000_000 && IsRetired(partition) && visited.Add(partition); hop++)
-        {
-            LineageRecord? retiring = RetiringRecord(partition);
-            if (retiring == null)
-                break;
-            ulong[] outputIds = retiring.Outputs.Select(x => x.Partition).ToArray();
-            ulong next =
-                retiring.Kind == LineageKind.Merge
-                    ? outputIds[0]
-                    : outputIds.FirstOrDefault(id =>
-                        retiring.Members.TryGetValue(id, out long[]? held) && held.Contains(entity)
-                    );
-            if (next == 0)
-                next = outputIds.MaxBy(id =>
-                    retiring.Members.TryGetValue(id, out long[]? held) ? held.Length : 0
-                );
-            if (next == 0 || next == partition)
-                break;
-            partition = next;
-        }
-        return partition;
-    }
-
-    public SaveRegistration? NewestSave(ulong partition)
-    {
-        lock (_lock)
-            return Newest(partition, long.MaxValue);
-    }
-
-    /// <summary>One partition's catalogued saves (snapshots), as <see cref="Saves"/> filtered.</summary>
-    public SaveRegistration[] SavesFor(ulong partition)
-    {
-        lock (_lock)
-            return SavesOf(partition).Select(Snapshot).ToArray();
-    }
-
-    public SaveRegistration[] Saves()
-    {
-        lock (_lock)
-            return _state.Saves.Values.OrderBy(save => save.SaveId).Select(Snapshot).ToArray();
     }
 
     public GlobalSaveRegistration? NewestGlobalSave()
@@ -5287,21 +2774,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 .ToArray();
     }
 
-    public SaveCover[] ResolveCover(ulong partition)
-    {
-        lock (_lock)
-            // Snapshot: /registry/saves/resolve serialises this outside the lock (KI-15).
-            return ResolveCover(partition, long.MaxValue, null, [])
-                .GroupBy(x =>
-                    (
-                        x.Save.SaveId,
-                        Filter: x.EntityIds == null ? "*" : string.Join(',', x.EntityIds)
-                    )
-                )
-                .Select(x => x.First() with { Save = Snapshot(x.First().Save) })
-                .ToArray();
-    }
-
     public SnapshotRegistration CreateSnapshot(
         string snapshotId,
         SnapshotKind kind,
@@ -5317,13 +2789,10 @@ internal sealed partial class GatewayRegistry : IDisposable
         {
             if (
                 string.IsNullOrWhiteSpace(snapshotId)
-                || partitionRefs.Any(x =>
-                    !TryGetSave(Key(x), out SaveRegistration? save) || save.PendingDelete
-                )
+                // SE-2946: no partition save is catalogued.
+                || partitionRefs.Length != 0
             )
-                throw new ArgumentException(
-                    "Snapshot requires an id and catalogued partition references"
-                );
+                throw new ArgumentException("Snapshot requires an id and no partition references");
             if (
                 globalRef.HasValue
                 && (
@@ -5400,16 +2869,7 @@ internal sealed partial class GatewayRegistry : IDisposable
     {
         lock (_lock)
         {
-            List<SaveId> references = [];
             List<string> dirty = [];
-            foreach (ulong partition in _state.Partitions.Keys.Where(x => !IsRetired(x)).Order())
-            {
-                SaveCover[] cover = ResolveCover(partition, long.MaxValue, null, []).ToArray();
-                if (cover.Length == 0 || _state.Partitions[partition].Recovering)
-                    dirty.Add("partition:" + partition);
-                else
-                    references.AddRange(cover.Select(x => x.Save.SaveId));
-            }
             GlobalSaveId? globalRef = NewestGlobal()?.SaveId;
             if (RequiresGlobalSave() && !globalRef.HasValue)
                 dirty.Add("global");
@@ -5419,7 +2879,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                 snapshotId,
                 SnapshotKind.Online,
                 clusterTime,
-                references.Distinct().ToArray(),
+                [],
                 dirty.ToArray(),
                 globalRef,
                 voxelRefs,
@@ -5428,217 +2888,36 @@ internal sealed partial class GatewayRegistry : IDisposable
         }
     }
 
-    /// <param name="keepRetired">
-    /// How many saves a partition that lineage has already RETIRED keeps. Retired partitions
-    /// dominate the catalogue - 1426 of the 1448 that held saves on w18, carrying 87% of the
-    /// Saves section - and their content lives on in whatever merge or split consumed them, so
-    /// keeping three generations of each is what made the registry grow without bound. One is
-    /// kept rather than none as a margin: it costs little and leaves something to recover from
-    /// if the lineage walk is ever wrong about a partition being finished.
-    /// </param>
-    public DeleteDirective[] PlanRetention(
-        int keepN = 3,
-        int snapshotPinKeep = 2,
-        int keepRetired = 1
-    )
+    /// <summary>A retention pass: snapshots and backup holds past their time go, and the global saves past their retention
+    /// get delete directives (SE-2946: there are no partition saves to retain).</summary>
+    public DeleteDirective[] PlanRetention()
     {
-        // T-0400: the status count of due archived partitions, read before the lock (a read-only connection).
-        long archiveDue = ArchiveRetentionDueCount();
         lock (_lock)
         {
-            if (keepN < 1 || snapshotPinKeep < 0 || keepRetired < 1)
-                throw new ArgumentOutOfRangeException(nameof(keepN));
-            // PORTED-PERF-FIX / SAFETY: never plan retention while no holder is usable.
-            //
-            // Newest() only accepts a save whose holder is a registered node with a live
-            // lease (HolderUsable). At cold start no node has registered yet and every
-            // lease has expired, so Newest() returns null for EVERY partition. Two things
-            // then go wrong at once:
-            //
-            //  * ResolveCover falls through to the split/merge lineage walk for every
-            //    partition instead of terminating at its anchor, and that walk is
-            //    exponential on a real lineage DAG. It runs under _lock, so RegisterNode
-            //    blocks behind it - and node registration is precisely what would make a
-            //    holder usable. Cold start deadlocks against itself (2026-08-20: five
-            //    nodes timed out at 300s, gateway spinning at 101% CPU for 13 minutes,
-            //    ResolveCover recursion depth 7 -> 99 between two stack samples).
-            //  * The cover contributes nothing to `retained` in that state, so every save
-            //    beyond the keepN newest would be marked PendingDelete on the strength of
-            //    a walk that could not see a single usable copy.
-            //
-            // With nodes live this is a no-op: HolderUsable is true and the pass runs as
-            // before, which is why w20 ran 5h20m without hitting it.
-            // T-0340: with host holders the same guard reads "no host store is serving" - a stopped node's Empty row
-            // says nothing about a store.
+            // Never plan retention while no holder is usable: at cold start no node has registered yet and every lease
+            // has expired, so a pass could not see a single usable copy. T-0340: with host holders the guard reads "no
+            // host store is serving" - a stopped node's Empty row says nothing about a store.
             if (
                 _hostStore
                     ? !Control.Hosts.Keys.Any(host => StoreState(host) == HostStoreState.Serving)
                     : !_state.Nodes.Keys.Any(HolderUsable)
             )
                 return [];
-            // SE-2054: old snapshots stop pinning their saves.
             bool expired = ExpireSnapshots() != 0;
-            HashSet<SaveId> retained = _state
-                .Saves.Values.GroupBy(x => x.SaveId.Partition)
-                .SelectMany(x =>
-                    x.OrderByDescending(y => y.SaveId)
-                        .Take(IsRetired(x.Key) ? Math.Min(keepRetired, keepN) : keepN)
-                )
-                .Select(x => x.SaveId)
-                .ToHashSet();
-            foreach (
-                SaveId id in _state
-                    .Snapshots.OrderByDescending(x => x.ClusterTime)
-                    .Take(snapshotPinKeep)
-                    .SelectMany(x => x.PartitionRefs)
-            )
-                retained.Add(id);
-            // ONE memo for the whole pass, not one per partition. ResolveCover already memoises its
-            // lineage walk, but the memo was allocated fresh per top-level call, so nothing was shared
-            // across the partitions here even though they walk the same DAG - and this loop is every
-            // partition in the registry. It runs once a minute holding both the rotation gate and the
-            // registry lock, so its whole duration is added to any handover that overlaps it.
-            Dictionary<(ulong, long, string, bool), List<SaveCover>> retentionMemo = [];
-            // What a live partition, or any snapshot, may still recover from. Walked with the archive
-            // readable: a live cover that reaches an archived save brings it back (and keeps it).
-            HashSet<SaveId> needed = _state.Snapshots.SelectMany(x => x.PartitionRefs).ToHashSet();
-            // SE-2298: what that brings back is logged as one line, not one per partition and save.
-            var tally = new RehydrateTally();
-            var walk = System.Diagnostics.Stopwatch.StartNew();
-            _rehydrateTally = tally;
-            try
-            {
-                foreach (
-                    ulong partition in _state
-                        .Partitions.Keys.Where(partition => !IsRetired(partition))
-                        .ToArray()
-                )
-                foreach (
-                    SaveCover cover in ResolveCover(
-                        partition,
-                        long.MaxValue,
-                        null,
-                        [],
-                        memo: retentionMemo
-                    )
-                )
-                    needed.Add(cover.Save.SaveId);
-            }
-            finally
-            {
-                _rehydrateTally = null;
-            }
-            if (tally.Partitions != 0)
-                Console.WriteLine(
-                    $"registry: retention: live covers brought {tally.Saves} archived save(s) of {tally.Partitions} "
-                        + $"partition(s) back into memory in {walk.ElapsedMilliseconds} ms; {tally.Unrecoverable} of them "
-                        + $"had all their files deleted by archive retention (not recoverable), {tally.PartlyDeleted} some"
-                );
-            retained.UnionWith(needed);
-            // Retired partitions still in memory keep their covers retained as before (a margin); an
-            // archived one is walked from memory only - this loop never deletes it (archive retention
-            // decides its files separately, below), so reading it back would change nothing but the heap.
-            // Once archived, a partition drops out of this loop, which is what took the pass from
-            // ~850 ms under the lock (every one of 195k partitions) to the live set.
-            _archiveReadOnly = true;
-            try
-            {
-                foreach (
-                    ulong partition in _state
-                        .Partitions.Keys.Where(partition =>
-                            IsRetired(partition) && _savesByPartition.ContainsKey(partition)
-                        )
-                        .ToArray()
-                )
-                foreach (
-                    SaveCover cover in ResolveCover(
-                        partition,
-                        long.MaxValue,
-                        null,
-                        [],
-                        memo: retentionMemo
-                    )
-                )
-                    retained.Add(cover.Save.SaveId);
-            }
-            finally
-            {
-                _archiveReadOnly = false;
-            }
-            // #1275: and every save an outstanding registry backup catalogues (RegistryBackups.cs).
-            RetainBackupHolds(retained);
-
-            List<DeleteDirective> result = [];
-            // T-0400: a row whose files archive retention deleted is history with nothing left to delete; marking it
-            // pending would only hold its partition out of the archive forever (no ack can ever remove it).
-            foreach (
-                SaveRegistration save in _state.Saves.Values.Where(x =>
-                    !retained.Contains(x.SaveId)
-                    && !x.PendingDelete
-                    && !(x.Locations.Count == 0 && x.DeletedLocations is { Count: > 0 })
-                )
-            )
-            {
-                save.PendingDelete = true;
-                Touch(save);
-                result.AddRange(
-                    save.Locations.Select(location => new DeleteDirective(
-                        save.SaveId,
-                        save.LocationHolders.GetValueOrDefault(location, save.Node),
-                        location
-                    ))
-                );
-            }
-            // SE-1346: and the global saves (GlobalRetention.cs).
-            result.AddRange(PlanGlobalRetention());
-            // SE-1347: and the copies of retained saves above the copy target (CopyTrim.cs).
-            result.AddRange(PlanCopyTrim());
-            bool changed = ArchiveRetired(needed) != 0 || result.Count != 0 || expired;
-            // T-0400: the archive retention pass, in the same pass and lock, against the same `needed`: a partition
-            // still archived here is reached by no live cover and no snapshot.
-            if (SweepArchivedFiles(needed, archiveDue))
-                changed = true;
-            if (changed)
+            ExpireBackupHolds();
+            List<DeleteDirective> result = PlanGlobalRetention();
+            if (expired || result.Count != 0)
                 Persist();
             return result.ToArray();
         }
     }
 
+    /// <summary>A node deleted a copy a delete directive named. SE-1346: partition 0 is a global save's copy
+    /// (GlobalRetention.cs); there are no partition saves (SE-2946), so any other id is unknown.</summary>
     public bool AcknowledgeDelete(SaveId id, string location)
     {
         lock (_lock)
-        {
-            // SE-1346: partition 0 is a global save's copy (GlobalRetention.cs).
-            if (id.Partition == 0)
-                return AcknowledgeGlobalDelete(id, location);
-            // T-0400: not in memory - an archived store file retention handed out.
-            if (!_state.Saves.TryGetValue(Key(id), out SaveRegistration? save))
-                return AcknowledgeArchivedDelete(id, location);
-            // SE-1347: a copy trimmed above the copy target (CopyTrim.cs), pending deletion or not.
-            if (save.TrimmedLocations?.ContainsKey(location) == true)
-            {
-                CancelTrim(save, location);
-                Touch(save);
-                if (
-                    save.PendingDelete
-                    && save.Locations.Count == 0
-                    && save.TrimmedLocations == null
-                )
-                    RemoveSave(Key(id));
-                Persist();
-                return true;
-            }
-            if (!save.PendingDelete)
-                return false;
-            if (!save.Locations.Remove(location))
-                return false;
-            save.LocationHolders.Remove(location);
-            Touch(save);
-            if (save.Locations.Count == 0 && save.TrimmedLocations == null)
-                RemoveSave(Key(id));
-            Persist();
-            return true;
-        }
+            return id.Partition == 0 && AcknowledgeGlobalDelete(id, location);
     }
 
     public DeleteDirective[] PendingDeletes(string node, long epoch)
@@ -5648,24 +2927,8 @@ internal sealed partial class GatewayRegistry : IDisposable
             RequireNode(node, epoch);
             // T-0340: the node's own copies, and its host's while this node has the host's turn (HostStore.cs).
             string? host = HostDeleteTurn(node);
-            return _state
-                .Saves.Values.Where(save => save.PendingDelete || save.TrimmedLocations != null)
-                .SelectMany(save =>
-                    (save.PendingDelete ? save.Locations : [])
-                        .Where(location =>
-                            save.LocationHolders.GetValueOrDefault(location, save.Node)
-                                is { } holder
-                            && (holder == node || host != null && holder == host)
-                        )
-                        .Select(location => new DeleteDirective(save.SaveId, node, location))
-                        // SE-1347: the copies trimmed above the copy target (CopyTrim.cs).
-                        .Concat(PendingTrims(save, node, host))
-                )
-                // SE-1346: the global copies retention released (GlobalRetention.cs).
-                .Concat(PendingGlobalDeletes(node, host))
-                // T-0400: and the host's archived store files archive retention queued.
-                .Concat(ArchivedDeletesFor(node, host))
-                .ToArray();
+            // SE-1346: the global copies retention released (GlobalRetention.cs).
+            return PendingGlobalDeletes(node, host).ToArray();
         }
     }
 
@@ -5683,47 +2946,18 @@ internal sealed partial class GatewayRegistry : IDisposable
                 networkIdBlocksReclaimed = _state.NetworkIdBlocksReclaimed,
                 entityIdRanges = _state.EntityIdRanges.Count,
                 nextEntityIdRange = _state.NextEntityIdRange,
-                partitions = _state.Partitions.Count,
-                saves = _state.Saves.Count,
-                handovers = _state.Handovers.Count,
-                incompleteHandovers = _state.Handovers.Values.Count(x =>
-                    x.State is HandoverState.Begun or HandoverState.Active
-                ),
-                lineage = _state.Lineage.Count,
                 snapshots = _state.Snapshots.Count,
                 voxelBases = _state.VoxelBases.Count,
                 voxelJournals = _state.VoxelJournals.Count,
-                pendingDeletes = _state.Saves.Values.Count(x => x.PendingDelete),
                 globalSaves = _state.GlobalSaves.Count,
                 pendingGlobalDeletes = _state.GlobalSaves.Values.Count(x => x.PendingDelete),
-                pendingTrims = _state.Saves.Values.Sum(x => x.TrimmedLocations?.Count ?? 0),
-                trimmedCopies = TrimmedCopies,
-                offlinePartitions = _state.OfflinePartitions.Count,
                 walRecords = _store.Commits,
                 walBytes = _store.WalBytes,
                 storeBytes = _store.DatabaseBytes,
                 storeAudited = _store.AuditedRows,
                 storeAuditRepairs = _store.AuditRepairs,
-                replicaQueue = _replicaQueue.Count,
                 hostStore = HostStoreStatus(),
-                // T-0323: replica capacity below invalidation rate (ReplicaPacing.cs), as of the last one-minute sample.
-                replicaAlarm = new
-                {
-                    active = _replicaAlarm.Active,
-                    depth = _replicaAlarm.Depth,
-                    copiesPerMinute = _replicaAlarm.CopiesPerMinute,
-                    etaMinutes = _replicaAlarm.EtaMinutes,
-                    intervalMinutes = _replicaAlarm.IntervalMinutes,
-                    reason = _replicaAlarm.Reason,
-                    since = _replicaAlarm.Since,
-                },
-                replicaRebuilds = ReplicaRebuilds,
-                replicaAuditRepairs = ReplicaAuditRepairs,
-                archivedPartitions = _archivedPartitions.Count,
                 archivedSaves = _store.ArchivedRows,
-                archiveRehydrations = RehydratedPartitions,
-                archiveMilliseconds = ArchiveMilliseconds,
-                archiveRetention = ArchiveRetentionStatus(),
             };
     }
 
@@ -5747,16 +2981,14 @@ internal sealed partial class GatewayRegistry : IDisposable
                 new Admin.ClusterCounts(
                     connectedClients,
                     _state.Nodes.Count,
-                    _state.Partitions.Count,
-                    _state.Saves.Count,
-                    _state.Handovers.Count,
-                    _state.Handovers.Values.Count(x =>
-                        x.State is HandoverState.Begun or HandoverState.Active
-                    ),
+                    0, // wire: Partitions, Saves, Handovers and IncompleteHandovers, always 0 since SE-2946
+                    0,
+                    0,
+                    0,
                     _state.Snapshots.Count,
                     _state.VoxelBases.Count,
                     _state.VoxelJournals.Count,
-                    _state.Saves.Values.Count(x => x.PendingDelete),
+                    _state.GlobalSaves.Values.Count(x => x.PendingDelete),
                     _store.Commits,
                     _store.WalBytes
                 ),
@@ -5853,7 +3085,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                     node.Registered,
                     node.LeaseExpires,
                     node.SimulationFrame,
-                    node.Quarantined.Length,
+                    0, // wire: QuarantinedPartitions, always 0 since SE-2946
                     slot?.Host ?? node.Host,
                     node.LeaseExpires > now,
                     spare,
@@ -5888,38 +3120,6 @@ internal sealed partial class GatewayRegistry : IDisposable
         }
     }
 
-    /// <summary>Read-only partition map for the UI; partition mutations stay internal.</summary>
-    public Admin.PartitionSummary[] AdminPartitions()
-    {
-        lock (_lock)
-        {
-            HashSet<ulong> quarantined = _state
-                .Nodes.Values.SelectMany(x => x.Quarantined)
-                .ToHashSet();
-            ulong lobby = LobbyPartitionLocked();
-            return _state
-                .Partitions.Values.OrderBy(x => x.Partition)
-                .Select(partition => new Admin.PartitionSummary(
-                    partition.Partition,
-                    partition.Node,
-                    partition.Epoch,
-                    partition.Generation,
-                    partition.LeaseExpires,
-                    partition.Recovering,
-                    quarantined.Contains(partition.Partition),
-                    IsRetired(partition.Partition),
-                    false,
-                    null,
-                    [],
-                    HasRemoteUse(partition.Partition)
-                        ? _remoteUse[partition.Partition].Users.ToArray()
-                        : [],
-                    lobby != 0 && partition.Partition == lobby
-                ))
-                .ToArray();
-        }
-    }
-
     public long HandoverConfigRevision
     {
         get
@@ -5935,6 +3135,9 @@ internal sealed partial class GatewayRegistry : IDisposable
         lock (_lock)
             return Document();
     }
+
+    // wire: nodes before SE-2946 read this; they run units only while it is false.
+    internal const string PartitionsEnabledKey = "partitions.enabled";
 
     /// <summary>The handover config with <see cref="PartitionsEnabledKey"/> false whatever is stored: a node before
     /// SE-2946 defaults it to true. Caller holds _lock.</summary>
@@ -5953,13 +3156,6 @@ internal sealed partial class GatewayRegistry : IDisposable
         lock (_lock)
         {
             List<string> changed = [];
-            // T-0400: the registry itself reads retention.archiveFileDays (it deletes files): refused here, before anything
-            // changes, rather than only by the nodes' fan-out.
-            if (update.TryGetValue(ArchiveFileDaysKey, out string? days) && days != null)
-                update = new Dictionary<string, string?>(update)
-                {
-                    [ArchiveFileDaysKey] = NormalizeArchiveFileDays(days),
-                };
             foreach ((string key, string? value) in update)
             {
                 if (string.IsNullOrWhiteSpace(key))
@@ -6333,36 +3529,7 @@ internal sealed partial class GatewayRegistry : IDisposable
     {
         lock (_lock)
         {
-            ulong[] requiredPartitions = _state
-                .Partitions.Keys.Where(partition => !IsRetired(partition))
-                .Order()
-                .ToArray();
             var missing = new List<Admin.MissingArtifact>();
-            var partitionArtifacts = new List<SaveRegistration>();
-            var partitionLatestSaveTimes = new List<DateTimeOffset>();
-            int coveredPartitions = 0;
-            foreach (ulong partition in requiredPartitions)
-            {
-                SaveRegistration[] cover = ResolveCover(
-                        partition,
-                        long.MaxValue,
-                        null,
-                        [],
-                        catalogOnly: true
-                    )
-                    .Select(item => item.Save)
-                    .DistinctBy(save => save.SaveId)
-                    .ToArray();
-                if (cover.Length == 0)
-                    missing.Add(new Admin.MissingArtifact("partition", partition.ToString()));
-                else
-                {
-                    coveredPartitions++;
-                    partitionArtifacts.AddRange(cover);
-                    partitionLatestSaveTimes.Add(cover.Max(save => save.Created));
-                }
-            }
-            partitionArtifacts = partitionArtifacts.DistinctBy(save => save.SaveId).ToList();
 
             bool globalRequired = RequiresGlobalSave();
             GlobalSaveRegistration? global = globalRequired
@@ -6406,11 +3573,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                         snapshot.ClusterTime
                     );
 
-            Admin.ArtifactCoverage partitions = Coverage(
-                requiredPartitions.Length,
-                coveredPartitions,
-                partitionArtifacts.Select(SaveHolders).ToArray()
-            );
+            // wire: Quasar reads the partition coverage and age; there are no partitions (SE-2946).
+            Admin.ArtifactCoverage partitions = Coverage(0, 0, []);
             Admin.ArtifactCoverage globalState = Coverage(
                 globalRequired ? 1 : 0,
                 global == null ? 0 : 1,
@@ -6428,7 +3592,6 @@ internal sealed partial class GatewayRegistry : IDisposable
             if (latestPoint == null)
                 risks.Add("noReconstructibleSnapshot");
             UnitReadiness(missing, risks); // SE-2942
-            AddReplicaRisk(risks, "partitionSingleCopy", partitions);
             AddReplicaRisk(risks, "globalSingleCopy", globalState);
             AddReplicaRisk(risks, "voxelSingleCopy", voxels);
 
@@ -6446,7 +3609,7 @@ internal sealed partial class GatewayRegistry : IDisposable
             return new Admin.RecoveryReadiness(
                 state,
                 latestPoint,
-                MaxAgeSeconds(partitionLatestSaveTimes),
+                null,
                 global == null ? null : MaxAgeSeconds([global.Created]),
                 MaxAgeSeconds(
                     voxelCut.Select(reference =>
@@ -6469,11 +3632,7 @@ internal sealed partial class GatewayRegistry : IDisposable
     }
 
     private bool SnapshotAvailable(SnapshotRegistration snapshot) =>
-        snapshot.PartitionRefs.All(id =>
-            TryGetSave(Key(id), out SaveRegistration? save)
-            && !save.PendingDelete
-            && SaveHolders(save).Length != 0
-        )
+        snapshot.PartitionRefs.Length == 0
         && (!RequiresGlobalSave() || snapshot.GlobalRef.HasValue)
         && (
             !snapshot.GlobalRef.HasValue
@@ -6695,298 +3854,6 @@ internal sealed partial class GatewayRegistry : IDisposable
         _store.Dispose();
     }
 
-    /// <summary>The records that produced <paramref name="partition"/> at any generation, in lineage order.</summary>
-    private IEnumerable<LineageRecord> LineageProducing(ulong partition) =>
-        _lineageByOutputPartition.TryGetValue(partition, out List<int>? producers)
-            ? producers.Select(index => _state.Lineage[index])
-            : [];
-
-    /// <summary>
-    /// The saves that make up <paramref name="partition"/>'s state below generation <paramref name="until"/>: its
-    /// newest usable save, or else the lineage that produced it, walked back to saves through every split and merge hop.
-    /// </summary>
-    /// <remarks>
-    /// SE-2332: the walk is cut by generations, never by ClusterTime. A save and a lineage record are stamped by
-    /// nodes, each from its own estimate of the Gateway clock, and two stamps can tie or come out in the opposite
-    /// order to the one the registry applied them in. Every lineage record names its inputs and outputs with their
-    /// generations, and every save names its generation, so the generations decide: an input (P, g) of an operation
-    /// is read from saves of P with generation &lt;= g, an operation is after a save of X when its output generation of
-    /// X is above the save's.
-    ///
-    /// SE-2119: the walk keeps its own stack on the heap. It recursed once per hop, and a live registry grew merge
-    /// chains thousands of hops deep: a Recovery start, which walks every unowned partition, overran the main
-    /// thread's 8 MB stack at 7-8k frames and the Gateway died with "Stack overflow." before it could serve.
-    /// The order of the result is the recursive walk's: the anchor, then each step's cover in step order.
-    /// </remarks>
-    private List<SaveCover> ResolveCover(
-        ulong partition,
-        long until,
-        HashSet<long>? filter,
-        HashSet<(ulong, long)> visiting,
-        bool catalogOnly = false,
-        Dictionary<(ulong, long, string, bool), List<SaveCover>>? memo = null
-    )
-    {
-        // An empty filter means no entity of the target partition descends through this branch;
-        // walking it anyway emitted covers with EntityIds:[] that made the partition claimable
-        // while contributing nothing - the node then adopted an empty set (see P1-SAV-07).
-        if (filter is { Count: 0 })
-            return [];
-        // PORTED-PERF-FIX: memoise the walk within one top-level resolution.
-        //
-        // `visiting` holds the hops on the walk's stack, so it detects CYCLES but does nothing
-        // about re-exploration: a lineage DAG whose merges reconverge is walked once per distinct
-        // path, which is exponential in the depth. The result is a pure function of (_state,
-        // partition, until, filter, catalogOnly), so a cache keyed on exactly those is sound.
-        //
-        // The only behavioural difference is that a cached subtree is not re-entered, so
-        // a cycle that closes only through an already-completed subtree no longer raises
-        // "Cyclic partition lineage". That subtree demonstrably terminated when it was
-        // computed, so termination of the whole walk is unaffected.
-        memo ??= [];
-        (ulong, long, string, bool) key = CoverKey(partition, until, filter, catalogOnly);
-        if (memo.TryGetValue(key, out List<SaveCover>? cached))
-            return cached;
-        Stack<CoverHop> stack = new();
-        try
-        {
-            stack.Push(EnterCoverHop(partition, until, filter, key, visiting, catalogOnly));
-            while (true)
-            {
-                CoverHop hop = stack.Peek();
-                if (hop.Next < hop.Steps.Count)
-                {
-                    (ulong stepPartition, long stepUntil, HashSet<long>? stepFilter) = hop.Steps[
-                        hop.Next++
-                    ];
-                    if (stepFilter is { Count: 0 })
-                        continue;
-                    (ulong, long, string, bool) stepKey = CoverKey(
-                        stepPartition,
-                        stepUntil,
-                        stepFilter,
-                        catalogOnly
-                    );
-                    if (memo.TryGetValue(stepKey, out List<SaveCover>? done))
-                        hop.Result.AddRange(done);
-                    else
-                        stack.Push(
-                            EnterCoverHop(
-                                stepPartition,
-                                stepUntil,
-                                stepFilter,
-                                stepKey,
-                                visiting,
-                                catalogOnly
-                            )
-                        );
-                    continue;
-                }
-                stack.Pop();
-                visiting.Remove((hop.Partition, hop.Until));
-                memo[hop.Key] = hop.Result;
-                if (stack.Count == 0)
-                    return hop.Result;
-                stack.Peek().Result.AddRange(hop.Result);
-            }
-        }
-        finally
-        {
-            // Only on a throw: a finished walk has emptied the stack.
-            foreach (CoverHop hop in stack)
-                visiting.Remove((hop.Partition, hop.Until));
-        }
-    }
-
-    private static (ulong, long, string, bool) CoverKey(
-        ulong partition,
-        long until,
-        HashSet<long>? filter,
-        bool catalogOnly
-    ) => (partition, until, filter == null ? "*" : string.Join(',', filter.Order()), catalogOnly);
-
-    /// <summary>One hop of the ResolveCover walk: its anchor (in <see cref="Result"/>) and the parent hops still to
-    /// walk, in order.</summary>
-    private sealed class CoverHop(
-        ulong partition,
-        long until,
-        (ulong, long, string, bool) key,
-        List<(ulong Partition, long Until, HashSet<long>? Filter)> steps,
-        List<SaveCover> result
-    )
-    {
-        public readonly ulong Partition = partition;
-        public readonly long Until = until;
-        public readonly (ulong, long, string, bool) Key = key;
-        public readonly List<(ulong Partition, long Until, HashSet<long>? Filter)> Steps = steps;
-        public readonly List<SaveCover> Result = result;
-        public int Next;
-    }
-
-    /// <summary>
-    /// Opens one hop of the cover walk: the partition's anchor save, or else the parents of the split that produced it,
-    /// then the other inputs of every later merge into it. The parents are listed, not walked: the caller walks them.
-    /// </summary>
-    private CoverHop EnterCoverHop(
-        ulong partition,
-        long until,
-        HashSet<long>? filter,
-        (ulong, long, string, bool) key,
-        HashSet<(ulong, long)> visiting,
-        bool catalogOnly
-    )
-    {
-        if (visiting.Contains((partition, until)))
-            throw new InvalidDataException("Cyclic partition lineage");
-        List<SaveCover> result = [];
-        List<(ulong, long, HashSet<long>?)> steps = [];
-        SaveRegistration? anchor = catalogOnly
-            ? NewestForRecovery(partition, until)
-            : Newest(partition, until);
-        LineageRecord? split = LineageProducing(partition)
-            .Where(x => x.Kind == LineageKind.Split && OutputGeneration(x, partition) < until)
-            .OrderByDescending(x => OutputGeneration(x, partition))
-            .FirstOrDefault();
-        // T-0339: a split may keep its input's id for one output. A save of that id from before the split holds
-        // the members that left as well, so it is not the partition's state: it is the PARENT's, and is read
-        // through the split like any other parent's (cut to the members the split left under the id). Judged on
-        // the generation, which every lineage operation advances - never on the times, which can tie.
-        if (
-            anchor != null
-            && split != null
-            && anchor.SaveId.Generation < OutputGeneration(split, partition)
-        )
-            anchor = null;
-        long after = 0;
-        if (anchor != null)
-        {
-            result.Add(new SaveCover(anchor, filter?.Order().ToArray()));
-            after = anchor.SaveId.Generation;
-        }
-        else if (split != null)
-        {
-            HashSet<long> child = split.Members[partition].ToHashSet();
-            if (filter != null)
-                child.IntersectWith(filter);
-            // T-0339 (design C): members only leave the source of a transfer, so its output reads the source alone. The
-            // target reads both: its own members from itself, the moved ones from the source. (Reading the target
-            // for the source as well, as a registry without transfers does after a rollback, is still exact: every
-            // hop is cut to the members recorded for it - it only fetches a file that contributes nothing.)
-            IEnumerable<PartitionVersion> parents =
-                IsTransfer(split) && split.Inputs[0].Partition == partition
-                    ? split.Inputs.Take(1)
-                    : split.Inputs;
-            foreach (PartitionVersion parent in parents)
-                steps.Add((parent.Partition, parent.Generation + 1, child));
-            after = OutputGeneration(split, partition);
-        }
-        foreach (
-            LineageRecord merge in LineageProducing(partition)
-                .Where(x =>
-                    x.Kind == LineageKind.Merge
-                    && OutputGeneration(x, partition) > after
-                    && OutputGeneration(x, partition) < until
-                )
-                .OrderBy(x => OutputGeneration(x, partition))
-        )
-        foreach (PartitionVersion input in merge.Inputs.Where(x => x.Partition != partition))
-            steps.Add((input.Partition, input.Generation + 1, filter));
-        visiting.Add((partition, until));
-        return new CoverHop(partition, until, key, steps, result);
-    }
-
-    /// <summary>
-    /// T-0339 (design C): a TRANSFER moves members from one partition to another in one operation, so a piece that leaves
-    /// one layout already within merge distance of another never gets an id of its own (the split that made one and the
-    /// merge that retired it in the same pass were most of the partitions that lived under a minute). It is recorded as
-    /// a split with two inputs whose outputs are those two ids in input order: [source, target] -> [source, target],
-    /// each one generation on, with both member lists. Its invariants:
-    /// <list type="bullet">
-    /// <item>No id is born or retired; both stay owned by the node that applied it (ApplyLineage refuses any other shape).</item>
-    /// <item>A save of either id from before the transfer is the parents' state, read through the transfer cut to the
-    /// members recorded for each output (the kept-id rule of ResolveCover, judged on generations), and is never a fallback
-    /// past it (SplitBetween). So a recovery of the source after it can never bring the moved members back to it.</item>
-    /// <item>The source output reads only the source; the target reads the source (for the moved members) and itself.</item>
-    /// <item>Clients and homes follow a moved body to the target; anything in neither list stays on its partition.</item>
-    /// </list>
-    /// Kept a Split on the wire and in the store ON PURPOSE: a registry without transfers deserialises and walks such a
-    /// record correctly after a rollback (multi-parent splits were always walked parent by parent), and refuses a new one
-    /// with HTTP 400 instead of failing the request body.
-    /// </summary>
-    internal static bool IsTransfer(LineageRecord record) =>
-        IsTransfer(record.Kind, record.Inputs, record.Outputs.Select(x => x.Partition).ToArray());
-
-    private static bool IsTransfer(
-        LineageKind kind,
-        PartitionVersion[] inputs,
-        ulong[] outputIds
-    ) =>
-        kind == LineageKind.Split
-        && inputs.Length == 2
-        && outputIds.Length == 2
-        && outputIds[0] == inputs[0].Partition
-        && outputIds[1] == inputs[1].Partition;
-
-    /// <summary>The generation <paramref name="partition"/> has as an output of <paramref name="split"/> (a split, a
-    /// transfer or a merge).</summary>
-    private static long OutputGeneration(LineageRecord split, ulong partition) =>
-        split.Outputs.First(x => x.Partition == partition).Generation;
-
-    /// <summary>Whether this save can still be fetched from somewhere: the holder test Newest()
-    /// applies, asked of one save. A save whose every holder is gone is a catalogue row and
-    /// nothing more.</summary>
-    /// <summary>SE-2514: whether a holder of <paramref name="save"/> is a node of a region host whose link-loss window
-    /// holds right now. Caller holds _lock.</summary>
-    private bool HeldByLinkLoss(SaveRegistration save, DateTimeOffset now) =>
-        !save.PendingDelete
-        && save.Locations.Any(location =>
-            save.LocationHolders.TryGetValue(location, out string? holder)
-            && !save.CorruptHolders.Contains(holder)
-            && _state.Nodes.TryGetValue(holder, out NodeRegistration? node)
-            && node.State is NodeState.Active or NodeState.Closed
-            && LinkLossOpen(HostOfRow(node), now)
-        );
-
-    /// <summary>SE-2514: an alarm that clears says so, so an operator does not keep chasing it.</summary>
-    private void StrandedCleared(ulong partition, string why)
-    {
-        if (_strandedReported.Remove(partition))
-            Console.WriteLine($"partition {partition} is no longer stranded: {why}");
-    }
-
-    private bool Reachable(SaveRegistration save) =>
-        !save.PendingDelete
-        && save.Locations.Any(location =>
-            save.LocationHolders.TryGetValue(location, out string? holder)
-            && !save.CorruptHolders.Contains(holder)
-            && LocationUsable(save.HolderEndpoints, holder)
-        );
-
-    /// <summary>The newest usable save of <paramref name="partition"/> below generation <paramref name="until"/>.</summary>
-    private SaveRegistration? Newest(ulong partition, long until) =>
-        SavesOf(partition)
-            .Where(x =>
-                x.SaveId.Generation < until
-                && !x.PendingDelete
-                && x.Locations.Any(location =>
-                    x.LocationHolders.TryGetValue(location, out string? holder)
-                    && !x.CorruptHolders.Contains(holder)
-                    && LocationUsable(x.HolderEndpoints, holder)
-                )
-            )
-            .OrderByDescending(x => x.SaveId)
-            .FirstOrDefault();
-
-    private SaveRegistration? NewestForRecovery(ulong partition, long until) =>
-        SavesOf(partition)
-            .Where(save =>
-                save.SaveId.Generation < until
-                && !save.PendingDelete
-                && SaveHolders(save).Length != 0
-            )
-            .OrderByDescending(save => save.SaveId)
-            .FirstOrDefault();
-
     // An Empty node exited cleanly after registering its finals: its files are complete and
     // checksummed, so its locations stay usable (its lease has necessarily lapsed - it stopped
     // heartbeating). Excluding them made a drain Final unreachable milliseconds after release,
@@ -7004,7 +3871,7 @@ internal sealed partial class GatewayRegistry : IDisposable
 
     /// <summary>The holder test for GLOBAL saves, and <see cref="HolderUsable"/> without T-0348's Dead holders: a global
     /// save has no proxied fetch (its replica directive names the holder's own endpoint), so a Dead holder serves none.
-    /// T-0340: a host holder is judged by its store, like a partition save's.</summary>
+    /// T-0340: a host holder is judged by its store.</summary>
     private bool GlobalHolderUsable(string holder) =>
         _hostStore && IsHostHolder(holder)
             ? HolderUsable(holder)
@@ -7014,13 +3881,6 @@ internal sealed partial class GatewayRegistry : IDisposable
     private bool GlobalHolderUsable(NodeRegistration node) =>
         node.State == NodeState.Empty
         || (node.State is NodeState.Active or NodeState.Closed && node.LeaseExpires > _clock());
-
-    /// <summary>Whether a location's holder can be offered: a holder that never gave an endpoint is taken on trust (a
-    /// readable path), any other must be usable. T-0340: a host holder has no endpoint and is judged by its store.</summary>
-    private bool LocationUsable(Dictionary<string, string> endpoints, string holder) =>
-        _hostStore && IsHostHolder(holder)
-            ? HolderUsable(holder)
-            : !endpoints.ContainsKey(holder) || HolderUsable(holder);
 
     /// <summary>Registered and gone: Dead, or Active/Closed with a lapsed lease. Unlike
     /// <see cref="HolderUsable"/>, an unregistered holder is unknown rather than unusable.</summary>
@@ -7032,12 +3892,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 node.State is NodeState.Active or NodeState.Closed && !NodeLeaseLive(node, _clock())
             )
         );
-
-    private SaveRegistration? NewestCatalogued(ulong partition) =>
-        SavesOf(partition)
-            .Where(x => !x.PendingDelete && x.Locations.Count != 0)
-            .OrderByDescending(x => x.SaveId)
-            .FirstOrDefault();
 
     private GlobalSaveRegistration? NewestGlobal() =>
         _state
@@ -7111,24 +3965,8 @@ internal sealed partial class GatewayRegistry : IDisposable
                     .SequenceEqual(voxelRefs)
         )
             return false;
-        SaveId[] live = _state
-            .Partitions.Keys.Where(partition => !IsRetired(partition))
-            .Select(partition =>
-                marker.Manifest.FirstOrDefault(save => save.Partition == partition)
-            )
-            .ToArray();
-        if (
-            live.Length != marker.Manifest.Length
-            || live.Any(id =>
-                id == default
-                || !TryGetSave(Key(id), out SaveRegistration? save)
-                || save.PendingDelete
-                || save.Locations.Count == 0
-                // A manifest entry that is not a Final save is an unowned partition's newest save (see
-                // ShutdownSave); it still stands for the partition as long as nothing newer was catalogued.
-                || save.Kind != SaveKind.Final && NewestCatalogued(id.Partition)?.SaveId != id
-            )
-        )
+        // A marker that names partition saves predates the conversion: there is nothing it could stand for.
+        if (marker.Manifest.Length != 0)
             return false;
         if (!RequiresGlobalSave())
             return marker.GlobalRef == null;
@@ -7146,28 +3984,6 @@ internal sealed partial class GatewayRegistry : IDisposable
             && save.Locations.Count != 0;
     }
 
-    /// <summary>
-    /// The save that stands for a partition in a clean shutdown. A Final save is one by definition.
-    /// A partition nobody owns will never get one: once the shutdown has begun every node is Closed
-    /// and may not claim recoveries, and none needs to - nothing has simulated the partition since
-    /// its newest save was written, so that save IS its state. Such partitions exist at almost every
-    /// stop: the rotator releases stranded partitions "for recovery" and drains release member-less
-    /// ones unowned, and whichever were still unclaimed when the stop closed the nodes stay unowned.
-    /// Without this the 2026-09-07 21:19 stop waited the full 600 s with all six nodes Empty
-    /// (five recovery claims refused at 21:19:27 because the nodes were Closed) and was force-killed.
-    /// </summary>
-    private SaveRegistration? ShutdownSave(ulong partition)
-    {
-        SaveRegistration? newest = NewestCatalogued(partition);
-        if (newest == null || newest.Kind == SaveKind.Final)
-            return newest;
-        return
-            _state.Partitions.TryGetValue(partition, out PartitionOwnership? ownership)
-            && ownership.Node == null
-            ? newest
-            : null;
-    }
-
     /// <param name="waitable">Only what the shutdown can still wait for. An UNOWNED partition with no
     /// catalogued save at all can never get one - every node is Closed and nothing owns it - so waiting
     /// for it only ran the stop to its timeout and SIGKILLed the gateway (T-0223, 2026-09-23 06:57: split
@@ -7177,32 +3993,13 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// (<see cref="ReapIfMemberlessUnsaved"/>) unless a client or character home still needs its cover.</param>
     private string[] ShutdownDirtyState(bool waitable = false)
     {
-        List<string> dirty = _state
-            .Partitions.Keys.Where(partition =>
-                !IsRetired(partition)
-                && ShutdownSave(partition) == null
-                && !(
-                    waitable
-                    && _state.Partitions[partition].Node == null
-                    && NewestCatalogued(partition) == null
-                )
-                // Nothing will ever write a Final save for a partition its Dead owner still holds.
-                && !(waitable && OwnedByDeadNode(_state.Partitions[partition]))
-            )
-            .Select(partition => "partition:" + partition)
-            .ToList();
+        List<string> dirty = [];
         if (RequiresGlobalSave() && ShutdownGlobalSave() == null)
             dirty.Add("global");
         VoxelCut(dirty);
         dirty.AddRange(UnitShutdownDirty(waitable)); // SE-2942
         return dirty.ToArray();
     }
-
-    private bool OwnedByDeadNode(PartitionOwnership owner) =>
-        owner.Node != null
-        && _state.Nodes.TryGetValue(owner.Node, out NodeRegistration? node)
-        && node.Epoch == owner.Epoch
-        && node.State == NodeState.Dead;
 
     private VoxelRef[] VoxelCut(List<string>? dirty = null)
     {
@@ -7306,133 +4103,8 @@ internal sealed partial class GatewayRegistry : IDisposable
             )
         )
             reasons.Add("spawnFailureAlert");
-        // Capacity shortfall (Orchestration §9.3): recoverable partitions are waiting
-        // but every live regular node reports a recovery capacity it has already
-        // reached, so the rest of the world stays Unowned until capacity returns.
-        NodeRegistration[] liveRegulars = _state
-            .Nodes.Values.Where(x =>
-                x.Role == NodeRole.Regular
-                && x.State == NodeState.Active
-                && !x.Spare
-                && x.LeaseExpires > _clock()
-            )
-            .ToArray();
-        //
-        // SE-2119: the covers are resolved only when a live regular could take a partition, and with ONE memo for
-        // the whole pass. Every status call runs this, and in a Recovery start every partition is unowned: resolving
-        // each one's cover on its own walked the same lineage chains 90k times, under the registry lock, while no
-        // node was there to take any of them.
-        if (liveRegulars.Length == 0)
-            return reasons.ToArray();
-        Dictionary<(ulong, long, string, bool), List<SaveCover>> memo = [];
-        PartitionOwnership[] recoverable = _state
-            .Partitions.Values.Where(x =>
-                x.Node == null
-                && !IsRetired(x.Partition)
-                && !_state.OfflinePartitions.ContainsKey(x.Partition)
-                && ResolveCover(x.Partition, long.MaxValue, null, [], memo: memo).Count != 0
-            )
-            .ToArray();
-        if (
-            recoverable.Length != 0
-            && !liveRegulars.Any(node =>
-            {
-                bool countOk =
-                    node.RecoveryCapacity <= 0
-                    || _state.Partitions.Values.Count(p =>
-                        p.Node == node.Node && p.Epoch == node.Epoch
-                    ) < node.RecoveryCapacity;
-                long free =
-                    node.LoadCapacity > 0 ? node.LoadCapacity - node.ProjectedLoad : long.MaxValue;
-                return countOk && recoverable.Any(x => PartitionWeight(x.Partition) <= free);
-            })
-        )
-            reasons.Add("capacityShortfall");
         return reasons.ToArray();
     }
-
-    /// <summary>
-    /// Marks every lineage record whose outputs are all durable - each output either has a save that
-    /// covers it, or is consumed by a record that has itself already collapsed.
-    /// </summary>
-    /// <remarks>
-    /// Same closure as before, computed once instead of by re-scanning to a fixpoint. The previous
-    /// shape was a do/while over the whole lineage list where the inner test scanned the whole list
-    /// AGAIN for a collapsed consumer - O(lineage^2) per pass and O(lineage^3) to converge, in a list
-    /// that is only ever appended to (w19: 2253 records after four hours) and with the global registry
-    /// lock held throughout. It runs on every save registration, which includes the handover tee save,
-    /// so every concurrent heartbeat, route resolve and Begin queued behind it - the best candidate
-    /// for the registry-latency floor this hunt was after.
-    ///
-    /// The rewrite keeps two facts instead of rediscovering them: the set of partition versions
-    /// consumed by an already-collapsed record, and which records name a given version as an OUTPUT.
-    /// Collapsing a record can only ever enable records whose output it consumes, so those are the
-    /// only ones worth revisiting. Each record collapses at most once and each version enters the
-    /// consumed set at most once, so the whole thing is linear in the lineage plus its edges.
-    /// Collapsing order does not matter: the condition is monotone, so the fixpoint is the same set.
-    /// </remarks>
-    private void UpdateCollapsed()
-    {
-        Queue<int> pending = new Queue<int>();
-        for (int i = 0; i < _state.Lineage.Count; i++)
-            if (!_state.Lineage[i].Collapsed)
-                pending.Enqueue(i);
-        while (pending.Count != 0)
-        {
-            int index = pending.Dequeue();
-            LineageRecord record = _state.Lineage[index];
-            if (record.Collapsed)
-                continue;
-            if (!record.Outputs.All(OutputIsDurable))
-                continue;
-            // Collapsed does not enter the retirement decision (which reads only
-            // ClusterTime, Inputs and Outputs), so this replacement needs no reindex.
-            LineageRecord collapsed = record with
-            {
-                Collapsed = true,
-            };
-            _state.Lineage[index] = collapsed;
-            // The op-id index holds record REFERENCES, and this is the one place a record is replaced
-            // rather than mutated, so it has to be re-pointed or a retried lineage op would be handed
-            // back the pre-collapse object. _lineageByOutput stores positions, which do not move.
-            _lineageByOpId[collapsed.OpId] = collapsed;
-            foreach (PartitionVersion input in record.Inputs)
-                if (
-                    _collapsedInputs.Add(input)
-                    && _lineageByOutput.TryGetValue(input, out List<int>? enabled)
-                )
-                    foreach (int next in enabled)
-                        pending.Enqueue(next);
-        }
-    }
-
-    private bool OutputIsDurable(PartitionVersion output) =>
-        (
-            _archivedPartitions.TryGetValue(output.Partition, out long archivedGeneration)
-            && archivedGeneration >= output.Generation
-        )
-        || InMemorySavesOf(output.Partition)
-            .Any(save =>
-                save.SaveId.Partition == output.Partition
-                && save.SaveId.Generation >= output.Generation
-                && !save.PendingDelete
-                && save.Locations.Count != 0
-            )
-        || _collapsedInputs.Contains(output);
-
-    /// <summary>Partition versions consumed by a record that has already collapsed. Derived state,
-    /// rebuilt in <see cref="NormalizeState"/> alongside the other lineage indexes.</summary>
-    private readonly HashSet<PartitionVersion> _collapsedInputs = [];
-
-    /// <summary>Lineage record positions by the version each one PRODUCES, so collapsing a record can
-    /// find exactly the records its inputs might now enable. Positions are stable: the list is only
-    /// appended to, and records are replaced in place.</summary>
-    private readonly Dictionary<PartitionVersion, List<int>> _lineageByOutput = [];
-
-    /// <summary>Lineage records producing a partition at ANY generation, in list order - the walk in
-    /// ResolveCover asks by partition, and scanning the whole list per recursion level (twice) made a
-    /// cold start with every lease expired spin for minutes under the lock (2026-09-08 11:54).</summary>
-    private readonly Dictionary<ulong, List<int>> _lineageByOutputPartition = [];
 
     private NodeRegistration RequireNode(string node, long epoch)
     {
@@ -7525,107 +4197,6 @@ internal sealed partial class GatewayRegistry : IDisposable
         return authority;
     }
 
-    private PartitionOwnership RequireOwner(
-        ulong partition,
-        string node,
-        long epoch,
-        long generation
-    )
-    {
-        if (
-            !_state.Partitions.TryGetValue(partition, out PartitionOwnership? owner)
-            || owner.Node != node
-            || owner.Epoch != epoch
-            || owner.Generation != generation
-        )
-            throw new RegistryConflictException($"Partition {partition} ownership is fenced");
-        return owner;
-    }
-
-    /// <summary>
-    /// The route a client should take, or a refusal that says WHETHER IT IS WORTH COMING BACK.
-    ///
-    /// T-0197: this used to answer one exception for eight different disjuncts, and
-    /// DirectGateway.OnConnectionRequest turned all eight into Reject() - a definitive verb for
-    /// conditions that are transient by construction. A partition in mid-recovery becomes available
-    /// in seconds; a client that asks during that window was told "no" and, in 6 of 9 measured runs,
-    /// did not come back. The classification is what the caller needs, so it is made here, where the
-    /// reason is known, rather than guessed at the catch site.
-    ///
-    /// TRANSIENT (RegistryBusyException, "come back shortly"): the partition is recovering, its
-    /// lease has lapsed, its owner is a node the registry no longer has, the owner's epoch is stale,
-    /// or the node is not serving yet. Every one of those is a state the cluster is actively leaving.
-    /// DEFINITIVE (RegistryConflictException): the partition is unknown, or it has no owner AND no
-    /// recovery can be expected for it - nothing is going to change by asking again.
-    /// </summary>
-    private ClientRoute ResolveClientRoute(ulong client, ClientPartition location)
-    {
-        ulong partition = location.Partition;
-        DateTimeOffset now = _clock();
-        if (!_state.Partitions.TryGetValue(partition, out PartitionOwnership? owner))
-            throw new RegistryConflictException(
-                $"Client {client} partition {partition} is not known to the registry"
-            );
-        // RETIRED IS THE MOST DEFINITIVE ANSWER THERE IS, and it has to be read before the unowned
-        // test: a retired row keeps its entry with no owner, so without this it reads as "being
-        // re-homed" and the caller would hold a join for a partition that is never coming back.
-        // The public overload already drops a retired placement and falls through to the home path;
-        // this is the same fact stated where the classification is made.
-        if (IsRetired(partition))
-            throw new RegistryConflictException(
-                $"Client {client} partition {partition} has been retired"
-            );
-        if (owner.Node == null)
-        {
-            // An unowned partition is normally mid-re-home and worth waiting for. One that has been
-            // REPORTED STRANDED is not: no holder can recover it, and T-0198 exists because that state
-            // was held in silence. That report is the discriminator between the two.
-            if (_strandedReported.Contains(partition))
-                throw new RegistryConflictException(
-                    $"Client {client} partition {partition} is stranded: no node can recover it"
-                );
-            throw new RegistryBusyException(
-                $"Client {client} partition {partition} is unowned and being re-homed"
-            );
-        }
-        if (owner.Recovering)
-            throw new RegistryBusyException($"Client {client} partition {partition} is recovering");
-        // T-0237: mid-handover the owner is still the source, and routing a joining client there sends it to a
-        // node its partition (and body) is leaving. A connected client's route check treats busy as unconfirmed.
-        if (PartitionMoving(partition))
-            throw new RegistryBusyException(
-                $"Client {client} partition {partition} is moving between nodes"
-            );
-        if (owner.LeaseExpires <= now)
-            throw new RegistryBusyException(
-                $"Client {client} partition {partition} lease has lapsed and is being re-homed"
-            );
-        if (!_state.Nodes.TryGetValue(owner.Node, out NodeRegistration? node))
-            throw new RegistryBusyException(
-                $"Client {client} partition {partition} is owned by {owner.Node}, which is not registered"
-            );
-        if (node.Epoch != owner.Epoch)
-            throw new RegistryBusyException(
-                $"Client {client} partition {partition} owner epoch {owner.Epoch} is behind node {node.Node} epoch {node.Epoch}"
-            );
-        if (node.State != NodeState.Active || node.LeaseExpires <= now || !ManagedNodeReady(node))
-            throw new RegistryBusyException(
-                $"Client {client} partition {partition} is on {node.Node}, which is not serving yet ({node.State})"
-            );
-        return new ClientRoute(
-            client,
-            partition,
-            node.Node,
-            node.Epoch,
-            owner.Generation,
-            node.Endpoint
-        );
-    }
-
-    /// <summary>T-0237: the partition has a handover that has begun and not yet committed or aborted. Under _lock.</summary>
-    private bool PartitionMoving(ulong partition) =>
-        HandoversOf(partition).Any(x => x.State is HandoverState.Begun or HandoverState.Active);
-
     /// <summary>
     /// One-time layout migration (Docs/EntityIdRanges.md, Migration): states written before
     /// 2026-08-21 issued ranges as rangeIndex(24) &lt;&lt; 32; the layout is now rangeIndex(32) &lt;&lt; 24.
@@ -7678,14 +4249,6 @@ internal sealed partial class GatewayRegistry : IDisposable
         _state.ManagedProofs.Clear();
         foreach (var node in _state.Nodes.Values)
             node.Serving = false;
-        if (_state.NextPartitionId == 0)
-            _state.NextPartitionId =
-                _state
-                    .Partitions.Keys.Where(x =>
-                        !ClusterProtocol.PlaceholderPartitionIds.Contains(x)
-                    )
-                    .DefaultIfEmpty(0UL)
-                    .Max() + 1;
         MigrateEntityIdRangeLayout();
         // Range 0 is never issued (EntityId unique bits must never be all zero) and a range is
         // never re-issued: the counter is floored by the highest persisted range.
@@ -7721,121 +4284,16 @@ internal sealed partial class GatewayRegistry : IDisposable
             throw new InvalidDataException(
                 "Registry World Authority designation does not match its node registration"
             );
-        foreach (PartitionOwnership owner in _state.Partitions.Values)
-        {
-            if (string.IsNullOrWhiteSpace(owner.Node))
-            {
-                owner.Node = null;
-                owner.Epoch = 0;
-            }
-            else if (owner.LeaseExpires == default)
-                owner.LeaseExpires = expires;
-        }
-        foreach (SaveRegistration save in _state.Saves.Values)
-        foreach (string location in save.Locations)
-            save.LocationHolders.TryAdd(location, save.Node);
         foreach (GlobalSaveRegistration save in _state.GlobalSaves.Values)
         foreach (string location in save.Locations)
             save.LocationHolders.TryAdd(location, save.Node);
         _state.VoxelBases ??= [];
         _state.VoxelJournals ??= [];
+        // The legacy tables the converter reads (LegacyPartitionTables.cs): absent in older states.
         _state.PartitionWeights ??= [];
         _state.OfflinePartitions ??= [];
-        // RecoverWal() replaces _state wholesale as it replays, so the index is built here, after
-        // the last assignment and before the registry answers anything.
-        InvalidateReplicaQueue();
-        _savesByPartition.Clear();
-        foreach (SaveRegistration save in _state.Saves.Values)
-            IndexSave(save);
-        // In list order, so ties resolve the same way they do incrementally.
-        _handoversByPartition.Clear();
-        _handoversByTarget.Clear();
-        foreach (HandoverRecord handover in _state.Handovers.Values)
-            IndexHandover(handover);
-        _retirement.Clear();
-        _lineageByOutput.Clear();
-        _lineageByOutputPartition.Clear();
-        _collapsedInputs.Clear();
-        _lineageByOpId.Clear();
-        for (int index = 0; index < _state.Lineage.Count; index++)
-            IndexLineage(index, _state.Lineage[index]);
         Volatile.Write(ref _authorityGeneration, _state.WorldAuthority.Generation);
     }
-
-    // Liveness is decided by the LATEST lineage record touching the partition id, not by any record
-    // ever: ids are reused across merges and splits, so a partition consumed by one operation is
-    // routinely re-created as a later operation's output. Judging by Any() retired 16 live partitions
-    // (the mountain base among them) the moment they needed generic recovery - the only path that
-    // consults this - and they stayed unowned across restarts (2026-08-11).
-    // ... and decided by a LOOKUP, not by scanning every lineage record. The scan version was
-    // O(lineage) and IsRetired is called once per partition from six sites, including the
-    // /registry/partitions listing the rotator and monitor poll continuously - so those sites were
-    // O(partitions x lineage) with both factors growing monotonically and neither ever pruned
-    // (w19 2026-08-19: 2253 lineage records and 2280 partition rows, 99% of them retired, after
-    // four hours). Derived state: rebuilt in NormalizeState(), never serialised.
-    private readonly Dictionary<ulong, (long ClusterTime, bool Retired, int Index)> _retirement =
-    [];
-
-    private void IndexLineage(LineageRecord record) =>
-        IndexLineage(_state.Lineage.Count - 1, record);
-
-    private void IndexLineage(int index, LineageRecord record)
-    {
-        _lineageByOpId[record.OpId] = record;
-        foreach (PartitionVersion output in record.Outputs)
-        {
-            if (!_lineageByOutput.TryGetValue(output, out List<int>? producers))
-                _lineageByOutput[output] = producers = [];
-            producers.Add(index);
-        }
-        foreach (ulong outputPartition in record.Outputs.Select(x => x.Partition).Distinct())
-        {
-            if (!_lineageByOutputPartition.TryGetValue(outputPartition, out List<int>? byPartition))
-                _lineageByOutputPartition[outputPartition] = byPartition = [];
-            byPartition.Add(index);
-        }
-        if (record.Collapsed)
-            foreach (PartitionVersion input in record.Inputs)
-                _collapsedInputs.Add(input);
-        foreach (
-            ulong partition in record
-                .Inputs.Select(x => x.Partition)
-                .Concat(record.Outputs.Select(x => x.Partition))
-                .Distinct()
-        )
-        {
-            // A tie on ClusterTime goes to the record indexed FIRST, which is exactly what the
-            // stable OrderByDescending(ClusterTime).FirstOrDefault() above it picked.
-            if (
-                _retirement.TryGetValue(
-                    partition,
-                    out (long ClusterTime, bool Retired, int Index) current
-                )
-                && current.ClusterTime >= record.ClusterTime
-            )
-                continue;
-            _retirement[partition] = (
-                record.ClusterTime,
-                record.Inputs.Any(y => y.Partition == partition)
-                    && record.Outputs.All(y => y.Partition != partition),
-                index
-            );
-            MarkReplicaDirty(partition);
-        }
-    }
-
-    private bool IsRetired(ulong partition) =>
-        _retirement.TryGetValue(partition, out (long ClusterTime, bool Retired, int Index) entry)
-        && entry.Retired;
-
-    /// <summary>The lineage record that retired this partition (its latest record, in which it is an input and no output), or null while it lives.</summary>
-    private LineageRecord? RetiringRecord(ulong partition) =>
-        _retirement.TryGetValue(partition, out (long ClusterTime, bool Retired, int Index) entry)
-        && entry.Retired
-        && entry.Index >= 0
-        && entry.Index < _state.Lineage.Count
-            ? _state.Lineage[entry.Index]
-            : null;
 
     /// <summary>
     /// Records a mutation. The bytes reach the disk on the next <see cref="FlushDue"/> tick or
@@ -7958,22 +4416,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 return _store.Commits;
         }
     }
-    internal int ArchivedPartitionCount
-    {
-        get
-        {
-            lock (_lock)
-                return _archivedPartitions.Count;
-        }
-    }
-    internal long ArchiveRehydrations
-    {
-        get
-        {
-            lock (_lock)
-                return RehydratedPartitions;
-        }
-    }
     internal long StoreRowsWritten
     {
         get
@@ -7995,12 +4437,11 @@ internal sealed partial class GatewayRegistry : IDisposable
     }
 
     /// <summary>Self-test hook: a mutation that bypasses change tracking, as a missing Touch would.</summary>
-    internal void TestUntrackedChange(ulong partition, long generationDelta)
+    internal void TestUntrackedChange(long unit, long epochDelta)
     {
         lock (_lock)
         {
-            ((Dictionary<ulong, PartitionOwnership>)_state.Partitions)[partition].Generation +=
-                generationDelta;
+            _state.Units[unit].Epoch += epochDelta;
             Persist();
         }
     }
@@ -8012,48 +4453,23 @@ internal sealed partial class GatewayRegistry : IDisposable
     }
 
     // T-0227: a row changed IN PLACE is not seen by its tracked collection; these mark it for the next write.
-    private void Touch(PartitionOwnership owner) => _state.Partitions.Touch(owner.Partition);
-
-    private void Touch(SaveRegistration save)
-    {
-        _state.Saves.Touch(Key(save.SaveId));
-        MarkReplicaDirty(save.SaveId.Partition);
-    }
 
     private void Touch(GlobalSaveRegistration save) =>
         _state.GlobalSaves.Touch(GlobalKey(save.SaveId));
 
-    private void Touch(HandoverRecord handover) => _state.Handovers.Touch(handover.Id);
-
-    /// <summary>SE-2468 self-test: once a handover is Committed in memory, a write fails with this (a Commit whose flush throws).</summary>
-    internal Exception? TestFaultOnCommitted;
-
     private void WritePendingState()
     {
-        if (
-            TestFaultOnCommitted is { } fault
-            && _state.Handovers.Values.Any(handover => handover.State == HandoverState.Committed)
-        )
-            throw fault;
         _store.Write(_state);
         if (VerifyStoreAfterWrite)
         {
             VerifyStore();
-            VerifyReplicaQueue();
         }
-        // The live safety net: every live partition row and a rotating slice of every table are
-        // compared with what the store holds; a row changed without a Touch is repaired by the next
-        // write (and logged, so the missing Touch can be fixed). About 10 ms under the lock.
+        // The live safety net: a rotating slice of every table is compared with what the store holds; a row changed
+        // without a Touch is repaired by the next write (and logged, so the missing Touch can be fixed).
         if (++_writesSinceAudit >= StoreAuditEvery)
         {
             _writesSinceAudit = 0;
-            _store.Audit(
-                _state,
-                StoreAuditBudget,
-                _state
-                    .Partitions.Values.Where(owner => owner.Node != null || owner.Recovering)
-                    .Select(owner => ("Partitions", (object)owner.Partition))
-            );
+            _store.Audit(_state, StoreAuditBudget, []);
         }
     }
 
@@ -8081,34 +4497,6 @@ internal sealed partial class GatewayRegistry : IDisposable
     private void VerifyStore()
     {
         RegistryState stored = _store.LoadFresh<RegistryState>();
-        // The archive: disjoint from the live catalogue, and summarised exactly by _archivedPartitions.
-        Dictionary<string, byte[]> archived = _store.ArchivedRowsFresh();
-        string? both = archived.Keys.FirstOrDefault(key => _state.Saves.ContainsKey(key));
-        HashSet<ulong> archivedPartitions = archived
-            .Keys.Select(key =>
-                ulong.Parse(
-                    key.AsSpan(0, key.IndexOf(':')),
-                    provider: System.Globalization.CultureInfo.InvariantCulture
-                )
-            )
-            .ToHashSet();
-        if (
-            both != null
-            || !archivedPartitions.SetEquals(_archivedPartitions.Keys)
-            || archived.Count != _store.ArchivedRows
-        )
-            throw StoreDivergence = new InvalidOperationException(
-                $"Registry archive diverged: {archived.Count} rows stored ({_store.ArchivedRows} counted), "
-                    + $"{archivedPartitions.Count} partitions stored vs {_archivedPartitions.Count} in memory; key in both: {both ?? "none"}"
-            );
-        // T-0400: exactly one archive stamp per archived partition.
-        Dictionary<ulong, RegistryStore.ArchiveStamp> stamps = _store.StampsFresh();
-        if (!stamps.Keys.ToHashSet().SetEquals(_archivedPartitions.Keys))
-            throw StoreDivergence = new InvalidOperationException(
-                $"Registry archive stamps diverged: {stamps.Count} stamps stored for "
-                    + $"{_archivedPartitions.Count} archived partitions; first unmatched: "
-                    + $"{stamps.Keys.Except(_archivedPartitions.Keys).Concat(_archivedPartitions.Keys.Except(stamps.Keys)).FirstOrDefault()}"
-            );
         foreach (System.Reflection.PropertyInfo property in typeof(RegistryState).GetProperties())
         {
             if (!RegistryStore.IsPersisted(property))
@@ -8619,11 +5007,9 @@ internal sealed record NodeRegistration(
     public DateTimeOffset Heard { get; set; }
     public SaveFailureReport? LastSaveFailure { get; set; }
     public DateTimeOffset? LastSaveFailureAt { get; set; }
-    public long RecoveryCapacity { get; set; }
     public long ProjectedLoad { get; set; }
     public long LoadCapacity { get; set; }
     public long RecoveryLoadsPending { get; set; }
-    public ulong[] Quarantined { get; set; } = Array.Empty<ulong>();
 
     /// <summary>Hot spare (HotSpareNodes.md): registered and warm but excluded from every
     /// placement decision until activated. Mirrors RegistryState.SpareNodes for status readers.</summary>
@@ -8818,7 +5204,6 @@ internal sealed record SaveRegistration(
     /// build or one amended in place. Zero proves the partition's content was empty at that capture.</summary>
     public int? Entities { get; init; }
     public string Id => LegacyId ?? $"{SaveId.Partition}:{SaveId.Generation}:{SaveId.Sequence}";
-    public ulong[] Partitions => [SaveId.Partition];
     public long Generation => SaveId.Generation;
     public string Location => Locations.FirstOrDefault() ?? string.Empty;
     public Dictionary<string, string> LocationHolders { get; set; } = [];
@@ -8831,13 +5216,6 @@ internal sealed record SaveRegistration(
         Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
     )]
     public Dictionary<string, string>? TrimmedLocations { get; set; }
-
-    /// <summary>T-0323: gone holder -> the live node on its host that serves its files. Only on the snapshots handed to a node
-    /// that will fetch the save (recovery claims), never on the stored registration.</summary>
-    [System.Text.Json.Serialization.JsonIgnore(
-        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
-    )]
-    public Dictionary<string, HolderProxy>? HolderProxies { get; set; }
 
     /// <summary>T-0400: locations whose file archive retention deleted (or handed out for deletion when the partition was
     /// brought back before the ack), and when. The row is kept for its history; these are no longer in <see cref="Locations"/>.
@@ -8997,21 +5375,7 @@ internal sealed record CharacterHome(
     ulong PendingReapPartition = 0
 );
 
-internal sealed record ClientPartitionReport(
-    ulong Client,
-    ulong Partition,
-    long Entity,
-    long Generation
-);
-
-internal sealed record ClientRoute(
-    ulong Client,
-    ulong Partition,
-    string Node,
-    long Epoch,
-    long Generation,
-    string Endpoint
-);
+internal sealed record ClientRoute(ulong Client, string Node, long Epoch, string Endpoint);
 
 internal sealed record SaveFailureReport(ulong Partition, string Error, int Attempts);
 
@@ -9108,12 +5472,6 @@ internal sealed class AdminOperationRecord
 }
 
 internal class RegistryConflictException(string message) : InvalidOperationException(message);
-
-/// <summary>SE-1443: a new output id of a topology apply is not the node's to use: never allocated, or already a row (another
-/// node's seed partition claimed under it). Thrown before anything changes. A 409 like any conflict; its name in the answer
-/// lets the node revert that change and make it again with a fresh id (RegistryApplyQueue.Outcome.IdRefused) instead of fencing.</summary>
-internal sealed class PartitionIdConflictException(string message)
-    : RegistryConflictException(message);
 
 /// <summary>SE-2345: a partition SaveId catalogued with other content. A 409 like any conflict; its name in the answer tells
 /// the node its sequence is taken (SaveSequencePolicy.ContentConflict), not that its ownership is fenced, so it moves on

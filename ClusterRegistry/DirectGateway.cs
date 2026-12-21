@@ -27,7 +27,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private readonly object _identitySnapshotLock = new();
     private long _identitySnapshotGeneration;
     private long _identitySnapshotSequence;
-    private readonly ConcurrentDictionary<string, HandoverPause> _handoverPauses = new();
 
     // T-0391: replaceable at run time through POST /balance/cost-model (a live balancer A/B); every pass reads it anew.
     // #1278 (F35): written only by OverrideCostModel under _costModelSwap; a pass reads it ONCE (CostModel model = _costModel).
@@ -43,39 +42,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     {
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
         await _rotation.WaitAsync();
-        LogRotationWait(source, null, always, started);
+        LogRotationWait(source, always, started);
     }
 
-    private static void LogRotationWait(string source, ulong? partition, bool always, long started)
+    private static void LogRotationWait(string source, bool always, long started)
     {
         double ms = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         if (always || ms >= 1000)
             Console.WriteLine(
                 "rotation_wait source="
                     + source
-                    + " partition="
-                    + (
-                        partition?.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                        ?? "-"
-                    )
                     + " ms="
                     + ms.ToString("F0", System.Globalization.CultureInfo.InvariantCulture)
             );
     }
-
-    // Stamped on every completed handover; read by the --unthrottled admin release only. The old
-    // per-partition balance dwell that consumed it is gone with the global rebalance design.
-    private readonly Dictionary<ulong, DateTime> _lastHandover = new();
-
-    private DateTime _lastBalanceMove = DateTime.MinValue;
-
-    private readonly Dictionary<ulong, (string Target, DateTime Expires)> _balanceMigrations =
-        new();
-
-    // Edge-triggered marker for the balance pause (recovery or rotation), so the 1 Hz loop logs
-    // the pause once on entry and once on exit instead of every second.
-    private string? _balancePauseReason;
-    private DateTime _balanceResumedAt = DateTime.MinValue;
 
     // How long after a spare activation the load distribution is treated as rotation-transient.
     // Measured w23 rotations (activation -> node back) run 41-70 s; 90 covers them with slack.
@@ -89,13 +69,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private DateTime _lastCatalogGc = DateTime.MinValue;
 
     /// <summary>
-    /// How often the save catalogue is garbage-collected. Nothing ever called PlanRetention on a
-    /// running cluster before 2026-08-19: the node side of retention (poll /registry/deletions,
-    /// unlink, tombstone, ack) has always run every replication cycle, but no directive was ever
-    /// produced for it, so the catalogue only grew. After three hours of w18 it held 8361 saves
-    /// for 1451 partitions - 93.8% of a 10.3 MB registry, of which 87% belonged to partitions
-    /// that lineage had already retired - and the registry is re-serialised in full on every
-    /// mutation, so that dead catalogue was being written to disk about six times a second.
+    /// How often the save catalogue is garbage-collected (2026-08-19: without it the catalogue only grew).
     /// </summary>
     private const double CatalogGcSeconds = 60;
     private readonly ConcurrentQueue<DisconnectEvent> _disconnects = new();
@@ -149,7 +123,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private int _armedTicketVerdict = -1;
     private long _gatewayCommandSequence;
 
-    //: Round-robin cursor for clients the registry has no partition route for.
+    //: Round-robin cursor for clients the registry has no route for.
     private long _unroutedCursor;
     private readonly AdminTokenFile? _adminTokens;
     private readonly EventLog _events;
@@ -416,8 +390,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         _running = false;
         foreach (ClientSession session in _clients.Values)
             session.SessionCancellation.Cancel();
-        foreach (HandoverPause pause in _handoverPauses.Values)
-            pause.Release.TrySetResult();
         _stop.Set();
         try
         {
@@ -587,16 +559,16 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>SE-2237: how long the target holds an adopt-ready request for a client that is not ready yet.</summary>
     internal static readonly TimeSpan AdoptReadyWait = TimeSpan.FromSeconds(5);
 
-    /// <summary>A node the automatic loop may move partitions between: registered active regular,
+    /// <summary>A node the unit loop serves: registered active regular,
     /// or one side of the configured pair when running without a registry.</summary>
     private sealed record ServedNode(string Node, long Epoch, string Control, IPEndPoint Backend);
 
     /// <summary>
     /// SE-2221: a node's HttpListener closes a control connection idle for 15 s, and the next call to it opens a new one,
-    /// a TCP handshake: a round trip across a region link, which a handover paid on its import or commit (netem 220 ms:
-    /// the import reached a remote target 2.5 round trips after it was sent). Every <see cref="KeepWarmInterval"/> the
-    /// Gateway asks each node on another host a question that costs it nothing (an unknown transfer's tee status, off
-    /// the game thread), so one connection to it stays open.
+    /// a TCP handshake: a round trip across a region link, which a unit flip or a character follow pays (netem 220 ms:
+    /// a call reached a remote node 2.5 round trips after it was sent). Every <see cref="KeepWarmInterval"/> the
+    /// Gateway asks each node on another host a question that costs it nothing (GET /cluster/config, answered off the
+    /// game thread), so one connection to it stays open.
     /// </summary>
     internal static readonly TimeSpan KeepWarmInterval = TimeSpan.FromSeconds(10);
 
@@ -622,9 +594,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         try
                         {
                             using HttpResponseMessage _ = await _http.GetAsync(
-                                ClusterUrl(StripScheme(node.Control), "tee-status")
-                                    + "?transferId="
-                                    + Guid.NewGuid()
+                                ClusterUrl(StripScheme(node.Control), "config")
                             );
                         }
                         catch (Exception) { }
@@ -661,13 +631,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             ];
 
     /// <summary>
-    /// Marks superseded saves for deletion on the schedule the nodes are already polling for.
-    /// Retention itself is unchanged and deliberately conservative - PlanRetention keeps the three
-    /// newest saves of EVERY partition (retired ones included), every save pinned by a retained
-    /// snapshot, and the full recovery cover of every live partition - so this only ever removes
-    /// registrations that no recovery path can reach. Failures are logged and swallowed: a
-    /// catalogue that stays too big is a performance problem, but an exception here would take
-    /// down the handover loop, which is a correctness one.
+    /// Marks expired snapshots and superseded global save copies for deletion on the schedule the nodes are already
+    /// polling for (PlanRetention), then releases the rows of stopped nodes. Failures are logged and swallowed: a
+    /// catalogue that stays too big is a performance problem, but an exception here would take down the automatic
+    /// loop, which is a correctness one.
     /// </summary>
     private void CollectSaveCatalog()
     {
@@ -681,8 +648,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 Console.WriteLine(
                     $"Save catalogue GC marked {deletions.Length} superseded save copies for deletion"
                 );
-            // T-0323: then the rows of stopped nodes that nothing names any more. Takes the registry lock itself, twice,
-            // and scans the archive between the two holds without it.
+            // T-0323: then the rows of stopped nodes that nothing names any more. Takes the registry lock itself.
             _registry.ReleaseGoneRows();
         }
         catch (Exception exception)
@@ -803,7 +769,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     internal static string? MissingReportPause(IReadOnlyCollection<string> silent) =>
         silent.Count == 0
             ? null
-            : "no partition report from " + string.Join(", ", silent.Order(StringComparer.Ordinal));
+            : "no node report from " + string.Join(", ", silent.Order(StringComparer.Ordinal));
 
     /// <summary>
     /// SE-2512: how long the automatic pass waits for one node's partition report before it counts the node as silent
@@ -841,11 +807,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
             throw new TaskCanceledException(
-                $"no partition report within {PartitionReportTimeout.TotalSeconds:0.#} s"
+                $"no node report within {PartitionReportTimeout.TotalSeconds:0.#} s"
             );
         }
         return JsonSerializer.Deserialize<PartitionReport>(json)
-            ?? throw new InvalidDataException("Empty partition report from " + endpoint);
+            ?? throw new InvalidDataException("Empty node report from " + endpoint);
     }
 
     private static double SphereGap(PartitionSphere a, PartitionSphere b)
@@ -856,52 +822,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         return Math.Sqrt(x * x + y * y + z * z) - a.Radius - b.Radius;
     }
 
-    internal readonly record struct Move(
-        PartitionInfo Moving,
-        bool ToTarget,
-        double Gap,
-        double RawGap,
-        bool HomeIsTarget,
-        int ComponentSize,
-        string Reason,
-        string Why = "",
-        ulong[]? Blocked = null,
-        ulong[]? Retry = null,
-        int Clients = 0
-    );
-
     /// <summary>
-    /// How long a registry client route may outvote a node report that says the partition
-    /// has no clients. Covers the switch-settling window it was written for; past it the
-    /// report wins. Override with CLUSTER_ROUTE_OVER_REPORT_GRACE_SECONDS.
-    /// </summary>
-    private static readonly TimeSpan RouteOverReportGrace = TimeSpan.FromSeconds(
-        int.TryParse(
-            Environment.GetEnvironmentVariable("CLUSTER_ROUTE_OVER_REPORT_GRACE_SECONDS"),
-            out int graceSeconds
-        )
-        && graceSeconds > 0
-            ? graceSeconds
-            : 120
-    );
-
-    /// <summary>
-    /// When each partition's route first disagreed with every node report. Written by the
-    /// automatic-handover loop and read by FencedClientlessHandover, which also runs on the
-    /// control thread when the rotator drives a handover - hence concurrent.
-    /// </summary>
-    private readonly ConcurrentDictionary<ulong, DateTimeOffset> _routeContradictedSince = new();
-
-    /// <summary>
-    /// How long a connected session may sit on one node while the registry routes its client to a
-    /// partition another node owns before the gateway forces a reconnect. A fenced handover or a
-    /// respawn switch moves the session and the route within one transfer (sub-second), so the
-    /// only way the two stay apart is a partition that left its node WITHOUT its clients: a
-    /// lease-expiry recovery (w29 2026-09-08 04:46, T-0080: node-2 discarded 29115, node-4
-    /// recovered it, Pilot-002 and Pilot-010 stayed on node-2 with no character for 8 minutes
-    /// until the harness recycled them), or the 120 s route-over-report override moving a
-    /// partition on the node's word. The rejoin resolves through the client route / character
-    /// home to the node that has the body. Override with CLUSTER_SESSION_AWAY_GRACE_SECONDS.
+    /// How long a connected session may sit on one node while its character unit is owned by another before the
+    /// gateway forces a reconnect (DirectGateway.CharacterUnits.cs). A follow moves the session within one transfer
+    /// (sub-second), so a longer gap is a body that left without its client (T-0080: two pilots sat bodyless for
+    /// 8 minutes). Override with CLUSTER_SESSION_AWAY_GRACE_SECONDS.
     /// </summary>
     private static readonly TimeSpan SessionAwayGrace = TimeSpan.FromSeconds(
         int.TryParse(
@@ -912,98 +837,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             ? awaySeconds
             : 30
     );
-
-    internal readonly record struct SessionPlacement(
-        ulong Client,
-        string? SessionNode,
-        ulong Partition,
-        string? OwnerNode,
-        bool OwnerRecovering,
-        bool Switching
-    );
-
-    /// <summary>
-    /// Which connected clients have sat, for at least <paramref name="grace"/>, on a node other
-    /// than the one that owns the partition the registry routes them to. A session mid-switch, a
-    /// session whose backend is not a registered node, an unowned or still-recovering partition
-    /// all count as "not away" - there is nothing to reconnect to yet, or the mismatch is the
-    /// switch itself. Mutates <paramref name="awaySince"/> exactly like RoutedClientBearing
-    /// mutates its map: dates the first disagreement, forgets clients that agree again or are gone.
-    /// </summary>
-    internal static List<(
-        ulong Client,
-        ulong Partition,
-        string OwnerNode,
-        string SessionNode,
-        double Seconds
-    )> SessionsAwayFromBody(
-        IReadOnlyCollection<SessionPlacement> placements,
-        IDictionary<ulong, DateTimeOffset> awaySince,
-        DateTimeOffset now,
-        TimeSpan grace
-    )
-    {
-        List<(ulong, ulong, string, string, double)> due = [];
-        HashSet<ulong> seen = [];
-        foreach (SessionPlacement each in placements)
-        {
-            seen.Add(each.Client);
-            bool away =
-                !each.Switching
-                && each.SessionNode != null
-                && each.OwnerNode != null
-                && !each.OwnerRecovering
-                && !string.Equals(each.SessionNode, each.OwnerNode, StringComparison.Ordinal);
-            if (!away)
-            {
-                awaySince.Remove(each.Client);
-                continue;
-            }
-            if (!awaySince.TryGetValue(each.Client, out DateTimeOffset since))
-                awaySince[each.Client] = since = now;
-            if (now - since >= grace)
-                due.Add(
-                    (
-                        each.Client,
-                        each.Partition,
-                        each.OwnerNode!,
-                        each.SessionNode!,
-                        (now - since).TotalSeconds
-                    )
-                );
-        }
-        foreach (ulong client in awaySince.Keys.Where(x => !seen.Contains(x)).ToArray())
-            awaySince.Remove(client);
-        return due;
-    }
-
-    private bool RoutePinStale(ulong partition) =>
-        _routeContradictedSince.TryGetValue(partition, out DateTimeOffset since)
-        && DateTimeOffset.UtcNow - since >= RouteOverReportGrace;
-
-    /// <summary>
-    /// The §6.4 join hold: a client whose body sits in a mid-drain (unowned-but-recoverable)
-    /// partition gets a transient refusal instead of a default-backend admission - which would
-    /// spawn a fresh body seconds before the drain Final imports the real one, forking the
-    /// player into a duplicate. The retry lands after the auto-claim. 30 s bounds the hold, so
-    /// an unrecoverable home degrades to the old default-backend behaviour, never a lockout.
-    /// </summary>
-    private readonly ConcurrentDictionary<ulong, DateTimeOffset> _homeRecoveryWaits = new();
-
-    private bool JoinHeldForHomeRecovery(ulong clientId)
-    {
-        if (_registry == null || !_registry.PendingHomeRecovery(clientId))
-        {
-            _homeRecoveryWaits.TryRemove(clientId, out _);
-            return false;
-        }
-        DateTimeOffset first = _homeRecoveryWaits.GetOrAdd(clientId, _ => DateTimeOffset.UtcNow);
-        TimeSpan hold = TimeSpan.FromSeconds(30);
-        if (DateTimeOffset.UtcNow - first >= hold)
-            return false;
-        Console.WriteLine($"Join of client {clientId} deferred: its character home is recovering");
-        return true;
-    }
 
     /// <summary>SE-2199: what keeps a node rotation in flight ("node-2 closed", "node-3 settling"), or null when none
     /// is.</summary>
@@ -1036,8 +869,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// How long a join may be held before the refusal becomes terminal after all. CLUSTER_JOIN_HOLD,
     /// seconds, default 120 (T-0298, Viktor 2026-10-01: was 20). A Steam login in the ~40 s after a restart
     /// waits for the nodes AND its offline home's load; at 20 s gateway-rs refused it, the client's login went
-    /// with the expired session and the player had to join again (r34 21:29:56). 120 s matches the offline-home
-    /// window of JoinHeldForHomeRecovery. The earlier reasoning for 20: measured recoveries complete in 1-16 s on this cluster (T-0197's
+    /// with the expired session and the player had to join again (r34 21:29:56). The earlier reasoning for 20: measured recoveries complete in 1-16 s on this cluster (T-0197's
     /// passing runs: 6 s and 39 s, the 39 s one being a client that retried by itself), and the
     /// client's own connect attempts run out on the same order, so a longer hold would answer a
     /// request nobody is listening for any more. Zero restores the old terminal behaviour.
@@ -1184,21 +1016,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 request.Reject();
                 return;
             }
-            if (!accessPending && JoinHeldForHomeRecovery(clientId))
-            {
-                // T-0197, the same correction one level up: this hold was ALSO implemented as a
-                // reject, on the assumption that the client comes back. The measurement says it
-                // makes one attempt and stops, so a deferral delivered as a refusal is a lockout
-                // with a comment on it. Hold the request and answer it when the home is claimed.
-                HoldJoin(
-                    request,
-                    clientId,
-                    assertedName,
-                    "character home partition is recovering",
-                    holdUntil
-                );
-                return;
-            }
             ClientRoute? route;
             try
             {
@@ -1208,7 +1025,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 // T-0197: NOT YET, rather than no. The registry now says which of the eight
                 // unroutable states it found, and this one is a state the cluster is actively
-                // leaving - a partition mid-recovery, a lapsed lease being re-homed, a node that
+                // leaving - a unit mid-move, a lapsed lease being re-homed, a node that
                 // has registered but is not serving yet. Rejecting here is what locked a player
                 // out for the rest of the run: the client makes ONE attempt about five seconds
                 // after its node dies, and a reject is terminal. Hold the request instead and
@@ -1262,7 +1079,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (route != null)
                 Console.WriteLine(
-                    $"Resolved client {clientId} partition {route.Partition} to {route.Node} epoch {route.Epoch} at {backend}"
+                    $"Resolved client {clientId} to {route.Node} epoch {route.Epoch} at {backend}"
                 );
             if (!RelayPaused && (_registry == null || _registry.WorldAuthority().Generation <= 0))
                 Attach(session, GetNodeLink(session.BackendEndpoint));
@@ -1800,7 +1617,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             else
             {
                 // SE-2366: only a live node talks to the World Authority. A node declared Dead (a region host cut off
-                // past its hold window, whose partitions were recovered from saves) still runs until its heartbeat
+                // past its hold window, whose units were taken over) still runs until its heartbeat
                 // learns of the fence, and its outbox resends the commands of the whole cut when the link returns:
                 // payments and settlements of a timeline the takeover rolled back. A draining (Closed) node still asks.
                 if (source.State is not (NodeState.Active or NodeState.Closed))
@@ -2022,8 +1839,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             return false;
         }
         bool waitingForAccess = !_admission.PlayerAccess.Allows(userId, DateTimeOffset.UtcNow);
-        if (!waitingForAccess && JoinHeldForHomeRecovery(userId))
-            return false;
         ClientRoute? route = null;
         string? deferred = waitingForAccess ? "waiting for player access" : null;
         try
@@ -2058,7 +1873,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         Console.WriteLine($"Accepted client {userId} from steam:{userId}");
         if (route != null)
             Console.WriteLine(
-                $"Resolved client {userId} partition {route.Partition} to {route.Node} epoch {route.Epoch} at {backend}"
+                $"Resolved client {userId} to {route.Node} epoch {route.Epoch} at {backend}"
             );
         return true;
     }
@@ -2198,7 +2013,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     /// <summary>
     /// T-0237 step 3 (2026-09-27 06:07, Viktor): a Steam join whose route the registry answered
-    /// "come back shortly" (his home partition was offline and its load had just been requested)
+    /// "come back shortly" (his home was offline and its load had just been requested)
     /// was accepted on the DEFAULT backend. The Direct Transport path holds the join on the same
     /// exception; the Steam path cannot hold the session request, but it does not attach until the
     /// ticket validates a few seconds later - and the home was ONLINE by then (load 06:07:07,
@@ -2206,9 +2021,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// while his placement stayed on node-3, and the away-from-body guard kicked him mid-spawn.
     /// So admission resolves a deferred route again, waiting up to SteamRouteWaitSeconds, and only
     /// then falls back to the default backend as before. Viktor 2026-09-27: a player with a living
-    /// body (standing, seated, in a cryopod; its partition online or offline) must be put back into
-    /// it, never offered the spawn screen - so the wait is the same 120 s bound T-0193 gives an
-    /// offline home's load (JoinHeldForHomeRecovery), not a short courtesy.
+    /// body (standing, seated, in a cryopod; online or offline) must be put back into
+    /// it, never offered the spawn screen - so the wait is 120 s, not a short courtesy.
     /// </summary>
     private const int SteamRouteWaitSeconds = 120;
 
@@ -2216,12 +2030,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     {
         DateTimeOffset started = DateTimeOffset.UtcNow;
         (ClientRoute? route, string? last, bool gaveUp) = await WaitForRoute(
-            () =>
-            {
-                if (JoinHeldForHomeRecovery(session.ClientId))
-                    throw new RegistryBusyException("character home partition is recovering");
-                return _registry?.ResolveClientRoute(session.ClientId);
-            },
+            () => _registry?.ResolveClientRoute(session.ClientId),
             session.Client?.Frontend == "dt" ? null : session.RouteDeferred,
             TimeSpan.FromSeconds(SteamRouteWaitSeconds),
             TimeSpan.FromSeconds(1),
@@ -2244,7 +2053,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     DirectTransportConstants.DefaultPort
                 );
                 Console.WriteLine(
-                    $"Resolved client {session.ClientId} partition {route.Partition} to {route.Node} epoch {route.Epoch}"
+                    $"Resolved client {session.ClientId} to {route.Node} epoch {route.Epoch}"
                         + $" at {session.BackendEndpoint} after {waited:F0}s (deferred: {session.RouteDeferred})"
                 );
             }
@@ -3013,7 +2822,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             if (source != null && !ReferenceEquals(source, target))
             {
                 // SE-2235: a timeout here is its own exception, so a handover rollback can tell a target cut off
-                // mid-detach from other failures (FencedHandover keeps such a client on its source).
+                // mid-detach from other failures.
                 // SE-2237: a link that only got an attach it never acknowledged, and no CLIENT_CONNECTED, never had the
                 // client as a player and was never sent its packets (switching holds them). Its detach follows the
                 // attach on the same reliable ordered link, so the node drops the binding in order, and a late attach
@@ -3832,25 +3641,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals("/registry/client-routes", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                WriteJson(
-                    context,
-                    200,
-                    _registry.RouteClient(
-                        ulong.Parse(Required(context, "client")),
-                        ulong.Parse(Required(context, "partition")),
-                        long.TryParse(context.Request.QueryString["entity"], out long entity)
-                            ? entity
-                            : 0
-                    )
-                );
-                return;
-            }
-            if (
-                _registry != null
                 && context.Request.HttpMethod == "GET"
                 && path.Equals("/registry/client-routes", StringComparison.OrdinalIgnoreCase)
             )
@@ -3863,56 +3653,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 );
                 return;
             }
+            // wire: nodes before SE-2946 poll this for character reap permits (CharacterHomeService). There are no
+            // character homes, so there is never one.
             if (
                 _registry != null
+                && context.Request.HttpMethod == "GET"
                 && path.Equals("/registry/character-reaps", StringComparison.OrdinalIgnoreCase)
             )
             {
-                if (context.Request.HttpMethod == "GET")
-                    WriteJson(
-                        context,
-                        200,
-                        _registry.PendingCharacterReaps(
-                            Required(context, "node"),
-                            long.Parse(Required(context, "epoch"))
-                        )
-                    );
-                else if (context.Request.HttpMethod == "POST")
-                    WriteJson(
-                        context,
-                        200,
-                        _registry.AuthorizeCharacterReap(
-                            ulong.Parse(Required(context, "client")),
-                            long.Parse(Required(context, "identity")),
-                            long.Parse(Required(context, "entity")),
-                            Required(context, "node"),
-                            long.Parse(Required(context, "epoch")),
-                            ulong.Parse(Required(context, "partition")),
-                            long.Parse(Required(context, "generation")),
-                            long.Parse(Required(context, "homeVersion")),
-                            long.Parse(Required(context, "writeRevision"))
-                        )
-                    );
-                else
-                    throw new ArgumentException("Character reap expects GET or POST");
-                return;
-            }
-            if (
-                _registry != null
-                && context.Request.HttpMethod == "POST"
-                && path.Equals(
-                    "/registry/character-reaps/resolve",
-                    StringComparison.OrdinalIgnoreCase
-                )
-            )
-            {
-                using var reader = new StreamReader(context.Request.InputStream);
-                var permit =
-                    JsonSerializer.Deserialize<ClusterProtocol.CharacterReapPermit>(
-                        reader.ReadToEnd()
-                    ) ?? throw new ArgumentException("Character reap permit is required");
-                _registry.ResolveCharacterReap(ulong.Parse(Required(context, "client")), permit);
-                WriteJson(context, 200, new { resolved = true });
+                WriteJson(context, 200, Array.Empty<object>());
                 return;
             }
             if (
@@ -3943,9 +3692,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && path.Equals("/registry/pod-placement", StringComparison.OrdinalIgnoreCase)
             )
             {
-                // WA-6 pod placement: a respawn-ship spawn creates its own fresh partition, so unlike a
-                // medbay respawn it can execute anywhere - place it on the least-loaded node.
-                PartitionOwnership[] placementPartitions = _registry.Partitions();
+                // WA-6 pod placement: a respawn-ship spawn needs no medbay, so it can execute anywhere - place it on
+                // the node that owns the fewest units.
+                UnitRow[] placementUnits = _registry.Units();
                 NodeRegistration[] placementCandidates = _registry
                     .Nodes()
                     .Where(node =>
@@ -3965,49 +3714,18 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     );
                     return;
                 }
-                // Partition count is the simulation-load signal; attached clients break ties (a node
-                // already streaming to players is more loaded than an idle peer with the same
-                // partition count), then node id for a stable total order. Count each CONNECTED
-                // client through its live route with the durable character home as fallback: the
-                // live map lags respawn/backend churn (the recovery auto-pick had the same
-                // blindness), and a departed client's stale route must not count either.
-                ulong[] placementClients = _clients
-                    .Keys.Select(client =>
-                        _registry.GetClientPartition(client)?.Partition
-                        ?? _registry.GetCharacterHome(client)?.Partition
-                        ?? 0UL
-                    )
-                    .Where(partition => partition != 0)
-                    .ToArray();
-                Func<NodeRegistration, int> clientsOn = node =>
-                    placementClients.Count(client =>
-                        placementPartitions.Any(partition =>
-                            partition.Partition == client
-                            && partition.Node == node.Node
-                            && partition.Epoch == node.Epoch
-                        )
+                Func<NodeRegistration, int> unitsOn = node =>
+                    placementUnits.Count(unit =>
+                        unit.Owner.Node == node.Node && unit.Owner.Epoch == node.Epoch
                     );
                 NodeRegistration placementTarget = placementCandidates
-                    .OrderBy(node =>
-                        placementPartitions.Count(partition =>
-                            partition.Node == node.Node && partition.Epoch == node.Epoch
-                        )
-                    )
-                    .ThenBy(clientsOn)
+                    .OrderBy(unitsOn)
                     .ThenBy(node => node.Node, StringComparer.Ordinal)
                     .First();
-                int placementLoad = placementPartitions.Count(partition =>
-                    partition.Node == placementTarget.Node
-                    && partition.Epoch == placementTarget.Epoch
-                );
                 Console.WriteLine(
-                    $"Pod placement -> {placementTarget.Node} ({placementLoad} partitions, {clientsOn(placementTarget)} clients)"
+                    $"Pod placement -> {placementTarget.Node} ({unitsOn(placementTarget)} units)"
                 );
-                WriteJson(
-                    context,
-                    200,
-                    new { node = placementTarget.Node, partitions = placementLoad }
-                );
+                WriteJson(context, 200, new { node = placementTarget.Node });
                 return;
             }
             if (
@@ -4144,12 +3862,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 NodeRegistration node = _registry.Heartbeat(
                     request.Node,
                     request.Epoch,
-                    request.Ownerships,
-                    request.ClientPartitions,
                     request.SimulationFrame,
                     request.SaveFailure,
-                    request.RecoveryCapacity,
-                    request.Quarantined,
                     request.ProjectedLoad,
                     request.LoadCapacity,
                     request.RecoveryLoadsPending,
@@ -4160,19 +3874,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     request.Liveness,
                     request.AccessLobby,
                     request.LobbySpawn,
-                    request.RecoveryClaimsLoading,
                     request.MaintenanceId,
                     request.MaintenancePulse
                 );
                 if (request.VoxelBehind is bool voxelBehind)
                     _voxelBehind[node.Node] = voxelBehind;
-                if (!request.Liveness)
-                    _registry.ReportRemoteUse(
-                        request.Node,
-                        request.Epoch,
-                        request.Ownerships,
-                        request.RemoteUsers
-                    );
                 if (request.ServerData != null)
                     ReportServerData(request.Node, request.ServerData);
                 double gatewayMilliseconds = Stopwatch.GetTimestamp() * 1000d / Stopwatch.Frequency;
@@ -4211,10 +3917,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             - _authorityClockObservedMilliseconds;
                 UnitMessage[] units = _registry.UnitHeartbeat(node.Node, node.Epoch, request.Units);
                 _registry.ReportCharacters(node.Node, node.Epoch, request.Characters);
-                PartitionVersion[] accepted = _registry
-                    .PartitionsOwnedBy(node.Node, node.Epoch)
-                    .Select(x => new PartitionVersion(x.Partition, x.Generation))
-                    .ToArray();
                 WriteJson(
                     context,
                     200,
@@ -4229,7 +3931,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         node.Role,
                         node.AuthorityGeneration,
                         authority.Generation,
-                        accepted,
+                        [],
                         request.LocalSendMilliseconds,
                         gatewayMilliseconds,
                         currentAuthorityMilliseconds,
@@ -4821,16 +4523,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && path.Equals("/registry/retention", StringComparison.OrdinalIgnoreCase)
             )
             {
-                int keep = int.TryParse(context.Request.QueryString["keep"], out int keepValue)
-                    ? keepValue
-                    : 3;
-                int snapshots = int.TryParse(
-                    context.Request.QueryString["snapshots"],
-                    out int snapshotValue
-                )
-                    ? snapshotValue
-                    : 2;
-                WriteJson(context, 200, _registry.PlanRetention(keep, snapshots));
+                WriteJson(context, 200, _registry.PlanRetention());
                 return;
             }
             if (
@@ -4921,9 +4614,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 WriteText(context, 200, "paused\n");
                 return;
             }
-            // Suspends only the automatic co-location initiation - relay, scripted transfers,
-            // and reconciliation keep running. For maintenance and for test choreography that
-            // must hold deliberately co-located cross-node partitions in place.
+            // Suspends the automatic loop's initiations - the relay keeps running. For maintenance
+            // and for test choreography that must hold units in place.
             if (
                 IsControlVerb(context)
                 && path.Equals("/automatic/pause", StringComparison.OrdinalIgnoreCase)
@@ -5221,12 +4913,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             : throw new ArgumentException("Unknown client '" + client + "'");
 
     /// <summary>
-    /// Backend for a client the registry has no partition route for: a first join, or a client
-    /// whose character is not in any partition yet.
+    /// Backend for a client the registry has no route for: a first join, or a client whose
+    /// character is in no unit yet.
     ///
     /// It is normally the configured backend, but it must not be that node when that node cannot
     /// take the client. <c>_options.Backend</c> names ONE node (the deployment's first), and under
-    /// timed node rotation that node is retired like any other. A partition-less client sitting on
+    /// timed node rotation that node is retired like any other. A bodyless client sitting on
     /// it is then force-reconnected and routed straight back onto the same slot - which is Closed,
     /// or dead, or still loading its world - so it never becomes world-ready and answers 503 on
     /// /v1/character for the rest of the run. Measured 2026-08-15: eight clients looping on node-1
@@ -5454,11 +5146,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         string authorization
     )
     {
-        // A pod (respawn ship) has no medbay anchors: it creates its own fresh partition on the
-        // target node, so only the target's name is validated here and ownership not at all.
-        bool pod = !string.IsNullOrWhiteSpace(request.RespawnShipId);
-        // SE1-0122: a spawn point preview moves the dead client to the medbay's node without respawning it.
-        bool preview = request.Preview && !pod;
+        // A pod (respawn ship) has no medbay anchors, so only the target's name is validated here. SE-2946: only a pod
+        // switches nodes; a medbay respawn (and its SE1-0122 preview) summons the medbay's unit instead (UnitRespawns).
+        if (string.IsNullOrWhiteSpace(request.RespawnShipId) || request.Preview)
+            throw new RegistryConflictException(
+                "Only a respawn ship switches nodes: a medbay respawn summons its unit"
+            );
         if (
             request.OperationId == Guid.Empty
             || request.UserId == 0
@@ -5468,19 +5161,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             || request.ModelName?.Length > 256
             || request.RespawnShipId?.Length > 256
             || request.ClientState?.Length > 8 * 1024 * 1024
-            || !pod
-                && (
-                    request.RespawnEntityId <= 0
-                    || request.GridEntityId <= 0
-                    || request.PartitionId == 0
-                    || request.Generation <= 0
-                )
         )
             throw new ArgumentException("Invalid respawn switch request");
         await session.SwitchLock.WaitAsync();
         GatewayRegistry registry = _registry!;
         IPEndPoint sourceBackend = session.BackendEndpoint;
-        ClientPartition? previous = registry.GetClientPartition(session.ClientId);
         bool routeChanged = false,
             switched = false,
             success = false;
@@ -5499,54 +5184,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 throw new RegistryConflictException(
                     "Respawn request does not match the attached player binding"
                 );
-            NodeRegistration targetNode;
-            if (pod)
-            {
-                targetNode =
-                    registry
-                        .Nodes()
-                        .SingleOrDefault(node =>
-                            node.Node == request.Origin
-                            && node.Role == NodeRole.Regular
-                            && node.State == NodeState.Active
-                        )
-                    ?? throw new RegistryConflictException("Respawn target node is not active");
-            }
-            else
-            {
-                // SE-1189: the client's list names the medbay's partition as it was when the list loaded, and a trader
-                // leaving the station splits that partition every few minutes. A preview follows it to the partition
-                // that holds the grid now; the retired row has no node, and the switch used to fail on it.
-                if (preview)
-                {
-                    ulong live = registry.LivePartitionOf(
-                        request.PartitionId,
-                        request.GridEntityId
-                    );
-                    if (live != request.PartitionId)
-                        request = request with { PartitionId = live };
-                }
-                PartitionOwnership owner = registry.GetPartitionOwner(request.PartitionId);
-                // The source node detached the client's view before asking, so a failed switch costs the client a
-                // reconnect. A preview just follows a medbay that moved in the meantime; the target checks it holds it.
-                if (
-                    preview
-                    && (owner.Node != request.Origin || owner.Generation != request.Generation)
-                )
-                    request = request with { Origin = owner.Node, Generation = owner.Generation };
-                if (owner.Node != request.Origin || owner.Generation != request.Generation)
-                    throw new RegistryConflictException("Respawn partition ownership changed");
-                targetNode =
-                    registry
-                        .Nodes()
-                        .SingleOrDefault(node =>
-                            node.Node == owner.Node
-                            && node.Epoch == owner.Epoch
-                            && node.Role == NodeRole.Regular
-                            && node.State == NodeState.Active
-                        )
-                    ?? throw new RegistryConflictException("Respawn partition has no active owner");
-            }
+            NodeRegistration targetNode =
+                registry
+                    .Nodes()
+                    .SingleOrDefault(node =>
+                        node.Node == request.Origin
+                        && node.Role == NodeRole.Regular
+                        && node.State == NodeState.Active
+                    )
+                ?? throw new RegistryConflictException("Respawn target node is not active");
             if (string.IsNullOrWhiteSpace(targetNode.ControlEndpoint))
                 throw new RegistryConflictException("Respawn target has no control endpoint");
             IPEndPoint targetBackend = EndpointParser.Parse(
@@ -5559,16 +5205,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 session.BufferServerPackets = true;
                 session.SuppressJoinMessages = true;
             }
-            // The pod's fresh partition does not exist until the spawn, so there is nothing to route to
-            // yet: clear the route (a null registry route is always route-valid) and let the target
-            // node's heartbeat re-establish it from the fresh partition's client claim - the same
-            // route-follow the local pod spawn already uses. Rollback restores the previous route.
-            // A previewing client has no character in any partition either, and its respawn at the
-            // medbay is a local spawn on the target, so it follows the same way.
-            ClientRoute? route =
-                pod || preview
-                    ? registry.RestoreClientRoute(session.ClientId, null)
-                    : registry.RouteClient(session.ClientId, request.PartitionId);
+            // The pod's grid does not exist until the spawn, so there is nothing to route to yet: clear the route (a null
+            // registry route is always route-valid) and let the client's route follow from the target node.
+            ClientRoute? route = null;
             routeChanged = true;
             lock (session.RelayLock)
             {
@@ -5582,7 +5221,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             // Pods spawn their prefab asynchronously; the target reports not-ready until the
             // controlled entity exists, so give that path more headroom than the same-frame medbay
             // spawn - but stay under the routing node's 30s switch-call timeout.
-            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(pod ? 20 : 10);
+            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(20);
             RespawnExecutionResult result;
             while (true)
             {
@@ -5616,28 +5255,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     throw new TimeoutException("Target player was not ready for respawn");
                 await Task.Delay(100);
             }
-            if (!result.Success || !preview && result.ControlledEntityId <= 0)
+            if (!result.Success || result.ControlledEntityId <= 0)
                 throw new InvalidOperationException("Target rejected the respawn request");
             success = true;
-            try
-            {
-                if (!pod && !preview)
-                {
-                    route = registry.RouteClient(
-                        session.ClientId,
-                        request.PartitionId,
-                        result.ControlledEntityId
-                    );
-                    lock (session.RelayLock)
-                        session.RegistryRoute = route;
-                }
-            }
-            catch (Exception exception)
-            {
-                Console.Error.WriteLine(
-                    $"Respawn {request.OperationId:D} succeeded before controlled-entity route persistence: {exception.Message}"
-                );
-            }
             return result;
         }
         catch (Exception failure)
@@ -5646,10 +5266,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             {
                 if (routeChanged)
                 {
-                    ClientRoute? restored = registry.RestoreClientRoute(session.ClientId, previous);
                     lock (session.RelayLock)
                     {
-                        session.RegistryRoute = restored;
+                        session.RegistryRoute = null;
                         session.RegistryRouteValidated = false;
                     }
                 }
@@ -6475,9 +6094,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     {
         string depth = context.Request.QueryString["depth"] ?? "partitions";
         string? nodeFilter = context.Request.QueryString["node"];
-        // registry=summary: the registry section without its history - live partition rows plus counts, and
-        // the EntityId issue log as a summary - for pollers such as cluster-status (1 Hz in the harness), which
-        // otherwise pulled 34.7 MB per call, 37.5 MB of it retired partition rows (w32, 2026-09-23).
+        // registry=summary: the registry section without its history - counts, and the EntityId issue log as a
+        // summary - for pollers such as cluster-status (1 Hz in the harness).
         bool summary = string.Equals(
             context.Request.QueryString["registry"],
             "summary",
@@ -6503,7 +6121,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             string? error = null;
             // T-0320: a gone node (Empty, Dead) is listed but never queried. Its id is never reused, but its port slot is:
             // the row's control endpoint may serve ANOTHER node by now, whose section would appear twice, once under the
-            // stopped node's name (bench run 3). Its partitions are elsewhere or offline; "stale" says the section is absent.
+            // stopped node's name (bench run 3). "stale" says the section is absent.
             if (node.State is NodeState.Empty or NodeState.Dead && depth != "cluster")
                 error =
                     $"node is {node.State}; not queried (its endpoint may serve another node now)";
@@ -6544,8 +6162,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     epoch = node.Epoch,
                     leaseExpires = node.LeaseExpires,
                     lastHeartbeatAgeMs = Math.Max(0, heartbeatAge),
-                    quarantined = node.Quarantined,
-                    // Explicitly stale rather than absent: an unreachable node's partitions are unknown, not gone.
+                    // Explicitly stale rather than absent: an unreachable node's state is unknown, not gone.
                     stale = section == null && depth != "cluster",
                     sectionError = error,
                     section,
@@ -6562,17 +6179,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 : new
                 {
                     status = _registry.Status(),
-                    // PartitionsReport, not Partitions: the leaner shape omits Retired, and every
-                    // consumer reading this report has to tell a live row from a retired husk that
-                    // still names its old Node. bin/node-lifecycle-audit.py could not, so it billed
-                    // every retired row as a stuck partition for the rest of the run (w19 23:38,
-                    // partitions 2711 and 2729). HandoverBlocked comes along and is null on all but
-                    // a handful of rows; IsRetired is an O(1) index lookup since 3bac425.
-                    partitions = _registry.PartitionsReport(summary),
-                    partitionCounts = summary ? _registry.PartitionCounts() : null,
                     units = AdminUnitCounts(),
-                    // T-0296: runtime invariant audit (duplicate copies, abandoned partitions), Docs/ConcurrencyReview.md 8.
-                    invariants = _registry.InvariantAudit(),
                     worldAuthority = _registry.WorldAuthority(),
                     // EntityId ranges (Docs/EntityIdRanges.md): every range ever issued, with the node
                     // incarnation that took it, and the index the next request gets. cluster-status pairs
@@ -6582,16 +6189,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     nextEntityIdRange = _registry.NextEntityIdRange(),
                     // T-0321: refused credentials and peer-rejection reports (fingerprints only), newest last.
                     credentialRejections = CredentialRejectionsDiag(),
-                    // T-0321 P3: live partitions whose newest save has holders on one host only (gate: 0 before a host cut).
-                    replicaHosts = _registry.ReplicaHostSpread(),
-                    clientPartitions = _clients
-                        .Keys.OrderBy(client => client)
-                        .Select(client => new
-                        {
-                            client,
-                            location = _registry.GetClientPartition(client),
-                        })
-                        .ToArray(),
                 },
             clients = _clients
                 .Values.OrderBy(session => session.ClientId)
@@ -6621,31 +6218,17 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private object RunTrigger(HttpListenerContext context, string task)
     {
         string? nodeFilter = context.Request.QueryString["node"];
-        string? partition = context.Request.QueryString["partition"];
         switch (task)
         {
             case "balance":
-            {
-                // The balancer already runs a round a second in AutomaticHandoverLoop; a trigger releases
-                // the cooldown that would otherwise make the next round a no-op and reports the round's
-                // outcome. --unthrottled additionally lifts the per-partition dwell, which is refused
-                // outside the --direct frontend (Security.md test-mode admission).
-                bool unthrottled = context.Request.QueryString["unthrottled"] == "true";
-                if (unthrottled && !_options.DirectFrontend)
-                    throw new ArgumentException("--unthrottled requires --direct");
-                DateTime before = _lastBalanceMove;
-                _lastBalanceMove = DateTime.MinValue;
-                if (unthrottled)
-                    lock (_lastHandover)
-                        _lastHandover.Clear();
+                // wire: the partition balancer is gone (SE-2946); the task stays and releases nothing.
                 return new
                 {
                     task,
-                    released = true,
-                    previousMoveAt = before == DateTime.MinValue ? (DateTime?)null : before,
-                    unthrottled,
+                    released = false,
+                    previousMoveAt = (DateTime?)null,
+                    unthrottled = context.Request.QueryString["unthrottled"] == "true",
                 };
-            }
             case "rotation-check":
                 return new
                 {
@@ -6680,11 +6263,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         && !node.Node.Equals(nodeFilter, StringComparison.OrdinalIgnoreCase)
                     )
                         continue;
-                    string url =
-                        ClusterUrl(
-                            node.ControlEndpoint.Replace("http://", string.Empty),
-                            "trigger/" + task
-                        ) + (partition == null ? string.Empty : "?partition=" + partition);
+                    string url = ClusterUrl(
+                        node.ControlEndpoint.Replace("http://", string.Empty),
+                        "trigger/" + task
+                    );
                     try
                     {
                         using HttpResponseMessage response = _http.Send(
@@ -7317,7 +6899,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
         catch (RegistryBusyException)
         {
-            // T-0197: transient. The route is unconfirmed, not wrong - a partition being re-homed
+            // T-0197: transient. The route is unconfirmed, not wrong - a body being re-homed
             // resolves to the same node again more often than not, and dropping a playing client
             // over it would be a self-inflicted version of the disconnect this check exists to
             // follow. Leave the session attached and unvalidated; the next pass asks again.
@@ -7911,13 +7493,6 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         }
     }
 
-    private sealed record HandoverPause(string TransferId, ulong Partition, ClientSession? Session)
-    {
-        public readonly TaskCompletionSource Release = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-    }
-
     private sealed record DisconnectEvent(ulong Client, DateTimeOffset Timestamp, string Reason);
 
     private sealed class NodeLink
@@ -7964,14 +7539,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     private sealed record HeartbeatRequest(
         string Node,
         long Epoch,
-        PartitionVersion[] Ownerships,
-        ClientPartitionReport[]? ClientPartitions,
         double LocalSendMilliseconds,
         long? SimulationFrame,
         SaveFailureReport? SaveFailure,
         double? AuthorityMilliseconds,
-        long? RecoveryCapacity = null,
-        ulong[]? Quarantined = null,
         long? ProjectedLoad = null,
         long? LoadCapacity = null,
         long? RecoveryLoadsPending = null,
@@ -7981,12 +7552,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         bool ConfigurationVerified = false,
         string? ConfigurationFailure = null,
         bool Liveness = false,
-        Dictionary<ulong, RemoteUseReport>? RemoteUsers = null,
         AccountingClockSample? AccountingClock = null,
         string? ServerData = null,
         AccessLobbyReport? AccessLobby = null,
         LobbySpawnReport? LobbySpawn = null,
-        ulong[]? RecoveryClaimsLoading = null,
         // SE-2326: the node's voxel replica is behind the World Authority (VoxelJournalService.Behind).
         bool? VoxelBehind = null,
         string? MaintenanceId = null,
@@ -8014,6 +7583,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         NodeRole Role,
         long AuthorityGeneration,
         long WorldAuthorityGeneration,
+        // wire: nodes before SE-2946 read this (GetProperty("Ownerships")); always empty.
         PartitionVersion[] Ownerships,
         double LocalSendMilliseconds,
         double GatewayMilliseconds,

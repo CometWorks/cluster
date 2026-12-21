@@ -145,6 +145,16 @@ internal sealed partial class GatewayRegistry
             || !IsRegionHost(ha) && !IsRegionHost(hb);
     }
 
+    /// <summary>What a node still owns, for the rotation and node control lines: its units. Caller holds _lock.</summary>
+    private string OwnedText(string node)
+    {
+        long epoch = _state.Nodes.TryGetValue(node, out NodeRegistration? row) ? row.Epoch : -1;
+        int units = _state.Units.Values.Count(x =>
+            !x.Offline && x.Owner.Node == node && x.Owner.Epoch == epoch
+        );
+        return $"{units} unit(s)";
+    }
+
     /// <summary>Why no recycle may start now, or null. Caller holds _lock.</summary>
     private string? RecycleWait() =>
         _state.Scale.Retiring.Count != 0 ? "a node is retiring"
@@ -152,7 +162,6 @@ internal sealed partial class GatewayRegistry
             ? "a node is closing"
         : _state.NodePlan.Values.Any(x => x.IncumbentAction != NodeIncumbentAction.None)
             ? "a node slot has a kill or drain planned"
-        : RecoveryPending() ? "a recovery is pending"
         : null;
 
     /// <summary>Activates <paramref name="spare"/> and starts draining <paramref name="oldest"/> into it; its slot restarts

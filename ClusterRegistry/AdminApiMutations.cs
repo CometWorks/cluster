@@ -517,22 +517,6 @@ internal sealed partial class DirectGateway
             );
             return;
         }
-        // T-0400: a knob the registry acts on itself is refused before the operation is recorded.
-        if (
-            request.TryGetValue(GatewayRegistry.ArchiveFileDaysKey, out string? archiveFileDays)
-            && archiveFileDays != null
-        )
-        {
-            try
-            {
-                GatewayRegistry.NormalizeArchiveFileDays(archiveFileDays);
-            }
-            catch (ArgumentException error)
-            {
-                WriteAdminError(context, 400, "invalid_arguments", error.Message);
-                return;
-            }
-        }
         AdminOperationRecord? record = BeginMutation(
             context,
             actor,
@@ -965,18 +949,14 @@ internal sealed partial class DirectGateway
                         ? found
                         : null;
                 ClientRoute? route = session.RegistryRoute;
-                (ulong Partition, string? Node)? placement =
-                    _registry == null
-                        ? (route == null ? null : (route.Partition, route.Node))
-                        : _registry.CurrentPlacement(session.ClientId, route?.Partition);
                 return new Admin.ClientSummary(
                     session.ClientId,
                     session.Credential?.Name,
                     session.PlayerReady?.Identity.IdentityId,
                     session.AdmissionState,
                     session.Credential?.IsAdmin,
-                    placement?.Node,
-                    placement?.Partition,
+                    route?.Node,
+                    null, // wire: Partition, gone since SE-2946
                     session.ConnectedAt,
                     session.LastClientActivity,
                     ride?.Character,

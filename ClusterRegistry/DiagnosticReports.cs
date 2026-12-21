@@ -11,14 +11,7 @@ internal static class DiagnosticReports
     private static int count;
     private static readonly string RunId = Guid.NewGuid().ToString("N");
 
-    internal static void Write(
-        string kind,
-        string message,
-        Exception? exception = null,
-        string? transferId = null,
-        ulong? partition = null,
-        string? phase = null
-    )
+    internal static void Write(string kind, string message, Exception? exception = null)
     {
         bool fatal = kind == "unhandled_exception";
         if (!Monitor.TryEnter(Gate, fatal ? 100 : 0))
@@ -66,14 +59,6 @@ internal static class DiagnosticReports
                         context[Limit(pair.Key, 80)!] = Limit(pair.Value, 1024)!;
             context.TryAdd("runId", RunId);
             context.TryAdd("role", "registry");
-            if (transferId != null)
-                context["transferId"] = Limit(transferId, 128)!;
-            if (partition != null)
-                context["partitionId"] = partition.Value.ToString(
-                    System.Globalization.CultureInfo.InvariantCulture
-                );
-            if (phase != null)
-                context["phase"] = Limit(phase, 128)!;
             string id = Guid.NewGuid().ToString("N");
             var report = new
             {

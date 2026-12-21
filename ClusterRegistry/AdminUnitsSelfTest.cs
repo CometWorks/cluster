@@ -222,7 +222,7 @@ internal static partial class SelfTest
                     ControlEndpoint = "http://localhost:1",
                 }
             );
-            registry.Heartbeat(four.Node, four.Epoch, []);
+            registry.Heartbeat(four.Node, four.Epoch);
             var lobbySet = registry.BeginAdminOperation(
                 "lobby-set",
                 "units",

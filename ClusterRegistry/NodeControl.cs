@@ -87,8 +87,10 @@ internal sealed record NodeStop(
     public bool Forced { get; set; }
     public DateTimeOffset? ForcedAt { get; set; }
 
-    /// <summary>The deadline clock is stopped while partitions recover (the drain cannot progress either).</summary>
+    /// <summary>Set by a partition recovery before SE-2946 (the deadline clock stopped); resumed at the next pass.</summary>
     public DateTimeOffset? PausedSince { get; set; }
+
+    /// <summary>Persisted by registries before SE-2946; always 0 now.</summary>
     public int PartitionsAtStop { get; set; }
 }
 
@@ -106,7 +108,7 @@ internal sealed record NodeHistoryRecord(
     string Why,
     bool Forced,
     string? ReplacedBy,
-    int PartitionsAtStop
+    int PartitionsAtStop // wire: the admin node history field, always 0 since SE-2946
 );
 
 /// <summary>An operator error with its admin status code and stable error code.</summary>
@@ -298,13 +300,6 @@ internal sealed partial class GatewayRegistry
             .ThenBy(x => NodeNumber(x.Node))
             .ThenBy(x => x.Node, StringComparer.Ordinal);
 
-    private int OwnedPartitions(string node)
-    {
-        if (!_state.Nodes.TryGetValue(node, out NodeRegistration? row))
-            return 0;
-        return _state.Partitions.Values.Count(x => x.Node == node && x.Epoch == row.Epoch);
-    }
-
     // ---------------------------------------------------------------- the pass
 
     /// <summary>Once a second from the lease thread, and after every executor report: lifecycle, deadlines, planner.</summary>
@@ -344,7 +339,6 @@ internal sealed partial class GatewayRegistry
         )
             return false;
         bool changed = false;
-        bool? recovering = null;
         foreach (NodeRecord record in Control.Live.Values.ToArray())
         {
             NodeRegistration? row = _state.Nodes.GetValueOrDefault(record.Node);
@@ -353,7 +347,7 @@ internal sealed partial class GatewayRegistry
             {
                 if (row?.State == NodeState.Dead)
                 {
-                    MarkFailed(record, 0, now);
+                    MarkFailed(record, now);
                     changed = true;
                 }
                 // Closed by the registry itself (save failure, stall, a direct close) and now gone: it left unasked.
@@ -420,19 +414,14 @@ internal sealed partial class GatewayRegistry
             changed |= InitiateStop(record, row, slot, now);
             if (!stop.Forced && row.State is NodeState.Active or NodeState.Closed)
             {
-                bool paused = !stop.Now && (recovering ??= RecoveryPending());
-                if (paused && stop.PausedSince == null)
-                {
-                    stop.PausedSince = now;
-                    changed = true;
-                }
-                else if (!paused && stop.PausedSince is { } since)
+                // A deadline a partition recovery paused before SE-2946 resumes.
+                if (stop.PausedSince is { } since)
                 {
                     stop.Deadline += now - since;
                     stop.PausedSince = null;
                     changed = true;
                 }
-                if (!paused && now >= stop.Deadline)
+                if (now >= stop.Deadline)
                 {
                     ForceStop(record, row, now);
                     changed = true;
@@ -487,37 +476,18 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>A planned node died without a stop request: Failed until its replacement (a new id) serves. Caller holds _lock.</summary>
-    private void MarkFailed(NodeRecord record, int lost, DateTimeOffset now)
+    private void MarkFailed(NodeRecord record, DateTimeOffset now)
     {
-        record.Stop = new NodeStop(
-            "failed",
-            "registry",
-            null,
-            $"the node died holding {lost} partition(s)",
-            now,
-            now,
-            true
-        )
-        {
-            PartitionsAtStop = lost,
-        };
+        record.Stop = new NodeStop("failed", "registry", null, "the node died", now, now, true);
         KillSlot(SlotOf(record.Node), now);
-        Emit(
-            "node.failed",
-            record.Node,
-            new Dictionary<string, string>
-            {
-                ["host"] = record.Host,
-                ["partitions"] = lost.ToString(CultureInfo.InvariantCulture),
-            }
-        );
+        Emit("node.failed", record.Node, new Dictionary<string, string> { ["host"] = record.Host });
         Console.WriteLine(
-            $"Node control: {record.Node} @{record.Host} failed holding {lost} partition(s); a new id replaces it, it is never restarted"
+            $"Node control: {record.Node} @{record.Host} failed; a new id replaces it, it is never restarted"
         );
     }
 
-    /// <summary>ExpireLeases, per regular node declared Dead, before the spare promotion. Caller holds _lock.</summary>
-    private void NodeControlOnDeath(string node, int lost, DateTimeOffset now)
+    /// <summary>ExpireLeases, per regular node declared Dead. Caller holds _lock.</summary>
+    private void NodeControlOnDeath(string node, DateTimeOffset now)
     {
         if (
             _state.ManagedDeployment is null
@@ -526,7 +496,7 @@ internal sealed partial class GatewayRegistry
             && Control.Live.TryGetValue(node, out NodeRecord? record)
             && record.Stop == null
         )
-            MarkFailed(record, lost, now);
+            MarkFailed(record, now);
     }
 
     /// <summary>The host a node runs on: its record, its own registration, else its slot. In a managed (Quasar)
@@ -545,10 +515,6 @@ internal sealed partial class GatewayRegistry
     /// put two Quasar hosts on one machine into one region. Caller holds _lock.</summary>
     private string? HostOfRow(NodeRegistration row) =>
         (_state.ManagedDeployment != null ? SlotHostOf(row.Node) : null) ?? row.Host;
-
-    /// <summary>SE-2934: <see cref="HostOfRow"/> of a node's registration; null when it has none. Caller holds _lock.</summary>
-    private string? RegisteredHostOf(string node) =>
-        _state.Nodes.GetValueOrDefault(node) is { } row ? HostOfRow(row) : null;
 
     /// <summary>SE-2934: <see cref="HostOfRow"/> for the Gateway's heartbeat answer.</summary>
     internal string? RegionHostOf(NodeRegistration row)
@@ -675,8 +641,8 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>
     /// The drain deadline passed (or --now): the node's OWN close drain is forced - Closed with ForceDrainAt now, so it
-    /// writes its Finals and offers each partition offline (T-0237), releasing memberless rows as it goes. Never a
-    /// kill: a node that still owns rows afterwards stays Stopping until its drain or its lease ends.
+    /// writes its Finals and takes its units offline. Never a kill: a node that has not drained stays Stopping until
+    /// its drain or its lease ends.
     /// </summary>
     private void ForceStop(NodeRecord record, NodeRegistration row, DateTimeOffset now)
     {
@@ -696,8 +662,6 @@ internal sealed partial class GatewayRegistry
             new Dictionary<string, string>
             {
                 ["kind"] = stop.Kind,
-                ["partitions"] = OwnedPartitions(record.Node)
-                    .ToString(CultureInfo.InvariantCulture),
                 ["now"] = stop.Now ? "true" : "false",
             }
         );
@@ -1032,10 +996,7 @@ internal sealed partial class GatewayRegistry
             now,
             immediate ? now : now + timeout,
             immediate
-        )
-        {
-            PartitionsAtStop = OwnedPartitions(record.Node),
-        };
+        );
         Emit(
             "node.stop-requested",
             record.Node,
@@ -1415,10 +1376,7 @@ internal sealed partial class GatewayRegistry
                     now,
                     now,
                     true
-                )
-                {
-                    PartitionsAtStop = OwnedPartitions(record.Node),
-                };
+                );
                 ToHistory(record, "restart", now);
                 if (SlotOf(record.Node) is { } stale)
                 {
@@ -1743,7 +1701,7 @@ internal sealed partial class GatewayRegistry
                                 : null,
                             started is { } s ? Math.Max(0, (now - s).TotalSeconds) : null,
                             state,
-                            OwnedPartitions(record.Node),
+                            0, // wire: Partitions, always 0 since SE-2946
                             clientsByNode?.GetValueOrDefault(record.Node) ?? 0,
                             StopView(record, row, now),
                             record.Replaces,
@@ -1882,7 +1840,6 @@ internal sealed partial class GatewayRegistry
         DateTimeOffset deadline = stop.PausedSince is { } paused
             ? stop.Deadline + (now - paused)
             : stop.Deadline;
-        int owned = OwnedPartitions(record.Node);
         string? detail =
             stop.Kind == "failed"
                 ? (
@@ -1890,13 +1847,8 @@ internal sealed partial class GatewayRegistry
                         ? $"replaced by {record.ReplacedBy}"
                         : "waiting for a replacement"
                 )
-            : stop.Forced
-                ? (
-                    owned != 0 && row?.State != NodeState.Dead
-                        ? $"forced; still owns {owned} partition(s), its own drain takes them offline (never killed while it owns rows)"
-                        : "forced; waiting for the launcher to stop the process"
-                )
-            : stop.PausedSince != null ? "drain deadline paused: partitions are still recovering"
+            : stop.Forced ? "forced; waiting for the launcher to stop the process"
+            : stop.PausedSince != null ? "drain deadline paused"
             : row?.State == NodeState.Empty
                 ? "drained; waiting for the launcher to stop the process"
             : null;

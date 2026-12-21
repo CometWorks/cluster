@@ -99,7 +99,6 @@ internal static partial class SelfTest
             {
                 ("/cluster/global-save-file", "GET", ClusterNet.ControlAccess.JoinOrAdmin),
                 ("/cluster/voxel-base-file", "GET", ClusterNet.ControlAccess.JoinOrAdmin),
-                ("/cluster/snapshot", "GET", ClusterNet.ControlAccess.JoinOrAdmin),
                 ("/cluster/partitions", "GET", ClusterNet.ControlAccess.JoinOrAdmin),
                 ("/cluster/partitions", "POST", ClusterNet.ControlAccess.Admin),
                 ("/cluster/igc-deliver", "POST", ClusterNet.ControlAccess.JoinOrAdmin),
@@ -123,9 +122,7 @@ internal static partial class SelfTest
                 ("/cluster/voxel-journal", "GET", ClusterNet.ControlAccess.JoinOrAdmin),
                 ("/cluster/voxel-journal-tails", "GET", ClusterNet.ControlAccess.JoinOrAdmin),
                 ("/cluster/save-file", "GET", ClusterNet.ControlAccess.Grant),
-                ("/cluster/prepare-import", "POST", ClusterNet.ControlAccess.Grant),
-                ("/cluster/import", "POST", ClusterNet.ControlAccess.Grant),
-                ("/cluster/capture", "POST", ClusterNet.ControlAccess.Admin),
+                ("/cluster/import", "POST", ClusterNet.ControlAccess.Admin),
                 ("/cluster/diag", "GET", ClusterNet.ControlAccess.Admin),
                 ("/cluster/config", "PUT", ClusterNet.ControlAccess.Admin),
                 ("/cluster/trigger/save", "POST", ClusterNet.ControlAccess.Admin),
@@ -873,198 +870,8 @@ internal static partial class SelfTest
     }
 
     /// <summary>
-    /// P3: while more than one host serves, a save's second holder is on another host. A node on the only holders' host is
-    /// not handed the copy (it would add a holder, no spread); a node on another host is, and a save with two holders on
-    /// ONE host still needs a third on another. /diag's replicaHosts counts the newest saves held on one host only.
-    /// With one host every answer is the old one (the queue/brute-force verifier checks each answer as well).
-    /// </summary>
-    private static void TestMultiHostReplicaHosts()
-    {
-        const string S = "multihost-replica-hosts";
-        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        try
-        {
-            DateTimeOffset now = DateTimeOffset.UnixEpoch;
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(600)
-            );
-            NodeRegistration On(string node, string host) =>
-                registry.RegisterNode(
-                    Join(node, node + "-ep", Guid.NewGuid()) with
-                    {
-                        Host = host,
-                        ControlEndpoint = "http://" + node,
-                    }
-                );
-            NodeRegistration a1 = On("a1", "ai"),
-                a2 = On("a2", "ai"),
-                p1 = On("p1", "polaris");
-            PartitionOwnership one = registry.ClaimPartition(1, a1.Node, a1.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(1, one.Generation, 1),
-                a1.Node,
-                a1.Epoch,
-                SaveKind.Periodic,
-                1,
-                "a",
-                1,
-                "a1/1",
-                "http://a1"
-            );
-            now += TimeSpan.FromSeconds(1);
-            PartitionOwnership two = registry.ClaimPartition(2, a1.Node, a1.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(2, two.Generation, 1),
-                a1.Node,
-                a1.Epoch,
-                SaveKind.Periodic,
-                1,
-                "b",
-                2,
-                "a1/2",
-                "http://a1"
-            );
-            registry.RegisterHolder(
-                new SaveId(2, two.Generation, 1),
-                a2.Node,
-                a2.Epoch,
-                1,
-                "b",
-                "a2/2",
-                "http://a2"
-            );
-            JsonElement Spread() =>
-                JsonDocument
-                    .Parse(JsonSerializer.Serialize(registry.ReplicaHostSpread()))
-                    .RootElement;
-            now += TimeSpan.FromSeconds(11); // past the diag cache
-            MultiHostCheck(
-                Spread().GetProperty("multiHost").GetBoolean()
-                    && Spread().GetProperty("singleHostNewestSaves").GetInt32() == 2,
-                S,
-                "both newest saves are held on ai only: " + Spread()
-            );
-
-            ReplicaDirective[] sameHost = registry.ReplicaWork(a2.Node, a2.Epoch);
-            MultiHostCheck(
-                sameHost.Length == 0,
-                S,
-                "a node on the only holder's host gets no copy: "
-                    + string.Join(",", sameHost.Select(x => x.SaveId))
-            );
-            ReplicaDirective first = registry.ReplicaWork(p1.Node, p1.Epoch).Single();
-            registry.RegisterHolder(
-                first.SaveId,
-                p1.Node,
-                p1.Epoch,
-                1,
-                first.Checksum,
-                "p1/x",
-                "http://p1"
-            );
-            ReplicaDirective second = registry.ReplicaWork(p1.Node, p1.Epoch).Single();
-            MultiHostCheck(
-                new[] { first.SaveId.Partition, second.SaveId.Partition }
-                    .Order()
-                    .SequenceEqual([1UL, 2UL]),
-                S,
-                $"the other host copies both, including the save with two holders on one host: {first.SaveId} {second.SaveId}"
-            );
-            registry.RegisterHolder(
-                second.SaveId,
-                p1.Node,
-                p1.Epoch,
-                1,
-                second.Checksum,
-                "p1/y",
-                "http://p1"
-            );
-            MultiHostCheck(
-                registry.ReplicaWork(p1.Node, p1.Epoch).Length == 0
-                    && registry.ReplicaWork(a2.Node, a2.Epoch).Length == 0,
-                S,
-                "spread on two hosts: nothing left"
-            );
-            now += TimeSpan.FromSeconds(11);
-            MultiHostCheck(
-                Spread().GetProperty("singleHostNewestSaves").GetInt32() == 0,
-                S,
-                "diag after the copies: " + Spread()
-            );
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-
-        // One host: the old rule, a same-host peer takes the copy and two holders are enough.
-        directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        try
-        {
-            DateTimeOffset now = DateTimeOffset.UnixEpoch;
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(600)
-            );
-            NodeRegistration x = registry.RegisterNode(
-                Join("x", "x-ep", Guid.NewGuid()) with
-                {
-                    Host = "polaris",
-                }
-            );
-            NodeRegistration y = registry.RegisterNode(
-                Join("y", "y-ep", Guid.NewGuid()) with
-                {
-                    Host = "polaris",
-                }
-            );
-            PartitionOwnership one = registry.ClaimPartition(1, x.Node, x.Epoch, 0);
-            registry.RegisterSave(
-                new SaveId(1, one.Generation, 1),
-                x.Node,
-                x.Epoch,
-                SaveKind.Periodic,
-                1,
-                "a",
-                1,
-                "x/1",
-                "http://x"
-            );
-            ReplicaDirective copy = registry.ReplicaWork(y.Node, y.Epoch).Single();
-            registry.RegisterHolder(
-                copy.SaveId,
-                y.Node,
-                y.Epoch,
-                1,
-                copy.Checksum,
-                "y/1",
-                "http://y"
-            );
-            JsonElement spread = JsonDocument
-                .Parse(JsonSerializer.Serialize(registry.ReplicaHostSpread()))
-                .RootElement;
-            MultiHostCheck(
-                registry.ReplicaWork(x.Node, x.Epoch).Length == 0
-                    && !spread.GetProperty("multiHost").GetBoolean()
-                    && spread.GetProperty("singleHostNewestSaves").GetInt32() == 0,
-                S,
-                "one host: unchanged: " + spread
-            );
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    /// <summary>
     /// P4: inside a configured network window (plus its grace) a REMOTE node's lapsed lease is held - not Dead, its
-    /// partition still owned, its returning heartbeat accepted (so it never self-fences without saving) - while a node on
+    /// returning heartbeat accepted (so it never self-fences without saving) - while a node on
     /// the gateway host still dies at its TTL. Past the window the normal TTL applies at once. The remote host's executor
     /// lease is held the same way. Control arm: the same silence without the window config kills the remote node, and its
     /// returning heartbeat is refused (the self-fence).
@@ -1124,7 +931,6 @@ internal static partial class SelfTest
         (
             bool RemoteDead,
             bool LocalDead,
-            bool PartitionOwned,
             bool HeartbeatAccepted,
             bool ExecutorKept,
             bool DeadAfterWindow
@@ -1156,9 +962,8 @@ internal static partial class SelfTest
                         Host = "polaris",
                     }
                 );
-                PartitionOwnership owned = registry.ClaimPartition(7, remote.Node, remote.Epoch, 0);
-                registry.Heartbeat(remote.Node, remote.Epoch, [new(7, owned.Generation)]);
-                registry.Heartbeat(local.Node, local.Epoch, []);
+                registry.Heartbeat(remote.Node, remote.Epoch);
+                registry.Heartbeat(local.Node, local.Epoch);
                 var session = Guid.NewGuid();
                 Guid lease = registry
                     .PollExecutor(new("ai", "hostd-ai", session, null, 1, []))
@@ -1169,7 +974,6 @@ internal static partial class SelfTest
                     registry.Nodes().Single(x => x.Node == "remote").State == NodeState.Dead;
                 bool localDead =
                     registry.Nodes().Single(x => x.Node == "local").State == NodeState.Dead;
-                bool partitionOwned = registry.GetPartitionOwner(7).Node == "remote";
                 bool executorKept;
                 try
                 {
@@ -1183,7 +987,7 @@ internal static partial class SelfTest
                 bool heartbeatAccepted;
                 try
                 {
-                    registry.Heartbeat(remote.Node, remote.Epoch, [new(7, owned.Generation)]);
+                    registry.Heartbeat(remote.Node, remote.Epoch);
                     heartbeatAccepted = true;
                 }
                 catch (RegistryConflictException)
@@ -1195,14 +999,7 @@ internal static partial class SelfTest
                 registry.ExpireLeases();
                 bool deadAfter =
                     registry.Nodes().Single(x => x.Node == "remote").State == NodeState.Dead;
-                return (
-                    remoteDead,
-                    localDead,
-                    partitionOwned,
-                    heartbeatAccepted,
-                    executorKept,
-                    deadAfter
-                );
+                return (remoteDead, localDead, heartbeatAccepted, executorKept, deadAfter);
             }
             finally
             {
@@ -1212,11 +1009,7 @@ internal static partial class SelfTest
         }
 
         var held = Run(configured: true);
-        MultiHostCheck(
-            !held.RemoteDead && held.PartitionOwned,
-            S,
-            "inside the window the remote node is held with its partition: " + held
-        );
+        MultiHostCheck(!held.RemoteDead, S, "inside the window the remote node is held: " + held);
         MultiHostCheck(
             held.LocalDead,
             S,
@@ -1235,10 +1028,7 @@ internal static partial class SelfTest
         );
         var control = Run(configured: false);
         MultiHostCheck(
-            control.RemoteDead
-                && !control.PartitionOwned
-                && !control.HeartbeatAccepted
-                && !control.ExecutorKept,
+            control.RemoteDead && !control.HeartbeatAccepted && !control.ExecutorKept,
             S,
             "control arm: without the window the silenced remote node dies, its return is refused (self-fence): "
                 + control
@@ -1270,7 +1060,6 @@ internal static partial class SelfTest
                 (true, true, "/registry/grants/validate", "POST", "R9"),
                 (false, true, "/cluster/save-file", "GET", "N1"),
                 (false, true, "/cluster/global-save-file", "GET", "N2"),
-                (false, true, "/cluster/snapshot", "GET", "N4"),
                 (false, true, "/cluster/voxel-journal/append", "POST", "N5"),
                 (false, true, "/cluster/voxel-journal-tails", "GET", "N5"),
                 (false, true, "/cluster/voxel-base-file", "GET", "N6"),
@@ -1283,7 +1072,7 @@ internal static partial class SelfTest
                 (false, true, "/cluster/ghost-feed", "POST", "N12"),
                 (false, true, "/cluster/ghost-snapshot", "GET", "N12"),
                 (false, false, "/cluster/partitions", "GET", "C1"),
-                (false, false, "/cluster/capture", "POST", "C2"),
+                (false, false, "/cluster/grid-move", "POST", "C2"),
                 (false, false, "/cluster/diag", "GET", "C3"),
                 (false, false, "/cluster/trigger/save", "POST", "C4"),
                 (false, false, "/cluster/respawn-execute", "POST", "C5"),

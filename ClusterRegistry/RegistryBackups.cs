@@ -188,8 +188,8 @@ internal sealed partial class GatewayRegistry
             return _backupHolds.Remove(holder);
     }
 
-    /// <summary>PlanRetention, under _lock: adds what the live holds keep to <paramref name="retained"/>, drops expired holds.</summary>
-    private void RetainBackupHolds(HashSet<SaveId> retained)
+    /// <summary>PlanRetention, under _lock: drops expired holds.</summary>
+    private void ExpireBackupHolds()
     {
         DateTimeOffset now = _clock();
         foreach (
@@ -200,11 +200,9 @@ internal sealed partial class GatewayRegistry
         )
             if (until <= now)
                 _backupHolds.Remove(holder);
-            else
-                retained.UnionWith(saves ?? _state.Saves.Values.Select(save => save.SaveId));
     }
 
-    /// <summary>SE-1346, PlanRetention after <see cref="RetainBackupHolds"/>, under _lock: the global saves the live holds keep.</summary>
+    /// <summary>SE-1346, PlanRetention after <see cref="ExpireBackupHolds"/>, under _lock: the global saves the live holds keep.</summary>
     private void RetainGlobalBackupHolds(HashSet<GlobalSaveId> retained)
     {
         foreach ((_, HashSet<GlobalSaveId>? globals, _) in _backupHolds.Values)

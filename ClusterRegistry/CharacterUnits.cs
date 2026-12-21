@@ -14,7 +14,7 @@ namespace ClusterRegistry;
 /// body aboard a unit (<see cref="ResolveCharacterRoute"/>). The CharacterUnits model (Models/CharacterUnits) holds the
 /// rules: a join waits while the body moves with its carrier (HoldMovingJoin) and until the body was reported after the
 /// client's last session ended (HoldStaleJoin). Reports apply in the order they were made.
-/// A client without a row still goes by its partition (ClientPartitions, CharacterHomes) until SE-2946 removes them.
+/// A client without a row has no route and joins on the default backend (SE-2946 removed the partition routes).
 /// </summary>
 internal sealed partial class GatewayRegistry
 {
@@ -272,7 +272,7 @@ internal sealed partial class GatewayRegistry
     > _characterPlaces = new();
 
     /// <summary>
-    /// The route of a client by its character unit row. False when the client has none: the partition path decides.
+    /// The route of a client by its character unit row. False when the client has none.
     /// A null route sends the client to the default backend (a dead player, or a body that is gone); a busy exception
     /// holds the join.
     /// </summary>
@@ -525,10 +525,8 @@ internal sealed partial class GatewayRegistry
             return null;
         return new ClientRoute(
             client,
-            0,
             registration.Node,
             registration.Epoch,
-            0,
             registration.Endpoint
         );
     }

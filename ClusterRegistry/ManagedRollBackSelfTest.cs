@@ -86,8 +86,6 @@ internal static partial class SelfTest
             );
             fleet.Revisions["wa-1"] = current;
             fleet.Beat();
-            fleet.Own(1, "r1");
-            fleet.Own(2, "r2");
             fleet.Registry.SetHandoverConfig(
                 new Dictionary<string, string?>
                 {
@@ -164,10 +162,6 @@ internal static partial class SelfTest
             Check(
                 fleet.Registry.AdminNodePlan().All(x => x.Revision is null),
                 "no slot names a revision after the rollback"
-            );
-            Check(
-                fleet.Registry.Partitions().Count(x => x.Node != null) == 2,
-                "no partition is lost"
             );
             Check(
                 Conflicts(() =>

@@ -231,8 +231,9 @@ internal sealed partial class DirectGateway
                     mode = "guest-home",
                     probe.Route.Node,
                     probe.Route.Epoch,
-                    probe.Route.Partition,
-                    probe.Route.Generation,
+                    // wire: the lobby request still carries these; character units route by node (SE-2946).
+                    Partition = 0UL,
+                    Generation = 0L,
                     character = probe.Home.Entity,
                     identity = probe.Home.Identity,
                 }

@@ -5,9 +5,8 @@ namespace ClusterRegistry;
 /// <summary>
 /// SE-2197 (Plan/MultiRegion.md §11): link loss to a region host freezes it and resumes it. When no node of a region host
 /// has heartbeated for a lease TTL, a link-loss window opens for that host. Inside it the host's nodes keep their leases
-/// and partitions (no recovery, no Dead), no handover touches them and balancing pauses cluster-wide. A heartbeat inside
-/// the window closes it: nothing was lost. When the window runs out the nodes' leases lapse as usual, they are declared
-/// Dead and the main host recovers their partitions from the save copies it keeps (<see cref="MainCopyMissing"/>); a node
+/// and units (no Dead) and the unit region tier pauses. A heartbeat inside the window closes it: nothing was lost. When
+/// the window runs out the nodes' leases lapse as usual and they are declared Dead (<see cref="MainCopyMissing"/>); a node
 /// that comes back later gets 409 on its heartbeat and fences, as before. The network windows of T-0321 do the same
 /// inside fixed clock windows; this window is opened by detection.
 /// </summary>
@@ -139,7 +138,7 @@ internal sealed partial class GatewayRegistry
                 PersistLinkLoss();
                 Console.WriteLine(
                     $"link-loss: region host {host} stayed silent for the whole {hold:0.#} s window (opened {window.Opened:O}); "
-                        + "its nodes' leases lapse now, they are declared Dead and the main host recovers their partitions from saves"
+                        + "its nodes' leases lapse now and they are declared Dead"
                 );
             }
             if (_state.LinkLossDead.Add(new LinkLossDeadNode(node.Node, node.Epoch)))
@@ -242,32 +241,6 @@ internal sealed partial class GatewayRegistry
             return (resumed + LinkLossQuiet + slack, window.Opened + TimeSpan.FromSeconds(hold));
         }
     }
-
-    /// <summary>
-    /// A node's own heartbeat and its partition heartbeat are separate, so a cut lapses a region node's partition leases
-    /// up to a heartbeat before the node's lease, while the window cannot open yet. Such a partition waits one more TTL
-    /// for its node: lapsed by then, the window decides; still heartbeating, the partition expires as before. Caller
-    /// holds _lock.
-    /// </summary>
-    /// SE-2199 (v-ll3): the same after a return. The window closes on the node's own heartbeat, and a partition that
-    /// lapsed inside the window waits one TTL from the return for the node's partition heartbeat, as the node itself does
-    /// (<see cref="LinkLossHeld"/>).
-    private bool RegionPartitionGrace(
-        NodeRegistration holder,
-        PartitionOwnership owner,
-        DateTimeOffset now
-    ) =>
-        HostOfRow(holder) is { } host
-        && IsRegionHost(host)
-        && holder.State is NodeState.Active or NodeState.Closed
-        && holder.LeaseExpires > now
-        && (
-            now < owner.LeaseExpires + _leaseTtl
-            || _state.LinkLoss.TryGetValue(host, out LinkLossWindow? window)
-                && window is { Resumed: { } back, Expired: false }
-                && owner.LeaseExpires <= back
-                && now < back + _leaseTtl
-        );
 
     /// <summary>
     /// SE-2444: a window opening, resuming or running out, and an epoch it declares Dead, are commit points. Left to

@@ -42,7 +42,7 @@ internal static partial class SelfTest
             ]
         );
 
-        // One fleet: registry, executor lease, nodes registered on the current revision, three partitions.
+        // One fleet: registry, executor lease, nodes registered on the current revision.
         RollFleet Boot(string root)
         {
             var fleet = new RollFleet(root, deployment);
@@ -57,9 +57,6 @@ internal static partial class SelfTest
             fleet.Revisions["wa"] = current;
             fleet.Beat();
             Check(fleet.Registry.Lifecycle().Phase == ClusterPhase.Serving, "the cluster serves");
-            fleet.Own(1, "r1");
-            fleet.Own(2, "r2");
-            fleet.Own(3, "r3");
             fleet.Registry.SetHandoverConfig(
                 new Dictionary<string, string?>
                 {
@@ -188,7 +185,6 @@ internal static partial class SelfTest
                     == current,
                 "the World Authority stays on the current revision"
             );
-            Check(registry.Partitions().Count(x => x.Node != null) == 3, "no partition is lost");
             Check(fleet.Tick(60) == null, "nothing recycles once rolled (lifetime rotation off)");
 
             // A revision outside the pair is still closed.
@@ -196,7 +192,6 @@ internal static partial class SelfTest
             registry.Heartbeat(
                 "r1",
                 r1.Epoch,
-                [],
                 serving: true,
                 deploymentRevision: "config-other",
                 configurationVerified: true
@@ -224,7 +219,7 @@ internal static partial class SelfTest
             Directory.Delete(root, true);
         }
 
-        // SE-2498: a dormant node (no partition, 4 Hz by design) at its dormant ratio does not stop the round.
+        // SE-2498: a dormant node (no units, 4 Hz by design) at its dormant ratio does not stop the round.
         root = Path.Combine(Path.GetTempPath(), "cluster-managed-roll-dormant-" + Guid.NewGuid());
         fleet = null;
         try
@@ -428,7 +423,6 @@ internal static partial class SelfTest
                 Registry.Heartbeat(
                     node.Node,
                     node.Epoch,
-                    [],
                     serving: true,
                     deploymentRevision: Revisions[node.Node],
                     configurationVerified: true
@@ -455,48 +449,10 @@ internal static partial class SelfTest
             return null;
         }
 
-        public void Own(ulong partition, string node)
-        {
-            NodeRegistration owner = Live(node);
-            PartitionOwnership owned = Registry.ClaimPartition(
-                partition,
-                node,
-                owner.Epoch,
-                Registry.Partitions().FirstOrDefault(x => x.Partition == partition)?.Generation ?? 0
-            );
-            Registry.RegisterSave(
-                new SaveId(partition, owned.Generation, 1),
-                node,
-                owner.Epoch,
-                SaveKind.Periodic,
-                1,
-                "c" + partition,
-                1,
-                node + "/" + partition,
-                entities: 3
-            );
-        }
-
-        /// <summary>The recycled node's partitions move to the receiver, the node closes and reports Empty.</summary>
+        /// <summary>The recycled node closes (its units move to the receiver) and reports Empty.</summary>
         public void Drain(string node, string receiver)
         {
             NodeRegistration from = Live(node);
-            foreach (
-                ulong partition in Registry
-                    .Partitions()
-                    .Where(x => x.Node == node)
-                    .Select(x => x.Partition)
-                    .ToArray()
-            )
-            {
-                Registry.ReleasePartition(
-                    partition,
-                    node,
-                    from.Epoch,
-                    Registry.GetPartitionOwner(partition).Generation
-                );
-                Own(partition, receiver);
-            }
             if (from.State == NodeState.Active)
                 Registry.CloseNode(node, from.Epoch, TimeSpan.FromSeconds(60));
         }

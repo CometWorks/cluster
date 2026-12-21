@@ -70,7 +70,7 @@ internal static partial class SelfTest
             {
                 now += TimeSpan.FromSeconds(1);
                 foreach (NodeRegistration row in new[] { local, remote, serving })
-                    registry.Heartbeat(row.Node, row.Epoch, [], liveness: true);
+                    registry.Heartbeat(row.Node, row.Epoch, liveness: true);
             }
 
             ReplicaDirective[] first = registry.ReplicaWork(remote.Node, remote.Epoch);
@@ -89,7 +89,7 @@ internal static partial class SelfTest
             );
             now += TimeSpan.FromSeconds(31); // past the reservation and the byte budget
             foreach (NodeRegistration row in new[] { local, remote, serving })
-                registry.Heartbeat(row.Node, row.Epoch, [], liveness: true);
+                registry.Heartbeat(row.Node, row.Epoch, liveness: true);
             ReplicaDirective[] other = registry.ReplicaWork(remote.Node, remote.Epoch);
             Check(
                 !other.Any(x =>

@@ -85,7 +85,7 @@ internal static partial class SelfTest
                 "the promoted standby registers as the World Authority under a new generation"
             );
             Check(registry.Standby() == null, "the promoted standby is no longer the standby");
-            registry.Heartbeat(wa.Node, wa.Epoch, [], liveness: true);
+            registry.Heartbeat(wa.Node, wa.Epoch, liveness: true);
             Check(
                 registry.WorldAuthority().Node == "wa-2",
                 "the old World Authority, Empty, still heartbeats while it serves its Final, and holds nothing"
@@ -94,7 +94,7 @@ internal static partial class SelfTest
             void Pass(TimeSpan time)
             {
                 now += time;
-                registry.Heartbeat(promoted.Node, promoted.Epoch, [], liveness: true);
+                registry.Heartbeat(promoted.Node, promoted.Epoch, liveness: true);
             }
             Pass(GatewayRegistry.StandbyFreshness);
             var next = Wa("wa-1", "127.0.0.1:28440", Guid.NewGuid());

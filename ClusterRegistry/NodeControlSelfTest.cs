@@ -77,7 +77,7 @@ internal static partial class SelfTest
                     HostStore = true,
                 }
             );
-            Registry.Heartbeat(row.Node, row.Epoch, [], serving: serving);
+            Registry.Heartbeat(row.Node, row.Epoch, serving: serving);
             return row;
         }
 
@@ -86,16 +86,7 @@ internal static partial class SelfTest
         public void Heartbeat(string node, bool? serving = null)
         {
             NodeRegistration row = Row(node);
-            Registry.Heartbeat(
-                row.Node,
-                row.Epoch,
-                [
-                    .. Registry
-                        .PartitionsOwnedBy(row.Node, row.Epoch)
-                        .Select(x => new PartitionVersion(x.Partition, x.Generation)),
-                ],
-                serving: serving ?? row.Serving
-            );
+            Registry.Heartbeat(row.Node, row.Epoch, serving: serving ?? row.Serving);
         }
 
         /// <summary>Clock forward in steps of at most 4 s; every live, non-silent node heartbeats; leases expire; the pass runs.</summary>
@@ -123,36 +114,10 @@ internal static partial class SelfTest
 
         public void Pass() => Registry.NodeControlPass();
 
-        public PartitionOwnership Own(string node, ulong partition, bool save = false)
-        {
-            NodeRegistration row = Row(node);
-            PartitionOwnership owned = Registry.ClaimPartition(
-                partition,
-                row.Node,
-                row.Epoch,
-                null
-            );
-            if (save)
-                Registry.RegisterSave(
-                    new SaveId(partition, owned.Generation, 1),
-                    row.Node,
-                    row.Epoch,
-                    SaveKind.Periodic,
-                    1,
-                    "c" + partition,
-                    1,
-                    row.Node + "/" + partition,
-                    entities: 3
-                );
-            return owned;
-        }
-
-        /// <summary>The node's own drain: every partition released, then Empty (it must be Closed by then).</summary>
+        /// <summary>The node's own drain: Closed, then Empty.</summary>
         public void DrainToEmpty(string node)
         {
             NodeRegistration row = Row(node);
-            foreach (PartitionOwnership owned in Registry.PartitionsOwnedBy(row.Node, row.Epoch))
-                Registry.ReleasePartition(owned.Partition, row.Node, row.Epoch, owned.Generation);
             if (row.State == NodeState.Active)
                 Registry.CloseNode(row.Node, row.Epoch, TimeSpan.FromSeconds(60));
             Registry.MarkEmpty(row.Node, row.Epoch);
@@ -396,14 +361,11 @@ internal static partial class SelfTest
             Check(
                 f.State("node-2") == Admin.OperatorNodeState.Serving
                     && f.Node("node-2")!.Partitions == 0,
-                "a serving node with 0 partitions is still Serving"
+                "a serving node is Serving (its partitions are always 0)"
             );
-            f.Own("node-2", 21);
             Check(
-                f.Node("node-2")!.Partitions == 1
-                    && f.Node("node-2")!.Pid == 40002
-                    && f.Node("node-2")!.AgeSeconds == 0,
-                "partitions, pid and age are listed"
+                f.Node("node-2")!.Pid == 40002 && f.Node("node-2")!.AgeSeconds == 0,
+                "pid and age are listed"
             );
             // Closed by the registry without a stop request (a direct close): Draining; the planner replaces it.
             NodeRegistration two = f.Row("node-2");
@@ -555,7 +517,7 @@ internal static partial class SelfTest
         );
         f.Boot("node-1", "ai");
         f.Boot("node-2", "ai");
-        // Oldest is not least loaded: node-3 starts first and owns the most, node-4 owns nothing.
+        // The oldest goes first: node-3 starts first.
         f.Boot("node-3");
         f.Advance(60);
         f.Boot("node-4");
@@ -564,10 +526,6 @@ internal static partial class SelfTest
         f.Advance(60);
         f.Boot("node-6");
         f.Advance(1);
-        for (ulong partition = 31; partition <= 35; partition++)
-            f.Own("node-3", partition);
-        f.Own("node-5", 51);
-        f.Own("node-5", 52);
         Check(
             f.State("node-6") == Admin.OperatorNodeState.Spare
                 && f.State("node-2") == Admin.OperatorNodeState.Spare,
@@ -620,7 +578,7 @@ internal static partial class SelfTest
         f.Boot("node-8");
         f.Boot("node-9");
         f.Advance(1);
-        // Decrease by one: the OLDEST serving node drains (node-3, 5 partitions), not the least loaded (node-4, 0).
+        // Decrease by one: the OLDEST serving node drains (node-3).
         // An overloading decrease is obeyed with the projected load as a warning.
         NodeControlChange down = f.Set(
             "polaris",
@@ -811,8 +769,7 @@ internal static partial class SelfTest
     }
 
     // The drain deadline forces the node's OWN close drain (Closed, ForceDrainAt now) - never a kill; --now forces at
-    // once; a forced node that still owns rows stays Stopping; the deadline clock stops while partitions recover; and
-    // the memberless-row fixture (12f361b) finishes through a forced stop.
+    // once; a forced node that has not drained stays Stopping.
     private static void TestNodeControlForce()
     {
         static void Check(bool value, string what)
@@ -825,8 +782,6 @@ internal static partial class SelfTest
         foreach (string node in f.Live())
             f.Boot(node);
         f.Advance(1);
-        f.Own("node-1", 11);
-        f.Own("node-2", 21);
         f.Registry.RemoveNode(
             "node-1",
             now: false,
@@ -852,17 +807,13 @@ internal static partial class SelfTest
             forced.State == NodeState.Closed && forced.ForceDrainAt <= f.Now,
             "forcing = the node's own close drain with ForceDrainAt now"
         );
-        // A stuck forced node is never killed: it owns partition 11 and keeps it for minutes.
+        // A stuck forced node is never killed: its drain does not finish for minutes.
         f.Advance(240);
         Check(
             f.Row("node-1").State == NodeState.Closed
                 && f.Node("node-1") != null
                 && f.Slot("node-1")!.IncumbentAction != NodeIncumbentAction.Kill,
-            "a forced node that still owns a row is not killed and stays listed"
-        );
-        Check(
-            f.Node("node-1")!.Stop!.Detail?.Contains("still owns 1 partition") == true,
-            "Stopping says why: " + f.Node("node-1")!.Stop!.Detail
+            "a forced node that has not drained is not killed and stays listed"
         );
         f.DrainToEmpty("node-1");
         f.Pass();
@@ -883,83 +834,8 @@ internal static partial class SelfTest
                 && f.Row("node-2").ForceDrainAt == f.Now,
             "--now forces at once"
         );
-        // The deadline pauses while partitions recover: node-3 has an unowned, recoverable partition around it.
-        f.Own("node-4", 41, save: true);
-        f.Registry.RecycleNode(
-            "node-3",
-            now: false,
-            timeout: TimeSpan.FromSeconds(60),
-            "loopback",
-            "viktor",
-            "pause"
-        );
-        NodeRegistration four = f.Row("node-4");
-        f.Registry.ReleasePartition(
-            41,
-            four.Node,
-            four.Epoch,
-            f.Registry.GetPartitionOwner(41).Generation
-        );
-        Check(f.Registry.RecoveryPending(), "partition 41 is unowned and recoverable");
-        f.Advance(120);
-        Check(
-            !f.Node("node-3")!.Stop!.Forced
-                && f.Node("node-3")!.Stop!.Detail?.Contains("paused") == true,
-            "no force while partitions recover"
-        );
-        f.Registry.ClaimPartition(41, four.Node, four.Epoch, null);
-        f.Heartbeat("node-4");
-        f.Advance(40);
-        Check(
-            !f.Node("node-3")!.Stop!.Forced,
-            "the paused time is added: 40 s after recovery ends it is still 20 s early"
-        );
-        f.Advance(24);
-        Check(f.Node("node-3")!.Stop!.Forced, "forced once the unpaused 60 s have run");
         Console.WriteLine(
-            "node-control-force: deadline and --now force the node's own drain, a stuck node is not killed, the deadline pauses during recovery"
-        );
-
-        // 12f361b through a forced stop: a retiring node whose report owns nothing but whose registry row still names a
-        // memberless partition. The report-driven settle closes it; the force leaves the release to the node's drain.
-        using var m = new NodeControlFixture("force-memberless");
-        m.Apply(("polaris", 2, 0));
-        m.Boot("node-1");
-        m.Boot("node-2");
-        PartitionOwnership memberless = m.Own("node-2", 286401);
-        m.Registry.RemoveNode(
-            "node-2",
-            now: false,
-            timeout: TimeSpan.FromSeconds(30),
-            "loopback",
-            "viktor",
-            "memberless"
-        );
-        Check(
-            m.SettleRetiring().SequenceEqual(["node-2"]),
-            "the report owns nothing: closed although a memberless row names it"
-        );
-        m.Advance(32);
-        Check(
-            m.Node("node-2")!.Stop!.Forced
-                && m.Row("node-2").State == NodeState.Closed
-                && m.Row("node-2").ForceDrainAt <= m.Now,
-            "the deadline forces the closed node's drain"
-        );
-        Check(
-            m.Slot("node-2")!.IncumbentAction == NodeIncumbentAction.Draining,
-            "still Draining for the launcher: never killed while the row exists"
-        );
-        NodeRegistration two = m.Row("node-2");
-        m.Registry.ReleasePartition(286401, two.Node, two.Epoch, memberless.Generation);
-        m.Registry.MarkEmpty(two.Node, two.Epoch);
-        m.Report("node-2", SpawnState.Gone);
-        Check(
-            m.History("node-2") is { Forced: true } && m.Node("node-2") == null,
-            "the memberless node finishes through the forced stop"
-        );
-        Console.WriteLine(
-            "node-control-force: the memberless-row fixture finishes through a forced stop"
+            "node-control-force: deadline and --now force the node's own drain, a stuck node is not killed"
         );
     }
 
