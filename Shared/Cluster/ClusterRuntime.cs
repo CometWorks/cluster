@@ -218,6 +218,7 @@ public static class ClusterRuntime
                 ClusterConfig.GetBool("dormant.enabled")
                 && m_persistence != null
                 && m_persistence.DormantEligible()
+                && !UnitService.KeepsAwake
                 && (
                     Sandbox.Game.Multiplayer.Sync.Clients == null
                     || Sandbox.Game.Multiplayer.Sync.Clients.Count <= 1
