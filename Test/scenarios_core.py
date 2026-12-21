@@ -95,6 +95,38 @@ def _client_node(bench, client: int = CLIENT_ID) -> str | None:
     return (_character_rows(bench).get(client) or {}).get("Node") or None
 
 
+def _put_client_on(bench, client: int, node: str, timeout: float = HANDOVER_TIMEOUT) -> dict:
+    """Moves a spawned client's body, and its session with it, to `node`; returns its character row there.
+
+    No route asks the Gateway to send a body alone (it does so only in drains and the region tier), so the body
+    rides a unit there (_move_unit). When it rides none, or one another client rides too, it is teleported to a
+    spot of its own far from the world's grids, and the test plugin spawns a one-block station of its player
+    beside it, which it then stands on."""
+    def row_with(predicate):
+        row = _character_rows(bench).get(client) or {}
+        return row if row.get("Character") and not row.get("Dead") and predicate(row) else None
+
+    row = wait_until(lambda: row_with(lambda _: True), timeout, f"client {client}'s character row")
+    if row["Node"] == node:
+        return row
+    carrier = row.get("Carrier") or 0
+    shared = any(other != client and other_row.get("Carrier") == carrier
+                 for other, other_row in _character_rows(bench).items())
+    if not carrier or shared:
+        source = row["Node"]
+        x, y, z = 2_000_000.0 + (client % 1000) * 1000.0, 0.0, 2_000_000.0
+        bench.cluster.node(source, f"/teleport?client={client}&x={x}&y={y}&z={z}", "POST")
+        grid = int(bench.cluster.node(
+            source, f"/trash-test-spawn?x={x + 2}&y={y}&z={z}&static=true&owner={row.get('Identity') or 0}",
+            "POST")["grid"])
+        carrier = wait_until(
+            lambda: (lambda unit: unit if unit and row_with(lambda r: r.get("Carrier") == unit) else None)(
+                _unit_of(bench, source, grid)),
+            timeout, f"client {client} aboard the station {grid} on {source}")
+    _move_unit(bench, carrier, node, timeout)
+    return wait_until(lambda: row_with(lambda r: r.get("Node") == node), timeout, f"client {client}'s body on {node}")
+
+
 def _partitions(bench, node_id: str) -> list[dict]:
     """The units `node_id` simulates, as {"id", "epoch", "clients"}: clients are the players whose body rides the
     unit there."""

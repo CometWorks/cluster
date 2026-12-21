@@ -141,7 +141,7 @@ def p2_wa_06d(bench) -> None:
     entity, grid, name = point["RespawnEntityId"], point["GridEntityId"], point["Name"]
 
     # Leg 1: a second client stands at the kit, and the kit's partition goes to node-2 with it aboard.
-    start_second_client(bench, "node-1", point["PartitionId"], spawn=True)
+    start_second_client(bench, "node-1", spawn=True)
     _move_away(bench, CLIENT_ID, grid, AWAY)
 
     def kit_partition():

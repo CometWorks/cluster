@@ -55,7 +55,7 @@ import time
 
 from cluster import ClusterError, ClusterHttpError, wait_until
 from scenarios_core import CLIENT_ID, _client_partition, _move_unit, _lines, _nodes, _partitions
-from scenarios_core import _owners, _wait_line
+from scenarios_core import _wait_line
 from scenarios_spawn_preview import _kill, _kit_on_node1, _own_partition_on
 from scenarios_wa import CLIENT2_ID, CLIENT2_PORT, CLIENT3_ID, CLIENT3_PORT, _session, start_second_client
 from scenarios_wa_ops import _medical_click
@@ -240,7 +240,7 @@ def p2_prs_01(bench) -> None:
         session2 = _session(bench, CLIENT2_ID) or {}
         bench.check("the second client is still on node-2 before the third client joins",
                     session2.get("backend") == _nodes(bench)["node-2"].backend, json.dumps(session2))
-        start_second_client(bench, route_node="node-1", partition=local_partition,
+        start_second_client(bench, route_node="node-1",
                             client_id=CLIENT3_ID, remote_port=CLIENT3_PORT)
         key3 = wait_until(lambda: next(((row["steamId"], row["serialId"])
                                         for row in _cluster_players(bench, "wa-1")
@@ -664,9 +664,7 @@ def p2_prs_05(bench) -> None:
                 return None
 
         def refused(client: int, port: int, node: str, reason: str) -> str | None:
-            """Start ``client`` again, routed to ``node``; the Gateway's refusal line, or None if it got in."""
-            partition = next(row["Unit"] for row in _owners(bench) if row["Node"] == node)
-            bench.cluster.post(f"/registry/client-routes?client={client}&partition={partition}")
+            """Start ``client`` again (its body is on ``node``); the Gateway's refusal line, or None if it got in."""
             bench.apis.pop(client, None)
             bench.launch_client(client, port, label=f"rejoin-{client}", render=False)
             try:

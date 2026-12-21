@@ -65,8 +65,8 @@ from bench import HOST
 from clients import REMOTE_PASSWORD, REMOTE_USER, Client
 from cluster import CRASH_ENV, MAGNETAR_GITHUB_CACHE, ClusterError, port_open, share_github_cache, split_endpoint, \
     wait_until
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _grid_ops, _move_unit, _join, _lines, _nodes, _owners, \
-    _partitions, _wait_line
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _grid_ops, _join, _lines, _nodes, \
+    _partitions, _put_client_on, _wait_line
 from scenarios_recovery import RECOVERY_TIMEOUT
 from se_remote import RemoteAPI
 
@@ -480,36 +480,23 @@ def _join_first(bench, **client) -> tuple[RemoteAPI, dict]:
     return api, character
 
 
-def _start_second_client(bench, spawn: bool, route_node: str = "node-2", partition: int | None = None,
-                         **client) -> RemoteAPI:
-    """Client 2 on a registry route to ``route_node``. ``spawn=False`` stops at chat-ready."""
+def _start_second_client(bench, spawn: bool, route_node: str = "node-2", **client) -> RemoteAPI:
+    """Client 2 on ``route_node``. It joins where the Gateway puts a player without a body; when that is not
+    ``route_node``, it spawns and its body moves there (_put_client_on). ``spawn=False`` on the join node stops at
+    chat-ready."""
     backend = _nodes(bench)[route_node].backend
-    if partition is None:
-        partition = next((row["Unit"] for row in _owners(bench) if row["Node"] == route_node), None)
-    if partition is None:
-        if route_node != "node-2":
-            raise ClusterError(f"{route_node} has no partition for the second client route")
-        seed = next((p["id"] for p in _partitions(bench, "node-1") if not p.get("clients")), None)
-        if seed is None:
-            raise ClusterError("node 1 has no clientless partition to seed node 2")
-        bench.record("client2-seed-handover", _move_unit(bench, seed, "node-2", timeout=300))
-        partition = next((row["Unit"] for row in _owners(bench)
-                          if row["Unit"] == seed and row["Node"] == "node-2"), None)
-    if partition is None:
-        raise ClusterError(f"{route_node} has no partition for the second client route")
-    bench.record("client2-route", bench.cluster.post(f"/registry/client-routes?client={CLIENT2_ID}&partition={partition}"))
     api = _start_client(bench, CLIENT2_ID, 24159, **client)
-    _wait_line(bench, "gateway", rf"Resolved client {CLIENT2_ID} to {route_node} .* at {re.escape(backend)}",
-               CLIENT_TIMEOUT)
-    _wait_line(bench, route_node, rf"Accepted client {CLIENT2_ID} through cluster node link", CLIENT_TIMEOUT)
-    if not spawn:
-        def chat_ready():
-            session = next((s for s in bench.cluster.get("/transport/status").get("sessions") or []
-                            if s.get("client") == CLIENT2_ID), {})
-            return (session.get("backend") == backend and session.get("admissionState") == "Ready"
-                    and (session.get("identityId") or 0) > 0 and _try(lambda: api.get_chat_messages(0)) is not None)
 
-        _require(bench, f"the second client became chat-ready on {route_node}", _poll(lambda: _try(chat_ready), CLIENT_TIMEOUT))
+    def chat_ready():
+        session = next((s for s in bench.cluster.get("/transport/status").get("sessions") or []
+                        if s.get("client") == CLIENT2_ID), {})
+        ready = (session.get("admissionState") == "Ready" and (session.get("identityId") or 0) > 0
+                 and _try(lambda: api.get_chat_messages(0)) is not None)
+        return session if ready else None
+
+    session = _poll(lambda: _try(chat_ready), CLIENT_TIMEOUT)
+    _require(bench, "the second client became chat-ready", session)
+    if not spawn and session.get("backend") == backend:
         return api
     bench.wait_spawned(CLIENT2_ID)
     # A respawn screen left behind the living character is closed; a loading screen is waited out,
@@ -522,6 +509,7 @@ def _start_second_client(bench, spawn: bool, route_node: str = "node-2", partiti
         return not stale and not any(s.get("type") == "MyGuiScreenLoading" for s in screens)
 
     _require(bench, "the second client is not behind a loading or respawn screen", _poll(lambda: _try(clear), 15))
+    bench.record("client2-on-node", _put_client_on(bench, CLIENT2_ID, route_node))
     return api
 
 

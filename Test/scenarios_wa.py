@@ -77,7 +77,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 from cluster import ClusterError
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _move_unit, _lines, _nodes, _owners, _partitions, \
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _move_unit, _lines, _nodes, _owners, _partitions, _put_client_on, \
     _wait_line
 from scenarios_recovery import RECOVERY_TIMEOUT, _status
 
@@ -352,45 +352,26 @@ def _faction_button(bench, api, who: str, select: list[str], button: str) -> Non
         raise LegFailed(f"{who} could not click {button}")
 
 
-def start_second_client(bench, route_node: str = "node-2", partition: int | None = None, spawn: bool = False,
+def start_second_client(bench, route_node: str = "node-2", spawn: bool = False,
                         client_id: int = CLIENT2_ID, remote_port: int = CLIENT2_PORT, name: str | None = None):
-    """Client 2 (no-render), routed to ``route_node`` through /registry/client-routes before it
-    connects. Without ``spawn`` it only has to become chat-ready: admitted, bound to an identity and
-    serving its chat log (the WA lane never gives it a character).
+    """Client 2 (no-render) on ``route_node``. It joins where the Gateway puts a player without a body; when that is
+    not ``route_node``, it spawns and its body moves there (_put_client_on). Without ``spawn`` and on the join node,
+    it only has to become chat-ready: admitted, bound to an identity and serving its chat log.
 
     ``client_id``/``remote_port`` default to client 2 and exist so a scenario can bring up a THIRD
     client on a node that already has one; everything below is written in terms of them."""
-    nodes = _nodes(bench)
-    backend = nodes[route_node].backend
-    if partition is None:
-        partition = next((row["Unit"] for row in _owners(bench) if row["Node"] == route_node), None)
-    if partition is None:
-        if route_node != "node-2":
-            raise LegFailed(f"{route_node} has no partition for the second client route")
-        seed = next((p["id"] for p in _partitions(bench, "node-1") if not p.get("clients")), None)
-        if seed is None:
-            raise LegFailed("node-1 has no clientless partition to seed node-2")
-        bench.record(("client2" if client_id == CLIENT2_ID else f"client{client_id}") + "-seed-handover.txt", _move_unit(bench, seed, "node-2", timeout=300))
-        partition = next((row["Unit"] for row in _owners(bench)
-                          if row["Unit"] == seed and row["Node"] == "node-2"), None)
-    if partition is None:
-        raise LegFailed(f"{route_node} has no partition for the second client route")
-    # The default keeps client 2's artifact and check names byte for byte, so a third client
-    # cannot quietly rename what every earlier run recorded.
-    tag = "client2" if client_id == CLIENT2_ID else f"client{client_id}"
-    bench.record(f"{tag}-route", bench.cluster.post(f"/registry/client-routes?client={client_id}&partition={partition}"))
+    backend = _nodes(bench)[route_node].backend
     api2 = bench.start_client(client_id, remote_port, render=False, name=name)
-    _wait_line(bench, "gateway", rf"Resolved client {client_id} to {route_node} .* at {re.escape(backend)}",
-               CLIENT_TIMEOUT)
-    _wait_line(bench, route_node, rf"Accepted client {client_id} through cluster node link", CLIENT_TIMEOUT)
-    if not spawn:
-        def ready():
-            session = _session(bench, client_id) or {}
-            api2.get_chat_messages(0)
-            return (session.get("backend") == backend and session.get("admissionState") == "Ready"
-                    and (session.get("identityId") or 0) > 0)
-        who = "the second client" if client_id == CLIENT2_ID else f"client {client_id}"
-        _require(bench, f"{who} became chat-ready on {route_node}", _poll(ready, CLIENT_TIMEOUT))
+    who = "the second client" if client_id == CLIENT2_ID else f"client {client_id}"
+
+    def ready():
+        session = _session(bench, client_id) or {}
+        api2.get_chat_messages(0)
+        return session if session.get("admissionState") == "Ready" and (session.get("identityId") or 0) > 0 else None
+
+    session = _poll(ready, CLIENT_TIMEOUT)
+    _require(bench, f"{who} became chat-ready", session, json.dumps(_session(bench, client_id)))
+    if not spawn and session.get("backend") == backend:
         return api2
     bench.wait_spawned(client_id, timeout=CLIENT_TIMEOUT + 120)
     blocking = ("MyGuiScreenMedicals", "MyGuiScreenLoading")
@@ -402,6 +383,11 @@ def start_second_client(bench, route_node: str = "node-2", partition: int | None
         time.sleep(1)
     _require(bench, "the second client is not held behind a loading or respawn screen",
              not any(s.get("type") in blocking for s in api2.list_screens()))
+    tag = "client2" if client_id == CLIENT2_ID else f"client{client_id}"
+    bench.record(f"{tag}-on-{route_node}", _put_client_on(bench, client_id, route_node))
+    _require(bench, f"{who}'s session is on {route_node}",
+             _poll(lambda: (_session(bench, client_id) or {}).get("backend") == backend, CLIENT_TIMEOUT),
+             json.dumps(_session(bench, client_id)))
     return api2
 
 
@@ -598,7 +584,7 @@ def _cross_node_respawn(bench, ctx) -> None:
     ctx.client_partition = split["client"]
     ctx.respawn_partition, ctx.respawn_generation = split["medbay"], split["generation"]
 
-    ctx.api2 = api2 = start_second_client(bench, "node-1", ctx.client_partition)
+    ctx.api2 = api2 = start_second_client(bench, "node-1")
     session2 = _session(bench, CLIENT2_ID) or {}
     ctx.client2_identity = session2.get("identityId") or 0
     _require(bench, "the second faction client is attached to node-1",

@@ -71,9 +71,9 @@ def p2_member_limit(bench) -> None:
     clients = (CLIENT_ID, CLIENT2_ID, CLIENT3_ID)
 
     # -- leg 1: the third login --
-    start_second_client(bench, route_node=node, partition=home)
+    start_second_client(bench, route_node=node)
     third = _try(
-        start_second_client, bench, route_node=node, partition=home, client_id=CLIENT3_ID, remote_port=CLIENT3_PORT
+        start_second_client, bench, route_node=node, client_id=CLIENT3_ID, remote_port=CLIENT3_PORT
     )
     members = _members(bench, node)
     refused = _refused(bench, node, CLIENT3_ID)

@@ -134,13 +134,9 @@ def p2_chat_names(bench) -> None:
     )
     _check_named(bench, "client 2 names client 1 on the other node", _say(bench, api1, api2, "1to2"), name1)
 
-    # Client 3 attaches to node-1 first, so client 1 gets its member from vanilla. With no medbay on node-1 the
-    # respawn screen's preview then switches it to node-2, and node-1 broadcasts the disconnect.
-    partition = _client_partition(_partitions(bench, "node-1"))
-    _require(bench, "SETUP: node-1 reports client 1's partition", partition is not None)
-    bench.record(
-        "client3-route", bench.cluster.post(f"/registry/client-routes?client={CLIENT3_ID}&partition={partition}")
-    )
+    # Client 3 has no body yet, so it attaches to node-1, where the Gateway puts a player without one, and client 1
+    # gets its member from vanilla. With no medbay on node-1 the respawn screen's preview then switches it to node-2,
+    # and node-1 broadcasts the disconnect.
     api3 = bench.start_client(CLIENT3_ID, CLIENT3_PORT, render=False)
     _wait_line(bench, "node-1", rf"Accepted client {CLIENT3_ID} through cluster node link", 120)
     on_node2 = _poll(
