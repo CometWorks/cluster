@@ -34,6 +34,8 @@ to-units`` (a dry run first, then the real one) and ``--convert-units apply``. C
 - the cluster starts on it warm (the stop marker names every unit), every station and the lounge are offline unit
   rows, no node holds them, and a load names node-2, which builds both grids of the rotor station and runs its
   programmable block on from the count it stopped with.
+- SE-2945, on units alone: a lobby station made from a blueprint is placed alone in a unit of its own and confirmed,
+  then moved to another site and confirmed again, in the same unit, with no partition in the logs.
 
 Prints a line per check and PASS or FAIL.
 """
@@ -49,10 +51,12 @@ import sqlite3
 import subprocess
 import sys
 import time
+import uuid
 from datetime import datetime, timezone
 
 import bench as bench_module
 from cluster import wait_until
+from unit_lifecycle_scenario import LOBBY_BLUEPRINT
 
 N1, N2 = "node-1", "node-2"
 
@@ -139,6 +143,77 @@ def tool(bench, arguments: list[str], label: str) -> subprocess.CompletedProcess
 def row(bench, grid: int) -> dict | None:
     return next(
         (r for r in bench.cluster.get("/registry/units") if r["Unit"] == grid), None
+    )
+
+
+def admin(bench, path: str, method: str = "GET", body=None):
+    """The Gateway admin contract (/admin/v1); the answer's data."""
+    headers = {"Idempotency-Key": str(uuid.uuid4())} if method != "GET" else None
+    answer = bench.cluster._request(
+        method,
+        "/admin/v1" + path,
+        bench.cluster.config.gateway_control,
+        60,
+        body=body,
+        headers=headers,
+    )
+    return answer.get("data", answer) if isinstance(answer, dict) else answer
+
+
+def lobby_set(bench, body: dict, label: str) -> dict:
+    """PUT /lobby and wait past the Gateway's 5 minute placement limit for the operation to end."""
+    started = admin(bench, "/lobby", "PUT", body)
+    return wait_until(
+        lambda: (o := admin(bench, "/operations/" + started["operationId"]))["state"]
+        != "Running"
+        and o,
+        330,
+        label,
+    )
+
+
+def lobby_units_only(bench) -> None:
+    """SE-2945: with partitions off, a lobby made from a blueprint is a unit of its own, and a move keeps it one."""
+    revision = int(admin(bench, "/lobby").get("revision") or 0)
+    created = lobby_set(
+        bench,
+        {"expectedRevision": revision, "blueprintXml": LOBBY_BLUEPRINT},
+        "lobby: the blueprint station is placed",
+    )
+    lobby = admin(bench, "/lobby")
+    anchor = lobby.get("anchor") or {}
+    grid = int(anchor.get("gridId") or 0)
+    placed = row(bench, grid) if grid else None
+    bench.check(
+        "partitions off: a lobby made from a blueprint is placed alone in a unit of its own, owned by its node",
+        created.get("state") == "Succeeded"
+        and (created.get("result") or {}).get("partition") == "0"
+        and anchor.get("unit") == grid
+        and lobby.get("state") == "assigned"
+        and placed is not None
+        and not placed["Offline"]
+        and placed["Owner"]["Node"] == lobby.get("owner"),
+        json.dumps({"operation": created, "lobby": lobby, "row": placed})[:800],
+    )
+    if not grid:
+        return
+    # 200 km further out along x: clear of the converted world, which sits within a few km of the origin
+    to = {axis: float(anchor["position"][axis]) for axis in "xyz"}
+    to["x"] += 200_000 if to["x"] >= 0 else -200_000
+    moved = lobby_set(
+        bench,
+        {"expectedRevision": lobby["revision"], "gridId": grid, "position": to},
+        "lobby: the station is moved",
+    )
+    lobby = admin(bench, "/lobby")
+    anchor = lobby.get("anchor") or {}
+    bench.check(
+        "partitions off: the lobby station moves to the new site and stays its unit",
+        moved.get("state") == "Succeeded"
+        and anchor.get("unit") == grid
+        and abs(float((moved.get("result") or {}).get("x", "nan")) - to["x"]) <= 1
+        and lobby.get("state") == "assigned",
+        json.dumps({"operation": moved, "lobby": lobby})[:800],
     )
 
 
@@ -689,6 +764,7 @@ def scenario(bench) -> None:
         "the station runs on node-2",
     )
     bench.check("simulated again", later > resumed, f"{resumed} -> {later}")
+    lobby_units_only(bench)
     # SE-2943: a node refuses a partition with partitions off; the world's leftover catalog seed is skipped. And no
     # join goes looking for a partition a character home named.
     stale = ("PARTITIONS OFF", "character home partition", "is routed to client")

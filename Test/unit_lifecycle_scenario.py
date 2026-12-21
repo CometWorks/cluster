@@ -19,8 +19,8 @@ floating object or bag on node-1 is a partition member.
   drop          a drop container prefab (Container_MK-1), the same path
   pod           the space respawn ship prefab (RespawnSpace), the same path
   storage       a cargo grid stored at a Services terminal and taken back (MyGridsStorageSessionComponent)
-  lobby         a lobby station uploaded as a blueprint (PUT /admin/v1/lobby blueprintXml): created, and it stays
-                its partition's grid, no unit (its anchor and readiness are the partition's)
+  lobby         a lobby station uploaded as a blueprint (PUT /admin/v1/lobby blueprintXml): created as any new grid
+                is, it is a unit of its own (SE-2945), and the lobby's anchor names that unit
   merge         a station and a ship docked by connector (the ship moved in from 10 m): one unit, the other row ends
   delete        an admin grid delete of a unit's last grid ends the row; a later save is answered 410
   resting       a small ship resting unlocked on a static pad in a gravity generator's field: one unit with the pad;
@@ -482,15 +482,21 @@ def case_lobby(bench, case: Case) -> None:
     holder = N1 if state(bench, [grid], N1)[grid]["exists"] else N2
     entry = state(bench, [grid], holder)[grid]
     case.record("station", {"node": holder, "entry": entry})
-    # The lobby station is the one grid that stays a partition's: its anchor save and readiness are the partition's
-    # (GhostGrids.AddOutsideUnits). Before the exemption it became a unit and the operation never turned ready.
+    # SE-2945: the lobby station is a unit like every new grid (lobbyUnit=v1); until then the node added it outside the
+    # units (GhostGrids.AddOutsideUnits) and with partitions off it was in nothing.
     case.check(
-        f"the station stays in its partition on {holder}, no unit",
+        f"the station is a unit of its own on {holder}, in no partition",
         entry["exists"]
-        and entry["unit"] == 0
-        and entry["partition"] != 0
-        and grid not in rows(bench),
+        and entry["unit"] == grid
+        and entry["partition"] == 0
+        and grid in rows(bench),
         json.dumps(entry),
+    )
+    anchor = (lobby or {}).get("anchor") or {}
+    case.check(
+        "the lobby's anchor names the unit, partition 0",
+        anchor.get("unit") == grid and anchor.get("partition") == 0,
+        json.dumps(anchor),
     )
 
 

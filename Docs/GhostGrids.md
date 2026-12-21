@@ -562,8 +562,8 @@ apply took 17, 51 and 29 seconds; to-units peaked at 3.7 GB and `registry.db` gr
 
 With `unit.lifecycle` on (SE-2939) a node gives every grid that appears on it a unit, whatever made the grid: built,
 pasted, a projection welded, split off, an NPC or encounter spawn, a drop container, a respawn pod, a ship taken from
-storage. The lobby station is the exception: it stays its partition's grid, because the lobby's anchor save
-and readiness are the partition's. `Models/GhostFlip/UnitLifecycle.tla` checks the rules below (README, "UnitLifecycle").
+storage, a lobby station made from a blueprint (SE-2945, [Lobby](Gateway/Lobby.md)). `Models/GhostFlip/UnitLifecycle.tla`
+checks the rules below (README, "UnitLifecycle").
 
 1. A grid added to the scene that is no ghost, no unit's grid and no partition's member is marked new. No partition
    counts it from then on. Grids a node builds from a unit's copy (resume, flip start, thaw) are not new.
@@ -653,8 +653,9 @@ world converted to unit format 2 starts with it `false` (see "Converting a world
 - The Gateway's automatic pass (balancer, split and merge, offline loads) stops. A unit control loop runs every second
   instead (`DirectGateway.UnitControl.cs`): scale-in, placement, then the region tier.
 
-So the log of a units-only run has no `PARTITIONS OFF` line; any one of them is a defect. The lobby station is still a
-partition grid: one created with partitions off stays pending.
+So the log of a units-only run has no `PARTITIONS OFF` line; any one of them is a defect. The lobby station is a unit
+too (SE-2945): a created one gets its unit from the unit pass, and a grid outside the units that a lobby request finds
+is handed to the unit pass as a new grid.
 
 ### Drains
 
@@ -845,8 +846,6 @@ The last three have no option yet: they belong to the placement that asks for fl
 - A logged-off body alone is not in the world of a node that restarts: it comes back from its save when its player
   joins.
 - Loose entities stay on the node in a flip; the target's unit pass adopts what is near it there.
-- A ship docked to the lobby station pulls the station into its unit, and the lobby's anchor checks then wait for a
-  partition that no longer holds it. Lobby anchors on units are future work.
 - Characters, floating objects and voxels are never ghosted.
 - Offline units keep their whole state in the Registry's store as base64; the converter's dry run
   ([SE-2883](https://tasks.cometworks.se/tasks/SE-2883)) measures what that costs for a live world.
