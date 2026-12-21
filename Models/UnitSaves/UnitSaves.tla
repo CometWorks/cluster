@@ -22,8 +22,12 @@ CONSTANTS
                      \* next flush (SE-2893).
     FinalSaves,      \* TRUE: a clean stop completes only once the owner's final save of the
                      \* unit is in the Registry. FALSE: the stop ignores units.
-    CloseAtFinal     \* TRUE: the owner closes the unit's grids when it takes the final state.
+    CloseAtFinal,    \* TRUE: the owner closes the unit's grids when it takes the final state.
                      \* FALSE: it simulates on until it exits.
+    MaxReturns,      \* SE-2943: grants out of the owner whose target is lost while the stop drains:
+                     \* the Registry gives the unit back to the owner at a new unit epoch
+    ResendAtNewEpoch \* TRUE: the owner sends its final state again at the new epoch.
+                     \* FALSE: a final save once answered is never sent again.
 
 VARIABLES
     state,      \* the version the owner simulates
@@ -44,10 +48,17 @@ VARIABLES
     linkUp,     \* the link between the region host and the main host
     phase,      \* "run", "stopping", "down"
     manifest,   \* the clean-shutdown manifest's version of the unit, 0 for none
+    uepoch,     \* the unit row's epoch (the owner learns it at once)
+    sentEpoch,  \* the unit epoch the owner last sent its final state at, 0 for none
+    memEpoch,   \* the row's epoch when the Registry received regMem (UnitSave.Epoch)
+    diskEpoch,
     cnt         \* budgets used
 
 vars == << state, sim, believed, inflight, final, waiting, waitFinal, regMem, memFinal,
-           regDisk, diskFinal, acked, finalAcked, closed, linkUp, phase, manifest, cnt >>
+           regDisk, diskFinal, acked, finalAcked, closed, linkUp, phase, manifest, uepoch, sentEpoch,
+           memEpoch, diskEpoch, cnt >>
+
+ev == << uepoch, sentEpoch, memEpoch, diskEpoch >>
 
 Max(a, b) == IF a >= b THEN a ELSE b
 
@@ -68,7 +79,8 @@ Init ==
     /\ inflight = 0 /\ final = FALSE /\ waiting = 0 /\ waitFinal = FALSE
     /\ regMem = 1 /\ memFinal = FALSE /\ regDisk = 1 /\ diskFinal = FALSE
     /\ acked = 1 /\ finalAcked = FALSE /\ closed = FALSE /\ linkUp = TRUE /\ phase = "run" /\ manifest = 0
-    /\ cnt = [crash |-> 0, loss |-> 0, cut |-> 0]
+    /\ uepoch = 1 /\ sentEpoch = 0 /\ memEpoch = 1 /\ diskEpoch = 1
+    /\ cnt = [crash |-> 0, loss |-> 0, cut |-> 0, ret |-> 0]
 
 \* The world simulates the unit until its owner closed it for the final save.
 Tick ==
@@ -76,19 +88,28 @@ Tick ==
     /\ state' = state + 1
     /\ UNCHANGED << sim, believed, inflight, final, waiting, waitFinal, regMem, memFinal,
                     regDisk, diskFinal, acked, finalAcked, closed, linkUp, phase, manifest, cnt >>
+    /\ UNCHANGED ev
 
 \* TickUnitSaves saves a unit that changed since its last answered save. A Closed node takes the final
 \* state of every unit it simulates, closes its grids and sends that state until it is answered
-\* (GhostGrids.Final.cs).
+\* (GhostGrids.Final.cs). SE-2943: with ResendAtNewEpoch it sends an answered final state again, once
+\* nothing is on its way, when the unit's epoch moved on since (FinalUnitStep.Decide's Resend).
+\* The node sends one save of a unit at a time and waits for its answer (GhostGrids.Saving, and the
+\* final save's Writing): a save the Registry holds for the group commit is still on its way.
 Send ==
-    /\ sim # "none" /\ inflight = 0 /\ Reach
+    /\ sim # "none" /\ inflight = 0 /\ waiting = 0 /\ Reach
     /\ \/ state > believed
        \/ FinalSaves /\ phase = "stopping" /\ ~finalAcked
+       \/ FinalSaves /\ phase = "stopping" /\ ResendAtNewEpoch /\ sentEpoch # uepoch
     /\ inflight' = state
     /\ final' = (FinalSaves /\ phase = "stopping")
+    /\ sentEpoch' = IF FinalSaves /\ phase = "stopping" THEN uepoch ELSE sentEpoch
+    \* A resend counts as not answered until it is (Done = 0): a failed one goes again.
+    /\ finalAcked' = IF FinalSaves /\ phase = "stopping" /\ sentEpoch # uepoch THEN FALSE ELSE finalAcked
     /\ closed' = (closed \/ (CloseAtFinal /\ FinalSaves /\ phase = "stopping"))
     /\ UNCHANGED << state, sim, believed, waiting, waitFinal, regMem, memFinal, regDisk,
-                    diskFinal, acked, finalAcked, linkUp, phase, manifest, cnt >>
+                    diskFinal, acked, linkUp, phase, manifest, cnt >>
+    /\ UNCHANGED << uepoch, memEpoch, diskEpoch >>
 
 Answer(v, isFinal) ==
     /\ believed' = Max(believed, v)
@@ -100,6 +121,8 @@ Receive ==
     /\ inflight # 0 /\ Reach /\ waiting = 0
     /\ regMem' = Max(regMem, inflight)
     /\ memFinal' = IF inflight >= regMem THEN final ELSE memFinal
+    \* SaveUnit stores the row's epoch at the time it receives the save.
+    /\ memEpoch' = IF inflight >= regMem THEN uepoch ELSE memEpoch
     /\ inflight' = 0 /\ final' = FALSE
     /\ IF AckAfterCommit
           THEN /\ waiting' = inflight /\ waitFinal' = final
@@ -107,23 +130,25 @@ Receive ==
           ELSE /\ Answer(inflight, final)
                /\ UNCHANGED << waiting, waitFinal >>
     /\ UNCHANGED << state, sim, regDisk, diskFinal, closed, linkUp, phase, manifest, cnt >>
+    /\ UNCHANGED << uepoch, sentEpoch, diskEpoch >>
 
 \* A flush commits registry.db; the saves that waited for it are answered (CommitUnitSave).
 Flush ==
-    /\ regDisk' = regMem /\ diskFinal' = memFinal
+    /\ regDisk' = regMem /\ diskFinal' = memFinal /\ diskEpoch' = memEpoch
     /\ IF waiting # 0 /\ Reach
           THEN Answer(waiting, waitFinal) /\ waiting' = 0 /\ waitFinal' = FALSE
           ELSE UNCHANGED << believed, acked, finalAcked, waiting, waitFinal >>
     /\ UNCHANGED << state, sim, inflight, final, regMem, memFinal, closed, linkUp, phase, manifest, cnt >>
+    /\ UNCHANGED << uepoch, sentEpoch, memEpoch >>
 
 \* The Registry process dies and restarts on registry.db; open requests fail and are sent again.
 RegistryCrash ==
     /\ cnt.crash < MaxCrashes
-    /\ regMem' = regDisk /\ memFinal' = diskFinal
+    /\ regMem' = regDisk /\ memFinal' = diskFinal /\ memEpoch' = diskEpoch
     /\ inflight' = 0 /\ final' = FALSE /\ waiting' = 0 /\ waitFinal' = FALSE
     /\ cnt' = [cnt EXCEPT !.crash = @ + 1]
     /\ UNCHANGED << state, sim, believed, regDisk, diskFinal, acked, finalAcked, closed, linkUp,
-                    phase, manifest >>
+                    phase, manifest, uepoch, sentEpoch, diskEpoch >>
 
 \* The unit goes to a main-host node, which resumes from the Registry's save (ReconcileUnits,
 \* ReassignTarget). What the lost owner simulated since is rolled back, by design. The new owner
@@ -132,6 +157,7 @@ TakeOver ==
     /\ sim' = "main" /\ state' = regMem /\ believed' = 0
     /\ inflight' = 0 /\ final' = FALSE /\ waiting' = 0 /\ waitFinal' = FALSE
     /\ finalAcked' = FALSE /\ closed' = FALSE
+    /\ UNCHANGED ev
 
 NodeLoss ==
     /\ sim # "none" /\ phase = "run" /\ cnt.loss < MaxLosses
@@ -145,12 +171,14 @@ Cut ==
     /\ cnt' = [cnt EXCEPT !.cut = @ + 1]
     /\ UNCHANGED << state, sim, believed, inflight, final, waiting, waitFinal, regMem, memFinal,
                     regDisk, diskFinal, acked, finalAcked, closed, phase, manifest >>
+    /\ UNCHANGED ev
 
 \* The link is back inside the window: nothing was lost.
 Return ==
     /\ ~linkUp /\ linkUp' = TRUE
     /\ UNCHANGED << state, sim, believed, inflight, final, waiting, waitFinal, regMem, memFinal,
                     regDisk, diskFinal, acked, finalAcked, closed, phase, manifest, cnt >>
+    /\ UNCHANGED ev
 
 \* The window runs out: the region node is declared dead and a main-host node takes the unit.
 Expire ==
@@ -164,22 +192,40 @@ Stop ==
     /\ memFinal' = FALSE
     /\ UNCHANGED << state, sim, believed, inflight, final, waiting, waitFinal, regMem, regDisk,
                     diskFinal, acked, finalAcked, closed, linkUp, manifest, cnt >>
+    /\ UNCHANGED ev
 
-\* CompleteShutdown: with FinalSaves it waits for the final save (dirty "unit:N" otherwise),
-\* commits, and records the manifest. The owner then exits.
+\* CompleteShutdown: with FinalSaves it waits for the final save at the row's epoch (dirty "unit:N"
+\* otherwise; the owner's Empty report is refused until then, UnitsHoldingEmpty), commits, and records
+\* the manifest. The owner then exits.
 Complete ==
     /\ phase = "stopping"
-    /\ FinalSaves => memFinal
+    /\ FinalSaves => (memFinal /\ memEpoch = uepoch)
     /\ phase' = "down" /\ sim' = "none"
-    /\ regDisk' = regMem /\ diskFinal' = memFinal /\ manifest' = regMem
+    /\ regDisk' = regMem /\ diskFinal' = memFinal /\ manifest' = regMem /\ diskEpoch' = memEpoch
     /\ UNCHANGED << state, believed, inflight, final, waiting, waitFinal, regMem, memFinal,
                     acked, finalAcked, closed, linkUp, cnt >>
+    /\ UNCHANGED << uepoch, sentEpoch, memEpoch >>
+
+\* SE-2943: the unit was in a grant out of its owner when the stop began, and the grant's target is
+\* lost (ReconcileUnits): the row goes back to the owner at a new epoch. No node simulated the unit
+\* since, so the owner's state is still the unit's state.
+GrantLost ==
+    /\ phase = "stopping" /\ sim # "none" /\ cnt.ret < MaxReturns
+    /\ uepoch' = uepoch + 1
+    /\ cnt' = [cnt EXCEPT !.ret = @ + 1]
+    /\ UNCHANGED << state, sim, believed, inflight, final, waiting, waitFinal, regMem, memFinal,
+                    regDisk, diskFinal, acked, finalAcked, closed, linkUp, phase, manifest >>
+    /\ UNCHANGED << sentEpoch, memEpoch, diskEpoch >>
 
 Next ==
     \/ Tick \/ Send \/ Receive \/ Flush \/ RegistryCrash
-    \/ NodeLoss \/ Cut \/ Return \/ Expire \/ Stop \/ Complete
+    \/ NodeLoss \/ Cut \/ Return \/ Expire \/ Stop \/ Complete \/ GrantLost
 
 Spec == Init /\ [][Next]_vars
+
+\* For StopCompletes: the owner keeps sending, the Registry keeps receiving and committing, and the
+\* stop completes once it may.
+FairSpec == Spec /\ WF_vars(Send) /\ WF_vars(Receive) /\ WF_vars(Flush) /\ WF_vars(Complete)
 
 -----------------------------------------------------------------------------
 \* No answered save is lost: the Registry (after any crash) and the unit's next owner hold at
@@ -189,4 +235,9 @@ NoAckedLoss == acked <= regMem /\ believed <= regMem
 
 \* A clean stop loses nothing: registry.db and the manifest hold the state the unit stopped in.
 CleanStopLosesNothing == phase = "down" => (regDisk = state /\ manifest = state)
+
+\* SE-2943: a stop completes clean, also when a grant out of the owner lost its target meanwhile. Before
+\* the fix the owner's final state, answered at the old epoch, was never sent again: the Registry
+\* refused its Empty report until the drain deadline killed it, and the stop ended dirty.
+StopCompletes == (phase = "stopping") ~> (phase = "down")
 =============================================================================

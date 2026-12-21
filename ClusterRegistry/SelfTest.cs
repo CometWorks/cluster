@@ -481,6 +481,7 @@ internal static partial class SelfTest
         ("unit-save-link-loss", TestUnitSaveLinkLoss),
         ("unit-save-clean-stop", TestUnitSaveCleanStop),
         ("unit-empty-holds", TestUnitEmptyHolds),
+        ("unit-grant-lost-closed", TestUnitGrantLostClosed), // SE-2943
         ("unit-save-copies", TestUnitSaveCopies),
         ("unit-save-import-regroup", TestUnitSaveImportRegroup),
         ("unit-save-backup-restore", TestUnitSaveBackupRestore),
