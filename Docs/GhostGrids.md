@@ -699,7 +699,10 @@ warning sums the nodes' `unitsLoadUs`. Self-tests: `roll-gate-units`, `capacity-
 
 A planned WA or Gateway swap pauses the world (`Gateway/Maintenance.md`). The pause waits for every node that owns or
 is granted a unit or holds a living body, and for the WA; a node with none of them is not waited for, and it gets no
-unit (no grant, load or lost owner's unit) until it acknowledges. While a node is held:
+unit (no grant or load) until it acknowledges. A lost owner's unit goes to no node while the pause holds: the unit rows
+stay as the held nodes simulate them, so the swap hands over, and a backup takes, rows that match the world. The first
+lease sweep after the pause gives it on. A grant whose target is lost still goes back to its owner. While a node is
+held:
 
 - Its game thread runs no frame, so nothing simulates, no unit save, regroup, park or flip step starts, and no body
   is sampled for a save.

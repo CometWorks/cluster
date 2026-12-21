@@ -9,8 +9,8 @@ internal static partial class SelfTest
     /// <summary>
     /// SE-2943: the maintenance pause on units. With partitions off no node owns a partition, so the barrier skipped every
     /// regular node and a swap went ahead while the nodes still simulated and saved units. Now it waits for a unit's
-    /// owner, a grant's target and a node holding a living body; a lost owner's unit goes to no node the pause does not
-    /// wait for; a node acknowledges only once its writes and its held reports reached the Registry; and the Gateway
+    /// owner, a grant's target and a node holding a living body; a lost owner's unit goes to no node while the pause
+    /// holds, and after it as usual; a node acknowledges only once its writes and its held reports reached the Registry; and the Gateway
     /// starts no body move while the pause holds.
     /// </summary>
     private static void TestMaintenancePauseUnits()
@@ -90,19 +90,24 @@ internal static partial class SelfTest
                 "no grant to a node the pause does not wait for"
             );
 
-            // The owner is lost during the pause. Its unit goes to a node the pause waits for, never to "idle", which
-            // has not acknowledged (it would come first by name among the nodes without units).
+            // The owner is lost during the pause. Its unit goes to no node while the pause holds, not even to one that
+            // acknowledged: the rows stay as the held nodes simulate them.
             silent.Add(owner.Node);
             Elapse(ref now, TimeSpan.FromSeconds(11), () => Beats("pause", wa, target, walker));
             registry.ExpireLeases();
-            string? next = registry.UnitOwner(9101)!.Owner.Node;
+            UnitRow waiting = registry.UnitOwner(9101)!;
             Check(
-                next != idle.Node && next is "target" or "walker",
-                $"the lost owner's unit goes to an acknowledged node, not {next}"
+                waiting.Owner == new UnitNode(owner.Node, owner.Epoch),
+                $"the lost owner's unit is not reassigned during the pause, it went to {waiting.Owner.Node}"
             );
             registry.SetMaintenance(null);
             Elapse(ref now, TimeSpan.FromSeconds(1), () => Beats(null));
             registry.ExpireLeases();
+            string? next = registry.UnitOwner(9101)!.Owner.Node;
+            Check(
+                next is "target" or "walker" or "idle",
+                $"after the pause the first sweep gives it on, not {next}"
+            );
 
             // The node side: the pause is acknowledged only once no Registry write is on its way and a heartbeat
             // with the held reports was answered.

@@ -879,16 +879,18 @@ internal sealed partial class GatewayRegistry
     /// copy of the unit's current save (it loads from a local file), then one on the lost owner's host, then the fewest
     /// units. A region with no live node left (its host was lost) hands its units to the rest of the cluster by the
     /// same order. Hot spares and retiring nodes are passed over while another node will do. During a maintenance pause
-    /// a node the pause does not wait for takes none (SE-2943, as ClaimRecoveries for partitions): it could start
-    /// simulating behind the barrier, or hold the pause for its world load. The unit waits for the next sweep. Caller
-    /// holds _lock.
+    /// no node takes one (SE-2943, Models/Maintenance <c>Reassign</c>): the unit rows stay as the held nodes simulate
+    /// them, so the swap hands over, and a backup takes, rows that match the world. A node the pause does not wait for
+    /// could also start simulating behind the barrier, or hold the pause for its world load. The unit waits for the
+    /// first sweep after the pause, as placement does (UnitControlPass). Caller holds _lock.
     /// </summary>
     private UnitNode? ReassignTarget(UnitRow row)
     {
+        if (_maintenanceId != null)
+            return null;
         if (
             LiveUnitNode(row.Previous.Node) == row.Previous
             && !_state.Scale.Retiring.Contains(row.Previous.Node)
-            && !UncountedDuringPause(_state.Nodes[row.Previous.Node])
         )
             return row.Previous;
         string? region = UnitNodeRegion(row.Owner.Node);
@@ -898,11 +900,7 @@ internal sealed partial class GatewayRegistry
             .Units.Values.GroupBy(u => u.Owner.Node)
             .ToDictionary(g => g.Key, g => g.Count());
         return _state
-            .Nodes.Values.Where(x =>
-                x.Role == NodeRole.Regular
-                && x.State == NodeState.Active
-                && !UncountedDuringPause(x)
-            )
+            .Nodes.Values.Where(x => x.Role == NodeRole.Regular && x.State == NodeState.Active)
             .OrderBy(x => UnitNodeRegion(x.Node) == region ? 0 : 1)
             .ThenBy(x =>
                 _state.SpareNodes.Contains(x.Node) || _state.Scale.Retiring.Contains(x.Node) ? 1 : 0
