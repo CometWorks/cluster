@@ -8,16 +8,8 @@ using VRage.Network;
 
 namespace Shared.Patches;
 
-/// <summary>
-/// Invokes <see cref="ClusterReplicationDemand.Request"/> inside
-/// <c>MyReplicationServer.ReplicableRequest</c> when an add-request's GetReplicableByEntityId
-/// returned null - vanilla's silent no-op, but in a cluster the demand signal for summoning the
-/// entity's unit from its owning node. The ledger's migration option "a prefix re-doing the
-/// GetReplicableByEntityId lookup" is what this is: the prefix peeks the entity id, the add flag and
-/// the medical room id (set only by the respawn screen's spawn point preview) from the packet's bit
-/// stream, rewinds it, and repeats the lookup. Batch D owns only this
-/// call-out; the rest of the MyReplicationServer diff is batch F.
-/// </summary>
+/// <summary>Explicit requests for an absent grid or a remote station's ghost signal demand for the
+/// owning unit. Leave local requests and medical previews on their usual paths.</summary>
 [HarmonyPatch(typeof(MyReplicationServer), nameof(MyReplicationServer.ReplicableRequest))]
 public static class MyReplicationServerReplicableRequestPatch
 {
@@ -41,14 +33,17 @@ public static class MyReplicationServerReplicableRequestPatch
         long interacted = hasInteracted ? stream.ReadInt64() : 0;
         stream.SetBitPositionRead(position);
         // ClusterPlugin patch point: ClusterReplicationDemand.Request
-        // An add-request for an entity this node does not hold is vanilla's silent no-op; in a cluster it is
-        // the demand signal for summoning the entity's unit from its owning node.
+        bool ghost = add && !hasMedicalRoom && GhostGrids.IsGhostGrid(entityId);
         if (
             __instance.m_clientStates.ContainsKey(packet.Sender)
-            && (!add || __instance.m_callback.GetReplicableByEntityId(entityId) == null)
+            && (!add || ghost || __instance.m_callback.GetReplicableByEntityId(entityId) == null)
         )
-        {
             hook(packet.Sender, entityId, add, medicalRoom, interacted, flags);
+        // A ghost has a replicable but cannot accept control. Replay only on the simulated grid.
+        if (ghost)
+        {
+            packet.Return();
+            return false;
         }
         return true;
     }
