@@ -39,7 +39,8 @@ to-units`` (a dry run first, then the real one) and ``--convert-units apply``. C
   was online: its unit is left to the nodes' backfill). The lists are in registry.db before the cluster starts, so no
   backfill wrote them, and the started Registry serves them;
 - SE-2945, on units alone: a lobby station made from a blueprint is placed alone in a unit of its own and confirmed,
-  then moved to another site and confirmed again, in the same unit, with no partition in the logs.
+  then moved to another site and confirmed again, in the same unit, with no partition in the logs; a node's admin-menu
+  self-test section passes.
 
 Prints a line per check and PASS or FAIL.
 """
@@ -863,6 +864,16 @@ def scenario(bench) -> None:
         "the station runs on node-2",
     )
     bench.check("simulated again", later > resumed, f"{resumed} -> {later}")
+    # SE-2945's admin menu rules on a node of the converted world (Shared/Cluster/ClusterSelfTest.AdminMenu.cs).
+    try:
+        selftest = node(bench, N1, "/self-test?section=admin-menu")
+    except Exception as failure:  # a failing section answers an error
+        selftest = {"error": str(failure)[:600]}
+    bench.check(
+        "node self-test admin-menu",
+        selftest.get("ok") is True and selftest.get("ran") == ["admin-menu"],
+        json.dumps(selftest)[:600],
+    )
     lobby_units_only(bench)
     # SE-2943: a node refuses a partition with partitions off; the world's leftover catalog seed is skipped. And no
     # join goes looking for a partition a character home named.
