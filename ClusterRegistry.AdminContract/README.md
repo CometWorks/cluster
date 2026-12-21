@@ -66,7 +66,7 @@ optional `ClusterCounts.Units`, `OperatorNode.Units`, `PartitionAtPosition.Unit`
 `lobbyUnit=v1` adds `LobbyAnchor.Unit`, the unit that holds a dedicated lobby station. See `Docs/Gateway/AdminAPI.md`
 "Units" and `Docs/Gateway/Lobby.md`.
 
-SE-2946 deletes the partition code: the cluster runs on units only. The offline partition DTOs
+Package `0.22.0` (SE-2946) deletes the partition code: the cluster runs on units only. The offline partition DTOs
 (`OfflinePartitionCatalog`, `OfflinePartitionSummary`, `OfflinePartitionDetails`, `OfflinePrediction`, the cache and
 compensation result types) and the capability `offlinePartitions=v1` are gone with their routes; `OfflineContract.cs`
 keeps `OfflineGroupSummary` and `OfflineObservation` for `PartitionSummary.ProfileGroups`. The types and fields that
@@ -77,3 +77,8 @@ older consumers such as Quasar still read keep their shape and answer empty valu
   `SnapshotSummary.Partitions`, `OperatorNode.Partitions` and `NodeHistoryEntry.PartitionsAtStop` are always 0;
 - `RecoveryReadiness.MaxPartitionSaveAgeSeconds` is null and `RecoveryReadiness.PartitionSaves` is empty;
 - `ClientSummary.Partition` and `PartitionAtPosition.Partition` are 0 or null.
+
+Removing public types breaks the build of a consumer that still names them, so the package version moves from
+`0.21.0` to `0.22.0`. The HTTP wire stays at protocol version 1: the removed routes and fields were behind the
+`offlinePartitions=v1` capability, which a Gateway no longer advertises, and a consumer that checks capabilities
+before it calls a route (the rule since package `0.9.0`) sees no change on the wire.

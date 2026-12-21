@@ -242,8 +242,8 @@ public sealed record AdminConfigUpdate(long ExpectedRevision, AdminSlotSpec[] Sl
 
 /// <summary>
 /// One connected player session as the operator sees it: identity, admission state, and
-/// the authoritative route (node/partition) when the Registry knows it. The cluster is
-/// one server - node placement is informational, not a management handle.
+/// the node that serves it when the Registry knows it. The cluster is one server - node
+/// placement is informational, not a management handle.
 /// </summary>
 public sealed record ClientSummary(
     ulong ClientId,
@@ -495,15 +495,14 @@ public sealed record PartitionSummary(
     bool Lobby = false
 );
 
-/// <summary>partitionAt=v1: <c>GET /admin/v1/partitions/at?x=&amp;y=&amp;z=</c>, the partition whose neighbourhood holds
-/// a world position. <c>Covered</c>: the position is within <c>Envelope</c> metres of one of the partition's member
-/// spheres (D + m with a row in the report pass, D otherwise). Otherwise <c>Partition</c> is the nearest one, or null.
-/// <c>Distance</c> is metres from the position to the envelope's edge, negative inside. <c>Node</c> is the node that
-/// reported the partition (for one the pass does not list, its owner when that node reported), null otherwise.
-/// <c>Complete</c> false: a live partition has no known position (<c>Reason</c> names it), so an uncovered answer does not
-/// prove the space empty. <c>Partial</c>: why the newest pass was partial, while the answer comes from an older complete
-/// one; null when the newest pass was complete. <c>Unit</c> (units=v1): the unit found there, once the lookup counts
-/// units as occupants; <c>Partition</c> is then null. See Docs/Gateway/AdminAPI.md "Partition at a position".</summary>
+/// <summary>partitionAt=v1: <c>GET /admin/v1/partitions/at?x=&amp;y=&amp;z=</c>, the unit whose neighborhood holds a
+/// world position (the route and the type keep their partition names for older consumers). <c>Covered</c>: the position
+/// is within <c>Envelope</c> meters (the sync distance D) of one of the unit's spheres. Otherwise <c>Unit</c> is the
+/// nearest unit, or null when there is none. <c>Distance</c> is meters from the position to the envelope's edge,
+/// negative inside. <c>Node</c> is the unit's owner, null while it is offline. <c>Complete</c> false: a unit has no
+/// known position yet (<c>Reason</c> names it), so an uncovered answer does not prove the space empty.
+/// <c>Offline</c>: the unit found is parked. <c>Partition</c> and <c>Partial</c> are always null since SE-2946.
+/// See Docs/Gateway/AdminAPI.md "Partition at a position".</summary>
 public sealed record PartitionAtPosition(
     bool Covered,
     ulong? Partition,
@@ -515,7 +514,7 @@ public sealed record PartitionAtPosition(
     bool Complete,
     string? Reason,
     string? Partial,
-    // Left out while null, so the answer keeps its 0.19.0 shape until the lookup counts units.
+    // Left out while null: no unit at all.
     [property: System.Text.Json.Serialization.JsonIgnore(
         Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
     )] long? Unit = null
