@@ -2,7 +2,7 @@
 
 ``P2-VOX-SERVE-GATE``: WA + node-1 + node-2, no client. The WA dispatches an asteroid, node-1 writes ``SE2326_PASSES``
 passes over its 32^3 cubes, and node-2 is then replaced by a fresh node on an empty data root, which has to load the
-asteroid and replay the whole journal. ``CLUSTER_VOXEL_CATCHUP_SECONDS`` is lowered to 2 s for the run, so the replay
+asteroid and replay the whole journal. ``CLUSTER_VOXEL_CATCHUP_SECONDS`` is lowered to 1 s for the run, so the replay
 outlasts it the way a long journal outlasts the default 120 s on a live cluster.
 
 Before SE-2326 the wait was a fixed deadline, and a node that had not loaded the asteroid yet saw no storage and called
@@ -30,9 +30,9 @@ ORIGIN = 2_000_000
 RADIUS = 200
 CUBE = 32
 STEP = 40
-PASSES = int(os.environ.get("SE2326_PASSES", "40"))
+PASSES = int(os.environ.get("SE2326_PASSES", "80"))
 WRITERS = 4
-CATCHUP_S = 2
+CATCHUP_S = 1
 BEHIND = 64
 
 

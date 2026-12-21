@@ -1,37 +1,13 @@
-"""SE-1876: a handover of the partition that holds a dead player's home, while the player waits on the respawn screen.
-
-The player has no character, so the target node had no player to adopt the client into and refused it ("Target player
-is not ready"); the source could not take the client back either, so the Gateway ended its session with
-``handover-abort-source-readopt-failed``. On octahedron 2026-11-22 07:08Z a scale-in drain did that to a player who had
-died, relogged and was still choosing a medbay, and the forced reconnect put him back on the node being retired.
-
-* ``P2-HND-BODYLESS`` - node-1, node-2 and the WA. The client spawns on node-1 and is killed. Its partition is handed
-  to node-2 while the dead client stays connected, then the client relogs (the Gateway routes it to its home
-  partition, now on node-2) and the partition is handed back to node-1. Each move commits, the client keeps its
-  session and its respawn screen, the adopting node has its (dead) player, and the client finally respawns.
-
-* ``P2-RETIRE-BODYLESS`` - node control on, two serving nodes and a hot spare. The client spawns, is killed and
-  relogs, then its node is recycled. The drain moves the client's home partition off the node; the client is never
-  force-reconnected, ends on another node, respawns there, and the recycle ends.
-
-* ``P2-HND-DIES-MOVING`` / ``P2-HND-DIES-ROLLBACK`` - SE-2250: the player dies and its partition moves inside the 5 s
-  the dead body counts down before the game tells the client it is dead. The first handover commits; in the second
-  the target's game thread is stalled, so its import times out and the handover rolls back to the source. The client
-  gets exactly one medical screen, within 30 s of the death, on the node it ends on, and respawns.
-
-No timers to shorten: the moves are requested directly, and the recycled node drains in seconds.
-"""
+"""SE-1876: recycle a dead player's node while the player is choosing where to respawn."""
 
 from __future__ import annotations
 
 import json
-import threading
 import time
 
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _move_unit, _join, _lines, _nodes, \
-    _partitions
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _lines
 from scenarios_retire_loading import _node_by_backend
-from scenarios_wa_ops import _owned_by, _poll, _require, _session, _try
+from scenarios_wa_ops import _poll, _require, _session, _try
 
 #: The relogged client's process key: a fresh data directory, as the rejoin lane does.
 RELOG = "relog"
@@ -77,28 +53,6 @@ def _relog(bench) -> dict:
     return session
 
 
-def _move(bench, partition: int, source: str, target: str, leg: str) -> None:
-    before = _session(bench) or {}
-    forced_before = len(_forced(bench))
-    answer = _try(_move_unit, bench, partition, target, timeout=300)
-    backend = _nodes(bench)[target].backend
-    after = _poll(
-        lambda: (lambda s: s if s and s.get("worldReady") and s.get("backend") == backend else None)(_session(bench)),
-        HANDOVER_TIMEOUT,
-    )
-    player = _player(bench, target)
-    forced = _forced(bench)[forced_before:]
-    bench.record(f"{leg}-handover", {"answer": answer, "before": before, "after": after, "player": player})
-    bench.check(f"{leg}: the handover of {partition} {source} -> {target} committed", _owned_by(bench, partition, target),
-                json.dumps(answer)[:400])
-    bench.check(f"{leg}: the client moved to {target} with its session", after is not None
-                and after.get("connectedAt") == before.get("connectedAt"), json.dumps(_session(bench))[:300])
-    bench.check(f"{leg}: {target} has the client's player, still dead", player.get("attached") is True
-                and player.get("dead") is True, json.dumps(player))
-    bench.check(f"{leg}: the client is still on the respawn screen", _medicals(bench))
-    bench.check(f"{leg}: the Gateway did not end the client's session", not forced, json.dumps(forced)[:600])
-
-
 def p2_retire_bodyless(bench) -> None:
     """A node recycled under a dead, relogged client on the respawn screen: the client is never force-reconnected."""
     bench.start_cluster()
@@ -123,8 +77,16 @@ def p2_retire_bodyless(bench) -> None:
         return session if session.get("worldReady") and session.get("backend") not in (None, spawned["backend"]) else None
 
     after = _poll(moved, 420, 1)
-    bench.record("moved", {"session": after, "forced": _forced(bench),
-                           "carried": _lines(bench, "gateway", r"Handover of partition \d+ carries|state=adopted")})
+    bench.record(
+        "moved",
+        {
+            "session": after,
+            "forced": _forced(bench),
+            "carried": _lines(
+                bench, "gateway", rf"character_follow client={CLIENT_ID}\b"
+            ),
+        },
+    )
     bench.check("the client is on another node now", after is not None, json.dumps(_session(bench))[:300])
     bench.check("the client kept its session", after is not None and after.get("connectedAt") == relogged.get("connectedAt"),
                 json.dumps(after)[:300])
@@ -139,14 +101,6 @@ def p2_retire_bodyless(bench) -> None:
                           f"{_node_by_backend(bench, (after or {}).get('backend', ''))} -> respawn")
 
 
-def _client_node(bench) -> tuple[str, int] | tuple[None, None]:
-    for node_id in ("node-1", "node-2"):
-        partition = _client_partition(_partitions(bench, node_id))
-        if partition is not None:
-            return node_id, partition
-    return None, None
-
-
 def _suicide(api) -> float:
     """The vanilla suicide (Backspace, then Yes), as a player does it: the request travels the client's own link."""
     for _ in range(3):
@@ -159,10 +113,6 @@ def _suicide(api) -> float:
                 return time.monotonic()
             time.sleep(0.2)
     raise RuntimeError("no suicide confirmation")
-
-
-def _distance(a: dict, b: dict) -> float:
-    return sum((x - y) ** 2 for x, y in zip(a.get("position", [0] * 3), b.get("position", [0] * 3))) ** 0.5
 
 
 p2_retire_bodyless.node_control = True

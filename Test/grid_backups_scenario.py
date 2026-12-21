@@ -167,7 +167,7 @@ def run(bench) -> None:
         done.set()
     bench.record("serving", serving)
     # Far grids would go offline at once
-    cluster.handover_config({"offline.enabled": "false"})
+    cluster.handover_config({"unit.idleSeconds": "3600"})
 
     def spawn(node: str, x: float) -> int:
         reply = cluster.node(
@@ -251,12 +251,17 @@ def run(bench) -> None:
     _wait_exit(bench, "node-2")
     # Log stamps are this host's local time
     released = {}
-    for line in _lines(bench, "node-2", r"drain released partition [0-9]+ "):
-        match = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+): .*drain released partition (\d+) ", line)
+    for line in _lines(bench, "node-2", r"unit [0-9]+ sim -> stopped at epoch "):
+        match = re.search(
+            r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+): .*unit (\d+) sim -> stopped at epoch ",
+            line,
+        )
         if match is None:
             continue  # the same line without a stamp, from the process' console log
         stamp, partition = match.groups()
-        released[int(partition)] = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S.%f").timestamp()
+        stopped = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S.%f").timestamp()
+        if stopped >= t2:
+            released[int(partition)] = stopped
     wait_until(lambda: of(backups(bench), a, "node-1", after=t2) and of(backups(bench), b, "node-1", after=t2),
                SETTLE + 120, "node-1 backing up both grids again")  # fmt: skip
     found = backups(bench)
@@ -265,7 +270,7 @@ def run(bench) -> None:
         out = released.get(partitions[name])
         late = of(found, grid, "node-2", after=(out or t2))
         bench.check(f"drain: node-2 backed {name} up no more once the drain released its partition",
-                    out is not None and not late, f"released {out and out - t2:.1f} s after the close, {len(late)} later")  # fmt: skip
+                    out is not None and not late, f"released {out}, close {t2}, {len(late)} later")  # fmt: skip
         back = of(found, grid, "node-1", after=t2)
         bench.check(
             f"drain: node-1 backed {name} up {SETTLE} s after the drain released it or later",

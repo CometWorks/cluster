@@ -30,11 +30,11 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -43,7 +43,7 @@ TEST_DIR = Path(__file__).resolve().parent
 sys.path[:0] = [str(TEST_DIR), str(TEST_DIR.parent / "Cli")]
 
 import bench as bench_module  # noqa: E402  (loads host.env, sets MAGNETAR_HOME)
-from cluster import ClusterError, wait_until  # noqa: E402
+from cluster import ClusterError, ClusterHttpError, wait_until  # noqa: E402
 from scenarios_core import (
     CLIENT_ID,
     _lines,
@@ -102,13 +102,6 @@ def build() -> Path:
     return folder
 
 
-def _try(call, default=None):
-    try:
-        return call()
-    except Exception:  # noqa: BLE001 -- a process that is not up or a client that is gone is an answer
-        return default
-
-
 def run(bench) -> None:
     cluster = bench.cluster
     cluster.kill()
@@ -130,35 +123,30 @@ def run(bench) -> None:
         bench.wait_spawned(CLIENT_ID)
         return api
 
+    active = SOURCE
+
     def members() -> dict[int, tuple[str, int, str]]:
         """entity id -> (node, partition, name) of every member a node reports"""
-        return {int(m["id"]): (node, int(row["id"]), m.get("name") or "")
-                for node in NODES for row in _try(lambda: _partitions(bench, node), [])
+        return {int(m["id"]): (active, int(row["id"]), m.get("name") or "")
+                for row in _partitions(bench, active)
                 for m in row.get("members") or []}  # fmt: skip
 
     def offline():
         return _offline_grids(bench)
 
-    def hud(api) -> set:
-        return {(m.get("sender"), m.get("text"), m.get("timestamp")) for m in api.get_chat_messages().get("hud") or []}
-
-    def hangar(api, args: str) -> str:
-        before = hud(api)
-        api.send_chat(f"!hangar {args}")
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            found = [t for _, t, _ in hud(api) - before if t and not t.startswith("!hangar")]
-            if found:
-                return "\n".join(found)
-            time.sleep(0.5)
-        raise ClusterError(f"No reply to !hangar {args}")
+    def entries(name: str) -> list[Path]:
+        """Headless clients have no chat HUD. Verify the player's stored grid and its blob on disk."""
+        blobs = []
+        for path in (cluster.config.root / "shared" / "plugins").glob(
+            f"{PLUGIN_ID}*/Players/{CLIENT_ID}.xml"
+        ):
+            for entry in ET.parse(path).iterfind("Entries/HangarEntry"):
+                if entry.findtext("GridName") == name:
+                    blobs.append(path.parent.parent / entry.findtext("BlobPath"))
+        return blobs
 
     def stored(name: str) -> int:
-        """Entries of the player's Hangar that hold the grid"""
-        count = 0
-        for path in (cluster.config.root / "shared" / "plugins").glob(f"{PLUGIN_ID}*/Players/{CLIENT_ID}.xml"):
-            count += len(re.findall(rf"<GridName>{re.escape(name)}</GridName>", path.read_text(errors="replace")))
-        return count
+        return len(entries(name))
 
     def in_world(grid: int, name: str) -> dict:
         """Where the grid is: online by id or by name, and in which offline rows"""
@@ -196,7 +184,6 @@ def run(bench) -> None:
         spot = (FAR + index * SPOT_GAP, 0.0, 0.0)
         if case == "seated":
             api.character_teleport(*spot)
-        if case == "seated":
             # A ship with seats, and the player in one of them when the store closes it
             probe = cluster.node(SOURCE, f"/rich-test-spawn?kind=lounge&x={spot[0] + 30}&y=0&z=0", "POST")["grids"][0]
             cluster.node(SOURCE, f"/rich-test-act?grid={probe['grid']}&action=seat&target={character}", "POST")
@@ -229,7 +216,13 @@ def run(bench) -> None:
         )
 
         # -- store ---------------------------------------------------------------------------------
-        reply = hangar(api, f"save {grid}")  # by id: the SDK keeps only the first word of a name
+        _before = entries(name)
+        if _before:
+            raise ClusterError(f"{name} already in the Hangar: {_before}")
+        api.send_chat(f"!hangar save {grid}")
+        blobs = wait_until(
+            lambda: entries(name), 30, f"the Hangar to store {name}", interval=0.1
+        )
         if case == "dies":
             killed = cluster.node(SOURCE, f"/respawn-test-kill?userId={CLIENT_ID}", "POST")
             newest = unit_stamp(bench, partition)
@@ -243,14 +236,20 @@ def run(bench) -> None:
             gone = True
         except ClusterError:
             gone = False
-        bench.check(f"{case} store: the Hangar took the ship out of the world", "Saved" in reply and gone, reply)
-        bench.check(f"{case} store: the player's Hangar holds it once", stored(name) == 1, str(stored(name)))
+        bench.check(
+            f"{case} store: the Hangar took the ship out of the world", gone, name
+        )
+        bench.check(
+            f"{case} store: the player's Hangar holds it once",
+            stored(name) == 1 and blobs[0].stat().st_size > 0,
+            str(blobs),
+        )
         ships[case] = {
             "grid": grid,
             "name": name,
             "partition": partition,
             "rider": case != "remote",
-            "reply": reply,
+            "blobs": [str(path) for path in blobs],
         }
     bench.record("ships", ships)
     partitions = [ship["partition"] for ship in ships.values()]
@@ -268,23 +267,31 @@ def run(bench) -> None:
     bench.record("close", cluster.post(
         f"/registry/nodes/close?node={SOURCE}&epoch={_epoch(bench, SOURCE)}&forceAfterSeconds=0"))  # fmt: skip
     _wait_exit(bench, SOURCE)
+    active = TARGET
     watch("absorbed", partitions, SETTLE)
 
     # -- remade ------------------------------------------------------------------------------------
-    api = join()
-    for asleep in offline():
-        bench.record(f"wake-{asleep}", _try(lambda: cluster.post(
-            f"/registry/units/load?unit={asleep}&node={TARGET}"), "refused"))  # fmt: skip
+    join()
+    bench.record("config-wake", cluster.handover_config({"unit.idleSeconds": "3600"}))
+    waking = set(offline())
+    for asleep in waking:
+        try:
+            row = cluster.post(f"/registry/units/load?unit={asleep}&node={TARGET}")
+        except ClusterHttpError as error:
+            if error.status != 409 or asleep in offline():
+                raise
+            row = {"alreadyAwake": True}
+        bench.record(f"wake-{asleep}", row)
 
-    def anything_back():
-        found = {case: in_world(ship["grid"], ship["name"]) for case, ship in ships.items()}
-        return found if any(w["online"] or w["offline"] for w in found.values()) else None
+    if waking:
 
-    try:
-        wait_until(anything_back, SETTLE, "a stored ship back in the world")
-    except ClusterError:
-        pass
-    watch("remade", partitions, 5)
+        def all_awake():
+            roles = bench.node_units(TARGET)
+            return all(roles.get(unit, {}).get("role") == "sim" for unit in waking)
+
+        wait_until(all_awake, 120, "all offline units simulated after the drain")
+
+    watch("remade", partitions, SETTLE)
     dupes = 0
     for case, ship in ships.items():
         world = in_world(ship["grid"], ship["name"])
@@ -299,7 +306,7 @@ def run(bench) -> None:
         bench.record(f"{case} result", {"world": world, "hangar": stored(ship["name"]), "log": logs[-80:]})
         print(f"  {case}: world={count} hangar={stored(ship['name'])}", flush=True)
         bench.check(f"{case} remade: the stored ship is in the Hangar only (world {count}, Hangar {stored(ship['name'])})",
-                    count == 0 and stored(ship["name"]) == 1, json.dumps(world)[:400])  # fmt: skip
+                    count == 0 and stored(ship["name"]) == 1 and entries(ship["name"])[0].stat().st_size > 0, json.dumps(world)[:400])  # fmt: skip
     bench.exercised(cases=CASES, dupes=dupes)
 
 

@@ -448,13 +448,6 @@ def p2_wa_04(bench) -> None:
         return _try(api.get_remote_control, block).get("found") is False
 
     _require(bench, "the client dropped the departed rc block after the transfer", bool(_poll(stale_gone, HANDOVER_TIMEOUT)))
-    _unpin(bench, rc_partition)
-
-    cross = _try(api.take_remote_control, grid, block, timeout=8)
-    bench.record("rc-control-cross-take", cross)
-    bench.check("the cross-node take sent the replication request", cross.get("replicationRequested") is True, json.dumps(cross))
-    bench.check("the cross-node take did not reach the departed grid without winning it through the pull",
-                cross.get("found") is False or cross.get("controlledByMe") is True, json.dumps(cross))
     def accepted_pulls():
         return len(
             _lines(
@@ -464,11 +457,27 @@ def p2_wa_04(bench) -> None:
             )
         )
 
+    # The preceding remote use already summoned the grid. Keep the fixture pinned until a new
+    # demand is observed so that the old summons alone cannot satisfy this leg.
+    accepted_before = accepted_pulls()
+    cross = _try(api.take_remote_control, grid, block, timeout=8)
+    bench.record("rc-control-cross-take", cross)
+    bench.check(
+        "the cross-node take sent the replication request",
+        cross.get("replicationRequested") is True,
+        json.dumps(cross),
+    )
+    bench.check(
+        "the cross-node take cannot reach the station while it is pinned elsewhere",
+        cross.get("found") is False and _owned_by(bench, rc_partition, "node-2"),
+        json.dumps(cross),
+    )
     _require(
         bench,
-        "node-1 summoned the remote station",
-        _poll(accepted_pulls, HANDOVER_TIMEOUT),
+        "node-1 requested a fresh remote pull",
+        _poll(lambda: accepted_pulls() > accepted_before, 30),
     )
+    _unpin(bench, rc_partition)
     bench.check(
         "the Gateway logged the pull demand",
         bool(
@@ -508,8 +517,16 @@ def p2_wa_04(bench) -> None:
     bench.record("rc-control-hud-signals", signals.get("last"))
     bench.check("the cross-node station is in the client HUD signal set", bool(seen), json.dumps(signals.get("last"))[:300])
 
-    _unpin(bench, rc_partition)
     accepted_before = accepted_pulls()
+    opening = _try(api.open_remote_terminal, grid, timeout=8)
+    bench.record("rc-terminal-demand", opening)
+    _require(
+        bench,
+        "the terminal requested a fresh pull while the station was away",
+        _poll(lambda: accepted_pulls() > accepted_before, 30),
+        json.dumps(opening),
+    )
+    _unpin(bench, rc_partition)
     terminal = {}
     for attempt in range(12):
         terminal = _try(api.open_remote_terminal, grid, timeout=10)
@@ -1214,67 +1231,84 @@ def p2_rec_01(bench) -> None:
 
 
 def p2_chr_04(bench) -> None:
-    """T-0169: a stale, uncontrolled copy of a character arriving at the node where a connected client
-    controls the live body is dropped, and the handover completes, instead of every attempt aborting
-    as a duplicate incarnation (w32 2026-09-17: Pilot-018's old copy, refused every ~3 min).
-
-    The client joins on node-1; the test seam captures its character's object builder; the client's
-    partition moves to node-2; the seam re-creates the captured body on node-1 (same entity id, no
-    owner) in a partition of its own; that partition is handed to node-2. One incarnation must remain:
-    the live one, still controlled, and node-1 must no longer hold the id."""
+    """A delayed copy of a character must not replace the controlled body at the destination."""
     _join(bench)
     bench.cluster.post("/automatic/pause")
-    entity = bench._server_character(CLIENT_ID)
-    _require(bench, "the server reports the client's character", entity is not None)
-    client_partition = _client_partition(_partitions(bench, "node-1"))
-    _require(bench, "node-1 reports the client partition", client_partition is not None)
-    bench.record("duplicate-capture", bench.cluster.node("node-1", f"/duplicate-test?entity={entity}&op=capture", "POST"))
+    identity = _client_identity(bench)
+    before = wait_until(
+        lambda: _character_rows(bench).get(CLIENT_ID), 60, "the player's body"
+    )
+    source, entity, unit = before["Node"], before["Character"], before["Carrier"]
+    _require(
+        bench, "the player rides a unit", bool(entity and unit), json.dumps(before)
+    )
+    target = "node-2" if source == "node-1" else "node-1"
+    stale = bench.cluster.node(source, f"/character-test-builder?entity={entity}")[
+        "body"
+    ]
+    bench.record("client-flip", _move_unit(bench, unit, target, timeout=300))
 
-    moved = _try(_move_unit, bench, client_partition, "node-2", timeout=300)
-    bench.record("client-handover", moved)
-    _require(bench, "the client partition moved to node-2",
-             bool(_poll(lambda: _owned_by(bench, client_partition, "node-2"), HANDOVER_TIMEOUT)), json.dumps(moved)[:300])
+    def live():
+        return next(
+            (
+                row
+                for row in bench.cluster.node(target, "/characters")["characters"]
+                if row["entityId"] == entity
+                and row["controllingIdentity"] == identity
+                and not row["dead"]
+            ),
+            None,
+        )
 
-    planted: dict = {}
+    arrived = wait_until(live, 90, "the same player controlling the body on the target")
+    # Change the body after the capture so replacing it with the original builder is observable.
+    x, y, z = arrived["position"]
+    bench.cluster.node(
+        target, f"/teleport?client={CLIENT_ID}&x={x+1000}&y={y}&z={z}", "POST"
+    )
 
-    def plant():
-        planted.update(_try(bench.cluster.node, "node-1", f"/duplicate-test?entity={entity}&op=plant", "POST"))
-        return planted.get("partition")
+    def moved():
+        row = live()
+        return row if row and row["position"][0] > x + 900 else None
 
-    stale = _poll(plant, 60, interval=2)
-    bench.record("duplicate-plant", planted)
-    _require(bench, "node-1 holds a stale copy of the character in a partition of its own",
-             bool(stale) and stale != client_partition, json.dumps(planted)[:300])
-    _require(bench, "the registry assigns the stale copy's partition to node-1",
-             bool(_poll(lambda: _owned_by(bench, stale, "node-1"), 60)))
+    marked = wait_until(moved, 30, "the live body clear of the stale copy's position")
+    duplicates = _game_count(bench, target, r"Duplicate incarnation")
+    control = next(n.control for n in bench.cluster.config.nodes if n.node_id == target)
+    request = urllib.request.Request(
+        f"http://{control}/cluster/character-arrive?client={CLIENT_ID}",
+        data=stale.encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        reply = json.load(response)
+    bench.check(
+        "the duplicate arrival acknowledged the same entity",
+        reply.get("entity") == entity,
+        json.dumps(reply),
+    )
+    kept = moved()
+    bench.record("duplicate-arrival", {"before": marked, "after": kept, "reply": reply})
+    bench.check(
+        "the stale arrival left the controlled body at its new position", bool(kept)
+    )
+    bench.check(
+        "the target raised no duplicate incarnation",
+        _game_count(bench, target, r"Duplicate incarnation") == duplicates,
+    )
 
-    duplicates_before = _game_count(bench, "node-2", r"Duplicate incarnation")
-    handover = _try(_move_unit, bench, stale, "node-2", timeout=300)
-    bench.record("stale-handover", handover)
-    bench.check("the stale copy's handover completes", "error" not in handover, json.dumps(handover)[:300])
-    bench.check("node-2 dropped the arriving stale copy",
-                bool(_poll(lambda: _lines(bench, "node-2", rf"import dropped stale duplicate of live client-controlled character {entity}\b"), 30)))
-    bench.check("node-2 raised no duplicate incarnation", _game_count(bench, "node-2", r"Duplicate incarnation") == duplicates_before)
-    # The commit moves the live body into the arriving partition, and the next pass usually merges it
-    # straight back into the client's partition (the two are metres apart): retired is as good as owned.
-    def settled():
-        row = next((r for r in _owners(bench) if r["Unit"] == stale), None)
-        return row is not None and (row.get("Retired") or row.get("Node") == "node-2")
+    def copies(node):
+        return [
+            r
+            for r in bench.cluster.node(node, "/character-units")["bodies"]
+            if r["entity"] == entity and not r["closing"]
+        ]
 
-    bench.check("the stale copy's partition left node-1 (owned by node-2 or retired)",
-                bool(_poll(settled, 60)),
-                json.dumps(next((r for r in _owners(bench) if r["Unit"] == stale), None)))
-    node1 = _poll(lambda: _try(bench.cluster.node, "node-1", f"/partition-of?entity={entity}").get("unit") == 0, 30)
-    bench.check("node-1 no longer holds the character", bool(node1))
-    held = _try(bench.cluster.node, "node-2", f"/partition-of?entity={entity}")
-    bench.check("node-2 holds the character", bool(held.get("unit")), json.dumps(held))
-    bench.check("the client still controls the same character", bench._server_character(CLIENT_ID) == entity,
-                f"{entity} -> {bench._server_character(CLIENT_ID)}")
+    bench.check(
+        "the source released the character", bool(_poll(lambda: not copies(source), 30))
+    )
+    bench.check("the target holds exactly one copy", len(copies(target)) == 1)
     _no_reconnect(bench, "stale duplicate")
-    bench.exercised(character=entity, clientPartition=client_partition, stalePartition=stale)
-
-
-# -- P2-DROP-REMOVAL drop removal across a handover (#1391) ----------------------------------------
+    bench.exercised(character=entity, unit=unit, source=source, target=target)
 
 
 # -- P2-DROP-GPS drop markers leave with their drops (SE-1146) -------------------------------------

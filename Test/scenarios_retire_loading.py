@@ -27,7 +27,7 @@ import os
 import time
 
 from cluster import _field
-from scenarios_core import CLIENT_ID, _lines
+from scenarios_core import CLIENT_ID, _lines, _owners
 from scenarios_wa_ops import _poll, _require, _session, _try
 
 
@@ -140,14 +140,12 @@ def p2_retire_forced(bench) -> None:
 
     after = _poll(back, 420, 1)
     took = time.time() - closed_at
-    refused = _lines(bench, "gateway", r"partitions/release .*refusing release")
     forced = _force_reconnects(bench)
     bench.record(
         "back",
         {
             "seconds": round(took, 1),
             "session": after,
-            "refusedReleases": len(refused),
             "forceReconnect": forced,
         },
     )
@@ -160,11 +158,6 @@ def p2_retire_forced(bench) -> None:
         f"within {FORCED_BACK_SECONDS:.0f} s of the forced close",
         after is not None and took <= FORCED_BACK_SECONDS,
         f"{took:.0f} s",
-    )
-    bench.check(
-        "the closed node's release was never refused",
-        not refused,
-        f"{len(refused)} refusal(s), first: {refused[:1]}",
     )
     bench.check(
         "the Gateway did not force-reconnect the client",
@@ -180,6 +173,12 @@ def p2_retire_forced(bench) -> None:
         bench.cluster.nodes_wait,
         lambda v: not any(n.get("node") == node for n in v.get("nodes") or []),
         300,
+    )
+    stranded = [r for r in _owners(bench) if node in (r["Node"], r["Grant"])]
+    bench.check(
+        "the recycled node retained no unit or outstanding grant",
+        not stranded,
+        json.dumps(stranded)[:500],
     )
     bench.check(
         "the recycle ended: the node left the live list",

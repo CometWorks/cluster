@@ -42,7 +42,7 @@ RECOVERY_SECONDS = float(os.environ.get("CLUSTER_TEST_PLR_RECOVERY_SECONDS", "60
 TOOLBAR_MARKS = {
     3: "MyObjectBuilder_PhysicalGunObject/AngleGrinderItem",
     4: "MyObjectBuilder_PhysicalGunObject/WelderItem",
-    12: "MyObjectBuilder_CubeBlock/LargeHeavyBlockArmorBlock",
+    12: "MyObjectBuilder_Gyro/LargeBlockGyro",
 }
 COLOR_SLOT = 7
 COLOR_MARK = [0.137, 0.75, 0.42]

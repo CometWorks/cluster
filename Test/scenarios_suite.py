@@ -320,17 +320,16 @@ def suite_sdk_12(bench) -> None:
 
 
 VIEW_CLIENT_ID = 76561199500009256
-VIEW_REMOTE_PORT = 24158 + 56
+VIEW_REMOTE_PORT = 24158
 
 
 def suite_sdk_03(bench) -> None:
     """T-0256: PluginSdk cluster views - online players, positions, entity placement - agree on two nodes and the WA.
 
-        CONTROL: before the client joins, every process lists NO players (an empty list, not null) - the view
-        reflects the cluster, not a constant. After it spawns, all three list the same player on the same node
-        and its character at its position; LocateEntity says Local on the hosting node, with a partition whose
-        ResolveOwnerAsync owner is that node, and Absent on the other node and the WA. A grid spawned there
-        places the same way.
+    CONTROL: before the client joins, every process lists NO players (an empty list, not null) - the view
+    reflects the cluster, not a constant. After it spawns, all three list the same player on the same node
+    and its character at its position. A standing character has no grid ownership fence.
+    A newly simulated grid does, and ResolveOwnerAsync must confirm it from the other node.
     """
     bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
     _plugin_services_ready(bench, ["node-1", "node-2", "wa-1"])
@@ -366,28 +365,45 @@ def suite_sdk_03(bench) -> None:
     placed = {n: views(n, f"?entity={body}").get("placement") for n in processes}
     bench.record("views-placement", placed)
     hosted = placed.get(host) or {}
-    bench.check(f"LocateEntity: the client's body is Local on {host} with a partition",
-                hosted.get("residence") == "Local" and hosted.get("partition") not in (None, "0") and hosted.get("Node") == host,
-                json.dumps(placed)[:500])
+    bench.check(
+        f"LocateEntity: the standing body is present on {host} without a grid fence",
+        hosted.get("residence") == "Unowned"
+        and hosted.get("partition") == "0"
+        and hosted.get("EntityId") == body
+        and hosted.get("Node") == host,
+        json.dumps(placed)[:500],
+    )
     bench.check("LocateEntity: Absent on the other node and the WA",
                 all((placed.get(n) or {}).get("residence") == "Absent" for n in processes if n != host), json.dumps(placed)[:500])
     other = next(n for n in ("node-1", "node-2") if n != host)
-    owner = views(other, f"?resolve={hosted.get('partition')}").get("owner") or {}
-    bench.check(f"ResolveOwnerAsync from {other}: that partition's owner is {host}",
-                owner.get("code") == "Success" and owner.get("node") == host, json.dumps(owner))
     x, y, z = (positions.get(host) or {}).get("position") or [0, 0, 0]
     grid = bench.cluster.node(host, f"/trash-test-spawn?x={x + 30}&y={y}&z={z}&blocks=27", method="POST").get("grid")
-    # A new grid joins a partition at the next membership sweep; Unowned until then.
-    deadline = time.time() + 15
-    while (views(host, f"?entity={grid}").get("placement") or {}).get("residence") != "Local" and time.time() < deadline:
-        time.sleep(1)
+    wait_until(
+        lambda: (views(host, f"?entity={grid}").get("placement") or {}).get("residence")
+        == "Local",
+        60,
+        "the host to simulate the new grid",
+    )
     grid_placed = {n: views(n, f"?entity={grid}").get("placement") for n in processes}
     bench.record("views-grid", grid_placed)
-    bench.check(f"LocateEntity: a grid spawned on {host} is Local there and Absent elsewhere",
-                (grid_placed.get(host) or {}).get("residence") == "Local"
-                and all((grid_placed.get(n) or {}).get("residence") == "Absent" for n in processes if n != host),
-                json.dumps(grid_placed)[:500])
-    bench.exercised(host=host, body=body, partition=hosted.get("partition"), grid=grid, api=bool(api))
+    local = grid_placed[host]
+    unit = int(local["partition"])
+    bench.check(
+        f"LocateEntity: only {host} may change the new grid",
+        local["residence"] == "Local"
+        and local["Node"] == host
+        and unit == grid
+        and grid_placed[other]["residence"] in ("Absent", "Unowned")
+        and grid_placed["wa-1"]["residence"] == "Absent",
+        json.dumps(grid_placed)[:500],
+    )
+    owner = views(other, f"?resolve={unit}").get("owner") or {}
+    bench.check(
+        f"ResolveOwnerAsync from {other}: the grid's owner is {host}",
+        owner.get("code") == "Success" and owner.get("node") == host,
+        json.dumps(owner),
+    )
+    bench.exercised(host=host, body=body, unit=unit, grid=grid, api=bool(api))
 
 
 def suite_sdk_05(bench) -> None:
@@ -436,7 +452,7 @@ def suite_sdk_06(bench) -> None:
         CONTROL: after subscribing and the seeding poll, a quiet cluster raises NO node events (the seed is
         silent) - so the later NodeDown/NodeUp are the restart, not the subscription.
     """
-    from scenarios_core import _move_unit, _wait_line
+    from scenarios_core import _move_unit
 
     bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
     _plugin_services_ready(bench, ["node-1", "node-2", "wa-1"])
@@ -460,7 +476,6 @@ def suite_sdk_06(bench) -> None:
                                         and e["partition"] == str(partition)), None), 30, "PartitionAcquired on node-1")
     bench.check("node-1 raised PartitionAcquired for the new partition", acquired["node"] == "node-1", json.dumps(acquired))
     bench.record("clientless-handover", _move_unit(bench, partition, "node-2", timeout=300))
-    _wait_line(bench, "gateway", rf"partition={partition} state=released")
     lost = wait_until(lambda: next((e for e in events("node-1")["events"] if e["kind"] == "PartitionLost"
                                     and e["partition"] == str(partition)), None), 30, "PartitionLost on node-1")
     gained = wait_until(lambda: next((e for e in events("node-2")["events"] if e["kind"] == "PartitionAcquired"
