@@ -678,6 +678,38 @@ characters aboard it, or one body alone. The pass moves at most one group per re
 retiring or held node, in a flip, unloading or offline. Bots don't count. It pauses with the partition tier's pauses
 (link loss, a missing report, a rotation, a scale-in, the network window). Otherwise unit spread stays inside a region.
 
+`GET /admin/v1/regions` reads the unit loop with partitions off: `crossRegionPlayers` and `crossRegionPairs` count the
+connected players whose body (or carrier) is on a node of another region than their relay's, from the character rows,
+and `balancingPaused` is this tier's pause. Self-test: `regions-units`.
+
+### Reports, roll gate and scale-in warning
+
+Each pass of the unit loop keeps the nodes' reports when every node answered, with a sim speed dip counted only once
+it lasted, as the balancer does. The managed roll's sim speed gate reads them (it read the balancer's pass, which never
+runs with partitions off, so a roll stopped after its first step). It leaves out a node no client is connected to:
+with partitions off a node is dormant without players, units or not, and ticks at `dormant.hz`. A scale-in's capacity
+warning sums the nodes' `unitsLoadUs`. Self-tests: `roll-gate-units`, `capacity-warning-units`.
+
+### Maintenance pause
+
+A planned WA or Gateway swap pauses the world (`Gateway/Maintenance.md`). The pause waits for every node that owns or
+is granted a unit or holds a living body, and for the WA; a node with none of them is not waited for, and it gets no
+unit (no grant, load or lost owner's unit) until it acknowledges. While a node is held:
+
+- Its game thread runs no frame, so nothing simulates, no unit save, regroup, park or flip step starts, and no body
+  is sampled for a save.
+- It acknowledges only when no unit save, regroup, far riders report or unit load of its own is on its way to the
+  Registry and a heartbeat with its held unit and body reports was answered. From then on none of its writes reaches
+  the Registry until the pause ends.
+- Its heartbeat still applies the Registry's unit messages, so a flip that was under way can still settle in the
+  Registry: a target that started just before the hold commits the grant, a probe is answered. The grids move only
+  after the pause.
+- The Gateway places, drains and moves no unit, and starts no body send, hop or load from a save: the node's control
+  calls run on a held game thread too. A flip follow's carry waits for the end of the pause, and the pause waits for
+  the body moves under way. The follow's 30 s wait for its target leaves the pause out.
+
+Self-test: `maintenance-pause-units`. Rig: `Test/units_pause_scenario.py`.
+
 ### Node loss and link loss
 
 A lost owner's unit goes back to its previous owner, the owner before its last flip, whatever its region, as long as
