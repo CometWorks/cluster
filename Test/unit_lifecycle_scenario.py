@@ -21,13 +21,20 @@ floating object or bag on node-1 is a partition member.
   storage       a cargo grid stored at a Services terminal and taken back (MyGridsStorageSessionComponent)
   lobby         a lobby station uploaded as a blueprint (PUT /admin/v1/lobby blueprintXml): created, and it stays
                 its partition's grid, no unit (its anchor and readiness are the partition's)
-  merge         a station and a ship docked by connector: one unit, the other row ends
+  merge         a station and a ship docked by connector (the ship moved in from 10 m): one unit, the other row ends
   delete        an admin grid delete of a unit's last grid ends the row; a later save is answered 410
   resting       a small ship resting unlocked on a static pad in a gravity generator's field: one unit with the pad;
                 unloaded and loaded, the ship is back where it rested and stays at rest; moved 40 m away, it splits
                 into its own unit
   loose         a floating object, a bag and a logged-off body next to a unit are adopted by it and leave the
                 partitions; unloaded and loaded again, the unit brings them back
+
+Opt-in (not in the default run):
+
+  dormancy      gap 12: a regular node that holds no partition and no client may run at dormant.hz (4). On the
+                node the bench world's grids left without a partition (a third regular node): its frame rate
+                with a unit loaded (the resting case's pad and ship) over 30 s, whether it goes dormant again once the unit is unloaded, and whether it
+                wakes before the unit's load lands (the node log's dormant= lines against marks the rig writes)
 
 Prints a line per check and PASS or FAIL.
 """
@@ -45,6 +52,7 @@ import uuid
 from datetime import datetime, timezone
 
 import bench as bench_module
+import scenarios_core
 from cluster import ClusterError, wait_until
 
 N1, N2, WA = "node-1", "node-2", "wa-1"
@@ -72,6 +80,8 @@ CONFIG = {
     "unit.saveMaxSeconds": "2",
     "offline.observeSeconds": "5",
 }
+# Cases run only when named in --cases.
+OPT_IN = ["dormancy"]
 LOOSE_TYPES = {"MyFloatingObject", "MyInventoryBagEntity"}
 PREFABS = {
     "npc": "C00_Builder_Hauler",
@@ -495,7 +505,9 @@ def case_lobby(bench, case: Case) -> None:
 
 
 def case_merge(bench, case: Case) -> None:
-    pair = node(bench, N1, f"/lifecycle-test-pair?{case.point()}", "POST")
+    # The ship starts 10 m above its docking spot: at rest within unit.restJoinMeters it would be in the station's
+    # unit from the start.
+    pair = node(bench, N1, f"/lifecycle-test-pair?{case.point()}&lift=10", "POST")
     case.record("pair", pair)
     station, ship = pair["station"], pair["ship"]
     units = case.units_of([station, ship])
@@ -504,6 +516,7 @@ def case_merge(bench, case: Case) -> None:
         units[station] == station and units[ship] == ship,
         json.dumps(units),
     )
+    node(bench, N1, f"/lifecycle-test-move?grid={ship}&dx=0&dy=-10&dz=0", "POST")
 
     def docked():
         node(
@@ -585,20 +598,27 @@ def case_resting(bench, case: Case) -> None:
     case.record("made", made)
     pad, ship = made["pad"], made["ship"]
     case.check(
-        "the pad's gravity generator works",
-        bool((made.get("generator") or {}).get("working")),
+        "the pad's gravity generator and the ship's artificial mass work",
+        bool((made.get("generator") or {}).get("working"))
+        and bool((made.get("mass") or {}).get("working")),
         json.dumps(made),
     )
 
+    x, y, z = case.at
+
     def rested():
         entry = state(bench, [ship])[ship]
-        return entry if entry["speed"] < 0.05 and entry["spin"] < 0.05 else None
+        fell = entry["position"][1] < y + 1.65
+        return (
+            entry if fell and entry["speed"] < 0.05 and entry["spin"] < 0.05 else None
+        )
 
     try:
-        rest = wait_until(rested, 30, "resting: the ship comes to rest on the pad")
+        rest = wait_until(
+            rested, 30, "resting: the ship falls and comes to rest on the pad"
+        )
     except ClusterError:
         rest = state(bench, [ship])[ship]
-    x, y, z = case.at
     case.check(
         "the ship rests on the pad (fell 0.3 m, speed near 0)",
         rest["speed"] < 0.05 and abs(rest["position"][1] - (y + 1.5)) < 0.3,
@@ -711,6 +731,192 @@ def case_resting(bench, case: Case) -> None:
         "lifted 40 m away, the ship is a unit of its own and the pad keeps its unit",
         split[pad] == unit and split[ship] not in (0, unit),
         json.dumps(split),
+    )
+
+
+def frames(bench, name: str = N1) -> dict:
+    return node(bench, name, "/lifecycle-test-frames")
+
+
+def frame_rate(bench, seconds: float, name: str = N1) -> dict:
+    """The node's gameplay frames per second over ``seconds``, with its dormant flag sampled every 2 s."""
+    first = frames(bench, name)
+    samples = [first["dormant"]]
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        time.sleep(min(2.0, max(0.0, end - time.monotonic())))
+        samples.append(frames(bench, name)["dormant"])
+    last = frames(bench, name)
+    elapsed = (last["utcMs"] - first["utcMs"]) / 1000.0
+    return {
+        "fps": round((last["frame"] - first["frame"]) / elapsed, 2) if elapsed else 0,
+        "frames": last["frame"] - first["frame"],
+        "seconds": round(elapsed, 2),
+        "dormantSamples": f"{sum(samples)}/{len(samples)}",
+        "hz": last["hz"],
+        "hasUnits": last["hasUnits"],
+    }
+
+
+def mark(bench, text: str, name: str = N1) -> None:
+    node(
+        bench,
+        name,
+        f"/lifecycle-test-mark?{urllib.parse.urlencode({'text': text})}",
+        "POST",
+    )
+
+
+def case_dormancy(bench, case: Case) -> None:
+    # The bench world's own grids are partitions of node-1 and node-2: a node that has owned a partition never goes
+    # dormant again. With dormancy selected the bench starts a third regular node, which holds none: a units-only
+    # node, the case's node.
+    regular = [n.node_id for n in bench.cluster.config.nodes if n.node_id != WA]
+    held_by = {name: members(bench, name) for name in regular}
+    case.record("members", held_by)
+    free = [name for name in regular if not held_by[name]]
+    if not case.check(
+        "a regular node holds no partition member",
+        bool(free),
+        json.dumps({k: len(v) for k, v in held_by.items()}),
+    ):
+        return
+    on = free[0]
+    print(f"    the case runs on {on}", flush=True)
+    try:
+        wait_until(
+            lambda: frames(bench, on)["dormant"], 60, f"dormancy: {on} goes dormant"
+        )
+    except ClusterError:
+        pass
+    empty = frame_rate(bench, 10, on)
+    case.record("empty", empty)
+    case.check(
+        f"empty, {on} is dormant at about 4 fps", empty["fps"] < 6, json.dumps(empty)
+    )
+    # A small ship resting on a pad in a gravity field (the resting case's fixture): one unit, a dynamic grid whose
+    # artificial mass the field pulls every frame. A spawn needs no other grid on the node, which a build does.
+    mark(bench, "build start", on)
+    made = node(bench, on, f"/lifecycle-test-rest?{case.point()}", "POST")
+    case.record("made", made)
+    pad, grid = made["pad"], made["ship"]
+
+    def held():
+        seen = state(bench, [pad, grid], on)
+        unit = seen[pad]["unit"]
+        row = rows(bench).get(unit) or {}
+        return (
+            unit
+            if unit
+            and seen[grid]["unit"] == unit
+            and row.get("Owner", {}).get("Node") == on
+            else None
+        )
+
+    try:
+        unit = wait_until(held, 60, f"dormancy: pad and ship are one unit of {on}")
+    except ClusterError:
+        unit = 0
+    if not case.check(f"pad {pad} and ship {grid} are unit {unit} of {on}", unit != 0):
+        return
+    mark(bench, f"unit {unit} held", on)
+    time.sleep(5)
+    loaded_rate = frame_rate(bench, 30, on)
+    case.record("held", loaded_rate)
+    case.check(
+        f"with a unit loaded {on} runs at full rate (over 30 fps, never dormant)",
+        loaded_rate["fps"] > 30 and loaded_rate["dormantSamples"].startswith("0/"),
+        json.dumps(loaded_rate),
+    )
+    mark(bench, f"unload start {unit}", on)
+    bench.cluster.post(f"/registry/units/unload?unit={unit}")
+    try:
+        wait_until(
+            lambda: rows(bench)[unit].get("Offline")
+            and not state(bench, [grid], on)[grid]["exists"],
+            90,
+            f"dormancy: the unit leaves {on}",
+        )
+    except ClusterError:
+        pass
+    mark(bench, f"unloaded {unit}", on)
+    try:
+        wait_until(
+            lambda: frames(bench, on)["dormant"], 60, f"dormancy: {on} dormant again"
+        )
+        dormant_again = True
+    except ClusterError:
+        dormant_again = False
+    unloaded = frame_rate(bench, 10, on)
+    case.record("unloaded", unloaded)
+    case.check(
+        f"unloaded, {on} is dormant again",
+        dormant_again and unloaded["fps"] < 6,
+        json.dumps(unloaded),
+    )
+    was_dormant = frames(bench, on)["dormant"]
+    mark(bench, f"load start {unit}", on)
+    bench.cluster.post(f"/registry/units/load?unit={unit}&node={on}")
+    try:
+        wait_until(
+            lambda: state(bench, [grid], on)[grid]["exists"],
+            90,
+            "dormancy: the unit is back",
+        )
+    except ClusterError:
+        pass
+    mark(bench, f"load seen {unit}", on)
+    loaded = frame_rate(bench, 10, on)
+    case.record("loaded", loaded)
+    lines = sorted(
+        {
+            line
+            for line in scenarios_core._lines(
+                bench,
+                on,
+                r"\[ClusterPlugin\] dormant=|\[ClusterTestPlugin\] mark: "
+                + rf"|unit {unit} simulated here from",
+            )
+            if " - Thread: " not in line
+        }
+    )
+    case.record("log", lines)
+    for line in lines:
+        print("    log: " + line[:200], flush=True)
+    start = next(
+        (i for i, l in enumerate(lines) if f"mark: load start {unit}" in l), -1
+    )
+    landed = next(
+        (
+            i
+            for i, l in enumerate(lines)
+            if i > start >= 0 and f"unit {unit} simulated here from" in l
+        ),
+        -1,
+    )
+    woke = next(
+        (i for i, l in enumerate(lines) if i > start >= 0 and "dormant=false" in l), -1
+    )
+    case.check(
+        f"the load wakes {on} before the unit lands",
+        start >= 0 and landed > start and (not was_dormant or start < woke < landed),
+        json.dumps(
+            {
+                "dormantAtStart": was_dormant,
+                "start": start,
+                "woke": woke,
+                "landed": landed,
+            }
+        ),
+    )
+    case.check(
+        f"after the load {on} runs at full rate",
+        loaded["fps"] > 30,
+        json.dumps(loaded),
+    )
+    after = members(bench, on)
+    case.check(
+        f"{on} still holds no partition member", not after, json.dumps(after)[:300]
     )
 
 
@@ -885,7 +1091,7 @@ def main() -> int:
     parser.add_argument("--cases", default=",".join(CASES))
     args = parser.parse_args()
     selected = [name for name in args.cases.split(",") if name]
-    unknown = [name for name in selected if name not in CASES]
+    unknown = [name for name in selected if name not in CASES + OPT_IN]
     if unknown:
         parser.error(f"unknown cases {unknown}")
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-unit-lifecycle")
@@ -895,7 +1101,7 @@ def main() -> int:
     def scenario(bench):
         run(bench, selected)
 
-    scenario.regular_nodes = 2
+    scenario.regular_nodes = 3 if "dormancy" in selected else 2
     outcome = bench_module.run_scenario(
         scenario, "P2-UNIT-LIFECYCLE", "SE-2939: every grid is a unit", "2", results
     )

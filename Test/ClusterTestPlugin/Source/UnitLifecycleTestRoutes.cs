@@ -10,6 +10,7 @@ using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.Multiplayer;
+using Sandbox.Game.World;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
@@ -101,7 +102,11 @@ internal static class UnitLifecycleTestRoutes
             context =>
             {
                 Vector3D at = Point(context);
-                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Pair(at)));
+                double lift = double.Parse(
+                    TestRoutes.Query(context, "lift", "0"),
+                    System.Globalization.CultureInfo.InvariantCulture
+                );
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Pair(at, lift)));
             }
         );
         TestRoutes.Add(
@@ -125,6 +130,34 @@ internal static class UnitLifecycleTestRoutes
                     TestRoutes.Double(context, "dz")
                 );
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Move(grid, by)));
+            }
+        );
+        // Gap 12: read off the game thread, so a dormant node's 4 Hz loop doesn't delay the sample.
+        TestRoutes.Add(
+            "GET",
+            "/lifecycle-test-frames",
+            context =>
+                TestRoutes.Json(
+                    context,
+                    200,
+                    new
+                    {
+                        frame = Sandbox.Game.World.MySession.Static?.GameplayFrameCounter ?? 0,
+                        utcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                        dormant = ClusterRuntime.IsDormant,
+                        hz = WaitForTargetFrameRateSeams.ClusterTargetFrequency,
+                        hasUnits = UnitService.HasUnits,
+                    }
+                )
+        );
+        TestRoutes.Add(
+            "POST",
+            "/lifecycle-test-mark",
+            context =>
+            {
+                string text = TestRoutes.Query(context, "text");
+                MyLog.Default?.WriteLineAndConsole("[ClusterTestPlugin] mark: " + text);
+                TestRoutes.Json(context, 200, new { marked = text });
             }
         );
         TestRoutes.Add(
@@ -341,7 +374,9 @@ internal static class UnitLifecycleTestRoutes
 
     /// <summary>A static station with a connector facing up and a ship above it with a connector facing down, the
     /// faces 0.3 m apart (RichTestHarness' gap), not locked.</summary>
-    private static object Pair(Vector3D at)
+    /// <summary>A station and a ship whose connectors are 0.3 m apart, or <paramref name="lift"/> m further: a ship
+    /// at rest that close is in the station's unit already (unit.restJoinMeters).</summary>
+    private static object Pair(Vector3D at, double lift)
     {
         var station = new RichTestHarness.GridBuilder("se2939-station", at, 0) { IsStatic = true };
         for (int x = -1; x <= 1; x++)
@@ -358,7 +393,11 @@ internal static class UnitLifecycleTestRoutes
             )
         );
         station.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", 1, 1, 1);
-        var ship = new RichTestHarness.GridBuilder("se2939-ship", at + new Vector3D(0, 5.3, 0), 0);
+        var ship = new RichTestHarness.GridBuilder(
+            "se2939-ship",
+            at + new Vector3D(0, 5.3 + lift, 0),
+            0
+        );
         ship.Add<MyObjectBuilder_ShipConnector>(
             "Connector",
             0,
@@ -383,8 +422,8 @@ internal static class UnitLifecycleTestRoutes
     }
 
     /// <summary>A static pad (7x7 large armor) with a powered gravity generator under it, its 40 m field pulling
-    /// along -Y, and a small ship (3x3 small armor, no gear, no connector) 0.3 m above the pad: it falls and rests on
-    /// the pad unlocked.</summary>
+    /// along -Y, and a small ship (3x3 small blocks with an artificial mass, no gear, no connector) 0.3 m above the
+    /// pad: it falls and rests on the pad unlocked. Turns the session's gravity drives on.</summary>
     private static object Rest(Vector3D at)
     {
         var pad = new RichTestHarness.GridBuilder("se2939-pad", at, 0) { IsStatic = true };
@@ -409,7 +448,18 @@ internal static class UnitLifecycleTestRoutes
         ship.Builder.GridSizeEnum = MyCubeSize.Small;
         for (int x = -1; x <= 1; x++)
         for (int z = -1; z <= 1; z++)
-            ship.Armor(x, 0, z, "SmallBlockArmorBlock");
+            if (x != 0 || z != 0)
+                ship.Armor(x, 0, z, "SmallBlockArmorBlock");
+        // A generator's field pulls a grid only through an artificial mass block, and only with gravity drives
+        // allowed (MyGravityGeneratorBase): the ship carries one, at its center, powered by a small battery.
+        MySession.Static.Settings.AllowGravityDrives = true;
+        ship.Add<MyObjectBuilder_VirtualMass>("VirtualMassSmall", 0, 0, 0);
+        ship.Add<MyObjectBuilder_BatteryBlock>(
+            "SmallBlockSmallBatteryBlock",
+            0,
+            1,
+            0
+        ).CurrentStoredPower = 0.05f;
         MyCubeGrid padGrid = (MyCubeGrid)pad.Build();
         MyCubeGrid shipGrid = (MyCubeGrid)ship.Build();
         return new
@@ -419,6 +469,11 @@ internal static class UnitLifecycleTestRoutes
             generator = padGrid
                 .GetFatBlocks<MyFunctionalBlock>()
                 .Where(b => b.BlockDefinition.Id.TypeId.ToString().EndsWith("GravityGenerator"))
+                .Select(b => new { id = b.EntityId, working = b.IsWorking })
+                .FirstOrDefault(),
+            mass = shipGrid
+                .GetFatBlocks<MyFunctionalBlock>()
+                .Where(b => b.BlockDefinition.Id.TypeId.ToString().EndsWith("VirtualMass"))
                 .Select(b => new { id = b.EntityId, working = b.IsWorking })
                 .FirstOrDefault(),
         };
