@@ -50,6 +50,11 @@ RETIRED.update({
     **{scenario: _PARTITIONS_GONE + "it recovered, rolled back, quarantined or rebuilt partition saves. Unit saves "
        "are P2-UNIT-DURABLE. Retired 2026-12-21."
        for scenario in ("P1-REC-01", "P1-SAV-01", "P1-SAV-05", "P2-REC-02", "P2-REC-03", "P2-REC-04")},
+    **{scenario: _PARTITIONS_GONE + "it drove the partition save pipeline (save clock, replica fetch, retention) "
+       "through node routes that went with it. Unit saves are P2-UNIT-DURABLE and P2-UNIT-SAVES. Retired 2026-12-21."
+       for scenario in ("P1-SAV-03", "P1-SAV-08", "P1-SAV-09")},
+    "P2-CON-01": _PARTITIONS_GONE + "it concealed and woke partitions. Units unload and load instead "
+                 "(P2-UNIT-FLIP, P2-UNIT-LIFECYCLE). Retired 2026-12-21.",
     **{scenario: _PARTITIONS_GONE + "it drove offline partitions. Offline units are in P2-UNIT-FLIP. "
        "Retired 2026-12-21."
        for scenario in ("P2-OFF-CALL-CONFLICT", "P2-OFF-CALL-DENY", "P2-OFF-CALL-IGC", "P2-OFF-CALL-LASER",
@@ -141,7 +146,8 @@ ALIASES = {
     "P1-DIF-01": "P2-CNV-01",
     "P2-SAV-01": "P2-SAV-01a",
     "P1-REC-02": "P1-REC-02b",
-    "P2-WA-06": "P2-WA-06a",
+    # the pod respawn scenario; P2-WA-06a's teleport arbitration between partitions went with them (SE-2946)
+    "P2-WA-06": "P2-WA-06b",
     # regex artifact: TestPlan's Phase 3 risks paragraph cites assertion (c) as "P3-CST-01c"
     "P3-CST-01c": "P3-CST-01",
 }
