@@ -95,6 +95,9 @@ internal static partial class GhostGrids
 
         /// <summary>SE-2943: its box and rest flags when parked, for the offline row (placement's rest neighbors).</summary>
         public UnitRest? Rest;
+
+        /// <summary>SE-2945: its grids' rows for the offline grid lists, reported once the save is kept.</summary>
+        public object[] GridRows;
         public long Stamp;
         public long WallTicks;
         public int Saved;
@@ -129,6 +132,16 @@ internal static partial class GhostGrids
             // The unit then only misses compensation, as a drained partition does (SE-1091).
             Log("offline profiles of unit " + unit + " not captured: " + exception.Message);
         }
+        object[] rows = null;
+        try
+        {
+            rows = OfflineGridRows.Rows(grids);
+        }
+        catch (Exception exception)
+        {
+            // A node reads them from the save instead (OfflineUnitGrids' backfill).
+            Log("offline grid rows of unit " + unit + " not captured: " + exception.Message);
+        }
         BoundingSphereD sphere =
             grids.Count == 0
                 ? default
@@ -144,6 +157,7 @@ internal static partial class GhostGrids
             Profiles = profiles,
             Sphere = sphere,
             Rest = RestOf(grids),
+            GridRows = rows,
             Stamp = NextStamp(),
             WallTicks = DateTime.UtcNow.Ticks,
         };
@@ -182,6 +196,7 @@ internal static partial class GhostGrids
                 if (!kept)
                     return;
                 Volatile.Write(ref parked.Saved, 1);
+                OfflineUnitGrids.Report(parked.Unit, parked.Stamp, parked.GridRows);
                 UnitService.OnParkSaved(parked.Unit, parked.Unload, parked.Stamp);
                 Log("parked state of unit " + parked.Unit + " saved: offered to the Registry");
             },

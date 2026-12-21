@@ -29,13 +29,14 @@ namespace ClusterPlugin;
 /// Vanilla answers both from the node the admin is attached to, so a grid hosted by another node or sleeping in an
 /// offline partition is missing, and a row action on an id the node doesn't have does nothing. Here the admin's node
 /// asks every other node over the plugin bus (the same fan-out as <c>!grids list</c>, SE-810), each runs vanilla's
-/// own list builder over the entities it owns, and the offline partitions' grids come from the Gateway. The answer goes
+/// own list builder over the entities it owns, and the offline units' and partitions' grids come from the Gateway. The answer goes
 /// back to the admin's client with the vanilla client event once the fan-out finishes or times out; the game thread
 /// never waits for it. Rows from elsewhere carry " [node-2]" or " [offline]" after their name.
 ///
 /// Row actions on an id this node doesn't own are broadcast; the node that owns the entity runs vanilla's
 /// <c>ProceedEntityAction</c>, the others ignore it. The admin is told the outcome in chat, as for F3 kicks
-/// (GatewayModerationPatch). Offline grids are skipped with a note.
+/// (GatewayModerationPatch). An offline partition's grids are skipped with a note; an offline unit is loaded on this node
+/// (SE-2945), so the admin's next try runs here.
 ///
 /// A node's reply on the bus holds at most 64 KiB, so a node's rows go gzipped in pages, and the asker fetches the
 /// further pages with more broadcasts, at most <see cref="MaxPages"/> per node.
@@ -72,7 +73,7 @@ internal static partial class AdminMenuService
         new();
 
     /// <summary>Where the last lists put the entities this node doesn't have: the camera jump of the PCU tab and the
-    /// "offline, skipped" answer of a row action read it. Node = <see cref="OfflineTag"/> for an offline grid.</summary>
+    /// "offline, skipped" answer of a row action read it. Node = <see cref="OfflineTag"/> for an offline partition's grid, <c>unit:ID</c> for an offline unit's.</summary>
     private static readonly ConcurrentDictionary<long, (Vector3D Position, string Node)> m_known =
         new();
 
@@ -495,7 +496,7 @@ internal static partial class AdminMenuService
         foreach (Row row in entry.Value)
             Remember(row.Id, new Vector3D(row.X, row.Y, row.Z), entry.Key);
         foreach (OfflineGrid grid in sleeping)
-            Remember(grid.Id, new Vector3D(grid.X, grid.Y, grid.Z), OfflineTag);
+            Remember(grid.Id, new Vector3D(grid.X, grid.Y, grid.Z), OfflineNode(grid));
         return new ListResult(
             merged,
             new ListStats(
@@ -586,6 +587,7 @@ internal static partial class AdminMenuService
 
     // ---- offline grids from the Gateway ------------------------------------------------------------------------------
 
+    /// <summary>A grid in an offline unit (<see cref="Unit"/> its id, SE-2945) or an offline partition (0).</summary>
     internal sealed record OfflineGrid(
         long Id,
         string Name,
@@ -595,61 +597,24 @@ internal static partial class AdminMenuService
         double Y,
         double Z,
         long[] Owners,
-        double? Mass
+        double? Mass,
+        long Unit = 0
     );
 
-    /// <summary>Unknown = offline partitions whose grids the Gateway hasn't read yet: they are not in Grids.</summary>
+    /// <summary>Unknown = offline units and partitions whose grids the Gateway hasn't read yet: they are not in Grids.</summary>
     internal sealed record OfflineGrids(OfflineGrid[] Grids, int Unknown);
 
     private static async Task<OfflineGrids> OfflineGridsAsync(long? owner)
     {
         using HttpClient client = ClusterHttp.Client(Timeout);
         ClusterRuntime.AuthorizeRegistryClient(client);
-        string root = Environment.GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")?.TrimEnd('/');
-        string text = await client
-            .GetStringAsync(
-                root
-                    + "/registry/partitions/offline/grids"
-                    + (
-                        owner is { } id
-                            ? "?owner=" + id.ToString(CultureInfo.InvariantCulture)
-                            : string.Empty
-                    )
-            )
-            .ConfigureAwait(false);
-        using JsonDocument document = JsonDocument.Parse(text);
-        var grids = new List<OfflineGrid>();
-        foreach (JsonElement row in document.RootElement.GetProperty("grids").EnumerateArray())
-        {
-            JsonElement grid = row.GetProperty("grid");
-            grids.Add(
-                new OfflineGrid(
-                    grid.GetProperty("id").GetInt64(),
-                    grid.GetProperty("n").GetString(),
-                    grid.GetProperty("l").GetBoolean(),
-                    grid.GetProperty("b").GetInt32(),
-                    grid.GetProperty("x").GetDouble(),
-                    grid.GetProperty("y").GetDouble(),
-                    grid.GetProperty("z").GetDouble(),
-                    grid.TryGetProperty("o", out JsonElement owners)
-                    && owners.ValueKind == JsonValueKind.Array
-                        ? owners.EnumerateArray().Select(o => o.GetInt64()).ToArray()
-                        : Array.Empty<long>(),
-                    grid.TryGetProperty("m", out JsonElement mass)
-                    && mass.ValueKind == JsonValueKind.Number
-                        ? mass.GetDouble()
-                        : null
-                )
-            );
-        }
-        return new OfflineGrids(
-            grids.ToArray(),
-            document.RootElement.TryGetProperty("unknown", out JsonElement unknown)
-            && unknown.ValueKind == JsonValueKind.Number
-                ? unknown.GetInt32()
-                : 0
-        );
+        return await OfflineUnitGrids.FetchAsync(client, owner).ConfigureAwait(false);
     }
+
+    /// <summary>Where a row action on an offline grid goes: its unit (<c>unit:ID</c>, loaded on demand), or
+    /// <see cref="OfflineTag"/> for an offline partition's.</summary>
+    internal static string OfflineNode(OfflineGrid grid) =>
+        grid.Unit != 0 ? OfflineUnitService.OriginOf(grid.Unit) : OfflineTag;
 
     internal static Row OfflineRow(OfflineGrid grid)
     {
@@ -741,7 +706,22 @@ internal static partial class AdminMenuService
     {
         var offline = ids.Where(id => TryKnown(id, out _, out string node) && node == OfflineTag)
             .ToList();
-        long[] asked = ids.Except(offline).ToArray();
+        // SE-2945: a grid of an offline unit is loaded here, so the admin's next try finds it on this node.
+        var parked = ids.Where(id =>
+                TryKnown(id, out _, out string node) && OfflineUnitService.IsUnitOrigin(node)
+            )
+            .ToList();
+        foreach (
+            long unit in parked
+                .Select(id =>
+                {
+                    TryKnown(id, out _, out string node);
+                    return OfflineUnitService.UnitOfOrigin(node);
+                })
+                .Distinct()
+        )
+            OfflineUnitService.Summon(unit, Node, "admin " + action);
+        long[] asked = ids.Except(offline).Except(parked).ToArray();
         var done = new Dictionary<string, int>(StringComparer.Ordinal);
         int busy = 0;
         var silent = new List<string>();
@@ -777,7 +757,8 @@ internal static partial class AdminMenuService
             busy,
             offline.Count,
             asked.Count(id => !answered.Contains(id)),
-            silent
+            silent,
+            parked.Count
         );
     }
 
@@ -788,7 +769,8 @@ internal static partial class AdminMenuService
         int busy,
         int offline,
         int notFound,
-        IReadOnlyList<string> silent
+        IReadOnlyList<string> silent,
+        int parked = 0
     )
     {
         var text = new StringBuilder("Admin " + action + ":");
@@ -806,6 +788,12 @@ internal static partial class AdminMenuService
             text.Append(" " + busy + " moving between servers, try again.");
         if (offline > 0)
             text.Append(" " + offline + " in an offline area, skipped.");
+        if (parked > 0)
+            text.Append(
+                " "
+                    + parked
+                    + " parked offline, loading on this server: try again in a few seconds."
+            );
         if (notFound > 0)
             text.Append(
                 " "
@@ -973,7 +961,7 @@ internal static partial class AdminMenuService
         foreach (var (node, grid) in remote)
             Remember(grid.Id, new Vector3D(grid.X, grid.Y, grid.Z), node);
         foreach (OfflineGrid grid in sleeping)
-            Remember(grid.Id, new Vector3D(grid.X, grid.Y, grid.Z), OfflineTag);
+            Remember(grid.Id, new Vector3D(grid.X, grid.Y, grid.Z), OfflineNode(grid));
         (List<string> names, List<long> ids, int total) = MergeGrids(local, remote, sleeping);
         return new GridsResult(names, ids, total, missing.ToArray(), watch.ElapsedMilliseconds);
     }
