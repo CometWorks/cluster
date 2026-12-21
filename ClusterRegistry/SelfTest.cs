@@ -247,6 +247,7 @@ internal static partial class SelfTest
         ("roll-gate-units", TestRollGateUnits),
         ("capacity-warning-units", TestCapacityWarningUnits),
         ("regions-units", TestRegionsUnits),
+        ("retiring-session-holds", TestRetiringSessionHolds), // SE-2943
         ("spare-promotion-units", TestSparePromotionUnits),
         ("thaw-disconnected-link", TestThawDisconnectedLink),
         ("plugin-persistence", TestPluginPersistence),
@@ -371,6 +372,7 @@ internal static partial class SelfTest
         ("unit-voxel-reset", TestUnitVoxelReset),
         ("unit-ledgers", TestUnitLedgers),
         ("unit-npc-census", TestUnitNpcCensus),
+        ("unit-npc-convert", TestUnitNpcConvert),
         ("units-only-occupancy", TestUnitsOnlyOccupancy),
         ("unit-respawn-moved-points", TestUnitRespawnMovedPoints),
         ("unit-placement", TestUnitPlacement),
@@ -392,6 +394,7 @@ internal static partial class SelfTest
         ("character-hops", TestCharacterHops),
         ("character-send-join-hold", TestCharacterSendJoinHold),
         ("character-save-registry-crash", TestCharacterSaveRegistryCrash),
+        ("character-duplicates", TestCharacterDuplicates),
         ("unit-offline-refused", TestUnitOfflineRefused),
         ("unit-offline-stale-offer", TestUnitOfflineStaleOffer),
         ("unit-offline-lost-owner", TestUnitOfflineLostOwner),
