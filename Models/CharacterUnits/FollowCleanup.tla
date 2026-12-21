@@ -1,6 +1,6 @@
 --------------------------- MODULE FollowCleanup ---------------------------
 EXTENDS Naturals
-CONSTANTS DropOnFailure, SettleRoute, TargetReports
+CONSTANTS DropOnFailure, SettleRoute, TargetReports, FenceLateReport
 VARIABLES phase, sent, route
 vars == <<phase, sent, route>>
 
@@ -22,6 +22,9 @@ Heartbeat == /\ phase \in {"arrived", "switched", "refused"}
                              (IF sent THEN {"transit"} ELSE {}))
              /\ UNCHANGED <<phase, sent>>
 
-Spec == Init /\ [][Arrive \/ Resume \/ Adopt \/ Heartbeat]_vars /\ WF_vars(Heartbeat)
+\* Source sample taken during adoption, delivered after the target report and the drop.
+LateReport == /\ phase = "refused" /\ route = "target" /\ ~FenceLateReport
+              /\ route' = "transit" /\ UNCHANGED <<phase, sent>>
+Spec == Init /\ [][Arrive \/ Resume \/ Adopt \/ Heartbeat \/ LateReport]_vars /\ WF_vars(Heartbeat)
 RouteSettles == (phase = "refused") ~> [] (route = "target")
 =============================================================================

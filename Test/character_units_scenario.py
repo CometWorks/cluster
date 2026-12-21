@@ -318,7 +318,7 @@ def case_failedfollow(run: Run, lost: bool = False) -> None:
     bench = run.bench
     character = body_row(bench)["Character"]
     before = connected_at(bench)
-    hold = "/cluster/debug/hold-adopt?on="
+    hold = "/debug/hold-adopt?on="
     bench.cluster.node(N1, hold + "true", "POST")
     try:
         run.flip("failedfollow", N1)

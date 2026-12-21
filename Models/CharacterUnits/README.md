@@ -186,3 +186,6 @@ can keep overwriting the target's report with `Transit`, blocking admission (`Lo
 last transit report in the Registry forever. `SettledMissingPilot.cfg` also settles the route on the
 confirmed owner after a failed adoption (`GatewayRegistry.SettleCarrierFollow`), so the join reaches
 that node even if it has no pilot left to report.
+A final transit sample can reach the Registry after cleanup (`LateReport`). Even when the row
+already names the target, `SettleCarrierFollow` advances the report timestamp so the source's
+older sample cannot replace it. `LateTransit.cfg` reproduces the stale route without that check.
