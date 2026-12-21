@@ -148,4 +148,55 @@ internal static partial class SelfTest
             "nobody reports NPC rows for an offline unit"
         );
     }
+
+    /// <summary>
+    /// SE-2941: with partitions off the Gateway runs no partition report pass, so the voxel reset occupancy answered
+    /// "no complete partition report pass yet" (no reset ever ran) and partitionAt answered nothing. Now an empty pass
+    /// stands in for it and the units fill the occupancy.
+    /// </summary>
+    private static void TestUnitsOnlyOccupancy()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("units-only-occupancy: " + what);
+        }
+        using var bed = new UnitBed();
+        bed.Registry.SetHandoverConfig(
+            new Dictionary<string, string?> { [GatewayRegistry.PartitionsEnabledKey] = "false" }
+        );
+        bed.Beat(
+            "one",
+            new UnitReport(TestUnit, UnitReport.Sim, 1, Place: new UnitPlace(5000, 0, 0, 40, false))
+        );
+        var options = new GatewayOptions(
+            new(IPAddress.Loopback, FreeUdpPort()),
+            new(IPAddress.Loopback, FreeUdpPort()),
+            new(IPAddress.Loopback, FreeTcpPort()),
+            false,
+            null,
+            null,
+            null,
+            null,
+            TimeSpan.FromMinutes(10),
+            Admission,
+            null,
+            []
+        );
+        using var gateway = new DirectGateway(options);
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        typeof(DirectGateway).GetField("_registry", flags)!.SetValue(gateway, bed.Registry);
+        var occupancy = (VoxelResetOccupancy)
+            typeof(DirectGateway)
+                .GetMethod("VoxelResetOccupancyNow", flags)!
+                .Invoke(gateway, null)!;
+        Check(
+            occupancy.Complete && occupancy.Spheres.Any(x => x[0] == 5000),
+            "the occupancy is complete with partitions off and holds the unit: " + occupancy.Reason
+        );
+        Check(
+            gateway.PartitionAtNow(5000, 0, 0) is { Node: "one", Partition: null },
+            "partitionAt answers with the unit's node with partitions off"
+        );
+    }
 }
