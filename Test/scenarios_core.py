@@ -174,8 +174,16 @@ def _character(api) -> dict | None:
     return character if character and character.get("state") != "dead" else None
 
 
-def _join(bench, api_name: str = "01-spawned", client_id: int = CLIENT_ID):
+def _join(
+    bench,
+    api_name: str = "01-spawned",
+    client_id: int = CLIENT_ID,
+    *,
+    initial_config=None,
+):
     bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
+    if initial_config:
+        bench.record("initial-config", bench.cluster.handover_config(initial_config))
     api = bench.start_client(client_id)
     bench.wait_spawned(client_id)
     bench.ensure_gameplay_focus(client_id)

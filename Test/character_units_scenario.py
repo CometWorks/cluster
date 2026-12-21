@@ -507,6 +507,16 @@ def case_seatedunload(run: Run) -> None:
     if not run.grid:
         case_seated(run)
     if (_character(run.api) or {}).get("state") != "sitting":
+        wait_until(
+            lambda: any(
+                block["gridId"] == run.grid
+                for block in run.api.find_nearby_blocks(
+                    block_type="Cockpit", max_distance=10
+                )
+            ),
+            15,
+            "the ship's cockpit to replicate after the move",
+        )
         _enter_nearest_cockpit(run.bench, run.api)
     wait_until(
         lambda: body_row(run.bench).get("Carrier") == run.grid,
@@ -1413,7 +1423,9 @@ def node_pid(bench, name: str) -> int | None:
 
 def run(bench, selected: list[str]) -> None:
     state = Run(bench)
-    state.api = _join(bench)
+    # The respawn preview summons the starter ship. Its default 90 s hold can pull the ship
+    # back during the first unload, even if we shorten the setting after joining.
+    state.api = _join(bench, initial_config={"unit.summonSeconds": "10"})
     config = CONFIG.copy()
     if "pilotkill" in selected:
         config.update({"unit.saveSeconds": "120", "unit.saveMaxSeconds": "600"})
