@@ -1,6 +1,6 @@
 # Trash removal during grid arrival
 
-[SE-2961](https://tasks.cometworks.se/tasks/SE-2961) records a rotor base removed between its recovery slice and thaw. With units the same window opens each time a unit's grids start on a node. This model checks one in-bounds grid that would qualify for vanilla trash on its own. It allows a countdown to start before a transfer and finish at any later step.
+[SE-2961](https://tasks.cometworks.se/tasks/SE-2961) records a rotor base removed between its recovery slice and thaw. With units a grid that starts on a node reads as a lone grid until every partner it links to is there. A unit's own grids start in one frame, and in the rig their rotor link held before the first trash pass after a flip and a load, so the model's `start` is the case of a partner that arrives later. This model checks one in-bounds grid that would qualify for vanilla trash on its own. It allows a countdown to start before a transfer and finish at any later step.
 
 | State or action | Code |
 | --- | --- |

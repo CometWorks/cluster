@@ -747,10 +747,11 @@ internal static partial class GhostGrids
     }
 
     /// <summary>
-    /// SE-2961: until a rotor, piston or hinge link of grids just added forms again, a base or a head reads as a lone
-    /// grid to the trash, which removed a rotor base 1.34 s after a partition recovery added it. Every start of a unit
-    /// here (a flip, a resume from a save or a parked state, a refused unload) gets the arrival grace a partition import
-    /// had, <c>unit.arrivalGraceSeconds</c>.
+    /// SE-2961: vanilla trash removed a rotor base 1.34 s after a partition recovery added it, before its rotor link
+    /// formed again. A unit's own grids are added in one frame and their links hold before the next trash pass
+    /// (flip_scenario.py trash-arrival), but a grid that just started still reads as a lone grid while a partner it
+    /// links to is not here yet. Every start of a unit here (a flip, a resume from a save or a parked state, a refused
+    /// unload) gets the arrival grace a partition import had, <c>unit.arrivalGraceSeconds</c>.
     /// </summary>
     private static void ProtectStart(
         IEnumerable<VRage.ObjectBuilders.MyObjectBuilder_EntityBase> builders
