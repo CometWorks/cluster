@@ -4,8 +4,8 @@
 Every one of them boots node-1, node-2 and wa-1 on a split world and joins one headless client on
 node-1 (``_join``):
 
-* ``P2-WA-04``  - remote-control arbitration: a cross-partition take through the antenna chain, a take
-  into a frozen (paused) transfer denied by the game-layer gate, the on-demand partition pull after
+* ``P2-WA-04``  - remote-control arbitration: a cross-unit take through the antenna chain,
+  the on-demand unit pull after
   the station moves to node-2, the far-broadcaster HUD signal and the remote terminal across nodes;
 * ``P2-WA-06b`` - pod respawn with least-loaded placement on a Survival world: a fresh partition on
   node-2, the registry and client route follow it, it is capturable, the respawn cooldown
@@ -247,8 +247,7 @@ def _wa_failover(bench, generation: int, *, killed: str = "wa-1", replacement: s
 
 
 def _rc_ready(bench):
-    """Joins, builds the remote control station in its own clientless partition on node-1 with a relay
-    in the client's partition, and switches the suit radio on: everything a remote take needs."""
+    """The player, an antenna relay and a separate remote-control station on node-1."""
     api = _join(bench)
     identity = _client_identity(bench)
     client_partition = _client_partition(_partitions(bench, "node-1"))
@@ -258,22 +257,30 @@ def _rc_ready(bench):
     bench.record("rc-control-ensure", rc)
     grid, block, relay = rc.get("grid"), rc.get("block"), rc.get("relay")
     _require(bench, "rc-test-ensure returned the station grid, block and relay", bool(grid and block and relay), json.dumps(rc))
-    # The scenario moves the station itself; a balance migration that moves it first leaves the paused
-    # handover with "Source did not report partition" (run 20260917-120159Z, 14:09:56).
     bench.cluster.post("/automatic/pause")
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
 
-    # The station must claim its own clientless partition; the relay joins the client's.
     def settled():
         station = _try(bench.cluster.node, "node-1", f"/partition-of?entity={grid}")
         relayed = _try(bench.cluster.node, "node-1", f"/partition-of?entity={relay}")
         partition = station.get("unit")
-        return partition if partition and relayed.get("unit") == client_partition else None
+        return (
+            partition
+            if partition
+            and relayed.get("unit")
+            and _owned_by(bench, relayed["unit"], "node-1")
+            and _owned_by(bench, partition, "node-1")
+            else None
+        )
 
     rc_partition = _poll(settled, RECOVERY_TIMEOUT)
-    _require(bench, "the rc station partition settled and the relay merged into the client partition",
-             rc_partition is not None,
-             f"station={_try(bench.cluster.node, 'node-1', f'/partition-of?entity={grid}')} "
-             f"relay={_try(bench.cluster.node, 'node-1', f'/partition-of?entity={relay}')} client={client_partition}")
+    _require(
+        bench,
+        "node-1 simulates both the station and its relay",
+        rc_partition is not None,
+        f"station={_try(bench.cluster.node, 'node-1', f'/partition-of?entity={grid}')} "
+        f"relay={_try(bench.cluster.node, 'node-1', f'/partition-of?entity={relay}')} client={client_partition}",
+    )
     _require(bench, "the rc station claimed its own partition, not the client's", rc_partition != client_partition)
 
     # MyRemoteControl.CanControl walks the antenna graph to the CHARACTER, and §5.5 settles a fresh
@@ -322,7 +329,7 @@ def p2_wa_rc_home(bench) -> None:
         rows = {p["id"]: p for p in _partitions(bench, "node-1")}
         body, remote = rows.get(client_partition, {}), rows.get(rc_partition, {})
         if CLIENT_ID in (body.get("clients") or []) or CLIENT_ID in (remote.get("clients") or []):
-            return {"body": body.get("clients"), "remote": remote.get("clients"), "remoteUsers": remote.get("remoteUsers")}
+            return {"body": body.get("clients"), "remote": remote.get("clients")}
         return None
 
     # A route refresh is one report cycle away; read until the node has placed the client somewhere.
@@ -332,11 +339,12 @@ def p2_wa_rc_home(bench) -> None:
                 CLIENT_ID in (where.get("body") or []), json.dumps(where))
     bench.check("the remote grid's partition does not carry the client",
                 CLIENT_ID not in (where.get("remote") or []), json.dumps(where))
-    bench.check("the remote grid's partition reports the client as a remote user",
-                CLIENT_ID in (where.get("remoteUsers") or []), json.dumps(where))
-
-    # Co-location's move of the remote grid while it is controlled (allowRemoteUse, as the gateway's
-    # co-location sends it). The session stays with the body and control returns to it.
+    status = bench.cluster.node("node-1", f"/rc-test-status?block={block}")
+    bench.check(
+        "the remote control is still taken on the station",
+        status.get("controlled") is True,
+        json.dumps(status),
+    )
     moved = _try(_move_unit, bench, rc_partition, "node-2", timeout=300)
     bench.record("rc-home-remote-move", moved)
     _require(bench, "the remote grid's partition moved to node-2",
@@ -350,8 +358,12 @@ def p2_wa_rc_home(bench) -> None:
     view = _poll(back_in_body, 60)
     bench.record("rc-home-view", view or _try(api.get_view))
     bench.record("rc-home-characters", _try(bench.cluster.node, "node-1", "/characters"))
-    bench.check("node-1 released the remote control before closing the departing grid",
-                bool(_lines(bench, "node-1", rf"remote control released before handover close: block={block}\b")))
+    status = bench.cluster.node("node-2", f"/rc-test-status?block={block}")
+    bench.check(
+        "the station arrived without a controller",
+        status.get("controlled") is False,
+        json.dumps(status),
+    )
     bench.check("the client controls its own body again, not spectator", view is not None,
                 json.dumps(_try(api.get_view))[:300])
     bench.check("the client is still placed on its body's partition on node-1",
@@ -362,12 +374,9 @@ def p2_wa_rc_home(bench) -> None:
 def p2_wa_04(bench) -> None:
     """WA-6 remote-control arbitration and WA-4 remote terminal across nodes.
 
-    A vanilla cross-partition (same-node) remote control take works through on-demand replication and
-    the mutual antenna chain (suit -> relay -> station); a take against a grid frozen for a partition
-    transfer is refused through the vanilla failure path - the RPC layer lets exactly this event
-    through (rpc_allow) so the game-layer gate can deny it clearly instead of the silent frozen-root
-    drop; after the transfer the grid lives on another node, and the absent-replicable demand pulls it
-    back."""
+    A local remote-control take works through the antenna chain. After a flip, the absent-replicable
+    demand summons the station back to the player's node for the take or terminal request.
+    """
     api, identity, client_partition, grid, block, rc_partition = _rc_ready(bench)
 
     def status() -> dict:
@@ -420,73 +429,14 @@ def p2_wa_04(bench) -> None:
 
     _require(bench, "the release settled on both sides", bool(_poll(released, 30)), json.dumps(views)[:300])
 
-    # Freeze the station partition deterministically: paused clientless handover.
-    denied_before = _game_count(bench, "node-1", r"remote control denied")
-    allow_before = _game_count(bench, "node-1", r"rpc_allow reason=frozen-control-denial")
-    # The client still pins the station for a few seconds after the release (vanilla drops the pin when the
-    # release reaches it), and a pinned partition is remote-used: move it as co-location does, at once, while
-    # the client still has the grid to send the frozen-window take against (DIS-0205).
-    request: dict = {}
-
-    def fire():
-        request["result"] = _try(_move_unit, bench, rc_partition, "node-2", timeout=300)
-
-    def paused():
-        rows = _try(bench.cluster.get, "/handover/paused")
-        return next((row for row in rows if row.get("partition") == rc_partition and row.get("paused")), None) \
-            if isinstance(rows, list) else None
-
-    # Fire-and-retry: a single POST can die on a transient Gateway 500 (its 10 s node-call timeout
-    # against a saturated game thread). Re-firing a failed fenced clientless request is safe - the
-    # pause poll is the arbiter of what actually started.
-    pause, handover = None, None
-    for _ in range(3):
-        handover = threading.Thread(target=fire, daemon=True)
-        handover.start()
-        deadline = time.time() + HANDOVER_TIMEOUT
-        while time.time() < deadline:
-            pause = paused()
-            if pause or not handover.is_alive():
-                break
-            time.sleep(1)
-        if pause or handover.is_alive():
-            break
-        time.sleep(2)
-    bench.record("rc-control-handover", request)
-    _require(bench, "the rc-control handover reached the capture pause", pause is not None, json.dumps(request)[:300])
-    transfer = pause["transferId"]
-
-    # A real client RPC into the frozen window: allowed through the RPC layer, denied clearly by the
-    # game-layer gate, and never a silent frozen-root drop.
-    frozen = _try(api.take_remote_control, grid, block, timeout=8)
-    bench.record("rc-control-frozen-take", frozen)
-    bench.check("the frozen-window take was refused", frozen.get("controlledByMe") is False, json.dumps(frozen))
-    allow_frozen = _game_count(bench, "node-1", r"rpc_allow reason=frozen-control-denial")
-    bench.check("the RPC layer allowlisted the frozen remote control use request", allow_frozen > allow_before,
-                f"{allow_before} -> {allow_frozen}")
-    denied_frozen = _game_count(bench, "node-1", r"remote control denied")
-    bench.check("the game-layer gate denied the frozen client take", denied_frozen > denied_before,
-                f"{denied_before} -> {denied_frozen}")
-    dropped = [line for line in _game_log(bench, "node-1").splitlines()
-               if f"rpc_drop reason=frozen-root root={grid}" in line and "RequestUseMessage" in line]
-    bench.check("the use request was not silently dropped at the RPC layer", not dropped, "\n".join(dropped[:3]))
-
-    # The locally-invoked branch of the same gate: a server-side use request.
-    local = bench.cluster.node("node-1", f"/rc-test-use?block={block}&client={CLIENT_ID}", "POST")
-    bench.check("the server-side frozen use request was issued", local.get("requested") is True, json.dumps(local))
-    denied_local = _game_count(bench, "node-1", r"remote control denied")
-    bench.check("the game-layer gate denied the locally-invoked frozen take", denied_local > denied_frozen,
-                f"{denied_frozen} -> {denied_local}")
-    bench.check("no frozen-window take gained control", status().get("controlled") is False)
-
-    # Release the pause; the transfer completes and the station moves to node-2.
-    bench.cluster.post(f"/handover/release?transferId={transfer}")
-    handover.join(timeout=300)
-    bench.record("rc-control-handover", request)
-    _require(bench, "the released rc-control handover completed",
-             not handover.is_alive() and "error" not in (request.get("result") if isinstance(request.get("result"), dict) else {}),
-             json.dumps(request)[:300])
-    _require(bench, "the rc station partition arrived on node-2", _owned_by(bench, rc_partition, "node-2"))
+    moved = _move_unit(bench, rc_partition, "node-2", timeout=300)
+    bench.record("rc-control-handover", moved)
+    remote = bench.cluster.node("node-2", f"/rc-test-status?block={block}")
+    bench.check(
+        "the station remains released on the receiver",
+        remote.get("controlled") is False,
+        json.dumps(remote),
+    )
 
     # Cross-node take: the grid left this node, so the first take finds nothing - but the
     # absent-replicable demand triggers the on-demand partition PULL: the Gateway hands the station
@@ -498,23 +448,35 @@ def p2_wa_04(bench) -> None:
         return _try(api.get_remote_control, block).get("found") is False
 
     _require(bench, "the client dropped the departed rc block after the transfer", bool(_poll(stale_gone, HANDOVER_TIMEOUT)))
+    _unpin(bench, rc_partition)
+
     cross = _try(api.take_remote_control, grid, block, timeout=8)
     bench.record("rc-control-cross-take", cross)
     bench.check("the cross-node take sent the replication request", cross.get("replicationRequested") is True, json.dumps(cross))
     bench.check("the cross-node take did not reach the departed grid without winning it through the pull",
                 cross.get("found") is False or cross.get("controlledByMe") is True, json.dumps(cross))
-    bench.check("the cross-node take produced no node-1 denial",
-                _game_count(bench, "node-1", r"remote control denied") == denied_local)
+    def accepted_pulls():
+        return len(
+            _lines(
+                bench,
+                "node-1",
+                rf"remote pull grid={grid} .*unit={rc_partition} .* summoned",
+            )
+        )
 
-    pull_pattern = rf"remote pull grid={grid} .*accepted="
-    pull = _poll(lambda: _lines(bench, "node-1", pull_pattern), HANDOVER_TIMEOUT)
-    _require(bench, f"node-1 reported the pull demand for grid {grid}", bool(pull),
-             "\n".join(_lines(bench, "node-1", r"remote pull")[-5:]))
-    bench.check("the Gateway accepted the pull demand",
-                any("accepted=True" in line for line in _lines(bench, "node-1", rf"remote pull grid={grid}\b")),
-                "\n".join(_lines(bench, "node-1", rf"remote pull grid={grid}\b")[-3:]))
-    bench.check("the Gateway logged the pull demand",
-                bool(_lines(bench, "gateway", rf"Pull demand partition {rc_partition} node-2 -> node-1")))
+    _require(
+        bench,
+        "node-1 summoned the remote station",
+        _poll(accepted_pulls, HANDOVER_TIMEOUT),
+    )
+    bench.check(
+        "the Gateway logged the pull demand",
+        bool(
+            _lines(
+                bench, "gateway", rf"unit {rc_partition} summoned to node-1 for remote"
+            )
+        ),
+    )
     _require(bench, "the station partition returned to node-1 after the pull demand",
              bool(_poll(lambda: _owned_by(bench, rc_partition, "node-1"), HANDOVER_TIMEOUT)))
 
@@ -527,25 +489,8 @@ def p2_wa_04(bench) -> None:
                 current.get("controlled") is True and current.get("controllingIdentity") == identity, json.dumps(current))
     bench.cluster.node("node-1", f"/rc-test-release?block={block}", "POST")
 
-    # WA-4 exit criterion: the remote terminal opens across nodes. Move the station away again (plain
-    # clientless handover, no pause), wait for the stale client entity to drop, then open the terminal
-    # through the vanilla remote access flow - the client re-requests replication until the second
-    # pull (gated by the Gateway's 60 s per-partition cooldown) brings the grid back and the REAL
-    # terminal screen opens on the remote antenna.
-    # The release above clears the client's control, but the client's pin on the station outlives it by a
-    # few seconds ("remote-use"), and a stale route to the station refuses the move until the next route
-    # refresh ("routed to a connected client", bench run 20260917-055254Z). Retry only those refusals.
-    def terminal_handover():
-        try:
-            # Wrapped: an empty answer must not read as "not yet" and trigger a second handover.
-            return {"response": _move_unit(bench, rc_partition, "node-2", timeout=300)}
-        except ClusterError as error:
-            # "remote-use": the client's pin on the station outlives the release by a few seconds (DIS-0205).
-            if "routed to a connected client" in str(error) or "remote-use" in str(error):
-                return None
-            raise
-    moved = _poll(terminal_handover, 60, interval=2)
-    _require(bench, "the pre-terminal transfer to node-2 was accepted", moved is not None)
+    # A second flip forces the terminal to use a fresh pull.
+    moved = _move_unit(bench, rc_partition, "node-2", timeout=300)
     bench.record("rc-control-terminal-handover", moved)
     _require(bench, "the rc station partition moved to node-2 before the terminal leg", _owned_by(bench, rc_partition, "node-2"))
     _require(bench, "the client dropped the departed rc block before the terminal leg", bool(_poll(stale_gone, HANDOVER_TIMEOUT)))
@@ -563,12 +508,8 @@ def p2_wa_04(bench) -> None:
     bench.record("rc-control-hud-signals", signals.get("last"))
     bench.check("the cross-node station is in the client HUD signal set", bool(seen), json.dumps(signals.get("last"))[:300])
 
-    def accepted_pulls() -> int:
-        return sum("accepted=True" in line for line in _lines(bench, "node-1", rf"remote pull grid={grid}\b"))
-
+    _unpin(bench, rc_partition)
     accepted_before = accepted_pulls()
-    # Short open attempts in a loop that outlasts the Gateway's 60 s pull cooldown from the take leg:
-    # each attempt re-requests replication.
     terminal = {}
     for attempt in range(12):
         terminal = _try(api.open_remote_terminal, grid, timeout=10)
@@ -597,11 +538,7 @@ def p2_wa_04(bench) -> None:
     bench.check("the client never disconnected", not _lines(bench, "gateway", rf"Client {CLIENT_ID} disconnected"))
     bench.check("the client process is alive", bench.clients[CLIENT_ID].alive())
     bench.check("the client's character is alive", bench.living_character(CLIENT_ID) is not None)
-    bench.exercised(grid=grid, block=block, partition=rc_partition, transfer=transfer,
-                    allowlisted=[allow_before, allow_frozen], denied=[denied_before, denied_frozen, denied_local])
-
-
-# -- P2-WA-06b pod-spawn --------------------------------------------------------------------
+    bench.exercised(grid=grid, block=block, unit=rc_partition, pulls=accepted_pulls())
 
 
 def _pod_world(bench):

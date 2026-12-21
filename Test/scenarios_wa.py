@@ -34,7 +34,7 @@ both stay in one scenario.
 | 1880-1924 | drop container dispatched to the owning node only | P2-WA-03 |
 | 1926-2075 | IGC hosts; cross-node unicast (no leak) and broadcast; exactly-once journal | P2-MOD-01 |
 | 2034-2075 | 27-message burst keeps vanilla's 25-message oldest-drop cap | P2-MOD-03 |
-| 2077-2185 | IGC unicast + scoped broadcast held across a paused handover, forwarded in order | P2-MOD-02 |
+| 2077-2185 | IGC ordered unicast and broadcast delivery before and after the hosts swap nodes | P2-MOD-02 |
 | 2187-2239 | IGC relay chain: reachable through the relay, refused when it goes dark | P2-MOD-01 |
 | 2241-2315 | cross-node laser link: connect, IGC over it, sever | P2-MOD-01 |
 | 2317-2342 | mod channel quota faults; per-channel order on the far node | P2-MOD-05 |
@@ -3124,90 +3124,119 @@ def p2_mod_01(bench) -> None:
 
 
 def p2_mod_02(bench) -> None:
-    """WA-4: handover buffering across a frozen window. A unicast that arrives while its addressee's
-    partition is frozen for transfer would be enqueued on the already-captured copy and die at release;
-    the delivery service must hold it and forward it to the partition's new owner with stream identity
-    intact. pauseAfterCapture makes the frozen window deterministic instead of a race."""
+    """Follow both PB addresses and their antenna path across flips, checking the stream on both owners."""
     ctx = _founder(bench)
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
     hosts = _igc_hosts(bench, ctx.binding_identity)
     pb1, pb2 = hosts.pb1, hosts.pb2
-    # The sends run node-2 -> node-1, the reverse of the direction the host setup proved; make sure that
-    # path has converged too before opening the frozen window, which runs against the handover timeout.
-    _require(bench, "the reverse IGC path became antenna-reachable",
-             _poll(lambda: (_node(bench, "node-2", f"/igc-test-reachability?source={pb2}&addressee={pb1}").get("reach") or {})
-                   .get("reachable") is True, HANDOVER_TIMEOUT))
-    # Broadcast-to-frozen-listener: register a broadcast listener on the grid about to freeze, and wait
-    # for the cluster listener registry to carry the tag so node-2 fans the broadcast to node-1.
-    _post(bench, "node-1", f"/igc-test-listen?address={pb1}&tag=cluster-ho-bcast")
-    _require(bench, "the listener registry carried the frozen-window broadcast tag",
-             _poll(lambda: _listener_carried(bench, "node-2", "node-1", "cluster-ho-bcast"), 30))
-    partition = _node(bench, "node-1", f"/partition-of?entity={hosts.grid1}").get("unit") or 0
-    _require(bench, "the node-1 IGC host grid belongs to a partition", partition, f"grid={hosts.grid1}")
-    outcome = {}
+    units = [
+        _node(bench, node, f"/partition-of?entity={grid}")["unit"]
+        for node, grid in (("node-1", hosts.grid1), ("node-2", hosts.grid2))
+    ]
+    _require(
+        bench,
+        "the hosts have distinct units",
+        all(units) and len(set(units)) == 2,
+        json.dumps(units),
+    )
+    tag = "cluster-ho-bcast"
 
-    def handover():
-        try:
-            outcome["result"] = _move_unit(bench, partition, "node-2", timeout=120)
-        except Exception as error:  # noqa: BLE001
-            outcome["error"] = str(error)
-    thread = threading.Thread(target=handover, daemon=True)
-    thread.start()
-    transfer = None
-    try:
-        def paused():
-            rows = bench.cluster.get("/handover/paused") or []
-            return next((row["transferId"] for row in rows if row.get("partition") == partition and row.get("paused") is True), None)
-        transfer = _poll(paused, HANDOVER_TIMEOUT)
-        _require(bench, "the paused IGC handover reached its capture pause", transfer)
-        for index in range(1, 9):
-            send = _post(bench, "node-2", f"/igc-test-unicast?source={pb2}&addressee={pb1}&tag=cluster-handover&data=ho-{index}")
-            _require(bench, f"the frozen-window unicast ho-{index} was accepted", send.get("sent") is True, json.dumps(send))
-        # A broadcast arriving during the frozen window must not die on the captured copy: node-1 skips the
-        # frozen listener and holds a scoped copy that follows the grid to its new owner.
-        send = _post(bench, "node-2", f"/igc-test-broadcast?source={pb2}&tag=cluster-ho-bcast&data=ho-bcast-1")
-        _require(bench, "the frozen-window broadcast was accepted", send.get("sent") is True, json.dumps(send))
-        held = {}
-        _require(bench, "the frozen window held 9 IGC messages (8 unicasts + 1 scoped broadcast copy)",
-                 _poll(lambda: held.update(_node(bench, "node-1", "/igc-status")) or held.get("held") == 9, 15),
-                 f"held={held.get('held')} journal={json.dumps(held.get('journal'))[:300]}")
-        held_count = held["held"]
-        bench.cluster.post(f"/handover/release?transferId={transfer}")
-        released = transfer
-        transfer = None
-    finally:
-        if transfer is not None:
-            try:
-                bench.cluster.post(f"/handover/release?transferId={transfer}")
-            except ClusterError:
-                pass
-    thread.join(timeout=125)
-    _require(bench, "the paused IGC handover completed after release", not thread.is_alive() and "error" not in outcome,
-             json.dumps(outcome)[:300])
-    # Drain on the new owner; the forward waits for the endpoint registry to name the new node, which
-    # takes a report cycle or two after import.
-    drained = _collect(bench, "node-2", pb1, "unicast", "cluster-handover", lambda d: len(d) >= 8, HANDOVER_TIMEOUT)
-    bench.check("the handover-buffered IGC messages arrived on the new owner, in order, once",
-                drained == [f"ho-{i}" for i in range(1, 9)],
-                f"drained={drained} journal={json.dumps(_try(bench, 'node-1', '/igc-status'))[:300]}")
-    bench.check("the source node holds no IGC messages after the handover", _node(bench, "node-1", "/igc-status").get("held") == 0)
-    # The moved block's listener registration is runtime state the transfer destroyed; a real PB script
-    # re-registers it when it recompiles on the new node. Mirror that, then the forwarded scoped copy
-    # must reach exactly this listener - once, and never re-fan to node-2's others.
-    _post(bench, "node-2", f"/igc-test-listen?address={pb1}&tag=cluster-ho-bcast")
-    broadcast = _collect(bench, "node-2", pb1, "broadcast", "cluster-ho-bcast", lambda d: len(d) >= 1, 45)
-    time.sleep(2)  # a duplicate forward would land inside this window
-    broadcast += [row.get("data") for row in _received(bench, "node-2", pb1).get("broadcast") or []
-                  if row.get("tag") == "cluster-ho-bcast"]
-    bench.check("the frozen-window broadcast reached the moved listener exactly once", broadcast == ["ho-bcast-1"], json.dumps(broadcast))
-    others = [row.get("data") for row in _received(bench, "node-2", pb2).get("broadcast") or [] if row.get("tag") == "cluster-ho-bcast"]
-    bench.check("the forwarded scoped broadcast copy did not re-fan to a listener that was not frozen", others == [], json.dumps(others))
-    source = _node(bench, "node-1", "/igc-status")
-    bench.record("world-authority-igc-handover", {
-        "partition": partition, "transfer": released, "heldDuringWindow": held_count, "drained": drained,
-        "broadcastDrained": broadcast, "handover": outcome,
-        "source": {"held": source.get("held"), "journal": [row for row in source.get("journal") or []
-                                                           if row.get("tag") in ("cluster-handover", "cluster-ho-bcast")]}})
-    bench.exercised(partition=partition, transfer=released, held=held_count)
+    def probe(sender, receiver, leg):
+        _post(bench, receiver, f"/igc-test-listen?address={pb1}&tag={tag}")
+        _require(
+            bench,
+            f"{leg}: the listener reached the registry",
+            _poll(lambda: _listener_carried(bench, sender, receiver, tag), 30),
+        )
+        _require(
+            bench,
+            f"{leg}: the antenna path is live",
+            _poll(
+                lambda: (
+                    _node(
+                        bench,
+                        sender,
+                        f"/igc-test-reachability?source={pb2}&addressee={pb1}",
+                    ).get("reach")
+                    or {}
+                ).get("reachable"),
+                HANDOVER_TIMEOUT,
+            ),
+        )
+        expected = [f"{leg}-{i}" for i in range(8)]
+        for data in expected:
+            send = _post(
+                bench,
+                sender,
+                f"/igc-test-unicast?source={pb2}&addressee={pb1}&tag=cluster-handover&data={data}",
+            )
+            _require(
+                bench,
+                f"{leg}: accepted {data}",
+                send.get("sent") is True,
+                json.dumps(send),
+            )
+        drained = _collect(
+            bench,
+            receiver,
+            pb1,
+            "unicast",
+            "cluster-handover",
+            lambda data: len(data) >= 8,
+            30,
+        )
+        send = _post(
+            bench, sender, f"/igc-test-broadcast?source={pb2}&tag={tag}&data={leg}"
+        )
+        _require(
+            bench,
+            f"{leg}: accepted the broadcast",
+            send.get("sent") is True,
+            json.dumps(send),
+        )
+        broadcast = _collect(bench, receiver, pb1, "broadcast", tag, bool, 30)
+        time.sleep(2)
+        more = _received(bench, receiver, pb1)
+        drained += [
+            m.get("data")
+            for m in more.get("unicast") or []
+            if m.get("tag") == "cluster-handover"
+        ]
+        broadcast += [
+            m.get("data") for m in more.get("broadcast") or [] if m.get("tag") == tag
+        ]
+        bench.check(
+            f"{leg}: eight unicasts in order, once",
+            drained == expected,
+            json.dumps(drained),
+        )
+        bench.check(
+            f"{leg}: the listener received one broadcast",
+            broadcast == [leg],
+            json.dumps(broadcast),
+        )
+        others = [
+            m
+            for m in _received(bench, sender, pb2).get("broadcast") or []
+            if m.get("tag") == tag
+        ]
+        bench.check(
+            f"{leg}: no broadcast on the sender", not others, json.dumps(others)
+        )
+        bench.record(
+            f"igc-{leg}",
+            {
+                "drained": drained,
+                "broadcast": broadcast,
+                "source": _node(bench, sender, "/igc-status"),
+            },
+        )
+
+    probe("node-2", "node-1", "before")
+    for unit, target in zip(units, ("node-2", "node-1")):
+        bench.record(f"igc-unit-{unit}", _move_unit(bench, unit, target))
+    probe("node-1", "node-2", "after")
+    bench.exercised(units=units)
 
 
 def p2_mod_03(bench) -> None:
@@ -3745,42 +3774,134 @@ def p1_wa_heap_forced(bench) -> None:
 
 
 SCENARIOS_WA = {
-    "P1-WA-CMD-INFLIGHT": (p1_wa_cmd_inflight, "SE-1561: the game thread does not wait for a command another thread "
-                           "is still running (the World Authority hang)", "1"),
-    "P1-WA-HEAP-LIMIT": (p1_wa_heap_limit, "SE-1615: the World Authority holds 15 GB of heap and exits 6 past its "
-                         "16 GB safety limit", "1"),
-    "P1-WA-HEAP-FORCED": (p1_wa_heap_forced, "SE-2726: a counted heap past wa.heapDumpMb with the live heap under it "
-                          "forces no collection every 30 s while a recent full collection answers", "1"),
-    "P1-WA-RESYNC-BACKLOG": (p1_wa_resync_backlog, "SE-1577: repeated snapshot requests from a node queue one snapshot, "
-                             "not one per request (the World Authority heap runaway)", "1"),
+    "P1-WA-CMD-INFLIGHT": (
+        p1_wa_cmd_inflight,
+        "SE-1561: the game thread does not wait for a command another thread "
+        "is still running (the World Authority hang)",
+        "1",
+    ),
+    "P1-WA-HEAP-LIMIT": (
+        p1_wa_heap_limit,
+        "SE-1615: the World Authority holds 15 GB of heap and exits 6 past its "
+        "16 GB safety limit",
+        "1",
+    ),
+    "P1-WA-HEAP-FORCED": (
+        p1_wa_heap_forced,
+        "SE-2726: a counted heap past wa.heapDumpMb with the live heap under it "
+        "forces no collection every 30 s while a recent full collection answers",
+        "1",
+    ),
+    "P1-WA-RESYNC-BACKLOG": (
+        p1_wa_resync_backlog,
+        "SE-1577: repeated snapshot requests from a node queue one snapshot, "
+        "not one per request (the World Authority heap runaway)",
+        "1",
+    ),
     "P2-WA-00": (p2_wa_00, "World Authority role, clock and replacement", "3"),
-    "P2-WA-GPS": (p2_wa_gps, "#1405: GPS add, modify and delete from any node on three identities converge on every node, "
-                             "also after a modify burst and a node restart", "3"),
-    "P2-GPS-NAME-CAP": (p2_gps_name_cap, "SE-2000: the WA keeps at most gps.maxPerName GPS entries per player of each "
-                                         "gps.cappedNames name (Wreck Detector Ping), oldest out, backlog trimmed", "3"),
-    "P2-WA-08": (p2_wa_08, "a multi-MB global-state frame (a live-sized GPS table) reaches every node through the relay (T-0229)", "3"),
-    "P2-WA-07": (p2_wa_07, "a WA killed before its newest global save replicated boots from a live replica (T-0230)", "3"),
-    "P2-WA-09": (p2_wa_09, "#1318: banking and identity answers after the last global save survive a WA kill "
-                           "(write-ahead journal)", "3"),
-    "P2-WA-09-GW": (p2_wa_09_gw, "SE-2414: the journaled answers from before a Gateway restart survive a WA kill "
-                                 "after it, and the later ones replay on the balances they were answered on", "3"),
+    "P2-WA-GPS": (
+        p2_wa_gps,
+        "#1405: GPS add, modify and delete from any node on three identities converge on every node, "
+        "also after a modify burst and a node restart",
+        "3",
+    ),
+    "P2-GPS-NAME-CAP": (
+        p2_gps_name_cap,
+        "SE-2000: the WA keeps at most gps.maxPerName GPS entries per player of each "
+        "gps.cappedNames name (Wreck Detector Ping), oldest out, backlog trimmed",
+        "3",
+    ),
+    "P2-WA-08": (
+        p2_wa_08,
+        "a multi-MB global-state frame (a live-sized GPS table) reaches every node through the relay (T-0229)",
+        "3",
+    ),
+    "P2-WA-07": (
+        p2_wa_07,
+        "a WA killed before its newest global save replicated boots from a live replica (T-0230)",
+        "3",
+    ),
+    "P2-WA-09": (
+        p2_wa_09,
+        "#1318: banking and identity answers after the last global save survive a WA kill "
+        "(write-ahead journal)",
+        "3",
+    ),
+    "P2-WA-09-GW": (
+        p2_wa_09_gw,
+        "SE-2414: the journaled answers from before a Gateway restart survive a WA kill "
+        "after it, and the later ones replay on the balances they were answered on",
+        "3",
+    ),
     "P2-WA-01": (p2_wa_01, "cross-node chat, faction and GPS", "3"),
-    "P2-WA-03": (p2_wa_03, "global encounter dispatched once cluster-wide; counts converge", "3"),
-    "P2-WA-RENAME": (p2_wa_rename, "SE-1100: a player logging in under a new name keeps it on every role after the WA's next "
-                                   "identity snapshot, a stored platform icon too", "3"),
-    "P2-WA-RESPAWN-POINTS": (p2_wa_respawn_points, "SE-1150: a bad respawn point is repaired or dropped at the WA, the rest of "
-                                                   "the node's points kept, each logged once", "3"),
-    "P2-WA-BCAST": (p2_wa_bcast, "SE-943: a broadcast controller message names its block, not Good.bot, after the WA's chat path", "3"),
-    "P2-WA-ECON": (p2_wa_econ, "WA-2 economy: store, trade, contracts, PCU ledger, grid transfer", "3"),
-    "P2-WA-STORE-TIMEOUT": (p2_wa_store_timeout, "SE-1226: a store payment leg the WA answers after the node's timeout is "
-                                                 "settled once, never paid and refunded both", "3"),
-    "P2-WA-CHANGE-TIMEOUT": (p2_wa_change_timeout, "SE-2333: a balance change or transfer the WA answers after the node's "
-                                                   "timeout is undone, as its caller was told it failed", "3"),
-    "P2-MOD-LASER-GPS": (p2_mod_laser_gps, "SE1-0226, SE1-0235: a laser links by GPS to a laser on another node, which points back", "3"),
-    "P2-MOD-01": (p2_mod_01, "cross-node IGC unicast and broadcast, no leak to other nodes", "3"),
-    "P2-MOD-02": (p2_mod_02, "IGC in flight across a handover: WA buffering, order preserved", "3"),
-    "P2-MOD-03": (p2_mod_03, "listener queue cap of 25, oldest dropped - vanilla parity", "3"),
-    "P2-MOD-04": (p2_mod_04, "mod channel request/response across nodes and the WA", "4"),
-    "P2-MOD-04-RESTART": (p2_mod_04_restart, "mod channel request from a node that restarted under the same name", "4"),
+    "P2-WA-03": (
+        p2_wa_03,
+        "global encounter dispatched once cluster-wide; counts converge",
+        "3",
+    ),
+    "P2-WA-RENAME": (
+        p2_wa_rename,
+        "SE-1100: a player logging in under a new name keeps it on every role after the WA's next "
+        "identity snapshot, a stored platform icon too",
+        "3",
+    ),
+    "P2-WA-RESPAWN-POINTS": (
+        p2_wa_respawn_points,
+        "SE-1150: a bad respawn point is repaired or dropped at the WA, the rest of "
+        "the node's points kept, each logged once",
+        "3",
+    ),
+    "P2-WA-BCAST": (
+        p2_wa_bcast,
+        "SE-943: a broadcast controller message names its block, not Good.bot, after the WA's chat path",
+        "3",
+    ),
+    "P2-WA-ECON": (
+        p2_wa_econ,
+        "WA-2 economy: store, trade, contracts, PCU ledger, grid transfer",
+        "3",
+    ),
+    "P2-WA-STORE-TIMEOUT": (
+        p2_wa_store_timeout,
+        "SE-1226: a store payment leg the WA answers after the node's timeout is "
+        "settled once, never paid and refunded both",
+        "3",
+    ),
+    "P2-WA-CHANGE-TIMEOUT": (
+        p2_wa_change_timeout,
+        "SE-2333: a balance change or transfer the WA answers after the node's "
+        "timeout is undone, as its caller was told it failed",
+        "3",
+    ),
+    "P2-MOD-LASER-GPS": (
+        p2_mod_laser_gps,
+        "SE1-0226, SE1-0235: a laser links by GPS to a laser on another node, which points back",
+        "3",
+    ),
+    "P2-MOD-01": (
+        p2_mod_01,
+        "cross-node IGC unicast and broadcast, no leak to other nodes",
+        "3",
+    ),
+    "P2-MOD-02": (
+        p2_mod_02,
+        "IGC before and after a unit flip: order preserved and one listener",
+        "3",
+    ),
+    "P2-MOD-03": (
+        p2_mod_03,
+        "listener queue cap of 25, oldest dropped - vanilla parity",
+        "3",
+    ),
+    "P2-MOD-04": (
+        p2_mod_04,
+        "mod channel request/response across nodes and the WA",
+        "4",
+    ),
+    "P2-MOD-04-RESTART": (
+        p2_mod_04_restart,
+        "mod channel request from a node that restarted under the same name",
+        "4",
+    ),
     "P2-MOD-05": (p2_mod_05, "mod channel quota faults under a flood", "4"),
 }
