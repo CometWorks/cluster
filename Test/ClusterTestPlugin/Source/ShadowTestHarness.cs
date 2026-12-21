@@ -574,6 +574,13 @@ public void Main(string argument, UpdateType updateSource) {
             grid = grid.EntityId,
             blocks = grid.BlocksCount,
             pcu = grid.GetBlocks().Sum(block => block.BlockDefinition.PCU),
+            center = new[]
+            {
+                grid.PositionComp.WorldVolume.Center.X,
+                grid.PositionComp.WorldVolume.Center.Y,
+                grid.PositionComp.WorldVolume.Center.Z,
+            },
+            radius = grid.PositionComp.WorldVolume.Radius,
             medbay = grid.GetFatBlocks<SpaceEngineers.Game.Entities.Blocks.MyMedicalRoom>()
                 .FirstOrDefault()
                 ?.EntityId

@@ -23,6 +23,8 @@ plain ghost the withdrawn grant leaves.
                    (cleanup.wreckSeconds 10) and its log line names the unit
   remote-pull      node-1's partition-of answers the unit of a unit grid: the remote pull's summons look it up there.
                    The pull itself needs a client with antenna reach on node-2, which this rig has none of
+  rest-join        two static stations 0.5 m apart, each made a unit of node-1, join one unit (SE-2939's rest rule):
+                   the Registry's voxel reset occupancy keeps a sphere around both, online and once it is unloaded
 
 Before SE-2941 an offline unit dropped out of the PCU ledger, the antenna graph and the jump obstacles, a copy counted
 its blocks a second time, adopted the unit's offers and could be stored. Its safe zone dropped out of the ledger, the
@@ -54,6 +56,7 @@ CASES = [
     "offline-safezone",
     "cleaner-unit",
     "remote-pull",
+    "rest-join",
 ]
 CONFIG = {
     "offline.enabled": "false",
@@ -249,7 +252,10 @@ def case_offline_pcu(bench, fx: Fixture, index: int) -> None:
         offline["total"] == online["total"],
         f"online {online['total']}, offline {offline['total']}",
     )
-    seen = fx.pcu(N2)
+    # node-2 has it from the World Authority's next snapshot.
+    seen = poll(
+        lambda: (p := fx.pcu(N2))["total"] == online["total"] and p, SETTLE
+    ) or fx.pcu(N2)
     bench.check(
         "offline-pcu: node-2's verdict total holds too",
         seen["total"] == online["total"],
@@ -614,6 +620,91 @@ def case_remote_pull(bench, fx: Fixture, index: int) -> None:
         "remote-pull: node-1's partition-of answers the unit of a unit grid (no partition)",
         of.get("partition") == 0 and of.get("unit") == grid,
         json.dumps(of),
+    )
+
+
+def covers(sphere, grids: list[dict], loose: float) -> bool:
+    """The sphere, less the unit.looseMeters the Registry grows it by, holds each grid's bounding sphere (1 m slack)."""
+    x, y, z, radius = sphere[:4]
+    return all(
+        sum((a - b) ** 2 for a, b in zip((x, y, z), g["center"])) ** 0.5 + g["radius"]
+        <= radius - loose + 1
+        for g in grids
+    )
+
+
+def case_rest_join(bench, fx: Fixture, index: int) -> None:
+    first = fx.station("rest-join a", index)
+    # The armor row is one block deep (2.5 m): 3 m further along z leaves a 0.5 m gap, inside unit.restJoinMeters.
+    spawned = node(
+        bench,
+        N1,
+        f"/shadow-test-spawn?x={index * 20000.0}&y=0&z=50003&owner={fx.owner}&pb=0",
+        "POST",
+    )
+    bench.record("rest-join-spawned", {"first": first, "second": spawned})
+    grids = [first, spawned]
+    ids = [g["grid"] for g in grids]
+    bench.cluster.post(f"/registry/units/create?unit={ids[1]}&node={N1}")
+
+    def joined():
+        seen = node(bench, N1, f"/lifecycle-test-state?ids={ids[0]},{ids[1]}")[
+            "entities"
+        ]
+        found = {e["id"]: e["unit"] for e in seen}
+        return found[ids[0]] == found[ids[1]] != 0 and found[ids[0]]
+
+    unit = poll(joined, 60)
+    bench.check(
+        "rest-join: the two stations 0.5 m apart are one unit",
+        bool(unit),
+        json.dumps(node(bench, N1, f"/lifecycle-test-state?ids={ids[0]},{ids[1]}")),
+    )
+    if not unit:
+        return
+    config = bench.cluster.handover_config()
+    loose = float((config.get("config") or config).get("unit.looseMeters") or 1000)
+
+    def occupancy():
+        return bench.cluster.get("/registry/voxel-reset-occupancy")
+
+    def held():
+        return any(covers(s, grids, loose) for s in occupancy()["spheres"])
+
+    online = poll(held, SETTLE)
+    rows = {"online": row(bench, unit)}
+    bench.check(
+        "rest-join: the voxel reset occupancy holds a sphere around both stations",
+        bool(online),
+        json.dumps({"grids": grids, "row": rows["online"], "loose": loose})[:600],
+    )
+    bench.cluster.post(f"/registry/units/unload?unit={unit}")
+    gone = poll(
+        lambda: row(bench, unit)["Offline"]
+        and not any(
+            node(bench, N1, f"/shadow-test-state?grid={g}")["present"] for g in ids
+        ),
+        90,
+    )
+    rows["offline"] = row(bench, unit)
+    bench.check(
+        "rest-join: unloaded, both stations leave node-1", bool(gone), str(rows)[:400]
+    )
+    offline = poll(held, SETTLE)
+    bench.record(
+        "rest-join",
+        {
+            "unit": unit,
+            "grids": grids,
+            "loose": loose,
+            "rows": rows,
+            "occupancy": occupancy(),
+        },
+    )
+    bench.check(
+        "rest-join: the offline unit's sphere still covers both stations",
+        bool(offline),
+        json.dumps(rows["offline"])[:400],
     )
 
 
