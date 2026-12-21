@@ -570,6 +570,12 @@ internal static partial class GhostGrids
     /// <summary>The far riders each unit simulated here reported to the Registry last.</summary>
     private static readonly ConcurrentDictionary<long, string> ReportedRiders = new();
 
+    /// <summary>A unit whose far riders the Registry refused or didn't answer: not sent again before this local time (ms).
+    /// A refusal lasts (the unit moved on), so a resend every pass only floods the log.</summary>
+    private static readonly ConcurrentDictionary<long, double> RidersRetryAt = new();
+
+    private const double RidersRetryMs = 60_000;
+
     /// <summary>Game thread, once a pass: the nearest unit simulated here adopts each floating object, bag and
     /// logged-off body it carries (stands on, review finding 3) by <see cref="UnitRegroupPlanner.Ride"/> (review finding 8)
     /// and saves it with its grids. A body
@@ -650,6 +656,7 @@ internal static partial class GhostGrids
             {
                 // No longer simulated here: its new owner or its last save speaks for it now.
                 ReportedRiders.TryRemove(unit, out _);
+                RidersRetryAt.TryRemove(unit, out _);
                 continue;
             }
             double[][] riders = UnitRegroupPlanner.FarRiders(
@@ -659,8 +666,14 @@ internal static partial class GhostGrids
             string last = ReportedRiders.TryGetValue(unit, out string sent) ? sent : "[]";
             if (json == last)
                 continue;
+            if (
+                RidersRetryAt.TryGetValue(unit, out double retry)
+                && ClusterRuntime.LocalMilliseconds < retry
+            )
+                continue;
             ReportedRiders[unit] = json;
-            long epoch = UnitService.StateOf(unit).Epoch;
+            // The Registry checks the owner by the node's epoch, not the unit's.
+            long epoch = Volatile.Read(ref ClusterRuntime.RegistryNodeEpoch);
             Task.Run(() => SendFarRiders(unit, epoch, json));
         }
     }
@@ -687,12 +700,22 @@ internal static partial class GhostGrids
                 .GetResult();
             if (!response.IsSuccessStatusCode)
                 throw new InvalidOperationException(((int)response.StatusCode).ToString());
+            RidersRetryAt.TryRemove(unit, out _);
         }
         catch (Exception exception)
         {
-            // Sent again on the next pass, an empty list too.
+            // Sent again after RidersRetryMs, an empty list too; logged once until a send succeeds.
             ReportedRiders[unit] = "unsent";
-            Log("unit " + unit + ": far riders not reported: " + exception.Message);
+            bool first = !RidersRetryAt.ContainsKey(unit);
+            RidersRetryAt[unit] = ClusterRuntime.LocalMilliseconds + RidersRetryMs;
+            if (first)
+                Log(
+                    "unit "
+                        + unit
+                        + ": far riders not reported: "
+                        + exception.Message
+                        + " (next try in 60 s)"
+                );
         }
     }
 

@@ -296,6 +296,20 @@ internal static partial class SelfTest
                 && kept[1].SequenceEqual(riders[1]),
             "far riders kept by position across a restart"
         );
+        // The epoch is the node's: the owner sending another one (its unit's epoch, before the fix) is refused.
+        UnitAssert(
+            UnitRefused(() =>
+                bed.Registry.SetUnitRiders(
+                    9001,
+                    one.Node,
+                    one.Epoch + 1000,
+                    [
+                        [1, 2, 3],
+                    ]
+                )
+            ),
+            "riders with an epoch other than the owner node's are refused"
+        );
         bed.Registry.SetUnitRiders(9001, one.Node, one.Epoch, []);
         UnitAssert(!bed.Registry.UnitRiders().ContainsKey(9001), "an empty report clears them");
         bed.Registry.SetUnitRiders(9001, one.Node, one.Epoch, riders);
