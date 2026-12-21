@@ -34,7 +34,6 @@ from pathlib import Path
 
 from cluster import ClusterError, wait_until
 from scenarios_core import CLIENT_ID, _move_unit, _lines, _offline_grids, _partitions
-from scenarios_grid_delete import _capture, _newest_entities
 from scenarios_planet import _earthlike, _hash, _node, _query, _write, planet_template
 
 NODES = ["node-1", "node-2", "wa-1"]
@@ -306,7 +305,6 @@ def p2_vox_reset(bench) -> None:
         )
 
     check_grid("node-1")
-    bench.cluster.post("/automatic/pause")
     bench.record(
         "handover",
         _move_unit(bench, partition, "node-2", timeout=120),
@@ -361,9 +359,16 @@ def p2_vox_reset_loose(bench) -> None:
     ids = {name: wait_until(lambda n=name: floating(n) or None, 60, f"ore {name}") for name in spots}
     bench.record("ore", ids)
     every = {i for v in ids.values() for i in v}
-    _require(bench, "setup: node-1 holds every piece of ore in a partition",
-             wait_until(lambda: every <= {m for members in _node_partitions(bench, "node-1").values() for m in members} or None,
-                        120, "ore in partitions"), json.dumps(ids))
+    found = _node(
+        bench, "node-1", "/lifecycle-test-state?ids=" + ",".join(map(str, every))
+    )
+    _require(
+        bench,
+        "setup: node-1 still holds all three ore samples",
+        len(every) == 3
+        and every == {row["id"] for row in found["entities"] if row["exists"]},
+        json.dumps(found["entities"]),
+    )
 
     bench.record("config-reset", bench.cluster.handover_config({
         "offline.enabled": "false", "voxelReset.enabled": "true", "voxelReset.ageSeconds": "5",

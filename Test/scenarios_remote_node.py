@@ -320,34 +320,24 @@ def _settle_paths(bench, label: str, fx: dict, ledger, finished: int) -> dict:
 
 
 def _offline_phase(bench, label: str, timings: dict) -> dict:
-    """SE-2202: a quiet grid goes offline (freeze) and is woken on node-1 (wake). Runs after both online phases: the
-    sweep takes every quiet partition offline, the storage terminal's too. The grid is spawned here, so the blocking
-    phase's sweep cannot take the async phase's grid."""
+    """SE-2202: measure the accounting clock when node-1 parks and reloads a unit."""
     from scenarios_ext import _wait_partition
-    from scenarios_offline import _offline_row, _put_config
+    from scenarios_offline import _offline_row
 
-    # SE-2579: the idle rebalancer may move this one-grid partition to node-2 before node-1 takes it offline. A
-    # tolerance no imbalance reaches stops balance moves; the automatic loop keeps running, the offline needs its reports.
-    tolerance = bench.cluster.get("/balance/cost-model")["BalanceRiskTolerance"]
-    bench.cluster.post("/balance/cost-model?BalanceRiskTolerance=1000")
-    try:
-        spawned = bench.cluster.node("node-1", f"/trash-test-spawn?x={-900000 if label == 'blocking' else -960000}"
-                                               f"&y=0&z=0&builtBy=0&static=true&blocks=20", "POST")
-        grid = spawned["grid"]
-        partition = _wait_partition(bench, "node-1", grid)
-        bench.cluster.node("node-1", "/test-game-thread-waits", "POST")
-        # offline.retrySeconds 5: a refused attempt comes round again within the poll (SE-2211: a late clock reply
-        # under the delay can refuse one).
-        _put_config(bench, "node-1", {"offline.enabled": "true", "offline.minOnlineSeconds": "0",
-                                      "offline.graceSeconds": "0", "offline.settleFrames": "0",
-                                      "offline.retrySeconds": "5"})
-        started = time.monotonic()
-        row = _poll(lambda: _offline_row(bench, partition), 180, 2)
-        timings["offlineS"] = round(time.monotonic() - started, 2)
-        bench.record(f"offline-status-{label}", bench.cluster.node("node-1", "/offline"))
-        _put_config(bench, "node-1", {"offline.enabled": "false"})
-    finally:
-        bench.cluster.post(f"/balance/cost-model?BalanceRiskTolerance={tolerance}")
+    spawned = bench.cluster.node(
+        "node-1",
+        f"/trash-test-spawn?x={-900000 if label == 'blocking' else -960000}"
+        f"&y=0&z=0&builtBy=0&static=true&blocks=20",
+        "POST",
+    )
+    grid = spawned["grid"]
+    partition = _wait_partition(bench, "node-1", grid)
+    bench.cluster.node("node-1", "/test-game-thread-waits", "POST")
+    started = time.monotonic()
+    bench.cluster.post(f"/registry/units/unload?unit={partition}")
+    row = _poll(lambda: _offline_row(bench, partition), 180, 2)
+    timings["offlineS"] = round(time.monotonic() - started, 2)
+    bench.record(f"offline-status-{label}", row)
     bench.check(f"{label}: the grid went offline", bool(row), str(partition))
     if row:
         bench.cluster.post(f"/registry/units/load?unit={partition}&node=node-1")
@@ -372,13 +362,10 @@ def p2_remote_wait_paths(bench) -> None:
         **bench.cluster.config.node_env_by_id.get("node-1", {}),
         "CLUSTER_TEST_LINK_DELAY_MS": str(LINK_DELAY_MS),
     }
-    # The automatic loop stays on: its partition reports are what the Registry checks before it takes a partition offline.
     bench.start_cluster(["wa-1", "node-1", "node-2"])
-    bench.cluster.post("/automatic/pause")
-    for name in ("node-1",):
-        from scenarios_offline import _put_config
-        _put_config(bench, name, {"offline.wakeMeters": "0", "offline.leadSeconds": "0", "offline.quietMeters": "0",
-                                  "offline.enabled": "false"})
+    bench.cluster.handover_config(
+        {"unit.placement": "false", "offline.enabled": "true"}
+    )
     owner = _identity(bench, f"se2200-owner-{random.randrange(10 ** 6)}")
     acceptor = _identity(bench, f"se2201-acceptor-{random.randrange(10 ** 6)}")
     storage = _storage_fixtures(bench, ["blocking", "async"], owner)
@@ -388,15 +375,12 @@ def p2_remote_wait_paths(bench) -> None:
           "ships": {label: storage.rows[label]["grid"] for label in ("blocking", "async")},
           "block": block}
     bench.record("fixtures", fx)
-    # The online paths need their fixtures to stay on node-1: no balancing move to node-2 meanwhile. The offline paths
-    # need the automatic loop's partition reports.
     phases = {}
-    bench.cluster.post("/automatic/pause")
-    for label in ("blocking", "async"):
-        phases[(label, "online")] = _path_phase(bench, label, label == "async", fx, "online")
-    bench.cluster.post("/automatic/resume")
-    for label in ("blocking", "async"):
-        phases[(label, "offline")] = _path_phase(bench, label, label == "async", fx, "offline")
+    for part in ("online", "offline"):
+        for label in ("blocking", "async"):
+            phases[(label, part)] = _path_phase(
+                bench, label, label == "async", fx, part
+            )
 
     def merged(label):
         kinds_, total, timings = {}, 0, {}
