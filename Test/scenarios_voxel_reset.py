@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 
 from cluster import ClusterError, wait_until
-from scenarios_core import CLIENT_ID, _move_unit, _lines
+from scenarios_core import CLIENT_ID, _move_unit, _lines, _offline_grids, _partitions
 from scenarios_grid_delete import _capture, _newest_entities
 from scenarios_planet import _earthlike, _hash, _node, _query, _write, planet_template
 
@@ -52,8 +52,7 @@ def _hashes(bench, query: str) -> dict[str, str | None]:
 
 
 def _offline_members(bench) -> set[int]:
-    return {int(x) for row in bench.cluster.get("/registry/partitions/offline").get("Partitions", [])
-            for x in row.get("Members") or []}
+    return {grid for ids in _offline_grids(bench).values() for grid in ids}
 
 
 def _ore_site(bench):
@@ -241,8 +240,12 @@ def p2_vox_reset(bench) -> None:
     bench.check("B and C keep the edit while a grid is online 100 m away",
                 all(set(held[k].values()) == {edited[k]} for k in held), json.dumps(held))
 
-    bench.record("config-offline", bench.cluster.handover_config({
-        "offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0"}))
+    bench.record(
+        "config-offline",
+        bench.cluster.handover_config(
+            {"offline.enabled": "true", "unit.idleSeconds": "5"}
+        ),
+    )
     try:
         wait_until(lambda: set(grids.values()) <= _offline_members(bench), 180, "both grids offline")
         offline = True
@@ -256,10 +259,19 @@ def p2_vox_reset(bench) -> None:
     bench.check("B and C keep the edit while their grids are in offline partitions",
                 all(set(held[k].values()) == {edited[k]} for k in held), json.dumps(held))
 
-    bench.record("config-near", bench.cluster.handover_config({
-        "offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0",
-        "voxelReset.enabled": "true", "voxelReset.ageSeconds": "5", "voxelReset.scanSeconds": "2",
-        "voxelReset.gridMeters": "50"}))
+    bench.record(
+        "config-near",
+        bench.cluster.handover_config(
+            {
+                "offline.enabled": "true",
+                "unit.idleSeconds": "5",
+                "voxelReset.enabled": "true",
+                "voxelReset.ageSeconds": "5",
+                "voxelReset.scanSeconds": "2",
+                "voxelReset.gridMeters": "50",
+            }
+        ),
+    )
     try:
         wait_until(lambda: all(set(_hashes(bench, queries[k]).values()) == {pristine[k]["node-1"]} for k in ("B", "C")),
                    90, "B and C reset")
@@ -271,18 +283,13 @@ def p2_vox_reset(bench) -> None:
     lines = _lines(bench, "wa-1", r"voxel_reset ")
     bench.record("wa-voxel-reset-lines", lines[-20:])
     bench.check("the WA logged each reset", len([x for x in lines if "storage=" in x]) >= 3, "\n".join(lines[-5:]))
-    # Load the saved partition beside B, then hand it to the other node.
     partition = next(
-        int(row["Partition"])
-        for row in bench.cluster.get("/registry/partitions/offline")["Partitions"]
-        if grids["B"] in row["Members"]
+        unit for unit, ids in _offline_grids(bench).items() if grids["B"] in ids
     )
-    bench.cluster.handover_config({"offline.minOnlineSeconds": "120"})
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
     bench.record(
         "wake",
-        bench.cluster.post(
-            f"/registry/partitions/offline/load?partition={partition}&node=node-1&reason=remote"
-        ),
+        bench.cluster.post(f"/registry/units/load?unit={partition}&node=node-1"),
     )
 
     def check_grid(node):
@@ -311,9 +318,9 @@ def p2_vox_reset(bench) -> None:
 
 
 def _node_partitions(bench, node: str) -> dict[int, list[int]]:
-    """partition id -> member ids, as the node reports them."""
-    return {int(row["id"]): [int(m["id"]) for m in (row.get("members") or [])]
-            for row in _node(bench, node, "/partitions")["partitions"]}
+    return {
+        row["id"]: [m["id"] for m in row["members"]] for row in _partitions(bench, node)
+    }
 
 
 def p2_vox_reset_loose(bench) -> None:

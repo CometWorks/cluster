@@ -94,7 +94,7 @@ import bench as benchmod
 
 from cluster import ClusterError, wait_until
 from scenarios import _all_partitions
-from scenarios_core import _lines, _partitions
+from scenarios_core import _lines, _partitions, _offline_grids
 
 NODE = "node-1"
 STARTED = [NODE, "wa-1"]
@@ -146,7 +146,16 @@ def p2_npc_census(bench) -> None:
     bench.check("node self-test npc-census (census parse, Count and its 60 s limit, removal limits, knobs, slots)",
                 selftest.get("ok") is True and selftest.get("ran") == ["npc-census"], json.dumps(selftest)[:300])
     # No removals and no offline transitions while the fixture is built.
-    bench.record("config-setup", bench.cluster.handover_config({"npc.sweepSeconds": "0", "offline.enabled": "false"}))
+    bench.record(
+        "config-setup",
+        bench.cluster.handover_config(
+            {
+                "npc.sweepSeconds": "0",
+                "offline.enabled": "false",
+                "unit.idleSeconds": "3600",
+            }
+        ),
+    )
 
     # 1. Offline: A is counted while offline and keeps its unvisited count across the offline/online cycle.
     a = _spawn(bench, FAR, npc=True)
@@ -157,12 +166,21 @@ def p2_npc_census(bench) -> None:
     online = wait_until(lambda: (lambda r: r if r.get(grid_a, {}).get("u", 0) >= 10 else None)(_grid_rows(bench)), 90,
                         "A in the registry census with >= 10 s unvisited")
     bench.check("A is in the census online, the non-NPC world is not", _census(bench)["online"] == 1, json.dumps(online)[:300])
-    bench.record("config-offline", bench.cluster.handover_config({
-        "offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0"}))
+    bench.record(
+        "config-offline",
+        bench.cluster.handover_config(
+            {"offline.enabled": "true", "unit.idleSeconds": "5"}
+        ),
+    )
     offline = wait_until(lambda: (lambda c: c if c["offline"] == 1 and c["online"] == 0 else None)(_census(bench)), 120,
                          "A counted as offline")
     bench.record("census-offline", offline)
-    bench.record("config-offline-off", bench.cluster.handover_config({"offline.enabled": "false"}))
+    bench.record(
+        "config-offline-off",
+        bench.cluster.handover_config(
+            {"offline.enabled": "false", "unit.idleSeconds": "3600"}
+        ),
+    )
     row_a = next((row for row in offline["grids"] if row["id"] == grid_a), {})
     u_offline = row_a.get("u", 0)
     bench.check("the census keeps the offline partition's NPC grid with its position, unvisited count and offline flag",
@@ -173,7 +191,7 @@ def p2_npc_census(bench) -> None:
                 counted.get("published") and counted["count"] == 1 and 0 <= counted["ageSeconds"] <= 15, json.dumps(counted))
     empty = _count(bench, FAR + 200_000)
     bench.check("Count is 0 where there is no NPC grid", empty.get("count") == 0, json.dumps(empty))
-    asked = bench.cluster.post(f"/registry/partitions/offline/load?partition={home_a}&node={NODE}&reason=tm-1354")
+    asked = bench.cluster.post(f"/registry/units/load?unit={home_a}&node={NODE}")
     bench.record("load-a", asked)
     back = wait_until(lambda: (lambda c: c if c["online"] == 1 and c["offline"] == 0 else None)(_census(bench)), 180,
                       "A back online in the census")
@@ -219,8 +237,14 @@ def p2_npc_census(bench) -> None:
         dropped = False
     bench.check("the census drops the removed grids", dropped)
     try:
-        wait_until(lambda: not ({homes["B"], homes["C"]} & {int(r["Partition"]) for r in bench.cluster.get("/registry/partitions")}),
-                   120, "B's and C's emptied partitions reaped")
+        wait_until(
+            lambda: not (
+                {homes["B"], homes["C"]}
+                & {r["Unit"] for r in bench.cluster.get("/registry/units")}
+            ),
+            120,
+            "B's and C's emptied partitions reaped",
+        )
         reaped = True
     except ClusterError:
         reaped = False
@@ -283,7 +307,16 @@ def p2_grid_cleanup(bench) -> None:
     bench.start_cluster(nodes=STARTED)
     selftest = bench.cluster.node(NODE, "/self-test?section=npc-census")
     bench.check("node self-test npc-census (kinds, removal rules, cleanup.* knobs)", selftest.get("ok") is True, json.dumps(selftest)[:300])
-    bench.record("config-setup", bench.cluster.handover_config({"npc.sweepSeconds": "0", "offline.enabled": "false"}))
+    bench.record(
+        "config-setup",
+        bench.cluster.handover_config(
+            {
+                "npc.sweepSeconds": "0",
+                "offline.enabled": "false",
+                "unit.idleSeconds": "3600",
+            }
+        ),
+    )
     owners = {tag: bench.cluster.node(NODE, f"/faction-test-status?tag={tag}").get("founderId") for tag in ("SPRT", "GCMU", "FCTM")}
     owners["player"] = bench.cluster.node(NODE, "/identity-test-create?name=cluster-1379-player", "POST").get("identityId")
     bench.record("owners", owners)
@@ -448,11 +481,6 @@ def _wreck_removals(bench) -> dict[int, dict]:
     return removed
 
 
-def _offline_members(bench) -> dict[int, list[int]]:
-    return {int(row["Partition"]): [int(x) for x in row.get("Members") or []]
-            for row in bench.cluster.get("/registry/partitions/offline").get("Partitions", [])}
-
-
 def p2_wreck_cleanup(bench) -> None:
     bench.start_cluster(nodes=STARTED)
     # Nothing is spawned before node-1 has loaded and claimed the world's saves: a camera spawned inside that window
@@ -464,7 +492,16 @@ def p2_wreck_cleanup(bench) -> None:
     bench.check("node self-test wreck-cleanup (regime hysteresis, wreck shape, due rule, cleanup.wreck* knobs)",
                 selftest.get("ok") is True, json.dumps(selftest)[:300])
     # The #1379 sweep and offlining off while the fixture is built; the node's sim ratio pinned at 1.0 (normal regime).
-    bench.record("config-setup", bench.cluster.handover_config({"npc.sweepSeconds": "0", "offline.enabled": "false"}))
+    bench.record(
+        "config-setup",
+        bench.cluster.handover_config(
+            {
+                "npc.sweepSeconds": "0",
+                "offline.enabled": "false",
+                "unit.idleSeconds": "3600",
+            }
+        ),
+    )
     bench.cluster.node(NODE, "/save-test?simRatio=1.0", "POST")
     owners = {tag: bench.cluster.node(NODE, f"/faction-test-status?tag={tag}").get("founderId") for tag in ("SPRT", "FCTM")}
     owners["player"] = bench.cluster.node(NODE, "/identity-test-create?name=cluster-1390-player", "POST").get("identityId")
@@ -563,12 +600,20 @@ def p2_wreck_cleanup(bench) -> None:
     _require(bench, "setup: D_WRECK and D_POWERED share a partition", _members(bench).get(grids["D_POWERED"]) == home_d,
              json.dumps({"D_WRECK": home_d, "D_POWERED": _members(bench).get(grids["D_POWERED"])}))
     home_e = _home(bench, grids["E_WRECK"])
-    bench.record("config-offline", bench.cluster.handover_config({
-        "offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0"}))
-    table = wait_until(lambda: (lambda t: t if home_d in t else None)(_offline_members(bench)), 180, "D's partition offline")
+    bench.record(
+        "config-offline",
+        bench.cluster.handover_config(
+            {"offline.enabled": "true", "unit.idleSeconds": "5"}
+        ),
+    )
+    table = wait_until(
+        lambda: (lambda t: t if home_d in t else None)(_offline_grids(bench)),
+        180,
+        "D's partition offline",
+    )
     released = _poll_line(bench, rf"partition {home_e} generation \d+ is empty after", 60)
     time.sleep(10)
-    table = _offline_members(bench)
+    table = _offline_grids(bench)
     removed_c = _wreck_removals(bench)
     bench.record("phase-c", {"offline": {str(k): v for k, v in table.items()}, "removed": {n: removed_c.get(g) for n, g in grids.items()}})
     rd, re_ = removed_c.get(grids["D_WRECK"]), removed_c.get(grids["E_WRECK"])
@@ -590,7 +635,9 @@ def p2_wreck_cleanup(bench) -> None:
 
     # D: before the drain. The quiet sweep can no longer take F (minOnline 1 h); a graceful cluster stop drains every
     # partition into an offline Final, and F's must not hold F_WRECK. The warm restart's offline table shows the Finals.
-    bench.record("config-drain", bench.cluster.handover_config({"offline.minOnlineSeconds": "3600"}))
+    bench.record(
+        "config-drain", bench.cluster.handover_config({"unit.idleSeconds": "3600"})
+    )
     drain_probes = {
         "F_WRECK": bench.cluster.node(NODE, f"/trash-test-spawn?x={WRECK_X}&y=0&z=300000&blocks=8&builtBy=0", "POST"),
         "F_POWERED": bench.cluster.node(NODE, f"/trash-test-spawn?x={WRECK_X + 60}&y=0&z=300000&blocks=8&npc=true&owner={owners['player']}&charge=1", "POST"),
@@ -603,7 +650,7 @@ def p2_wreck_cleanup(bench) -> None:
     drained = _lines(bench, NODE, rf"drain took partition {home_f} OFFLINE")
     bench.cluster.start(STARTED)
     bench.cluster.wait_ready(nodes=STARTED)
-    table = _offline_members(bench)
+    table = _offline_grids(bench)
     bench.record("phase-d", {"graceful": graceful, "removed": removed_d, "drained": drained, "offline": table.get(home_f)})
     bench.check("before the drain: F_WRECK is removed by the drain's hook at the cluster stop",
                 removed_d is not None and removed_d["cause"] == "before drain" and removed_d["partition"] == home_f, json.dumps(removed_d))
@@ -726,7 +773,16 @@ def p2_npc_factions(bench) -> None:
     template = _faction_template(bench)
     # 1. WA first
     _boot_factions(bench, processes, template, node_first=False)
-    bench.record("config-setup", bench.cluster.handover_config({"npc.sweepSeconds": "0", "offline.enabled": "false"}))
+    bench.record(
+        "config-setup",
+        bench.cluster.handover_config(
+            {
+                "npc.sweepSeconds": "0",
+                "offline.enabled": "false",
+                "unit.idleSeconds": "3600",
+            }
+        ),
+    )
     _adoption_checks(bench, "wa first")
     before = _same_factions(bench, "wa first, at load")
     # The WA publishes its faction snapshot about once a second; give node-1 a few to apply.

@@ -22,7 +22,7 @@ import uuid
 from pathlib import Path
 
 from bench import REMOTE_PASSWORD, REMOTE_USER
-from cluster import ClusterError, ClusterHttpError
+from cluster import ClusterError
 from hostenv import HOST
 from se_remote import RemoteAPI
 from scenarios_core import CLIENT_ID, _enter_nearest_cockpit, _join, _lines, _nodes
@@ -172,10 +172,12 @@ def _survival_template(bench, *, sun_rotation_minutes=None):
     bench.cluster.config.world_template = target
 
 
-def _offline_row(bench, partition):
-    try:
-        return bench.cluster.get(f"/registry/partitions/offline?partition={partition}")
-    except ClusterHttpError as error:
-        if error.status == 404:
-            return None
-        raise
+def _offline_row(bench, unit):
+    return next(
+        (
+            row
+            for row in bench.cluster.get("/registry/units")
+            if row["Unit"] == unit and row["Offline"]
+        ),
+        None,
+    )

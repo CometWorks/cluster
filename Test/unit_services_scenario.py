@@ -55,6 +55,7 @@ from datetime import datetime, timezone
 import bench as bench_module
 from cluster import wait_until
 from scenarios_blocks import _identity, _request_result
+from scenarios_core import _partitions, _offline_grids
 
 N1, N2, WA = "node-1", "node-2", "wa-1"
 CASES = [
@@ -376,6 +377,11 @@ def case_offline_jump(bench, fx: Fixture, index: int) -> None:
         json.dumps(online),
     )
     fx.unload("offline-jump", grid)
+    bench.check(
+        "the offline grid list includes the parked station",
+        grid in _offline_grids(bench).get(grid, []),
+        str(grid),
+    )
     offline = (
         poll(
             lambda: (q := query())
@@ -622,6 +628,14 @@ def case_cleaner_unit(bench, fx: Fixture, index: int) -> None:
 
 def case_remote_pull(bench, fx: Fixture, index: int) -> None:
     grid = fx.station("remote-pull", index)["grid"]
+    members = {
+        m["id"]: row["id"] for row in _partitions(bench, N1) for m in row["members"]
+    }
+    bench.check(
+        "the test plugin lists the simulated station in its unit",
+        members.get(grid) == grid,
+        str(members),
+    )
     of = node(bench, N1, f"/partition-of?entity={grid}")
     bench.record("remote-pull", of)
     bench.check(

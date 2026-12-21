@@ -18,7 +18,7 @@ import os
 import socket
 import time
 
-from scenarios_core import _move_unit, _lines
+from scenarios_core import _move_unit, _lines, _owners
 
 STALL_S = 5
 ANSWER_S = 3 * STALL_S
@@ -55,15 +55,20 @@ def _run(bench) -> None:
     partition = None
     deadline = time.time() + 60
     while not partition and time.time() < deadline:
-        # 0 is "not in a partition yet": the probe settles into its own registered partition a moment later.
+        # 0 is "not in a unit yet": the probe settles into its own registered unit a moment later.
         found = (_quietly(lambda: bench.cluster.node("node-1", f"/partition-of?entity={probe}")) or {}).get("unit")
-        rows = _quietly(lambda: bench.cluster.get("/registry/partitions")) or []
+        rows = _quietly(lambda: _owners(bench)) or []
         if found and any(
-            isinstance(r, dict) and r.get("Partition") == found and r.get("Node") == "node-1" for r in rows
+            isinstance(r, dict) and r.get("Unit") == found and r.get("Node") == "node-1"
+            for r in rows
         ):
             partition = found
         time.sleep(1)
-    bench.check("the probe grid settled into a registered partition on node-1", bool(partition), str(probe))
+    bench.check(
+        "the probe grid settled into a registered unit on node-1",
+        bool(partition),
+        str(probe),
+    )
     if not partition:
         return
     dead0 = len(_lines(bench, "gateway", r"Declaring node-\S+ epoch \d+ dead"))
@@ -90,8 +95,15 @@ def _run(bench) -> None:
     owner = None
     deadline = time.time() + 30
     while owner != "node-2" and time.time() < deadline:
-        rows = _quietly(lambda: bench.cluster.get("/registry/partitions")) or []
-        owner = next((r.get("Node") for r in rows if isinstance(r, dict) and r.get("Partition") == partition), None)
+        rows = _quietly(lambda: _owners(bench)) or []
+        owner = next(
+            (
+                r.get("Node")
+                for r in rows
+                if isinstance(r, dict) and r.get("Unit") == partition
+            ),
+            None,
+        )
         time.sleep(1)
     declared = _lines(bench, "gateway", r"Declaring node-\S+ epoch \d+ dead")[dead0:]
     detail = json.dumps(

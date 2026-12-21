@@ -350,7 +350,7 @@ def _offline_phase(bench, label: str, timings: dict) -> dict:
         bench.cluster.post(f"/balance/cost-model?BalanceRiskTolerance={tolerance}")
     bench.check(f"{label}: the grid went offline", bool(row), str(partition))
     if row:
-        bench.cluster.post(f"/registry/partitions/offline/load?partition={partition}&node=node-1&reason=remote")
+        bench.cluster.post(f"/registry/units/load?unit={partition}&node=node-1")
         started = time.monotonic()
         back = _poll(lambda: bench.entity_owner(bench.diag("entities"), grid) or None, 180, 2)
         timings["wakeS"] = round(time.monotonic() - started, 2)

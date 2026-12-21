@@ -24,23 +24,11 @@ import bench as bench_module
 from cluster import ClusterError
 from scenarios_ai import _post_json
 from scenarios_core import _move_unit, _partitions
-from scenarios_offline import _put_config
 from scenarios_saves import _poll
 from scenarios_wa import _founder
 
 MODE = os.environ.get("PB_WORKER", "on")
 NODES = ("node-1", "node-2")
-FAST_OFFLINE = {
-    "offline.graceSeconds": "3",
-    "offline.minOnlineSeconds": "0",
-    "offline.settleFrames": "0",
-    "offline.quietMeters": "0",
-    "offline.wakeMeters": "0",
-    "offline.leadSeconds": "0",
-    "offline.observeSeconds": "8",
-    "offline.retrySeconds": "5",
-    "offline.rewakeHoldSeconds": "0",
-}
 ON = MODE == "on"
 CONFIG = f"""<?xml version="1.0" encoding="utf-8"?>
 <PerformanceConfig>
@@ -730,16 +718,14 @@ def p2_pb_worker(bench) -> None:
     asked = [0.0]
 
     def back():
-        # A drained partition stays offline until something wants it: a demand holds for 10 s, as a player's does
         if time.time() - asked[0] >= 10:
             asked[0] = time.time()
-            for row in bench.cluster.get("/registry/partitions/offline").get(
-                "Partitions", []
-            ):
-                node = NODES[int(row["Partition"]) % len(NODES)]
-                bench.cluster.post(
-                    f"/registry/partitions/offline/load?partition={row['Partition']}&node={node}&reason=se-855"
-                )
+            for row in bench.cluster.get("/registry/units"):
+                if row["Offline"]:
+                    node = NODES[row["Unit"] % len(NODES)]
+                    bench.cluster.post(
+                        f"/registry/units/load?unit={row['Unit']}&node={node}"
+                    )
         now = all_pbs(bench)
         return now if all(number(now.get(k) or {}, "n") > 0 for k in counts) else None
 
@@ -803,7 +789,10 @@ if __name__ == "__main__":
 
 
 def set_offline(bench, enabled: bool, compensate: bool = True) -> None:
-    values = FAST_OFFLINE | {"offline.enabled": str(enabled).lower(), "offline.compensate": str(compensate).lower()}
-    for node in NODES:
-        _put_config(bench, node, values if enabled else {"offline.enabled": "false"})
-
+    bench.cluster.handover_config(
+        {
+            "unit.idleSeconds": "3" if enabled else "3600",
+            "offline.enabled": str(enabled).lower(),
+            "offline.compensate": str(compensate).lower(),
+        }
+    )

@@ -181,6 +181,33 @@ internal static class UnitLifecycleTestRoutes
         );
         TestRoutes.Add(
             "GET",
+            "/lifecycle-test-units",
+            context =>
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        UnitService
+                            .Owned()
+                            .Select(row => new
+                            {
+                                id = row.Unit,
+                                epoch = row.Epoch,
+                                members = GhostGrids
+                                    .UnitGrids(row.Unit)
+                                    .Select(grid => new
+                                    {
+                                        id = grid.EntityId,
+                                        name = grid.DisplayName,
+                                    })
+                                    .ToArray(),
+                            })
+                            .ToArray()
+                    )
+                )
+        );
+        TestRoutes.Add(
+            "GET",
             "/lifecycle-test-state",
             context =>
             {

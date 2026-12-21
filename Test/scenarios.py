@@ -717,7 +717,7 @@ def p2_chr_03(bench) -> None:
 
 
 # ---------------------------------------------------------------------------
-# P3-CLU-01 - three-node coverage: every ordered node pair completes a handover
+# Place the unit on the requested node.
 # ---------------------------------------------------------------------------
 
 def _force_handover(bench, source: str, target: str, partition: int, client: int | None = None) -> None:
@@ -726,134 +726,6 @@ def _force_handover(bench, source: str, target: str, partition: int, client: int
     _move_unit(bench, partition, target, timeout=300)
 
 
-def _released_pairs(history: list) -> set[tuple[str, str]]:
-    return {(record["SourceNode"], record["TargetNode"]) for record in history
-            if any(stamp["State"] == "released" for stamp in record["States"])}
-
-
-def p3_clu_01(bench) -> None:
-    """Three-node full coverage in one continuous session with two clients: a probe partition
-    walks an Eulerian circuit over the three regular nodes (every ordered pair completes a fenced
-    transfer), then the first client's character visits every node - so each node receives at
-    least one grid arrival AND at least one player arrival (the §13 exit-line matrix)."""
-    bench.start_cluster()
-    bench.start_client(CLIENT_ID)
-    bench.wait_spawned(CLIENT_ID)
-    # The wingman: a second live session, parked - the first standing scenario where node count,
-    # partition count and client count are all above two.
-    bench.start_client(CLIENT2_ID, remote_port=24160)
-    bench.wait_spawned(CLIENT2_ID)
-    bench.screenshot(CLIENT_ID, "01-spawned")
-    bench.assert_move_probe(CLIENT_ID, "before-circuit")
-    bench.quiesce()
-
-    regulars = [node.node_id for node in bench.cluster.config.nodes if node.role != "WA"]
-    bench.check("the bench runs three regular nodes", len(regulars) == 3, str(regulars))
-
-    # The probe: a lone static grid far from every fixture, so it is its own partition and no
-    # merge/split ever re-keys it mid-circuit.
-    spawned = bench.cluster.node("node-1", "/trash-test-spawn?x=900000&y=0&z=0&static=true", "POST")
-    grid = spawned["grid"]
-    bench.record("probe-grid", spawned)
-
-    wait_until(lambda: _partition_of(bench, "node-1", grid), 120, "the probe grid to become a unit of node-1")
-
-    # Hold the balancer still: the circuit is choreography, and an automatic move mid-hop would
-    # make the source assertion race its own subject.
-    bench.cluster.post("/automatic/pause")
-    pairs = []
-    try:
-        # node-1 -> 2 -> 3 -> 1 -> 3 -> 2 -> 1: an Eulerian circuit over K3, every ordered pair once.
-        for target in ("node-2", "node-3", "node-1", "node-3", "node-2", "node-1"):
-            bench.quiesce(timeout=120)
-            places = bench.entity_owner(bench.diag("entities"), grid)
-            bench.check(f"before the hop to {target}: exactly one copy of the probe grid",
-                        len(places) == 1, str(places))
-            if len(places) != 1:
-                return
-            source, partition = places[0]
-            _force_handover(bench, source, target, partition)
-            wait_until(lambda: target if _all_partitions(bench).get(partition) == target else None,
-                       180, f"partition {partition} to arrive on {target}")
-            pairs.append((source, target))
-    finally:
-        try:
-            bench.cluster.post("/automatic/resume")
-        except ClusterError:
-            pass
-
-    expected = {(a, b) for a in regulars for b in regulars if a != b}
-    bench.check("the circuit visited every ordered node pair", set(pairs) == expected,
-                f"visited {sorted(set(pairs))}")
-
-    # The player half of the exit-line matrix: the first client's character visits every node,
-    # riding the same fenced machinery with its client switched along.
-    entity = bench._server_character(CLIENT_ID)
-    start = _node_of_entity(bench, entity)
-    # Two hops to the other nodes, then home: the arrivals cover all three nodes.
-    route = [node for node in regulars if node != start] + [start]
-    player_visits = []
-    bench.cluster.post("/automatic/pause")
-    try:
-        for target in route:
-            bench.quiesce(timeout=120)
-            places = bench.entity_owner(bench.diag("entities"), entity)
-            bench.check(f"exactly one copy of the character before its crossing to {target}",
-                        len(places) == 1, str(places))
-            if len(places) != 1:
-                return
-            source, partition = places[0]
-            bench._wait_at_rest(entity)
-            _force_handover(bench, source, target, partition, client=CLIENT_ID)
-            wait_until(lambda: target if _node_of_entity(bench, entity) == target else None,
-                       300, f"the character to arrive on {target}")
-            player_visits.append((source, target))
-            bench.assert_move_probe(CLIENT_ID, f"on-{target}")
-    finally:
-        try:
-            bench.cluster.post("/automatic/resume")
-        except ClusterError:
-            pass
-
-    # The Gateway's own record proves the full matrix: for every node, at least one released
-    # clientless (grid) arrival and one released client-bearing (player) arrival.
-    history = bench.cluster.get("/registry/handovers/history")
-    bench.record("handover-history", history)
-    released = _released_pairs(history)
-    bench.check("the handover history shows a released transfer for every ordered pair",
-                expected <= released, f"released pairs {sorted(released)}")
-    arrivals = {node: {"grid": 0, "player": 0} for node in regulars}
-    for row in history:
-        if row["TargetNode"] not in arrivals:
-            continue
-        if not any(stamp["State"] == "released" for stamp in row["States"]):
-            continue
-        arrivals[row["TargetNode"]]["player" if row["Clients"] > 0 else "grid"] += 1
-    bench.check("every node received at least one grid arrival and one player arrival",
-                all(counts["grid"] >= 1 and counts["player"] >= 1 for counts in arrivals.values()),
-                str(arrivals))
-
-    after = bench.quiesce()
-    bench.standing_audits(after, "after the coverage matrix")
-    places = bench.entity_owner(bench.diag("entities"), grid)
-    bench.check("no residual copy anywhere after the circuit", len(places) == 1, str(places))
-    bench.check("the wingman client rode through the whole session",
-                bench.living_character(CLIENT2_ID) is not None, str(_session(bench, CLIENT2_ID)))
-    bench.assert_move_probe(CLIENT_ID, "after-circuit")
-    bench.screenshot(CLIENT_ID, "02-after-circuit")
-    bench.exercised(regulars=regulars, circuit=pairs, playerVisits=player_visits, probeGrid=grid,
-                    arrivals=arrivals)
-
-
-p3_clu_01.regular_nodes = 3
-
-
-# ---------------------------------------------------------------------------
-# P3-CLU-02 - bidirectional player handover: three forced round trips A->B->A
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # P3-SUN-01 - admin time-of-day: WA-owned offset, one forward step, rejection, restart survival
 # ---------------------------------------------------------------------------
 

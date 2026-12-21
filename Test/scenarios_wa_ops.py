@@ -41,8 +41,21 @@ import uuid
 
 from bench import survival_template
 from cluster import ClusterError, wait_until
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _grid_ops, _move_unit, _join, \
-    _lines, _log_files, _no_reconnect, _nodes, _owners, _partitions
+from scenarios_core import (
+    _offline_grids,
+    CLIENT_ID,
+    HANDOVER_TIMEOUT,
+    _client_partition,
+    _grid_ops,
+    _move_unit,
+    _join,
+    _lines,
+    _log_files,
+    _no_reconnect,
+    _nodes,
+    _owners,
+    _partitions,
+)
 from scenarios_recovery import RECOVERY_TIMEOUT
 
 SERVER_TIMEOUT = 180  # the replacement WA's world load
@@ -1623,8 +1636,12 @@ def p2_drop_cap(bench) -> None:
     _require(bench, "a drop moved away to a partition of its own", moved.get("moved") is True, json.dumps(moved))
     bench.cluster.node(holder, f"/drop-test-deadline?grid={parked}&seconds=150", "POST")
     deadline = time.time() + 150
-    bench.record("config-offline", bench.cluster.handover_config({
-        "offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0"}))
+    bench.record(
+        "config-offline",
+        bench.cluster.handover_config(
+            {"offline.enabled": "true", "unit.idleSeconds": "5"}
+        ),
+    )
     arm()
     went = _poll(lambda: (_census_drops(bench).get(parked) or {}).get("o") is True, 120, interval=2)
     _require(bench, "the parked drop's partition went offline, the census lists it as offline with its deadline",
@@ -1643,10 +1660,14 @@ def p2_drop_cap(bench) -> None:
                 bool(set(after["last"]["online"]) - before), json.dumps(after["last"]))
     bench.check("offline: never more than 3 drops active (lane and WA)", after["max"] <= 3 and after["waMax"] <= 3, f"lane {after['max']}, WA {after['waMax']}")
     bench.record("config-offline-off", bench.cluster.handover_config({"offline.enabled": "false"}))
-    partition = next((row["Partition"] for row in bench.cluster.get("/registry/partitions/offline").get("Partitions", [])
-                      if parked in (row.get("Members") or [])), None)
+    partition = next(
+        (unit for unit, ids in _offline_grids(bench).items() if parked in ids), None
+    )
     _require(bench, "the parked drop's offline partition is in the offline table", partition is not None)
-    bench.record("load-parked", bench.cluster.post(f"/registry/partitions/offline/load?partition={partition}&node=node-1&reason=tm-1443"))
+    bench.record(
+        "load-parked",
+        bench.cluster.post(f"/registry/units/load?unit={partition}&node=node-1"),
+    )
     gone = _poll(lambda: _lines(bench, "node-1", rf"drop_container removal registered grid={parked} .*reason=census-deadline")
                  and parked not in _held_drops(bench), 180, interval=3)
     bench.check("offline: loaded again, the expired drop got its census deadline and left the world", bool(gone),

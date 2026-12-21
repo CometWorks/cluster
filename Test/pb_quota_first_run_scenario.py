@@ -306,7 +306,7 @@ class Rig:
             for partition, target in loaded.items():
                 if _offline_row(self.bench, partition):
                     self.bench.cluster.post(
-                        f"/registry/partitions/offline/load?partition={partition}&node={target}&reason=se-2391"
+                        f"/registry/units/load?unit={partition}&node={target}"
                     )
             if all(name in probes(self.bench) for name in self.names[group]):
                 return {"loaded": loaded}

@@ -26,8 +26,8 @@ import urllib.parse
 from pathlib import Path
 
 from cluster import ClusterError, wait_until
-from scenarios_core import _lines
-from scenarios_offline import _put_config
+from scenarios import _partition_of
+from scenarios_core import _lines, _offline_grids
 
 STARTED = ["wa-1", "node-1", "node-2"]
 BLOCK = (
@@ -99,22 +99,8 @@ def _position(bench, entity: int) -> tuple[str | None, list[float] | None]:
     return None, None
 
 
-def _partition_of(bench, node: str, entity: int) -> int | None:
-    rows = bench.cluster.node(node, "/partitions")["partitions"]
-    return next((row["id"] for row in rows if any(m.get("id") == entity for m in row.get("members") or [])), None)
-
-
-def _offline_members(bench) -> set[int]:
-    table = bench.cluster.get("/registry/partitions/offline")
-    rows = table.get("Partitions") or table.get("partitions") or []
-    return {int(member) for row in rows for member in (row.get("Members") or row.get("members") or [])}
-
-
 def _offline(bench, on: bool) -> None:
-    values = ({"offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0",
-               "offline.settleFrames": "0"} if on else {"offline.enabled": "false"})
-    for node in ("node-1", "node-2"):
-        _put_config(bench, node, values)
+    bench.cluster.handover_config({"unit.idleSeconds": "5" if on else "3600"})
 
 
 def p2_jump_obstacles(bench) -> None:
@@ -136,7 +122,13 @@ def p2_jump_obstacles(bench) -> None:
         place(case)
     _offline(bench, True)
     offline_ids = {stations[c][0] for c in ("offline-node-1", "offline-node-2")}
-    went = wait_until(lambda: offline_ids <= _offline_members(bench) or None, 180, "the two stations offline")
+    went = wait_until(
+        lambda: offline_ids
+        <= {grid for ids in _offline_grids(bench).values() for grid in ids}
+        or None,
+        180,
+        "the two stations offline",
+    )
     _offline(bench, False)
     bench.check("both offline stations are in the offline table", bool(went), str(sorted(offline_ids)))
 

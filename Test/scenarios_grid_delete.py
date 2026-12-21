@@ -37,7 +37,7 @@ from pathlib import Path
 
 from cluster import ClusterError, wait_until
 from scenarios import _all_partitions
-from scenarios_core import _lines, _partitions
+from scenarios_core import _lines, _partitions, _offline_grids
 
 NODE = "node-1"
 STARTED = [NODE, "wa-1"]
@@ -57,8 +57,8 @@ def _members(bench) -> dict[int, int]:
 
 
 def _rows(bench) -> dict[int, dict]:
-    """Every registry partition row, owned or not."""
-    return {int(row["Partition"]): row for row in bench.cluster.get("/registry/partitions")}
+    """Registry units, including offline ones."""
+    return {row["Unit"]: row for row in bench.cluster.get("/registry/units")}
 
 
 def _newest_entities(bench, partition: int):
@@ -181,11 +181,6 @@ def p2_grid_delete(bench) -> None:
 SETTLE_SECONDS = 3
 
 
-def _offline_members(bench) -> dict[int, list[int]]:
-    return {int(row["Partition"]): [int(x) for x in row.get("Members") or []]
-            for row in bench.cluster.get("/registry/partitions/offline").get("Partitions", [])}
-
-
 def _homes(bench, grids: dict[str, int]) -> dict[str, int] | None:
     try:
         return wait_until(lambda: (lambda m: {k: m[g] for k, g in grids.items()} if all(g in m for g in grids.values())
@@ -204,7 +199,7 @@ def _gone_for_good(bench, label: str, grids: dict[str, int], partitions: set[int
     except ClusterError:
         reaped = False
     rows = _rows(bench)
-    offline = _offline_members(bench)
+    offline = _offline_grids(bench)
     saved = sorted(ids & {m for members in offline.values() for m in members})
     bench.record(f"{label}-after", {"rows": {str(p): rows.get(p) for p in partitions},
                                      "offline": {str(p): offline.get(p) for p in partitions}, "savedOffline": saved})
@@ -214,8 +209,12 @@ def _gone_for_good(bench, label: str, grids: dict[str, int], partitions: set[int
     # Wake every row that is left: a delete that did not reach the save comes back here.
     for partition in partitions & rows.keys():
         try:
-            bench.record(f"{label}-rewake-{partition}", bench.cluster.post(
-                f"/registry/partitions/offline/load?partition={partition}&node={NODE}&reason=se1317"))
+            bench.record(
+                f"{label}-rewake-{partition}",
+                bench.cluster.post(
+                    f"/registry/units/load?unit={partition}&node={NODE}"
+                ),
+            )
         except ClusterError as error:
             bench.record(f"{label}-rewake-{partition}", str(error))
     try:

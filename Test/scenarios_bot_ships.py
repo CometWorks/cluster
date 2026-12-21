@@ -39,8 +39,8 @@ import re
 import time
 
 from cluster import ClusterError, wait_until
-from scenarios_core import _move_unit, _lines, _partitions
-from scenarios_grid_delete import _gone_for_good, _homes, _members, _offline_members, _require
+from scenarios_core import _move_unit, _lines, _partitions, _offline_grids
+from scenarios_grid_delete import _gone_for_good, _homes, _members, _require
 
 NODE = "node-1"
 STARTED = [NODE, "wa-1"]
@@ -100,10 +100,22 @@ def p2_bot_ship_cleanup(bench) -> None:
     selftest = bench.cluster.node(NODE, "/self-test?section=bot-ship-cleanup")
     bench.check("node self-test bot-ship-cleanup (rule, knobs, the stamp in the builder)", selftest.get("ok") is True,
                 json.dumps(selftest)[:300])
-    bench.record("config-setup", bench.cluster.handover_config({
-        "offline.enabled": "false", "npc.sweepSeconds": "0", "gridDelete.linkSettleSeconds": "3",
-        "cleanup.botShips": "dryrun", "cleanup.botSteamIds": BOTS, "cleanup.botShipIdleMinutes": str(IDLE_SECONDS // 60),
-        "cleanup.botShipUseRadius": "50", "cleanup.botShipsMaxPerRun": "5"}))
+    bench.record(
+        "config-setup",
+        bench.cluster.handover_config(
+            {
+                "offline.enabled": "false",
+                "unit.idleSeconds": "3600",
+                "npc.sweepSeconds": "0",
+                "gridDelete.linkSettleSeconds": "3",
+                "cleanup.botShips": "dryrun",
+                "cleanup.botSteamIds": BOTS,
+                "cleanup.botShipIdleMinutes": str(IDLE_SECONDS // 60),
+                "cleanup.botShipUseRadius": "50",
+                "cleanup.botShipsMaxPerRun": "5",
+            }
+        ),
+    )
     owners = {name: bench.cluster.node(NODE, f"/bot-ship-test-identity?name=Trader-{name}&steamId={steam}", "POST")
               for name, steam in BOT_STEAM.items()}
     owners["player"] = bench.cluster.node(NODE, f"/bot-ship-test-identity?name=player-1316&steamId={PLAYER_STEAM}", "POST")
@@ -211,25 +223,51 @@ def p2_bot_ship_cleanup(bench) -> None:
     grid_off = int(off["grid"])
     stamp = wait_until(lambda: _ships(bench).get(grid_off, {}).get("lastUse"), 30, "OFF tracked")
     home_off = _homes(bench, {"OFF": grid_off})["OFF"]
-    bench.record("config-offline", bench.cluster.handover_config({
-        "offline.enabled": "true", "offline.minOnlineSeconds": "10", "offline.graceSeconds": "0"}))
-    wait_until(lambda: grid_off in _offline_members(bench).get(home_off, []), 120, "OFF offline")
-    bench.record("config-offline-hold", bench.cluster.handover_config({"offline.enabled": "false"}))
+    bench.record(
+        "config-offline",
+        bench.cluster.handover_config(
+            {"offline.enabled": "true", "unit.idleSeconds": "10"}
+        ),
+    )
+    wait_until(
+        lambda: grid_off in _offline_grids(bench).get(home_off, []), 120, "OFF offline"
+    )
+    bench.record(
+        "config-offline-hold",
+        bench.cluster.handover_config(
+            {"offline.enabled": "false", "unit.idleSeconds": "3600"}
+        ),
+    )
     time.sleep(max(0, stamp + IDLE_SECONDS + 2 - time.time()))
     fifth = _backup(bench, 5)
     _run_line(bench, fifth)
-    bench.check("OFF stays in its offline partition through the backup", grid_off in _offline_members(bench).get(home_off, []),
-                json.dumps(_offline_members(bench).get(home_off)))
-    bench.record("wake", bench.cluster.post(f"/registry/partitions/offline/load?partition={home_off}&node={NODE}&reason=se1316"))
+    bench.check(
+        "OFF stays in its offline partition through the backup",
+        grid_off in _offline_grids(bench).get(home_off, []),
+        json.dumps(_offline_grids(bench).get(home_off)),
+    )
+    bench.record(
+        "wake", bench.cluster.post(f"/registry/units/load?unit={home_off}&node={NODE}")
+    )
     carried = wait_until(lambda: _ships(bench).get(grid_off, {}).get("lastUse"), 120, "OFF back online and tracked")
     bench.check("OFF comes back with the stamp it was saved with", carried == stamp, json.dumps({"saved": stamp, "loaded": carried}))
-    bench.record("config-offline-again", bench.cluster.handover_config({"offline.enabled": "true"}))
+    bench.record(
+        "config-offline-again",
+        bench.cluster.handover_config(
+            {"offline.enabled": "true", "unit.idleSeconds": "5"}
+        ),
+    )
     try:
         line = wait_until(lambda: next(iter(_logged(bench, "removed", grid_off)), None), 120, "OFF removed before offline")
     except ClusterError:
         line = None
     bench.check("the offline sweep removes OFF right before its partition goes offline", bool(line) and "before offline" in line, str(line))
-    bench.record("config-offline-off", bench.cluster.handover_config({"offline.enabled": "false"}))
+    bench.record(
+        "config-offline-off",
+        bench.cluster.handover_config(
+            {"offline.enabled": "false", "unit.idleSeconds": "3600"}
+        ),
+    )
     _gone_for_good(bench, "before-offline", {"OFF": grid_off}, {home_off})
     bench.exercised(grids=grids, off=grid_off, backups=[first, second, third, fourth, fifth])
 

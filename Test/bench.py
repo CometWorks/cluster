@@ -711,7 +711,7 @@ def run_scenario(function, scenario: str, title: str, tier: str, results_root: P
                  directory: str | None = None) -> ScenarioResult:
     # A scenario that needs more than the default two regular nodes (or a different world, e.g.
     # the declared-Survival template) declares it as a function attribute
-    # (`p3_clu_01.regular_nodes = 3`, `p3_hnd_01.world_template = ...`), so the registry tuple
+    # (for example, `scenario.regular_nodes = 3`), so the registry tuple
     # keeps its shape. `administrators` lists Steam ids admitted as admins, `kick_timeout_seconds` shortens the
     # Gateway's admin kick cooldown.
     bench = Bench(scenario, title, tier, results_root,

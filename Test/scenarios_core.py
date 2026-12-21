@@ -128,14 +128,28 @@ def _put_client_on(bench, client: int, node: str, timeout: float = HANDOVER_TIME
 
 
 def _partitions(bench, node_id: str) -> list[dict]:
-    """The units `node_id` simulates, as {"id", "epoch", "clients"}: clients are the players whose body rides the
-    unit there."""
+    """Each simulated unit with its grids and the players riding it."""
     riders: dict[int, list[int]] = {}
     for client, row in _character_rows(bench).items():
         if row.get("Carrier") and row.get("Node") == node_id:
             riders.setdefault(row["Carrier"], []).append(client)
-    return [{"id": unit, "epoch": state.get("epoch"), "clients": riders.get(unit, [])}
-            for unit, state in bench.node_units(node_id).items() if state.get("role") == "sim"]
+    rows = bench.cluster.node(node_id, "/lifecycle-test-units")
+    for row in rows:
+        row["clients"] = riders.get(row["id"], [])
+    return rows
+
+
+def _offline_grids(bench) -> dict[int, list[int]]:
+    """Unit to grid IDs. An incomplete list cannot prove a deleted grid stayed gone."""
+    answer = bench.cluster.get("/registry/units/offline/grids")
+    if answer["unknown"]:
+        raise ClusterError(
+            f'{answer["unknown"]} offline units have no current grid list'
+        )
+    grids: dict[int, list[int]] = {}
+    for row in answer["grids"]:
+        grids.setdefault(row["unit"], []).append(row["grid"]["id"])
+    return grids
 
 
 def _owners(bench) -> list[dict]:
