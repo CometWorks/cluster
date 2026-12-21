@@ -1263,7 +1263,9 @@ internal sealed record UnitReport(
 /// <summary>SE-2881: where a simulated unit is (its grids' bounding sphere) and whether a player sits in it, as its owner
 /// measured it.</summary>
 /// <summary>SE-2881: where a simulated unit is and whether a player sits in it. SE-2899: Fast while the owner measures
-/// it over fast.enterMps (T-0292's rule for partition members).</summary>
+/// it over fast.enterMps (T-0292's rule for partition members). SE-2945: BlockedBy (wire <c>blockedBy</c>) names what
+/// holds the unit on its node, such as a shipyard job whose state lives only in the node's memory; null when nothing
+/// does. Placement then keeps it there (<see cref="DirectGateway.DecideUnit"/>).</summary>
 internal sealed record UnitPlace(
     double X,
     double Y,
@@ -1276,7 +1278,8 @@ internal sealed record UnitPlace(
     double[]? Box = null,
     bool AtRest = false,
     bool Static = false,
-    double[][]? GridBoxes = null
+    double[][]? GridBoxes = null,
+    string? BlockedBy = null
 );
 
 /// <summary>SE-2943: a parked unit's box [minX, minY, minZ, maxX, maxY, maxZ], rest flags and grid boxes, sent with its

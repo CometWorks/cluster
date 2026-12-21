@@ -504,6 +504,7 @@ internal static partial class SelfTest
         ("unit-ledgers", TestUnitLedgers),
         ("unit-respawn-moved-points", TestUnitRespawnMovedPoints),
         ("unit-placement", TestUnitPlacement),
+        ("units-blocked-place", TestBlockedPlace), // SE-2945
         ("unit-control-switch", TestUnitControlSwitch),
         ("unit-control-reassign", TestUnitControlReassign),
         ("unit-control-closed-previous", TestUnitControlClosedPrevious),

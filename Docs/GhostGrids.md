@@ -442,6 +442,10 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   usual and a pin wins. The hold ends `unit.joinHoldSeconds` after the body's last report. Two players stood on a
   station when their node was killed (SE-2947); placement unloaded the station while their clients reconnected, and
   they joined dead. Self-test `units-held-aboard`.
+- A unit whose place carries a `blockedBy` (SE-2945: a shipyard job, whose state lives only in its node's memory
+  and does not survive a flip) stays on its node: no unload for idleness, no spread, no region move. Placement logs
+  the reason once per unit until it clears. A drain (its owner retires) and a shutdown still move or park it, with no
+  time limit. Self-test `units-blocked-place`.
 - A fast player counts for none of these until it slows down (SE-2899): one moving at `unit.fastMps` (500 m/s) or
   more, on foot or riding (a seated or standing player moves with its ship). Until SE-2913 this used the
   partitions' `fast.enterMps`, so a ship at 360 m/s past a station pulled none of the units it could hit. A ship in a trade lane so wakes no
