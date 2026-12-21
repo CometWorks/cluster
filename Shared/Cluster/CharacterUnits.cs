@@ -601,6 +601,7 @@ internal static class CharacterUnits
             || route
                 is not (
                     "character-hop"
+                    or "character-bodyless"
                     or "character-release"
                     or "character-arrive"
                     or "character-bind"
@@ -667,6 +668,28 @@ internal static class CharacterUnits
                 if (!marked)
                     status = 409;
                 answer = "{\"hop\":" + (marked ? "true" : "false") + "}";
+                break;
+            }
+            case "character-bodyless":
+            {
+                answer = ClusterControlServer.Invoke(() =>
+                {
+                    // The client may have respawned since the Gateway read its dead row.
+                    if (
+                        MySession.Static.Players.TryGetPlayerBySteamId(client, out MyPlayer player)
+                        && player.Character is { IsDead: false }
+                    )
+                        return null;
+                    ClusterControlServer.FinishPendingDeath(client);
+                    return JsonSerializer.Serialize(
+                        new { state = ClusterControlServer.DetachClientView(client) }
+                    );
+                });
+                if (answer == null)
+                {
+                    status = 409;
+                    answer = "{\"error\":\"the player has a living character\"}";
+                }
                 break;
             }
             case "character-release":

@@ -5035,7 +5035,15 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 Console.WriteLine(
                     $"Switching client {session.ClientId} off closing node {source.Node} to {rescueNode}"
                 );
-                ControlSwitchBackend(session, rescueBackend);
+                if (
+                    session.WorldReady
+                    && registry.CharacterUnitOf(session.ClientId) is { Dead: true }
+                )
+                    MoveSessionToBody(session, ControlNode(registry, rescueNode), null, source)
+                        .GetAwaiter()
+                        .GetResult();
+                else
+                    ControlSwitchBackend(session, rescueBackend);
             }
             catch (Exception e)
             {

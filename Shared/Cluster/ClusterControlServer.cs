@@ -3372,6 +3372,29 @@ internal sealed partial class ClusterControlServer
         ReplicationServerPatch.PrepareAdoption(client, ClientHandoverCodec.Read(state));
     }
 
+    /// <summary>Finish the death countdown before moving the session away from the dead body.</summary>
+    internal static bool FinishPendingDeath(ulong client)
+    {
+        if (
+            !MySession.Static.Players.TryGetPlayerBySteamId(client, out MyPlayer player)
+            || player.Character is not { IsDead: true } body
+            || body.CurrentRespawnCounter <= 0
+        )
+            return false;
+        float left = body.CurrentRespawnCounter;
+        body.DeactivateRespawn();
+        MySession.Static.Players.KillPlayer(player);
+        Log(
+            "client-view export finished a pending death client="
+                + client
+                + " body="
+                + body.EntityId
+                + " countdownLeft="
+                + left.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)
+        );
+        return true;
+    }
+
     /// <summary>
     /// Empties the client's replication view on this node and returns the encoded remainder so another node can
     /// adopt the client without a fresh join handshake. Used by a cross-node respawn, where the client keeps its
