@@ -51,7 +51,7 @@ CONFIG = {
     "unit.saveSeconds": "5",
     "unit.saveMaxSeconds": "30",
     "flip.leadMs": "300",
-    # Nothing unloads while the run goes on.
+    # Keep the fixture loaded during setup. The node kill shortens this before the clients leave.
     "unit.idleSeconds": "3600",
     "character.lostNodeSeconds": "45",
 }
@@ -262,22 +262,35 @@ def station_kill(bench, unit: int) -> None:
     pid = bench.cluster._node_pid(node)
     if not bench.check(f"kill: {node} has a process", pid is not None):
         return
+    # The idle timeout must expire before the clients restart, so only the reconnect hold keeps the station loaded.
+    bench.record(
+        "kill-config", bench.cluster.handover_config({"unit.idleSeconds": "3"})
+    )
     os.kill(pid, signal.SIGKILL)
-    killed = time.time()
+    killed = time.monotonic()
     online_at: dict[int, float] = {}
 
     def watch() -> bool:
         _try(bench.cluster.actualize_step)
-        for u in [unit, *others]:
-            now = owner(bench, u)
-            if u not in online_at and now and now != node:
-                online_at[u] = round(time.time() - killed, 1)
+        # Compare owners from one Registry snapshot so a sweep between reads cannot reverse the order.
+        rows = _try(bench.cluster.get, "/registry/units") or []
+        elapsed = round(time.monotonic() - killed, 1)
+        for item in rows:
+            u = item.get("Unit")
+            now = (item.get("Owner") or {}).get("Node")
+            if (
+                (u == unit or u in others)
+                and not item.get("Offline")
+                and now
+                and now != node
+            ):
+                online_at.setdefault(u, elapsed)
         return unit in online_at
 
     _poll(watch, 240, 1)
     for client in clients:
         bench.kill_client(client)
-    time.sleep(max(0.0, 20 - (time.time() - killed)))
+    time.sleep(max(0.0, 20 - (time.monotonic() - killed)))
     for client, port in zip(clients, (LEGACY_REMOTE_PORT, 24159)):
         bench.start_client(client, remote_port=port)
 
@@ -292,12 +305,11 @@ def station_kill(bench, unit: int) -> None:
             not in (None, "dead")
         )
 
-    joined = {}
-    for client in clients:
-        joined[client] = _poll(lambda: watch() and back(client), 420, 2)
+    _poll(lambda: watch() and all(back(client) for client in clients), 420, 2)
     _poll(
         lambda: watch() and False, 30, 2
     )  # the away check would force-reconnect within this
+    joined = {client: back(client) for client in clients}
     snapshot(bench, "kill-after", unit)
     late_forced = _lines(bench, "gateway", forced)[marks[forced] :]
     late_unloaded = _lines(bench, "gateway", unloaded)[marks[unloaded] :]
@@ -350,7 +362,11 @@ def station_kill(bench, unit: int) -> None:
         )
     bench.check(
         f"kill: forced reconnects are bounded ({len(late_forced)}, at most 2 a client)",
-        len(late_forced) <= 2 * len(clients),
+        all(
+            sum(f"Force reconnect client {client}:" in line for line in late_forced)
+            <= 2
+            for client in clients
+        ),
         json.dumps(late_forced)[:500],
     )
     bench.exercised(
