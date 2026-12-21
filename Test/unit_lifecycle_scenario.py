@@ -32,8 +32,8 @@ floating object or bag on node-1 is a partition member.
 Opt-in (not in the default run):
 
   dormancy      gap 12: a regular node that holds no partition and no client may run at dormant.hz (4). On the
-                node the bench world's grids left without a partition: its frame rate with a unit loaded (a
-                dynamic ship) over 30 s, whether it goes dormant again once the unit is unloaded, and whether it
+                node the bench world's grids left without a partition (a third regular node): its frame rate
+                with a unit loaded (the resting case's pad and ship) over 30 s, whether it goes dormant again once the unit is unloaded, and whether it
                 wakes before the unit's load lands (the node log's dormant= lines against marks the rig writes)
 
 Prints a line per check and PASS or FAIL.
@@ -794,27 +794,30 @@ def case_dormancy(bench, case: Case) -> None:
     case.check(
         f"empty, {on} is dormant at about 4 fps", empty["fps"] < 6, json.dumps(empty)
     )
+    # A small ship resting on a pad in a gravity field (the resting case's fixture): one unit, a dynamic grid whose
+    # artificial mass the field pulls every frame. A spawn needs no other grid on the node, which a build does.
     mark(bench, "build start", on)
-    token = node(
-        bench, on, f"/lifecycle-test-build?{case.point()}&static=false", "POST"
-    )["token"]
-    (grid,) = wait_until(
-        lambda: (r := node(bench, on, f"/lifecycle-test-result?token={token}"))["done"]
-        and [g for g in r["grids"] if g],
-        60,
-        "dormancy: the ship is built",
-    )
+    made = node(bench, on, f"/lifecycle-test-rest?{case.point()}", "POST")
+    case.record("made", made)
+    pad, grid = made["pad"], made["ship"]
 
     def held():
-        entry = state(bench, [grid], on)[grid]
-        row = rows(bench).get(entry["unit"]) or {}
-        return entry["unit"] if row.get("Owner", {}).get("Node") == on else None
+        seen = state(bench, [pad, grid], on)
+        unit = seen[pad]["unit"]
+        row = rows(bench).get(unit) or {}
+        return (
+            unit
+            if unit
+            and seen[grid]["unit"] == unit
+            and row.get("Owner", {}).get("Node") == on
+            else None
+        )
 
     try:
-        unit = wait_until(held, 60, f"dormancy: the ship is a unit of {on}")
+        unit = wait_until(held, 60, f"dormancy: pad and ship are one unit of {on}")
     except ClusterError:
         unit = 0
-    if not case.check(f"the ship {grid} is unit {unit} of {on}", unit != 0):
+    if not case.check(f"pad {pad} and ship {grid} are unit {unit} of {on}", unit != 0):
         return
     mark(bench, f"unit {unit} held", on)
     time.sleep(5)
