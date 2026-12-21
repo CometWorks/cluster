@@ -22,9 +22,9 @@ partition code; `git show f8be0742:Models/ClusterPhases/README.md` is the last f
 On `main` every safety property holds for a managed and for a plain Gateway, also with a Gateway
 kill inside the 60 s flush interval: a registration, every change of a unit row and every unit save
 are commit points. A Gateway swap is not such a kill: it flushes before it exits, and every property
-holds across it. Two properties do not hold, and neither loses anything: a clean marker can be
-written while a grant to a lost node is still pending (S4b), and a plain Gateway restarted after a
-start forgets which unit saves the last stop's manifest named (S9b, F4).
+holds across it. One property does not hold, and it loses nothing: a clean marker can be written
+while a grant to a lost node is still pending (S4b). A plain Gateway restarted after a start forgot
+which unit saves the last stop's manifest named (S9b, F4) until SE-2943.
 
 ## Sources
 
@@ -42,7 +42,7 @@ start forgets which unit saves the last stop's manifest named (S9b, F4).
   RegOnAbandon), `Commit`, `SetUnitOwner`, `ReconcileUnits`, `ReassignTarget`, `LoadUnit`,
   `SaveUnit`, `UnitNodeLost`, `LiveUnitNode`
 - `ClusterRegistry/UnitSaveDurability.cs`: `CommitUnitSave`, `UnitsHoldingEmpty`, `UnitStopsClean`,
-  `UnitShutdownDirty`, `UnitManifest`, `UnitsMatchManifest`
+  `StandingUnits`, `UnitShutdownDirty`, `UnitManifest`, `UnitsMatchManifest`
 - `ClusterRegistry/UnitConverter.cs`: `ParkOwnedUnits`, and `RetireAllPartitions`, which makes the
   markers name every unit's save
 - `ClusterRegistry/ManagedDeployment.cs`: `InitializeManagedDeployment`, `FenceManagedIncarnations`,
@@ -51,7 +51,8 @@ start forgets which unit saves the last stop's manifest named (S9b, F4).
 - `ClusterRegistry/GatewaySwap.cs`: `GatewaySwapRefusal`, `RunGatewaySwap`, `ResumeGatewaySwap`
 - `ClusterRegistry/DirectGateway.cs`: `ShutdownCluster`, the SIGTERM handler, the heartbeat route
   (`UnitHeartbeat` in the answer)
-- `Shared/Cluster/GhostGrids.Final.cs`: `FinalSavesWritten`, `FinalPass`
+- `Shared/Cluster/GhostGrids.Final.cs`: `FinalSavesWritten`, `FinalPass`, with `FinalUnitStep`
+  (`Shared/Cluster/FinalUnitStep.cs`, SE-2943)
 - `Shared/Cluster/ClusterRuntime.cs`: `RegistrationHeartbeat` (the unit reports), `FailNode`. The
   node's `RegistryLoop` (it reports Empty once `FinalSavesWritten`) and `FenceForRejection` were in
   `Shared/Cluster/PartitionPersistence.cs` at `f8be0742`
@@ -91,7 +92,7 @@ Where the documents and the code differ, the model follows the code (the SE-2946
 | `.shut` | Nodes the stop waits for | §8.1 | `RegistryState.ShutdownNodes` |
 | `.unit[u]` | Owner row: node and its epoch (`NoNode`: a parked unit), unit epoch, next epoch to give out | GhostGrids.md "Unit ownership" | `UnitRow.Owner`, `.Epoch`, `.Next`, `.Offline` |
 | `.grant[u]` | Pending grant: target node, its epoch, the unit epoch granted; or none | "The flip" | `UnitRow.Grant` |
-| `.save[u]` | Newest save: content version, the row's epoch when it was written, and whether it stands for the stop (written while the stop drains, or named by the manifest of the marker the last start consumed) | StateDurability.md "Unit saves" | `UnitSave.Stamp`, `.Epoch`, `.Received` against `ShutdownStarted`, `LastShutdown.Units` |
+| `.save[u]` | Newest save: content version, the row's epoch when it was written, and the two reasons it can stand for the stop: `.drain`, written while the stop drains, and `.named`, named by the manifest of the marker the last start consumed. `Stands` is either reason at the row's epoch | StateDurability.md "Unit saves" | `UnitSave.Stamp`, `.Epoch`; `.drain` is `.Received` after `ShutdownStarted`, `.named` a `LastShutdown.Units` entry with the save's stamp; `Stands` is `UnitStopsClean` |
 | `gwUp`, `hb` | Gateway process; nodes heard since it started | §9.5 | process, `_expiryHoldUntil`, `ManagedProofs` |
 | `up`, `nep`, `hung` | Node process, the epoch it registered with, not answering | §4.1, §9.2 | node process, `RegistryNodeEpoch` |
 | `live`, `ver` | Unit epoch and content version of a node's simulated copy of a unit | GhostGrids.md | `UnitService.Owned()`, the grids |
@@ -125,7 +126,7 @@ its save was destroyed.
 | `GatewaySwapFails` | A swap that fails after authorizing the candidate: the Gateway thaws and keeps running its own bundle; with `SwapFailRestores` the previous authorization is back on disk | `AuthorizedExit`, `RestoreGatewayRevision` (PR 348) |
 | `GatewaySwap` | A Gateway swap from the freeze to the exit: a candidate revision is authorized, the marker written, the Registry checkpointed, and the process exits. Allowed while Bootstrapping or Serving, with or without a managed deployment | `RunGatewaySwap`, `AuthorizeGatewayRevision` |
 | `SwapThaw`, `SwapFallback` | The next Gateway thaws the commands and deletes the marker; the supervisor goes back to the deployment's own build when the candidate does not take over | `ResumeGatewaySwap`, Quasar.Host |
-| `GatewayStart` | Start on the flushed state: a plain Gateway consumes the marker and decides Warm or Recovery, or repeats a warm start that no node registered after (`PlainReplay`); a managed one keeps everything on the same generation (respawn), consumes the marker for a new one, or fences the fleet for a recovery. The consumed marker's manifest keeps the saves it named standing; with no marker none stands. A respawn from a candidate's bundle needs `.grev`; one from the deployment's own bundle clears it. With a swap marker it starts frozen | the constructor, `InitializeManagedDeployment`, `FenceManagedIncarnations`, `ResumeGatewaySwap` |
+| `GatewayStart` | Start on the flushed state: a plain Gateway consumes the marker and decides Warm or Recovery, or repeats a warm start that no node registered after (`PlainReplay`); a managed one keeps everything on the same generation (respawn), consumes the marker for a new one, or fences the fleet for a recovery. The consumed marker's manifest names the saves that stood for its stop (`.named`), and no save stands for the drain any more (`ShutdownStarted` cleared). With no marker a managed Gateway names none; a plain one keeps the manifest of the start before (SE-2943) A respawn from a candidate's bundle needs `.grev`; one from the deployment's own bundle clears it. With a swap marker it starts frozen | the constructor, `InitializeManagedDeployment`, `FenceManagedIncarnations`, `ResumeGatewaySwap` |
 | `HostStart`, `HostRecover` | The cluster is started again (managed: new generation); after a refused generation the Host stops every node and authorizes a recovery start | Quasar, `CLUSTER_START_RECOVERY` |
 
 ## Simplifications and assumptions
@@ -215,7 +216,7 @@ the Registry makes the matching decision. The Quasar side is SE-2324.
 | S8 | `KillLosesNothing` | A Gateway kill makes no node discard content newer than the unit's save |
 | S8b | `KillKeepsSaves` | A Gateway kill loses no unit save whose content no node holds any more |
 | S9 | `ReplayStable` | Starting twice on the same flushed state gives the same Registry state, apart from the saves that stand (S9b) |
-| S9b | `ReplayKeepsStanding` | The same for the saves the last stop's manifest keeps standing. Does not hold for a plain Gateway, see F4 |
+| S9b | `ReplayKeepsStanding` | The same for the saves the last stop's manifest keeps standing. Did not hold for a plain Gateway before SE-2943, see F4 |
 | S10 | `AdmitOnlyServing` | Clients are admitted only in phase Serving (Degraded is Serving with reasons) |
 | S11 | `SwapAuthorized` | Managed: the Gateway runs a candidate's bundle only with that revision authorized on disk; on its own bundle the authorization is gone |
 | S12 | `SwapMarkerHeld` | While the swap marker exists, the Gateway is away or holds the global commands frozen |
@@ -253,7 +254,7 @@ violation vary from run to run.
 | `RespawnClears.cfg` (CI) | managed, `RespawnKeepsState` off | 0, 0, 0, 1, 1, 0, 0 | ProofKept | violated, as expected | 256, 140 | 1 s |
 | `Unmanaged.cfg` (CI) | plain | 0, 1, 0, 1, 1, 0, 0 | 10 properties | pass | 490,491, 152,755 | 4 s |
 | `UnmanagedAdmitsBoot.cfg` (CI) | plain | 0, 0, 0, 0, 0, 0, 0 | AdmitOnlyServing | violated, as expected | violated in the initial state | 1 s |
-| `UnmanagedReplayStanding.cfg` (CI) | plain | 0, 1, 0, 1, 1, 0, 0 | ReplayKeepsStanding | violated, as expected | 1,450, 691 | 1 s |
+| `UnmanagedReplayStanding.cfg` (CI) | plain | 0, 1, 0, 1, 1, 0, 0 | ReplayKeepsStanding | pass expected since SE-2943, not run yet; violated before (1,450, 691 states) | | |
 | `UnmanagedLive.cfg` (CI) | plain | 1, 0, 0, 0, 0, 0, 1 | 3 properties | pass | 4,982, 1,436 | 2 s |
 | `MainOpenGrant.cfg` (CI) | managed | 0, 1, 1, 1, 1, 1, 0 | CleanMeansNoGrant | violated, as expected | 218,422, 77,882 | 2 s |
 | `UnmanagedKill.cfg` (CI) | plain | 1, 0, 0, 1, 1, 1, 0 | 10 properties | pass | 1,352,400, 371,296 | 8 s |
@@ -321,9 +322,12 @@ repeats that start, as no node has registered since. `UnmanagedLive.cfg` checks 
 reaches Serving after a kill and a swap, and the plain safety runs check S9. The Registry self-tests
 `plain-gateway-restart` and `global-save-stands-without-authority` cover F3.
 
-### F4: a plain Gateway restart forgets the standing manifest
+### F4: a plain Gateway restart forgot the standing manifest (fixed in SE-2943)
 
-`UnmanagedReplayStanding.cfg`, S9b, low. A stop's unit saves stand for the next stop when its owner
+`UnmanagedReplayStanding.cfg`, S9b, low. Fixed by SE-2943: a plain start that consumes no marker
+keeps `LastShutdown`, as a managed respawn does. The model has the fix since SE-2946, which split a
+save's standing into `.drain` and `.named`; the configuration is expected to pass now. What follows
+is the defect as found. A stop's unit saves stand for the next stop when its owner
 wrote them while the stop drained, or when the manifest of the marker the last start consumed names
 them unchanged (`UnitStopsClean`, with `LastShutdown.Units`). A plain Gateway sets `LastShutdown` to
 the marker it consumes and writes that at once. At its next start, after a kill, a SIGTERM or a

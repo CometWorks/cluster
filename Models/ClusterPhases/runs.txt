@@ -8,7 +8,7 @@ NoDirtyCheck.cfg ClusterPhases violates:WarmNeedsCleanMarker ci
 RespawnClears.cfg ClusterPhases violates:ProofKept ci
 Unmanaged.cfg ClusterPhases pass ci
 UnmanagedAdmitsBoot.cfg ClusterPhases violates:AdmitOnlyServing ci
-UnmanagedReplayStanding.cfg ClusterPhases violates:ReplayKeepsStanding ci
+UnmanagedReplayStanding.cfg ClusterPhases pass ci
 UnmanagedLive.cfg ClusterPhases pass ci
 MainOpenGrant.cfg ClusterPhases violates:CleanMeansNoGrant ci
 UnmanagedKill.cfg ClusterPhases pass ci

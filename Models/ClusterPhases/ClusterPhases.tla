@@ -73,7 +73,7 @@ InitReg ==
      shut |-> {},
      unit |-> [u \in Units |-> [n |-> NoNode, ep |-> 0, e |-> 0, nx |-> 1]],
      grant |-> [u \in Units |-> NoGrant],
-     save |-> [u \in Units |-> [ver |-> 0, e |-> 0, final |-> TRUE]]]
+     save |-> [u \in Units |-> [ver |-> 0, e |-> 0, drain |-> FALSE, named |-> TRUE]]]
 
 Init ==
     /\ reg = InitReg /\ disk = InitReg /\ gwUp = TRUE /\ hb = {}
@@ -122,8 +122,14 @@ Discarded(U) ==
 
 DropAll(n) == live' = [live EXCEPT ![n] = [u \in Units |-> 0]] /\ UNCHANGED ver
 
-\* A save written while the stop drains (after ShutdownStarted) stands for that stop.
-SaveOf(n, u) == [ver |-> ver[n][u], e |-> live[n][u], final |-> reg.phase = "Draining"]
+\* A save written while the stop drains (after ShutdownStarted) stands for that stop. A new save is
+\* never the one a manifest names: that names an older save's stamp.
+SaveOf(n, u) == [ver |-> ver[n][u], e |-> live[n][u], drain |-> reg.phase = "Draining", named |-> FALSE]
+
+\* UnitStopsClean: u's save stands for the stop when it is at the row's epoch and was either written
+\* while the stop drains (.drain) or is the save the manifest of the marker the last start consumed
+\* names (.named, LastShutdown.Units).
+Stands(r, u) == (r.save[u].drain \/ r.save[u].named) /\ r.save[u].e = r.unit[u].e
 
 -----------------------------------------------------------------------------
 \* Node processes
@@ -375,7 +381,7 @@ AnyLive == \E n \in Nodes : reg.node[n].st \in {"Active", "Closed"}
 \* unit's save always stands.
 DirtyUnits ==
     {u \in Units : /\ reg.unit[u].n # NoNode
-                   /\ ~(reg.save[u].final /\ reg.save[u].e = reg.unit[u].e)}
+                   /\ ~Stands(reg, u)}
 \* The waitable ones: their owner is live and can still write the save.
 Waitable == {u \in DirtyUnits : ~UnitLost(reg, reg.unit[u])}
 ShutdownReady ==
@@ -470,13 +476,19 @@ SwapFallback ==
 IsWarm(m) == IF DirtyCheck THEN m = "clean" ELSE m # "none"
 
 \* The marker is consumed: GatewayRegistry constructor (plain) and InitializeManagedDeployment. It
-\* becomes LastShutdown, whose unit manifest keeps the saves it named standing for the next stop
-\* (UnitStopsClean); with no marker LastShutdown is null and no save stands.
+\* becomes LastShutdown, whose unit manifest names the saves that stood for that stop; they keep
+\* standing for the next one (UnitStopsClean). ShutdownStarted is cleared, so no save stands for
+\* having been written during the drain any more. With no marker a managed Gateway sets
+\* LastShutdown to null and nothing is named. A plain one keeps the LastShutdown of the start before
+\* (SE-2943), so the saves its manifest named still stand.
 Consumed(d, kind) ==
     [d EXCEPT !.startup = kind, !.marker = "none", !.shut = {}, !.phase = "Boot", !.grev = "none",
-              !.save = IF d.marker = "none"
-                       THEN [u \in Units |-> [@[u] EXCEPT !.final = FALSE]]
-                       ELSE @]
+              !.save = [u \in Units |->
+                          [d.save[u] EXCEPT
+                              !.drain = FALSE,
+                              !.named = IF d.marker # "none" THEN Stands(d, u)
+                                        ELSE IF Managed THEN FALSE
+                                        ELSE d.save[u].named]]]
 
 \* FenceManagedIncarnations: a stopped-fleet recovery voids every node. The unit rows stay; their
 \* owners are lost now and ReconcileUnits reassigns them.
@@ -592,7 +604,7 @@ RegOK(r) ==
         /\ RowOK(r.unit[u]) /\ r.unit[u].nx \in Nat /\ r.unit[u].e < r.unit[u].nx
         /\ RowOK(r.grant[u]) /\ (r.grant[u] # NoGrant => r.grant[u].e < r.unit[u].nx)
         /\ r.save[u].ver \in 0..MaxVersion /\ r.save[u].e <= r.unit[u].e
-        /\ r.save[u].final \in BOOLEAN
+        /\ r.save[u].drain \in BOOLEAN /\ r.save[u].named \in BOOLEAN
 
 TypeOK ==
     /\ RegOK(reg) /\ RegOK(disk)
@@ -636,7 +648,7 @@ CleanStopSavesAll ==
 ManifestStands ==
     \A r \in {reg, disk} :
         r.marker = "clean" =>
-            \A u \in Units : r.unit[u].n # NoNode => r.save[u].final /\ r.save[u].e = r.unit[u].e
+            \A u \in Units : r.unit[u].n # NoNode => Stands(r, u)
 
 \* S6. A warm start is taken only from a clean marker on a Down cluster.
 WarmNeedsCleanMarker == reg.startup = "Warm" => warmOK
@@ -653,7 +665,7 @@ KillLosesNothing == killLost = {}
 KillKeepsSaves == rowLost = {}
 
 \* What a start decides, without the saves the last stop's manifest keeps standing.
-Decided(r) == [r EXCEPT !.save = [u \in Units |-> [@[u] EXCEPT !.final = FALSE]]]
+Decided(r) == [r EXCEPT !.save = [u \in Units |-> [@[u] EXCEPT !.drain = FALSE, !.named = FALSE]]]
 
 \* S9. Starting twice on the same durable state gives the same Registry state: a Gateway killed
 \* right after its start decides the same way again.
@@ -662,7 +674,7 @@ ReplayStable ==
 
 \* The units whose save stands for the next stop (UnitStopsClean) for a reason the start decides.
 Standing(r) ==
-    {u \in Units : r.unit[u].n # NoNode /\ r.save[u].final /\ r.save[u].e = r.unit[u].e}
+    {u \in Units : r.unit[u].n # NoNode /\ Stands(r, u)}
 
 \* S9b. The same for the saves that stand: the second start keeps the manifest of the first.
 ReplayKeepsStanding ==
