@@ -811,6 +811,27 @@ internal sealed partial class ClusterControlServer
             }
             if (
                 context.Request.HttpMethod == "GET"
+                && path.EndsWith("/npc-census", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                // SE-2941: this node's census snapshot, and for ?grid= the unvisited seconds it reports for the grid.
+                long.TryParse(context.Request.QueryString["grid"], out long grid);
+                string result = Invoke(() =>
+                    JsonSerializer.Serialize(
+                        new
+                        {
+                            census = NpcCensusService.Describe(),
+                            grid,
+                            snapshot = NpcCensusService.SnapshotUnvisited(grid),
+                            reported = UnvisitedNpcSweeper.UnvisitedSeconds(grid),
+                        }
+                    )
+                );
+                Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
+                return;
+            }
+            if (
+                context.Request.HttpMethod == "GET"
                 && path.EndsWith("/antenna-graph", StringComparison.OrdinalIgnoreCase)
             )
             {
@@ -4514,7 +4535,10 @@ internal sealed partial class ClusterControlServer
                     ClampInventoryAmounts(entity, builder);
                     if (
                         transfer != null
-                        && transfer.Frozen.TryGetValue(new FreezeKey(entity), out FrozenState frozen)
+                        && transfer.Frozen.TryGetValue(
+                            new FreezeKey(entity),
+                            out FrozenState frozen
+                        )
                     )
                         ApplyVelocity(builder, frozen);
                     return builder;

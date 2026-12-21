@@ -783,7 +783,10 @@ def case_npc_census(bench, fx: Fixture, index: int) -> None:
     node(bench, N1, f"/unit-flip?unit={grid}", "POST")
     flipped = poll(lambda: units(bench, N2, grid)["role"] == "sim", 60)
     # node-2 reports the unit at once, seeded from the census it polled.
+    views = {"flip": {n: node(bench, n, f"/npc-census?grid={grid}") for n in (N1, N2)}}
     time.sleep(20)
+    views["later"] = {n: node(bench, n, f"/npc-census?grid={grid}") for n in (N1, N2)}
+    bench.record("npc-census-views", views)
     after = (census_row(bench, grid) or {}).get("u", -1)
     bench.check(
         "npc-census: after a flip to node-2 the unvisited seconds go on from node-1's",
