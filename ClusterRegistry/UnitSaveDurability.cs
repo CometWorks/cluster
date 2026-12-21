@@ -669,8 +669,8 @@ internal sealed partial class GatewayRegistry
         }
         if (index.NextEntityIdRange > state.NextEntityIdRange)
             state.NextEntityIdRange = index.NextEntityIdRange;
-        // The clock the offline credit runs on: without it the World Authority's next sample is refused (its history
-        // has no origin here) and no offline unit is credited.
+        // The clock the offline credit runs on: without it the World Authority starts a new clock epoch, and the
+        // profiles of the offline units, frozen on the old one, cannot be credited.
         if (
             index.AccountingClock is { } clock
             && (

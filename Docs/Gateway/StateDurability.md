@@ -526,7 +526,8 @@ What makes the rows as durable as partition saves were:
 - **The unit index on every host.** Beside the copies each host keeps what the Registry holds of the
   units and the characters outside the save bodies: every unit row (owner, epochs, offline, where an
   offline unit is), its ledger, far riders and respawn points, the ended units, every character row
-  and the save of each body alone, and the entity id range counter. A node of the host fetches it
+  and the save of each body alone, the entity id range counter, and the World Authority's accounting
+  clock with its sun history (an offline unit's credit runs on it). A node of the host fetches it
   (`GET /registry/unit-copies/index`) into `I-<revision>.json`, at most once every
   `CLUSTER_UNIT_INDEX_SECONDS` (60) and only after the state changed, within the same byte budget.
   The folder keeps the newest 10. With the copies, it lets the Registry be rebuilt without a backup
@@ -565,7 +566,8 @@ with or without a registry backup:
    there is none.
 3. `ClusterRegistry --import-unit-copies REGISTRY_DIR COPY_DIR...`. When the newest unit index is
    newer than the registry (always for an empty one), its rows replace the registry's units, ended
-   units, ledgers, far riders, respawn points, character rows and bodies alone. Then every unit takes
+   units, ledgers, far riders, respawn points, character rows and bodies alone, and its accounting
+   clock replaces an older one of the same clock epoch. Then every unit takes
    the newest copy of its save that is newer than the registry's, after its SHA-256 is checked. The
    merges and splits since the index or backup are followed through the lineage SE-2939 puts on every
    unit save (`UnitSave.Lineage`, carried on by later saves): a unit merged into another ends, since
@@ -585,13 +587,20 @@ with or without a registry backup:
 What it brings back is what the hosts had copied: each unit at its newest copied save, and the index
 of up to a minute before the loss. The final saves of a clean stop are written after the nodes stop
 taking copies, so after a clean stop the units come back at their last copied save, not their final
-one. A registry backup taken at the stop holds those. A unit whose last grid was deleted after its
+one. An offline unit comes back offline at its parked save with its profiles, so its next load credits
+the offline interval from that save, once; a unit loaded after its last copy comes back at the parked
+save too, and the load credits again from it, since the credited state was lost with the registry. The
+accounting clock comes back at the index's frame, up to a minute behind, so a unit parked within that
+minute has a frozen frame ahead of the restored clock: its credit is short by up to that minute, never
+doubled. A registry backup taken at the stop holds those. A unit whose last grid was deleted after its
 row's index entry comes back from its last copy. Everything else the Registry keeps (admin policy,
 plugin records, player access, lobby, node history) comes only from a backup.
 
 P2-UNIT-REBUILD (`Test/unit_rebuild_scenario.py`) deletes the registry directory of a stopped
 cluster, runs these steps and compares every unit, ledger and character row with the Registry before
-the stop. The self-test section `unit-index-rebuild` covers the import into an empty registry.
+the stop, then loads a station that was offline at the stop and checks that it is credited once. The
+self-test section `unit-index-rebuild` covers the import into an empty registry with its accounting
+clock, and `unit-offline-credit-once` an offline unit through a lost loader, a flip and the rebuild.
 
 ## Durable plugin writes and Registry format v2 (superseded by the store above)
 
