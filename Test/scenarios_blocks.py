@@ -666,7 +666,7 @@ def _journey(bench, fixtures: Fixtures, key: str, after_leg) -> None:
             _move_unit(bench, companion, node)
         if leg != "spawned":
             _settle(bench, fixtures)
-        after_leg(leg, node)
+        after_leg(leg, holder())
 
     source = holder()
     check_leg("spawned")
@@ -683,6 +683,7 @@ def _journey(bench, fixtures: Fixtures, key: str, after_leg) -> None:
     _move_unit(bench, unit, source)
     check_leg("offline")
     _save_and_restart(bench, fixtures, "restart", [key], source)
+    _move_unit(bench, unit, source)
     check_leg("restart")
     for leg, outcome in fixtures.results[key].items():
         if outcome.startswith("fail"):
