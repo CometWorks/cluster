@@ -450,6 +450,8 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
         raise ValueError("deployment requires regular nodes and one World Authority, or two with a warm standby")
     if len({name(node["slotKey"]) for node in nodes}) != len(nodes) or len({name(node["nodeId"]) for node in nodes}) != len(nodes):
         raise ValueError("duplicate node or slot")
+    # catalogSlot (Quasar writes it) once picked a node's partitions in the world's catalog seed. Since SE-2946 it
+    # only numbers the nodes: their epoch (CLUSTER_NODE_EPOCH) and their order on a host (CLUSTER_NODE_LOCAL_INDEX).
     if len({node["catalogSlot"] for node in nodes}) != len(nodes):
         raise ValueError("catalog slots must be unique")
     ports = {host: set() for host in hosts}
