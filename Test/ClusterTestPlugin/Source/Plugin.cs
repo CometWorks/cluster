@@ -43,6 +43,7 @@ public class Plugin : IPlugin
         PluginStoreRoutes.Update(); // SE-2282 frame times
         GhostBenchRoutes.Update(); // SE-2849 ghost cost bench
         PenetrationProbeRoutes.Update(); // SE-2906
+        TrashArrivalWatch.Update(); // SE-2961
     }
 
     public void Dispose() { }
