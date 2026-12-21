@@ -342,8 +342,8 @@ Constants in the order nodes, grids, ops (build, link, unlink, land, lift, depar
 | `UnitsEndUnheld` | same; `HoldToEnd = FALSE` | U3 violated | 3,628, 1,664 | 1 s |
 | `UnitsRestIgnored` | same; `RestGroups = FALSE` | U6 violated | 404, 231 | 0 s |
 | `UnitsNoHysteresis` | same; `Hysteresis = FALSE` | U7 violated | 3,938, 1,766 | 1 s |
-| `UnitsValidatedThreeNodes` (manual) | 3, 3, 2, 1, 2, 2 | U1 to U7 hold | THREE | |
-| `UnitsValidatedFour` (manual) | 2, 4, 3, 2, 1, 1 | U1 to U7 hold | FOUR | |
+| `UnitsValidatedThreeNodes` (manual) | 3, 3, 2, 1, 2, 2 | U1 to U7 hold | 405,657,255, 100,831,901 | 3016 s |
+| `UnitsValidatedFour` (manual) | 2, 4, 3, 2, 1, 1 | U1 to U7 hold | no violation found; not finished within 140 min (16 workers) | |
 
 ### Findings
 
