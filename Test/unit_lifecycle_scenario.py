@@ -29,6 +29,13 @@ floating object or bag on node-1 is a partition member.
   loose         a floating object, a bag and a logged-off body next to a unit are adopted by it and leave the
                 partitions; unloaded and loaded again, the unit brings them back
 
+Opt-in (not in the default run):
+
+  dormancy      gap 12: node-1 holds no partition and no client, so it may run at dormant.hz (4). Its frame rate
+                with a unit loaded (a dynamic ship) over 30 s, whether it goes dormant again once the unit is
+                unloaded, and whether it wakes before the unit's load lands (the node log's dormant= lines against
+                marks the rig writes there). Needs the partitions of a units-only node: none on node-1.
+
 Prints a line per check and PASS or FAIL.
 """
 
@@ -45,6 +52,7 @@ import uuid
 from datetime import datetime, timezone
 
 import bench as bench_module
+import scenarios_core
 from cluster import ClusterError, wait_until
 
 N1, N2, WA = "node-1", "node-2", "wa-1"
@@ -72,6 +80,8 @@ CONFIG = {
     "unit.saveMaxSeconds": "2",
     "offline.observeSeconds": "5",
 }
+# Cases run only when named in --cases.
+OPT_IN = ["dormancy"]
 LOOSE_TYPES = {"MyFloatingObject", "MyInventoryBagEntity"}
 PREFABS = {
     "npc": "C00_Builder_Hauler",
@@ -724,6 +734,157 @@ def case_resting(bench, case: Case) -> None:
     )
 
 
+def frames(bench, name: str = N1) -> dict:
+    return node(bench, name, "/lifecycle-test-frames")
+
+
+def frame_rate(bench, seconds: float, name: str = N1) -> dict:
+    """The node's gameplay frames per second over ``seconds``, with its dormant flag sampled every 2 s."""
+    first = frames(bench, name)
+    samples = [first["dormant"]]
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        time.sleep(min(2.0, max(0.0, end - time.monotonic())))
+        samples.append(frames(bench, name)["dormant"])
+    last = frames(bench, name)
+    elapsed = (last["utcMs"] - first["utcMs"]) / 1000.0
+    return {
+        "fps": round((last["frame"] - first["frame"]) / elapsed, 2) if elapsed else 0,
+        "frames": last["frame"] - first["frame"],
+        "seconds": round(elapsed, 2),
+        "dormantSamples": f"{sum(samples)}/{len(samples)}",
+        "hz": last["hz"],
+        "hasUnits": last["hasUnits"],
+    }
+
+
+def mark(bench, text: str, name: str = N1) -> None:
+    node(
+        bench,
+        name,
+        f"/lifecycle-test-mark?{urllib.parse.urlencode({'text': text})}",
+        "POST",
+    )
+
+
+def case_dormancy(bench, case: Case) -> None:
+    listed = members(bench)
+    case.check("node-1 holds no partition member", not listed, json.dumps(listed)[:300])
+    try:
+        wait_until(
+            lambda: frames(bench)["dormant"], 60, "dormancy: node-1 goes dormant"
+        )
+    except ClusterError:
+        pass
+    empty = frame_rate(bench, 10)
+    case.record("empty", empty)
+    case.check(
+        "empty, node-1 is dormant at about 4 fps", empty["fps"] < 6, json.dumps(empty)
+    )
+    mark(bench, "build start")
+    token = node(
+        bench, N1, f"/lifecycle-test-build?{case.point()}&static=false", "POST"
+    )["token"]
+    (grid,) = result(bench, token, 60)
+    unit = case.units_of([grid], 60)[grid]
+    mark(bench, f"unit {unit} held")
+    time.sleep(5)
+    held = frame_rate(bench, 30)
+    case.record("held", held)
+    case.check(
+        "with a unit loaded node-1 runs at full rate (over 30 fps, never dormant)",
+        held["fps"] > 30 and held["dormantSamples"].startswith("0/"),
+        json.dumps(held),
+    )
+    mark(bench, f"unload start {unit}")
+    bench.cluster.post(f"/registry/units/unload?unit={unit}")
+    try:
+        wait_until(
+            lambda: rows(bench)[unit].get("Offline")
+            and not state(bench, [grid])[grid]["exists"],
+            90,
+            "dormancy: the unit leaves node-1",
+        )
+    except ClusterError:
+        pass
+    mark(bench, f"unloaded {unit}")
+    try:
+        wait_until(
+            lambda: frames(bench)["dormant"], 60, "dormancy: node-1 dormant again"
+        )
+        dormant_again = True
+    except ClusterError:
+        dormant_again = False
+    unloaded = frame_rate(bench, 10)
+    case.record("unloaded", unloaded)
+    case.check(
+        "unloaded, node-1 is dormant again",
+        dormant_again and unloaded["fps"] < 6,
+        json.dumps(unloaded),
+    )
+    was_dormant = frames(bench)["dormant"]
+    mark(bench, f"load start {unit}")
+    bench.cluster.post(f"/registry/units/load?unit={unit}&node={N1}")
+    try:
+        wait_until(
+            lambda: state(bench, [grid])[grid]["exists"],
+            90,
+            "dormancy: the unit is back",
+        )
+    except ClusterError:
+        pass
+    mark(bench, f"load seen {unit}")
+    loaded = frame_rate(bench, 10)
+    case.record("loaded", loaded)
+    lines = sorted(
+        set(
+            scenarios_core._lines(
+                bench,
+                N1,
+                r"\[ClusterPlugin\] dormant=|\[ClusterTestPlugin\] mark: "
+                + rf"|unit {unit} simulated here from",
+            )
+        )
+    )
+    case.record("log", lines)
+    for line in lines:
+        print("    log: " + line[:200], flush=True)
+
+    def index(pattern: str) -> int:
+        return next((i for i, line in enumerate(lines) if pattern in line), -1)
+
+    start = index(f"mark: load start {unit}")
+    landed = next(
+        (
+            i
+            for i, line in enumerate(lines)
+            if i > start and f"unit {unit} simulated here from" in line
+        ),
+        -1,
+    )
+    woke = next(
+        (i for i, line in enumerate(lines) if start < i and "dormant=false" in line),
+        -1,
+    )
+    case.check(
+        "the load wakes node-1 before the unit lands",
+        start >= 0 and landed > start and (not was_dormant or start < woke < landed),
+        json.dumps(
+            {
+                "dormantAtStart": was_dormant,
+                "start": start,
+                "woke": woke,
+                "landed": landed,
+            }
+        ),
+    )
+    case.check(
+        "after the load node-1 runs at full rate",
+        loaded["fps"] > 30,
+        json.dumps(loaded),
+    )
+
+
 def case_loose(bench, case: Case) -> None:
     token = node(
         bench, N1, f"/lifecycle-test-build?{case.point()}&static=true", "POST"
@@ -895,7 +1056,7 @@ def main() -> int:
     parser.add_argument("--cases", default=",".join(CASES))
     args = parser.parse_args()
     selected = [name for name in args.cases.split(",") if name]
-    unknown = [name for name in selected if name not in CASES]
+    unknown = [name for name in selected if name not in CASES + OPT_IN]
     if unknown:
         parser.error(f"unknown cases {unknown}")
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-unit-lifecycle")
