@@ -565,12 +565,18 @@ internal static partial class GhostGrids
     }
 
     /// <summary>Game thread: OnEnd started this node: the shadow's grids become the simulated unit.</summary>
-    private static void StartFromShadow(ShadowUnit shadow)
+    private static void StartFromShadow(ShadowUnit shadow, HashSet<long> steady)
     {
         MyObjectBuilder_CubeGrid[] builders = shadow.Grids.Values.Select(Assemble).ToArray();
         // SE-2916: the shadow's entities become the simulated grids where they can.
-        if (!StartInPlace(shadow, builders))
-            Materialize(shadow.Unit, builders, shadow.Stamp, "its shadow at the end marker");
+        if (!StartInPlace(shadow, builders, steady))
+            Materialize(
+                shadow.Unit,
+                builders,
+                shadow.Stamp,
+                "its shadow at the end marker",
+                steady
+            );
         Interlocked.Increment(ref m_flipStarts);
     }
 
@@ -813,7 +819,8 @@ internal static partial class GhostGrids
         long unit,
         MyObjectBuilder_CubeGrid[] builders,
         long stamp,
-        string from
+        string from,
+        HashSet<long> steady = null
     )
     {
         long started = Stopwatch.GetTimestamp();
@@ -827,7 +834,7 @@ internal static partial class GhostGrids
         );
         try
         {
-            MaterializeNow(unit, builders, stamp, from);
+            MaterializeNow(unit, builders, stamp, from, steady);
         }
         finally
         {
@@ -857,7 +864,8 @@ internal static partial class GhostGrids
         long unit,
         MyObjectBuilder_CubeGrid[] builders,
         long stamp,
-        string from
+        string from,
+        HashSet<long> steady
     )
     {
         List<MyEntity> old = new List<MyEntity>();
@@ -903,7 +911,7 @@ internal static partial class GhostGrids
                 MyEntities.Add(entity);
             return true;
         });
-        KeepAsleep(unit, builders, created, neighbors);
+        KeepAsleep(unit, builders, created, neighbors, steady);
         UnitService.SetUnitGrids(unit, builders.Select(builder => builder.EntityId));
         Held[unit] = UnitService.StateOf(unit).Epoch;
         SeenStamp(stamp);
@@ -974,14 +982,15 @@ internal static partial class GhostGrids
     /// together until they settled again (sim speed 0.12). As SE-1272 does for handovers: the unit's grids saved at rest
     /// are put to sleep now and, still at rest two frames later, once more (the first step after an add wakes them).
     /// Neighbors that slept before the add and are awake but still at rest two frames later are put back to sleep too.
-    /// One that moves by then was woken by something real and is left alone. Logs unit_keep_asleep ten frames later,
-    /// with the knob off too.
+    /// Gravity alone can exceed the rest threshold on a flip. Other motion is left alone. Logs unit_keep_asleep
+    /// ten frames later, with the knob off too.
     /// </summary>
     private static void KeepAsleep(
         long unit,
         MyObjectBuilder_CubeGrid[] builders,
         List<MyEntity> created,
-        List<MyCubeGrid> neighbors
+        List<MyCubeGrid> neighbors,
+        HashSet<long> steady
     )
     {
         bool on = ClusterConfig.GetBool("unit.keepAsleep");
@@ -1005,8 +1014,9 @@ internal static partial class GhostGrids
             foreach (MyCubeGrid grid in own)
                 ClusterControlServer.SleepIsland(grid);
         int neighborsAwakeNow = Awake(neighbors);
+        const int wakeFrames = 2;
         ClusterControlServer.AfterFrames(
-            2,
+            wakeFrames,
             () =>
             {
                 int awake2 = Awake(own);
@@ -1017,12 +1027,27 @@ internal static partial class GhostGrids
                         MyCubeGrid grid in ClusterControlServer
                             .LiveGrids(own)
                             .Concat(ClusterControlServer.LiveGrids(neighbors))
-                            .Where(grid =>
-                                grid.Physics.RigidBody.IsActive && ClusterControlServer.AtRest(grid)
-                            )
+                            .Where(grid => grid.Physics.RigidBody.IsActive)
                             .ToList()
                     )
                     {
+                        if (!ClusterControlServer.AtRest(grid))
+                        {
+                            // A pad simulated elsewhere cannot counter gravity while placement reunites the pair.
+                            // Undo only two free-fall steps of a grid stationary through the end marker.
+                            var physics = grid.Physics;
+                            var gravityStep =
+                                physics.Gravity * MyEngineConstants.UPDATE_STEP_SIZE_IN_SECONDS;
+                            if (
+                                steady?.Contains(grid.EntityId) != true
+                                || physics.AngularVelocity.LengthSquared() > 1e-6f
+                                || (
+                                    physics.LinearVelocity - wakeFrames * gravityStep
+                                ).LengthSquared() > 1e-6f
+                            )
+                                continue;
+                            physics.LinearVelocity = VRageMath.Vector3.Zero;
+                        }
                         ClusterControlServer.SleepIsland(grid);
                         slept++;
                     }
