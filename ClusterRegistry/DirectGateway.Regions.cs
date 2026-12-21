@@ -329,7 +329,8 @@ internal sealed partial class DirectGateway
                     resumedAt = x.Resumed,
                 })
                 .ToArray(),
-            balancingPaused = _balancePauseText,
+            // SE-2943: with partitions off the unit region tier's pause.
+            balancingPaused = PartitionsOnNow ? _balancePauseText : _unitPauseText,
             regionMoves = _regionState.RegionMoves,
             regionMovesWithPlayers = _regionState.RegionMovesWithPlayers,
             crossRegionPairs = snapshot?.CrossRegionPairs,

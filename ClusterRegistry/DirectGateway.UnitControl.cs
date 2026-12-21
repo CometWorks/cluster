@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 
@@ -69,6 +70,19 @@ internal sealed partial class DirectGateway
             silent
         );
         string? missing = MissingReportPause([.. silent.Select(x => x.Node.Node)]);
+        StoreNodeReports(reports, missing == null, now);
+        _regionSnapshot = UnitRegionSnapshot(
+            registry.CharacterUnits(),
+            registry.UnitOwner,
+            client =>
+                _clients.TryGetValue(client, out ClientSession? session)
+                && session.DisconnectReason == null
+                    ? session.IngressRegion
+                    : null,
+            RegionOfNode,
+            client => IgnoredForRegion(client, _costModel),
+            now
+        );
         ReconnectSessionsAwayFromCharacter(served);
         if (registry.MaintenanceId != null)
             return;
@@ -97,6 +111,91 @@ internal sealed partial class DirectGateway
         UnitRegionNoticePass(model, now);
         if (pause == null)
             UnitRegionPass(reports, model, now);
+    }
+
+    /// <summary>SE-2946's: the newest complete pass of the unit loop's node reports (GET /cluster/partitions: load, sim
+    /// speed, the units' measured cost), for the managed roll's sim speed gate and the scale-in capacity warning, which
+    /// read the balancer's pass with partitions on. Null before the first complete pass.</summary>
+    private sealed record NodeReportPass(
+        DateTime At,
+        (string Node, PartitionReport Report)[] Reports
+    );
+
+    private volatile NodeReportPass? _lastNodeReports;
+    private readonly Dictionary<string, List<(DateTime At, double Ratio)>> _unitLowRatioRuns = [];
+
+    /// <summary>Keeps a complete pass. Its sim ratios count a dip only once it has lasted
+    /// (CostModel.SimRatioSustainSeconds), as the balancer's pass does; a partial pass still feeds the runs.</summary>
+    private void StoreNodeReports(
+        (ServedNode Node, PartitionReport Report)[] reports,
+        bool complete,
+        DateTime now
+    )
+    {
+        var sustained = SustainRatios(
+            reports,
+            node => node.Node,
+            _unitLowRatioRuns,
+            _costModel.SimRatioSustainSeconds,
+            now
+        );
+        if (complete)
+            _lastNodeReports = new(now, [.. sustained.Select(x => (x.Node.Node, x.Report))]);
+    }
+
+    /// <summary>The newest complete report pass, if at most <paramref name="age"/> old: the balancer's with partitions
+    /// on, the unit loop's with them off.</summary>
+    private (string Node, PartitionReport Report)[]? NodeReports(TimeSpan age)
+    {
+        (DateTime At, (string Node, PartitionReport Report)[] Reports)? pass =
+            PartitionsOnNow ? _lastPartitionReports
+            : _lastNodeReports is { } units ? (units.At, units.Reports)
+            : null;
+        return pass is { } fresh && DateTime.UtcNow - fresh.At <= age ? fresh.Reports : null;
+    }
+
+    /// <summary>SE-2095: the roll's sim speed gate reads the newest complete report pass. SE-2946 found it waiting for
+    /// a balancer pass that never runs with partitions off, so a managed roll stopped after its first step.</summary>
+    private IReadOnlyDictionary<string, double>? RollSimulationRatios() =>
+        NodeReports(TimeSpan.FromSeconds(30))
+            ?.ToDictionary(x => x.Node, x => x.Report.SimulationRatio);
+
+    /// <summary>SE-2498: the nodes the gate leaves out, as they tick at dormant.hz by design: with partitions on a node
+    /// that reports no partition. With them off a node is dormant when no client is connected to it
+    /// (PartitionPersistence.DormantEligible counts no unit), so a node of units without players ticks slow too.</summary>
+    private IReadOnlySet<string>? RollDormantNodes()
+    {
+        if (NodeReports(TimeSpan.FromSeconds(30)) is not { } reports)
+            return null;
+        if (PartitionsOnNow)
+            return reports
+                .Where(x => x.Report.Partitions.Length == 0)
+                .Select(x => x.Node)
+                .ToHashSet();
+        HashSet<IPEndPoint> backends =
+        [
+            .. _clients
+                .Values.Where(session => session.DisconnectReason == null)
+                .Select(session => session.BackendEndpoint),
+        ];
+        Dictionary<string, string?> endpoints = _registry!
+            .Nodes()
+            .ToDictionary(node => node.Node, node => (string?)node.Endpoint);
+        return reports
+            .Select(x => x.Node)
+            .Where(node =>
+                !(
+                    endpoints.GetValueOrDefault(node) is { } endpoint
+                    && EndpointParser.TryParse(
+                        endpoint,
+                        DirectTransportConstants.DefaultPort,
+                        out IPEndPoint? backend
+                    )
+                    && backend != null
+                    && backends.Contains(backend)
+                )
+            )
+            .ToHashSet();
     }
 
     /// <summary>

@@ -1,0 +1,237 @@
+using System.Collections;
+using System.Net;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+
+namespace ClusterRegistry;
+
+/// <summary>
+/// SE-2943: what the Gateway reads from the unit loop with partitions off. A real Gateway and Registry, two nodes whose
+/// control routes a local listener answers, and one pass of the unit loop (UnitControlPass). Node "one" is in the home
+/// region with nobody on it, node "two" in "eu" with a player who comes in through the home relay.
+/// </summary>
+internal static partial class SelfTest
+{
+    private sealed class UnitsOnlyGatewayBed : IDisposable
+    {
+        private const BindingFlags Flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        private readonly string m_directory = Directory
+            .CreateTempSubdirectory("units-only-gateway-")
+            .FullName;
+        private readonly HttpListener m_listener = new();
+        private readonly TextWriter m_console = Console.Out;
+        public readonly DirectGateway Gateway;
+        public readonly GatewayRegistry Registry;
+
+        /// <summary>What node "one" and node "two" answer to GET /cluster/partitions: sim ratio and units' load.</summary>
+        public readonly Dictionary<string, (double Ratio, double UnitsLoadUs)> Reports = new()
+        {
+            ["one"] = (0.99, 900_000),
+            ["two"] = (1.0, 900_000),
+        };
+
+        public UnitsOnlyGatewayBed()
+        {
+            Console.SetOut(TextWriter.Null);
+            int control = FreeTcpPort();
+            m_listener.Prefixes.Add($"http://127.0.0.1:{control}/");
+            m_listener.Start();
+            new Thread(Serve) { IsBackground = true, Name = "Units-Only-Gateway-Nodes" }.Start();
+            var options = new GatewayOptions(
+                new(IPAddress.Loopback, FreeUdpPort()),
+                new(IPAddress.Loopback, FreeUdpPort()),
+                null,
+                false,
+                null,
+                null,
+                null,
+                Path.Combine(m_directory, "registry"),
+                TimeSpan.FromMinutes(10),
+                Admission,
+                null,
+                []
+            );
+            Gateway = new DirectGateway(options);
+            Gateway.TestNodeRegions = new() { ["one"] = GatewayOptions.HomeRegion, ["two"] = "eu" };
+            Registry = (GatewayRegistry)Field("_registry")!;
+            Registry.SetHandoverConfig(
+                new Dictionary<string, string?> { [GatewayRegistry.PartitionsEnabledKey] = "false" }
+            );
+            int port = 28480;
+            foreach (string name in new[] { "one", "two" })
+            {
+                NodeRegistration node = Registry.RegisterNode(
+                    Join(name, $"127.0.0.1:{port++}", Guid.NewGuid()) with
+                    {
+                        ControlEndpoint = $"http://127.0.0.1:{control}/{name}",
+                    }
+                );
+                Registry.Heartbeat(node.Node, node.Epoch, [], serving: true);
+            }
+            NodeRegistration two = Registry.Nodes().Single(x => x.Node == "two");
+            // A player on "two" whose body stands alone there, connected through the home relay.
+            Registry.ReportCharacters(
+                two.Node,
+                two.Epoch,
+                [new CharacterUnitReport(501, 1, 5001, 0, true, false, false, 1, 0, 0, 0, 0, false)]
+            );
+            Type sessionType = typeof(DirectGateway).GetNestedType("ClientSession", Flags)!;
+            object session = Activator.CreateInstance(
+                sessionType,
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                null,
+                [501UL, IPEndPoint.Parse(two.Endpoint), null],
+                null
+            )!;
+            object clients = Field("_clients")!;
+            clients.GetType().GetMethod("TryAdd")!.Invoke(clients, [501UL, session]);
+            // No scale-in pass, and a pause the unit region tier reports.
+            typeof(DirectGateway).GetField("_automaticSuspended", Flags)!.SetValue(Gateway, true);
+        }
+
+        public object? Field(string name) =>
+            typeof(DirectGateway).GetField(name, Flags)!.GetValue(Gateway);
+
+        public object? Call(string method, params object[] args) =>
+            typeof(DirectGateway).GetMethod(method, Flags)!.Invoke(Gateway, args);
+
+        /// <summary>One pass of the unit loop.</summary>
+        public void Pass() => Call("UnitControlPass", DateTime.UtcNow);
+
+        private void Serve()
+        {
+            while (m_listener.IsListening)
+            {
+                HttpListenerContext context;
+                try
+                {
+                    context = m_listener.GetContext();
+                }
+                catch (Exception e) when (e is HttpListenerException or ObjectDisposedException)
+                {
+                    return;
+                }
+                string[] path = context.Request.Url!.AbsolutePath.Trim('/').Split('/');
+                string json =
+                    path is [var node, "cluster", "partitions"]
+                    && Reports.TryGetValue(node, out var report)
+                        ? JsonSerializer.Serialize(
+                            new
+                            {
+                                syncDistance = 3000.0,
+                                margin = 100.0,
+                                partitions = Array.Empty<object>(),
+                                evaluatedAt = 0.0,
+                                simulationRatio = report.Ratio,
+                                simLoadSupported = true,
+                                unitsLoadUs = report.UnitsLoadUs,
+                            }
+                        )
+                        : "{}";
+                context.Response.StatusCode = json == "{}" ? 404 : 200;
+                byte[] body = Encoding.UTF8.GetBytes(json);
+                context.Response.OutputStream.Write(body);
+                context.Response.Close();
+            }
+        }
+
+        public void Dispose()
+        {
+            m_listener.Close();
+            Gateway.Dispose();
+            Console.SetOut(m_console);
+            try
+            {
+                Directory.Delete(m_directory, true);
+            }
+            catch (IOException) { }
+        }
+    }
+
+    private static void UnitsOnlyAssert(bool value, string what)
+    {
+        if (!value)
+            throw new InvalidOperationException("units-only gateway: " + what);
+    }
+
+    /// <summary>SE-2946 found the managed roll's sim speed gate waiting for a balancer pass that never runs with
+    /// partitions off ("no fresh partition reports"), so a roll stopped after its first step. The gate the Gateway wires
+    /// into the Registry reads the unit loop's pass; a node no client is connected to ticks at dormant.hz and is left
+    /// out. With partitions on it reads the balancer's pass again.</summary>
+    private static void TestRollGateUnits()
+    {
+        using var bed = new UnitsOnlyGatewayBed();
+        UnitsOnlyAssert(bed.Registry.SimulationRatios!() == null, "no ratios before a pass");
+        bed.Pass();
+        IReadOnlyDictionary<string, double>? ratios = bed.Registry.SimulationRatios!();
+        UnitsOnlyAssert(
+            ratios != null && ratios.Count == 2 && ratios["one"] == 0.99 && ratios["two"] == 1.0,
+            "the gate reads the unit loop's sim ratios"
+        );
+        IReadOnlySet<string>? dormant = bed.Registry.DormantNodes!();
+        UnitsOnlyAssert(
+            dormant != null && dormant.SetEquals(["one"]),
+            $"the node nobody plays on is dormant, not [{string.Join(",", dormant ?? new HashSet<string>())}]"
+        );
+        bed.Registry.SetHandoverConfig(
+            new Dictionary<string, string?> { [GatewayRegistry.PartitionsEnabledKey] = "true" }
+        );
+        UnitsOnlyAssert(
+            bed.Registry.SimulationRatios!() == null,
+            "with partitions on the gate reads the balancer's pass (none yet)"
+        );
+    }
+
+    /// <summary>The scale-in capacity warning summed the partitions' loads only, none with partitions off: a decrease
+    /// onto too few nodes went without a warning. It reads the units' load from the unit loop's pass.</summary>
+    private static void TestCapacityWarningUnits()
+    {
+        using var bed = new UnitsOnlyGatewayBed();
+        bed.Pass();
+        string? warning = (string?)bed.Call("CapacityWarningFor", 2);
+        UnitsOnlyAssert(
+            warning != null && warning.Contains("0.90 game threads", StringComparison.Ordinal),
+            "1.8 game threads of units on two nodes warn: " + warning
+        );
+        UnitsOnlyAssert(
+            bed.Call("CapacityWarningFor", 3) == null,
+            "on three nodes they fit under the 0.7 share"
+        );
+    }
+
+    /// <summary>GET /admin/v1/regions read crossRegionPlayers and crossRegionPairs from the partition pass and
+    /// balancingPaused from the balancer, all empty with partitions off. They come from the character rows and the unit
+    /// region tier's pause.</summary>
+    private static void TestRegionsUnits()
+    {
+        using var bed = new UnitsOnlyGatewayBed();
+        bed.Pass();
+        using JsonDocument status = JsonDocument.Parse(
+            JsonSerializer.Serialize(bed.Call("RegionsStatus"))
+        );
+        JsonElement root = status.RootElement;
+        int Cross(string region) =>
+            root.GetProperty("regions")
+                .EnumerateArray()
+                .Where(x => x.GetProperty("name").GetString() == region)
+                .Select(x => x.GetProperty("crossRegionPlayers").GetInt32())
+                .SingleOrDefault();
+        UnitsOnlyAssert(
+            Cross(GatewayOptions.HomeRegion) == 1,
+            "the home player on an eu node plays across regions"
+        );
+        JsonElement pairs = root.GetProperty("crossRegionPairs");
+        UnitsOnlyAssert(
+            pairs.ValueKind == JsonValueKind.Object
+                && pairs.GetProperty($"{GatewayOptions.HomeRegion}->eu").GetInt32() == 1,
+            "its pair is counted: " + pairs
+        );
+        // The new nodes' rotation window, or the suspended automatic moves: whichever the tier names.
+        string? paused = root.GetProperty("balancingPaused").GetString();
+        UnitsOnlyAssert(
+            paused != null && paused == (string?)bed.Field("_unitPauseText"),
+            "the unit region tier's pause is shown: " + paused
+        );
+    }
+}
