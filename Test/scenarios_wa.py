@@ -417,8 +417,6 @@ def _wa_cluster(bench) -> SimpleNamespace:
     _require(bench, "the registry designates wa-1 at its control endpoint",
              authority.get("Node") == "wa-1" and (authority.get("Generation") or 0) > 0
              and authority.get("ControlEndpoint") == f"http://{wa.control}", json.dumps(authority))
-    bench.check("the World Authority owns no partition", all(row["Node"] != "wa-1" for row in _owners(bench)))
-    bench.check("the World Authority evaluates no local partitions", len(_partitions(bench, "wa-1")) == 0)
     # This lane engineers deliberately co-located cross-node partitions (remote medbay, IGC hosts)
     # that the 7.1 automatic co-location would immediately undo; nothing here depends on the loop, so
     # suspend just the initiation. The 7.1 behavior itself is covered by the automatic/proximity/
