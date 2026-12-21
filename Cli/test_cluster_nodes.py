@@ -243,22 +243,22 @@ class FormatTest(unittest.TestCase):
             "hosts": [host_view(serving=(5, 4, 5), spares=(1, 1, 1))],
             "nodes": [
                 {"node": "node-4", "host": HERE, "position": None, "pid": 39921, "ageSeconds": 5 * 3600 + 60,
-                 "state": "Draining", "partitions": 3, "clients": 0, "startedAt": "2026-10-01T06:59:00Z",
+                 "state": "Draining", "units": 3, "clients": 0, "startedAt": "2026-10-01T06:59:00Z",
                  "stop": {"kind": "remove", "actor": "loopback", "requestedBy": "viktor", "why": "..",
                           "deadline": (now + timedelta(minutes=3, seconds=40)).isoformat(), "forced": False}},
                 {"node": "node-11", "host": HERE, "position": 5, "pid": 60110, "ageSeconds": 4 * 60 + 12,
-                 "state": "Spare", "partitions": 0, "clients": 0},
+                 "state": "Spare", "units": 0, "clients": 0},
                 {"node": "node-3", "host": HERE, "position": 1, "pid": 41233, "ageSeconds": 3 * 3600 + 12 * 60 + 5,
-                 "state": "Serving", "partitions": 12, "clients": 3},
+                 "state": "Serving", "units": 12, "clients": 3},
             ],
             "notCounted": [{"node": "wa-1", "role": "WorldAuthority", "host": HERE, "pid": 38810, "ageSeconds": 5 * 3600 + 20 * 60},
                            {"node": "gateway", "role": "Gateway", "host": HERE, "pid": 38790}],
         }
         self.assertEqual(cluster.format_node_control(view, now.timestamp()), [
             "polaris  serving 5/5 (file 4)  spares 1/1 (file 1)  * runtime differs from hosts file",
-            "  #1 node-3  @polaris pid 41233 age 3h12m Serving  12 partitions 3 clients",
-            "  #5 node-11 @polaris pid 60110 age 4m    Spare     0 partitions",
-            '     node-4  @polaris pid 39921 age 5h01m Draining  3 partitions 0 clients  (remove by viktor: "..", force in 3m40s)',
+            "  #1 node-3  @polaris pid 41233 age 3h12m Serving  12 units 3 clients",
+            "  #5 node-11 @polaris pid 60110 age 4m    Spare     0 units",
+            '     node-4  @polaris pid 39921 age 5h01m Draining  3 units 0 clients  (remove by viktor: "..", force in 3m40s)',
             "  not counted: wa-1 @polaris pid 38810 age 5h20m World Authority; gateway @polaris pid 38790",
         ])
 
@@ -271,15 +271,8 @@ class FormatTest(unittest.TestCase):
     def test_unknown_pid_seconds_and_no_difference_marker(self):
         self.assertEqual(cluster.format_host_line(host_view()), "polaris  serving 4/4 (file 4)  spares 1/1 (file 1)")
         self.assertEqual(cluster.format_node_line({"node": "node-12", "host": "ai", "position": 2, "pid": None,
-                                                   "ageSeconds": 9, "state": "Starting", "partitions": 0, "clients": 0}),
-                         "  #2 node-12 @ai pid ? age 9s    Starting  0 partitions")
-
-    def test_units_follow_the_partitions_when_the_gateway_counts_them(self):
-        # SE-2945: units=v1 Gateways add the units a node simulates.
-        self.assertEqual(cluster.format_node_line({"node": "node-3", "host": "ai", "position": 1, "pid": 7,
-                                                   "ageSeconds": 9, "state": "Serving", "partitions": 0,
-                                                   "units": 12, "clients": 3}),
-                         "  #1 node-3  @ai pid 7 age 9s    Serving   0 partitions 12 units 3 clients")
+                                                   "ageSeconds": 9, "state": "Starting", "units": 0, "clients": 0}),
+                         "  #2 node-12 @ai pid ? age 9s    Starting  0 units")
 
 
 class ActualizerTest(Fixture):
@@ -547,14 +540,12 @@ class PruneTest(Fixture):
                  "2": {"records": [{"node": "node-4"}, {"node": "node-6"}, {"node": "node-7"}], "nextCursor": None}}
         self.registry.routes[("GET", "/admin/v1/node-control/history")] = lambda body, query: envelope(
             pages[dict(p.split("=") for p in query.split("&")).get("cursor", "")])
-        self.registry.routes[("GET", "/registry/saves")] = [
-            {"SaveId": {"Partition": 7}, "Locations": [str(self.root / "node-2-data/cluster/saves/P-7/7.sbs")],
-             "LocationHolders": {}}]
         self.registry.routes[("GET", "/registry/global-saves")] = [
+            {"Locations": [str(self.root / "node-2-data/cluster/saves/GLOBAL/2.sbs")], "LocationHolders": {}},
             {"Locations": ["/elsewhere/GLOBAL/1.sbs"], "LocationHolders": {"/elsewhere/GLOBAL/1.sbs": "node-3"}}]
         self.registry.routes[("GET", "/registry/voxel-bases")] = [
             {"StorageName": "a", "Location": str(self.root / "node-6-data/voxels/a.vx")}]
-        # T-0323: node-7 is named by nothing /registry/saves lists (an ARCHIVED save names it), so its row stays.
+        # T-0323: node-7 is named by no catalogued save (an ARCHIVED save names it), so its row stays.
         self.registry.routes[("GET", "/registry/nodes")] = [{"Node": "node-1"}, {"Node": "node-7"}, {"Node": "wa-1"}]
         # Not in host-store mode and never was: a released row's leftover save files go with its dir, as before.
         self.registry.routes[("GET", "/registry/status")] = {"hostStore": {"enabled": False, "aliases": 0}}
@@ -586,7 +577,7 @@ class PruneTest(Fixture):
         self.registry.routes[("GET", "/admin/v1/node-control")] = envelope({"hosts": [host_view()], "nodes": []})
         self.registry.routes[("GET", "/admin/v1/node-control/history")] = envelope(
             {"records": [{"node": "node-4"}, {"node": "node-5"}], "nextCursor": None})
-        for route in ("/registry/saves", "/registry/global-saves", "/registry/voxel-bases", "/registry/nodes"):
+        for route in ("/registry/global-saves", "/registry/voxel-bases", "/registry/nodes"):
             self.registry.routes[("GET", route)] = []
         reason = "save files (host-store mode: an archived save may name them)"
         for status in ({"enabled": True, "aliases": 3}, {"enabled": False, "aliases": 3}):   # on, or switched off again
@@ -982,7 +973,6 @@ class FakeCatalogue:
         self.rows: set[str] = set()
         self.live: set[str] = set()
         self.known: dict[str, str] = {}
-        self.archived: set[int] = set()
         self.store = True
         self.on_commit = None
         self.rekeyed: list[tuple] = []
@@ -998,8 +988,6 @@ class FakeCatalogue:
     def nodes(self):
         return set(self.rows), set(self.live)
 
-    def archived_partitions(self):
-        return set(self.archived)
 
     def adopt(self, host, commit, files):
         self.calls.append((commit, len(files)))
@@ -1307,8 +1295,6 @@ class StoreSweepTest(unittest.TestCase):
             with self.assertRaisesRegex(cluster_hostd.BackupRefused, why):
                 self.sweep(apply=True, delete_unnamed=True, backup=bad)
             self.assertEqual(snapshot(self.root), before, f"{why}: nothing touched")
-        with self.assertRaisesRegex(cluster_hostd.BackupRefused, "needs --backup-verified"):
-            self.sweep(apply=True, retention_days=10)
 
     def test_a_backup_older_than_a_file_or_missing_one_deletes_no_unnamed_dir(self):
         self.unnamed_dir()
@@ -1367,32 +1353,6 @@ class StoreSweepTest(unittest.TestCase):
         with self.assertRaisesRegex(cluster.ClusterError, "not in host-store mode"):
             self.sweep(apply=True)
         self.assertFalse(self.sweep(apply=False)["storeMode"], "a dry run still reports")
-
-    def test_archive_retention_is_off_by_default_and_counts_from_first_seen(self):
-        self.save("node-3", 1, holders={"node-3"})
-        self.save("node-3", 2, holders={"node-3"})
-        self.catalogue.archived = {1}
-        self.sweep(apply=True)
-        self.assertTrue(self.store(1).exists(), "off by default: nothing is deleted for retention")
-        self.save("node-4", 1, sequence=2, holders={"node-4"})
-        record = self.root / "saves" / HERE / ".archive-seen.json"
-        dry = self.sweep(apply=False, retention_days=10)
-        self.assertFalse(record.exists(), "a dry run does not start the clock")
-        self.assertNotIn("retentionWouldDelete", dry["counts"])
-        backup = self.backup(created=self.now + 1)
-        self.sweep(apply=True, retention_days=10, backup=backup)
-        self.assertEqual(json.loads(record.read_text()), {"1": self.now})
-        self.assertTrue(self.store(1).exists() and self.store(1, 2).exists(), "seen archived today: kept")
-        self.now += 11 * 86400
-        self.save("node-5", 1, sequence=3, holders={"node-5"})
-        dry = self.sweep(apply=False, retention_days=10)
-        self.assertEqual(dry["counts"]["retentionWouldDelete"]["files"], 3)
-        result = self.sweep(apply=True, retention_days=10, backup=backup)
-        self.assertEqual(result["counts"]["retentionDeleted"]["files"], 3)
-        self.assertFalse((self.root / "saves" / HERE / "P-0000000000000001").exists())
-        self.assertFalse(legacy_path(self.root, "node-5", 1, sequence=3).exists())
-        self.assertTrue(self.store(2).exists(), "a partition that is not archived is kept")
-        self.assertIn(f"host:{HERE}", self.catalogue.saves[(False, 1, 1, 1)]["holders"], "the rows are kept")
 
     def test_disk_report_counts_a_linked_file_once(self):
         self.save("node-3", 1, holders={"node-3"})

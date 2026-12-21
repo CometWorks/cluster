@@ -446,10 +446,6 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
             ports[node["host"]].add(port)
     if all(node["role"] != "regular" or node.get("spare") for node in nodes):
         raise ValueError("deployment requires a regular node that is not a hot spare")
-    # The world converter seeds catalog slots 1 and 2; a spare holding one would load seeded partitions at its start.
-    if max((n["catalogSlot"] for n in nodes if n["role"] == "regular" and not n.get("spare")), default=0) \
-            > min((n["catalogSlot"] for n in nodes if n.get("spare")), default=65536):
-        raise ValueError("hot spares need catalog slots after every serving regular node")
     # Client frontends. Steam is the production frontend. directListen enables the Direct Transport
     # frontend, which admits every client (development and test only): the Gateway refuses to bind
     # it to a publicly reachable interface. Either may be left out, not both.

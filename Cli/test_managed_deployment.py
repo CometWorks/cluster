@@ -766,11 +766,6 @@ class ManagedPreparationTest(unittest.TestCase):
                 slots = managed.read_json(Path(spared["manifest"]).parent / "managed.json")["slots"]
                 self.assertEqual({"node-2"}, {slot["node"] for slot in slots if slot.get("spare")})
                 self.assertEqual(2, len(managed.read_json(Path(spared["manifest"]))["nodes"]))
-                low = json.loads(json.dumps(spare_spec))
-                low["nodes"][2]["catalogSlot"], low["nodes"][0]["catalogSlot"] = 1, 3
-                managed.write_json(base / "spare-low.json", low)
-                with self.assertRaisesRegex(ValueError, "catalog slots after"):
-                    managed.prepare(root, base / "spare-low.json", managed.digest(base / "spare-low.json"), "host-1", world, base / "spare-low-config")
                 for index, change, error in ((1, {"spare": True}, "only regular nodes"), (0, {"spare": "yes"}, "only regular nodes"),
                                              (0, {"spare": True}, "not a hot spare")):
                     invalid = json.loads(json.dumps(spec))

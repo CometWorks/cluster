@@ -1123,7 +1123,6 @@ class StoreKeeperTest(Fixture):
         self.registry.routes[("GET", "/registry/nodes")] = [{"Node": "node-3", "State": 3}, {"Node": "node-4", "State": 0}]
         self.registry.routes[("GET", "/admin/v1/node-control")] = envelope({"nodes": [{"node": "node-7"}], "notCounted": [{"node": "node-8"}]})
         self.registry.routes[("GET", "/registry/status")] = {"hostStore": {"enabled": True}}
-        self.registry.routes[("GET", "/registry/host-store/archived-partitions")] = {"partitions": [5, 7]}
         view = cluster_hostd.registry_view(self.root)
         files, _ = cluster_hostd.scan_legacy(self.root / "node-3-data", "node-3")
         self.assertEqual(view.adopt("ai", False, files), [{"status": "adopt", "archived": True, "sizeBytes": 1, "checksum": "C"}])
@@ -1134,7 +1133,6 @@ class StoreKeeperTest(Fixture):
              "sizeBytes": self.source.stat().st_size, "checksum": "0000000000001234"}]})
         self.assertEqual(view.nodes(), ({"node-3", "node-4"}, {"node-4", "node-7", "node-8"}))
         self.assertTrue(view.store_mode())
-        self.assertEqual(view.archived_partitions(), {5, 7})
 
     def test_the_cli_dry_run_and_its_refusals(self):
         import contextlib
@@ -1173,22 +1171,20 @@ class StoreKeeperTest(Fixture):
         self.assertEqual(snapshot(self.root), before)
         self.assertEqual(self.catalogue.calls, [], "not even a question was asked")
 
-    def test_the_keeper_never_deletes_unnamed_files_or_runs_retention(self):
+    def test_the_keeper_never_deletes_unnamed_files(self):
         from test_cluster_nodes import legacy_path, write_mps
         unnamed = legacy_path(self.root, "node-4", 2)
         write_mps(unnamed, 2, 1, 1)
         self.catalogue.add(2, {"node-7"}, "0000000000001234", unnamed.stat().st_size)
         old = time.time() - 400 * 86400
         os.utime(unnamed, (old, old))
-        self.catalogue.archived = {1}
         self.agent.store_mode = True
-        with patch.object(cluster_hostd, "SWEEP_SECONDS", 60), patch.object(cluster_hostd, "ARCHIVE_RETENTION_DAYS", 1), \
-                patch.object(cluster_hostd, "KEEP_DIRS", 0), patch.object(cluster_hostd, "KEEP_HOURS", 0):
+        with patch.object(cluster_hostd, "SWEEP_SECONDS", 60), patch.object(cluster_hostd, "KEEP_DIRS", 0), patch.object(cluster_hostd, "KEEP_HOURS", 0):
             keeper = self.keeper()
             keeper.tick()
         self.assertNotIn("error", keeper.status["lastSweep"], keeper.status)
         self.assertTrue(unnamed.exists() and (self.root / "node-4-data").exists())
-        self.assertTrue((self.root / "saves" / "ai" / "P-0000000000000001" / "g00000001-s00000001.mps").exists(), "no retention")
+        self.assertTrue((self.root / "saves" / "ai" / "P-0000000000000001" / "g00000001-s00000001.mps").exists())
 
 
 if __name__ == "__main__":
