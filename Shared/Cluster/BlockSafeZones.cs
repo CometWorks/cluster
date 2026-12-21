@@ -140,12 +140,10 @@ internal static partial class BlockSafeZones
     /// <summary>MySafeZoneBlock.OnAddedToScene postfix: restore the zone on the next frame, once the add is done.</summary>
     internal static void AddedToScene(MySafeZoneBlock block)
     {
-        if (
-            !Active
-            || GhostGrids.IsGhost(block.CubeGrid)
-            || !States.TryGetValue(block, out State state)
-            || state.Value == null
-        )
+        if (!Active || GhostGrids.IsGhost(block.CubeGrid))
+            return;
+        BlockZoneReplicas.Forget(block.EntityId);
+        if (!States.TryGetValue(block, out State state) || state.Value == null)
             return;
         MySandboxGame.Static?.Invoke(() => Restore(block), "SE1-0231 safe zone");
     }

@@ -155,6 +155,7 @@ internal static class BlockCoverageHarness
                 ("POST", "/block-test-safezone-set", SafeZoneSet),
                 ("GET", "/block-test-safezone-state", SafeZoneState),
                 ("POST", "/block-test-safezone-recreate", SafeZoneRecreate),
+                ("POST", "/block-test-safezone-off", SafeZoneOff),
                 ("POST", "/block-test-safezone-tamper", SafeZoneTamper),
             }
         )
@@ -1047,6 +1048,16 @@ internal static class BlockCoverageHarness
                 .Select(zone => new
                 {
                     entityId = zone.EntityId,
+                    shooting = zone.IsActionAllowed(
+                        MySafeZoneAction.Shooting,
+                        0,
+                        point: zone.PositionComp.GetPosition()
+                    ),
+                    drilling = zone.IsActionAllowed(
+                        MySafeZoneAction.Drilling,
+                        0,
+                        point: zone.PositionComp.GetPosition()
+                    ),
                     block = zone.SafeZoneBlockId,
                     enabled = zone.Enabled,
                     radius = zone.Radius,
@@ -1199,6 +1210,14 @@ internal static class BlockCoverageHarness
                 string.Join(",", settings.Entities.OrderBy(id => id))
             ),
         };
+    }
+
+    private static object SafeZoneOff(long blockId)
+    {
+        var (block, component, _) = SafeZoneOf(blockId);
+        block.Enabled = false;
+        component.SafeZoneRemove_Server();
+        return new { zone = component.SafeZoneEntityId };
     }
 
     private static object SafeZoneRecreate(long blockId)
