@@ -1148,6 +1148,102 @@ internal sealed partial class DirectGateway
             : null;
     }
 
+    // DetachAck is ordered behind the source's remaining credit (up to 4 MiB).
+    // Only traffic on that session and link buys more time. Never attach without the ack.
+    private bool WaitForDetach(
+        ClientSession session,
+        NodeLink source,
+        TimeSpan timeout,
+        CancellationToken abandon
+    )
+    {
+        const int maxWaits = 4;
+        for (int attempt = 1; ; attempt++)
+        {
+            if (WaitForSwitchSignal(session, session.DetachCompleted, timeout, abandon))
+                return true;
+            if (
+                attempt >= maxWaits
+                || !source.External
+                || session.Relay is not { } relay
+                || !LinkUp(session, source)
+            )
+                return false;
+            try
+            {
+                JsonElement status = relay
+                    .Server.RequestAsync(
+                        RelayIpcType.Status,
+                        new { },
+                        TimeSpan.FromSeconds(2),
+                        abandon
+                    )
+                    .GetAwaiter()
+                    .GetResult()
+                    .Json;
+                if (
+                    !SourceDraining(
+                        status,
+                        session.ClientId,
+                        session.RelaySession,
+                        source.Endpoint.ToString(),
+                        timeout
+                    )
+                )
+                    break;
+                Console.WriteLine(
+                    $"Waiting for source {source.Endpoint} to drain before detach client={session.ClientId} attempt={attempt}"
+                );
+            }
+            catch (Exception error) when (error is IOException or TimeoutException or JsonException)
+            {
+                Console.Error.WriteLine(
+                    $"Cannot check relay {relay.Id} for detach of {session.ClientId}: {error.Message}"
+                );
+                break;
+            }
+        }
+        EnsureCurrentClientSession(session);
+        return session.DetachCompleted.IsSet;
+    }
+
+    internal static bool SourceDraining(
+        JsonElement status,
+        ulong client,
+        ulong session,
+        string source,
+        TimeSpan timeout
+    )
+    {
+        static ulong? Number(JsonElement row, string key) =>
+            row.TryGetProperty(key, out var value)
+            && value.ValueKind == JsonValueKind.Number
+            && value.TryGetUInt64(out ulong result)
+                ? result
+                : null;
+
+        if (
+            status.ValueKind != JsonValueKind.Object
+            || !status.TryGetProperty("sessions", out JsonElement sessions)
+            || sessions.ValueKind != JsonValueKind.Array
+        )
+            return false;
+        foreach (JsonElement row in sessions.EnumerateArray())
+            if (
+                row.ValueKind == JsonValueKind.Object
+                && Number(row, "clientId") == client
+                && Number(row, "session") == session
+                && row.TryGetProperty("link", out var link)
+                && link.ValueKind == JsonValueKind.String
+                && link.ValueEquals(source)
+                && row.TryGetProperty("switching", out var switching)
+                && switching.ValueKind == JsonValueKind.True
+                && Number(row, "nodeIdleMs") < timeout.TotalMilliseconds / 2
+            )
+                return true;
+        return false;
+    }
+
     /// <summary>When each relay session's node last sent it anything, from gateway-rs's nodeIdleMs:
     /// with the external relay the packets never pass through C#, so ClientSession.LastNodeActivity
     /// would stay at the connect time (bin/airtight-liveness reads it). Keyed by (client, session).</summary>
