@@ -63,8 +63,8 @@ saves, game log); `<node>.log` is the launch's stdout with the plugin's early li
    `dotnet run -c Release --project ClusterRegistry -- --self-test` first. A plugin that fails
    to load shows as `PLUGIN NOT LOADED` on the CLI and in `<node>-magnetar/info.log`, and the
    node exits before "Game ready". Check the first node's `info.log` after every deploy.
-3. **Quiesce** — harness down, clients down on all hosts, `/registry/handovers` at 0. Never
-   hard-kill mid-churn.
+3. **Quiesce** — harness down, clients down on all hosts, no unit flip in progress
+   (`GET /cluster/unit-flips` on each node). Never hard-kill mid-churn.
 4. `uv run python -m regression.boot stop --grace 120`; confirm the final save wave
    (`find node-*-data/cluster/saves -name '*.mps' -mmin -5 | wc -l`); back up `node-*-data`,
    `gateway-registry` and `current-run.env`.
@@ -158,7 +158,7 @@ never reused and every start gives every node a fresh id. `cluster scale` is dep
 Procedure:
 
 1. **Look first.** `cli/cluster --root <run root> nodes list` (or `cluster-status`): per host actual/target
-   counts and the hosts-file value, every node with id, host, pid, age, state, partitions and clients. One
+   counts and the hosts-file value, every node with id, host, pid, age, state, units and clients. One
    change at a time: wait until nothing is Starting, Draining or Stopping before the next one.
 2. **Change counts:** `nodes set polaris --serving 5 --spares 1 --reason "..."`. An increase activates a spare
    at once and launches a new spare to refill; a decrease drains the OLDEST serving node. Read the `warnings`
@@ -170,7 +170,7 @@ Procedure:
    the node must go now.
 4. **Watch it converge** with `nodes list` (or `--wait` on the verb when no rotator holds the launcher lock).
    A stopped node leaves the list and appears in `nodes history` with who, why, age and whether it was
-   forced. A stop that stays Stopping names its reason on the line (`detail`): it still owns partitions and is
+   forced. A stop that stays Stopping names its reason on the line (`detail`): it still simulates units and is
    never killed while it does.
 5. **Runtime changes last until the next start.** `nodes list` marks a host whose runtime counts differ from the
    hosts file. To make a change permanent, edit the hosts file (`<root>/hosts.json` or `CLUSTER_HOSTS_FILE`);

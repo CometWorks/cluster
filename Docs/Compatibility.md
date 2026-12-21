@@ -1,7 +1,7 @@
 # Compatibility contract
 
 An online roll-out replaces the nodes and the World Authority one at a time (SE-2093), so two builds
-run in one cluster for a while: an old node hands a partition to a new one, a new World Authority
+run in one cluster for a while: an old node flips a unit to a new one, a new World Authority
 answers old nodes, one build loads a save the other wrote. That is safe only when the two builds are
 compatible both ways. This document says how a build declares what it is compatible with, how that is
 enforced, and how to change a format without losing the online roll.
@@ -16,12 +16,12 @@ this build writes and the range it reads:
 |---|---|
 | `registry-api` | the JSON calls of a node on the registry: join, heartbeat and the rest |
 | `node-link` | the Gateway to node link: its connect key and the `NodeLinkMessage` kinds |
-| `node-control` | the node control routes the Gateway and peer nodes call: capture, import, adopt, snapshot |
-| `handover-capture` | the handover capture frame (`HandoverCapture.Format`) |
-| `handover-client` | the client state inside a handover (`ClientHandoverCodec`) |
-| `handover-plugins` | plugin states carried by a handover (`PluginHandoverService`) |
-| `partition-save` | the partition save container (`PartitionSaveFile`), also the sector of a handover |
-| `partition-delta` | the delta body of a partition snapshot (`DeltaCodec`) |
+| `node-control` | the node control routes the Gateway and peer nodes call: unit flips, ghost feeds and shadows, adopt |
+| `handover-capture` | the partition handover capture frame; nothing writes it since SE-2946, the surface stays in the contract |
+| `handover-client` | the client state carried with a character (`ClientHandoverCodec`) |
+| `handover-plugins` | plugin states carried by a partition handover (`PluginHandoverService`); nothing carries them since SE-2946 |
+| `partition-save` | the save container (`PartitionSaveFile`): unit saves, shadow states and the World Authority's global save use it |
+| `partition-delta` | the delta body of a partition snapshot (`DeltaCodec`); nothing writes it since SE-2946 |
 | `global-state` | the global state envelope and the payloads of the cluster's own subsystems and commands |
 | `global-brotli` | Reader for Brotli-compressed global snapshots and broadcasts (writes 0, never refuses a peer) |
 | `global-journal` | the global command journal entries the Gateway holds |
@@ -33,7 +33,7 @@ this build writes and the range it reads:
 | `maintenance-pause` | Behavior with `Writes` 0. A reader of 1 can acknowledge a [simulation pause](Gateway/Maintenance.md) from the game thread. Planned swaps require it. |
 | `gateway-swap` | a behavior, `Writes` 0: a node that reads 1 keeps its World Authority commands while the Gateway process is replaced, and sends the unanswered ones again to the new one ([GatewaySwap.md](Gateway/GatewaySwap.md)); the Gateway refuses a Gateway swap while a node without it runs |
 
-The game's own serialization inside a save or a handover (object builders, the replication type
+The game's own serialization inside a save or a flip (object builders, the replication type
 table) is not a surface here. It belongs to the game and Magnetar build, which must be identical on
 every node and is checked at admission already (`BinaryVersion`, `ReplicationTypeTableHash`).
 
@@ -54,7 +54,7 @@ that advertise the `global-brotli` reader. Older builds receive plain JSON.
   (`Compatibility`). The Gateway refuses the join with 409 `Node admission rejected: compatibility:
   <surface>: ...` when the rule does not hold against its own build, and when the request carries no
   contract at all. A 409 is terminal for the node. A candidate that the Gateway's build cannot
-  run next to never gets a partition.
+  run next to never gets a unit.
 - **When a Gateway starts.** The registry keeps the contract each node joined with. A Gateway that starts
   over nodes with a live lease (an update of the Gateway by quick reconnect, SE-2104) checks them with the
   same rule and refuses to start when one does not match: `This Gateway build cannot take over the running
