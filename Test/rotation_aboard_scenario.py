@@ -24,12 +24,19 @@ use every 30 s (``POST /registry/units/summon``), as a node does for a client us
 dead player's respawn screen). On 0.3.109 the summons held the station on A for the drain's whole patience, and A
 closed with the player's body. Extra checks: no ``summoned to A`` line after the recycle, and client 2's offline body
 ends on the receiver too.
+
+``--case station-kill`` (partitions off only; SE-2947 f2 on 0.3.110): as ``station``, but client 2 stays, and the
+station's node is SIGKILLed instead of recycled (``station_kill``). Checks: the station is not unloaded, it is back on
+a live node no later than the node's other units, both clients join again alive on it, and the forced reconnects
+(counted in the check's label) are at most two a client.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import signal
 import subprocess
 import threading
 import time
@@ -37,6 +44,7 @@ from datetime import datetime, timezone
 
 import bench as bench_module
 from cluster import _field, wait_until
+from bench import LEGACY_REMOTE_PORT
 from scenarios_core import CLIENT_ID, _character, _enter_nearest_cockpit, _lines
 from scenarios_wa_ops import _poll, _try
 
@@ -243,7 +251,7 @@ def join_converted(bench):
     return api, (found or {}).get("Carrier") or 0
 
 
-def setup_station(bench):
+def setup_station(bench, keep_second: bool = False):
     """On the converted cluster: client 1 stands on a static station of its node, client 2 stands beside it and logs
     off, its body staying aboard. (A station spawned before the conversion became a unit at once, and the converter
     found neither body aboard it.)"""
@@ -313,6 +321,8 @@ def setup_station(bench):
         )[:500],
     )
     time.sleep(10)  # the station's save with both bodies aboard
+    if keep_second:
+        return api, station
     bench.kill_client(OFFLINE_CLIENT)
     time.sleep(20)  # client 2's session ends, its body stays
     bench.check(
@@ -321,6 +331,113 @@ def setup_station(bench):
         json.dumps(row(bench, OFFLINE_CLIENT)),
     )
     return api, station
+
+
+def station_kill(bench, unit: int) -> None:
+    """--case station-kill (SE-2947 f2 on 0.3.110): SIGKILL of the node with both players standing on the station. The
+    hot spare takes the slot, the Registry gives the station to a live node, and both clients join again (restarted
+    20 s after the kill, as a reconnecting player). Before the fix placement unloaded the station ("no player within
+    4500 m") while the clients reconnected, and both joined dead."""
+    node = owner(bench, unit)
+    clients = (CLIENT_ID, OFFLINE_CLIENT)
+    snapshot(bench, "kill-before", unit)
+    others = [
+        r.get("Unit")
+        for r in _try(bench.cluster.get, "/registry/units") or []
+        if isinstance(r, dict)
+        and not r.get("Offline")
+        and (r.get("Owner") or {}).get("Node") == node
+        and r.get("Unit") != unit
+    ]
+    forced = r"Force reconnect client (" + "|".join(map(str, clients)) + r"):"
+    unloaded = rf"unit {unit} unloaded"
+    marks = {p: len(_lines(bench, "gateway", p)) for p in (forced, unloaded)}
+    pid = bench.cluster._node_pid(node)
+    if not bench.check(f"kill: {node} has a process", pid is not None):
+        return
+    os.kill(pid, signal.SIGKILL)
+    killed = time.time()
+    online_at: dict[int, float] = {}
+
+    def watch() -> bool:
+        _try(bench.cluster.actualize_step)
+        for u in [unit, *others]:
+            now = owner(bench, u)
+            if u not in online_at and now and now != node:
+                online_at[u] = round(time.time() - killed, 1)
+        return unit in online_at
+
+    _poll(watch, 240, 1)
+    for client in clients:
+        bench.kill_client(client)
+    time.sleep(max(0.0, 20 - (time.time() - killed)))
+    for client, port in zip(clients, (LEGACY_REMOTE_PORT, 24159)):
+        bench.start_client(client, remote_port=port)
+
+    def back(client: int) -> bool:
+        body = row(bench, client)
+        return (
+            not body.get("Dead")
+            and body.get("Carrier") == unit
+            and node_at(bench, session(bench, client).get("backend"))
+            == body.get("Node")
+            and (_try(bench.apis[client].get_character) or {}).get("state")
+            not in (None, "dead")
+        )
+
+    joined = {}
+    for client in clients:
+        joined[client] = _poll(lambda: watch() and back(client), 420, 2)
+    _poll(
+        lambda: watch() and False, 30, 2
+    )  # the away check would force-reconnect within this
+    snapshot(bench, "kill-after", unit)
+    late_forced = _lines(bench, "gateway", forced)[marks[forced] :]
+    late_unloaded = _lines(bench, "gateway", unloaded)[marks[unloaded] :]
+    bench.record(
+        "kill",
+        {
+            "node": node,
+            "pid": pid,
+            "onlineS": online_at,
+            "joined": joined,
+            "forced": late_forced,
+            "unloaded": late_unloaded,
+            "rows": {c: row(bench, c) for c in clients},
+            "unitLines": _lines(bench, "gateway", rf"unit {unit}\b")[-20:],
+        },
+    )
+    bench.check(
+        "kill: the station is not unloaded",
+        not late_unloaded and bool(owner(bench, unit)),
+        json.dumps(late_unloaded)[:300],
+    )
+    bench.check(
+        "kill: the station is back on a live node first, no later than the node's other units",
+        unit in online_at
+        and all(online_at[unit] <= online_at.get(u, 1e9) for u in others),
+        json.dumps({"station": unit, "onlineS": online_at})[:400],
+    )
+    for client in clients:
+        bench.check(
+            f"kill: client {client} joined again alive, standing on the station",
+            bool(joined.get(client)),
+            json.dumps(
+                {
+                    "row": row(bench, client),
+                    "character": _try(bench.apis[client].get_character),
+                }
+            )[:400],
+        )
+    bench.check(
+        f"kill: forced reconnects are bounded ({len(late_forced)}, at most 2 a client)",
+        len(late_forced) <= 2 * len(clients),
+        json.dumps(late_forced)[:500],
+    )
+    bench.exercised(
+        route=f"two players standing on unit {unit} on {node} -> SIGKILL",
+        forced=len(late_forced),
+    )
 
 
 def summoning(bench, unit: int, node: str, stop: threading.Event) -> None:
@@ -338,6 +455,11 @@ def summoning(bench, unit: int, node: str, stop: threading.Event) -> None:
 
 
 def scenario(bench, partitions: str, case: str = "ship") -> None:
+    if case == "station-kill":
+        api, unit = setup_station(bench, keep_second=True)
+        if api and unit:
+            station_kill(bench, unit)
+        return
     if case == "station":
         api, unit = setup_station(bench)
         if not api or not unit:
@@ -495,9 +617,11 @@ def scenario(bench, partitions: str, case: str = "ship") -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--partitions", choices=("on", "off"), default="on")
-    parser.add_argument("--case", choices=("ship", "station"), default="ship")
+    parser.add_argument(
+        "--case", choices=("ship", "station", "station-kill"), default="ship"
+    )
     args = parser.parse_args()
-    if args.case == "station" and args.partitions != "off":
+    if args.case.startswith("station") and args.partitions != "off":
         parser.error("--case station runs with --partitions off")
     label = datetime.now(timezone.utc).strftime(
         f"%Y%m%d-%H%M%SZ-rotation-aboard-{args.case}-{args.partitions}"
