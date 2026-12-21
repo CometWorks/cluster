@@ -570,6 +570,7 @@ internal static partial class SelfTest
         ("npc-census", TestNpcCensus),
         ("partition-at", TestPartitionAt),
         ("admin-units", TestAdminUnits),
+        ("unit-offline-grids", TestUnitOfflineGrids),
         ("partition-cost-bridge", TestPartitionCostBridge),
         ("offline-grids", TestOfflineGrids),
         ("drain-offline", TestDrainOffline),

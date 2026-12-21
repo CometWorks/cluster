@@ -8297,6 +8297,17 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             }
             if (
                 _registry != null
+                && path.StartsWith(
+                    "/registry/units/offline/grids",
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
+            {
+                HandleUnitOfflineGrids(context, path); // SE-2945
+                return;
+            }
+            if (
+                _registry != null
                 && path.StartsWith("/registry/units", StringComparison.OrdinalIgnoreCase)
             )
             {
