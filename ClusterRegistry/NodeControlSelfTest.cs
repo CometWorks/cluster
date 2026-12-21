@@ -1484,7 +1484,7 @@ internal static partial class SelfTest
             JsonElement Node1()
             {
                 using JsonDocument diag = JsonDocument.Parse(
-                    http.GetStringAsync("/diag?depth=partitions").GetAwaiter().GetResult()
+                    http.GetStringAsync("/diag?depth=nodes").GetAwaiter().GetResult()
                 );
                 return diag
                     .RootElement.GetProperty("nodes")

@@ -14,7 +14,7 @@ operator contract for Quasar and automation is `/admin/v1` — see `Docs/AdminAP
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /diag?depth=cluster|nodes|entities` | structured cluster snapshot (`cluster` leaves out the node sections); filters `node` and `player`; `registry=summary` trims the registry section for pollers: `entityIdRanges` is replaced by `entityIdRangeSummary {issued, firstIndex, lastIndex, byNode, current}` (current = ranges of the registered node incarnations). The registry section carries `status`, the unit counts (`units`) and the World Authority. Every registry row is listed; a stopped node's row (Empty or Dead) is `stale` with `section: null` and is never queried, since its port slot may serve another node by now (T-0320) |
+| `GET /diag?depth=cluster|nodes|entities` | structured cluster snapshot (default depth `nodes`; `cluster` leaves out the node sections); filters `node` and `player`; `registry=summary` trims the registry section for pollers: `entityIdRanges` is replaced by `entityIdRangeSummary {issued, firstIndex, lastIndex, byNode, current}` (current = ranges of the registered node incarnations). The registry section carries `status`, the unit counts (`units`) and the World Authority. Every registry row is listed; a stopped node's row (Empty or Dead) is `stale` with `section: null` and is never queried, since its port slot may serve another node by now (T-0320) |
 | `POST /switch?backend=EP` | move a client's session to the backend `EP` |
 | `POST /close-node?node=N` | drain and close a node through the registry |
 | `POST /pause` / `POST /resume` | pause/resume relaying |

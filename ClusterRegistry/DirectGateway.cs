@@ -6087,12 +6087,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// </summary>
     /// <remarks>
     /// A node that is hung or dead is reported as stale with its heartbeat age, never fabricated - the
-    /// P1-INF-01 assertion that matters most, because a silently-omitted node reads as "no partitions
-    /// there" to every invariant built on this snapshot.
+    /// P1-INF-01 assertion that matters most, because a silently-omitted node reads as "no units there" to
+    /// every invariant built on this snapshot. <c>depth=cluster</c> leaves the node sections out; any other depth
+    /// (<c>nodes</c>, the default, or <c>entities</c>) is passed on to the nodes with the rest of the query.
     /// </remarks>
     private object DiagSnapshot(HttpListenerContext context)
     {
-        string depth = context.Request.QueryString["depth"] ?? "partitions";
+        string depth = context.Request.QueryString["depth"] ?? "nodes";
         string? nodeFilter = context.Request.QueryString["node"];
         // registry=summary: the registry section without its history - counts, and the EntityId issue log as a
         // summary - for pollers such as cluster-status (1 Hz in the harness).
