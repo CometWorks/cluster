@@ -54,6 +54,7 @@ import base64
 import math
 import re
 import sqlite3
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -600,6 +601,18 @@ def scenario(bench) -> None:
             }
         ),
     )
+    early = tool(
+        bench,
+        ["--convert-units", "cleanup", str(registry), str(work / "cleanup-early.json")],
+        "registry",
+    )
+    bench.check(
+        "the cleanup of the partition save files waits: the converted cluster has not run yet (the rollback window)",
+        early.returncode == 0
+        and "not yet" in early.stdout
+        and json.loads((work / "cleanup-early.json").read_text())["files"] == [],
+        early.stdout.strip()[-300:],
+    )
     bench.check(
         "the unit simulated at the stop is parked",
         "1 owned units parked" in done.stdout,
@@ -891,6 +904,58 @@ def scenario(bench) -> None:
         "no PARTITIONS OFF, stale home partition or route pin line in the Gateway's or any node's log",
         not refused,
         json.dumps(refused),
+    )
+
+    # The cleanup after the converted cluster has served on units and stopped cleanly: every archived partition save
+    # file goes, nothing else.
+    bench.check(
+        "the converted cluster stops cleanly", bench.cluster.stop(grace=120), "stop"
+    )
+
+    def saves_on_disk() -> dict[str, int]:
+        return {
+            str(f): f.stat().st_size
+            for f in bench.run_root.glob("**/cluster/saves/P-*/g*-s*.mps")
+        }
+
+    before_files = saves_on_disk()
+    cleanup = tool(
+        bench,
+        [
+            "--convert-units",
+            "cleanup",
+            str(registry),
+            str(work / "cleanup.json"),
+            "--min-hours",
+            "0",
+            "--delete",
+        ],
+        "registry",
+    )
+    listed = json.loads((work / "cleanup.json").read_text())["files"]
+    after_files = saves_on_disk()
+    gone = set(before_files) - set(after_files)
+    again = tool(
+        bench,
+        ["--convert-units", "cleanup", str(registry), str(work / "cleanup-again.json")],
+        "registry",
+    )
+    sizes = {
+        "before": [len(before_files), sum(before_files.values())],
+        "after": [len(after_files), sum(after_files.values())],
+        "listed": len(listed),
+    }
+    bench.record("cleanup", sizes)
+    bench.check(
+        "cleanup: the listed partition save files are deleted, no other file, and a second cleanup has nothing to do",
+        cleanup.returncode == 0
+        and len(listed) > 0
+        and gone == {f for f in listed if f in before_files}
+        and not any(f in after_files for f in listed)
+        and not any(Path(f).exists() for f in listed)
+        and again.returncode == 0
+        and "cleaned already" in again.stdout,
+        json.dumps({**sizes, "stdout": cleanup.stdout.strip()[-300:]}),
     )
 
 

@@ -1164,6 +1164,8 @@ public static class ClusterRuntime
         {
             var beat = Stopwatch.StartNew();
             long posted = 0;
+            // SE-2943: read before the unit and body reports below are sampled (MaintenancePause.Acknowledgment).
+            long hold = Maintenance.Frozen;
             try
             {
                 double clockSend = LocalMilliseconds;
@@ -1176,7 +1178,9 @@ public static class ClusterRuntime
                             Epoch = epoch,
                             Ownerships = Array.Empty<object>(),
                             Liveness = true,
-                            MaintenanceId = Maintenance.Held,
+                            MaintenanceId = Maintenance.Acknowledgment(
+                                IsWorldAuthority || GhostGrids.RegistryWritesSettled
+                            ),
                             MaintenancePulse = Maintenance.Pulse,
                             // SE-2509: the frame too, so the Registry's stall clock reads the game thread from any
                             // heartbeat that gets through. Only the persistence heartbeat carried it, and that one
@@ -1217,6 +1221,7 @@ public static class ClusterRuntime
                     .GetAwaiter()
                     .GetResult();
                 response.EnsureSuccessStatusCode();
+                Maintenance.Answered(hold);
                 // SE-2940: the Registry answers after committing the body saves of this heartbeat.
                 if (!IsWorldAuthority)
                     CharacterUnits.Acknowledge();

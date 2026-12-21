@@ -10,7 +10,8 @@ namespace ClusterRegistry;
 /// 409 once a newer save replaced it), writes it to its store and reports it with <c>POST
 /// /registry/unit-copies/holders?unit=&amp;stamp=&amp;node=&amp;epoch=&amp;location=</c>. <c>GET
 /// /registry/unit-copies/stamp?unit=</c> answers the stamp of the unit's save, so a node loads a unit from its own copy
-/// when that is the current save.
+/// when that is the current save. A directive with <c>Index</c> names the unit index instead (UnitIndex.cs): the node
+/// reads it with <c>GET /registry/unit-copies/index</c> and reports it with <c>holders?index=&amp;bytes=</c>.
 /// </summary>
 internal sealed partial class DirectGateway
 {
@@ -36,6 +37,18 @@ internal sealed partial class DirectGateway
                     WriteJson(context, 200, save);
                 else
                     WriteText(context, 409, "the unit's save has moved on");
+                return;
+            case ("index", "GET"):
+                WriteJson(context, 200, registry.BuildUnitIndex());
+                return;
+            case ("holders", "POST") when context.Request.QueryString["index"] != null:
+                registry.RegisterUnitIndexCopy(
+                    Number("index"),
+                    Required(context, "node"),
+                    Number("epoch"),
+                    long.TryParse(context.Request.QueryString["bytes"], out long bytes) ? bytes : 0
+                );
+                WriteJson(context, 200, new { kept = true });
                 return;
             case ("holders", "POST"):
                 WriteJson(

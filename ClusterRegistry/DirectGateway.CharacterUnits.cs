@@ -99,6 +99,27 @@ internal sealed partial class DirectGateway
         }
     }
 
+    /// <summary>SE-2943: the body moves whose node calls are under way: sends and hops of a body alone, loads of a saved
+    /// body, the carry of a flip's follow. A maintenance pause waits until none is left (ReadyToResume).</summary>
+    private int _bodyMoves;
+
+    /// <summary>SE-2943: counts a body move in before its first node call, and waits while a maintenance pause holds. A
+    /// held game thread still runs the node's control calls, so a move would carry a body while the world is paused.
+    /// The count goes up before the pause is read: either the pause sees the move or the move sees the pause.</summary>
+    private async Task BeginBodyMove()
+    {
+        while (true)
+        {
+            Interlocked.Increment(ref _bodyMoves);
+            if (_registry?.MaintenanceId == null)
+                return;
+            Interlocked.Decrement(ref _bodyMoves);
+            await Task.Delay(250);
+        }
+    }
+
+    private void EndBodyMove() => Interlocked.Decrement(ref _bodyMoves);
+
     private async Task FollowBody(CharacterFollow follow)
     {
         GatewayRegistry registry = _registry!;
@@ -109,6 +130,9 @@ internal sealed partial class DirectGateway
         // A hop the target never got a body of: the source keeps the body if the hop fails.
         bool hopKept = follow.Grant < 0;
         var arrived = new StrongBox<bool>();
+        bool moving = false;
+        // The wait for the target's start leaves out a maintenance pause: no unit starts while it holds.
+        var waiting = new Stopwatch();
         // CharacterUnits HoldSendJoin: a join waits from here until the target reports the body.
         if (hopKept)
             registry.CharacterMoveStarted(follow.Client);
@@ -116,11 +140,15 @@ internal sealed partial class DirectGateway
         {
             // A hop: the source keeps the session of the body as sent from now on, as at a flip's T.
             if (follow.Grant < 0)
+            {
+                await BeginBodyMove();
+                moving = true;
                 await PostNode(
                     ControlNode(registry, follow.Source),
                     $"character-hop?client={follow.Client}&target={follow.Target}",
                     null
                 );
+            }
             // Start: the target reports the unit in role sim at the grant's epoch, which commits the grant.
             while (follow.Grant >= 0)
             {
@@ -139,13 +167,22 @@ internal sealed partial class DirectGateway
                     Interlocked.Increment(ref _characterFollowsResumed);
                     return;
                 }
-                if (watch.Elapsed > CharacterFollowWait)
+                if (registry.MaintenanceId != null)
+                    waiting.Stop();
+                else
+                    waiting.Start();
+                if (waiting.Elapsed > CharacterFollowWait)
                     throw new TimeoutException(
                         $"unit {follow.Unit} did not start on {follow.Target} within {CharacterFollowWait.TotalSeconds:F0} s"
                     );
                 await Task.Delay(50);
             }
             startedMs = watch.ElapsedMilliseconds;
+            if (!moving)
+            {
+                await BeginBodyMove();
+                moving = true;
+            }
             (outcome, switchedMs) = await CarryBody(follow, watch, arrived);
             // A hop whose body sat down or died on the source meanwhile: the source keeps it and the session.
             if (outcome == "kept")
@@ -182,6 +219,8 @@ internal sealed partial class DirectGateway
         }
         finally
         {
+            if (moving)
+                EndBodyMove();
             if (hopKept)
                 registry.CharacterMoveEnded(follow.Client, arrived.Value ? follow.Target : null);
             _characterFollows.TryRemove(follow.Client, out _);
@@ -472,16 +511,25 @@ internal sealed partial class DirectGateway
     {
         if (_registry == null)
             return;
-        foreach (CharacterLoad load in _registry.CharacterLoadsDue())
-            _ = LoadSavedBody(load);
-        foreach (
-            (ulong client, string source, string target, long unit) in _registry.CharacterHopsDue()
-        )
+        // SE-2943: no body moves while a maintenance pause holds; they stay due until it ends.
+        if (_registry.MaintenanceId == null)
         {
-            // A hop is a follow without a flip: grant -1.
-            var hop = new CharacterFollow(client, source, target, unit, -1, DateTime.UtcNow);
-            if (_characterFollows.TryAdd(client, hop))
-                _ = Task.Run(() => FollowBody(hop));
+            foreach (CharacterLoad load in _registry.CharacterLoadsDue())
+                _ = LoadSavedBody(load);
+            foreach (
+                (
+                    ulong client,
+                    string source,
+                    string target,
+                    long unit
+                ) in _registry.CharacterHopsDue()
+            )
+            {
+                // A hop is a follow without a flip: grant -1.
+                var hop = new CharacterFollow(client, source, target, unit, -1, DateTime.UtcNow);
+                if (_characterFollows.TryAdd(client, hop))
+                    _ = Task.Run(() => FollowBody(hop));
+            }
         }
         DateTimeOffset now = DateTimeOffset.UtcNow;
         foreach (ClientSession session in _clients.Values)
@@ -519,6 +567,7 @@ internal sealed partial class DirectGateway
     /// <summary>Brings a body alone whose node was lost back from its save (GatewayRegistry.LoadSavedBody).</summary>
     private async Task LoadSavedBody(CharacterLoad load)
     {
+        await BeginBodyMove();
         try
         {
             JsonElement arrived = await PostNode(
@@ -536,6 +585,10 @@ internal sealed partial class DirectGateway
                 $"Character of client {load.Client} failed to load on {load.Node}: {error.Message}"
             );
             _registry!.CharacterLoadFailed(load.Client);
+        }
+        finally
+        {
+            EndBodyMove();
         }
     }
 }

@@ -206,7 +206,10 @@ public static class AntennaGraphService
             TryApplyEntries(latest);
         }
         if (!ClusterRuntime.IsWorldAuthority)
+        {
+            PublishUnitSpheres();
             HideColocationProxies();
+        }
         AntennaGraphEntry[] applied = null;
         lock (Sync)
             if (m_pointBackRevision != m_revision)
@@ -1044,6 +1047,28 @@ public static class AntennaGraphService
     /// proxy anyway, so only a stuck one is hidden. While hidden it also relays nothing here; the grid is in direct
     /// reach of everything near it, on its own node.
     /// </summary>
+    private static double m_nextUnitSpheres;
+
+    /// <summary>
+    /// SE-2941: the proxy scan throttle (T-0138) and the co-location hide (SE-2294) measure a proxy's distance to this
+    /// node's content. PartitionManager publishes its partitions' spheres; a unit's grids are in none, so the places of
+    /// the units this node simulates (the placement pass's spheres, one per unit) are published here, once a second.
+    /// </summary>
+    private static void PublishUnitSpheres()
+    {
+        double now = ClusterRuntime.LocalMilliseconds;
+        if (now < m_nextUnitSpheres)
+            return;
+        m_nextUnitSpheres = now + 1000;
+        var spheres = new List<BoundingSphereD>();
+        foreach ((long unit, long _) in UnitService.Owned())
+            if (GhostGrids.PlaceOf(unit) is { } place)
+                spheres.Add(
+                    new BoundingSphereD(new Vector3D(place.X, place.Y, place.Z), place.Radius)
+                );
+        Shared.Patches.MyProxyAntennaScanPatch.PublishUnitSpheres(spheres.ToArray());
+    }
+
     private static void HideColocationProxies()
     {
         double now = ClusterRuntime.LocalMilliseconds;
@@ -1154,6 +1179,7 @@ public static class AntennaGraphService
         return new
         {
             node = Node,
+            scan = Shared.Patches.MyProxyAntennaScanPatch.Describe(),
             entries = entries
                 .Select(entry =>
                 {

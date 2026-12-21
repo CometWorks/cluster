@@ -85,27 +85,37 @@ internal static class PartitionAt
 
 internal sealed partial class DirectGateway
 {
-    /// <summary>partitionAt=v1: the partition at a position now, or null without a registry or before the first
-    /// complete report pass.</summary>
+    /// <summary>partitionAt=v1: the partition or unit at a position now, or null without a registry or before the
+    /// first complete report pass (with partitions on).</summary>
     internal Admin.PartitionAtPosition? PartitionAtNow(double x, double y, double z) =>
-        _registry is { } registry && _lastPartitionReports is { } pass
+        _registry is { } registry && OccupancyPass is { }
             ? PartitionAt.Locate(
                 x,
                 y,
                 z,
-                VoxelResetOccupancy.Build(
-                    DateTime.UtcNow,
-                    pass,
-                    registry.OfflinePartitions(0).Partitions,
-                    registry.LivePartitions(),
-                    _voxelResetMemory,
-                    registry.UnitOccupants()
-                ),
+                VoxelResetOccupancyNow(),
                 // A registry is built only with an admission (the constructor).
                 _options.Admission!.SyncDistance,
                 _missingReports
             )
             : null;
+
+    /// <summary>The voxel reset occupancy now (GET /registry/voxel-reset-occupancy, partitionAt).</summary>
+    private VoxelResetOccupancy VoxelResetOccupancyNow() =>
+        VoxelResetOccupancy.Build(
+            DateTime.UtcNow,
+            OccupancyPass,
+            _registry!.OfflinePartitions(0).Partitions,
+            _registry.LivePartitions(),
+            _voxelResetMemory,
+            _registry.UnitOccupants()
+        );
+
+    /// <summary>The report pass the occupancy reads. SE-2941: with partitions off the Gateway runs no partition report
+    /// pass; there are no partitions to report, so an empty pass taken now stands in for it and the units fill the
+    /// occupancy.</summary>
+    private (DateTime At, (string Node, PartitionReport Report)[] Reports)? OccupancyPass =>
+        PartitionsOnNow ? _lastPartitionReports : (DateTime.UtcNow, []);
 
     /// <summary><c>GET /admin/v1/partitions/at?x=&amp;y=&amp;z=</c>: query scope, coordinates in metres.</summary>
     private void AdminPartitionAt(HttpListenerContext context)

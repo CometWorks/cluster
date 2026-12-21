@@ -522,15 +522,16 @@ What makes the rows as durable as partition saves were:
   in under four minutes), a node in a unit flip is handed none, and a node whose simulation ratio
   is under 0.9 asks for none. A copy counts while its node's row is there and not Dead. Readiness
   reports a unit without a save as a missing artifact and a save that some host lacks as the risk
-  `unitCopiesBehind`. After the loss of the Registry host,
-  `ClusterRegistry --import-unit-copies REGISTRY_DIR COPY_DIR...` puts the newest copies that are
-  newer than the restored registry's saves back, after checking each body's SHA-256. The import
-  follows the merges and splits since the backup through the lineage SE-2939 puts on every unit
-  save (`UnitSave.Lineage`, carried on by later saves): a unit merged into another ends, since
-  its grids are in the survivor's copy, and a unit split off gets a row owned like its source's.
-  A split-off unit whose source has no copy newer than the split is left out and reported, since
-  the source's save still holds its grids. A unit whose last grid was deleted after the backup
-  comes back from its last copy.
+  `unitCopiesBehind`.
+- **The unit index on every host.** Beside the copies each host keeps what the Registry holds of the
+  units and the characters outside the save bodies: every unit row (owner, epochs, offline, where an
+  offline unit is), its ledger, far riders and respawn points, the ended units, every character row
+  and the save of each body alone, the entity id range counter, and the World Authority's accounting
+  clock with its sun history (an offline unit's credit runs on it). A node of the host fetches it
+  (`GET /registry/unit-copies/index`) into `I-<revision>.json`, at most once every
+  `CLUSTER_UNIT_INDEX_SECONDS` (60) and only after the state changed, within the same byte budget.
+  The folder keeps the newest 10. With the copies, it lets the Registry be rebuilt without a backup
+  (see "Losing the Registry" below).
 - **Final saves at a clean stop.** A Closed node writes a durable save of every unit it simulates,
   with the loose entities the unit adopted, and closes their grids and those entities before it
   reports Empty. It waits while a regroup is on its way, so a merge or split the Registry took is
@@ -538,10 +539,14 @@ What makes the rows as durable as partition saves were:
   resuming, or one that became live after the pass (a reassignment, a flip that completed since),
   gets its own pass once its grids are there. The Registry answers Empty with 503 ("not yet") while
   the node owns a unit at the row's epoch that it has not saved there, or a flip into it is
-  pending (`UnitsHoldingEmpty`, NodeLifecycle U-F1); the drain asks again. `ShutdownDirtyState` lists a unit as `unit:N`
+  pending (`UnitsHoldingEmpty`, NodeLifecycle U-F1); the drain asks again. A grant out of the node whose target is
+  lost gives the unit back at a new epoch; the node sends the state it took again at that epoch, as no node simulated
+  the unit since (SE-2943, `FinalUnitStep`, Models/UnitSaves `GrantLost.cfg`). `ShutdownDirtyState` lists a unit as `unit:N`
   until its owner has saved it at its current epoch after the stop began. The clean-shutdown
   marker and the CleanShutdown snapshot carry the units' epochs and stamps; a start whose unit
-  rows do not match the marker is a Recovery start, not a Warm one.
+  rows do not match the marker is a Recovery start, not a Warm one. The marker a start consumed
+  stays the last shutdown until the next one is consumed, also across a restart after a kill: a unit
+  whose save and epoch are still the ones it names needs no new final save at the next stop.
 - **Snapshots.** Online snapshots list the saved stamp of every unit, so a restore point says
   which unit state it holds.
 - **Node and link loss.** A lost node's units, or a region's units once its link-loss window runs
@@ -553,6 +558,53 @@ crash of a node may still roll a unit back by up to two minutes. That is a setti
 the store.
 
 `Models/UnitSaves` checks the commit, the takeover and the clean stop.
+
+## Losing the Registry (SE-2942)
+
+When `registry.db` is lost, the cluster comes back from what the hosts hold. One procedure covers it,
+with or without a registry backup:
+
+1. Stop the cluster. Collect the unit copy folders of the surviving hosts (`<runRoot>/unit-copies/<host>`
+   with the host save store, else each node's `<dataRoot>/cluster/unit-copies`) where the Gateway runs.
+2. Restore the newest registry backup into the registry directory, or leave the directory empty when
+   there is none.
+3. `ClusterRegistry --import-unit-copies REGISTRY_DIR COPY_DIR...`. When the newest unit index is
+   newer than the registry (always for an empty one), its rows replace the registry's units, ended
+   units, ledgers, far riders, respawn points, character rows and bodies alone, and its accounting
+   clock replaces an older one of the same clock epoch. Then every unit takes
+   the newest copy of its save that is newer than the registry's, after its SHA-256 is checked. The
+   merges and splits since the index or backup are followed through the lineage SE-2939 puts on every
+   unit save (`UnitSave.Lineage`, carried on by later saves): a unit merged into another ends, since
+   its grids are in the survivor's copy, and a unit split off gets a row owned like its source's. A
+   split-off unit whose source has no copy newer than the split is left out and reported, since the
+   source's save still holds its grids. A unit made since gets a row owned by the node that saved it,
+   and a copy of a unit that ended stays out. A row owned by a node keeps that owner; its process is
+   gone at the start, so live nodes take the unit over and resume it from the imported save, as after
+   a node loss. The exit code is 1 when anything was left out or unreadable, or a row has no save.
+4. Without a backup: start the Gateway alone, scan the node data roots with
+   `MagnetarWorld catalog-scan OUTPUT_JSON NODE=DATA_ROOT...` and post the result to
+   `POST /registry/rebuild`. It catalogs the global saves and the voxel bases and journal tails, and
+   refuses a registry that already has nodes, global saves or voxel catalogs. With a backup these are
+   in it already.
+5. Start the nodes. The start is a Recovery start.
+
+What it brings back is what the hosts had copied: each unit at its newest copied save, and the index
+of up to a minute before the loss. The final saves of a clean stop are written after the nodes stop
+taking copies, so after a clean stop the units come back at their last copied save, not their final
+one. An offline unit comes back offline at its parked save with its profiles, so its next load credits
+the offline interval from that save, once; a unit loaded after its last copy comes back at the parked
+save too, and the load credits again from it, since the credited state was lost with the registry. The
+accounting clock comes back at the index's frame, up to a minute behind, so a unit parked within that
+minute has a frozen frame ahead of the restored clock: its credit is short by up to that minute, never
+doubled. A registry backup taken at the stop holds those. A unit whose last grid was deleted after its
+row's index entry comes back from its last copy. Everything else the Registry keeps (admin policy,
+plugin records, player access, lobby, node history) comes only from a backup.
+
+P2-UNIT-REBUILD (`Test/unit_rebuild_scenario.py`) deletes the registry directory of a stopped
+cluster, runs these steps and compares every unit, ledger and character row with the Registry before
+the stop, then loads a station that was offline at the stop and checks that it is credited once. The
+self-test section `unit-index-rebuild` covers the import into an empty registry with its accounting
+clock, and `unit-offline-credit-once` an offline unit through a lost loader, a flip and the rebuild.
 
 ## Durable plugin writes and Registry format v2 (superseded by the store above)
 

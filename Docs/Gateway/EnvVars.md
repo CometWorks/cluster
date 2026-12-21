@@ -119,7 +119,7 @@ Environment-only:
 | `CLUSTER_ARCHIVE_FILE_BATCH` | T-0400 archive retention: how many archived rows (and due stamps) one retention pass may read, and about how many files may be outstanding for deletion (default 250: p50 2.7 / p90 5.6 ms under the lock on the w33 registry); the age is the handover-config knob `retention.archiveFileDays`; see StateDurability.md, "Archive retention" |
 | `CLUSTER_COST_REPLAY` | cost-model replay input |
 | `CLUSTER_DRAIN_TIMEOUT_SECONDS` | node control (T-0320, NodeControl.md): graceful drain budget of a remove/recycle/decrease before the stop is forced (default 300); a request's `timeoutSeconds` / `--drain-timeout` overrides it per stop |
-| `CLUSTER_SCALE_IN_MAX_THREAD_SHARE` | the share of one game thread of measured partition work per remaining serving node above which a decrease answers with a projected-load warning (default 0.7). Since T-0320 it only warns; a decrease is never refused |
+| `CLUSTER_SCALE_IN_MAX_THREAD_SHARE` | the share of one game thread of measured simulation work (partitions and units) per remaining serving node above which a decrease answers with a projected-load warning (default 0.7). Since T-0320 it only warns; a decrease is never refused |
 
 ### Steam login token
 
