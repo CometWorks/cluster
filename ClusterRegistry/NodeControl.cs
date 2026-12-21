@@ -641,7 +641,7 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>
     /// The drain deadline passed (or --now): the node's OWN close drain is forced - Closed with ForceDrainAt now, so it
-    /// writes its Finals and takes its units offline. Never a kill: a node that has not drained stays Stopping until
+    /// saves each unit it still simulates with its final state and reports Empty. Never a kill: a node that has not drained stays Stopping until
     /// its drain or its lease ends.
     /// </summary>
     private void ForceStop(NodeRecord record, NodeRegistration row, DateTimeOffset now)

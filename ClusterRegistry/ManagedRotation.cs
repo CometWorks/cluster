@@ -76,7 +76,7 @@ internal sealed partial class GatewayRegistry
         string? wait = RecycleWait();
         string? host = HostOfNode(oldest.Node);
         // SE-2931: only a spare of the rotated node's region takes its place. A spare of another region would move the
-        // node's partitions there, under its players' feet (two-region rehearsal 2026-12-20: an EU node drained into the
+        // node's units there, under its players' feet (two-region rehearsal 2026-12-20: an EU node drained into the
         // US spare, then the US node into the EU spare). Without a ready spare of the region, the rotation waits.
         foreach (
             NodeRegistration own in regulars.Where(x =>
@@ -312,7 +312,7 @@ internal sealed partial class GatewayRegistry
             );
             Console.WriteLine(
                 $"Rotation: {recycle.Node} still owns {OwnedText(recycle.Node)} after "
-                    + $"{Duration(now - recycle.StartedAt)}; closed, its own drain hands out the rest"
+                    + $"{Duration(now - recycle.StartedAt)}; closed, it saves the rest with their final states"
             );
             changed = true;
         }

@@ -896,11 +896,11 @@ internal sealed partial class GatewayRegistry : IDisposable
     }
 
     /// <summary>
-    /// SE-2352: an ownership change is durable before it is answered. The node acts on the answer (loads and
-    /// simulates, drops its copy, freezes for a capture), and a Registry killed before the interval flush would come
-    /// back without it: the same generation granted to a second node, a Final and its release forgotten, a frozen
-    /// source with no handover record to reconcile (SE-2353). The flush writes everything pending, so a lease expiry
-    /// or a release before the claim that hands the row out again is written with it.
+    /// SE-2352: a unit ownership change is durable before it is answered. The node acts on the answer (loads and
+    /// simulates the unit, flips it, drops its copy), and a Registry killed before the interval flush would come back
+    /// without it: the same unit epoch granted to a second node, or a park and its final save forgotten. The flush
+    /// writes everything pending, so a lease expiry or a release before the change that hands the unit out again is
+    /// written with it.
     /// </summary>
     private void PersistOwnership()
     {

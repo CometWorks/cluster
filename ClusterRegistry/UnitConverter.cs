@@ -608,9 +608,8 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>
     /// SE-2944: no partition is left. Every partition row goes, with its weight and handover block; every catalogued
-    /// partition save moves to the archive with a stamp, as <see cref="ArchiveRetired"/> moves a retired partition's
-    /// (its files stay, and Rehydrate still finds it); the offline rows, the client routes and the shutdown manifests'
-    /// entries are cleared, so the next start is warm with no partition to load. Returns the rows and saves.
+    /// partition save moves to the archive with a stamp (its files stay); the offline rows, the client routes and the
+    /// shutdown manifests' entries are cleared, so the next start is warm with no partition to load. Returns the rows and saves.
     /// </summary>
     private static (int Partitions, int Saves) RetireAllPartitions(
         RegistryStore store,

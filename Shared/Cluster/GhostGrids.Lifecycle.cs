@@ -24,11 +24,11 @@ namespace ClusterPlugin;
 /// (Models/GhostFlip/UnitLifecycle.tla). A grid that appears on a node by any path (built, pasted, a projection welded,
 /// split off, an NPC or encounter spawn, a drop container, a respawn pod, a ship taken from storage; not the lobby
 /// station, see <see cref="AddOutsideUnits"/>)
-/// is marked new when it is added, so no partition counts it. Once a <c>unit.lifecycleMs</c> the node's unit pass
+/// is marked new when it is added. Once a <c>unit.lifecycleMs</c> the node's unit pass
 /// (<see cref="UnitRegroupPlanner"/>) gives each new grid group a unit, merges units whose grids docked, splits off a
 /// unit for grids that came apart and ends a unit whose last grid is gone, in one Registry request with the saves of
 /// every unit it creates or changes (<c>POST /registry/units/regroup</c>). The loose entities on the node (floating
-/// objects, inventory bags, meteors, missiles) count in no partition either: the nearest unit simulated here adopts
+/// objects, inventory bags, meteors, missiles) are no units of their own: the nearest unit simulated here adopts
 /// the floating objects and bags and saves them with its grids.
 /// </summary>
 internal static partial class GhostGrids
@@ -85,9 +85,8 @@ internal static partial class GhostGrids
         UnitService.MarkNew(grid.EntityId);
     }
 
-    /// <summary>Runs <paramref name="build"/> with the new-grid check off: the grids it adds are a unit's.</summary>
-    /// <summary>Game thread: adds a grid that stays in the partitions, no unit: the lobby station, whose anchor and
-    /// readiness are a partition's (ClusterControlServer.Lobby.cs).</summary>
+    /// <summary>Game thread: adds a grid that stays in no unit: the lobby station (ClusterControlServer.Lobby.cs;
+    /// SE-2945 makes the lobby a unit).</summary>
     internal static void AddOutsideUnits(MyEntity entity) =>
         Building(() =>
         {
@@ -95,6 +94,7 @@ internal static partial class GhostGrids
             return 0;
         });
 
+    /// <summary>Runs <paramref name="build"/> with the new-grid check off: the grids it adds are a unit's.</summary>
     private static T Building<T>(Func<T> build)
     {
         bool before = t_building;
@@ -109,7 +109,7 @@ internal static partial class GhostGrids
         }
     }
 
-    /// <summary>The unit is docked to grids it doesn't count (another unit's, a new grid, a partition's), or its
+    /// <summary>The unit is docked to grids it doesn't count (another unit's, a new grid, one in no unit), or its
     /// root grid is gone: the unit pass has to regroup it before it can flip.</summary>
     private static bool NeedsRegroup(long unit)
     {
@@ -279,7 +279,8 @@ internal static partial class GhostGrids
     /// <summary>
     /// Game thread: <paramref name="components"/> joined by <see cref="UnitRegroupPlanner.RestLinked"/>: grids at rest
     /// within <c>unit.restJoinMeters</c> of each other, and grids of one unit within <c>unit.restLeaveMeters</c>. A unit
-    /// grid or new grid found near one in play is taken in with its physical group; a partition's grid is left out.
+    /// grid or new grid found near one in play is taken in with its physical group; a group with a grid in no unit (the
+    /// lobby station) is left out.
     /// </summary>
     private static List<IReadOnlyCollection<long>> RestJoin(
         List<IReadOnlyCollection<long>> components,
@@ -763,7 +764,7 @@ internal static partial class GhostGrids
     // ------------------------------------------------------------------ resume clean-ups
 
     /// <summary>
-    /// Game thread: the clean-ups a partition recovery runs, for a unit built from a copy (its auto-save, its stopped
+    /// Game thread: the clean-ups for a unit built from a copy (its auto-save, its stopped
     /// or parked state): a pilot whose body is already on the node leaves its seat (a duplicate body otherwise), a
     /// seat's stray character goes, and a grid now counted in another unit here is left out (a stale member).
     /// Returns the builders to build.
@@ -807,8 +808,8 @@ internal static partial class GhostGrids
         return kept.ToArray();
     }
 
-    /// <summary>Off the game thread: waits for the voxel edits around a unit's saved grids before they are built, as
-    /// a partition recovery does (<c>voxel.fenceSeconds</c> at most).</summary>
+    /// <summary>Off the game thread: waits for the voxel edits around a unit's saved grids before they are built
+    /// (<c>voxel.fenceSeconds</c> at most).</summary>
     private static void AwaitVoxelFence(long unit, MyObjectBuilder_CubeGrid[] builders)
     {
         if (!LifecycleOn || VoxelJournalService.Instance is not { } voxels)

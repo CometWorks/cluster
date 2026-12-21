@@ -1,8 +1,8 @@
 namespace ClusterRegistry;
 
 /// <summary>
-/// SE-2881: placement v1 of units (Docs/GhostGrids.md, "Placement"). The Gateway's automatic loop runs it on the same
-/// partition reports as the offline wake pass, when <c>unit.placement</c> is on. A unit follows the players:
+/// SE-2881: placement v1 of units (Docs/GhostGrids.md, "Placement"). The Gateway's unit control loop runs it on each
+/// complete pass of node reports, when <c>unit.placement</c> is on. A unit follows the players:
 ///
 /// - an offline unit loads on the node of the nearest player within <c>unit.wakeMeters</c>;
 /// - a simulated unit is granted to the node of the nearest player when its owner has no player as near (the owners
@@ -12,8 +12,7 @@ namespace ClusterRegistry;
 /// - SE-2899: a fast player (on foot or riding, at <c>unit.fastMps</c> or more) counts for none of these until it slows
 ///   down.
 ///
-/// SE-2940: the players are the online characters the nodes report (<see cref="GatewayRegistry.CharacterPlaces"/>), not
-/// the partitions with a client.
+/// SE-2940: the players are the online characters the nodes report (<see cref="GatewayRegistry.CharacterPlaces"/>).
 ///
 /// Every decision is one the GhostFlip model lets placement make at any time (RegLoad, RegGrant, RegWithdraw,
 /// RegUnload); the Registry's guards keep each one safe whatever this pass decides.

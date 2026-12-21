@@ -20,8 +20,8 @@ namespace ClusterPlugin;
 /// block is off here too. Admin zones have no block and are not listed.
 /// </para>
 /// <para>
-/// Each zone is listed under its block id, so a block two nodes report during a handover, or a node and an offline row
-/// while a partition loads, counts once. The merge can be a report cycle behind: a zone switched on at another node in the
+/// Each zone is listed under its block id, so a block two nodes report during a unit flip, or a node and an offline
+/// unit's row while the unit loads, counts once. The merge can be a report cycle behind: a zone switched on at another node in the
 /// last second or two may be missing. A plugin counts its own node's zones live (<see cref="Local"/>), so the window is
 /// only between nodes. A node that has not received a merge yet answers <see cref="Known"/> false.
 /// </para>
@@ -123,7 +123,7 @@ public static class SafeZoneLedgerService
         return zones.Take(MaxZonesPerReport).ToArray();
     }
 
-    /// <summary>The zones that are on at the other nodes and in offline partitions, once per block. Any thread.</summary>
+    /// <summary>The zones that are on at the other nodes and in offline units, once per block. Any thread.</summary>
     public static (long Block, long Owner, long Builder)[] Remote()
     {
         var seen = new HashSet<long>();

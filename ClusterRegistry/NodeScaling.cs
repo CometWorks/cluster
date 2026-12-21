@@ -9,8 +9,8 @@ namespace ClusterRegistry;
 /// The registry does not start or stop processes. A launcher (Cli/cluster.py <c>Cluster.scale_step</c>, run by
 /// <c>cluster scale</c> or the harness rotator) starts nodes while fewer regulars serve than the target and
 /// stops the nodes this file reports retired. Scale-in is the registry's job: <see cref="DirectGateway"/> picks
-/// the nodes to retire, drains them through the pinned-migration path, closes each once it owns nothing, and
-/// records it retired once it is Empty (or Dead). See Docs/Gateway/NodeScaling.md.
+/// the nodes to retire, drains their units to the drain receivers (Docs/GhostGrids.md "Drains"), closes each once it
+/// owns no unit, and records it retired once it is Empty (or Dead). See Docs/Gateway/NodeScaling.md.
 /// </summary>
 internal sealed class ScaleState
 {
