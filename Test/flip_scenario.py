@@ -497,6 +497,7 @@ def lobby_move(bench, case: Case) -> None:
 
     # An administrator unloads the lobby unit by hand: the lobby worker loads it again on its pin node
     unload_at = time.time()
+    epoch = row(bench, unit)["Epoch"]
     number = bench.cluster.post(f"/registry/units/unload?unit={unit}")["unload"]
     states = []
 
@@ -507,7 +508,8 @@ def lobby_move(bench, case: Case) -> None:
             states.append((state, round(time.time() - unload_at, 1)))
         return (
             state == "online"
-            and any(s == "offline" for s, _ in states)
+            # The Gateway can take it offline and load it again between two polls: a newer epoch shows the round trip.
+            and (any(s == "offline" for s, _ in states) or r["Epoch"] > epoch)
             and units(bench, r["Owner"]["Node"], unit)["role"] == "sim"
             and r
         )
@@ -518,13 +520,14 @@ def lobby_move(bench, case: Case) -> None:
     reloaded_at = time.time()
     owner = reloaded["Owner"]["Node"]
     case.owner_is(owner, timeout=60)
-    offline_at = next(t for s, t in states if s == "offline")
-    online_at = states[-1][1]
+    # Offline too briefly to be polled: count from the unload.
+    offline_at = next((t for s, t in states if s == "offline"), 0.0)
+    online_at = reloaded_at - unload_at
     bench.record("lobby-move-unload", {"unload": number, "states": states})
     case.check(
         f"unloaded by hand ({number}), the lobby unit is loaded again within {LOBBY_AWAKE_SECONDS} s",
         online_at - offline_at <= LOBBY_AWAKE_SECONDS,
-        f"offline at {offline_at} s, online on {owner} at {online_at} s: {json.dumps(states)}",
+        f"offline at {offline_at} s, online on {owner} at {online_at:.2f} s: {json.dumps(states)}",
     )
     # A place measured after the reload, not the one from before the unload
     placed = wait_until(
@@ -1303,9 +1306,6 @@ def run(bench, selected: list[str], credentials: bool = False) -> None:
         credentialed(bench)
     bench.start_cluster()
     bench.record("config", bench.cluster.handover_config(CONFIG))
-    bench.cluster.post(
-        "/balance/cost-model?BalanceRiskTolerance=1000&ColocationEngageFraction=0.1"
-    )
     for index, name in enumerate(selected, start=1):
         print(f"--- case {name}", flush=True)
         try:
