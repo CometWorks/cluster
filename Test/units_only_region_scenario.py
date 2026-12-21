@@ -167,6 +167,17 @@ class Run:
     def character(self, node: str, client: int) -> int:
         return (_try(self.bench.cluster.node, node, f"/respawn-test-player?userId={client}") or {}).get("character") or 0
 
+    def bound_body(self, client: int) -> tuple[str, int] | None:
+        # A regional move can finish between the client's join and the next Registry heartbeat.
+        row = self.row(client)
+        node = row.get("Node")
+        if not node or row.get("Transit") or row.get("Dead"):
+            return None
+        body = self.character(node, client)
+        if body and row.get("Character") == body:
+            return node, body
+        return None
+
     def join(self, client: int, gateway: str | None) -> dict:
         self.bench.kill_client(client)
         self.bench.start_client(client, remote_port=24157 + client, gateway=gateway)
@@ -203,8 +214,11 @@ def setup(run: Run) -> bool:
     cockpit = _enter_nearest_cockpit(bench, api)
     bench.start_client(ALONE_CLIENT, remote_port=24159)
     bench.wait_spawned(ALONE_CLIENT)
-    here = next((n for n in ("node-1", *homes) if run.character(n, ALONE_CLIENT)), "node-1")
-    body = run.character(here, ALONE_CLIENT)
+    here, body = wait_until(
+        lambda: run.bound_body(ALONE_CLIENT),
+        120,
+        "client 2's body bound on the home node",
+    )
     run.alone_body = body
     bench.cluster.node(here, f"/test-position?entity={body}&relativeTo={body}&x=3000", "POST")
     seated = _try(wait_until, lambda: run.row(SHIP_CLIENT).get("Carrier"), 60, "client 1's row names its ship")
@@ -284,15 +298,27 @@ def case_region(run: Run) -> None:
     bench.record("region-client2-body", found)
     print(f"INFO client 2 (logged off) {'found its body' if found['foundBody'] else 'did not find its body'}: "
           + json.dumps(found)[:300], flush=True)
-    body = run.character(first2, ALONE_CLIENT)
-    bench.cluster.node(first2, f"/test-position?entity={body}&relativeTo={body}&x=10000", "POST")
+    here, body = wait_until(
+        lambda: run.bound_body(ALONE_CLIENT),
+        120,
+        "client 2's body bound after joining the far relay",
+    )
+    bench.cluster.node(
+        here, f"/test-position?entity={body}&relativeTo={body}&x=10000", "POST"
+    )
     asked = time.time()
 
     def alone_far():
         r = run.row(ALONE_CLIENT)
         node = r.get("Node")
-        return (node and not r.get("Transit") and not r.get("Carrier")
-                and run.region(node) == multiregion.REMOTE_REGION and node)
+        return (
+            node
+            and not r.get("Transit")
+            and not r.get("Carrier")
+            and run.region(node) == multiregion.REMOTE_REGION
+            and run.bound_body(ALONE_CLIENT) == (node, body)
+            and node
+        )
 
     alone = _try(wait_until, alone_far, 300, "client 2's body alone on a far node")
     run.timings["region.bodyFarS"] = round(time.time() - asked, 1)
