@@ -649,6 +649,8 @@ def scenario(bench) -> None:
         g for grids in current_lists(old_lists, old_stamps).values() for g in grids
     }
     listable = {u for u, line in units.items() if set(line["grids"]) <= known}
+    # A source build from before SE-2945 writes no grid list for the format 1 unit, so apply has none to carry over.
+    old_listed = old in current_lists(old_lists, old_stamps)
     done = tool(
         bench,
         ["--convert-units", "apply", str(registry), str(work / "out")],
@@ -662,8 +664,10 @@ def scenario(bench) -> None:
     printed = re.search(r"(\d+)/(\d+) with grid lists", done.stdout)
     bench.check(
         "SE-2945: apply writes the grid list of every unit whose grids the offline rows or a format 1 list know, and of"
-        " no other unit: the plain station's and the parked format 1 unit's among them, the held unit's not",
-        {plain, old} <= listable
+        " no other unit: the plain station's among them, the parked format 1 unit's if the source build listed it,"
+        " the held unit's not",
+        plain in listable
+        and (old in listable or not old_listed)
         and held not in listable
         and all(lists.get(u) == sorted(units[u]["grids"]) for u in listable)
         and not any(u in lists for u in set(units) - listable)
@@ -673,6 +677,7 @@ def scenario(bench) -> None:
         json.dumps(
             {
                 "offlinePartitions": len(offline_grids),
+                "format1Listed": old_listed,
                 "listable": sorted(listable),
                 "listed": sorted(u for u in lists if u in units),
                 "unlisted": sorted(set(units) - listable),
