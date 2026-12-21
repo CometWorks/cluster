@@ -35,7 +35,12 @@ TARGET, SHOOTER = N1, N2
 WALL_Z = 40000
 FIRE_S = 3.0
 TURRET_S = 8.0
-CONFIG = {"offline.enabled": "false", "ghost.hitToleranceCm": "300"}
+# The rig places its units itself: placement (on by default since SE-2946) would move or unload them.
+CONFIG = {
+    "offline.enabled": "false",
+    "unit.placement": "false",
+    "ghost.hitToleranceCm": "300",
+}
 
 
 def node(bench, name: str, path: str, method: str = "GET", timeout: float = 120):

@@ -98,7 +98,12 @@ def run(bench, pile: int) -> None:
     bench.record(
         "config",
         bench.cluster.handover_config(
-            {"offline.enabled": "false", "unit.saveSeconds": "2"}
+            # The rig unloads and loads the unit itself: placement (on by default since SE-2946) would too.
+            {
+                "offline.enabled": "false",
+                "unit.placement": "false",
+                "unit.saveSeconds": "2",
+            }
         ),
     )
     off = load_beside_pile(bench, False, 0.0, pile)

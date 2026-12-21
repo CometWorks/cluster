@@ -46,6 +46,8 @@ def run(bench, units: int, changing: int, toggled: int, seconds: float) -> None:
         bench.cluster.handover_config(
             {
                 "offline.enabled": "false",
+                # node-1 must keep every unit loaded: placement (on by default since SE-2946) would unload idle ones.
+                "unit.placement": "false",
                 "unit.saveSeconds": str(SAVE_SECONDS),
                 "unit.saveMaxSeconds": "600",
                 "unit.savesPerSecond": "30",

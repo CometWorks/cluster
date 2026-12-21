@@ -96,8 +96,9 @@ def resumed(bench, grids: list[int], expected: float) -> dict[int, tuple[str, fl
 def run(bench, units: int) -> None:
     os.environ["CLUSTER_PERSIST_INTERVAL_SECONDS"] = "3600"
     bench.start_cluster()
+    # The units stay on node-1 until it is lost: placement (on by default since SE-2946) would move or unload them.
     bench.cluster.handover_config(
-        {"offline.enabled": "false", "unit.saveSeconds": "5", "unit.saveMaxSeconds": "600"}
+        {"offline.enabled": "false", "unit.placement": "false", "unit.saveSeconds": "5", "unit.saveMaxSeconds": "600"}
     )
     grids = []
     for i in range(units):

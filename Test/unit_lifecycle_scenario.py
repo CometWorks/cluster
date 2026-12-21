@@ -65,6 +65,9 @@ CASES = [
 ]
 CONFIG = {
     "offline.enabled": "false",
+    # The cases load and unload the units themselves and check node-1 holds them: placement (on by default since
+    # SE-2946) would move or unload them.
+    "unit.placement": "false",
     "unit.lifecycle": "true",
     "unit.lifecycleMs": "500",
     "unit.saveSeconds": "2",

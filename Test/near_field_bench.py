@@ -63,7 +63,8 @@ AREA_AT = (0.0, 0.0, 40000.0)
 FLIP_AT = (0.0, 0.0, 60000.0)
 COURSE_AT = (0.0, 0.0, 80000.0)
 COMBAT_AT = (0.0, 0.0, 100000.0)
-CONFIG = {"offline.enabled": "false", "flip.auto": "false"}
+# The rig places its units itself: placement (on by default since SE-2946) would move or unload them.
+CONFIG = {"offline.enabled": "false", "unit.placement": "false", "flip.auto": "false"}
 
 
 def node(bench, name: str, path: str, method: str = "GET", timeout: float = 120):

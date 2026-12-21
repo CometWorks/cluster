@@ -417,7 +417,13 @@ def table(rows: list[dict], columns: list[tuple[str, str, str]]) -> str:
 
 def run(bench, classes: list[str], error: bool = True) -> None:
     bench.start_cluster()
-    bench.record("config", bench.cluster.handover_config({"offline.enabled": "false"}))
+    # Every grid stays where it was spawned: placement (on by default since SE-2946) would move or unload them.
+    bench.record(
+        "config",
+        bench.cluster.handover_config(
+            {"offline.enabled": "false", "unit.placement": "false"}
+        ),
+    )
     model = bench.cluster.post(
         "/balance/cost-model?BalanceRiskTolerance=1000&ColocationEngageFraction=0.1"
     )

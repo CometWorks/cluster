@@ -50,6 +50,8 @@ def run(bench, seconds: float) -> None:
         bench.cluster.handover_config(
             {
                 "offline.enabled": "false",
+                # The grant is the rig's: placement (on by default since SE-2946) would move or unload the unit.
+                "unit.placement": "false",
                 "shadow.intervalMs": "1000",
                 "unit.saveSeconds": "5",
                 "unit.saveMaxSeconds": "5",
