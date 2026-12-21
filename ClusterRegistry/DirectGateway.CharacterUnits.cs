@@ -317,12 +317,13 @@ internal sealed partial class DirectGateway
         return (session != null && state != null ? "switched" : "moved", switchedMs);
     }
 
-    /// <summary>Switches the session to the node that holds its body now and has that node adopt the client with the
-    /// state the source took when it let the client go.</summary>
+    /// <summary>The destination adopts the client with its body's handover state. For a dead player,
+    /// take the view from the retiring node while holding the session's switch lock.</summary>
     private async Task MoveSessionToBody(
         ClientSession session,
         NodeRegistration target,
-        string state
+        string? state,
+        NodeRegistration? deadSource = null
     )
     {
         IPEndPoint backend = EndpointParser.Parse(
@@ -330,11 +331,29 @@ internal sealed partial class DirectGateway
             DirectTransportConstants.DefaultPort
         );
         await session.SwitchLock.WaitAsync();
-        bool healthy = false;
+        bool started = false;
+        bool healthy = true;
         try
         {
+            if (deadSource != null)
+            {
+                EnsureCurrentClientSession(session);
+                if (!session.BackendEndpoint.Equals(BackendOf(deadSource)))
+                    return;
+                state = (
+                    await PostNode(
+                        deadSource,
+                        $"character-bodyless?client={session.ClientId}",
+                        null
+                    )
+                )
+                    .GetProperty("state")
+                    .GetString();
+            }
+            ArgumentNullException.ThrowIfNull(state);
             lock (session.RelayLock)
             {
+                started = true;
                 session.SwitchingBackend = true;
                 session.BufferServerPackets = true;
                 session.SuppressJoinMessages = true;
@@ -353,18 +372,20 @@ internal sealed partial class DirectGateway
         {
             try
             {
-                healthy = FinishSwitching(
-                    session,
-                    () =>
-                    {
-                        if (RouteHealthy(session))
+                healthy =
+                    !started
+                    || FinishSwitching(
+                        session,
+                        () =>
                         {
-                            FlushClientBacklog(session);
-                            FlushServerBacklog(session);
+                            if (RouteHealthy(session))
+                            {
+                                FlushClientBacklog(session);
+                                FlushServerBacklog(session);
+                            }
+                            session.BufferServerPackets = false;
                         }
-                        session.BufferServerPackets = false;
-                    }
-                );
+                    );
             }
             finally
             {
