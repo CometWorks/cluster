@@ -22,8 +22,7 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-2939: every grid is a unit (Docs/GhostGrids.md, "Every grid a unit"), as the UnitLifecycle model checked it
 /// (Models/GhostFlip/UnitLifecycle.tla). A grid that appears on a node by any path (built, pasted, a projection welded,
-/// split off, an NPC or encounter spawn, a drop container, a respawn pod, a ship taken from storage; not the lobby
-/// station, see <see cref="AddOutsideUnits"/>)
+/// split off, an NPC or encounter spawn, a drop container, a respawn pod, a ship taken from storage, a lobby station)
 /// is marked new when it is added, so no partition counts it. Once a <c>unit.lifecycleMs</c> the node's unit pass
 /// (<see cref="UnitRegroupPlanner"/>) gives each new grid group a unit, merges units whose grids docked, splits off a
 /// unit for grids that came apart and ends a unit whose last grid is gone, in one Registry request with the saves of
@@ -87,15 +86,6 @@ internal static partial class GhostGrids
     }
 
     /// <summary>Runs <paramref name="build"/> with the new-grid check off: the grids it adds are a unit's.</summary>
-    /// <summary>Game thread: adds a grid that stays in the partitions, no unit: the lobby station, whose anchor and
-    /// readiness are a partition's (ClusterControlServer.Lobby.cs).</summary>
-    internal static void AddOutsideUnits(MyEntity entity) =>
-        Building(() =>
-        {
-            MyEntities.Add(entity);
-            return 0;
-        });
-
     private static T Building<T>(Func<T> build)
     {
         bool before = t_building;

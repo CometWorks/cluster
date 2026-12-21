@@ -242,6 +242,8 @@ internal sealed partial class DirectGateway
                     probe.Route.Epoch,
                     probe.Route.Partition,
                     probe.Route.Generation,
+                    probe.Unit,
+                    probe.UnitEpoch,
                     character = probe.Home.Entity,
                     identity = probe.Home.Identity,
                 }
