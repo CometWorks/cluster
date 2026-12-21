@@ -50,8 +50,10 @@ N1, N2, WA = "node-1", "node-2", "wa-1"
 CASES = [
     "seated",
     "standing",
+    "helmet",
     "seatedunload",
     "duplicate",
+    "standingunload",
     "alone",
     "logoff",
     "respawn",
@@ -323,6 +325,48 @@ def case_standing(run: Run) -> None:
     run.check("standing: the client is alive", _character(run.api) is not None)
 
 
+def case_helmet(run: Run) -> None:
+    """A body a flip carries keeps the helmet it had on the source, not the Registry's record of it (SE-1976 on
+    units): the record is a report or more behind, and an open helmet of record in vacuum killed the player.
+    """
+    if not run.grid:
+        case_seated(run)
+    if (_character(run.api) or {}).get("state") == "sitting":
+        run.api.character_use()
+        time.sleep(2)
+    _poll(lambda: body_row(run.bench).get("Carrier") == run.grid, 30)
+    here = node_of(run.bench)
+    target = N1 if here == N2 else N2
+    character = body_row(run.bench).get("Character")
+
+    def helmet(node: str) -> bool | None:
+        row = _try(
+            run.bench.cluster.node, node, f"/helmet-test-state?client={CLIENT_ID}"
+        )
+        return (
+            row.get("helmet") if isinstance(row, dict) and row.get("present") else None
+        )
+
+    before = helmet(here)
+    settled = rf"character_settled entity={character} .*helmet=(\S+)"
+    seen = len(_lines(run.bench, target, settled))
+    run.flip("helmet", target)
+    _poll(lambda: node_of(run.bench) == target, FOLLOW_SECONDS)
+    _poll(lambda: len(_lines(run.bench, target, settled)) > seen, 30)
+    lines = _lines(run.bench, target, settled)[seen:]
+    run.check(
+        f"helmet: {target} kept the helmet the body brought, not the record's",
+        bool(lines) and all("helmet=kept" in line for line in lines),
+        json.dumps(lines[-2:])[:400],
+    )
+    after = helmet(target)
+    run.check(
+        "helmet: the helmet is as it was on the source",
+        before is not None and after == before,
+        f"{here} {before} -> {target} {after}",
+    )
+
+
 def case_seatedunload(run: Run) -> None:
     """A player logs off seated in a ship, the ship unloads, the player comes back (SE-2940, the 0.3.108 flapping).
 
@@ -467,6 +511,80 @@ def case_duplicate(run: Run) -> None:
     run.check(
         "duplicate: the client never reconnected and is alive",
         connected_at(run.bench) == before and _character(run.api) is not None,
+    )
+
+
+def case_standingunload(run: Run) -> None:
+    """An online player stands on a ship that unloads and loads again (SE-2947): the ship's save holds the body now,
+    but the live body wins. It stays live through the park, and the copy the load builds gives way to it.
+    """
+    if not run.grid:
+        case_seated(run)
+    if (_character(run.api) or {}).get("state") != "sitting":
+        _enter_nearest_cockpit(run.bench, run.api)
+    _poll(lambda: body_row(run.bench).get("Carrier") == run.grid, 30)
+    run.api.character_use()
+    wait_until(
+        lambda: (_character(run.api) or {}).get("state") not in (None, "sitting"),
+        15,
+        "the character stands up",
+    )
+    time.sleep(6)  # a unit save with the body standing in it
+    here = node_of(run.bench)
+    character = body_row(run.bench).get("Character")
+    before = connected_at(run.bench)
+    warnings_before = len(_lines(run.bench, "gateway", r"WARNING: two living copies"))
+    unloads = unit_row(run.bench, run.grid).get("Unloads") or 0
+    run.bench.cluster.post(f"/registry/units/unload?unit={run.grid}")
+    # Placement may load it again within a second (the player is near): count the unload, not the offline state.
+    unloaded = _poll(
+        lambda: (unit_row(run.bench, run.grid).get("Unloads") or 0) > unloads, 60
+    )
+
+    def copies() -> dict:
+        found = {}
+        for node in (N1, N2):
+            bodies = (_try(run.bench.cluster.node, node, "/character-units") or {}).get(
+                "bodies"
+            ) or []
+            found[node] = [
+                b
+                for b in bodies
+                if b.get("entity") == character and not b.get("closing")
+            ]
+        return found
+
+    parked = copies()
+    run.check(
+        "standingunload: the ship unloaded, the player's live body stayed",
+        bool(unloaded) and len(parked.get(here) or []) == 1,
+        json.dumps({"here": here, "copies": parked})[:300],
+    )
+    # The player is near: placement loads the ship again, with the copy of the body in its save.
+    loaded = _poll(lambda: unit_row(run.bench, run.grid).get("Offline") is False, 150)
+    time.sleep(15)
+    after = copies()
+    run.check(
+        "standingunload: the ship loaded again",
+        bool(loaded),
+        json.dumps(unit_row(run.bench, run.grid))[:300],
+    )
+    run.check(
+        "standingunload: one living body of the player in the cluster",
+        sum(len(found) for found in after.values()) == 1,
+        json.dumps(after)[:400],
+    )
+    row = body_row(run.bench)
+    run.check(
+        "standingunload: the session kept the same body",
+        row.get("Character") == character
+        and connected_at(run.bench) == before
+        and (_character(run.api) or {}).get("state") not in (None, "sitting"),
+        json.dumps({"row": row, "session": node_of(run.bench)})[:300],
+    )
+    run.bench.record(
+        "standingunload-warnings",
+        _lines(run.bench, "gateway", r"WARNING: two living copies")[warnings_before:],
     )
 
 
@@ -831,6 +949,8 @@ def case_nodeloss(run: Run) -> None:
         "POST",
     )
     _poll(lambda: body_row(run.bench).get("Carrier") == 0, 30)
+    carried = (marked(run.bench, here) or 0) + MARK[2]
+    give_mark(run.bench, here)
     time.sleep(5)  # a save of the body alone reaches the Registry (unit.saveSeconds)
     run.bench.record("body-save", body_save(run.bench))
     saves = (
@@ -877,6 +997,12 @@ def case_nodeloss(run: Run) -> None:
         and not back.get("dead"),
         json.dumps(back)[:300],
     )
+    back_amount = marked(run.bench, other)
+    run.check(
+        "nodeloss: the body's inventory is as saved",
+        back_amount is not None and abs(back_amount - carried) < 0.001,
+        f"{MARK[1]} {back_amount} (saved {carried})",
+    )
     after = (_character(run.api) or {}).get("position")
     lost_m = (
         sum((a - b) ** 2 for a, b in zip(at_kill, after)) ** 0.5
@@ -915,18 +1041,27 @@ def case_nodekillaboard(run: Run) -> None:
     """
     if not run.grid:
         case_seated(run)
-    # Standing on the ship: into its cockpit, and up again.
-    if (_character(run.api) or {}).get("state") != "sitting":
-        _enter_nearest_cockpit(run.bench, run.api)
+    # Standing on the ship: up from its cockpit, or (after other cases) put 3 m above it.
+    if (_character(run.api) or {}).get("state") == "sitting":
+        run.api.character_use()
+        wait_until(
+            lambda: (_character(run.api) or {}).get("state") not in (None, "sitting"),
+            15,
+            "the character stands up",
+        )
+    elif body_row(run.bench).get("Carrier") != run.grid:
+        run.bench.cluster.node(
+            node_of(run.bench),
+            f"/test-position?entity={body_row(run.bench).get('Character')}&relativeTo={run.grid}&y=3",
+            "POST",
+        )
     _poll(lambda: body_row(run.bench).get("Carrier") == run.grid, 30)
-    run.api.character_use()
-    wait_until(
-        lambda: (_character(run.api) or {}).get("state") not in (None, "sitting"),
-        15,
-        "the character stands up",
-    )
     time.sleep(3)
     here = node_of(run.bench)
+    carried = (marked(run.bench, here) or 0) + MARK[2]
+    give_mark(run.bench, here)
+    # A unit save of the ship with the body and its new stack (unit.saveSeconds).
+    time.sleep(6)
     killed = body_row(run.bench)
     run.check(
         "nodekillaboard: the player stands on the ship",
@@ -980,10 +1115,64 @@ def case_nodekillaboard(run: Run) -> None:
         != (killed.get("Node"), killed.get("NodeEpoch")),
         json.dumps({"killed": killed, "row": row})[:600],
     )
+    run.check(
+        "nodekillaboard: the client got the same body back from the ship's save",
+        row.get("Character") == killed.get("Character") and not row.get("Dead"),
+        json.dumps({"killed": killed.get("Character"), "row": row})[:400],
+    )
+    run.check(
+        "nodekillaboard: the body stands on the ship again",
+        row.get("Carrier") == run.grid
+        and (_character(run.api) or {}).get("state") not in (None, "sitting"),
+        json.dumps({"row": row, "state": (_character(run.api) or {}).get("state")})[
+            :400
+        ],
+    )
+    back = marked(run.bench, node_of(run.bench))
+    run.check(
+        "nodekillaboard: the body's inventory is as saved",
+        back is not None and abs(back - carried) < 0.001,
+        f"{MARK[1]} {back} (saved {carried})",
+    )
     # The sweep's line, or none when the unit's new owner reported the body (or the player without one) first.
     run.bench.record(
         "nodekillaboard-sweep",
         _lines(run.bench, "gateway", r"Character unit of client .*gone")[-3:],
+    )
+
+
+# A stack the body carries into a node kill: its save must bring it back (SE-2947).
+MARK = ("Ingot", "Gold", 7.0)
+
+
+def give_mark(bench, node: str) -> dict:
+    kind, subtype, amount = MARK
+    entity = body_row(bench).get("Character")
+    return bench.cluster.node(
+        node,
+        f"/inv-dupe-test-add?entity={entity}&client={CLIENT_ID}&type={kind}&subtype={subtype}&amount={amount}",
+        "POST",
+    )
+
+
+def marked(bench, node: str | None) -> float | None:
+    """The body's amount of the mark on node, None when node has no body of the client."""
+    entity = body_row(bench).get("Character")
+    state = (
+        node
+        and entity
+        and _try(
+            bench.cluster.node,
+            node,
+            f"/inv-dupe-test-state?entity={entity}&client={CLIENT_ID}",
+        )
+    )
+    if not isinstance(state, dict):
+        return None
+    return sum(
+        item.get("amount", 0)
+        for item in state.get("items") or []
+        if item.get("subtype") == MARK[1] and MARK[0] in str(item.get("type"))
     )
 
 

@@ -538,20 +538,22 @@ internal static partial class GhostGrids
         entity is MyFloatingObject or MyInventoryBagEntity or MyMeteor or MyMissile;
 
     /// <summary>A loose entity no partition counts (review finding 8, nothing depends on a partition): every floating
-    /// object, bag, meteor and missile once the unit lifecycle is on, and a logged-off body a unit adopted. Which of them
+    /// object, bag, meteor and missile once the unit lifecycle is on, and a standing body a unit adopted. Which of them
     /// are saved is <see cref="UnitRegroupPlanner.Ride"/>'s rule.</summary>
     internal static bool RidesUnit(MyEntity entity) =>
         IsLooseEntity(entity) || (entity is MyCharacter && Adopted.ContainsKey(entity.EntityId));
 
-    /// <summary>A logged-off player's body standing about: alive, in no seat, nobody controls it. A seated one is in
-    /// its cockpit's builder already.</summary>
-    private static bool IsLoggedOffBody(MyEntity entity) =>
-        entity is MyCharacter { IsDead: false, Parent: null } character
-        && MySession.Static.Players.GetControllingPlayer(character) == null;
+    /// <summary>The body a player's session controls: never closed with its unit (the session would lose it).</summary>
+    private static bool IsControlledBody(MyEntity entity) =>
+        entity is MyCharacter character
+        && MySession.Static.Players.GetControllingPlayer(character) != null;
 
     /// <summary>Loose entities that may be saved with a unit: a meteor or missile is gone in seconds.</summary>
     private static bool KeepsLoose(MyEntity entity) =>
-        entity is MyFloatingObject or MyInventoryBagEntity || IsLoggedOffBody(entity);
+        entity
+            is MyFloatingObject
+                or MyInventoryBagEntity
+                or MyCharacter { IsDead: false, Parent: null };
 
     private static UnitRegroupPlanner.LooseKind KindOf(MyEntity entity) =>
         entity switch
@@ -569,10 +571,9 @@ internal static partial class GhostGrids
     /// logged once until it succeeds.</summary>
     private static readonly ConcurrentDictionary<long, DateTime> RidersRetry = new();
 
-    /// <summary>Game thread, once a pass: the nearest unit simulated here adopts each floating object, bag and
-    /// logged-off body it carries (stands on, review finding 3) by <see cref="UnitRegroupPlanner.Ride"/> (review finding 8)
-    /// and saves it with its grids. A body
-    /// whose player came back drops out on the next pass. The far riders' positions go to the Registry.</summary>
+    /// <summary>Save standing bodies with their carrier, including online players so a node kill restores body
+    /// and ship from the same save. Seated pilots are in their cockpit builders. The Registry saves lone bodies.
+    /// Floating objects and bags ride the nearest unit. Report far riders to the Registry.</summary>
     private static void AdoptLoose()
     {
         List<(long Unit, Vector3D Center, double Radius)> units = Places
@@ -745,10 +746,12 @@ internal static partial class GhostGrids
         return builders.ToArray();
     }
 
-    /// <summary>Game thread: a parked unit takes its loose entities with it.</summary>
+    /// <summary>Game thread: a parked unit takes its loose entities with it, but not a body a player's session controls:
+    /// that stays live here (alone now) and its copy in the save gives way to it when the unit loads again (the
+    /// Registry's duplicate guard closes the copy on another node).</summary>
     private static void CloseLoose(long unit)
     {
-        List<MyEntity> loose = LooseOf(unit);
+        List<MyEntity> loose = LooseOf(unit).Where(entity => !IsControlledBody(entity)).ToList();
         foreach (MyEntity entity in loose)
             Adopted.TryRemove(entity.EntityId, out _);
         CloseNow(loose);
@@ -758,6 +761,8 @@ internal static partial class GhostGrids
     private static int BuildLoose(long unit, IEnumerable<MyObjectBuilder_EntityBase> loose)
     {
         int built = 0;
+        // SE-1976 on units: a body keeps the helmet its builder carries, not the Registry's record of it.
+        CharacterRegistryService.NoteHandedOver(loose);
         foreach (
             MyObjectBuilder_EntityBase builder in loose ?? Array.Empty<MyObjectBuilder_EntityBase>()
         )
