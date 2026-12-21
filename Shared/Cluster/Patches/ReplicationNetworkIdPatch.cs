@@ -15,44 +15,6 @@ namespace ClusterPlugin;
 
 public static class ReplicationNetworkIdPatch
 {
-    private sealed class ImportIds
-    {
-        public readonly string Type;
-        public readonly Queue<uint> Ids;
-
-        public ImportIds(string type, Queue<uint> ids)
-        {
-            Type = type;
-            Ids = ids;
-        }
-    }
-
-    private static readonly ConditionalWeakTable<
-        MyReplicationServer,
-        Dictionary<string, ImportIds>
-    > Imports = new();
-
-    // Network ids the import deliberately let go of, because the replicable they were captured
-    // for no longer exists on the target (see Finalize). The client views transferred alongside
-    // still name those ids: the adopt has to skip those entries rather than refuse the client,
-    // which is what detached Reg04 on 2026-08-14 after this class stopped failing the import.
-    private static readonly ConditionalWeakTable<MyReplicationServer, HashSet<uint>> DroppedIds =
-        new();
-
-    public static bool WasDropped(MyReplicationServer server, uint networkId) =>
-        DroppedIds.GetOrCreateValue(server).Contains(networkId);
-
-    public static void RequireComplete(MyReplicationServer server)
-    {
-        int count = Imports.GetOrCreateValue(server).Count;
-        if (count != 0)
-            throw new InvalidOperationException(
-                "Transferred replicable hierarchy is incomplete: "
-                    + count
-                    + " identities unresolved"
-            );
-    }
-
     internal static void Reassign(MyReplicationServer server, IMyNetObject obj, uint explicitId)
     {
         NetworkId requested = new NetworkId(explicitId);

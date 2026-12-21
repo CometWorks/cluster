@@ -88,7 +88,6 @@ internal static partial class ClusterSelfTest
         ("activate-slices", ActivateSlices),
         ("activate-pacing", ActivatePacing),
         ("plain-build", PlainBuildPatches),
-        ("import-add-diag", ImportAddDiagRules),
         ("residual-shape", ResidualShapeRules),
         ("admin-safezone-retry", AdminSafeZoneRetry),
         ("lobby-entry", LobbyEntry),
@@ -685,18 +684,10 @@ internal static partial class ClusterSelfTest
             ClusterConfig.Normalize("retention.archiveFileDays", " 0 ") == "0",
             "retention.archiveFileDays refused 0 (off)"
         );
-        // T-0401: log-only diagnostics, booleans.
+        // Booleans take any case and nothing else.
         Assert(
-            ClusterConfig.DefaultOf("diag.importAddTimers") == "true",
-            "diag.importAddTimers defaults to true"
-        );
-        Assert(
-            ClusterConfig.DefaultOf("diag.gridAddTraceImports") == "false",
-            "diag.gridAddTraceImports defaults to false (import adds not traced)"
-        );
-        Assert(
-            ClusterConfig.Normalize("diag.gridAddTraceImports", "True") == "true",
-            "diag.gridAddTraceImports refused True"
+            ClusterConfig.Normalize("physics.skipIdleWorlds", "True") == "true",
+            "physics.skipIdleWorlds refused True"
         );
         foreach (
             (string key, string value) in new[]
@@ -710,9 +701,9 @@ internal static partial class ClusterSelfTest
                 ("retention.archiveFileDays", "-1"),
                 ("retention.archiveFileDays", "7.5"),
                 ("retention.archiveFileDays", "off"),
-                ("diag.importAddTimers", "1"),
-                ("diag.importAddTimers", "on"),
-                ("diag.gridAddTraceImports", "yes"),
+                ("physics.skipIdleWorlds", "1"),
+                ("physics.skipIdleWorlds", "on"),
+                ("physics.skipIdleWorlds", "yes"),
             }
         )
         {

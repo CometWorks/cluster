@@ -104,17 +104,8 @@ public static class MyTerminalBlockClientRemovedPatch
     {
         if (handler == null)
             return;
-        // T-0404 release look: release sub-timer 4 (relUnsubscribeMs/N), inert unless a release close is timed.
-        ClusterPlugin.ImportAddDiag.RelSubEnter(4);
-        try
-        {
-            lock (Gate)
-                Handlers.Remove(handler.Target ?? handler);
-        }
-        finally
-        {
-            ClusterPlugin.ImportAddDiag.RelSubExit(4);
-        }
+        lock (Gate)
+            Handlers.Remove(handler.Target ?? handler);
     }
 
     private static void Raise(ulong steamId)

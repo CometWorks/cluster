@@ -502,19 +502,6 @@ public static class ClusterConfig
         // this many days ago are deleted from the per-host stores (the registry rows stay). 0 = off. Listed here so the
         // fan-out of the gateway's document is not refused by the nodes; they never read it.
         ["retention.archiveFileDays"] = "7",
-        // T-0401: time the parts of each handover import's MyEntities.Add (OnEntityAdd event, physics activation, the
-        // rest, GC, thread CPU, lock contention) and append them to the activation's handover_phase line (ImportAddDiag).
-        // Also the SOURCE side: the release's close sequence, rel* fields on the release / release_close line. Log-only,
-        // a few clock reads per imported entity / per release frame. "false" = no timing, no extra fields.
-        ["diag.importAddTimers"] = "true",
-        // T-0401: GridAddTrace logs a stack for a staged import's activation adds too. "false" (default) skips them (the
-        // import path already logs them); "true" restores tracing them, for the A/B. Other adds are traced either way.
-        ["diag.gridAddTraceImports"] = "false",
-        // T-0401 follow-up: log one import_add_cluster_op line per Havok cluster create / reorder that happens INSIDE a
-        // timed import Add (diag.importAddTimers), naming the physics body whose activation caused it (its entity type
-        // and id, subpart flag, top-most parent and whether that parent's body is enabled) - to name the bodies a
-        // deferred grid still activates. Log-only, inert outside a timed import Add. "false" (default) = off.
-        ["diag.importAddClusterTrace"] = "false",
     };
     private static readonly object m_lock = new object();
     private static Dictionary<string, string> m_values = new Dictionary<string, string>(Defaults);
@@ -627,6 +614,9 @@ public static class ClusterConfig
         "bridge.triggerSeconds",
         "cleanup.wreckBeforeOffline",
         "delta.appliers",
+        "diag.gridAddTraceImports",
+        "diag.importAddClusterTrace",
+        "diag.importAddTimers",
         "handover.fetch",
         "import.activateBudgetMs",
         "import.activateMsPerSecond",

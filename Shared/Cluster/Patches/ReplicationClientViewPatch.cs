@@ -734,7 +734,6 @@ public static class ReplicationClientViewPatch
             throw new InvalidOperationException(
                 "Target replication client view is already populated"
             );
-        ReplicationNetworkIdPatch.RequireComplete(server);
         ValidateBindings(server, clientState, state);
         // SE-2052: whatever this node kept of the client's inventories from an earlier visit is stale now.
         InventoryViewKeep.ForgetClient(server, endpoint.Id);
@@ -811,7 +810,6 @@ public static class ReplicationClientViewPatch
                         exported.NetworkId == state.ControlledReplicableId
                         || exported.NetworkId == state.CharacterReplicableId
                     )
-                    && !ReplicationNetworkIdPatch.WasDropped(server, exported.NetworkId)
                 )
                     throw new InvalidOperationException(
                         "Controlled or character replicable did not resolve on the target: NetworkId "
@@ -835,10 +833,9 @@ public static class ReplicationClientViewPatch
                         exported.InventoryMessageIds,
                         exported.InventoryHeld
                     );
-                if (!ReplicationNetworkIdPatch.WasDropped(server, exported.NetworkId))
-                    MyLog.Default?.WriteLine(
-                        $"client_view_adopt_dropped client={endpoint.Id.Value} networkId={exported.NetworkId} reason=unresolved"
-                    );
+                MyLog.Default?.WriteLine(
+                    $"client_view_adopt_dropped client={endpoint.Id.Value} networkId={exported.NetworkId} reason=unresolved"
+                );
                 continue;
             }
             if (
