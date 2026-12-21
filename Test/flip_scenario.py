@@ -49,8 +49,8 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    node-1 and the landing at the medical room. Unloaded by hand, the lobby unit is loaded again within
                    seconds; node-1 killed, the lobby goes to node-2 and stays there
   trash-arrival    SE-2961: a station with a rotor and its top (two grids) flips to node-2, then is unloaded and loaded
-                   on node-1: in the first frames each start leaves the grids, while the trash could take none of them
-                   (arrival grace); after the grace their rotor link keeps them
+                   on node-1: the trash can take none of its grids in their first frames after each start (arrival
+                   grace); after the grace their rotor link keeps them
   trash-debris     SE-2961: a station of one grid flips to node-2 in place: the trash can't take it while its arrival
                    grace runs, and can once the grace (unit.arrivalGraceSeconds, 3 s here) ends
   placement-idle   SE-2881: with unit.placement on and no player anywhere, the Gateway unloads the unit after
