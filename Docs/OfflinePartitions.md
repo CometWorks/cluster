@@ -1,5 +1,8 @@
 # Offline wake implementation draft (SE-346 / SE-347)
 
+> Historical: describes the partition code removed in SE-2946 (last commit f8be0742). Offline units use the same
+> compensation model (`Shared/Cluster/Offline`); see [GhostGrids.md, "Offline units"](GhostGrids.md#offline-units).
+
 The pinned fuel model preserves a native zero Tier1 countdown as inactive. Only a
 positive scheduled countdown may transition a reactor to Tier2. This fixes the six
 post-live-handover uranium mismatches without changing rates, timer phases or

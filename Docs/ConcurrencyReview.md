@@ -1,5 +1,7 @@
 # Concurrency review: finding races by reading the code
 
+> Historical: describes the partition code removed in SE-2946 (last commit f8be0742).
+
 T-0296 (Viktor 2026-09-29). This is the method, the checklist, and the state of the first full pass
 (rounds 1-4, 2026-09-29..10-01, findings F1-F26) and of round 5 (2026-10-21, cluster main 97026cd = 0.1.20,
 findings F27-F41, section 10).
