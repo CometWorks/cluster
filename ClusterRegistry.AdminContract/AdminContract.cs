@@ -65,6 +65,7 @@ public static class AdminProtocol
         "DELETE /admin/v1/players/{userId}",
         "DELETE /admin/v1/admission/kicks/{userId}",
         "POST /admin/v1/clients/{id}/kick",
+        "POST /admin/v1/characters/{client}/reset",
         "GET /admin/v1/admission/bans",
         "POST /admin/v1/admission/bans",
         "DELETE /admin/v1/admission/bans/{userId}",
