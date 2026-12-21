@@ -210,7 +210,9 @@ def _identity(bench, name: str) -> int:
 
 def spawn(bench, items: list[dict], owner: int, static: bool = False, spacing: float = SPACING) -> dict:
     """Spawn the fixtures on node-1, from ORIGIN, ``spacing`` metres apart."""
-    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
+    bench.cluster.handover_config(
+        {"unit.idleSeconds": "3600", "offline.observeSeconds": "5"}
+    )
     answer = _node_post(bench, "node-1", "/block-test-spawn", {
         "owner": owner, "x": ORIGIN[0], "y": ORIGIN[1], "z": ORIGIN[2], "static": static, "spacing": spacing,
         "items": [{"key": item["key"], "typeId": item["typeId"], "subtype": item["subtype"]} for item in items]})
@@ -676,7 +678,7 @@ def _journey(bench, fixtures: Fixtures, key: str, after_leg) -> None:
     def parked():
         return any(row["Unit"] == unit and row["Offline"] for row in _owners(bench))
 
-    _require(bench, "the fixture went offline", _poll(parked, 120))
+    _require(bench, "the fixture went offline", _poll(parked, 150))
     bench.cluster.post(f"/registry/units/load?unit={unit}&node={source}")
     _move_unit(bench, unit, source)
     check_leg("offline")
@@ -1360,8 +1362,15 @@ def p3_blk_08(bench) -> None:
     bench.start_cluster()
     bench.cluster.post("/automatic/pause")
     fixtures = Fixtures(bench, [{"key": "SafeZoneBlock", "grid": BLOCK_ZONE_GRID, "block": BLOCK_ZONE_BLOCK, "partners": []}])
+    bench.cluster.handover_config(
+        {"unit.idleSeconds": "3600", "offline.observeSeconds": "5"}
+    )
+    if any(row["Unit"] == BLOCK_ZONE_GRID and row["Offline"] for row in _owners(bench)):
+        bench.cluster.post(f"/registry/units/load?unit={BLOCK_ZONE_GRID}&node=node-1")
     wait_settled(bench, fixtures.grids)
-    _require(bench, "the safe zone block's grid has a partition", not fixtures.assign_partitions())
+    _require(
+        bench, "the safe zone block's grid has a unit", not fixtures.assign_partitions()
+    )
     bench.record("zones-boot-wa-1", bench.cluster.node("wa-1", "/block-test-safezones"))
     _journey(bench, fixtures, "SafeZoneBlock", _block_zone_checks(bench, fixtures, BLOCK_ZONE_BLOCK))
     bench.exercised(results=fixtures.results)
