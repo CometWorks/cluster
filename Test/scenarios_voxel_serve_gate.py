@@ -211,14 +211,8 @@ def _run(bench) -> None:
 
     owner = None
     if partition is not None:
-        _try(
-            lambda: _move_unit(bench, partition, REPLAY, timeout=180)
-        )
-        deadline = time.time() + 60
-        while owner != REPLAY and time.time() < deadline:
-            rows = _try(lambda: bench.cluster.get("/registry/partitions"), []) or []
-            owner = next((r.get("Node") for r in rows if isinstance(r, dict) and r.get("Partition") == partition), None)
-            time.sleep(1)
+        moved = _try(lambda: _move_unit(bench, partition, REPLAY, timeout=180), {})
+        owner = moved.get("Node")
     bench.check(
         f"a clientless handover onto {REPLAY} after its catch-up commits",
         owner == REPLAY,

@@ -42,6 +42,7 @@ import uuid
 from bench import survival_template
 from cluster import ClusterError, wait_until
 from scenarios_core import (
+    _character_rows,
     _offline_grids,
     CLIENT_ID,
     HANDOVER_TIMEOUT,
@@ -56,6 +57,7 @@ from scenarios_core import (
     _owners,
     _partitions,
 )
+from scenarios_saves import capture_units, unit_stamp
 from scenarios_recovery import RECOVERY_TIMEOUT
 
 SERVER_TIMEOUT = 180  # the replacement WA's world load
@@ -629,7 +631,14 @@ def p2_wa_06b(bench) -> None:
     before = _partitions(bench, "node-1")
     bench.record("pod-spawn-partitions-before", before)
     old_partition = _client_partition(before)
-    _require(bench, "node-1 reports the client partition", old_partition is not None)
+    _require(
+        bench,
+        "node-1 holds the live character",
+        _poll(
+            lambda: _character_rows(bench).get(CLIENT_ID, {}).get("Node") == "node-1",
+            HANDOVER_TIMEOUT,
+        ),
+    )
     known = {row["Unit"] for row in _owners(bench)}
     # Count only arbitration DECISION lines (target=); the shared switch-completion line
     # (success=) is emitted for pod spawns too and is not arbitration.
@@ -672,7 +681,7 @@ def p2_wa_06b(bench) -> None:
         after["partitions"] = _try(_partitions, bench, target)
         rows = after["partitions"] if isinstance(after["partitions"], list) else []
         new = _client_partition(rows)
-        count = next((p.get("memberCount", 0) for p in rows if p["id"] == new), 0)
+        count = next((len(p["members"]) for p in rows if p["id"] == new), 0)
         return new if new and new != old_partition and new not in known and count >= 1 else None
 
     new_partition = _poll(fresh, RECOVERY_TIMEOUT)
@@ -683,8 +692,12 @@ def p2_wa_06b(bench) -> None:
     # Registry follows: the executing node owns the fresh partition and the client route points at it.
     def followed():
         route = _try(bench.cluster.get, f"/registry/client-routes?client={CLIENT_ID}")
-        return _owned_by(bench, new_partition, target) and route.get("Partition") == new_partition \
+        return (
+            _owned_by(bench, new_partition, target)
+            and _character_rows(bench).get(CLIENT_ID, {}).get("Carrier")
+            == new_partition
             and route.get("Node") == target
+        )
 
     _require(bench, "the registry and the client route followed the pod spawn", bool(_poll(followed, RECOVERY_TIMEOUT)),
              json.dumps({"owners": [r for r in _owners(bench) if r["Unit"] == new_partition],
@@ -706,15 +719,12 @@ def p2_wa_06b(bench) -> None:
     bench.check("the pod grid is a member of the fresh partition", membership.get("unit") == new_partition,
                 json.dumps(membership))
 
-    # The fresh partition is capturable into the catalog like any other.
-    def sequence() -> int:
-        newest = _try(bench.cluster.get, f"/registry/saves/newest?partition={new_partition}")
-        return ((newest.get("SaveId") or {}).get("Sequence") or 0) if isinstance(newest, dict) else 0
-
-    sequence_before = sequence()
-    bench.cluster.node(target, f"/save-capture?partition={new_partition}", "POST")
-    bench.check("the fresh pod partition capture was catalogued",
-                bool(_poll(lambda: sequence() > sequence_before, HANDOVER_TIMEOUT)), f"sequence {sequence_before} -> {sequence()}")
+    before_stamp = unit_stamp(bench, new_partition)
+    capture_units(bench, target, [new_partition], HANDOVER_TIMEOUT)
+    bench.check(
+        "the Registry saved the fresh pod unit",
+        unit_stamp(bench, new_partition) > before_stamp,
+    )
 
     # WA-1: the pod cooldown must replicate. Vanilla keeps it only in the executing node's map and
     # serves the client's cooldown sync from whatever node the NEXT join lands on - so node-1, which

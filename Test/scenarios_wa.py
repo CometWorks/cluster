@@ -79,7 +79,8 @@ from types import SimpleNamespace
 from cluster import ClusterError
 from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _move_unit, _lines, _nodes, _owners, _partitions, _put_client_on, \
     _wait_line
-from scenarios_recovery import RECOVERY_TIMEOUT, _status
+from scenarios_saves import capture_units, unit_stamp
+from scenarios_recovery import RECOVERY_TIMEOUT
 
 CLIENT2_ID = 1234567891
 CLIENT2_PORT = 24159
@@ -1824,29 +1825,12 @@ def _encounters(bench, ctx) -> None:
     _require(bench, f"the registry shows encounter partition {partition} owned by {node}",
              _poll(lambda: any(r["Unit"] == partition and r["Node"] == node for r in _owners(bench)), HANDOVER_TIMEOUT))
 
-    def sequence():
-        # saves/newest answers 404 until the fresh partition's FIRST save is catalogued.
-        try:
-            return (bench.cluster.get(f"/registry/saves/newest?partition={partition}").get("SaveId") or {}).get("Sequence", 0)
-        except ClusterError:
-            return 0
-    sequence_before = sequence()
-    # 409 busy = a capture for this partition is already in flight, which is exactly what this POST
-    # exists to force - the sequence poll below proves it lands either way. Retry transient refusals
-    # (game-thread timeouts under sweep load) instead of failing on one.
-    url = f"http://{_nodes(bench)[node].control}/cluster/save-capture?partition={partition}"
-    codes = []
-
-    def capture():
-        try:
-            code = _status("POST", url)[0]
-        except OSError as error:
-            code = str(error)
-        codes.append(code)
-        return code in (200, 409)
-    _require(bench, f"a save capture for encounter partition {partition} was accepted (200/409)", _poll(capture, HANDOVER_TIMEOUT),
-             str(codes[-3:]))
-    bench.check(f"encounter partition {partition} was catalogued", _poll(lambda: sequence() > sequence_before, HANDOVER_TIMEOUT))
+    before_stamp = unit_stamp(bench, partition)
+    capture_units(bench, node, [partition], HANDOVER_TIMEOUT)
+    bench.check(
+        f"the Registry saved encounter unit {partition}",
+        unit_stamp(bench, partition) > before_stamp,
+    )
 
     # Placement retry: vanilla position selection legitimately refuses (TestPlaceInSpace can fail all
     # its probes). The executor re-rolls up to 3 attempts inside ONE operation. Force 2 refusals on both
@@ -3043,9 +3027,18 @@ def p2_wa_03(bench) -> None:
     """WA-3: spawns, drop containers and encounters decided on the WA run exactly once on the owning
     node; no cross-node trash collection; WA-side identity cleanup replicates."""
     ctx = _founder(bench)
-    for name, leg in (("spawn-director", _spawn_director), ("drop-container", _drop_container), ("encounters", _encounters),
-                      ("planetary", _planetary), ("cargo", _cargo), ("meteor", _meteor), ("cadence", _encounter_cadence),
-                      ("trash", _trash_safety), ("identity-trash", _identity_trash)):
+    # Exercise the timer before manual dispatches can fill the encounter cap.
+    for name, leg in (
+        ("cadence", _encounter_cadence),
+        ("spawn-director", _spawn_director),
+        ("drop-container", _drop_container),
+        ("encounters", _encounters),
+        ("planetary", _planetary),
+        ("cargo", _cargo),
+        ("meteor", _meteor),
+        ("trash", _trash_safety),
+        ("identity-trash", _identity_trash),
+    ):
         _leg(bench, name, leg, bench, ctx)
     bench.exercised(target=CLIENT_ID)
 

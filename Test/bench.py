@@ -25,6 +25,7 @@ import shutil
 import sys
 import time
 import traceback
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -417,6 +418,20 @@ class Bench:
     def diag(self, depth: str = "entities", **filters) -> dict:
         return self.cluster.diag(depth, **filters)
 
+    def trigger(self, task: str, **scope) -> dict:
+        """Run the synchronous admin trigger and decode its operation result."""
+        from urllib.parse import urlencode
+
+        query = "?" + urlencode(scope) if scope else ""
+        operation = self.cluster._request(
+            "POST",
+            f"/admin/v1/triggers/{task}{query}",
+            headers={"Idempotency-Key": str(uuid.uuid4())},
+        )["data"]
+        if operation["state"] != "Succeeded":
+            raise ClusterError(f"trigger {task} failed: {operation}")
+        return json.loads(operation["result"]["result"])
+
     def sections(self, snapshot: dict) -> dict[str, dict]:
         """Node id -> its node-local section, skipping nodes reported stale."""
         return {node["nodeId"]: node["section"] for node in snapshot["nodes"] if node.get("section")}
@@ -426,7 +441,7 @@ class Bench:
         (TestPlan §1.3). Returns a diag snapshot taken after that."""
         def settled():
             granted = [row["Unit"] for row in self.cluster.get("/registry/units") if row.get("Grant")]
-            return self.diag("partitions") if not granted else None
+            return self.diag("nodes") if not granted else None
 
         return wait_until(settled, timeout, "no unit in a flip")
 
@@ -435,7 +450,7 @@ class Bench:
         the node does not answer."""
         try:
             return {row["unit"]: row for row in self.cluster.node(node_id, "/units", timeout=10) or []}
-        except ClusterError:
+        except (ClusterError, OSError):
             return {}
 
     def entity_owner(self, snapshot: dict, entity_id: int) -> list[tuple[str, int]]:
@@ -620,7 +635,7 @@ class Bench:
         return report
 
     def _server_character(self, client_id: int) -> int | None:
-        snapshot = self.diag("partitions")
+        snapshot = self.diag("nodes")
         # What /diag said per node, kept for a probe that finds no character: a stale section (sectionError) hides
         # the client's node, which is not the same as the client having no character (SE-2199).
         self._probe_diag = [{key: node.get(key) for key in ("nodeId", "state", "stale", "sectionError",
@@ -645,7 +660,7 @@ class Bench:
         after the list was written (moveIndicator, framesSinceUpdate, havok), which is exactly the
         evidence the stuck-character hunt needed.
         """
-        for section in self.sections(self.diag("partitions")).values():
+        for section in self.sections(self.diag("nodes")).values():
             # `PlayerStateService.Characters()` returns {node, characters}, not a bare list.
             for row in (section.get("characters") or {}).get("characters") or []:
                 if row.get("entityId") == entity_id:

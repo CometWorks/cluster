@@ -120,19 +120,13 @@ back. It checks that node-1 applies the hits, that the block damage is equal on 
 (P2-NEAR-FIELD, SE-2854) is a benchmark, run alone: one area of ships on one node against the same area split over two
 nodes with mutual ghosts, flips of a drifting ship at three link delays, a ship closing on the other node's station at
 several speeds and trigger distances, and a turret shooting at a moving ghost. It prints a table per part and the
-proposed option defaults. `python Test/upgrade_rollback_scenario.py --main BUILD --ghosts BUILD` (P2-GHOST-UPGRADE, SE-2854)
-takes a world made on a build without ghost grids through a warm restart on the ghosts build, makes a unit, flips it and
-ghosts a ship there, then warm restarts on the first build again. Each BUILD folder holds that build's three cluster
-DLLs and its test plugin, which the rig swaps into the package (give it a package copy of its own). It checks that
-nothing is lost or doubled on the way up and that the rollback loads, serves and saved no ghost; it reports whether the
-unit's ship survives the rollback. `--world` starts it from another world instead of the package's example, such as a
-fresh Octahedron world from the worlds repo's `octahedron/build_world.py`, with `--workshop` (the world's Workshop mods, a `Tools/round-trip-sweep/fetch_backup.py --mods`
-mirror), `--plugins` (plugin folders the nodes also run) and `--at` (where the ships go). The world's own entities may
-come and go between the legs then (MES encounters), so only the rig's ships are checked strictly and the rest is
-recorded. `python Test/registry_upgrade_check.py --db registry.db --main BUILD --ghosts BUILD` takes a Registry database, such as
-a live backup's, through main, the ghosts build, main and the ghosts build again with the Gateway alone, and checks that
-no table is lost or changed beyond what a start on main changes by itself. Run it inside `unshare -rn` so the Gateway
-cannot reach the hosts the database names.
+proposed option defaults.
+
+The original ghost-grid upgrade and rollback rigs require a build that still serves partitions.
+[Their last integration revision](https://github.com/CometWorks/cluster/tree/fc4946f1/Test) keeps
+`upgrade_rollback_scenario.py` and `registry_upgrade_check.py` with the helpers they use.
+For conversion to units, run `python Test/convert_units_scenario.py`. For recovery of the Registry
+from saved units and character data, run `python Test/unit_rebuild_scenario.py`.
 
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/SimCostCharge/SimCostChargeChecks.csproj` runs
 `MyEntitySimCostPatch`'s wrapper on real `MyEntity` objects: a block's and a subpart's update time goes to the
@@ -175,7 +169,7 @@ Nothing here names a host, a user or a path outside the repository: everything h
 | `multiregion/` | SE-2190, SE-2199: the rig that runs these scenarios with each cluster spread over two or three hosts and a delay on the link between them; see `multiregion/README.md` |
 | `scenarios_delete_fault.py` | #1295: a graceful stop ends clean although a drained grid's BeforeDelete throws (P2-SAV-FAULT, and -RED with the guard off); SE-1491: the same for a stale collision filter refresh the close leaves (P2-SAV-FILTER, -RED); SE-1964: the same for a fault in BeforeDelete's MyEntities.Remove on a grid with a gyro (P2-SAV-REMOVE, -RED) |
 | `scenarios_grid_delete.py` | #1334: the leftover-ship sweep (`Tools/leftover-ship-sweep.py`, `POST /cluster/grid-delete`) removes unpiloted grids on their node, and a partition it empties is reaped, as is one a plain close empties (P2-GRID-DELETE, SE-2039) |
-| `hangar_dupe_scenario.py` | SE-2039: a ship stored in the Hangar stays out of the world. A player stores one by id from elsewhere on the node (its partition empties), one while seated in it and one standing beside it; the client leaves, node-1 drains to node-2, the client rejoins and every offline row is woken; each ship must be in the Hangar once and nowhere in the world (P2-HANGAR-DUPE, standalone: `python Test/hangar_dupe_scenario.py HANGAR_REPO`; red on a build without the fix) |
+| `hangar_dupe_scenario.py` | SE-2039: a ship stored in the Hangar stays out of the world. A player stores one by id from elsewhere on the node (its unit ends), one while seated in it, one standing beside it and one just before dying; the client leaves, node-1 drains to node-2, the client rejoins and every offline row is woken; each ship must be in the Hangar once and nowhere in the world (P2-HANGAR-DUPE, standalone: `python Test/hangar_dupe_scenario.py HANGAR_REPO`; red on a build without the fix) |
 | `scenarios_voxel_catchup.py` | SE-1946: a fresh node replays a voxel journal of large range entries (40 passes over 27 cubes of a 128^3 asteroid) in frames under 100 ms, dormant and awake, and ends identical to the WA, which ends identical to node-1's last writes (SE-1950); the frames and the `voxel_journal catch_up` line are recorded (P2-VOX-CATCHUP). Before SE-1946 the replay was 64 entries per 250 ms, 160-630 ms frames |
 | `scenarios_voxel_fence.py` | On node loss, the new owner waits for the last pending voxel edit before loading a unit (P2-VOX-RECOVERY) |
 | `scenarios_voxel_regions.py` | SE-2534: a client running OctahedronMod's `VoxelRegions` (as a Pulsar client mod) gets the Earth planet without content and only the edited 16^3 regions within `voxelRegions.range` (200 m here). A vanilla client gets the full planet; the mod client fetches the regions of node-1's pit and of a later cut, fetches nothing again after a handover to node-2, restores the regions to the generated terrain 1.5 km up, and after a reconnect takes them all from its disk cache with 0 fetched |

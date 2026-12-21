@@ -26,7 +26,8 @@ import threading
 import time
 
 from cluster import ClusterError, wait_until
-from scenarios_core import _move_unit, _lines
+from scenarios_core import _move_unit, _lines, _put_client_on, _owners
+from scenarios_saves import save_region, recovered_on
 
 import base64
 import urllib.request
@@ -34,7 +35,7 @@ import urllib.request
 import netem
 import remote as multiregion
 from clients import REMOTE_PASSWORD, REMOTE_USER
-from ownership import copies as entity_copies, discard_vs_thaw, live_owners
+from ownership import sim_overlap
 from rigconfig import load
 
 REGION_NODES = ("node-2", "node-3")
@@ -104,7 +105,7 @@ def p2_region_link_loss(bench) -> None:
     for client_id in (1, 2):
         where = wait_until(lambda: character_place(client_id), 120, f"client {client_id}'s character owner")
         if where[0] != "node-2":
-            _move_unit(bench, where[1], "node-2", timeout=300)
+            _put_client_on(bench, client_id, "node-2", timeout=300)
             wait_until(lambda: (character_place(client_id) or ("",))[0] == "node-2" or None, 300,
                        f"client {client_id}'s character on node-2")
     bench.quiesce(timeout=120)
@@ -118,6 +119,7 @@ def p2_region_link_loss(bench) -> None:
         wait_until(lambda: place(grid), 120, f"the probe on {node}")
         return grid
 
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
     probes = {name: spawn(name, x) for name, x in (("node-1", 820000), ("node-2", 700000), ("node-3", 760000))}
     bench.quiesce(timeout=120)
 
@@ -137,12 +139,11 @@ def p2_region_link_loss(bench) -> None:
         return {row.get("node", row.get("Node")): str(row.get("state", row.get("State"))) for row in rows}
 
     def handovers() -> int:
-        # Region moves don't count: once balancing resumes, the region tier may move a unit without players to the
-        # region its owners play from (SE-2195 §6.2), such as node-3's partition 2. The cut did not start that one.
-        moved = int(regions().get("regionMoves") or 0)
-        return len(bench.cluster.get("/registry/handovers/history") or []) - moved
+        return len(_lines(bench, "gateway", r"Unit placement: unit \d+ granted to "))
 
-    expired = lambda: len(_lines(bench, "gateway", r"lease expired partition="))  # noqa: E731
+    expired = lambda: len(
+        _lines(bench, "gateway", r"Declaring node-\S+ epoch \d+ dead")
+    )  # noqa: E731
     before = owners()
     if not all(before.values()):
         # SE-2199: place() folds a stale node section, no row and two rows into None. Say which, with the Gateway's
@@ -150,12 +151,30 @@ def p2_region_link_loss(bench) -> None:
         # that failed or ran slow (NodeCallTimeout is 10 s).
         started = time.time()
         snapshot = bench.diag("entities")
-        bench.record("probes-unplaced-before", {
-            "diagSeconds": round(time.time() - started, 2),
-            "nodes": [{k: node.get(k) for k in ("nodeId", "state", "stale", "sectionError", "lastHeartbeatAgeMs")}
-                      for node in snapshot.get("nodes", [])],
-            "rows": {name: entity_copies(snapshot, grid) for name, grid in probes.items()},
-            "ownersAgain": owners()})
+        bench.record(
+            "probes-unplaced-before",
+            {
+                "diagSeconds": round(time.time() - started, 2),
+                "nodes": [
+                    {
+                        k: node.get(k)
+                        for k in (
+                            "nodeId",
+                            "state",
+                            "stale",
+                            "sectionError",
+                            "lastHeartbeatAgeMs",
+                        )
+                    }
+                    for node in snapshot.get("nodes", [])
+                ],
+                "rows": {
+                    name: bench.entity_owner(snapshot, grid)
+                    for name, grid in probes.items()
+                },
+                "ownersAgain": owners(),
+            },
+        )
     bench.check("every probe has one owner before the cuts", all(before.values()), json.dumps(before))
     bench.assert_move_probe(1, "client 1 before the cuts")
     bench.assert_move_probe(2, "client 2 before the cuts")
@@ -251,73 +270,58 @@ def p2_region_link_loss(bench) -> None:
         except ClusterError as error:
             answers["error"] = str(error)
 
-    worker = threading.Thread(target=hand)
+    worker = threading.Thread(target=hand, daemon=True)
     worker.start()
-    time.sleep(0.3)
+    wait_until(
+        lambda: any(
+            r["Unit"] == partition and r["Grant"] == "node-2" for r in _owners(bench)
+        ),
+        60,
+        "a pending cross-region grant",
+        interval=0.05,
+    )
     cut(True)
     try:
         time.sleep(20)
     finally:
         cut(False)
-    # SE-2235: a body still in flight lands when the link returns, so a snapshot at the end cannot see a second copy
-    # that lived for 0.3 s. Ownership is polled from the return until 40 s after it, and the logs are checked below.
-    # Only live copies count as two owners: a target that holds a frozen, never-committed import copy until the
-    # abort discards it owns nothing yet. Those frozen doubles are kept as evidence (test_ownership.py proves the
-    # check still fails on two live copies).
-    returned, polls, doubled, frozen_doubles = time.time(), 0, [], []
-    while time.time() - returned < 40 or worker.is_alive():
-        seen = entity_copies(bench.diag("entities"), big)
-        polls += 1
-        live = live_owners(seen)
-        if len(live) > 1:
-            doubled.append({"atS": round(time.time() - returned, 2), "places": live})
-        elif len(seen) > 1:
-            frozen_doubles.append({"atS": round(time.time() - returned, 2), "copies": seen})
-        if time.time() - returned > 320:
-            break
-        time.sleep(0.1)
-    worker.join(1)
-    wait_until(lambda: link().get("state") == "up" or None, 60, "the window to close after the handover cut")
-    time.sleep(10)
-    big_places = bench.entity_owner(bench.diag("entities"), big)
-    # The precise form: the target never imports a transfer whose source the Gateway thawed.
-    thawed = {line.split("transferId=")[1].split()[0]
-              for line in _lines(bench, "gateway", rf"partition={partition} state=source-thawed")}
-    imported = sorted({transfer for transfer in thawed
-                       if _lines(bench, "node-2", rf"handover_phase transferId={transfer} .*phase=import_activate")})
-    # How long the frozen double was seen (poll every ~0.1 s plus a /diag round trip), and, per aborted transfer,
-    # the target's discard against the source's thaw: the discard must come first, unless it was a no-op (the
-    # prepare-import never reached the target, which the Gateway fenced before the thaw).
-    frozen_span = (round(frozen_doubles[-1]["atS"] - frozen_doubles[0]["atS"], 2) if frozen_doubles else None)
-    phase = rf"handover_phase transferId=\S+ partition={partition} .*phase="
-    order = discard_vs_thaw(_lines(bench, "node-2", phase + "discard"), _lines(bench, "node-1", phase + "thaw"))
-    bench.record("handover-cut", {"answers": answers, "places": big_places, "polls": polls, "doubled": doubled,
-                                  "frozenDoubles": frozen_doubles, "frozenDoubleSeenS": frozen_span,
-                                  "frozenDoublePolls": len(frozen_doubles), "discardVsThaw": order,
-                                  "thawedTransfers": sorted(thawed), "importedAfterThaw": imported})
-    bench.check("cut during a cross-region handover: the grid has exactly one owner afterwards", len(big_places) == 1,
-                json.dumps(big_places))
-    bench.check("cut during a cross-region handover: never two live owners while the link returned"
-                f" ({polls} polls over 40 s)", not doubled, json.dumps(doubled)[:400])
-    bench.check("cut during a cross-region handover: every aborted import was discarded before the source thawed",
-                all(row["discardBeforeThawMs"] >= 0 or row["noop"] for row in order), json.dumps(order))
-    bench.check("cut during a cross-region handover: the target imported no transfer whose source was thawed",
-                not imported, json.dumps(imported))
+    worker.join(320)
+    wait_until(
+        lambda: link().get("state") == "up",
+        60,
+        "the window to close after the handover cut",
+    )
+    histories = {
+        name: bench.node_units(name).get(partition, {}).get("history") or []
+        for name in ("node-1", "node-2")
+    }
+    overlap = sim_overlap(histories, 0)
+    big_places = bench.entity_owner(bench.diag("nodes"), big)
+    bench.record(
+        "handover-cut",
+        {
+            "answers": answers,
+            "places": big_places,
+            "histories": histories,
+            "overlap": overlap,
+        },
+    )
+    bench.check(
+        "the cut flip settled on a single simulator",
+        bool(answers.get("ok")) and big_places == [("node-2", partition)],
+        str(answers),
+    )
+    bench.check(
+        "both nodes recorded the unit's role changes",
+        all(any(e["role"] == "sim" for e in h) for h in histories.values()),
+        str(histories)[:400],
+    )
+    bench.check("the two simulations never overlapped", overlap is None, str(overlap))
 
     # 4. Long cut, past the window. The region's partitions need a copy of their newest save on the main host first.
     time.sleep(35)
     region_partitions = {name: place(probes[name])[1] for name in REGION_NODES}
-    for name, region_partition in region_partitions.items():
-        bench.cluster.node(name, f"/save-capture?partition={region_partition}", method="POST")
-
-    def main_copy(region_partition):
-        newest = bench.cluster.get(f"/registry/saves/newest?partition={region_partition}")
-        holders = set((newest or {}).get("LocationHolders", {}).values())
-        return newest if holders & {"node-1", "wa-1"} else None
-
-    copies = {p: wait_until(lambda p=p: main_copy(p), 180, f"a main-host copy of partition {p}")
-              for p in region_partitions.values()}
-    bench.record("main-copies", {p: c.get("LocationHolders") for p, c in copies.items()})
+    save_region(bench, region_partitions)
     started = time.time()
     cut(True)
     left: dict = {}
@@ -326,9 +330,11 @@ def p2_region_link_loss(bench) -> None:
     try:
         wait_until(lambda: link().get("state") == "lost" or None, 30 + hold + 60, "the window to run out")
         timings["long.lostAfterS"] = round(time.time() - started, 1)
-        recovered = wait_until(lambda: (lambda o: o if all(o.get(n) and o[n][0] == "node-1" for n in REGION_NODES)
-                                        else None)({n: place(probes[n]) for n in REGION_NODES}), 240,
-                               "node-1 to recover the region probes")
+        recovered = wait_until(
+            lambda: recovered_on(bench, region_partitions, "node-1"),
+            240,
+            "node-1 to recover the region probes",
+        )
         timings["long.recoveredAfterS"] = round(time.time() - started, 1)
         states = registry_states()
         watcher.join(320)

@@ -77,6 +77,7 @@ from datetime import datetime, timezone
 
 import bench as bench_module
 from cluster import wait_until
+from ownership import sim_overlap
 
 N1, N2 = "node-1", "node-2"
 CASES = [
@@ -312,27 +313,6 @@ class Case:
         later = self.runs_on(owner, resumed)
         self.check("simulated again", later > resumed, f"{resumed} -> {later}")
         self.bench.record(f"{self.name}-histories", histories)
-
-
-def sim_overlap(histories: dict, since_ms: int):
-    """The first moment two nodes were both in role sim, from each node's role changes; None when there is none."""
-    intervals = {}
-    for name, history in histories.items():
-        spans, start = [], None
-        for entry in history:
-            if entry["role"] == "sim" and start is None:
-                start = entry["wallMs"]
-            elif entry["role"] != "sim" and start is not None:
-                spans.append((start, entry["wallMs"]))
-                start = None
-        if start is not None:
-            spans.append((start, 1 << 62))
-        intervals[name] = [(a, b) for a, b in spans if b > since_ms]
-    for a0, a1 in intervals[N1]:
-        for b0, b1 in intervals[N2]:
-            if max(a0, b0) < min(a1, b1):
-                return {"node-1": [a0, a1], "node-2": [b0, b1]}
-    return None
 
 
 def flips(bench, name: str) -> dict:

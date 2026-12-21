@@ -20,29 +20,14 @@ from scenarios_contracts import (
     _node_line,
     _restart,
 )
-from scenarios_recovery import RECOVERY_TIMEOUT, _nodes
+from scenarios_core import _nodes
+from scenarios_recovery import RECOVERY_TIMEOUT
+from scenarios_saves import capture_units
 from scenarios_wa_ops import _require
 
 
 def _capture(bench, origin, unit):
-    """Waits for two new auto-saves of the unit `origin` simulates. Units save on their own every
-    unit.saveSeconds when they changed, or once their last save is unit.saveMaxSeconds old, so the
-    scenario sets both low. The first new save may have been taken before the call; the second
-    one holds what the unit had by then."""
-
-    def stamp():
-        return (
-            bench.cluster.get(f"/registry/unit-copies/stamp?unit={unit}").get("stamp")
-            or 0
-        )
-
-    for _ in range(2):
-        before = stamp()
-        wait_until(
-            lambda: stamp() > before,
-            RECOVERY_TIMEOUT,
-            f"a new save of unit {unit} from {origin}",
-        )
+    capture_units(bench, origin, [unit], RECOVERY_TIMEOUT)
 
 
 def _intent(folder, contract):

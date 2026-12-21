@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from bench import HOST, cli, survival_template  # noqa: E402
+from bench import HOST, cli  # noqa: E402
 from cluster import CRASH_ENV, ClusterError, wait_until  # noqa: E402
 
 #: The packaged Gateway: its self-test runs from the package, like the release build's own check.
@@ -500,22 +500,6 @@ def _wait_arrival(bench, partition: int, target: str, timeout: float = 180) -> N
                timeout, f"unit {partition} to arrive on {target}")
 
 
-def _gate_residuals(bench, node: str, partition: int) -> int | None:
-    """The §6.10 gate's own output: the LAST 'handover state verified' line the target node wrote
-    for this partition. None means the gate never ran - which is itself a failure, asserted by the
-    caller: 'no abort' must never pass for 'verified'."""
-    log = bench.cluster.config.root / f"{node}.log"
-    if not log.exists():
-        return None
-    hits = [line for line in log.read_text(errors="replace").splitlines()
-            if "handover state verified" in line and f"partition={partition} " in line]
-    if not hits:
-        return None
-    import re
-    match = re.search(r"residuals=(\d+)", hits[-1])
-    return int(match.group(1)) if match else None
-
-
 def p3_inf_01(bench) -> None:
     """P3-INF-01 - run-root hygiene: a stopped run root with its node data restarts warm by default,
     a registry left WITHOUT node data is refused BEFORE any node starts, teardown from inside a
@@ -665,11 +649,10 @@ def p3_rec_01(bench) -> None:
     bench.quiesce()
     spawned = bench.cluster.node("node-2", "/trash-test-spawn?x=700000&y=0&z=0&blocks=4", "POST")
     grid = spawned["grid"]
-    _wait_partition(bench, "node-2", grid)
-    # The fenced node discards WITHOUT saving (Orchestration §4.5 step 3) - recovery replays the
-    # last durable state, so the probe must be saved first or there is nothing to recover
-    # (bounded rollback would correctly erase it).
-    bench.cluster.trigger("save", wait=True)
+    from scenarios_saves import capture_units
+
+    unit = _wait_partition(bench, "node-2", grid)
+    capture_units(bench, "node-2", [unit])
 
     bench.cluster.post("/debug/reject-node?slot=node-2&mode=on")
     wait_until(lambda: True if process.poll() is not None else None, 180,
@@ -678,19 +661,21 @@ def p3_rec_01(bench) -> None:
                 process.poll() is not None, f"exit={process.poll()}")
     bench.cluster.post("/debug/reject-node?slot=node-2&mode=off")
 
-    # §9.1 step 4: a partition with no player anywhere near it is concealment-eligible, so
-    # recovery returns it to Unowned for on-demand reload rather than loading it on a peer.
-    # The observable contract is REGISTRY ownership: nothing stays owned by the dead node.
-    def released():
-        rows = [row for row in bench.cluster.get("/registry/partitions")
-                if row.get("Node") == "node-2"]
-        return True if not rows else None
+    from scenarios_core import _owners
 
-    wait_until(released, 240, "the registry to release the fenced node's partitions")
-    report = bench.cluster.get("/registry/partitions")
-    bench.record("partitions-after-fence", report)
-    bench.check("no partition stays owned by the fenced node",
-                all(row.get("Node") != "node-2" for row in report), str(report)[:200])
+    def released():
+        rows = _owners(bench)
+        return rows if not any(row["Node"] == "node-2" for row in rows) else None
+
+    report = wait_until(
+        released, 240, "the Registry to release the fenced node's units"
+    )
+    bench.record("units-after-fence", report)
+    bench.check(
+        "the saved probe survived fencing and no unit stayed on the fenced node",
+        any(row["Unit"] == unit and (row["Offline"] or row["Node"]) for row in report),
+        str(report)[:300],
+    )
     bench.standing_audits(bench.quiesce(), "after the fence recovery")
     bench.exercised(legs="rejected-at-boot, fenced-mid-run", conflictLines=conflicts)
 
@@ -705,12 +690,9 @@ def t0266_hvk_01(bench) -> None:
     from scenarios_core import _lines, _wait_line
     from scenarios_saves import START_BEACON
     bench.start_cluster(nodes=["node-1", "wa-1"])
-    def hosted() -> bool:
-        report = bench.cluster.node("node-1", "/partitions")
-        return any(START_BEACON == int(m["id"] if isinstance(m, dict) else m)
-                   for p in (report if isinstance(report, list) else report.get("partitions", []))
-                   for m in (p.get("members") or p.get("entities") or []))
-    wait_until(hosted, 120, "node-1 hosts the Start Beacon")
+    from scenarios_core import _move_unit
+
+    _move_unit(bench, START_BEACON, "node-1")
     answer = bench.cluster.node("node-1", f"/test-havok-release?entity={START_BEACON}", method="POST")
     bench.record("havok-release", answer)
     bench.check("the route dropped the body's native references", (answer or {}).get("refsDropped", 0) >= 1,
@@ -725,7 +707,7 @@ def t0266_hvk_01(bench) -> None:
     alive = process is not None and process.poll() is None
     bench.check("node-1 survived the close", alive, f"exit={None if process is None else process.poll()}")
     if alive:
-        after = bench.cluster.node("node-1", "/partitions")
+        after = bench.cluster.node("node-1", "/units")
         bench.check("node-1 still serves control routes", isinstance(after, (list, dict)), json.dumps(after)[:200])
     crash = _lines(bench, "node-1", r"SIGSEGV|HkEntity\.Dispose|Segmentation fault")
     bench.check("no native crash signature in node-1's logs", not crash, "; ".join(crash)[-300:])
@@ -819,7 +801,6 @@ def _procedural_template(bench) -> Path:
     """Cluster-Simple with the live world's procedural asteroids (w33: ProceduralDensity 0.35, seed 0).
     The packaged world has none, so a harness on it never generates or unloads one - and the second
     T-0266 crash was a procedural asteroid deleted in a mass unload."""
-    import re
     import shutil
     source = Path(HOST.package / "examples/Cluster-Simple")
     target = bench.run_root.parent / f"{bench.run_root.name}-templates" / f"{source.name}-procedural"

@@ -49,6 +49,7 @@ from scenarios_blocks import _identity
 from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _move_unit, _lines, _nodes, _partitions
 from scenarios_ext import _wait_arrival, _wait_partition
 from scenarios_recovery import RECOVERY_TIMEOUT
+from scenarios_saves import capture_units, wait_served
 from scenarios_wa_ops import _poll, _require, _try, _wa_failover
 
 REGULAR = ("node-1", "node-2")
@@ -125,6 +126,7 @@ class _Ledger:
 
 
 def _block_grid(bench, ledger: _Ledger, owner: int, x: float, node: str = "node-1", anyone: bool = False) -> tuple[int, int, int]:
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
     spawned = ledger.node(node, f"/contract-test-block?owner={owner}&x={x}&y=0&z=0&anyone={int(anyone)}", "POST")
     bench.record(f"contract-block-{x:.0f}", spawned)
     grid, block = int(spawned["grid"]), int(spawned["block"])
@@ -142,19 +144,11 @@ def _hand_over(bench, partition: int, target: str, client: int | None = None) ->
     _wait_arrival(bench, partition, target)
 
 
-def _restart(bench, node: str, partition: int) -> None:
-    """SIGKILL and restart a regular node, and wait until the block's partition is served again."""
-    generation = next((int(row.get("Generation") or 0) for row in bench.cluster.get("/registry/partitions")
-                       if int(row["Partition"]) == partition), 0)
-    bench.cluster.restart_node(node)
-    bench.cluster.wait_node_log(node, "Game ready", RECOVERY_TIMEOUT)
-
-    def served():
-        _try(lambda: bench.cluster.post("/registry/leases/expire"))
-        rows = {int(row["Partition"]): row for row in bench.cluster.get("/registry/partitions")}
-        row = rows.get(partition) or {}
-        return row.get("Node") if row.get("Node") and int(row.get("Generation") or 0) > generation else None
-    wait_until(served, RECOVERY_TIMEOUT, f"partition {partition} served again after the restart of {node}")
+def _restart(bench, node: str, unit: int, fresh: bool = False) -> None:
+    """Restart a regular node, then wait for the unit to be simulated again."""
+    bench.cluster.restart_node(node, fresh=fresh)
+    bench.cluster.wait_ready(nodes=[node], serving=True, timeout=RECOVERY_TIMEOUT)
+    wait_served(bench, unit, RECOVERY_TIMEOUT)
 
 
 def p3_con_ledger(bench) -> None:
@@ -218,8 +212,7 @@ def p3_con_ledger(bench) -> None:
         ledger.accept("node-2", restarted, acceptor, block)
         expect("accepted on node-2", 0, -COLLATERAL)
         ledger.wait_listed("restart: the contract accepted on node-2 is listed everywhere", restarted, acceptor, True)
-        bench.cluster.node("node-2", f"/save-capture?partition={partition}", "POST")
-        time.sleep(5)
+        capture_units(bench, "node-2", [partition])
         _restart(bench, "node-2", partition)
         ledger.wait_listed("restart: after node-2's restart every node still lists the contract", restarted, acceptor, True)
         answer = ledger.node("node-1", f"/contract-test-abandon?contract={restarted}&identity={acceptor}", "POST")
@@ -408,8 +401,7 @@ def p3_con_rollback(bench) -> None:
         copy = ledger.node("node-1", f"/contract-test-offer-copy?contract={contract}")["offer"]
 
         # -- S0 holds the offer in the block's entry; the acceptance comes after it, and node-1 dies before the next save --
-        ledger.node("node-1", f"/save-capture?partition={partition}", "POST")
-        time.sleep(5)
+        capture_units(bench, "node-1", [partition])
         ledger.accept("node-1", contract, acceptor, block)
         expect("accepted", 0, -COLLATERAL)
         ledger.wait_listed("accept: every node and the World Authority list the contract", contract, acceptor, True)

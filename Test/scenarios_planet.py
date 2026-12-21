@@ -1024,7 +1024,11 @@ def _asteroid_and_rebuild(bench, storage: str, size: int, journal: dict) -> None
         return {key: rows[-1].get(key) for key in ("BaseVersion", "TailSequence", "SizeBytes", "Checksum", "Location")} if rows else None
 
     newest_before = newest(bases_before)
-    shutdown = _graceful_shutdown(bench, "voxel-rebuild")
+    manifest = {
+        row["Unit"] for row in bench.cluster.get("/registry/unit-copies/index")["Units"]
+    }
+    _require(bench, "the voxel test includes durable units", bool(manifest))
+    _graceful_shutdown(bench, "voxel-rebuild")
     _wait_exited(bench, ["node-1", "node-2", wa, "gateway"], "the voxel rebuild wipe")
     bench.kill_client(CLIENT_ID)
     bench.kill_client(CLIENT2_ID)
@@ -1109,23 +1113,18 @@ def _asteroid_and_rebuild(bench, storage: str, size: int, journal: dict) -> None
     _require(bench, "the World Authority re-materialized the asteroid from the rebuilt voxel base catalog",
              _lines(bench, wa, r"voxel_catalog asteroid_installed=true"))
 
-    # The rebuilt partition catalog recovers on the same run: every manifest partition comes back owned,
-    # proving the voxel catalog rides the ordinary rebuild flow. Owned-or-retired per manifest partition and
-    # nothing recoverable left unowned - not an owned-row COUNT equal to the manifest: a post-restart
-    # co-location merge retires a manifest partition (its content lives on in the output).
-    manifest = sorted({row["Partition"] for row in shutdown["LastShutdown"].get("Manifest") or []})
-    owners = []
+    def recovered():
+        index = bench.cluster.get("/registry/unit-copies/index")
+        return manifest <= {row["Unit"] for row in index["Units"]} | set(
+            map(int, index["Ended"])
+        )
 
-    def owned():
-        nonlocal owners
-        owners = _try(lambda: bench.cluster.get("/registry/partitions"), []) or []
-        dangling = [r for r in owners if (r.get("Node") is None or r.get("Recovering") is True) and r.get("Retired") is False]
-        return not dangling and all(any(r["Partition"] == p and ((r.get("Node") is not None and r.get("Recovering") is False)
-                                                                  or r.get("Retired") is True) for r in owners)
-                                    for p in manifest)
-
-    _require(bench, "the rebuilt cluster recovered every partition alongside the voxel catalog",
-             _poll(owned, RECOVERY_TIMEOUT), json.dumps(owners))
+    _require(
+        bench,
+        "the cluster rebuilt the unit index alongside the voxel catalog",
+        _poll(recovered, RECOVERY_TIMEOUT),
+        json.dumps(sorted(manifest)),
+    )
     bench.record("p2-rebuild-voxel-catalog", {"compaction": compact, "tail": registered_tail, "basesBefore": bases_before,
                                               "basesAfter": bases_after, "journalsAfter": journals_after,
                                               "rebuilt": summary, "regionHash": rebuild_hash,

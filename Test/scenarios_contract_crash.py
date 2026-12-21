@@ -7,8 +7,8 @@
   the answer to its reward leg arrives: the reward applied at the World Authority, the collateral leg did not. The
   replayed transition sends the reward under the same operation id, so it is paid once. Both: the acceptor gets reward
   and collateral exactly once. Red before SE-2334: the first is never paid.
-* ``P3-CON-COURIER-ROLLBACK`` - SE-1923, one headless client. The player accepts a courier while the origin's partition
-  writer is held, so the newest save of the player is from before the grant, and the origin is killed. The recovered
+* ``P3-CON-COURIER-ROLLBACK`` - SE-1923, one headless client. The player accepts a courier while periodic unit saves
+  are paused, so the newest save of the player is from before the grant, and the origin is killed. The recovered
   character gets the package back. A second recovery, from a save taken after that, finds the package in the save and
   adds none. The player then delivers it once and is paid once. Red before SE-1923: the recovered character has no
   package.
@@ -40,7 +40,8 @@ from scenarios_contracts import (
 )
 from scenarios_core import _lines
 from scenarios_recovery import RECOVERY_TIMEOUT
-from scenarios_saves import _newest
+from scenarios import _all_partitions
+from scenarios_saves import unit_stamp
 from scenarios_wa_ops import _poll, _require, _try
 
 
@@ -80,11 +81,7 @@ def p3_con_settle_crash(bench) -> None:
 
     def crash(label: str, contract: int, subsystem: str) -> None:
         """Finish on the block's node, which dies as the World Authority's first answer of `subsystem` arrives."""
-        node = next(
-            row["Node"]
-            for row in bench.cluster.get("/registry/partitions")
-            if int(row["Partition"]) == partition
-        )
+        node = _all_partitions(bench)[partition]
         # the restart serves the block's partition from this save
         _capture(bench, node, partition)
         ledger.node(
@@ -248,10 +245,10 @@ def p3_con_courier_rollback(bench) -> None:
         )
         for part in {partition, sp, ep}:
             _capture(bench, origin, part)
-        baseline = _newest(bench, partition)["SaveId"]
+        baseline = unit_stamp(bench, partition)
 
-        # -- accepted while the origin's partition writer is held: the newest player save predates the grant --
-        ledger.node(origin, "/save-test?writeDelayMs=60000", "POST")
+        # -- accepted while periodic unit saves are paused: the newest player save predates the grant --
+        bench.cluster.handover_config({"unit.saveSeconds": "0"})
         queued = rpc(origin, "queue-accept", start)
         _require(
             bench,
@@ -291,7 +288,7 @@ def p3_con_courier_rollback(bench) -> None:
         _require(
             bench,
             "the player's newest save still predates the acceptance",
-            _newest(bench, partition)["SaveId"] == baseline,
+            unit_stamp(bench, partition) == baseline,
         )
         bench.record(
             "before-crash",
@@ -299,6 +296,7 @@ def p3_con_courier_rollback(bench) -> None:
         )
 
         _restart(bench, origin, partition)
+        bench.cluster.handover_config({"unit.saveSeconds": None})
         serving, after = reattach("courier-recovered")
         checkpoint = f"{partition}/{baseline['Generation']}/{baseline['Sequence']}"
         read = _lines(bench, serving, rf"recovery read save {checkpoint}([^0-9]|$)")
@@ -424,11 +422,7 @@ def p3_con_settle_async_crash(bench) -> None:
         ledger.wait_listed(
             "accept: every node lists the contract", contract, acceptor, True
         )
-        node = next(
-            row["Node"]
-            for row in bench.cluster.get("/registry/partitions")
-            if int(row["Partition"]) == partition
-        )
+        node = _all_partitions(bench)[partition]
         _capture(bench, node, partition)
         ledger.node(node, "/test-hold-settle-transition?ms=12000", "POST")
         ledger.node(

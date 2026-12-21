@@ -31,8 +31,9 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from cluster import ClusterError
-from scenarios_core import _lines
+from cluster import ClusterError, wait_until
+from scenarios_core import _lines, _owners, _character_rows, _enter_nearest_cockpit
+from scenarios_saves import capture_units, unit_stamp
 
 CLIENT_ID = 76561199500009001
 REMOTE_PORT = 24158 + 43   # the bench maps it onto the host's Remote API port range
@@ -117,45 +118,24 @@ def _try(function, default=None):
 
 
 def wait_for_offsite_copy(bench, doomed: str, timeout: float = 180) -> dict:
-    """Wait until every partition ``doomed`` owns has a catalogued save held by some OTHER node.
+    """The Registry has a save of the player's carrier, or of its body alone, before the owning node dies."""
 
-    Killing a node whose partitions exist in no second copy does not test whether player settings
-    survive the loss: the content is simply gone. The registry agrees - its recovery readiness
-    reports a single-copy partition as the risk ``partitionSingleCopy``, not as a promise - and the
-    recovery path then drops the partition in a way nothing recovers from (T-0198).
+    def saved():
+        state = bench.cluster.get("/registry/character-units")
+        player = state["rows"].get(str(CLIENT_ID), {})
+        if player.get("Node") != doomed or player.get("Dead"):
+            return None
+        if player.get("Carrier"):
+            return player
+        return player if any(r["Client"] == CLIENT_ID for r in state["saves"]) else None
 
-    Saves reach a fresh node on the 1 Hz replication sweep, so a node started moments before the
-    kill may hold nothing at all yet. sirius, 2026-09-20, same package, four runs: in .4 node-2
-    pulled save 3/2/2 at 00:24:16.115, 15 s before node-1's lease expired, and recovery claimed
-    partition 3 one second after it - PASS. In .2 and .3 node-2 pulled nothing before node-1 was
-    gone, partition 3 was stranded unowned for the rest of the run, and the client could never be
-    routed again - FAIL. The scenario was deciding a coin toss, not the code under test.
-    """
-    deadline = time.time() + timeout
-    seen: dict = {}
-    while True:
-        owned = [row["Partition"] for row in bench.cluster.get("/registry/partitions")
-                 if row.get("Node") == doomed and not row.get("Retired")]
-        seen = {}
-        # GET /registry/saves TAKES NO QUERY. DirectGateway hands it to GatewayRegistry.Saves(),
-        # which returns the whole catalogue, so the ?partition= this used to pass read as a filter
-        # and was not one: seen[partition] held the holders of EVERY save and the gate below passed
-        # as soon as any save anywhere had an off-node holder. The partition-3 coin toss this
-        # function exists to remove was still being tossed (T-0204). Filter here, like every other
-        # caller of this route does.
-        catalogue = bench.cluster.get("/registry/saves")
-        for partition in owned:
-            seen[partition] = sorted({holder for row in catalogue
-                                      if row["SaveId"]["Partition"] == partition
-                                      and not row.get("PendingDelete")
-                                      for holder in (row.get("LocationHolders") or {}).values()})
-        # `owned` empty means the node has already let go of everything, which is equally safe.
-        if all(set(holders) - {doomed} for holders in seen.values()):
-            return seen
-        if time.time() >= deadline:
-            raise ClusterError(f"no copy of {doomed}'s partitions on another node within "
-                               f"{timeout:.0f}s: {json.dumps(seen)}")
-        time.sleep(1)
+    player = wait_until(
+        saved, timeout, f"{doomed} to report the player and its body or carrier"
+    )
+    if unit := player.get("Carrier"):
+        capture_units(bench, doomed, [unit], timeout)
+        return {"unit": unit, "stamp": unit_stamp(bench, unit)}
+    return {"body": player["Character"]}
 
 
 def p3_plr_01(bench) -> None:
@@ -202,7 +182,7 @@ def p3_plr_01(bench) -> None:
         bench.cluster.wait_ready(nodes=["node-2"])
         record["copiesBeforeKill"] = {"node-1": wait_for_offsite_copy(bench, "node-1")}
         bench.cluster.kill(slot="node-1")
-        time.sleep(RECOVERY_SECONDS)   # the gateway recovers node-1's partitions onto node-2
+        time.sleep(RECOVERY_SECONDS)
         settings_when_back(api)
         bench.ensure_gameplay_focus(CLIENT_ID)
         moved = api.get_player_settings()
@@ -237,65 +217,8 @@ def p3_plr_01(bench) -> None:
 
 
 def p3_plr_02(bench) -> None:
-    """T-0197: a client that reconnects while its partition is still recovering must be HELD, not
-    refused for good.
-
-    P3-PLR-01 cannot see this. Both of its legs sleep ``RECOVERY_SECONDS`` between killing the node
-    and bringing the client back, so the client always arrives after the gateway can route it again.
-
-    THE FIRST TWO VERSIONS OF THIS SCENARIO RACED, AND LOST BOTH WAYS. They killed node-1 under the
-    client and reconnected into the recovery window, which is real but far too small to aim at:
-    bench recovery measured 241 ms, while the gateway only learns the client's node link is gone
-    ~14 s after the kill. Reconnect before that notice and the single-flight guard refuses the
-    second join outright ("Refused second join for identity N ...: single-flight"), which is a
-    duplicate-session refusal and says nothing about T-0197; wait for the notice and the partition
-    has been back on node-2 for ~14 s, so there is nothing to hold. No sleep value sits inside a
-    window that is negative.
-
-    SO THIS VERSION DOES NOT RACE. It removes every node that could recover the partition, which
-    makes the busy state LAST until the scenario itself ends it:
-
-        client joins on node-1, node-2 takes an offsite copy of node-1's partition
-          -> BOTH regular nodes are killed; the partition is now unowned with no node to re-home to
-          -> the client reconnects: its live placement still names that partition, so
-             ResolveClientRoute throws RegistryBusyException and the gateway HOLDS the join
-          -> node-2 is restarted; it still holds the copy, claims the recovery, and loads it
-          -> the held join is answered and the character spawns
-
-    Three code facts make that deterministic rather than lucky, and each is asserted below:
-
-    * The placement survives the node's death. ``_state.ClientPartitions`` is only dropped for a
-      RETIRED partition (GatewayRegistry.ResolveClientRoute); a killed owner re-homes the partition
-      and keeps the row, so the join takes the holdable live-placement path rather than the
-      ``CharacterHomes`` fallback, where a Busy answer is deliberately swallowed into the default
-      backend and no hold is possible.
-    * An unowned partition throws ``RegistryBusyException`` ("unowned and being re-homed"), which is
-      what ``OnConnectionRequest`` catches and turns into ``HoldJoin``.
-    * The hold has FIVE MINUTES of room. ``ReapUnrecoverable`` reports a partition stranded - a
-      TERMINAL ``RegistryConflictException``, not a hold - once it has been unowned for
-      ``UnownedReapGrace`` (5 min) with no reachable save holder, and with both nodes dead this one
-      qualifies. Restarting node-2 takes far less than that, and the scenario fails on the stranded
-      line if it ever does not, rather than reporting the timeout as a broken hold.
-
-    THE HOLD MUST OUTLIVE A NODE START, so the scenario raises ``CLUSTER_JOIN_HOLD`` from its
-    20 s default. It defers to an externally set value because ``_gateway_env`` spreads
-    ``config.gateway_env`` AFTER ``os.environ`` - hard-coding it here would silently override the
-    red arm.
-
-    THE RED ARM NEEDS NO BUILD. ``CLUSTER_JOIN_HOLD=0`` disables holding in the gateway itself -
-    ``HoldJoin`` then logs "Rejected client N: <reason> (holding disabled)" and refuses exactly as
-    the pre-fix code did - so the falsifier is one environment variable on the same package rather
-    than a reverted branch and a second package. Running this scenario with it set MUST fail
-    "the gateway held the reconnect rather than refusing it"; if it passes, this scenario is not
-    measuring the hold and its green means nothing.
-
-    THE HOLD ITSELF IS AN ASSERTION, not a hoped-for side effect: a run where the client simply got
-    in because recovery happened to finish first proves nothing about T-0197, so the absence of a
-    hold line FAILS the scenario rather than passing it quietly. The recovery is asserted too, for
-    the same reason - without it the scenario could pass against a cluster where nothing was ever
-    unavailable - and so is the registry's own view of the partition while the join is held, which
-    is a second instrument on the same fact: the log says the gateway held, the registry says there
-    was something to hold FOR.
+    """Kill both regular nodes with a player seated aboard a saved ship. Hold the reconnect
+    until a node returns and can load that ship. CLUSTER_JOIN_HOLD=0 exercises the refusal path.
     """
     record: dict = {}
     try:
@@ -312,25 +235,20 @@ def p3_plr_02(bench) -> None:
         bench.ensure_gameplay_focus(CLIENT_ID)
         record["joined"] = {"settings": bool(api.get_player_settings())}
 
-        # node-2 has to be up and Active BEFORE the kills, and has to have taken a copy: it is the
-        # node that will recover the partition at the end. Without the copy it comes back with
-        # nothing to claim, the hold runs to its deadline, and the scenario measures a missing save
-        # instead of a held join.
-        bench.cluster.wait_ready(nodes=["node-2"])
-        record["copiesBeforeKill"] = {"node-1": wait_for_offsite_copy(bench, "node-1")}
-
-        route = _try(lambda: bench.cluster.get(f"/registry/client-routes?client={CLIENT_ID}"), None)
-        partition = int((route or {}).get("Partition") or 0)
-        record["partition"] = partition
-        bench.check("the client's partition could be read from the registry before the kills",
-                    partition != 0, json.dumps(route)[:300])
-
+        _enter_nearest_cockpit(bench, api)
+        player = wait_until(
+            lambda: (r := _character_rows(bench).get(CLIENT_ID, {})).get("Carrier")
+            and r,
+            60,
+            "the player's seated body",
+        )
+        unit = player["Carrier"]
+        record["before"] = player
+        record["save"] = wait_for_offsite_copy(bench, player["Node"])
         held_before = len(_lines(bench, "gateway", rf"Holding join for client {CLIENT_ID}"))
         rejected_before = len(_lines(bench, "gateway", rf"Rejected client {CLIENT_ID}"))
         force_before = len(_lines(bench, "gateway", rf"Force reconnect client {CLIENT_ID}"))
 
-        # BOTH regular nodes, so nothing can recover the partition until this scenario says so.
-        # wa-1 stays up: it is the World Authority, not a partition host, so it cannot take the row.
         bench.kill_client(CLIENT_ID)
         bench.cluster.kill(slot="node-2")
         bench.cluster.kill(slot="node-1")
@@ -339,28 +257,22 @@ def p3_plr_02(bench) -> None:
         # session is live, the single-flight guard refuses the new one as a duplicate - transport
         # "ConnectionRejected" 5 ms after connecting, no "Rejected client" line at all - and that
         # refusal is not the one this scenario is about (T-0197, 2026-09-21).
-        deadline = time.time() + 90
-        noticed = False
-        while time.time() < deadline:
-            if len(_lines(bench, "gateway", rf"Force reconnect client {CLIENT_ID}")) > force_before:
-                noticed = True
-                break
-            time.sleep(0.5)
-        record["gatewayNoticedNodeLoss"] = noticed
-        # DETAIL ONLY ON FAILURE. bench.check prints `detail` whether it passed or not, so a
-        # failure-shaped string on a PASSING check reads as a failure - the 17:21 green arm printed
-        # "[PASS] the gateway held the reconnect - no 'Holding join' line ...", which is a
-        # contradiction a reader has to decode. Each check below states what it FOUND when it
-        # passes and what was missing when it did not.
-        bench.check("the gateway noticed the node loss before the reconnect was attempted", noticed,
-                    f"force-reconnect lines: {force_before} -> "
-                    f"{len(_lines(bench, 'gateway', rf'Force reconnect client {CLIENT_ID}'))}" if noticed else
-                    "no 'Force reconnect client ... node-link-lost' within 90 s of killing node-1; "
-                    "a reconnect sent before this point meets the duplicate-session refusal "
-                    "instead of the recovery hold, and measures nothing about T-0197")
+        def unavailable():
+            carrier = next((r for r in _owners(bench) if r["Unit"] == unit), {})
+            sessions = bench.cluster.get("/transport/status").get("sessions") or []
+            return (
+                carrier
+                and not carrier.get("Node")
+                and not any(s.get("client") == CLIENT_ID for s in sessions)
+            )
 
-        # start_client returns when the client's Remote API listens, which the plugin starts before
-        # it joins anything - so this does NOT wait for the join, and the join below is the held one.
+        wait_until(
+            unavailable, 90, "the Registry to release both the old session and the ship"
+        )
+        record["disconnects"] = _lines(
+            bench, "gateway", rf"Force reconnect client {CLIENT_ID}"
+        )[force_before:]
+
         api = bench.start_client(CLIENT_ID, REMOTE_PORT, label=f"{CLIENT_ID}-reconnect")
 
         held: list[str] = []
@@ -369,8 +281,7 @@ def p3_plr_02(bench) -> None:
         while time.time() < deadline:
             held = _lines(bench, "gateway", rf"Holding join for client {CLIENT_ID}")[held_before:]
             if held:
-                registry_view = _try(lambda: [row for row in bench.cluster.get("/registry/partitions")
-                                              if int(row.get("Partition") or 0) == partition], None)
+                registry_view = [row for row in _owners(bench) if row["Unit"] == unit]
                 break
             time.sleep(1)
         record["held"] = held[:5]
@@ -381,38 +292,36 @@ def p3_plr_02(bench) -> None:
                     (f"held {len(held)}x, first: {held[0][:160]}" if held else
                      "no 'Holding join' line for this client within 120 s of the reconnect; "
                      f"rejections={rejected_now}"))
-        # The second instrument: the log says the gateway held, and the registry says the partition
-        # it held for really was unowned. A hold over a partition that was fine all along would be
-        # a different bug wearing this scenario's green.
-        unowned = bool(registry_view) and all(row.get("Node") in (None, "") for row in registry_view)
-        bench.check("the registry had no owner for that partition while the join was held", unowned,
-                    json.dumps(registry_view)[:300] if registry_view is not None else
-                    "the registry was not read - there was no hold to read it during")
+        bench.check(
+            "the carrier had no owner while the join was held",
+            bool(registry_view) and all(not row["Node"] for row in registry_view),
+            str(registry_view)[:300],
+        )
 
-        # Now give the partition somewhere to go. node-2 restarts on its RETAINED data root, so it
-        # still holds the offsite copy taken above; fresh=True would throw that away.
         bench.cluster.restart_node("node-2")
         bench.cluster.wait_ready(nodes=["node-2"])
-        bench.wait_spawned(CLIENT_ID)
-        bench.ensure_gameplay_focus(CLIENT_ID)
+        def recovered():
+            now = _character_rows(bench).get(CLIENT_ID, {})
+            if (
+                now.get("Node") == "node-2"
+                and not now.get("Dead")
+                and now.get("Carrier") == unit
+                and bench.living_character(CLIENT_ID)
+            ):
+                return now
 
+        after = wait_until(
+            recovered, 180, "the held client to join alive on its recovered ship"
+        )
+        record["recovered"] = after
+        bench.check(
+            "the held reconnect restored the same seated character",
+            after.get("Character") == player["Character"]
+            and bool(api.get_player_settings()),
+            str(after)[:300],
+        )
         rejected = _lines(bench, "gateway", rf"Rejected client {CLIENT_ID}")[rejected_before:]
-        recovered = _lines(bench, "node-2", r"recovery loaded partition ([0-9]+) generation ([0-9]+)")
-        stranded = _lines(bench, "gateway", rf"partition {partition} is stranded")
         record["rejected"] = rejected[:5]
-        record["recovered"] = recovered[-3:]
-        record["stranded"] = stranded[:3]
-
-        bench.check("node-2 actually recovered the partition the client was waiting for",
-                    bool(recovered), json.dumps(recovered[-2:])[:300])
-        bench.check("the held reconnect ended in a living character",
-                    bool(api.get_player_settings()) and bench.wait_spawned(CLIENT_ID) is not None)
-        # The 5-minute stranded grace is the scenario's budget, not a background detail: past it the
-        # registry answers Conflict instead of Busy and the client is refused for good. If node-2
-        # ever takes that long to come back, this says so rather than letting the timeout read as a
-        # broken hold.
-        bench.check("the partition was never reported stranded (the hold stayed inside the 5 min grace)",
-                    not stranded, json.dumps(stranded[:2])[:300])
         # A refusal after a FULL hold is survivable - the client retries and the next request is
         # held again - so it is recorded rather than failed. What must not happen is a refusal with
         # no hold at all, which is the pre-fix behaviour and is caught by the first check.

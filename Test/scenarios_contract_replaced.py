@@ -22,14 +22,13 @@ import json
 import random
 import time
 
-from cluster import wait_until
 
 from scenarios_blocks import _identity
 from scenarios_contract_origin import _capture
-from scenarios_contracts import COLLATERAL, REWARD, _block_grid, _Ledger
+from scenarios_contracts import COLLATERAL, REWARD, _block_grid, _Ledger, _restart
+from scenarios import _all_partitions
 from scenarios_core import _lines
 from scenarios_ext import node_self_test
-from scenarios_recovery import RECOVERY_TIMEOUT
 from scenarios_wa_ops import _poll, _require, _try
 
 #: How long the acceptor's payment may take after the replacement serves the partition again.
@@ -100,26 +99,13 @@ def _settle_replaced(bench, flood: int) -> None:
         ledger.wait_balance("accepted: the acceptor paid the collateral", acceptor, balance)
         ledger.wait_listed("accept: every node lists the contract", contract, acceptor, True)
 
-        def holder() -> str:
-            return next(
-                row["Node"] for row in bench.cluster.get("/registry/partitions") if int(row["Partition"]) == partition
-            )
-
-        node = holder()
-        _capture(bench, node, partition)  # the partition's save, which the replacement loads
+        node = _all_partitions(bench)[partition]
+        _capture(bench, node, partition)
         ledger.node(node, "/test-drop-command-responses?subsystem=contracts&count=1&kill=1", "POST")
         answer = _try(lambda: ledger.node(node, f"/contract-test-finish-custom?contract={contract}", "POST"))
         process = bench.cluster.processes.get(node)
         died = _poll(lambda: process is not None and process.poll() is not None or None, 60)
         _require(bench, f"{node} died as the admission arrived", died is not None, str(answer))
-        generation = next(
-            (
-                int(row.get("Generation") or 0)
-                for row in bench.cluster.get("/registry/partitions")
-                if int(row["Partition"]) == partition
-            ),
-            0,
-        )
         if flood:
             # The WA hands the settlement on 30 s after node's epoch is gone: hold that until the flood is through.
             bench.record("config-hold", bench.cluster.handover_config({"contracts.orphanGraceSeconds": "3600"}))
@@ -133,16 +119,7 @@ def _settle_replaced(bench, flood: int) -> None:
                 isinstance(flooded, dict) and flooded.get("sent") == flood,
                 str(flooded),
             )
-        bench.cluster.restart_node(node, fresh=True)
-        bench.cluster.wait_node_log(node, "Game ready", RECOVERY_TIMEOUT)
-
-        def served():
-            _try(lambda: bench.cluster.post("/registry/leases/expire"))
-            rows = {int(row["Partition"]): row for row in bench.cluster.get("/registry/partitions")}
-            row = rows.get(partition) or {}
-            return row.get("Node") if row.get("Node") and int(row.get("Generation") or 0) > generation else None
-
-        wait_until(served, RECOVERY_TIMEOUT, f"partition {partition} served again after {node} was replaced")
+        _restart(bench, node, partition, fresh=True)
         replaced = time.time()
         balance += REWARD + COLLATERAL
         paid = _poll(lambda: ledger.balance(acceptor) == balance or None, PAY_SECONDS)

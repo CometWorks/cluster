@@ -5,7 +5,7 @@ nodes). Every client runs on the main host as a bare-bones no-render client, abo
 until ``SOAK_CLIENTS`` (20) are in, or until one more would leave less than ``CLUSTER_MR_MAIN_FLOOR_GB`` (16) GB
 available. Clients join through the relays in turn, the main one first (with two regions: odd clients through the main
 relay, even ones through the region relay). Half of them are movers. The first ``SOAK_OPERATOR_MOVERS`` (2) are moved
-by the operator: every cycle (30 s) ``POST /handover`` hands the mover's partition to the next regular node. The others
+by the operator: every cycle (30 s) a pin moves the mover's unit to the next regular node. The others
 move as players do: every cycle they teleport alternately next to a non-mover's character (joining that crew) and back
 to their own spot, so the handovers come from the Gateway's balancer and region affinity (automatic balancing stays
 on). Each cycle also commits store payments between four test accounts and spawns a 60-block grid on a regular node.
@@ -14,7 +14,7 @@ Each mover's character gets 100 iron ore at the start, so its inventory crosses 
 The soak lasts ``SOAK_MINUTES`` (60). Checks at the end: no client dropped, no lease expired, no handover failed, no
 node fenced, the four accounts still hold their total, every mover still carries its ore, and every spawned grid
 has exactly one owner. Recorded: sim speed per node (min, median), game-thread waits (``hitch ... wa_wait``
-lines), handover median and p95 per direction, per client ingress (home or a region relay), per crew size (clients
+lines), shadow-to-simulation median and p95 per direction, per client ingress (home or a region relay), per crew size (clients
 aboard) and per trigger (operator or automatic), the ``/admin/v1/regions`` counters (region moves, cross-region player
 minutes, notices sent during the soak), the chat notice rate, and RAM per node on both hosts.
 """
@@ -32,7 +32,8 @@ import time
 import remote as multiregion
 from cluster import wait_until
 from rigconfig import load
-from scenarios_core import CLIENT_ID, _move_unit, _lines
+from scenarios_core import CLIENT_ID, _put_client_on, _character_rows, _lines
+from ownership import flips
 from scenarios_region_link_loss import FENCE, in_game
 from scenarios_admin_economy import _identity
 from scenarios_wa import _post, _wa_balance
@@ -173,9 +174,7 @@ def p2_region_soak(bench) -> None:
         ore[client_id] = before + 100
     bench.record("ore-start", ore)
 
-    history = lambda: bench.cluster.get("/registry/handovers/history") or []  # noqa: E731
-    seen_transfers = {row["TransferId"] for row in history()}
-    expired_before = len(_lines(bench, "gateway", r"lease expired partition="))
+    expired_before = len(_lines(bench, "gateway", r"Declaring node-\S+ epoch \d+ dead"))
     fenced_before = {name: len(_lines(bench, name, FENCE)) for name in regular}
     waits_before = {name: len(_lines(bench, name, r"hitch ms=.*wa_wait=")) for name in regular}
     regions_start = (bench.cluster.get("/admin/v1/regions") or {}).get("data") or {}
@@ -183,8 +182,26 @@ def p2_region_soak(bench) -> None:
     samples = {"sim": {name: [] for name in regular}, "regions": [], "ram": [], "drops": [], "moveErrors": [],
                "payments": {"approved": 0, "refused": 0, "errors": 0}, "grids": [], "gridsUnplaced": []}
     present = {c: True for c in clients}
-    partition_client: dict = {}  # partition -> the mover whose handover moved it, for the per-ingress buckets
-    operator_transfers: set = set()  # transfers the operator's POST /handover started
+    events = {}
+    crews = {}
+    operator_transfers = set()
+
+    def sample_moves():
+        current = {}
+        for client, body in _character_rows(bench).items():
+            if body.get("Carrier") and not body.get("Dead"):
+                current.setdefault(body["Carrier"], set()).add(client)
+        for node in regular:
+            for unit, state in bench.node_units(node).items():
+                trace = events.setdefault(unit, {}).setdefault(node, {})
+                for event in state.get("history") or []:
+                    if event["role"] == "shadow":
+                        crews.setdefault(
+                            (unit, event["epoch"]), current.get(unit, set())
+                        )
+                    trace[(event["wallMs"], event["epoch"], event["role"])] = event
+
+    sample_moves()
     started = time.time()
     end = started + minutes * 60
     cycle = 0
@@ -196,7 +213,6 @@ def p2_region_soak(bench) -> None:
             where = character_place(client_id)
             if where is None:
                 continue
-            partition_client[where[1]] = client_id
             if client_id not in operator_movers:
                 # Play: next to a non-mover's character (its crew, maybe on another node or region), then home again.
                 try:
@@ -212,14 +228,20 @@ def p2_region_soak(bench) -> None:
                                                   "error": "teleport: " + str(error)[:200]})
                 continue
             target = regular[(regular.index(where[0]) + 1) % len(regular)] if where[0] in regular else regular[0]
-            known = {row["TransferId"] for row in history()}
             try:
-                _move_unit(bench, where[1], target, timeout=180)
-            except Exception as error:  # noqa: BLE001 - counted; a busy partition is the next cycle's
-                samples["moveErrors"].append({"t": round(time.time() - started), "client": client_id,
-                                              "error": str(error)[:200]})
-            operator_transfers.update(row["TransferId"] for row in history()
-                                      if row["TransferId"] not in known and row.get("Partition") == where[1])
+                player = _put_client_on(bench, client_id, target, timeout=180)
+                unit = player["Carrier"]
+                state = bench.node_units(target)[unit]
+                operator_transfers.add((unit, state["epoch"]))
+            except Exception as error:
+                samples["moveErrors"].append(
+                    {
+                        "t": round(time.time() - started),
+                        "client": client_id,
+                        "error": str(error)[:200],
+                    }
+                )
+        sample_moves()
         # Money between the four accounts, from random regular nodes.
         for _ in range(4):
             payer, payee = rng.sample(ACCOUNTS, 2)
@@ -277,42 +299,62 @@ def p2_region_soak(bench) -> None:
     bench.record("soak-samples", samples)
 
     # Handovers during the soak, per direction.
-    rows = [row for row in history() if row["TransferId"] not in seen_transfers]
+    sample_moves()
+    rows = []
+    for unit, traces in events.items():
+        histories = {name: list(trace.values()) for name, trace in traces.items()}
+        for move in flips(histories, int(started * 1000)):
+            rows.append({"unit": unit, **move})
+    bench.record("unit-flips", rows)
     def side(name):
         return node_side.get(name, "main")
     directions: dict[str, list[float]] = {}
     by_ingress: dict[str, list[float]] = {}  # "<client's relay region>:<source side>-<target side>"
     by_crew: dict[str, list[float]] = {}  # "crew<clients aboard>:<source side>-<target side>"
     by_trigger: dict[str, list[float]] = {}  # "operator|automatic:<source side>-<target side>"
-    failed, refused = [], []
+    failed = samples["moveErrors"]
     for row in rows:
-        states = {s["State"]: s["AtMs"] for s in row.get("States") or []}
-        if "released" not in states or "begun" not in states:
-            # Refused before the capture (e.g. reason=registry-apply-pending): nothing moved, the next cycle retries.
-            (refused if "captured" not in states else failed).append({"transfer": row["TransferId"],
-                                                                       "states": list(states)})
-            continue
-        label = f"{side(row.get('SourceNode'))}-{side(row.get('TargetNode'))}"
-        directions.setdefault(label, []).append(states["released"] - states["begun"])
-        client = partition_client.get(row.get("Partition"))
-        ingress = ingress_of.get(clients.get(client), "home") if client is not None else "none"
-        by_ingress.setdefault(f"{ingress}:{label}", []).append(states["released"] - states["begun"])
-        by_crew.setdefault(f"crew{row.get('Clients', 0)}:{label}", []).append(states["released"] - states["begun"])
-        trigger = "operator" if row["TransferId"] in operator_transfers else "automatic"
-        by_trigger.setdefault(f"{trigger}:{label}", []).append(states["released"] - states["begun"])
+        label = f"{side(row['source'])}-{side(row['target'])}"
+        directions.setdefault(label, []).append(row["ms"])
+        crew = crews.get((row["unit"], row["epoch"]), set())
+        for client in crew or {None}:
+            ingress = (
+                ingress_of.get(clients.get(client), "home")
+                if client is not None
+                else "none"
+            )
+            by_ingress.setdefault(f"{ingress}:{label}", []).append(row["ms"])
+        by_crew.setdefault(f"crew{len(crew)}:{label}", []).append(row["ms"])
+        trigger = (
+            "operator"
+            if (row["unit"], row["epoch"]) in operator_transfers
+            else "automatic"
+        )
+        by_trigger.setdefault(f"{trigger}:{label}", []).append(row["ms"])
     handovers = {label: {"n": len(v), "median": round(statistics.median(v), 1), "p95": round(_percentile(v, 0.95), 1)}
                  for label, v in directions.items()}
     def stats(buckets):
         return {label: {"n": len(v), "median": round(statistics.median(v), 1), "p95": round(_percentile(v, 0.95), 1)}
                 for label, v in sorted(buckets.items())}
     per_ingress, per_crew, per_trigger = stats(by_ingress), stats(by_crew), stats(by_trigger)
-    bench.record("handovers", {"perDirection": handovers, "perIngress": per_ingress, "perCrew": per_crew,
-                               "perTrigger": per_trigger, "failed": failed, "refused": refused, "total": len(rows)})
+    bench.record(
+        "handovers",
+        {
+            "perDirection": handovers,
+            "perIngress": per_ingress,
+            "perCrew": per_crew,
+            "perTrigger": per_trigger,
+            "failed": failed,
+            "total": len(rows),
+        },
+    )
     print("soak handovers per client ingress:", json.dumps(per_ingress))
     print("soak handovers per crew size:", json.dumps(per_crew))
     print("soak handovers per trigger:", json.dumps(per_trigger))
 
-    expired = _lines(bench, "gateway", r"lease expired partition=")[expired_before:]
+    expired = _lines(bench, "gateway", r"Declaring node-\S+ epoch \d+ dead")[
+        expired_before:
+    ]
     fenced = {name: _lines(bench, name, FENCE)[fenced_before[name]:] for name in regular}
     waits = {name: len(_lines(bench, name, r"hitch ms=.*wa_wait=")) - waits_before[name] for name in regular}
     sim = {name: {"min": min(v) if v else None, "median": statistics.median(v) if v else None}
@@ -328,32 +370,56 @@ def p2_region_soak(bench) -> None:
         last_t = sample["t"]
     paused = [s["t"] for s in samples["regions"] if s.get("balancingPaused")]
     summary = {
-        "minutes": round(elapsed_h * 60, 1), "clients": len(clients), "movers": len(movers),
+        "minutes": round(elapsed_h * 60, 1),
+        "clients": len(clients),
+        "movers": len(movers),
         "throughRegionRelay": sum(1 for g in clients.values() if g),
-        "handovers": handovers, "handoversPerIngress": per_ingress, "handoversPerCrew": per_crew,
-        "handoversPerTrigger": per_trigger, "operatorMovers": len(operator_movers),
+        "handovers": handovers,
+        "handoversPerIngress": per_ingress,
+        "handoversPerCrew": per_crew,
+        "handoversPerTrigger": per_trigger,
+        "operatorMovers": len(operator_movers),
         "regionMoves": moves(regions_end) - moves(regions_start),
         "noticesSent": notices(regions_end) - notices(regions_start),
         "crossRegionPlayerMinutes": round(cross_minutes, 1),
         "balancingPausedSamples": f"{len(paused)}/{len(samples['regions'])}",
-        "handoversFailed": len(failed), "handoversRefusedBeforeCapture": len(refused), "moveErrors": len(samples["moveErrors"]),
-        "leaseExpiries": len(expired), "fenced": {k: len(v) for k, v in fenced.items()},
-        "drops": samples["drops"], "simSpeed": sim, "gameThreadWaits": waits,
-        "regionMovesPerHour": round((moves(regions_end) - moves(regions_start)) / elapsed_h, 1),
-        "noticesPerHour": round((notices(regions_end) - notices(regions_start)) / elapsed_h, 1),
-        "crossRegionPlayersEnd": {r.get("name"): r.get("crossRegionPlayers") for r in regions_end.get("regions", [])},
-        "payments": samples["payments"], "grids": len(samples["grids"]), "gridsUnplacedAfterSpawn": samples["gridsUnplaced"],
+        "handoversFailed": len(failed),
+        "moveErrors": len(samples["moveErrors"]),
+        "leaseExpiries": len(expired),
+        "fenced": {k: len(v) for k, v in fenced.items()},
+        "drops": samples["drops"],
+        "simSpeed": sim,
+        "gameThreadWaits": waits,
+        "regionMovesPerHour": round(
+            (moves(regions_end) - moves(regions_start)) / elapsed_h, 1
+        ),
+        "noticesPerHour": round(
+            (notices(regions_end) - notices(regions_start)) / elapsed_h, 1
+        ),
+        "crossRegionPlayersEnd": {
+            r.get("name"): r.get("crossRegionPlayers")
+            for r in regions_end.get("regions", [])
+        },
+        "payments": samples["payments"],
+        "grids": len(samples["grids"]),
+        "gridsUnplacedAfterSpawn": samples["gridsUnplaced"],
         "ramLast": samples["ram"][-1] if samples["ram"] else None,
-        "ramPeakAvailableMinGb": min((s["availableGb"] for s in samples["ram"]), default=None),
+        "ramPeakAvailableMinGb": min(
+            (s["availableGb"] for s in samples["ram"]), default=None
+        ),
     }
     bench.record("soak-summary", summary)
     print("soak summary:", json.dumps(summary))
 
     bench.check("no client dropped during the soak", not samples["drops"], json.dumps(samples["drops"][:5]))
     bench.check("every client is still in the game at the end", all(in_game(bench, c) for c in clients))
-    bench.check("no partition lease expired", not expired, json.dumps(expired[:3]))
+    bench.check(
+        "no regular node was declared dead", not expired, json.dumps(expired[:3])
+    )
     bench.check("no node was fenced", not any(fenced.values()), json.dumps({k: v[:2] for k, v in fenced.items() if v}))
-    bench.check("no handover failed after its capture", not failed, json.dumps(failed[:5]))
+    bench.check(
+        "no operator move or teleport failed", not failed, json.dumps(failed[:5])
+    )
     bench.check("handovers crossed between the regions", any(a != b for a, b in (k.split("-") for k in handovers)),
                 json.dumps(handovers))
     bench.check("no game-thread waits on the WA", not any(waits.values()), json.dumps(waits))
@@ -368,11 +434,17 @@ def p2_region_soak(bench) -> None:
     local_ms = float(os.environ.get("SOAK_LOCAL_HANDOVER_MEDIAN_MS", "400"))
     checked = {k: v for k, v in per_ingress.items() if k != "home:main-main"}
     slow = {k: v for k, v in checked.items() if v["median"] > median_ms or v["p95"] > p95_ms}
-    bench.check(f"handovers per ingress and direction: median <= {median_ms:.0f} ms and p95 <= {p95_ms:.0f} ms",
-                not slow, json.dumps(slow or checked))
+    bench.check(
+        f"shadow-to-simulation per ingress and direction: median <= {median_ms:.0f} ms and p95 <= {p95_ms:.0f} ms",
+        not slow,
+        json.dumps(slow or checked),
+    )
     local = per_ingress.get("home:main-main")
-    bench.check(f"a home client's main-main handover median <= {local_ms:.0f} ms",
-                local is not None and local["median"] <= local_ms, json.dumps(local))
+    bench.check(
+        f"a home client's main-main shadow-to-simulation median <= {local_ms:.0f} ms",
+        local is not None and local["median"] <= local_ms,
+        json.dumps(local),
+    )
     total = wait_until(lambda: (lambda b: b if None not in b else None)([_wa_balance(bench, o) for o in ACCOUNTS]),
                        120, "the soak accounts' balances")
     bench.check("the soak accounts still hold their total", sum(total) == ACCOUNT_BALANCE * len(ACCOUNTS),

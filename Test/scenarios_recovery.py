@@ -1,27 +1,4 @@
-"""Persistence and recovery: the former run-cluster.sh lanes `drain`, `rotation` and
-`rotation-force`, as native scenarios.
-
-All three close node-1 while a client is attached to it and node-2 is ready:
-
-* ``P1-DRAIN-01`` - the registry closes node-1 with no grace: it writes Final saves, releases its
-  partitions unowned, and node-2 recovers every Final entity exactly once. A save from the
-  drained node's old epoch is then refused (P1-SEC-05).
-* ``P1-REC-05a`` - graceful rotation: the occupied partition is handed to node-2 live, without a
-  reconnect, and node-1 reaches Empty and exits by itself.
-* ``P1-REC-05b`` - forced rotation: graceful transfer is suppressed until a 2 s deadline, node-2
-  recovers the client's partition from the Final save, and the client reconnects to it.
-
-And the former `recovery`, `save-rollback` and `save-fidelity` lanes, which SIGKILL node-1 after a
-catalogued save, expire its leases and let node-2 recover the client's partition:
-
-* ``P1-REC-01``  - bounded rollback exposure, exactly-once lease expiry, stale-epoch save refused
-  (P1-REC-12), the dead node's PCU report expires, and a store payment held open across the kill
-  is reconciled exactly once when node-1 restarts on its retained data root;
-* ``P1-SAV-05``  - a terminal name catalogued before the save survives, a later uncommitted rename
-  is rolled back (P1-LIM-02);
-* ``P1-SAV-01``  - the full fidelity fixture: every node-1 partition recovers semantically equal to
-  its catalogued save.
-"""
+"""Unit drains, node fencing, and recovery after Gateway and World Authority failures."""
 
 from __future__ import annotations
 
@@ -30,9 +7,6 @@ import os
 import re
 import subprocess
 import sys
-import threading
-import random
-import shutil
 import signal
 import time
 import urllib.error
@@ -40,27 +14,16 @@ import urllib.request
 
 from bench import HOST
 from cluster import ClusterError, wait_until
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _grid_ops, _join, _lines, _log_files, \
-    _nodes, _owners, _partitions, _wait_line
+from scenarios_core import (
+    CLIENT_ID,
+    _lines,
+    _log_files,
+    _owners,
+    _move_unit,
+)
+from scenarios_saves import START_BEACON, capture_units, unit_stamp
 
 RECOVERY_TIMEOUT = 90
-SAVE_LINE = r"partition save registered: partition ([0-9]+) generation ([0-9]+) sequence ([0-9]+)"
-
-
-def _try_status(bench, node_id: str, owner: int):
-    """The node's answer for an account, or None while it is down."""
-    try:
-        return bench.cluster.node(node_id, f"/banking-test-status?ownerId={owner}")
-    except ClusterError:
-        return None
-
-
-def _world_tool(*args: str) -> dict:
-    result = subprocess.run(["dotnet", str(HOST.package / "tools/MagnetarWorld/MagnetarWorld.dll"), *args],
-                            capture_output=True, text=True, timeout=300)
-    if result.returncode != 0:
-        raise ClusterError(f"MagnetarWorld {args[0]} failed: {(result.stdout + result.stderr)[-400:]}")
-    return json.loads(result.stdout)
 
 
 def _registry_nodes(bench) -> list[dict]:
@@ -92,400 +55,96 @@ def _status(method: str, url: str) -> tuple[int, str]:
         return error.code, error.read().decode(errors="replace")
 
 
-def _setup_rotation(bench) -> tuple[int, int]:
-    _join(bench)
-    partition = _client_partition(_partitions(bench, "node-1"))
-    if partition is None:
-        raise ClusterError("node-1 did not report the connected client's partition")
-    generation = next(row["Epoch"] for row in _owners(bench)
-                      if row["Unit"] == partition and row["Node"] == "node-1")
-    bench.check("node-2 is active before the rotation",
-                any(row["Node"] == "node-2" and row.get("State") in (0, "Active") for row in _registry_nodes(bench)),
-                json.dumps(_registry_nodes(bench))[:300])
-    return partition, generation
+def _wait_new_save(bench, unit: int) -> None:
+    capture_units(bench, "node-1", [unit], RECOVERY_TIMEOUT)
 
 
-def _reconnect_recovered_client(bench, partition: int) -> None:
-    node2 = _nodes(bench)["node-2"]
-    _wait_line(bench, "gateway", rf"Client {CLIENT_ID} disconnected", RECOVERY_TIMEOUT)
-    bench.kill_client(CLIENT_ID)
-    bench.start_client(CLIENT_ID, label=f"{CLIENT_ID}-reconnect")
-    for label, name, pattern in (
-            ("the Gateway resolved the recovered route to node-2", "gateway",
-             rf"Resolved client {CLIENT_ID} to node-2 .* at {re.escape(node2.backend)}"),
-            ("the Gateway connected the recovered backend", "gateway",
-             rf"Connected backend {re.escape(node2.backend)} as client {CLIENT_ID}"),
-            ("node-2 accepted the recovered client", "node-2", rf"Accepted client {CLIENT_ID} through cluster node link")):
-        try:
-            _wait_line(bench, name, pattern, 180)
-            bench.check(label, True)
-        except ClusterError as error:
-            bench.check(label, False, str(error))
-    character = bench.wait_spawned(CLIENT_ID)
-    bench.check("the reconnected client has a living character", bool(character))
+def _drain(bench, seconds: int, direct: bool = False) -> None:
+    from rotation_aboard_scenario import setup, owner, row, session, node_at
+
+    api, unit = setup(bench)
+    if not unit:
+        raise ClusterError("the player has no ship")
+    source = owner(bench, unit)
+    epoch = _epoch(bench, source)
+    capture_units(bench, source, [unit])
+    before = row(bench)
+    stamp = unit_stamp(bench, unit)
+    path = (
+        f"/registry/nodes/close?node={source}&epoch={epoch}"
+        if direct
+        else f"/close-node?node={source}"
+    )
+    closed = bench.cluster.post(f"{path}&forceAfterSeconds={seconds}", timeout=120)
+    bench.record("drain-close", closed)
+    bench.check(
+        "the Registry set the drain deadline",
+        closed.get("ForceDrainAt") is not None,
+        str(closed)[:240],
+    )
+
+    def arrived():
+        now = owner(bench, unit)
+        body = row(bench)
+        if (
+            now
+            and now != source
+            and body.get("Node") == now
+            and not body.get("Transit")
+            and node_at(bench, session(bench).get("backend")) == now
+        ):
+            return now
+
+    target = wait_until(arrived, 180, "the session and player to follow the ship")
+    _wait_exit(bench, source)
+    after = row(bench)
+    bench.check(
+        "the same player is alive aboard the same ship",
+        after.get("Carrier") == unit
+        and after.get("Character") == before.get("Character")
+        and not after.get("Dead"),
+        str(after)[:400],
+    )
+    bench.check(
+        "the client never disconnected",
+        not _lines(
+            bench,
+            "gateway",
+            rf"Client {CLIENT_ID} disconnected|Force reconnect client {CLIENT_ID}:",
+        ),
+    )
+    bench.check(
+        "only the receiver simulates the ship",
+        bench.entity_owner(bench.quiesce(), unit) == [(target, unit)],
+    )
+    gateway = bench.cluster.config.gateway_control
+    status, body = _status(
+        "POST",
+        f"http://{gateway}/registry/units/save?unit={unit}&node={source}&epoch={epoch}&stamp={stamp}&wall=0&grids=1",
+    )
+    bench.record("drain-stale-save.txt", f"{status}\n{body}")
+    bench.check("a save from the drained epoch is refused with 409 (P1-SEC-05)", status == 409, f"HTTP {status}")
+    capture_units(bench, target, [unit])
+    bench.check(
+        "the receiver saved the ship under its new epoch",
+        unit_stamp(bench, unit) > stamp,
+    )
+    bench.screenshot(CLIENT_ID, "99-after")
+    bench.exercised(source=source, target=target, unit=unit, deadline=seconds)
 
 
 def p1_drain_01(bench) -> None:
-    _join(bench)
-    before = len(_lines(bench, "node-1", SAVE_LINE))
-    wait_until(lambda: len(_lines(bench, "node-1", SAVE_LINE)) > before, RECOVERY_TIMEOUT,
-               "a durable node-1 partition save after the join")
-    partition, generation, sequence = map(int, re.search(SAVE_LINE, _lines(bench, "node-1", SAVE_LINE)[-1]).groups())
-    owner = next((row for row in _owners(bench) if row["Unit"] == partition and row["Node"] == "node-1"), None)
-    if owner is None:
-        raise ClusterError(f"the durably saved partition {partition} is not owned by node-1")
-    bench.record("drain-owner-before", owner)
-    epoch = _epoch(bench, "node-1")
-    bench.record("drain-close", bench.cluster.post(f"/registry/nodes/close?node=node-1&epoch={epoch}&forceAfterSeconds=0"))
-    for label, pattern in (
-            ("node-1 wrote a Final save", rf"partition save registered: partition {partition} generation {generation} sequence [0-9]+ kind Final"),
-            ("node-1 unloaded the partition after the Final", rf"drain final registered and partition unloaded: {partition}\b"),
-            ("node-1 released the partition unowned at the next generation",
-             rf"drain released partition {partition} generation {generation + 1} unowned"),
-            ("node-1 reached Empty", r"drain finals registered; node Empty")):
-        _wait_line(bench, "node-1", pattern, RECOVERY_TIMEOUT)
-        bench.check(label, True)
-    new_generation = generation + 1
-    _wait_line(bench, "node-2", rf"recovery loaded partition {partition} generation {new_generation} with ", RECOVERY_TIMEOUT)
-    # The promise is containment: every entity of the drain Final is live exactly once on node-2
-    # (a recovery cover filters per claimed partition, and topology keeps moving members).
-    # The route ignores a query and answers with the whole catalogue (T-0204), so select on the
-    # full SaveId: generation and sequence are small integers that every partition also has.
-    saves = bench.cluster.get("/registry/saves")
-    final = next((row for row in saves if row["SaveId"]["Partition"] == partition
-                  and row["SaveId"]["Generation"] == generation
-                  and row["SaveId"]["Sequence"] == sequence + 1 and row.get("Kind") in (2, "Final")), None)
-    if final is None:
-        raise ClusterError(f"drain Final {partition}/{generation}/{sequence + 1} is not catalogued: {json.dumps(saves)[:300]}")
-    final_ids = _world_tool("verify-mps", final["Locations"][0])["entityIds"]
-    _wait_line(bench, "node-2", rf"partition save registered: partition {partition} generation {new_generation} sequence 1 ",
-               RECOVERY_TIMEOUT)
-    owners_after = _owners(bench)
-    bench.record("drain-partitions-after", owners_after)
-    bench.check("node-2 owns the partition at the single advanced generation",
-                any(row["Unit"] == partition and row["Node"] == "node-2" and row["Epoch"] == new_generation
-                    for row in owners_after))
-    census = []
-
-    def contained():
-        nonlocal census
-        census = [member["id"] for p in _partitions(bench, "node-2") for member in p.get("members") or []]
-        return all(census.count(entity) == 1 for entity in final_ids)
-
-    try:
-        wait_until(contained, HANDOVER_TIMEOUT, "every drain Final entity live exactly once on node-2")
-        live = True
-    except ClusterError:
-        live = False
-    bench.check("every drain Final entity is live exactly once on node-2", live,
-                f"expected {final_ids}, census {census}"[:400])
-    _wait_exit(bench, "node-1")
-    bench.check("node-1 terminated itself", True)
-    gateway = bench.cluster.config.gateway_control
-    status, body = _status("POST", f"http://{gateway}/registry/saves?partition={partition}&node=node-1&epoch={epoch}"
-                                   f"&generation={generation}&sequence={sequence + 2}&kind=Periodic&size=0"
-                                   f"&checksum=stale&clusterTime=0&location=stale")
-    bench.record("drain-stale-save.txt", f"{status}\n{body}")
-    bench.check("a save from the drained epoch is refused with 409 (P1-SEC-05)", status == 409, f"HTTP {status}")
-    bench.exercised(partition=partition, final=f"g{generation}/s{sequence + 1}", recovered=len(final_ids),
-                    generation=[generation, new_generation])
+    _drain(bench, 0, direct=True)
 
 
 def p1_rec_05a(bench) -> None:
-    partition, generation = _setup_rotation(bench)
-    started = time.time()
-    bench.record("rotation-close", bench.cluster.post("/close-node?forceAfterSeconds=60"))
-    for label, name, pattern in (
-            ("the Gateway drains the occupied partition to node-2", "gateway",
-             rf"Draining occupied partition {partition} from node-1 to node-2"),
-            ("the rotation handover committed", "gateway", rf"partition={partition} state=committed"),
-            ("the rotation handover released", "gateway", rf"partition={partition} state=released"),
-            ("node-2 adopted the client view", "node-2", rf"client-view adopt client={CLIENT_ID}")):
-        _wait_line(bench, name, pattern)
-        bench.check(label, True)
-    _wait_line(bench, "node-1", r"drain finals registered; node Empty", RECOVERY_TIMEOUT)
-    exited = _wait_exit(bench, "node-1")
-    bench.check("the occupied partition moved live, not through recovery",
-                not _lines(bench, "node-2", rf"recovery loaded partition {partition}\b"))
-    bench.check("the client never disconnected", not _lines(bench, "gateway", rf"Client {CLIENT_ID} disconnected"))
-    bench.check("the client's character survived", bench.living_character(CLIENT_ID) is not None)
-    bench.screenshot(CLIENT_ID, "99-after")
-    bench.exercised(partition=partition, generation=generation, node1ExitSeconds=round(exited - started, 1))
+    from rotation_aboard_scenario import scenario
+
+    scenario(bench)
 
 
 def p1_rec_05b(bench) -> None:
-    partition, generation = _setup_rotation(bench)
-    started = time.time()
-    bench.record("rotation-force-close", bench.cluster.post("/close-node?forceAfterSeconds=2&forceOnly=true"))
-    _wait_line(bench, "node-1", r"force-drain deadline reached", RECOVERY_TIMEOUT)
-    bench.check("the force deadline did not fire before 2 s", time.time() - started >= 2)
-    for label, pattern in (
-            ("node-1 wrote a forced Final save",
-             rf"partition save registered: partition {partition} generation {generation} sequence [0-9]+ kind Final"),
-            ("node-1 released the partition unowned",
-             rf"drain released partition {partition} generation {generation + 1} unowned"),
-            ("node-1 reached Empty", r"drain finals registered; node Empty")):
-        _wait_line(bench, "node-1", pattern, RECOVERY_TIMEOUT)
-        bench.check(label, True)
-    exited = _wait_exit(bench, "node-1")
-    new_generation = generation + 1
-    # The honest content reference is the Final save the recovery actually read, not a census.
-    loaded_line = _wait_line(bench, "node-2", rf"recovery loaded partition {partition} generation {new_generation} with ([0-9]+) members",
-                             RECOVERY_TIMEOUT)
-    loaded = int(re.search(r"with ([0-9]+) members", loaded_line).group(1))
-    reads = _lines(bench, "node-2", r"recovery read save " + str(partition) + r"/([0-9]+)/([0-9]+)")
-    if not reads:
-        raise ClusterError("node-2 recovered with no recovery-read-save record")
-    read_generation, read_sequence = map(int, re.search(rf"recovery read save {partition}/([0-9]+)/([0-9]+)", reads[-1]).groups())
-    # Select by the full SaveId: a partition's lineage may carry another partition's save.
-    saves = bench.cluster.get("/registry/saves")
-    final = next((row for row in saves if row["SaveId"]["Partition"] == partition
-                  and row["SaveId"]["Generation"] == read_generation and row["SaveId"]["Sequence"] == read_sequence), None)
-    if final is None:
-        raise ClusterError(f"the recovery read save {partition}/{read_generation}/{read_sequence} is not catalogued")
-    expected = _world_tool("verify-mps", final["Locations"][0])["entities"]
-    bench.check("the recovery loaded exactly the Final it read", loaded == expected, f"{loaded} of {expected}")
-    _wait_line(bench, "node-2", rf"partition save registered: partition {partition} generation {new_generation} sequence 1 ",
-               RECOVERY_TIMEOUT)
-    _reconnect_recovered_client(bench, partition)
-    bench.screenshot(CLIENT_ID, "99-after")
-    bench.exercised(partition=partition, generation=[generation, new_generation], loaded=loaded,
-                    node1ExitSeconds=round(exited - started, 1))
-
-
-def _kit(bench):
-    api = bench.apis[CLIENT_ID]
-    return wait_until(lambda: next(iter(api.find_nearby_blocks(block_type="SurvivalKit", max_distance=100, limit=1)), None),
-                      HANDOVER_TIMEOUT, "the survival kit near the client")
-
-
-def _rename(bench, kit: dict, name: str) -> None:
-    api = bench.apis[CLIENT_ID]
-    _grid_ops(api, {"sets": [{"type": "custom_name", "gridId": kit["gridId"], "min": kit["min"], "value": name}]})
-    wait_until(lambda: _custom_name(bench, kit) == name, HANDOVER_TIMEOUT, f"the kit to read back as {name}")
-
-
-def _custom_name(bench, kit: dict) -> str | None:
-    result = _grid_ops(bench.apis[CLIENT_ID], {"gets": [{"type": "block", "gridId": kit["gridId"], "min": kit["min"]}]})
-    return (result["gets"][0].get("data") or {}).get("customName")
-
-
-def _wait_new_save(bench, partition: int) -> float:
-    pattern = rf"partition save registered: partition {partition} generation [0-9]+ sequence [0-9]+"
-    before = len(_lines(bench, "node-1", pattern))
-    started = time.time()
-    wait_until(lambda: len(_lines(bench, "node-1", pattern)) > before, RECOVERY_TIMEOUT,
-               f"a new node-1 save of partition {partition}")
-    return time.time() - started
-
-
-def _fidelity_world(bench):
-    """The fidelity fixture (PB, mechanical, connector, inventory, character, floating object, station)."""
-    world = bench.run_root.parent / (bench.run_root.name + "-fidelity-world")
-    shutil.rmtree(world, ignore_errors=True)
-    template = bench.cluster.config.world_template
-    subprocess.run(["dotnet", str(HOST.package / "tools/MagnetarWorld/MagnetarWorld.dll"), "to-fidelity",
-                    str(template), str(world)], check=True, capture_output=True, text=True, timeout=300)
-    bench.record("save-fidelity-fixture", _world_tool("verify-fidelity", str(world / "SANDBOX_0_0_0_.sbs")))
-    return world
-
-
-def _crash_and_recover(bench, variant: str) -> None:
-    """The shared body of P1-REC-01, P1-SAV-05 and P1-SAV-01.
-
-    Not ported yet: the shell lane's fidelity variant also loaded the fixture on a stock server as a
-    baseline and diffed it, without asserting on the result. It returns with the stock-server helper."""
-    if variant == "fidelity":
-        bench.cluster.config.world_template = _fidelity_world(bench)
-    _join(bench)
-    gateway, wa = bench.cluster.config.gateway_control, _nodes(bench)["wa-1"].control
-    partition = _client_partition(_partitions(bench, "node-1"))
-    if partition is None:
-        raise ClusterError("node-1 did not report the connected client's partition")
-    kit = None
-    if variant == "rollback":
-        kit = _kit(bench)
-        _rename(bench, kit, "SAV05-catalogued")
-    # Two consecutive saves of the player partition, each within 30 s (plus scheduling tolerance).
-    for label in ("first", "second"):
-        took = _wait_new_save(bench, partition)
-        bench.check(f"the {label} player-partition save came within 35 s", took <= 35, f"{took:.1f} s")
-        if label == "first":
-            previous_time = bench.cluster.get(f"/registry/saves/newest?partition={partition}")["ClusterTime"]
-    newest = bench.cluster.get(f"/registry/saves/newest?partition={partition}")
-    save_time = newest["ClusterTime"]
-    bench.check("the catalogued save gap is at most 30 s", save_time - previous_time <= 30000,
-                f"{save_time - previous_time} ms")
-    line = _lines(bench, "node-1", rf"partition save registered: partition {partition} generation [0-9]+ sequence [0-9]+")[-1]
-    generation, sequence = map(int, re.search(r"generation ([0-9]+) sequence ([0-9]+)", line).groups())
-    source_count = next(p["memberCount"] for p in _partitions(bench, "node-1") if p["id"] == partition)
-    fidelity = []
-    if variant == "fidelity":
-        for row in _owners(bench):
-            if row["Node"] != "node-1":
-                continue
-            location = bench.cluster.get(f"/registry/saves/newest?partition={row['Partition']}")["Locations"][0]
-            members = _world_tool("verify-mps", location)["entityIds"]
-            before = bench.dir / f"save-fidelity-before-{row['Partition']}.xml"
-            subprocess.run(["dotnet", str(HOST.package / "tools/MagnetarWorld/MagnetarWorld.dll"), "mps-to-sector",
-                            location, str(before)], check=True, capture_output=True, timeout=300)
-            fidelity.append((row["Partition"], row["Generation"], members, before))
-        bench.record("save-fidelity-partitions", [[p, g, m] for p, g, m, _ in fidelity])
-    if variant == "rollback":
-        _rename(bench, kit, "SAV05-uncommitted")
-    epoch_file = bench.cluster.config.node_data(_nodes(bench)["node-1"]) / "cluster/node-epoch"
-    wait_until(lambda: epoch_file.is_file() and epoch_file.read_text().strip(), RECOVERY_TIMEOUT, "node-1's persisted epoch")
-    epoch = int(epoch_file.read_text().strip())
-
-    payer = hold = None
-    if variant == "recovery":
-        # WA-2: a store payment held open on node-1's game thread when the SIGKILL lands. Since SE-1525 a trade reaches
-        # the WA only when it commits, so the uncommitted one must leave the WA untouched, before and after the restart.
-        payer = 944000000000000000 + random.randrange(10 ** 6)
-        bench.cluster.node("node-2", f"/banking-test-create?ownerId={payer}&balance=500", method="POST")
-        wait_until(lambda: (lambda st: st.get("exists") and st.get("balance") == 500)(
-            bench.cluster.node("wa-1", f"/banking-test-status?ownerId={payer}")), HANDOVER_TIMEOUT,
-            "the payer account at the WA")
-        # SE-1525: node-1 approves against its replica; one that has not seen the account yet would ask the WA instead.
-        wait_until(lambda: (_try_status(bench, "node-1", payer) or {}).get("balance") == 500, HANDOVER_TIMEOUT,
-                   "the payer account in node-1's replica")
-        # Re-catalogue right before the hold: node-1 cannot save again until the kill.
-        before_sequence = newest["SaveId"]["Sequence"]
-        bench.cluster.node("node-1", f"/save-capture?partition={partition}", method="POST")
-        newest = wait_until(lambda: (lambda n: n if n["SaveId"]["Sequence"] > before_sequence else None)(
-            bench.cluster.get(f"/registry/saves/newest?partition={partition}")), HANDOVER_TIMEOUT, "the pre-hold save")
-        save_time = newest["ClusterTime"]
-        line = _lines(bench, "node-1", rf"partition save registered: partition {partition} generation [0-9]+ sequence [0-9]+")[-1]
-        generation, sequence = map(int, re.search(r"generation ([0-9]+) sequence ([0-9]+)", line).groups())
-
-    state = bench.cluster.node("node-1", "/partitions")
-    bench.check("the client is attached to its partition right before the kill",
-                any(p["id"] == partition and CLIENT_ID in (p.get("clients") or []) for p in state["partitions"]))
-    crash_time = state["evaluatedAt"]
-    metrics = next(row for row in bench.cluster.node("node-1", "/save-status")["partitions"] if row["partition"] == partition)
-    if variant == "recovery":
-        # Fire the held payment only after every node-1 probe: the hold pins node-1's game thread.
-        url = (f"http://{_nodes(bench)['node-1'].control}/cluster/banking-test-store-payment?payerId={payer}"
-               f"&payeeId={payer + 1}&amount=100&holdMs=30000")
-        hold = threading.Thread(target=_status, args=("POST", url), daemon=True)
-        hold.start()
-        time.sleep(3)
-    bench.cluster.kill(slot="node-1")
-    exposure = crash_time - save_time
-    rollback = {"partition": partition, "generation": generation, "sequence": sequence, "saveClusterTime": save_time,
-                "crashClusterTime": crash_time, "rollbackExposureMs": exposure,
-                "effectiveSaveIntervalMs": metrics["effectiveIntervalMs"], "reportedSaveLagMs": metrics["saveLagMs"]}
-    bench.record("rollback", rollback)
-    bench.check("the rollback exposure is within the effective save interval",
-                0 <= exposure <= metrics["effectiveIntervalMs"], json.dumps(rollback))
-    bench.check("the reported save lag matches the observed exposure within 2 s",
-                abs(exposure - metrics["saveLagMs"]) <= 2000, f"{exposure} vs {metrics['saveLagMs']} ms")
-    if variant == "recovery":
-        # A pull demand against the dead owner is refused cleanly (no hang, no partial handover).
-        try:
-            demand = bench.cluster.post(f"/registry/pull-demands?partition={partition}&source=node-1&target=node-2"
-                                        f"&grid=0&client={CLIENT_ID}", timeout=30)
-        except ClusterError as error:
-            demand = {"error": str(error)[:300]}
-        bench.record("recovery-dead-owner-demand", demand)
-        bench.check("a pull demand against the dead owner is not accepted",
-                    not (isinstance(demand, dict) and demand.get("accepted") is True), json.dumps(demand)[:200])
-
-    expired = 0
-
-    def moved():
-        nonlocal expired
-        expired += bench.cluster.post("/registry/leases/expire")["expired"]
-        row = next((r for r in _owners(bench) if r["Unit"] == partition), None)
-        return row if row and row.get("Node") != "node-1" and row["Epoch"] > generation else None
-
-    owner = wait_until(moved, RECOVERY_TIMEOUT, "node-1's partition lease to expire")
-    second = bench.cluster.post("/registry/leases/expire")["expired"]
-    bench.check("ownership left node-1 at a later generation; a second expiry finds nothing",
-                second == 0, f"owner {owner}, expired {expired}, second {second}")
-    new_generation = generation + 1
-    _wait_line(bench, "node-2", rf"recovery loaded partition {partition} generation {new_generation} with {source_count} members",
-               RECOVERY_TIMEOUT)
-    bench.check("node-2 recovered the partition with every member", True, f"{source_count} members")
-    _wait_line(bench, "node-2", rf"partition save registered: partition {partition} generation {new_generation} sequence 1 ",
-               RECOVERY_TIMEOUT)
-    if variant == "fidelity":
-        for other, other_generation, _, _ in fidelity:
-            _wait_line(bench, "node-2", rf"recovery loaded partition {other} generation {other_generation + 1} ", RECOVERY_TIMEOUT)
-        after = bench.dir / "save-fidelity-after.xml"
-        after.write_text(_raw(bench, "node-2", "/export"))
-        bench.record("save-fidelity-after", _world_tool("verify-fidelity", str(after)))
-        for other, _, members, before in fidelity:
-            result = subprocess.run(["dotnet", str(HOST.package / "tools/MagnetarWorld/MagnetarWorld.dll"), "semantic-diff",
-                                     str(before), str(after), ",".join(str(m) for m in members)],
-                                    capture_output=True, text=True, timeout=300)
-            bench.record(f"save-fidelity-semantic-{other}.txt", result.stdout + result.stderr)
-            bench.check(f"recovered partition {other} is semantically equal to its catalogued save",
-                        result.returncode == 0, (result.stdout + result.stderr)[-200:])
-    status, body = _status("POST", f"http://{gateway}/registry/saves?partition={partition}&node=node-1&epoch={epoch}"
-                                   f"&generation={generation}&sequence={sequence + 1}&kind=Periodic&size=0"
-                                   f"&checksum=stale&clusterTime=0&location=stale")
-    bench.record("stale-save.txt", f"{status}\n{body}")
-    bench.check("a save from the dead epoch is refused with 409 (P1-REC-12)", status == 409, f"HTTP {status}")
-    recovered = next((p["memberCount"] for p in _partitions(bench, "node-2") if p["id"] == partition), None)
-    bench.check("node-2 holds the recovered partition with every member", recovered == source_count,
-                f"{recovered} of {source_count}")
-
-    if variant == "recovery":
-        # WA-2: the dead node's PCU report expires from the merged ledger instead of double-counting.
-        try:
-            wait_until(lambda: "node-1" not in [n.get("origin") for n in
-                                                (bench.cluster.node("node-2", "/pcu-test-status").get("ledger") or {}).get("nodes") or []],
-                       90, "the dead node's PCU report to expire")
-            expired_pcu = True
-        except ClusterError:
-            expired_pcu = False
-        bench.check("the dead node's PCU report expired from the ledger", expired_pcu)
-        bench.check("the WA logged the PCU report expiry", bool(_lines(bench, "wa-1", r"pcu report expired origin=node-1")))
-
-    _reconnect_recovered_client(bench, partition)
-    if variant == "rollback":
-        kit = _kit(bench)
-        name = _custom_name(bench, kit)
-        bench.check("recovery restored the catalogued name, not the uncommitted one", name == "SAV05-catalogued", str(name))
-    if variant == "recovery":
-        hold.join(timeout=45)
-        balance = bench.cluster.node("wa-1", f"/banking-test-status?ownerId={payer}").get("balance")
-        bench.check("the uncommitted store payment never reached the WA", balance == 500, str(balance))
-        bench.cluster.restart_node("node-1")
-        wait_until(lambda: _try_status(bench, "node-1", payer), RECOVERY_TIMEOUT, "node-1 back after the restart")
-        time.sleep(10)  # the journal reconcile runs right after the session is ready
-        reconciled = _lines(bench, "node-1", rf"store payment reconciled reserve=.* payer={payer} ")
-        final = bench.cluster.node("wa-1", f"/banking-test-status?ownerId={payer}")
-        bench.record("recovery-store-reconcile", {"final": final, "reconcileLines": reconciled})
-        bench.check("the restarted node-1 had nothing of it to settle", not reconciled, str(reconciled)[:300])
-        bench.check("the payer's balance is untouched after the restart", final.get("balance") == 500, json.dumps(final))
-    bench.screenshot(CLIENT_ID, "99-after")
-    bench.exercised(partition=partition, generation=[generation, new_generation], members=source_count,
-                    rollbackExposureMs=exposure, variant=variant)
-
-
-def _require(bench, label: str, passed: bool, detail: str = "") -> None:
-    if not bench.check(label, passed, detail):
-        raise ClusterError(f"{label}: {detail}"[:400])
-
-
-def _raw(bench, node_id: str, path: str) -> str:
-    control = _nodes(bench)[node_id].control
-    with urllib.request.urlopen(_node_request(bench, f"http://{control}/cluster{path}"), timeout=120) as response:
-        return response.read().decode()
-
-
-def _node_request(bench, url: str) -> urllib.request.Request:
-    """A raw request to a node's control endpoint, with the admin token a multi-host start's nodes require."""
-    request = urllib.request.Request(url)
-    if bench.cluster.config.multi_host and bench.cluster.config.admin_token():
-        request.add_header("Authorization", "Bearer " + bench.cluster.config.admin_token())
-    return request
-
-
-def p1_sav_05(bench) -> None:
-    _crash_and_recover(bench, "rollback")
+    _drain(bench, 2)
 
 
 # P2-WAR-01 - a World Authority recovery that rewinds past a newer save on disk says so
@@ -595,36 +254,17 @@ def _try(function, default=None):
         return default
 
 
-def _settle_partitions(bench, node: str = "node-1") -> None:
-    """A merge right after the start or a restart replaces the node's partition: wait until its set holds 10 s."""
-    settled = {"set": None, "since": time.time()}
-
-    def stable() -> bool:
-        owned = sorted(row["Unit"] for row in _owners(bench) if row["Node"] == node)
-        if owned != settled["set"]:
-            settled.update(set=owned, since=time.time())
-        return bool(owned) and time.time() - settled["since"] >= 10
-
-    wait_until(lambda: stable() or None, 120, f"{node}'s partitions to settle")
-
-
 def _save_writers(bench):
-    """node-1's partition, the newest global and partition save sequences, and a capture of both."""
+    """Pin one unit and track its save stamp alongside the World Authority's global sequence."""
     cluster = bench.cluster
-    partition = wait_until(
-        lambda: next((row["Unit"] for row in _owners(bench) if row["Node"] == "node-1"), None),
-        180,
-        "node-1 to own a partition",
-    )
+    partition = START_BEACON
+    _move_unit(bench, partition, "node-1")
 
     def newest_global() -> int:
         return max([row["SaveId"]["Sequence"] for row in cluster.get("/registry/global-saves")], default=0)
 
     def newest_save() -> int:
-        return (
-            _try(lambda: cluster.get(f"/registry/saves/newest?partition={partition}"))
-            or {"SaveId": {"Sequence": 0}}
-        )["SaveId"]["Sequence"]
+        return unit_stamp(bench, partition)
 
     def capture_both() -> None:
         sequences = newest_global(), newest_save()
@@ -634,13 +274,17 @@ def _save_writers(bench):
             90,
             "the WA to take a capture",
         )
+        _wait_new_save(bench, partition)
         wait_until(
-            lambda: _try(lambda: cluster.node("node-1", f"/save-capture?partition={partition}", "POST") or True),
+            lambda: newest_global() > sequences[0] or None,
             90,
-            "node-1 to take a capture",
+            "the WA to register a global save",
         )
-        wait_until(lambda: newest_global() > sequences[0] or None, 90, "the WA to register a global save")
-        wait_until(lambda: newest_save() > sequences[1] or None, 90, "node-1 to register a partition save")
+        wait_until(
+            lambda: newest_save() > sequences[1] or None,
+            90,
+            "node-1 to register a unit save",
+        )
 
     return partition, newest_global, newest_save, capture_both
 
@@ -678,14 +322,8 @@ def p2_war_02(bench) -> None:
         bench.start_cluster(nodes=["node-1", "wa-1"])
         cluster = bench.cluster
 
-        def settle() -> None:
-            _settle_partitions(bench)
-
-        def owned() -> list[int]:
-            return sorted(row["Unit"] for row in _owners(bench) if row["Node"] == "node-1")
-
         def unregistered() -> list[str]:
-            return _lines(bench, "node-1", r"partition save written but not registered") + _lines(
+            return _lines(bench, "node-1", r"auto-save of unit \d+ failed") + _lines(
                 bench, "wa-1", r"global save failed; retry=true"
             )
 
@@ -699,27 +337,6 @@ def p2_war_02(bench) -> None:
         bench.check("node self-test wa-outbox-fence (SE-2366: a fenced node's commands are dropped, not journaled)",
                     fenced.get("ok") is True and fenced.get("ran") == ["wa-outbox-fence"], json.dumps(fenced)[:300])
 
-        def stable_leg(name: str, leg) -> dict:
-            # SE-2231: a topology merge can still fold node-1's partition into another mid-leg (bench round 13: 1 into
-            # 3, then every save capture answered "Unknown partition 1"). The sequences of a replaced partition compare
-            # with nothing, so such an attempt is thrown away and the leg runs again on the settled partition.
-            for attempt in range(3):
-                settle()
-                before = owned()
-                writers = _save_writers(bench)
-                try:
-                    result = leg(*writers)
-                except ClusterError as error:
-                    if owned() == before:
-                        raise
-                    result = {"error": str(error)[:300]}
-                if owned() == before:
-                    result["partition"] = writers[0]
-                    return result
-                record.setdefault("replaced", []).append({"leg": name, "attempt": attempt, "before": before,
-                                                          "after": owned(), "result": result})
-            raise ClusterError(f"{name}: node-1's partitions changed during three attempts: {record['replaced']}")
-
         # Leg 1: a plain SIGKILL after the next World Authority heartbeat.
         def crash_leg(partition, newest_global, newest_save, capture_both) -> dict:
             capture_both()
@@ -732,7 +349,7 @@ def p2_war_02(bench) -> None:
             return {"reached": reached, "survived": survived, "after": (newest_global(), newest_save()),
                     "unregistered": len(unregistered()) - missed}
 
-        crash = stable_leg("crash", crash_leg)
+        crash = crash_leg(*_save_writers(bench))
         record["crash"] = crash
         bench.check(
             "a SIGKILL keeps the saves registered before the World Authority's last heartbeat",
@@ -761,7 +378,7 @@ def p2_war_02(bench) -> None:
             capture_both()
             return {"kept": kept, "reached": reached, "rewound": rewound, "after": (newest_global(), newest_save())}
 
-        held = stable_leg("held", held_leg)
+        held = held_leg(*_save_writers(bench))
         record.update(held)
         reached, rewound, after = held["reached"], held["rewound"], held["after"]
         # PRECONDITION, NOT THE RESULT: without the rewind this would prove nothing.
@@ -901,10 +518,6 @@ def p2_war_04(bench) -> None:
     try:
         bench.start_cluster(nodes=["node-1", "wa-1"])
         cluster = bench.cluster
-        # SE-2557: the world's partitions can still be merging when node-1 starts. A merge that is pending when the
-        # Gateway goes down waits for the Registry (the node holds its topology while it is unreachable) and commits
-        # after the respawn, so the partition read here would be gone by the next capture ("Unknown partition 1").
-        _settle_partitions(bench)
         partition, newest_global, newest_save, capture_both = _save_writers(bench)
 
         capture_both()
@@ -935,12 +548,19 @@ def p2_war_04(bench) -> None:
         # Draining (3) or Down (4) would mean the signal started a cluster shutdown.
         bench.check("the signal started no cluster shutdown", record["phase"] not in (3, 4), json.dumps(record))
         kept = (
-            sorted(row["SaveId"]["Sequence"] for row in cluster.get("/registry/global-saves")),
-            sorted(row["SaveId"]["Sequence"] for row in cluster.get(f"/registry/saves?partition={partition}")),
+            sorted(
+                row["SaveId"]["Sequence"]
+                for row in cluster.get("/registry/global-saves")
+            ),
+            newest_save(),
         )
         record["kept"] = kept
         bench.check("the newest global save row survives the SIGTERM", reached[0] in kept[0], json.dumps(record))
-        bench.check("the newest partition save row survives the SIGTERM", reached[1] in kept[1], json.dumps(record))
+        bench.check(
+            "the newest unit save stamp survives the SIGTERM",
+            reached[1] == kept[1],
+            json.dumps(record),
+        )
 
         capture_both()
         record["after"] = newest_global(), newest_save()
@@ -1030,11 +650,20 @@ def p1_strhash_01(bench) -> None:
     answered = []
     for _ in range(3):
         try:
-            answered.append("partitions" in bench.cluster.node("node-1", "/partitions", timeout=40))
+            answered.append(
+                isinstance(
+                    bench.cluster.node("node-1", "/lifecycle-test-units", timeout=40),
+                    list,
+                )
+            )
         except Exception as error:  # noqa: BLE001
             answered.append(str(error)[:200])
         time.sleep(2)
-    bench.check("the game thread still answers /partitions after the collision", answered == [True] * 3, json.dumps(answered))
+    bench.check(
+        "the game thread still answers /lifecycle-test-units after the collision",
+        answered == [True] * 3,
+        json.dumps(answered),
+    )
     bench.check("the collision is logged", bool(_lines(bench, "node-1", r"\[DotNetCompat\] MyStringHash collision")))
     bench.exercised(selfTestSections=["string-hash-collision"])
 
@@ -1042,11 +671,35 @@ def p1_strhash_01(bench) -> None:
 SCENARIOS_RECOVERY = {
     "P1-DRAIN-01": (p1_drain_01, "registry-driven drain", "3"),
     "P1-REC-05a": (p1_rec_05a, "graceful drain-and-rotate", "4"),
-    "P1-REC-05b": (p1_rec_05b, "force-drain deadline and reconnect", "4"),
-    "P2-WAR-01": (p2_war_01, "WA recovery announces a rewind past a newer global save", "3"),
-    "P2-WAR-02": (p2_war_02, "saves after a lone Gateway crash register, past any rows it lost, and the stop ends clean", "3"),
-    "P2-WAR-03": (p2_war_03, "a global save that does not land shows in the status, and a refusal logs the Registry's answer", "3"),
-    "P2-WAR-04": (p2_war_04, "a SIGTERM of the Gateway keeps the newest save rows and the nodes stay up", "3"),
-    "P2-HANG-01": (p2_hang_01, "a hung node that owns nothing logs its stacks before its exit watchdog ends it (SE-883)", "3"),
-    "P1-STRHASH-01": (p1_strhash_01, "a MyStringHash collision throws instead of hanging the game thread (SE-1606)", "1"),
+    "P1-REC-05b": (p1_rec_05b, "short-deadline drain with a seated player", "4"),
+    "P2-WAR-01": (
+        p2_war_01,
+        "WA recovery announces a rewind past a newer global save",
+        "3",
+    ),
+    "P2-WAR-02": (
+        p2_war_02,
+        "saves after a lone Gateway crash register, past any rows it lost, and the stop ends clean",
+        "3",
+    ),
+    "P2-WAR-03": (
+        p2_war_03,
+        "a global save that does not land shows in the status, and a refusal logs the Registry's answer",
+        "3",
+    ),
+    "P2-WAR-04": (
+        p2_war_04,
+        "a SIGTERM of the Gateway keeps the newest save rows and the nodes stay up",
+        "3",
+    ),
+    "P2-HANG-01": (
+        p2_hang_01,
+        "a hung node that owns nothing logs its stacks before its exit watchdog ends it (SE-883)",
+        "3",
+    ),
+    "P1-STRHASH-01": (
+        p1_strhash_01,
+        "a MyStringHash collision throws instead of hanging the game thread (SE-1606)",
+        "1",
+    ),
 }

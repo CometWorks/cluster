@@ -12,9 +12,7 @@ from __future__ import annotations
 
 import datetime
 import json
-import math
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -24,7 +22,6 @@ sys.path.insert(0, str(Path(__file__).parent))
 from cluster import ClusterError, wait_until  # noqa: E402
 from scenarios_core import _lines, _move_unit, _owners  # noqa: E402
 from bench import survival_template  # noqa: E402
-from scenarios_offline import _put_config  # noqa: E402
 
 CLIENT_ID = 1234567890
 CLIENT2_ID = 1234567891
@@ -49,42 +46,48 @@ def _all_partitions(bench) -> dict[int, str]:
 
 def p1_inf_01(bench) -> None:
     bench.start_cluster()
-    fixture = bench.quiesce()
-    bench.record("fixture-partitions", fixture)
+    from scenarios_saves import START_BEACON
 
-    # Depth contract: `partitions` must not carry entity arrays, `entities` must.
-    shallow = bench.diag("partitions")
-    deep = bench.diag("entities")
-    bench.record("diag-partitions", shallow)
-    bench.record("diag-entities", deep)
-    shallow_sections = bench.sections(shallow)
-    bench.check("depth=partitions returns no entity arrays (cost contract)",
-                all(partition["entities"] is None
-                    for section in shallow_sections.values() for partition in section["partitions"]))
+    _move_unit(bench, START_BEACON, "node-1")
+    bench.quiesce()
+    shallow = bench.diag("cluster")
+    deep = bench.diag("nodes")
+    bench.record("diag-cluster", shallow)
+    bench.record("diag-nodes", deep)
     deep_sections = bench.sections(deep)
-    bench.check("depth=entities returns entity rows",
-                any(partition["entities"] for section in deep_sections.values() for partition in section["partitions"]))
-
-    # The fixture: node-1 holds the start beacon, the transport and a character; node-2 the end beacon.
-    named = {entity["displayName"]: node
-             for node, section in deep_sections.items()
-             for partition in section["partitions"] for entity in partition["entities"] or []}
-    bench.check("fixture layout: Start Beacon on node-1", named.get("Start Beacon") == "node-1", str(named))
-    bench.check("fixture layout: End Beacon on node-2", named.get("End Beacon") == "node-2", str(named))
-
-    # Registry-sourced fields agree with `registry dump` (class E always).
-    registry_owners = _all_partitions(bench)
-    node_owners = {partition["partitionId"]: node
-                   for node, section in deep_sections.items() for partition in section["partitions"]}
-    agree = {pid: node for pid, node in node_owners.items() if registry_owners.get(pid) == node}
-    bench.check("registry-sourced ownership matches the node sections",
-                agree.keys() == node_owners.keys(),
-                f"registry={registry_owners} nodes={node_owners}")
+    bench.check(
+        "cluster depth lists every node without requesting sections",
+        not bench.sections(shallow)
+        and {n["nodeId"] for n in shallow["nodes"]} == set(deep_sections),
+    )
+    bench.check(
+        "node depth includes every serving node",
+        set(deep_sections) == {n.node_id for n in bench.cluster.config.nodes},
+        str(list(deep_sections)),
+    )
+    bench.check(
+        "the node filter returns only the named section",
+        list(bench.sections(bench.diag("nodes", node="node-1"))) == ["node-1"],
+    )
+    registry = _all_partitions(bench)
+    owners = [
+        (unit, node)
+        for node in deep_sections
+        for unit, state in bench.node_units(node).items()
+        if state["role"] == "sim"
+    ]
+    bench.check(
+        "the simulated units match the Registry, each with one owner",
+        registry.get(START_BEACON) == "node-1"
+        and sorted(owners) == sorted(registry.items()),
+        str(owners),
+    )
+    bench.standing_audits(deep)
 
     # Consistency stamps: simFrameCounter advances between snapshots, and every section carries one.
     first = {node: section["simFrameCounter"] for node, section in deep_sections.items()}
     time.sleep(2)
-    later_sections = bench.sections(bench.diag("partitions"))
+    later_sections = bench.sections(bench.diag("nodes"))
     advanced = {node: (first[node], later_sections[node]["simFrameCounter"])
                 for node in first if node in later_sections}
     bench.check("per-node simFrameCounter advances between snapshots",
@@ -92,46 +95,26 @@ def p1_inf_01(bench) -> None:
     bench.check("every section carries capturedAt",
                 all(section.get("capturedAt") is not None for section in deep_sections.values()))
 
-    # Pagination: the union of pages equals the unfiltered set, with no duplicates.
-    def entity_ids(snapshot):
-        return [entity["entityId"] for section in bench.sections(snapshot).values()
-                for partition in section["partitions"] for entity in partition["entities"] or []]
-
-    unpaged = sorted(entity_ids(deep))
-    paged, cursor, pages = [], 0, 0
-    while pages < 50:
-        page = bench.diag("entities", limit=1, cursor=cursor)
-        got = entity_ids(page)
-        paged += got
-        pages += 1
-        cursors = [section.get("nextCursor") for section in bench.sections(page).values()
-                   if section.get("nextCursor") is not None]
-        if not cursors:
-            break
-        cursor = max(cursors)
-    bench.record("diag-pagination", {"unpaged": unpaged, "paged": sorted(paged), "pages": pages})
-    bench.check("pagination is complete and duplicate-free",
-                sorted(paged) == unpaged and len(paged) == len(set(paged)),
-                f"{len(paged)} paged vs {len(unpaged)} unpaged over {pages} pages")
-
-    # Filters.
-    a_partition = next(iter(node_owners))
-    filtered = bench.diag("entities", partition=a_partition)
-    listed = {partition["partitionId"] for section in bench.sections(filtered).values()
-              for partition in section["partitions"]}
-    bench.check("partition filter narrows the snapshot", listed == {a_partition}, str(listed))
-
     # A dead node is reported stale with its heartbeat age, never fabricated or omitted.
     bench.cluster.kill("node-2")
-    stale = wait_until(lambda: next((node for node in bench.diag("partitions")["nodes"]
-                                     if node["nodeId"] == "node-2" and node["stale"]), None),
-                       90, "node-2 to be reported stale")
+    stale = wait_until(
+        lambda: next(
+            (
+                node
+                for node in bench.diag("nodes")["nodes"]
+                if node["nodeId"] == "node-2" and node["stale"]
+            ),
+            None,
+        ),
+        90,
+        "node-2 to be reported stale",
+    )
     bench.record("diag-node-killed", stale)
     bench.check("a killed node is reported stale, not omitted", stale["stale"] is True,
                 f"lastHeartbeatAgeMs={stale['lastHeartbeatAgeMs']:.0f} error={stale['sectionError']}")
     bench.check("the killed node's section is absent rather than invented", stale["section"] is None)
 
-    bench.exercised(depths=["partitions", "entities"], pages=pages, killedNode="node-2")
+    bench.exercised(depths=["cluster", "nodes"], killedNode="node-2")
 
 
 # ---------------------------------------------------------------------------
@@ -139,49 +122,64 @@ def p1_inf_01(bench) -> None:
 # ---------------------------------------------------------------------------
 
 def p1_inf_02(bench) -> None:
+    from scenarios_saves import START_BEACON, unit_stamp
+
     bench.start_cluster()
-    bench.quiesce()
-
-    outcomes = {}
-    for task in ("split-sweep", "membership-eval", "save", "conceal-eval", "balance",
-                 "catalog-gc", "rotation-check"):
-        outcomes[task] = bench.cluster.trigger(task, wait=True)
+    bench.cluster.handover_config({"unit.saveSeconds": "2", "unit.saveMaxSeconds": "2"})
+    _move_unit(bench, START_BEACON, "node-1")
+    before = unit_stamp(bench, START_BEACON)
+    scheduled = wait_until(
+        lambda: (stamp := unit_stamp(bench, START_BEACON)) > before and stamp,
+        60,
+        "the periodic unit save",
+    )
+    bench.cluster.handover_config(
+        {"unit.saveSeconds": "600", "unit.saveMaxSeconds": "600"}
+    )
+    outcomes = {
+        task: (
+            bench.trigger(task, node="wa-1")
+            if task == "compact"
+            else bench.trigger(task)
+        )
+        for task in ("save", "compact", "balance", "catalog-gc", "rotation-check")
+    }
     bench.record("trigger-outcomes", outcomes)
-    # Name the failing task and its per-node errors: the joined-keys detail hid WHICH trigger
-    # errored (the 2026-07-28 sweep failure read as a list of all seven names).
-    trigger_failures = {task: [row for row in outcome.get("nodes", []) if "error" in row]
-                        for task, outcome in outcomes.items()}
-    trigger_failures = {task: rows for task, rows in trigger_failures.items() if rows}
-    bench.check("every documented trigger runs and answers",
-                not trigger_failures, str(trigger_failures) if trigger_failures else "all answered")
-
-    # Same code path: a triggered membership pass and the scheduler's own 1 Hz pass converge on the
-    # same partitioning from the same state. The trigger cannot invent a partitioning the scheduler
-    # would not reach, which is the property the equivalence assertion is protecting.
-    triggered = bench.cluster.trigger("membership-eval", wait=True)
-    triggered_sets = {row["node"]: sorted(row["result"]["partitions"]) for row in triggered["nodes"]
-                      if "result" in row}
-    time.sleep(3)   # let the scheduler run several of its own passes
-    scheduled_sets = {node: sorted(partition["partitionId"] for partition in section["partitions"])
-                      for node, section in bench.sections(bench.diag("partitions")).items()}
-    bench.record("trigger-vs-scheduler", {"triggered": triggered_sets, "scheduled": scheduled_sets})
-    bench.check("a triggered pass and the scheduler agree on the partitioning",
-                all(triggered_sets.get(node) == partitions or not partitions
-                    for node, partitions in scheduled_sets.items()),
-                f"triggered={triggered_sets} scheduled={scheduled_sets}")
-
-    # Idempotence: re-triggering while one is running joins it rather than stacking a second run. The
-    # node runs triggers on the game thread, so a second POST cannot interleave - assert it returns
-    # cleanly and leaves the partitioning unchanged rather than doubling it.
-    before = scheduled_sets
-    for _ in range(3):
-        bench.cluster.trigger("split-sweep")
-    after = {node: sorted(partition["partitionId"] for partition in section["partitions"])
-             for node, section in bench.sections(bench.diag("partitions")).items()}
-    bench.check("re-triggering does not stack runs", before == after, f"{before} -> {after}")
+    for task in ("save", "compact"):
+        replies = outcomes[task]["nodes"]
+        expected = (
+            {"wa-1"}
+            if task == "compact"
+            else {spec.node_id for spec in bench.cluster.config.nodes}
+        )
+        bench.check(
+            f"{task} runs on {sorted(expected)}",
+            {row["node"] for row in replies} == expected
+            and all(row.get("result", {}).get("task") == task for row in replies),
+            str(replies),
+        )
+    for _ in range(2):
+        triggered = bench.trigger("save", node="node-1")["nodes"]
+        bench.check(
+            "the scoped save queues the start beacon once",
+            len(triggered) == 1
+            and triggered[0]["node"] == "node-1"
+            and triggered[0]["result"]["queued"].count(START_BEACON) == 1,
+            str(triggered),
+        )
+    saved = wait_until(
+        lambda: (stamp := unit_stamp(bench, START_BEACON)) > scheduled and stamp,
+        30,
+        "the triggered unit save",
+    )
+    bench.check(
+        "a triggered save supersedes the periodic save of the same unit",
+        saved > scheduled,
+        f"{scheduled} -> {saved}",
+    )
 
     # Policy still applies: --unthrottled is refused outside the debug frontend, and accepted inside it.
-    unthrottled = bench.cluster.trigger("balance", unthrottled="true")
+    unthrottled = bench.trigger("balance", unthrottled="true")
     bench.check("--unthrottled is honored on the debug frontend", unthrottled.get("unthrottled") is True,
                 str(unthrottled))
 
@@ -256,7 +254,7 @@ def p1_chr_01(bench) -> None:
 
 
 def _identity_of(bench, client_id: int) -> int | None:
-    for section in bench.sections(bench.diag("partitions")).values():
+    for section in bench.sections(bench.diag("nodes")).values():
         for client in section["clients"]:
             if client["clientId"] == client_id:
                 return client["identityId"]
@@ -505,7 +503,7 @@ def _session(bench, client_id: int) -> dict | None:
 
 def _attached(bench, client_id: int) -> str | None:
     """The node a client is attached to right now, or None when it holds no session."""
-    for node_id, section in bench.sections(bench.diag("partitions")).items():
+    for node_id, section in bench.sections(bench.diag("nodes")).items():
         if any(client["clientId"] == client_id for client in section["clients"]):
             return node_id
     return None
@@ -559,7 +557,7 @@ def p2_chr_01(bench) -> None:
     # WA restart: the live-instance map rebuilds from node reports and the settings of record survive
     # because they are in the global save.
     settings_before = _settings(bench, identity)
-    bench.cluster.trigger("save", wait=True)
+    bench.trigger("save")
     time.sleep(5)
     bench.cluster.kill("wa-1")
     time.sleep(10)
@@ -586,33 +584,21 @@ def p2_chr_02(bench) -> None:
     entity = bench._server_character(CLIENT_ID)
     start_node = _node_of_entity(bench, entity)
 
-    # The destination: node-2's End Beacon, ~5.1 km from the start base - more than D (3 km) away
-    # from everything on node-1, but inside the default split distance (T-0319: 'auto' = 4 x D =
-    # 12 km), so the teleport does NOT split the character off its start partition.
-    deep = bench.diag("entities")
-    destination = None
-    for node, section in bench.sections(deep).items():
-        for partition in section["partitions"]:
-            for candidate in partition["entities"] or []:
-                if candidate["displayName"] == "End Beacon":
-                    destination = (node, partition["partitionId"], candidate["position"], candidate["entityId"])
-    bench.check("the destination base is on the other node", destination is not None and destination[0] != start_node,
-                str(destination))
-    if destination is None:
-        return
-    destination_node, destination_partition, position, beacon = destination
-    owners_before = _all_partitions(bench)
-    handovers_before = len(bench.cluster.get("/registry/handovers"))
+    from scenarios_core import _character
 
-    # Teleport the character next to the destination base. Sphere centres are not places: this uses the
-    # destination ENTITY's position, offset clear of it, not a partition sphere centre. The offset is
-    # diagonal and ~1 km: a 200 m offset along one axis put the character inside the station's own
-    # volume, where it is simulated (physics active, controller bound, both halves healthy) and still
-    # cannot translate - which reads exactly like the stuck-character bug and is not one. Still far
-    # inside D of the destination, so the character's partition must come to the destination's node.
-    target = (position[0] + 600, position[1] + 600, position[2] + 600)
-    bench.cluster.node(start_node,
-                       f"/teleport?client={CLIENT_ID}&x={target[0]}&y={target[1]}&z={target[2]}", "POST")
+    destination_node = "node-2" if start_node == "node-1" else "node-1"
+    at = _character(bench.apis[CLIENT_ID])["position"]
+    target = (at[0] + 5000, at[1], at[2])
+    beacon = bench.cluster.node(
+        destination_node,
+        f"/shadow-test-spawn?x={target[0]}&y={target[1]}&z={target[2]}&owner=0",
+        "POST",
+    )["grid"]
+    _move_unit(bench, beacon, destination_node)
+    owners_before = _all_partitions(bench)
+    bench.cluster.node(
+        start_node, f"/test-position?entity={entity}&relativeTo={entity}&x=4960", "POST"
+    )
 
     arrived = wait_until(lambda: _node_of_entity(bench, entity) if
                          _node_of_entity(bench, entity) == destination_node else None,
@@ -620,33 +606,21 @@ def p2_chr_02(bench) -> None:
     bench.check("the character moved to the destination's node", arrived == destination_node,
                 f"{start_node} -> {arrived}")
 
-    # The direction, asserted on the destination ENTITY rather than on its partition id: with the
-    # 12 km split distance the character's whole start partition is co-located to the destination
-    # node and merges with the destination partition, and the merged partition keeps the id of the
-    # layout with more members (the start base's), so the destination's old id legitimately
-    # disappears from the registry. What must hold is that the base never moved: it is still hosted
-    # by the destination node, in a partition the registry gives to that node.
-    def _beacon_home():
-        hosts = bench.entity_owner(bench.diag("entities"), beacon)
-        owners = _all_partitions(bench)
-        # Mid-merge the node-local id and the registry row can disagree for a moment: read again.
-        return (hosts, owners) if len(hosts) == 1 and hosts[0][1] in owners else None
-
-    try:
-        hosts, owners_after = wait_until(_beacon_home, 30, "the destination base in one registered partition")
-    except ClusterError:
-        hosts, owners_after = bench.entity_owner(bench.diag("entities"), beacon), _all_partitions(bench)
+    hosts = bench.entity_owner(bench.diag("entities"), beacon)
+    owners_after = _all_partitions(bench)
     bench.record("ownership", {"before": owners_before, "after": owners_after, "destinationBaseHosts": hosts})
-    bench.check("the destination base never left its node (the character went to it, not the reverse)",
-                [node for node, _ in hosts] == [destination_node]
-                and owners_after.get(hosts[0][1]) == destination_node,
-                f"End Beacon {beacon}: ({destination_node}, {destination_partition}) -> {hosts}; "
-                f"owners {owners_before} -> {owners_after}")
+    bench.check(
+        "the character joined the destination base on its original node",
+        hosts == [(destination_node, beacon)]
+        and owners_after.get(beacon) == destination_node,
+        str(hosts),
+    )
     bench.assert_move_probe(CLIENT_ID, "after-teleport")
     bench.screenshot(CLIENT_ID, "01-after-teleport")
     bench.standing_audits(bench.quiesce(), "after the teleport")
-    bench.exercised(startNode=start_node, destinationNode=destination_node,
-                    destinationPartition=destination_partition, handoversBefore=handovers_before)
+    bench.exercised(
+        startNode=start_node, destinationNode=destination_node, destinationUnit=beacon
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -886,7 +860,7 @@ def p3_sun_01(bench) -> None:
     # offset back on every node with nobody re-applying it. The `save` trigger only queues
     # partition captures; the WA's global save (which carries the offset record) runs on its own
     # 60 s cadence, so force one and wait for its registration before killing anything.
-    bench.cluster.trigger("save", wait=True)
+    bench.trigger("save")
     wa_log = bench.cluster.config.root / "wa-1.log"
     saves_before = wa_log.read_text(errors="replace").count("global save registered")
     bench.cluster.node("wa-1", "/global-save-capture", "POST")

@@ -128,7 +128,6 @@ from clients import REMOTE_PASSWORD, REMOTE_USER  # noqa: E402
 from se_remote import RemoteAPI  # noqa: E402
 from cluster import ClusterError, wait_until  # noqa: E402
 from scenarios_core import CLIENT_ID, _character, _join, _lines, _no_reconnect, p1_manual  # noqa: E402
-from scenarios_recovery import p1_sav_05  # noqa: E402
 
 #: build name -> (plugin binaries folder, extra plugins per role); filled per scenario by main().
 BUILDS: dict[str, tuple[Path, dict[str, list[Path]]]] = {}

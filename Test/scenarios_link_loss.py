@@ -23,11 +23,12 @@ import threading
 import time
 
 from cluster import ClusterError, wait_until
-from scenarios_core import _lines
+from scenarios_core import _lines, _move_unit
+from scenarios_saves import save_region, recovered_on
 
 HOLD_SECONDS = 30
 REGION = ("node-1", "node-2")
-FENCE = r"registry rejection is terminal|node admission failed terminally|registration heartbeat rejected"
+FENCE = r"registry epoch fenced|registry rejection is terminal|node admission failed terminally|registration heartbeat rejected"
 
 
 def p2_link_loss(bench) -> None:
@@ -38,7 +39,6 @@ def p2_link_loss(bench) -> None:
             **bench.cluster.config.node_env_by_id.get(name, {}), "CLUSTER_NODE_HOST": "eu1"}
     bench.start_cluster()
     bench.quiesce(timeout=120)
-    nodes = {node.node_id: node for node in bench.cluster.config.nodes}
 
     def place(entity):
         places = bench.entity_owner(bench.diag("entities"), entity)
@@ -53,6 +53,7 @@ def p2_link_loss(bench) -> None:
         wait_until(lambda: place(grid), 120, f"the probe on {node}")
         return grid
 
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
     probes = {"node-1": spawn("node-1", 700000), "node-2": spawn("node-2", 760000), "node-3": spawn("node-3", 820000)}
     bench.cluster.post("/automatic/pause")
     bench.quiesce(timeout=120)
@@ -88,7 +89,9 @@ def p2_link_loss(bench) -> None:
         rows = status.get("nodes") or status.get("Nodes") or []
         return {row.get("node", row.get("Node")): str(row.get("state", row.get("State"))) for row in rows}
 
-    expired = lambda: len(_lines(bench, "gateway", r"lease expired partition="))  # noqa: E731
+    expired = lambda: len(
+        _lines(bench, "gateway", r"Declaring node-\S+ epoch \d+ dead")
+    )  # noqa: E731
     before = owners()
     bench.check("every probe has one owner before the cuts", all(before.values()), json.dumps(before))
 
@@ -105,16 +108,22 @@ def p2_link_loss(bench) -> None:
         during = link()
         refused = None
         try:
-            bench.cluster.post(f"/handover?source={nodes['node-3'].control}&target={nodes['node-1'].control}"
-                               f"&backend={nodes['node-1'].backend}&partition={before['node-3'][1]}"
-                               f"&clientless=true", timeout=60)
+            bench.cluster.post(
+                f"/registry/units/grant?unit={before['node-3'][1]}&target=node-1"
+            )
         except ClusterError as error:
             refused = str(error)
     finally:
         restore()
     wait_until(lambda: link().get("state") == "up" or None, 60, "the window to close after the return")
-    paused = wait_until(lambda: (_lines(bench, "gateway", r"Balancing paused: link-loss eu1") or [None])[-1], 40,
-                        "the balancer's link-loss pause")
+    paused = wait_until(
+        lambda: (
+            _lines(bench, "gateway", r"Unit region tier paused: .*link-loss.*eu1")
+            or [None]
+        )[-1],
+        40,
+        "the balancer's link-loss pause",
+    )
     bench.cluster.post("/automatic/pause")
     time.sleep(5)
     after = owners()
@@ -162,9 +171,7 @@ def p2_link_loss(bench) -> None:
 
     def hand():
         try:
-            answers["ok"] = bench.cluster.post(
-                f"/handover?source={nodes['node-1'].control}&target={nodes['node-3'].control}"
-                f"&backend={nodes['node-3'].backend}&partition={partition}&clientless=true", timeout=300)
+            answers["ok"] = _move_unit(bench, partition, "node-3", timeout=300)
         except ClusterError as error:
             answers["error"] = str(error)
 
@@ -186,23 +193,15 @@ def p2_link_loss(bench) -> None:
     # 4. Long cut: past the window. The region partitions need a copy of their newest save on the main host first.
     time.sleep(35)
     region_partitions = {name: place(grid)[1] for name, grid in probes.items() if name in REGION}
-    for name, region_partition in region_partitions.items():
-        bench.cluster.node(name, f"/save-capture?partition={region_partition}", method="POST")
-
-    def main_copy(region_partition):
-        newest = bench.cluster.get(f"/registry/saves/newest?partition={region_partition}")
-        holders = set((newest or {}).get("LocationHolders", {}).values())
-        return newest if "node-3" in holders or "wa-1" in holders else None
-
-    copies = {p: wait_until(lambda p=p: main_copy(p), 180, f"a main-host copy of partition {p}")
-              for p in region_partitions.values()}
-    bench.record("main-copies", {p: c.get("LocationHolders") for p, c in copies.items()})
-    bench.check("long cut: the newest save of every region partition has a copy on a main-host node", True)
+    save_region(bench, region_partitions)
     cut()
     try:
         wait_until(lambda: link().get("state") == "lost" or None, 10 + HOLD_SECONDS + 30, "the window to run out")
-        recovered = wait_until(lambda: (lambda o: o if all(o.get(n) and o[n][0] == "node-3" for n in REGION) else None)(
-            {name: place(probes[name]) for name in REGION}), 240, "node-3 to recover the region probes")
+        recovered = wait_until(
+            lambda: recovered_on(bench, region_partitions, "node-3"),
+            240,
+            "node-3 to recover the region probes",
+        )
         states = registry_states()
     finally:
         restore()

@@ -24,7 +24,7 @@ import bench as bench_module
 from cluster import ClusterError
 from scenarios_ai import _post_json
 from scenarios_core import _move_unit, _partitions
-from scenarios_saves import _poll
+from scenarios_saves import _poll, capture_units
 from scenarios_wa import _founder
 
 MODE = os.environ.get("PB_WORKER", "on")
@@ -526,20 +526,10 @@ def p2_pb_worker(bench) -> None:
     saves = 0
     for _ in range(10):
         for node in NODES:
-            for row in _partitions(bench, node):
-                try:
-                    bench.cluster.node(
-                        node,
-                        f"/save-capture?partition={row['id']}",
-                        method="POST",
-                        timeout=120,
-                    )
-                    saves += 1
-                except ClusterError as error:
-                    if "409" not in str(error):
-                        bench.check(
-                            f"save of partition {row['id']}", False, str(error)[:300]
-                        )
+            units = [row["id"] for row in _partitions(bench, node)]
+            if units:
+                capture_units(bench, node, units)
+                saves += len(units)
         time.sleep(3)
     bench.record("saves", saves)
     bench.check("saves: partitions saved with scripts running", saves > 0, str(saves))
