@@ -669,6 +669,21 @@ internal sealed partial class GatewayRegistry
         }
         if (index.NextEntityIdRange > state.NextEntityIdRange)
             state.NextEntityIdRange = index.NextEntityIdRange;
+        // The clock the offline credit runs on: without it the World Authority's next sample is refused (its history
+        // has no origin here) and no offline unit is credited.
+        if (
+            index.AccountingClock is { } clock
+            && (
+                state.AccountingClock == null
+                || state.AccountingClock.Epoch == clock.Epoch
+                    && state.AccountingClock.Frame < clock.Frame
+            )
+        )
+        {
+            state.AccountingClock = clock;
+            state.AccountingSun.Clear();
+            state.AccountingSun.AddRange(index.AccountingSun);
+        }
     }
 
     /// <summary>The copy's body is the bytes its hash names.</summary>

@@ -7,7 +7,8 @@ namespace ClusterRegistry;
 /// runs regular nodes keeps a copy of it next to its unit save copies (UnitSaveDurability.cs), made at most once a
 /// <see cref="UnitIndexInterval"/> and only when the state changed since the host's last one. With the index and the
 /// newest save copies, <c>--import-unit-copies</c> rebuilds every unit row, ledger, rider list, respawn point list,
-/// ended unit and character row after the loss of the Registry, with or without a registry backup.
+/// ended unit and character row, and the accounting clock the offline credit runs on, after the loss of the Registry,
+/// with or without a registry backup.
 /// </summary>
 internal sealed partial class GatewayRegistry
 {
@@ -43,6 +44,8 @@ internal sealed partial class GatewayRegistry
                 Revision = _state.StateSequence,
                 WallTicks = _clock().UtcTicks,
                 NextEntityIdRange = _state.NextEntityIdRange,
+                AccountingClock = _state.AccountingClock,
+                AccountingSun = [.. _state.AccountingSun],
                 Units =
                 [
                     .. _state
@@ -136,6 +139,11 @@ internal sealed class UnitIndex
     public long Revision { get; set; }
     public long WallTicks { get; set; }
     public uint NextEntityIdRange { get; set; }
+
+    /// <summary>The World Authority's accounting clock and its sun/work history: an offline unit's credit runs from its
+    /// profiles' frozen frame on this clock, so a rebuilt Registry needs it to credit the units it brings back.</summary>
+    public AccountingClockSample? AccountingClock { get; set; }
+    public AccountingSunRun[] AccountingSun { get; set; } = [];
     public UnitIndexRow[] Units { get; set; } = [];
 
     /// <summary>Units whose row ended, with the next epoch their id would have had.</summary>

@@ -26,6 +26,7 @@ as well: `unit-index-rebuild` and the rig `Test/unit_rebuild_scenario.py` (P2-UN
 | --- | --- |
 | `NoAckedLoss` | Every version the owner was told is saved is still in the Registry, after any crash. Otherwise the owner believes a save the Registry lost, and does not save the unit again until it changes |
 | `CleanStopLosesNothing` | After a clean stop, `registry.db` and the shutdown manifest hold the state the unit stopped in |
+| `FencedWrites` | A save written by a lost owner is never newer than the state the current owner resumed from. The lost owner may still run (a cut region, a node declared dead that is not), and its late save (`StaleReceive`) must not replace the save of the timeline that went on. The partition models had this as SaveCatalog's `FencedWrites` |
 
 ## Configurations
 
@@ -36,6 +37,7 @@ as well: `unit-index-rebuild` and the rig `Test/unit_rebuild_scenario.py` (P2-UN
 | `AckBeforeCommit.cfg` | violates `NoAckedLoss` | The code before SE-2942: a periodic save (`durable=0`, SE-2893) was answered at once and committed by the next persist. A crash in between loses an answered save |
 | `NoFinalSaves.cfg` | violates `CleanStopLosesNothing` | A clean stop that ignores units completes with the unit's last periodic save, older than its state |
 | `SimulateAfterFinal.cfg` | violates `CleanStopLosesNothing` | An owner that keeps simulating after its final save: the stop keeps a state older than the one the unit ended in |
+| `Unfenced.cfg` | violates `FencedWrites` | A Registry that keeps any newer stamp: the lost owner's late save replaces the save the new owner resumed from |
 
 ## Code
 
@@ -47,6 +49,7 @@ as well: `unit-index-rebuild` and the rig `Test/unit_rebuild_scenario.py` (P2-UN
 | `waiting`, `Flush` with `Answer` | `CommitUnitSave` in `ClusterRegistry/UnitSaveDurability.cs`: the group commit, once per `CLUSTER_UNIT_SAVE_COMMIT_MS` |
 | `RegistryCrash` | A Gateway restart on `registry.db` |
 | `TakeOver` (`NodeLoss`, `Expire`) | `ReconcileUnits` and `ReassignTarget`; the new owner's `Saved` is null at its epoch (`believed = 0`) |
+| `epoch`, `StaleReceive` with `Fenced` | `SaveUnit` refuses a node with `UnitNodeLost` (unregistered, another process epoch, Dead or Empty) and any node that is neither the row's `Owner` nor its `Previous`; self-test `unit-save-fenced` |
 | `memFinal` | `UnitSave.Received` later than `ShutdownStarted`, at the row's epoch (`UnitStopsClean`) |
 | `Complete` guard | `ShutdownDirtyState` lists `unit:N` (`UnitShutdownDirty`); the node reports Empty only after `GhostGrids.FinalSavesWritten` |
 | `manifest` | `ShutdownMarker.Units` (`UnitManifest`), checked at start by `UnitsMatchManifest` in `IsWarmShutdown` |

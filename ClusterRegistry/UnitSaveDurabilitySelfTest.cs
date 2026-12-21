@@ -130,6 +130,60 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>
+    /// SaveCatalog's FencedWrites for units (Models/UnitSaves FencedWrites): only the row's owner, or the owner before the
+    /// last flip, at a live epoch, writes a unit's save, and never over a newer stamp. A pending grant's target, an owner
+    /// two flips back, a lost owner and the same node restarted under a new epoch are refused, whatever their stamp.
+    /// </summary>
+    private static void TestUnitSaveFenced()
+    {
+        using var bed = new UnitBed();
+        NodeRegistration one = bed.Nodes["one"],
+            two = bed.Nodes["two"],
+            three = bed.Nodes["three"];
+        DurabilityAssert(SaveOf(bed.Registry, TestUnit, one, 100), "the owner saves");
+        long grant = bed.Registry.GrantUnit(TestUnit, "two");
+        DurabilityAssert(
+            UnitRefused(() => SaveOf(bed.Registry, TestUnit, two, 900)),
+            "a pending grant's target writes no save"
+        );
+        bed.Beat("two", new UnitReport(TestUnit, UnitReport.Sim, grant));
+        DurabilityAssert(bed.Row.Owner.Node == "two", "the flip to two is committed");
+        DurabilityAssert(
+            SaveOf(bed.Registry, TestUnit, one, 150),
+            "the owner before the flip writes the final state it handed over"
+        );
+        DurabilityAssert(SaveOf(bed.Registry, TestUnit, two, 200), "the new owner saves on");
+        DurabilityAssert(
+            !SaveOf(bed.Registry, TestUnit, one, 180)
+                && bed.Registry.UnitSaveOf(TestUnit) is { Stamp: 200, Node: "two" },
+            "a late, older save of the owner before the flip is not kept"
+        );
+        long second = bed.Registry.GrantUnit(TestUnit, "three");
+        bed.Beat("three", new UnitReport(TestUnit, UnitReport.Sim, second));
+        DurabilityAssert(bed.Row.Owner.Node == "three", "the flip to three is committed");
+        DurabilityAssert(
+            UnitRefused(() => SaveOf(bed.Registry, TestUnit, one, 900)),
+            "an owner two flips back writes no save"
+        );
+        DurabilityAssert(SaveOf(bed.Registry, TestUnit, three, 300), "three saves");
+        bed.Lose("three");
+        DurabilityAssert(bed.Row.Owner.Node != "three", "three's unit is taken over");
+        DurabilityAssert(
+            UnitRefused(() => SaveOf(bed.Registry, TestUnit, three, 900)),
+            "a lost owner writes no save"
+        );
+        NodeRegistration again = Register(bed.Registry, "three", "ep-three", Guid.NewGuid());
+        DurabilityAssert(
+            UnitRefused(() => SaveOf(bed.Registry, TestUnit, again, 900)),
+            "the lost owner restarted under a new epoch writes no save"
+        );
+        DurabilityAssert(
+            bed.Registry.UnitSaveOf(TestUnit) is { Stamp: 300, Node: "three" },
+            "the Registry keeps the newest save of a fenced owner's timeline"
+        );
+    }
+
     /// <summary>A region node owns the unit; the link is cut. Inside the window the owner keeps it; when the window runs
     /// out the main-host node takes it with the save the Registry (on the main host) holds.</summary>
     private static void TestUnitSaveLinkLoss()
@@ -635,6 +689,96 @@ internal static partial class SelfTest
     }
 
     /// <summary>
+    /// The offline accounting's ChargedOnce for units, on the Registry's side: the parked save is the only one that
+    /// carries the offline profiles, and a node credits the offline interval only when it resumes from a save with
+    /// profiles (GhostGrids.Resume). A loader lost before its first save leaves the parked save, so the next owner
+    /// credits the interval (the loader's credit died with its state); the first save of the unit's new timeline drops
+    /// the profiles, a flip during the load does not bring them back, and a lost loader's late save is refused. A
+    /// Registry rebuilt from the host copies brings the unit back offline at the parked save with its profiles, so its
+    /// next load credits from that save's frozen frame.
+    /// </summary>
+    private static void TestUnitOfflineCreditOnce()
+    {
+        using var bed = new UnitBed();
+        string root = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
+        try
+        {
+            string empty = Path.Combine(root, "empty"),
+                copies = Path.Combine(root, "copies");
+            Directory.CreateDirectory(empty);
+            Directory.CreateDirectory(copies);
+            bool Profiled(GatewayRegistry registry, long stamp) =>
+                registry.UnitSaveOf(TestUnit) is { Profiles: not null } save && save.Stamp == stamp;
+            bed.Registry.UnloadUnit(TestUnit);
+            SaveTestUnit(bed, "one", 100);
+            bed.Beat("one", Offer(1, 1, 100));
+            DurabilityAssert(bed.Row.Offline && Profiled(bed.Registry, 100), "parked offline");
+            File.WriteAllText(
+                Path.Combine(copies, $"U-{TestUnit}-100.json"),
+                JsonSerializer.Serialize(bed.Registry.UnitSaveForCopy(TestUnit, 100)!)
+            );
+            UnitIndex index = bed.Registry.BuildUnitIndex();
+            File.WriteAllText(
+                Path.Combine(copies, $"I-{index.Revision}.json"),
+                JsonSerializer.Serialize(index)
+            );
+
+            bed.Registry.LoadUnit(TestUnit, "two");
+            bed.Lose("two");
+            UnitRow row = bed.Row;
+            DurabilityAssert(
+                !row.Offline && row.Owner.Node is "one" or "three",
+                "a loader lost during the load: the unit is reassigned"
+            );
+            DurabilityAssert(
+                Profiled(bed.Registry, 100),
+                "the parked save keeps its profiles for the next owner"
+            );
+            string owner = row.Owner.Node,
+                target = owner == "one" ? "three" : "one";
+            long grant = bed.Registry.GrantUnit(TestUnit, target);
+            bed.Beat(target, new UnitReport(TestUnit, UnitReport.Sim, grant));
+            DurabilityAssert(
+                bed.Row.Owner.Node == target && bed.Row.Previous.Node == owner,
+                "a flip during the load is committed"
+            );
+            DurabilityAssert(
+                Profiled(bed.Registry, 100),
+                "the flip changes nothing in the save: its target resumes from it and credits once"
+            );
+            DurabilityAssert(
+                SaveOf(bed.Registry, TestUnit, bed.Nodes[target], 200)
+                    && bed.Registry.UnitSaveOf(TestUnit) is { Profiles: null, Stamp: 200 },
+                "the first save of the credited timeline drops the profiles"
+            );
+            DurabilityAssert(
+                !SaveOf(bed.Registry, TestUnit, bed.Nodes[owner], 150)
+                    && bed.Registry.UnitSaveOf(TestUnit) is { Profiles: null, Stamp: 200 },
+                "an older save of the owner before the flip brings no profiles back"
+            );
+            DurabilityAssert(
+                UnitRefused(() => SaveOf(bed.Registry, TestUnit, bed.Nodes["two"], 900)),
+                "the lost loader's late save is refused"
+            );
+
+            DurabilityAssert(
+                GatewayRegistry.ImportUnitCopies([empty, copies]) == 0,
+                "the copies rebuild an empty registry"
+            );
+            using var restored = new GatewayRegistry(empty, Admission);
+            DurabilityAssert(
+                restored.UnitOwner(TestUnit) is { Offline: true, Owner.Node: "" }
+                    && Profiled(restored, 100),
+                "the rebuilt unit is offline at the parked save with its profiles: its next load credits from that save"
+            );
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    /// <summary>
     /// The loss of the Registry with no backup: the host's unit index and unit copies alone rebuild every unit row, ledger,
     /// respawn point list, ended unit and character row with its body alone, into an empty registry directory. A merge
     /// after the index ends the merged unit, a unit made after it gets a row owned by its node, and a copy left behind
@@ -727,6 +871,27 @@ internal static partial class SelfTest
                     ),
                 ]
             );
+            NodeRegistration wa = bed.Registry.RegisterNode(
+                Join("wa", "wa", Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                }
+            );
+            string clockEpoch = Guid.NewGuid().ToString("D");
+            bed.Registry.AccountingClock(
+                wa.Node,
+                wa.Epoch,
+                new AccountingClockSample(
+                    "world",
+                    clockEpoch,
+                    100,
+                    wa.AuthorityGeneration,
+                    20000000,
+                    0,
+                    new() { [0] = 0, [50] = 10000000 }
+                )
+            );
+            string sun = JsonSerializer.Serialize(bed.Registry.AccountingSun(clockEpoch, 25, 75));
             Copy(E, 100);
             Regroup(bed, "one", [], [new UnitRegroupEnd(E, 1)]);
             DurabilityAssert(bed.Registry.UnitOwner(E) == null, "E ended");
@@ -800,6 +965,36 @@ internal static partial class SelfTest
                     && restored.CharacterSaveOf(Alone)?.Body == Convert.ToBase64String([9, 9, 9])
                     && restored.CharacterUnitOf(Aboard)?.Carrier == A,
                 "every character row and the body alone come back"
+            );
+            DurabilityAssert(
+                restored.AccountingClock("", 0, null) is { Frame: 100 } clock
+                    && clock.Epoch == clockEpoch
+                    && JsonSerializer.Serialize(restored.AccountingSun(clockEpoch, 25, 75)) == sun,
+                "the accounting clock and its sun history come back"
+            );
+            restored.ExpireLeases();
+            NodeRegistration authority = restored.RegisterNode(
+                Join("wa", "wa", Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                }
+            );
+            DurabilityAssert(
+                restored.AccountingClock(
+                    authority.Node,
+                    authority.Epoch,
+                    new AccountingClockSample(
+                        "world",
+                        clockEpoch,
+                        200,
+                        authority.AuthorityGeneration,
+                        30000000,
+                        100,
+                        new() { [100] = 10000000 }
+                    )
+                )
+                    is { Frame: 200 },
+                "the World Authority's clock goes on in the rebuilt Registry"
             );
         }
         finally

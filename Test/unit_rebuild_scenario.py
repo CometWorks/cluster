@@ -48,7 +48,17 @@ CONFIG = {
     "unit.saveMaxSeconds": "600",
     "unit.placement": "true",
     "unit.idleSeconds": "3600",
+    # SE-2880: an unloaded unit is profiled this long before it parks.
+    "offline.observeSeconds": "5",
 }
+
+
+def clock(bench) -> dict:
+    return bench.cluster.get("/registry/offline-accounting-clock")
+
+
+def credits(bench, name: str) -> int:
+    return node(bench, name, "/unit-flips")["offline"]["credits"]
 
 
 def _try(call, *args):
@@ -187,6 +197,15 @@ def run(bench, units: int) -> None:
     )
     _try(node, bench, WA, "/global-save-capture", "POST")
 
+    # One station offline: the rebuilt Registry brings it back at its parked save, whose load credits the interval.
+    parked = grids[-1]
+    bench.cluster.post(f"/registry/units/unload?unit={parked}")
+    wait_until(
+        lambda: rows(bench)[parked]["Offline"] or None,
+        120,
+        "the last station is offline",
+    )
+
     # Quiet: the periodic saves stop, then every host catches up with the copies and the index.
     time.sleep(5)  # the saves of the stone go out at 2 s
     bench.cluster.handover_config({"unit.saveSeconds": "600"})
@@ -207,6 +226,8 @@ def run(bench, units: int) -> None:
         caught_up, 240, "a copy of every save and a fresh index on the hosts"
     )
     bench.record("index-before-stop", held)
+    clock_before = clock(bench)
+    bench.record("clock-before-stop", clock_before)
     bench.check(
         "the Registry before the stop holds the units, a ledger, the body alone",
         set(grids) | {ship} <= set(before["units"])
@@ -312,10 +333,41 @@ def run(bench, units: int) -> None:
         json.dumps(rebuilt),
     )
 
+    clock_after = clock(bench)
+    bench.check(
+        "the accounting clock comes back from the index: its epoch, at most the index interval behind",
+        clock_after.get("Epoch") == clock_before.get("Epoch")
+        and 0 < clock_after.get("Frame", 0) <= clock_before.get("Frame", 0),
+        json.dumps({"before": clock_before, "after": clock_after}),
+    )
+
     # 3. the nodes
     for name in (WA, N1, N2):
         bench.cluster.start_node(name)
     bench.cluster.wait_ready(serving=True)
+    going = _try(
+        wait_until,
+        lambda: (c := clock(bench)).get("Frame", 0) > clock_after.get("Frame", 0) and c,
+        120,
+        "the World Authority's clock goes on",
+    )
+    bench.check(
+        "the World Authority's accounting clock goes on in the rebuilt Registry",
+        bool(going) and going.get("Epoch") == clock_before.get("Epoch"),
+        json.dumps(going),
+    )
+    bench.check(
+        "the offline station is offline in the rebuilt Registry",
+        rows(bench)[parked]["Offline"],
+    )
+    bench.cluster.post(f"/registry/units/load?unit={parked}&node={N2}")
+    _try(wait_until, lambda: amount(bench, N2, parked), 180, "the offline station")
+    loaded = credits(bench, N2)
+    bench.check(
+        "node-2 loads the offline station from its parked save and credits the interval once",
+        loaded == 1,
+        f"credits {loaded}",
+    )
     bench.record(
         "lifecycle", bench.cluster.get("/registry/status").get("lifecycle") or {}
     )
