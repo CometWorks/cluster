@@ -953,10 +953,6 @@ def run(bench, selected: list[str]) -> None:
         "config",
         bench.cluster.handover_config(dict(CONFIG, **{"voxelReset.enabled": "false"})),
     )
-    # The balancer keeps the fixtures where they are (flip_scenario.py).
-    bench.cluster.post(
-        "/balance/cost-model?BalanceRiskTolerance=1000&ColocationEngageFraction=0.1"
-    )
     fx = Fixture(bench, _identity(bench, f"se2941-owner-{random.randrange(10 ** 6)}"))
     bench.record("owner", fx.owner)
     for index, name in enumerate(selected, start=1):
