@@ -19,8 +19,3 @@ public sealed record OfflineObservation(
     double[] Maximum,
     double[] Variance
 );
-
-public sealed record OfflineCacheClearRequest(
-    string Key,
-    [property: System.Text.Json.Serialization.JsonRequired] int ExpectedEpoch
-);

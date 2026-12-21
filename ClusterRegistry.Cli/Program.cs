@@ -83,11 +83,6 @@ internal static class Program
         ("units", "GET /admin/v1/units", []),
         ("unit-at 1 -2 3", "GET /admin/v1/units/at", []),
         ("unit {unit}", "GET /admin/v1/units/{unit}", []),
-        ("offline-partitions", "GET /admin/v1/offline/partitions", []),
-        ("offline-details {node} {partition}", "GET /admin/v1/offline/details", []),
-        ("offline-cache", "GET /admin/v1/offline/cache", []),
-        ("offline-prediction {node} {partition} {hours}", "GET /admin/v1/offline/prediction", []),
-        ("offline-cache-clear {cacheKey} {epoch}", "POST /admin/v1/offline/cache/clear", []),
         ("snapshots", "GET /admin/v1/snapshots", []),
         ("events", "GET /admin/v1/events", []),
         ("operations", "GET /admin/v1/operations", []),
@@ -580,10 +575,7 @@ internal static class Program
             ["{slot}"] = "slot-1",
             ["{node}"] = "node-1",
             ["{epoch}"] = "3",
-            ["{partition}"] = "7",
             ["{unit}"] = "-7",
-            ["{hours}"] = "6",
-            ["{cacheKey}"] = "cache-key",
             ["{task}"] = "save",
             ["{userId}"] = "9",
             ["{message}"] = "hello",
@@ -655,8 +647,7 @@ internal static class Program
                 limit = null;
             double? grace = null,
                 forceAfter = null,
-                ttlHours = null,
-                hours = null;
+                ttlHours = null;
             bool emergency = false,
                 sweep = false,
                 unthrottled = false,
@@ -822,14 +813,9 @@ internal static class Program
                             or "capabilities"
                             or "status"
                             or "plan"
-                            or "offline-partitions"
-                            or "offline-details"
                             or "lobby"
                             or "lobby-set"
                             or "lobby-site"
-                            or "offline-cache"
-                            or "offline-prediction"
-                            or "offline-cache-clear"
                             or "recovery-readiness"
                             or "nodes"
                             or "world-authority"
@@ -1038,9 +1024,6 @@ internal static class Program
                         )
                     );
                     break;
-                case "offline-partitions":
-                    command = "offline/partitions";
-                    break;
                 case "lobby-site":
                     command = "lobby/site";
                     break;
@@ -1055,53 +1038,6 @@ internal static class Program
                     if (positional.Count != 1 || !long.TryParse(positional[0], out long unit))
                         throw new ArgumentException(Usage);
                     command = "units/" + unit.ToString(CultureInfo.InvariantCulture);
-                    break;
-                case "offline-cache":
-                    command = "offline/cache";
-                    break;
-                case "offline-details":
-                case "offline-prediction":
-                    if (
-                        positional.Count != (command == "offline-details" ? 2 : 3)
-                        || !ulong.TryParse(positional[1], out ulong offlinePartition)
-                        || offlinePartition == 0
-                    )
-                        throw new ArgumentException(Usage);
-                    if (command == "offline-prediction")
-                    {
-                        if (
-                            !double.TryParse(
-                                positional[2],
-                                NumberStyles.Float,
-                                CultureInfo.InvariantCulture,
-                                out double value
-                            )
-                            || !double.IsFinite(value)
-                            || value is < 0 or > 168
-                        )
-                            throw new ArgumentException(Usage);
-                        hours = value;
-                    }
-                    node = positional[0];
-                    partition = positional[1];
-                    command =
-                        command == "offline-details" ? "offline/details" : "offline/prediction";
-                    break;
-                case "offline-cache-clear":
-                    if (
-                        positional.Count != 2
-                        || !int.TryParse(positional[1], out int cacheEpoch)
-                        || cacheEpoch < 0
-                    )
-                        throw new ArgumentException(Usage);
-                    (method, command, body) = (
-                        "POST",
-                        "offline/cache/clear",
-                        JsonSerializer.Serialize(
-                            new Admin.OfflineCacheClearRequest(positional[0], cacheEpoch),
-                            JsonOptions
-                        )
-                    );
                     break;
                 case "trigger":
                     if (positional.Count != 1)
@@ -1315,9 +1251,6 @@ internal static class Program
                 .. player is { } s ? [$"player={Uri.EscapeDataString(s)}"] : Array.Empty<string>(),
                 .. entity is { } e ? [$"entity={Uri.EscapeDataString(e)}"] : Array.Empty<string>(),
                 .. host is { } h ? [$"host={Uri.EscapeDataString(h)}"] : Array.Empty<string>(),
-                .. hours is { } oh
-                    ? [$"hours={oh.ToString("R", CultureInfo.InvariantCulture)}"]
-                    : Array.Empty<string>(),
                 .. unthrottled ? new[] { "unthrottled=true" } : Array.Empty<string>(),
                 .. position is { } at
                     ?

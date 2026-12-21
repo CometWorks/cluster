@@ -49,7 +49,6 @@ internal sealed partial class DirectGateway
         ["lobbyMove"] = "v1",
         ["lobbyPartition"] = "v1",
         ["lobbySpawn"] = "v1",
-        ["offlinePartitions"] = "v1",
         ["partitionAt"] = "v1",
         ["units"] = "v1",
         ["lobbyUnit"] = "v1",
