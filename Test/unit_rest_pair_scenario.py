@@ -1,21 +1,23 @@
 """SE-2943: units resting on each other end up on one node, lock or no lock, so a ship never falls through its pad.
 
-    python Test/unit_rest_pair_scenario.py [--cases online,offline]   (Test/'s virtualenv, host.env done)
+    python Test/unit_rest_pair_scenario.py [--cases online,offline,falling]   (Test/'s virtualenv, host.env done)
 
-WA + node-1 + node-2 on the Earth planet world (PLANET_WORLD_ARCHIVE), no client, unit.lifecycle and unit.placement
-on. Each case builds, 60 m above the surface (in gravity), a static one-block pad and a dynamic one-block ship that
-falls 0.1 m onto it. While it builds, unit.restJoinMeters is -1, so the nodes' unit pass leaves the two apart: two
-units, the ship resting on the pad with no lock.
+WA + node-1 + node-2 on the Earth planet world (PLANET_WORLD_ARCHIVE), no client, unit.placement
+on. Each rest case builds, above the surface in gravity, a static one-block pad and a dynamic one-block ship that
+falls 0.1 m onto it. With unit.lifecycle paused, the rig creates separate units for the pad and ship.
+The ship rests on the pad with no lock.
 
   online    both on node-2; the pad is pinned to node-2 and the ship to node-1, so the ship flips to node-1 and rests
-            there over the pad's ghost (unit.keepAsleep keeps it asleep). Then unit.restJoinMeters goes back to 1 and
+            there over the pad's ghost (unit.keepAsleep keeps it asleep). Then unit.lifecycle resumes and
             the ship is unpinned: placement grants it to the pad's node (the static pad keeps), and node-2's unit pass
             merges the two into one unit.
-  offline   both on node-1, unloaded idle (each row keeps its Box, GridBoxes, AtRest and Static). Then unit.restJoinMeters goes
-            back to 1 and the ship alone is pinned to node-2: its load brings the pad along, onto node-2, in the same
+  offline   both on node-1, unloaded idle (each row keeps its Box, GridBoxes, AtRest and Static). Then unit.lifecycle
+            resumes and only the ship is pinned to node-2. Its load brings the pad along, onto node-2, in the same
             pass and before it, and node-2 merges the two.
 
-Every case checks that the two end up one unit on one node and that the ship's height above the pad stays at about
+  falling   a ship in free fall flips to node-1. It must keep falling at its incoming speed or faster.
+
+Both rest cases check that the two end up one unit on one node and that the ship's height above the pad stays at about
 2.5 m (one block) at every sample, from the split to the merge: the ship never falls through the pad.
 
 Prints a line per check and PASS or FAIL.
@@ -36,17 +38,16 @@ from scenarios_planet import _earthlike, planet_template
 from unit_lifecycle_scenario import node, result, rows
 
 N1, N2 = "node-1", "node-2"
-CASES = ["online", "offline"]
+CASES = ["online", "offline", "falling"]
 CONFIG = {
     "offline.enabled": "false",
-    "unit.lifecycle": "true",
+    "offline.observeSeconds": "5",
+    "unit.lifecycle": "false",
     "unit.lifecycleMs": "500",
     "unit.saveSeconds": "2",
     "unit.saveMaxSeconds": "2",
     "unit.spread": "false",
     "unit.idleSeconds": "3600",
-    # The nodes' unit pass would join the ship and the pad at once; the cases turn it back on.
-    "unit.restJoinMeters": "-1",
 }
 BLOCK = 2.5
 # How far the ship's height above the pad may stray from one block.
@@ -92,7 +93,8 @@ class Case:
         self.bench = bench
         self.name = name
         x, y, z = site
-        shift = 400.0 * index
+        # Keep new grids beyond the 3 km automatic handover range of previous cases.
+        shift = 4000.0 * index
         at = (x + shift, y, z)
         up = [a - c for a, c in zip(at, center)]
         length = math.sqrt(sum(v * v for v in up))
@@ -117,6 +119,7 @@ class Case:
             "POST",
         )["token"]
         (grid,) = result_on(self.bench, name, token)
+        self.bench.cluster.post(f"/registry/units/create?unit={grid}&node={name}")
         return grid
 
     def height(self, pad: int, ship: int) -> float | None:
@@ -247,11 +250,16 @@ def case_online(bench, case: Case) -> None:
         for _ in range(10):
             case.height(pad, ship)
             time.sleep(0.5)
+        height = case.height(pad, ship)
         case.check(
             "the ship rests on node-1 over the pad of node-2",
-            owner_of_grid(bench, pad) == N2 and owner_of_grid(bench, ship) == N1,
+            owner_of_grid(bench, pad) == N2
+            and owner_of_grid(bench, ship) == N1
+            and height is not None
+            and abs(height - BLOCK) <= HEIGHT_TOLERANCE,
+            f"height {height} m",
         )
-        bench.cluster.handover_config({"unit.restJoinMeters": None})
+        bench.cluster.handover_config({"unit.lifecycle": "true"})
         pin(bench, ship)
         where = case.watch_until_merged(pad, ship, 120)
         case.check(
@@ -272,13 +280,21 @@ def case_online(bench, case: Case) -> None:
     finally:
         pin(bench, pad)
         pin(bench, ship)
-        bench.cluster.handover_config({"unit.restJoinMeters": "-1"})
+        bench.cluster.handover_config({"unit.lifecycle": "false"})
 
 
 def case_offline(bench, case: Case) -> None:
     pad, ship = case.settle(N1)
-    bench.cluster.handover_config({"unit.idleSeconds": "5"})
+    # Keep support under the ship until it parks. Unloading the pad first wakes the ship.
+    pin(bench, pad, N1)
     try:
+        bench.cluster.handover_config({"unit.idleSeconds": "5"})
+        wait_until(
+            lambda: (r := unit_row(bench, ship)) and r["Offline"] or None,
+            30,
+            "offline: the ship unloads idle",
+        )
+        pin(bench, pad)
         parked = wait_until(
             lambda: all((r := unit_row(bench, g)) and r["Offline"] for g in (pad, ship))
             and {g: unit_row(bench, g) for g in (pad, ship)}
@@ -308,7 +324,7 @@ def case_offline(bench, case: Case) -> None:
             ),
         )
         bench.cluster.handover_config(
-            {"unit.idleSeconds": "3600", "unit.restJoinMeters": None}
+            {"unit.idleSeconds": "3600", "unit.lifecycle": "true"}
         )
         pin(bench, ship, N2)
         wait_until(
@@ -334,10 +350,43 @@ def case_offline(bench, case: Case) -> None:
             time.sleep(0.5)
         case.check_heights()
     finally:
+        pin(bench, pad)
         pin(bench, ship)
         bench.cluster.handover_config(
-            {"unit.idleSeconds": "3600", "unit.restJoinMeters": "-1"}
+            {"unit.idleSeconds": "3600", "unit.lifecycle": "false"}
         )
+
+
+def case_falling(bench, case: Case) -> None:
+    # SpawnDynamicGrid needs a static grid as the builder, even when run alone.
+    case.build(N2, case.pad_at, True)
+    at = [p + 2000 * u for p, u in zip(case.ship_at, case.up)]
+    ship = case.build(N2, at, False)
+
+    def speed(name):
+        return node(bench, name, f"/lifecycle-test-state?ids={ship}")["entities"][0][
+            "speed"
+        ]
+
+    wait_until(lambda: speed(N2) > 5, 15, "the ship is falling", interval=0.1)
+    before = speed(N2)
+    pin(bench, ship, N1)
+    try:
+        wait_until(
+            lambda: owner_of_grid(bench, ship) == N1,
+            30,
+            "the falling ship flips to node-1",
+            interval=0.1,
+        )
+        time.sleep(0.5)
+        after = speed(N1)
+        case.check(
+            "a moving ship keeps falling across a flip",
+            after >= before,
+            f"{before:.2f} -> {after:.2f} m/s",
+        )
+    finally:
+        pin(bench, ship)
 
 
 def run(bench, selected: list[str]) -> None:

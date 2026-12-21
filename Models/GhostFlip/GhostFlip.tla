@@ -247,7 +247,9 @@ RegOnAbandon(m) ==
                    grantsUsed, losses, crashes, unlSeen>>
 
 \* The target starts simulating only when the end marker arrives, and tells the source (which may
-\* then drop its copy) and the Registry (which moves its row).
+\* then drop its copy) and the Registry (which moves its row). The final version includes
+\* the resting pose. Restoring Havok sleep on arrival is local to the target, before its
+\* next movement update. The station/ship rig checks this physics assumption.
 OnEnd(m) ==
     LET t == m.to IN
     /\ m.type = "end"

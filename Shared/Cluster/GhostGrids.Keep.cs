@@ -192,7 +192,11 @@ internal static partial class GhostGrids
 
     /// <summary>Game thread, the end marker: the shadow's entities become the simulated grids. False, with nothing
     /// changed, when that can't be done in place (<see cref="InPlaceCause"/>).</summary>
-    private static bool StartInPlace(ShadowUnit shadow, MyObjectBuilder_CubeGrid[] builders)
+    private static bool StartInPlace(
+        ShadowUnit shadow,
+        MyObjectBuilder_CubeGrid[] builders,
+        HashSet<long> steady
+    )
     {
         if (!KeepEntity)
             return false;
@@ -245,7 +249,7 @@ internal static partial class GhostGrids
                 MyEntities.RegisterForUpdate(entity);
             }
         }
-        KeepAsleep(unit, builders, entities, neighbors);
+        KeepAsleep(unit, builders, entities, neighbors, steady);
         UnitService.SetUnitGrids(unit, builders.Select(builder => builder.EntityId));
         Held[unit] = UnitService.StateOf(unit).Epoch;
         SeenStamp(shadow.Stamp);

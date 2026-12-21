@@ -1329,6 +1329,7 @@ internal static partial class GhostGrids
                 Source = source,
                 Grant = message.Grant,
             };
+        HashSet<long> steady = message.End ? new() : null;
         int patched = 0,
             rebuilt = 0;
         foreach (
@@ -1374,6 +1375,10 @@ internal static partial class GhostGrids
                     )
                     .ToList();
             }
+            // The previous shadow and the end marker agree on pose and velocities.
+            // A plain ghost can be stale and is not evidence that the ship was resting.
+            if (message.End && old != null && !fromGhost && !headerChanged)
+                steady.Add(grid);
             GridState next = new GridState
             {
                 Header = header ?? old?.Header,
@@ -1448,7 +1453,7 @@ internal static partial class GhostGrids
         // SE-2852 OnEnd: the end marker starts this node from the shadow it just completed.
         bool startedHere = message.End && UnitService.OnEnd(message.Unit, message.Grant);
         if (startedHere)
-            StartFromShadow(shadow);
+            StartFromShadow(shadow, steady);
         return (
             200,
             new
