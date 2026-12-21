@@ -66,6 +66,17 @@ aboard, else the first, and the other node closes its copy (`/cluster/character-
 The guard holds off while a send or a hop runs (`_characterMoves`); a follow's source reports the body in transit, so
 a move is no second copy.
 
+The model has no node epochs: a crashed node stays down, and the row of a body on it changes only with a report. In
+the code a killed node's slot comes back under the same name at a new epoch, and the away check
+(`CharacterSessionNode`) reconnects a session whose row names a gone epoch. A row nobody reports again (the body went
+with the killed node, or its carrier unit's new owner holds it) used to keep the gone epoch for good, so every session
+of the client was reconnected 30 s in, before its world loaded (SE-2947 on 0.3.108).
+`GatewayRegistry.SweepLostCharacterRows`, run by every pass of the Gateway's loop, does what the model's `Crash` and
+next report do to the row: a body aboard goes back to its unit (the row names the unit's owner once it serves the unit
+and no flip of it runs), a body alone with a save is left to `JoinFromSave`, and a body alone without one says dead
+past `character.lostNodeSeconds`. `POST /registry/character-units/reset?client=` drops one client's row and save as a
+last resort.
+
 The constants switch off a rule the code has, to show it is needed:
 
 | Constant | Rule | Code |

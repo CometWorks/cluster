@@ -93,6 +93,18 @@ internal sealed partial class DirectGateway
                 WriteJson(context, 202, new { started });
                 return;
             }
+            case ("reset", "POST"):
+            {
+                // The last resort for a client its row locks out (SE-2947).
+                ulong client = ulong.Parse(
+                    Required(context, "client"),
+                    CultureInfo.InvariantCulture
+                );
+                CharacterUnitRow? dropped = registry.ResetCharacterRow(client);
+                _characterAwaySince.TryRemove(client, out _);
+                WriteJson(context, 200, new { client, dropped });
+                return;
+            }
             default:
                 WriteJson(context, 404, new { error = "unknown character-units route" });
                 return;
@@ -472,6 +484,7 @@ internal sealed partial class DirectGateway
     {
         if (_registry == null)
             return;
+        _registry.SweepLostCharacterRows();
         foreach (CharacterLoad load in _registry.CharacterLoadsDue())
             _ = LoadSavedBody(load);
         foreach (CharacterDuplicate duplicate in _registry.CharacterDuplicatesDue())

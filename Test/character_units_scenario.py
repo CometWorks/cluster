@@ -58,6 +58,7 @@ CASES = [
     "respawnoffline",
     "parked",
     "hop",
+    "nodekillaboard",
     "nodeloss",
 ]
 CONFIG = {
@@ -903,6 +904,86 @@ def case_nodeloss(run: Run) -> None:
         json.dumps(_lines(run.bench, "gateway", r"character .*(lost node|save)")[-6:])[
             :600
         ],
+    )
+
+
+def case_nodekillaboard(run: Run) -> None:
+    """SIGKILL of the node holding a player standing on a ship, its slot back at a new epoch (SE-2947 f2, 0.3.108).
+
+    Before the fix the character row kept the killed epoch: every session was force-reconnected 30 s in ("its
+    character unit is on node-N epoch E, gone"), before its world loaded, for good.
+    """
+    if not run.grid:
+        case_seated(run)
+    # Standing on the ship: into its cockpit, and up again.
+    if (_character(run.api) or {}).get("state") != "sitting":
+        _enter_nearest_cockpit(run.bench, run.api)
+    _poll(lambda: body_row(run.bench).get("Carrier") == run.grid, 30)
+    run.api.character_use()
+    wait_until(
+        lambda: (_character(run.api) or {}).get("state") not in (None, "sitting"),
+        15,
+        "the character stands up",
+    )
+    time.sleep(3)
+    here = node_of(run.bench)
+    killed = body_row(run.bench)
+    run.check(
+        "nodekillaboard: the player stands on the ship",
+        killed.get("Carrier") == run.grid,
+        json.dumps(killed)[:300],
+    )
+    pid = node_pid(run.bench, here)
+    run.check(f"nodekillaboard: {here} has a process", pid is not None)
+    if pid is None:
+        return
+    # The away check's reconnects (the kill's own node-link-lost is expected). On live a world loads in 80-100 s, past
+    # the 30 s grace; run with CLUSTER_SESSION_AWAY_GRACE_SECONDS below this bench's load time to see the loop here.
+    reconnects = r"Force reconnect client " + str(CLIENT_ID) + r": session on"
+    before = len(_lines(run.bench, "gateway", reconnects))
+    os.kill(pid, signal.SIGKILL)
+    run.bench.kill_client(CLIENT_ID)
+    run.bench.cluster.restart_node(here)
+
+    def up():
+        return _try(run.bench.cluster.node, here, "/character-units") is not None
+
+    wait_until(up, 300, f"{here} answers again after the restart")
+    started = time.time()
+    run.api = run.bench.start_client(CLIENT_ID)
+    try:
+        run.bench.wait_spawned(CLIENT_ID, timeout=420)
+        spawned = True
+    except Exception as error:
+        spawned = False
+        run.bench.record("nodekillaboard-spawn", str(error)[:300])
+    took = time.time() - started
+    run.check(
+        "nodekillaboard: the client plays again (its body back, or a respawn)",
+        spawned and _character(run.api) is not None,
+        f"{took:.0f} s, row {json.dumps(body_row(run.bench))[:300]}",
+    )
+    connected = connected_at(run.bench)
+    time.sleep(60)
+    row = body_row(run.bench)
+    run.check(
+        "nodekillaboard: the session stays for 60 s, no reconnect by the away check",
+        connected is not None
+        and connected_at(run.bench) == connected
+        and len(_lines(run.bench, "gateway", reconnects)) == before,
+        json.dumps(_lines(run.bench, "gateway", reconnects)[before:][-4:])[:600],
+    )
+    run.check(
+        "nodekillaboard: the row left the killed epoch for the session's node",
+        row.get("Node") == node_of(run.bench)
+        and (row.get("Node"), row.get("NodeEpoch"))
+        != (killed.get("Node"), killed.get("NodeEpoch")),
+        json.dumps({"killed": killed, "row": row})[:600],
+    )
+    # The sweep's line, or none when the unit's new owner reported the body (or the player without one) first.
+    run.bench.record(
+        "nodekillaboard-sweep",
+        _lines(run.bench, "gateway", r"Character unit of client .*gone")[-3:],
     )
 
 
