@@ -817,6 +817,14 @@ internal static partial class GhostGrids
     )
     {
         long started = Stopwatch.GetTimestamp();
+        // SE-1976 on units: the seated bodies keep the helmet their builder carries.
+        CharacterRegistryService.NoteHandedOver(
+            (builders ?? [])
+                .SelectMany(grid => grid.CubeBlocks)
+                .OfType<Sandbox.Common.ObjectBuilders.MyObjectBuilder_Cockpit>()
+                .Select(seat => seat.Pilot)
+                .Where(pilot => pilot != null)
+        );
         try
         {
             MaterializeNow(unit, builders, stamp, from);
@@ -1059,7 +1067,7 @@ internal static partial class GhostGrids
 
     /// <summary>Game thread: closes <paramref name="entities"/> now, not at the end of the frame: their ids are free
     /// once it returns.</summary>
-    private static void CloseNow(IEnumerable<MyEntity> entities)
+    internal static void CloseNow(IEnumerable<MyEntity> entities)
     {
         MyEntity[] list = entities.Where(entity => entity != null && !entity.Closed).ToArray();
         if (list.Length == 0)

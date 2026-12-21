@@ -559,7 +559,20 @@ internal static class CharacterUnits
             MyEntities.GetEntityById(builder.EntityId) is MyEntity existing
             && !existing.MarkedForClose
         )
-            return existing.EntityId;
+        {
+            // SE-2947: a unit's save holds the online bodies aboard, so the unit may have built an older copy of the
+            // arriving body here. Nobody controls that copy: the arriving body replaces it. A controlled one is this
+            // body arrived before (a retried call).
+            if (
+                existing is not MyCharacter copy
+                || MySession.Static.Players.GetControllingPlayer(copy) != null
+            )
+                return existing.EntityId;
+            GhostGrids.CloseNow([copy]);
+        }
+        // SE-1976 on units: the body keeps the helmet it had on the source, not the Registry's record, which may be a
+        // report or more behind (an open helmet of record in vacuum killed the player).
+        CharacterRegistryService.NoteHandedOver([builder]);
         MyEntity created =
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false)
             ?? throw new InvalidOperationException("the character was not created");

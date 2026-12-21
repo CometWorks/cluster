@@ -183,7 +183,8 @@ Load(n) ==
     /\ heard' = {}
     /\ UNCHANGED <<alive, mode, online, session, left, sent, row, saved, hopping, hopped, hopFrom, reports, forked, budget, send>>
 
-\* A node is lost. Its units resume on a live node from their saves: the carrier, with a body aboard. A body in
+\* A node is lost. Its units resume on a live node from their saves: the carrier, with a body aboard, seated or
+\* standing, online or not (SE-2947: GhostGrids.KeepsLoose; before, a standing online player's body was not saved). A body in
 \* transit resumes with the carrier on whichever side is left (GhostFlip). A body alone is left in the Registry's
 \* save of it (a join loads it), or is lost without one: the player respawns, which is no fork.
 Crash(n) ==
