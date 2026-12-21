@@ -19,7 +19,7 @@ node-1 (``_join``):
 * ``P2-DROP-CAP`` - at most ``drops.maxActive`` container drops are active cluster-wide (#1443): skipped, not queued,
   at the cap; replaced when one despawns; the knob live; an offline drop counted until its vanilla deadline; 0 = no cap;
 * ``P2-WA-06c`` - the WA is SIGKILLed holding a cross-node respawn arbitration: the respawn fails
-  cleanly into a pending retry and completes on node-2 once a replacement WA is designated;
+  cleanly into a pending retry and summons the medbay once a replacement WA is designated;
 * ``P2-REC-01`` - the WA is SIGKILLed inside a held banking and faction mutation under continuous
   traffic: conservation, exactly-once retries by operation id, exactly-once encounter dispatch
   across the replacement, and a node-to-WA network partition (P2-WA-02 is asserted here too).
@@ -39,10 +39,12 @@ import urllib.error
 import urllib.request
 import uuid
 
+from scenarios_wa import _medbays
 from bench import survival_template
 from cluster import ClusterError, wait_until
 from scenarios_core import (
     _character_rows,
+    _unpin,
     _offline_grids,
     CLIENT_ID,
     HANDOVER_TIMEOUT,
@@ -171,11 +173,23 @@ def _medical_click(bench, api, row_text: str, timeout: float = HANDOVER_TIMEOUT)
     return found[1]
 
 
-def _kill_player(bench) -> None:
-    killed = bench.cluster.node("node-1", f"/respawn-test-kill?userId={CLIENT_ID}", "POST")
+def _kill_player(bench, client_id: int = CLIENT_ID) -> None:
+    killed = bench.cluster.node(
+        "node-1", f"/respawn-test-kill?userId={client_id}", "POST"
+    )
     _require(bench, "node-1 applied lethal damage to the client character", killed.get("killed") is True, json.dumps(killed))
-    dead = _poll(lambda: (lambda p: isinstance(p, dict) and p.get("attached") and p.get("dead") is True)(
-        _try(bench.cluster.node, "node-1", f"/respawn-test-player?userId={CLIENT_ID}")), HANDOVER_TIMEOUT)
+    dead = _poll(
+        lambda: (
+            lambda p: isinstance(p, dict)
+            and p.get("attached")
+            and p.get("dead") is True
+        )(
+            _try(
+                bench.cluster.node, "node-1", f"/respawn-test-player?userId={client_id}"
+            )
+        ),
+        HANDOVER_TIMEOUT,
+    )
     _require(bench, "node-1 observed the client character death", bool(dead))
 
 
@@ -826,7 +840,7 @@ def p2_wa_06c(bench) -> None:
     # move it to node-2 so the respawn is cross-node.
     def converged():
         points = _points(bench, "wa-1")
-        mine = [p for p in points.get("points") or [] if p.get("Origin") == "node-1" and p.get("Working")]
+        mine = _medbays(bench, points.get("points") or [], "node-1")
         return min(mine, key=lambda p: p["RespawnEntityId"]) if points.get("count", 0) > 0 and mine else None
 
     point = _poll(converged, HANDOVER_TIMEOUT)
@@ -842,24 +856,32 @@ def p2_wa_06c(bench) -> None:
     def separated():
         rows = _try(_partitions, bench, "node-1")
         rows = rows if isinstance(rows, list) else []
-        medbay = (_point(_points(bench, "wa-1"), entity, "node-1") or {}).get("PartitionId")
+        medbay = (_point(_points(bench, "wa-1"), entity, point["Origin"]) or {}).get(
+            "PartitionId"
+        )
         client = _client_partition(rows)
         clientless = any(p["id"] == medbay and not p.get("clients") for p in rows)
-        return medbay if medbay and client and medbay != client and clientless else None
+        return medbay if medbay and medbay != client and clientless else None
 
     medbay_partition = _poll(separated, HANDOVER_TIMEOUT)
     _require(bench, "the medbay partition became clientless after the separation move", medbay_partition is not None)
     bench.record("respawn-chaos-handover", _move_unit(bench, medbay_partition, "node-2", timeout=300))
-    _require(bench, "the respawn registry followed the medbay to node-2",
-             bool(_poll(lambda: _point(_points(bench, "wa-1"), entity, "node-2"), HANDOVER_TIMEOUT)))
+    _require(
+        bench,
+        "the respawn registry followed the medbay to node-2",
+        bool(
+            _poll(
+                lambda: _point(_points(bench, "wa-1"), entity, point["Origin"]),
+                HANDOVER_TIMEOUT,
+            )
+        ),
+    )
 
     # Hold every arbitration for 8 s on the WA game thread (the node-side command timeout is 5 s, so
     # the in-flight arbitration can never sneak to success).
     armed = bench.cluster.node("wa-1", "/respawn-test-delay?ms=8000", "POST")
     _require(bench, "the respawn arbitration delay knob armed", armed.get("delayMs") == 8000, json.dumps(armed))
     session_before = _session(bench) or {}
-    # SE1-0122: the respawn screen's preview usually moves the dead client to node-2 before the click, and the
-    # held arbitration then fails there instead; the pending retry is the same on either node.
     def node_lines(pattern):
         return _lines(bench, "node-1", pattern) + _lines(bench, "node-2", pattern)
 
@@ -872,6 +894,7 @@ def p2_wa_06c(bench) -> None:
     failures_before = len(node_lines(failure))
     generation = _authority(bench)["Generation"]
 
+    _unpin(bench, medbay_partition)
     _kill_player(bench)
     # Click the remote medbay respawn; the arbitration lands in the held window.
     screen = _medical_click(bench, api, name)
@@ -919,37 +942,56 @@ def p2_wa_06c(bench) -> None:
 
         def recovered():
             points["wa"], points["node1"] = _points(bench, "wa-2"), _points(bench, "node-1")
-            return _point(points["wa"], entity, "node-2", working=True) and _point(points["node1"], entity, "node-2", working=True)
+            return _point(
+                points["wa"], entity, point["Origin"], working=True
+            ) and _point(points["node1"], entity, point["Origin"], working=True)
 
         ok = _poll(recovered, HANDOVER_TIMEOUT)
         bench.record("respawn-chaos-recovered-points", points)
         _require(bench, "the moved medbay point recovered on the replacement WA and the node-1 replica", bool(ok))
 
         # The PENDING respawn completes AUTONOMOUSLY - the node retries the same operation against the
-        # replacement WA and finishes the cross-node switch without any further client input.
+        # replacement WA and summons the medbay without any further client input.
         final = {}
 
         def completed():
-            final["target"] = _try(bench.cluster.node, "node-2", f"/respawn-test-player?userId={CLIENT_ID}")
+            final["target"] = _try(
+                bench.cluster.node, "node-1", f"/respawn-test-player?userId={CLIENT_ID}"
+            )
             final["session"] = _try(_session, bench) or {}
             target, session = final["target"], final["session"]
-            return target.get("attached") and target.get("dead") is False and (target.get("character") or 0) > 0 \
-                and session.get("backend") == nodes["node-2"].backend and session.get("admissionState") == "Ready" \
+            return (
+                _owned_by(bench, medbay_partition, "node-1")
+                and target.get("attached")
+                and target.get("dead") is False
+                and (target.get("character") or 0) > 0
+                and session.get("backend") == nodes["node-1"].backend
+                and session.get("admissionState") == "Ready"
                 and session.get("connectedAt") == session_before.get("connectedAt")
+            )
 
         done = _poll(completed, HANDOVER_TIMEOUT)
     finally:
         stop.set()
         if poller.is_alive():
             poller.join(timeout=5)
-    _require(bench, "the pending respawn completed autonomously on node-2 with the original session", bool(done),
-             json.dumps({**final, "pending": _lines(bench, "node-1", r"respawn pending")[-3:]})[:500])
+    _require(
+        bench,
+        "the pending respawn completed autonomously on node-1 with the original session",
+        bool(done),
+        json.dumps(
+            {**final, "pending": _lines(bench, "node-1", r"respawn pending")[-3:]}
+        )[:500],
+    )
     bench.check("a node logged the pending respawn completion", bool(node_lines(r"respawn pending completed")))
 
-    # Exactly-once: the character lives on node-2 only; one accepted session, no disconnect, alive.
-    source = bench.cluster.node("node-1", f"/respawn-test-player?userId={CLIENT_ID}")
-    bench.check("node-1 holds no character after the cross-node respawn",
-                source.get("attached") is False or (source.get("character") or 0) == 0, json.dumps(source))
+    # Exactly-once: the character lives on node-1 only; one accepted session, no disconnect, alive.
+    source = bench.cluster.node("node-2", f"/respawn-test-player?userId={CLIENT_ID}")
+    bench.check(
+        "node-2 holds no character after the cross-node respawn",
+        source.get("attached") is False or (source.get("character") or 0) == 0,
+        json.dumps(source),
+    )
     _no_reconnect(bench, "respawn chaos")
     bench.check("the client process is alive", bench.clients[CLIENT_ID].alive())
     bench.check("the client's character is alive", bench.living_character(CLIENT_ID) is not None)

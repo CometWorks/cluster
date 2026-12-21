@@ -1,8 +1,8 @@
 """SE-1193: cluster chat always names its sender on the receiving client.
 
-* ``P2-CHAT-NAMES`` - client 1 spawns on node-1 and the medbay moves to node-2. Client 2 joins later on node-2, and
+* ``P2-CHAT-NAMES`` - client 1 spawns on node-1. Client 2 joins later on node-2, and
   each of the two sends a global line the other must show with the sender's name. Then client 3 joins on node-1
-  and its respawn screen's preview moves it to the medbay on node-2: client 1 must still name client 3's lines.
+  and it respawns in a Space Pod on node-2: client 1 must still name client 3's lines.
   SE-1476 adds three handovers of client 1 between node-1 and node-3 while another player's member is taken off
   it between its export and its release (see ``_transit_leg``).
 
@@ -10,8 +10,7 @@ The client shows ``MyMultiplayer.GetMemberPlatformName(author)`` as the sender o
 client has no member entry for is shown as ": text". Live (octahedron-test, 2026-11-06 19:25Z) a player died on
 the node Viktor was on and picked a medbay on another node. That move is a Gateway respawn switch (SE1-0122), not a
 handover, so the source node broadcast vanilla's disconnect and its clients dropped the member. The remote player
-mirror still counted the member as held from when the player was attached there and never sent it again. A fresh
-client that joins on a node without a medbay takes the same switch at world-ready, which is client 3's leg.
+mirror still counted the member as held from when the player was attached there and never sent it again. The pod switch still takes this path. A medbay respawn now summons its unit instead.
 
 The bench's headless clients show no multiplayer chat on their HUD (MyHudChat needs an active game service), so the
 name is read from the Remote plugin's chat receipts: ``Sender`` is what the HUD would show for the line. Remote has
@@ -30,7 +29,14 @@ from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _move
 from scenarios_core import _partitions, _wait_line
 from scenarios_presence import _cluster_players, _mirror_passes, _mirrored_keys
 from scenarios_wa import CLIENT2_ID, CLIENT3_ID, CLIENT3_PORT, start_second_client
-from scenarios_wa_ops import _point, _points, _poll, _require, _session
+from scenarios_wa_ops import (
+    _kill_player,
+    _medical_click,
+    _pod_world,
+    _poll,
+    _require,
+    _session,
+)
 
 
 def _name(bench, client_id: int) -> str:
@@ -86,43 +92,11 @@ def _check_named(bench, label: str, receipt: dict, name: str) -> None:
     bench.check(label, receipt["Sender"].endswith(name), json.dumps({"receipt": receipt, "expected": name}))
 
 
-def _medbay_to_node2(bench) -> None:
-    """P2-WA-06c's setup: move client 1 away from the node-1 medbay and hand the medbay's partition to node-2."""
-    point = _poll(
-        lambda: next(
-            (p for p in _points(bench, "wa-1").get("points") or [] if p.get("Origin") == "node-1" and p.get("Working")),
-            None,
-        ),
-        HANDOVER_TIMEOUT,
-    )
-    _require(bench, "SETUP: a node-1 respawn point converged at the World Authority", point is not None)
-    entity, grid = point["RespawnEntityId"], point["GridEntityId"]
-    character = bench.cluster.node("node-1", f"/respawn-test-player?userId={CLIENT_ID}").get("character") or 0
-    _require(bench, "SETUP: client 1 has a character", character > 0)
-    bench.cluster.post("/automatic/pause")
-    bench.cluster.node("node-1", f"/test-position?entity={character}&relativeTo={grid}&x=15000", "POST")
-
-    def separated():
-        rows = _partitions(bench, "node-1")
-        medbay = (_point(_points(bench, "wa-1"), entity, "node-1") or {}).get("PartitionId")
-        client = _client_partition(rows)
-        clientless = any(p["id"] == medbay and not p.get("clients") for p in rows)
-        return medbay if medbay and client and medbay != client and clientless else None
-
-    medbay = _poll(separated, HANDOVER_TIMEOUT)
-    _require(bench, "SETUP: the medbay partition became clientless", medbay is not None)
-    bench.record("medbay-handover", _move_unit(bench, medbay, "node-2", timeout=300))
-    _require(
-        bench,
-        "SETUP: the respawn registry followed the medbay to node-2",
-        bool(_poll(lambda: _point(_points(bench, "wa-1"), entity, "node-2"), HANDOVER_TIMEOUT)),
-    )
-
-
 def p2_chat_names(bench) -> None:
     """A relayed chat line shows its sender's name, also after a respawn switch took the sender off a node."""
+    bench.cluster.config.world_template = _pod_world(bench)
     api1 = _join(bench)
-    _medbay_to_node2(bench)
+    bench.cluster.post("/automatic/pause")
     nodes = _nodes(bench)
 
     api2 = start_second_client(bench, route_node="node-2")
@@ -134,18 +108,33 @@ def p2_chat_names(bench) -> None:
     )
     _check_named(bench, "client 2 names client 1 on the other node", _say(bench, api1, api2, "1to2"), name1)
 
-    # Client 3 has no body yet, so it attaches to node-1, where the Gateway puts a player without one, and client 1
-    # gets its member from vanilla. With no medbay on node-1 the respawn screen's preview then switches it to node-2,
-    # and node-1 broadcasts the disconnect.
-    api3 = bench.start_client(CLIENT3_ID, CLIENT3_PORT, render=False)
+    api3 = start_second_client(
+        bench,
+        route_node="node-1",
+        spawn=True,
+        client_id=CLIENT3_ID,
+        remote_port=CLIENT3_PORT,
+    )
     _wait_line(bench, "node-1", rf"Accepted client {CLIENT3_ID} through cluster node link", 120)
+    wait_until(
+        lambda: bench.cluster.get("/registry/pod-placement").get("node") == "node-2",
+        60,
+        "pod placement on node-2",
+    )
+    _kill_player(bench, CLIENT3_ID)
+    screen = _medical_click(bench, api3, "Space Pod")
+    api3.control_click(text="Respawn", screen=screen)
     on_node2 = _poll(
         lambda: (
             lambda s: s if s.get("backend") == nodes["node-2"].backend and s.get("admissionState") == "Ready" else None
         )(_session(bench, CLIENT3_ID) or {}),
         120,
     )
-    _require(bench, "SETUP: client 3's respawn screen moved it from node-1 to node-2", on_node2 is not None)
+    _require(
+        bench,
+        "SETUP: client 3's pod spawn moved it from node-1 to node-2",
+        on_node2 is not None,
+    )
     name3 = _name(bench, CLIENT3_ID)
     left = _lines(bench, "node-1", rf"User left {re.escape(name3)}\b")
     suppressed = _lines(bench, "node-1", rf"traversal leave toast suppressed client={CLIENT3_ID}\b")

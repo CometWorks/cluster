@@ -79,6 +79,7 @@ from types import SimpleNamespace
 from cluster import ClusterError
 from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _move_unit, _lines, _nodes, _owners, _partitions, _put_client_on, \
     _wait_line
+from scenarios_core import _character_rows, _unpin
 from scenarios_saves import capture_units, unit_stamp
 from scenarios_recovery import RECOVERY_TIMEOUT
 
@@ -526,6 +527,17 @@ def _wait_clock(bench, generation: int, wa: str) -> tuple[bool, float, dict]:
 # -- P2-WA-01 legs ---------------------------------------------------------------------------
 
 
+def _medbays(bench, points, node):
+    units = {row["Unit"] for row in _owners(bench) if row["Node"] == node}
+    return [
+        p
+        for p in points
+        if p.get("Working")
+        and p["PartitionId"] in units
+        and p["Origin"] == f"unit:{p['PartitionId']}"
+    ]
+
+
 def _respawn_points(bench, ctx) -> None:
     """Partition-local respawn points converge through the WA; its arbitration is exact and idempotent."""
     seen = {}
@@ -544,7 +556,9 @@ def _respawn_points(bench, ctx) -> None:
              _poll(converged, HANDOVER_TIMEOUT), json.dumps(seen)[:300])
     bench.record("world-authority-respawns", seen)
     points = seen["wa-1"]["points"]
-    local = sorted((p for p in points if p.get("Origin") == "node-1"), key=lambda p: p["RespawnEntityId"])
+    local = sorted(
+        _medbays(bench, points, "node-1"), key=lambda p: p["RespawnEntityId"]
+    )
     _require(bench, "a node-1 respawn point exists", local, json.dumps(points)[:300])
     point = local[0]
     ctx.client_identity = ctx.binding_identity
@@ -557,10 +571,17 @@ def _respawn_points(bench, ctx) -> None:
                                              respawnEntityId=ctx.respawn_entity, operationId=operation))
     first, second = _post(bench, "node-2", path), _post(bench, "node-2", path)
     bench.record("world-authority-respawn-arbitration", {"registry": seen["wa-1"], "operationId": operation, "decision": first})
-    _require(bench, "the WA returned an exact, idempotent remote respawn decision",
-             first.get("RespawnEntityId") == ctx.respawn_entity and first.get("GridEntityId") == ctx.respawn_grid
-             and first.get("Origin") == "node-1" and first.get("PartitionId") == ctx.respawn_partition
-             and first.get("Generation") == ctx.respawn_generation and first == second, json.dumps([first, second])[:300])
+    _require(
+        bench,
+        "the WA returned an exact, idempotent remote respawn decision",
+        first.get("RespawnEntityId") == ctx.respawn_entity
+        and first.get("GridEntityId") == ctx.respawn_grid
+        and first.get("Origin") == point["Origin"]
+        and first.get("PartitionId") == ctx.respawn_partition
+        and first.get("Generation") == ctx.respawn_generation
+        and first == second,
+        json.dumps([first, second])[:300],
+    )
 
 
 def _cross_node_respawn(bench, ctx) -> None:
@@ -577,11 +598,29 @@ def _cross_node_respawn(bench, ctx) -> None:
         partitions = _partitions(bench, "node-1")
         split["client"] = next((p["id"] for p in partitions if CLIENT_ID in (p.get("clients") or [])), 0)
         points = (_try(bench, "wa-1", "/respawn-points") or {}).get("points") or []
-        row = next((p for p in points if p["RespawnEntityId"] == ctx.respawn_entity and p["Origin"] == "node-1"), {})
+        row = next(
+            (
+                p
+                for p in points
+                if p["RespawnEntityId"] == ctx.respawn_entity
+                and p["Origin"] == f"unit:{ctx.respawn_partition}"
+            ),
+            {},
+        )
         split["medbay"], split["generation"] = row.get("PartitionId", 0), row.get("Generation", 0)
-        return (split["client"] > 0 and split["medbay"] > 0 and split["client"] != split["medbay"]
-                and any(p["id"] == split["medbay"] and not p.get("clients") for p in partitions))
-    _require(bench, "cross-node respawn has distinct client and medbay partitions", _poll(distinct, HANDOVER_TIMEOUT), json.dumps(split))
+        return (
+            split["medbay"] > 0
+            and split["client"] != split["medbay"]
+            and any(
+                p["id"] == split["medbay"] and not p.get("clients") for p in partitions
+            )
+        )
+    _require(
+        bench,
+        "the player left the medbay unit",
+        _poll(distinct, HANDOVER_TIMEOUT),
+        json.dumps(split),
+    )
     ctx.client_partition = split["client"]
     ctx.respawn_partition, ctx.respawn_generation = split["medbay"], split["generation"]
 
@@ -617,15 +656,28 @@ def _cross_node_respawn(bench, ctx) -> None:
 
     def medbay_moved():
         points = (_try(bench, "wa-1", "/respawn-points") or {}).get("points") or []
-        return next((p for p in points if p["RespawnEntityId"] == ctx.respawn_entity and p["Origin"] == "node-2"
-                     and p["Generation"] > ctx.respawn_generation), None)
+        return next(
+            (
+                p
+                for p in points
+                if p["RespawnEntityId"] == ctx.respawn_entity
+                and p["Origin"] == f"unit:{ctx.respawn_partition}"
+                and p["Generation"] == ctx.respawn_generation
+            ),
+            None,
+        )
     moved = _poll(medbay_moved, HANDOVER_TIMEOUT)
     _require(bench, "the respawn registry followed the medbay partition to node-2", moved)
     generation_after = moved["Generation"]
     decision = _post(bench, "node-1", "/respawn-test-arbitrate?" + _q(userId=CLIENT_ID, serialId=0, identityId=ctx.client_identity,
                                                                        respawnEntityId=ctx.respawn_entity))
-    _require(bench, "the WA arbitrates the moved medbay to node-2",
-             decision.get("Origin") == "node-2" and decision.get("Generation") == generation_after, json.dumps(decision))
+    _require(
+        bench,
+        "the WA arbitrates the same unit after its move",
+        decision.get("Origin") == moved["Origin"]
+        and decision.get("Generation") == generation_after,
+        json.dumps(decision),
+    )
     source = _node(bench, "node-1", f"/respawn-test-player?userId={CLIENT_ID}")
     _require(bench, "the source player is still attached before remote respawn routing",
              source.get("attached") and source.get("identityId") == ctx.client_identity, json.dumps(source))
@@ -667,24 +719,36 @@ def _cross_node_respawn(bench, ctx) -> None:
     respawn_screen = _poll(remote_row, HANDOVER_TIMEOUT)
     _require(bench, "the vanilla medical screen exposed the remote medbay row", respawn_screen is not None)
     bench.screenshot(CLIENT_ID, "world-authority-remote-respawn")
+    _unpin(bench, ctx.respawn_partition)
     api.control_click(text="Respawn", screen=respawn_screen)
     routed = {"routed": True, "via": "medical-screen", "row": ctx.respawn_name}
     after = {}
 
     def respawned():
-        after["player"] = _try(bench, "node-2", f"/respawn-test-player?userId={CLIENT_ID}") or {}
+        after["player"] = (
+            _try(bench, "node-1", f"/respawn-test-player?userId={CLIENT_ID}") or {}
+        )
         after["session"] = _session(bench, CLIENT_ID) or {}
         after["route"] = bench.cluster.get(f"/registry/client-routes?client={CLIENT_ID}")
         p, s, r = after["player"], after["session"], after["route"] or {}
-        return (p.get("attached") and p.get("dead") is False and (p.get("character") or 0) > 0 and (p.get("controlled") or 0) > 0
-                and s.get("backend") == nodes["node-2"].backend and s.get("admissionState") == "Ready"
-                and s.get("connectedAt") == session_before.get("connectedAt")
-                and r.get("Partition") == ctx.respawn_partition and r.get("Node") == "node-2" and r.get("Generation") == generation_after)
+        return (
+            p.get("attached")
+            and p.get("dead") is False
+            and (p.get("character") or 0) > 0
+            and (p.get("controlled") or 0) > 0
+            and s.get("backend") == nodes["node-1"].backend
+            and s.get("admissionState") == "Ready"
+            and s.get("connectedAt") == session_before.get("connectedAt")
+            and r.get("Node") == "node-1"
+            and _character_rows(bench).get(CLIENT_ID, {}).get("Carrier")
+            == ctx.respawn_partition
+        )
     _require(bench, "the client respawned at the remote medbay without reconnecting", _poll(respawned, HANDOVER_TIMEOUT),
              json.dumps(after, default=str)[:400])
     _require(bench, "the headless client survived the cross-node respawn", bench.clients[CLIENT_ID].alive())
 
-    # WA-1 player state: the node-2 respawn clears the dead flag cluster-wide and the controlled entity
+    bench.record("founder-on-node-2", _put_client_on(bench, CLIENT_ID, "node-2"))
+    # WA-1 player state: the respawn clears the dead flag cluster-wide and the controlled entity
     # moves to the new character.
     def alive(row, need_exists):
         cluster = row.get("cluster") or {}
@@ -840,12 +904,17 @@ def _respawn_replay(bench, ctx) -> None:
             "IdentityId": ctx.client_identity, "RespawnEntityId": ctx.respawn_entity, "GridEntityId": ctx.respawn_grid,
             "Origin": "node-2", "PartitionId": ctx.respawn_partition, "Generation": ctx.respawn_generation_after,
             "JoinGame": False, "ModelName": None, "PackedColor": 0}
-    first = _post_json(bench, "node-2", "/respawn-execute", body)
-    second = _post_json(bench, "node-2", "/respawn-execute", body)
-    bench.check("the target respawn execution is idempotent by operation id",
-                first == second and first.get("Ready") and first.get("Success") and (first.get("ControlledEntityId") or 0) > 0,
-                json.dumps([first, second])[:300])
-    bench.record("world-authority-cross-node-respawn", {**ctx.cross, "replay": first})
+    # Only pods can switch nodes through respawn-execute. Reject a stale medbay request even on replay.
+    for attempt in range(2):
+        try:
+            _post_json(bench, "node-2", "/respawn-execute", body)
+        except ClusterError as error:
+            if "Invalid remote respawn execution" not in str(error):
+                raise
+            bench.check(f"stale medbay execution {attempt + 1} was refused", True)
+        else:
+            bench.check(f"stale medbay execution {attempt + 1} was refused", False)
+    bench.record("world-authority-cross-node-respawn", ctx.cross)
 
 
 def _forwarded_chat(bench, ctx) -> None:
@@ -2592,8 +2661,13 @@ def p2_wa_01(bench) -> None:
     _leg(bench, "promotion", _promotion, bench, ctx)
     _leg(bench, "online-list", _online_list, bench, ctx)
     bench.screenshot(CLIENT_ID, "99-after")
-    bench.exercised(route="founder node-1 -> node-2 (remote medbay), client 2 on node-1", faction=ctx.faction_tag,
-                    medbayPartition=ctx.respawn_partition, founder=ctx.faction_identity, member=ctx.client2_identity)
+    bench.exercised(
+        route="founder node-1 -> node-2 after summoning the medbay, client 2 on node-1",
+        faction=ctx.faction_tag,
+        medbayPartition=ctx.respawn_partition,
+        founder=ctx.faction_identity,
+        member=ctx.client2_identity,
+    )
 
 
 def _broadcast_chat(bench, ctx, node_id: str, identity: int, author: str) -> str:
@@ -2754,8 +2828,15 @@ def p2_wa_respawn_points(bench) -> None:
         return list((_try(bench, node_id, "/respawn-points") or {}).get("points") or [])
 
     def real(points: list[dict]) -> list[dict]:
-        return sorted((p for p in points if p.get("Origin") == "node-1" and p["RespawnEntityId"] not in raw_ids),
-                      key=lambda p: p["RespawnEntityId"])
+        return sorted(
+            (
+                p
+                for p in points
+                if p.get("Origin", "").startswith("unit:")
+                and p["RespawnEntityId"] not in raw_ids
+            ),
+            key=lambda p: p["RespawnEntityId"],
+        )
     # node-1's own points, once its reports reach the WA (the bench world's survival kit).
     before = _poll(lambda: real(registry("wa-1")) or None, HANDOVER_TIMEOUT)
     _require(bench, "node-1's own respawn points reached the WA", before, json.dumps(registry("wa-1"))[:300])
@@ -3000,19 +3081,8 @@ def p2_wa_08(bench) -> None:
 
 def p2_wa_econ(bench) -> None:
     """WA-2 economy: store, trade and contract settlement, the global PCU ledger, and a cross-node grid
-    ownership transfer, with client 1 on node-1 and client 2 on node-2. The respawn screen of a client with no
-    character previews the first spawn point it may use, and moves the client to that point's node (SE1-0122),
-    so client 2 joins with node-1's spawn points switched off."""
+    ownership transfer, with client 1 on node-1 and client 2 on node-2."""
     ctx = _founder(bench)
-    def points(node_id: str) -> list[dict]:
-        rows = (_try(bench, node_id, "/respawn-points") or {}).get("points") or []
-        return [p for p in rows if p.get("Working")]
-
-    switched = _poll(lambda: points("wa-1"), HANDOVER_TIMEOUT)
-    _require(bench, "node-1's spawn points converged at the World Authority", switched)
-    for point in switched:
-        _post(bench, point["Origin"], f"/respawn-test-enable?entity={point['RespawnEntityId']}&enabled=false")
-    _require(bench, "no spawn point is left for client 2 to preview", _poll(lambda: not points("node-2") and not points("wa-1"), HANDOVER_TIMEOUT))
     ctx.api2 = start_second_client(bench, "node-2")
     ctx.client2_identity = (_session(bench, CLIENT2_ID) or {}).get("identityId") or 0
     _require(bench, "client 2 has a WA identity", ctx.client2_identity > 0)

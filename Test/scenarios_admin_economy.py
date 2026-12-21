@@ -22,7 +22,6 @@ import shutil
 from pathlib import Path
 
 from cluster import ClusterError
-from scenarios_chat_names import _medbay_to_node2
 from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _move_unit, _join, _nodes, _partitions
 from scenarios_wa import CLIENT2_ID, start_second_client
 from scenarios_wa_ops import _poll, _require, _session
@@ -141,7 +140,7 @@ def _change_reputation(
 def p2_adm_economy(bench) -> None:
     bench.cluster.config.world_template = _economy_template(bench)
     api1 = _join(bench)
-    _medbay_to_node2(bench)
+    bench.cluster.post("/automatic/pause")
     api2 = start_second_client(bench, route_node="node-2")
     id1, id2 = _identity(bench, "node-1", CLIENT_ID), _identity(bench, "node-2", CLIENT2_ID)
     for owner, node in ((id1, "node-1"), (id2, "node-2")):

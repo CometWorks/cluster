@@ -21,7 +21,7 @@ import math
 import time
 from urllib.parse import quote
 
-from scenarios_chat_names import _medbay_to_node2, _name
+from scenarios_chat_names import _name
 from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _move_unit, _join, _nodes, _partitions
 from scenarios_wa import CLIENT2_ID, start_second_client
 from scenarios_wa_ops import _poll, _require, _session
@@ -76,7 +76,7 @@ def _hand(bench, source: str, target: str) -> dict:
 
 def p2_adm_showplayers(bench) -> None:
     api1 = _join(bench)
-    _medbay_to_node2(bench)
+    bench.cluster.post("/automatic/pause")
     api2 = start_second_client(bench, route_node="node-2", spawn=True)
     _require(bench, "SETUP: client 1 is on node-1", _on(bench, CLIENT_ID, "node-1"))
     _require(bench, "SETUP: client 2 is on node-2", _on(bench, CLIENT2_ID, "node-2"))
