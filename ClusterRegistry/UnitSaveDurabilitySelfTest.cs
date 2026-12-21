@@ -407,8 +407,17 @@ internal static partial class SelfTest
         );
         clean.Reopen();
         DurabilityAssert(clean.Registry.Lifecycle().Startup == StartupKind.Warm, "warm start");
+        // SE-2943 (ClusterPhases F4): a node registers, then the Gateway restarts without a new marker. The marker the
+        // last start consumed still keeps the saves no node touched standing.
+        NodeRegistration four = Register(clean.Registry, "four", "ep-four", Guid.NewGuid());
+        clean.Reopen();
+        DurabilityAssert(
+            clean.Registry.Lifecycle().LastShutdown?.Units?.Length == 2,
+            "a restart that consumes no marker keeps the standing manifest"
+        );
         // Stopped again before any node took the units: their saves still stand.
         clean.Registry.BeginShutdown(false, TimeSpan.FromMinutes(5));
+        clean.Registry.MarkEmpty(four.Node, four.Epoch);
         ShutdownMarker again = clean.Registry.CompleteShutdown(false).LastShutdown!;
         DurabilityAssert(
             again.Dirty.Length == 0 && again.Units?.Length == 2,

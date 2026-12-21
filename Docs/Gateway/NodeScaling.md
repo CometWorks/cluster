@@ -64,9 +64,10 @@ about 5 s end to end and a forced one about 4 s.
 
 ## Capacity
 
-A decrease is obeyed. When the measured partition work (sim-µs per second of game thread) spread over the serving
-nodes that remain exceeds `CLUSTER_SCALE_IN_MAX_THREAD_SHARE` (0.7) of a game thread per node, the answer carries
-a warning with the projected load; nothing is refused.
+A decrease is obeyed. When the measured simulation work (sim-µs per second of game thread, the partitions' and the
+units' load the nodes report) spread over the serving nodes that remain exceeds `CLUSTER_SCALE_IN_MAX_THREAD_SHARE`
+(0.7) of a game thread per node, the answer carries a warning with the projected load; nothing is refused. With
+partitions off the load comes from the unit loop's last complete report pass.
 
 ## Legacy surface (deprecated)
 

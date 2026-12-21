@@ -33,6 +33,8 @@
     <Compile Include="../Shared/Cluster/UnregisteredFinals.cs" Link="Protocol/UnregisteredFinals.cs" />
     <!-- T-0368: the node's voxel carry policy, so its rules run in the registry self-test (the plugin's sections need a live node). -->
     <Compile Include="../Shared/Cluster/VoxelCarryPolicy.cs" Link="Protocol/VoxelCarryPolicy.cs" />
+    <!-- SE-2943: the final pass's decision per unit, run in the registry self-test. -->
+    <Compile Include="../Shared/Cluster/FinalUnitStep.cs" Link="Protocol/FinalUnitStep.cs" />
     <!-- SE-1595: the World Authority's voxel reset rules and edit ledger, run in the registry self-test. -->
     <Compile Include="../Shared/Cluster/VoxelResetPolicy.cs" Link="Protocol/VoxelResetPolicy.cs" />
     <Compile Include="../Shared/Cluster/VoxelCatalogReportPolicy.cs" Link="Protocol/VoxelCatalogReportPolicy.cs" />

@@ -5,3 +5,5 @@ NoFinalSaves.cfg     UnitSaves.tla violates:CleanStopLosesNothing    ci
 SimulateAfterFinal.cfg UnitSaves.tla violates:CleanStopLosesNothing  ci
 Unfenced.cfg         UnitSaves.tla violates:FencedWrites             ci
 ValidatedLarge.cfg   UnitSaves.tla pass                              manual
+GrantLost.cfg        UnitSaves.tla pass                              ci
+GrantLostStuck.cfg   UnitSaves.tla violates:StopCompletes            ci

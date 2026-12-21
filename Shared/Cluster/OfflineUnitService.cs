@@ -465,7 +465,7 @@ internal static class OfflineUnitService
         }
         Interlocked.Increment(ref m_loads);
         Console.WriteLine($"[ClusterPlugin] offline unit {unit} load on {node} for {reason}");
-        Task.Run(() =>
+        GhostGrids.RegistryWrite(() =>
         {
             try
             {
