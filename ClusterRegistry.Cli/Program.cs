@@ -18,7 +18,7 @@ internal static class Program
                    | lobby | lobby-site
                    | chat-history [--cursor N] [--limit M] | ship-storage-takes | artifacts | artifact ID
                    | events [--cursor N] [--limit M] | operations [--limit M] | operation ID
-                   | diag [--depth D] [--node N] [--partition P] [--player S] [--entity E]
+                   | diag [--depth D] [--node N] [--player S] [--entity E]
                           [--limit M] [--cursor C]
         Mutations (all accept --key IDEMPOTENCY_KEY, generated when omitted):
                    shutdown [--grace N] [--force-after N] [--emergency]
@@ -32,7 +32,7 @@ internal static class Program
                    | lobby-set FILE (LobbyUpdate JSON; '-' reads stdin)
                    | node-close SLOT [--force-after N] | node-kill SLOT NODE EPOCH
                    | wa-move [--force-after N]
-                   | trigger TASK [--node N] [--partition P] [--unthrottled]
+                   | trigger TASK [--node N] [--unthrottled]
                    | kick CLIENTID [--reconnect] | ban USERID | unban USERID
                    | player-promotion USERID None|Scripter|Moderator|SpaceMaster|Admin EXPECTED_REVISION
                    | clear-kick-cooldown USERID
@@ -656,7 +656,6 @@ internal static class Program
             string? depth = null,
                 state = null,
                 node = null,
-                partition = null,
                 player = null,
                 entity = null;
             string? host = null,
@@ -766,8 +765,6 @@ internal static class Program
                     depth = args[++i];
                 else if (args[i] == "--node" && i + 1 < args.Length)
                     node = args[++i];
-                else if (args[i] == "--partition" && i + 1 < args.Length)
-                    partition = args[++i];
                 else if (args[i] == "--player" && i + 1 < args.Length)
                     player = args[++i];
                 else if (args[i] == "--entity" && i + 1 < args.Length)
@@ -911,7 +908,6 @@ internal static class Program
                 || command is not ("diag" or "trigger" or "client-diagnostics" or "units")
                     && node != null
                 || command != "units" && state != null
-                || command is not ("diag" or "trigger") && partition != null
                 || command != "diag" && (depth != null || player != null || entity != null)
                 || command != "trigger" && unthrottled
                 || command != "kick" && reconnect
@@ -1245,9 +1241,6 @@ internal static class Program
                 .. depth is { } d ? [$"depth={Uri.EscapeDataString(d)}"] : Array.Empty<string>(),
                 .. node is { } n ? [$"node={Uri.EscapeDataString(n)}"] : Array.Empty<string>(),
                 .. state is { } st ? [$"state={Uri.EscapeDataString(st)}"] : Array.Empty<string>(),
-                .. partition is { } p
-                    ? [$"partition={Uri.EscapeDataString(p)}"]
-                    : Array.Empty<string>(),
                 .. player is { } s ? [$"player={Uri.EscapeDataString(s)}"] : Array.Empty<string>(),
                 .. entity is { } e ? [$"entity={Uri.EscapeDataString(e)}"] : Array.Empty<string>(),
                 .. host is { } h ? [$"host={Uri.EscapeDataString(h)}"] : Array.Empty<string>(),
