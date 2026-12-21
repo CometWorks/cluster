@@ -58,6 +58,12 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    seconds; node-1 killed, the lobby goes to node-2 and stays there
   placement-blocked SE-2945: a plugin's offline blocker (PluginSdk RegisterOfflineBlocker) on the owner keeps the idle
                    unit loaded with no player near; released, the unit unloads
+  job-state        SE-2944: a projector's blueprint and custom data, where a shipyard plugin keeps its running build, are on
+                   node-2 after the flip, with the last change the owner made just before it
+  job-state-rotor  the same with a rotor and its top on the station, which the target builds again instead of starting it
+                   in place
+  drain-parking    SE-2944: node-1 is closed while it parks the unit, before the parked state is saved: it reports Empty
+                   only after that save, so node-2 resumes from the state at the unload or newer
   placement-idle   SE-2881: with unit.placement on and no player anywhere, the Gateway unloads the unit after
                    unit.idleSeconds (5 s here); run it last, it unloads every unit of the run
 
@@ -109,6 +115,9 @@ CASES = [
     "lobby-move",
     "keep-entity",
     "shadow-storm",
+    "job-state",
+    "job-state-rotor",
+    "drain-parking",
     "placement-idle",
 ]
 CONFIG = {
@@ -124,6 +133,8 @@ CONFIG = {
     "offline.observeSeconds": "5",
 }
 LEASE_SECONDS = "6"
+# drain-parking: how long node-1 takes to capture the unit it parks, as when the accounting clock is slow to answer.
+PARK_DELAY_MS = 20000
 NODE_TIMEOUT = 600
 
 
@@ -170,6 +181,7 @@ def clear_faults(bench) -> None:
             messageDelayMs=0,
             holdOffer=0,
             resumeHoldMs=0,
+            parkDelayMs=0,
         )
 
 
@@ -185,6 +197,7 @@ class Case:
         static: bool = True,
         offset: float = 0.0,
         medbay: bool = False,
+        job: bool = False,
     ):
         self.bench = bench
         self.name = name
@@ -195,7 +208,7 @@ class Case:
             bench,
             N1,
             f"/shadow-test-spawn?x={self.x}&y=0&z=0&owner=0&rotor={int(rotor)}"
-            f"&static={int(static)}&medbay={int(medbay)}",
+            f"&static={int(static)}&medbay={int(medbay)}&job={int(job)}",
             "POST",
         )
         self.grid = spawned["grid"]
@@ -1265,6 +1278,79 @@ def case_placement_blocked(bench, case: Case) -> None:
         )
 
 
+def case_job_state(bench, case: Case) -> None:
+    """SE-2944: what a plugin keeps in a projector (its custom data and the projection) arrives with the flip."""
+
+    def write(text: str) -> None:
+        node(bench, N1, f"/shadow-test-job?grid={case.grid}&data={text}", "POST")
+
+    write("Build=before-the-grant")
+    case.grant()
+    before = last_runs(bench, N1, case.grid)
+    write("Build=before-the-flip")
+    owned = station(bench, N1, case.grid)
+    case.flip()
+    state = case.owner_is(N2)
+    case.check(
+        "node-1 held the projection of three blocks",
+        owned["job"]["projected"] == 3,
+        json.dumps(owned["job"]),
+    )
+    case.check(
+        "the projector's last custom data and its blueprint are on node-2",
+        state["job"] == {"data": "Build=before-the-flip", "projected": 3},
+        json.dumps(state["job"]),
+    )
+    case.check(
+        "every grid of the unit is there",
+        state["groupGrids"] == owned["groupGrids"],
+        f"{owned['groupGrids']} -> {state['groupGrids']}",
+    )
+    case.finish(N2, before, "the state before the announcement")
+
+
+case_job_state_rotor = case_job_state
+
+
+def case_drain_parking(bench, case: Case) -> None:
+    """SE-2944: a node closed between the unload and the parked save hands the parked state over."""
+    fault(bench, N1, parkDelayMs=PARK_DELAY_MS)
+    unload(bench, case)
+    wait_until(
+        lambda: units(bench, N1, case.grid)["role"] == "parked",
+        60,
+        "drain-parking: node-1 takes the unload",
+        interval=0.25,
+    )
+    at_unload = last_runs(bench, N1, case.grid)
+    epoch = next(
+        int(r["Epoch"]) for r in bench.cluster.get("/registry/nodes") if r["Node"] == N1
+    )
+    bench.cluster.post(
+        f"/registry/nodes/close?node={N1}&epoch={epoch}&forceAfterSeconds=180"
+    )
+    # The grids run on until the park captures them: the newest count seen before node-1 closes them.
+    newest = at_unload
+    deadline = time.time() + 180
+    while time.time() < deadline:
+        try:
+            newest = max(newest, last_runs(bench, N1, case.grid))
+        except Exception:  # noqa: BLE001 - node-1 exited
+            break
+        if row(bench, case.grid)["Owner"]["Node"] != N1:
+            break
+        time.sleep(0.5)
+    if row(bench, case.grid)["Offline"]:
+        bench.cluster.post(f"/registry/units/load?unit={case.grid}&node={N2}")
+    case.owner_is(N2, timeout=180)
+    resumed = last_runs(bench, N2, case.grid)
+    case.check(
+        "node-2 resumes from the state node-1 parked, not from an older periodic save",
+        resumed >= newest > at_unload,
+        f"runs {at_unload} at the unload, {newest} when last seen on node-1, {resumed} on node-2",
+    )
+
+
 def case_placement_pin(bench, case: Case) -> None:
     """SE-2913: a pinned unit moves to its pin node and stays there, idle or not; unpinned it unloads when idle; a
     pinned offline unit loads on its pin node. The pin by position picks the nearest unit.
@@ -1462,8 +1548,9 @@ def run(bench, selected: list[str], credentials: bool = False) -> None:
                 bench,
                 name,
                 index,
-                rotor=name == "offline",
+                rotor=name in ("offline", "job-state-rotor"),
                 medbay=name == "lobby-move",
+                job=name.startswith("job-state"),
             )
             globals()["case_" + name.replace("-", "_")](bench, case)
         except (
