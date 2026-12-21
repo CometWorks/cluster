@@ -83,8 +83,9 @@ internal sealed partial class GatewayRegistry
                 SafeZones = report.SafeZones,
                 Antennas = report.Antennas,
                 Spheres = spheres,
-                Npc = report.Npc is { Length: > 0 } ? report.Npc : null,
-                Encounters = report.Encounters is { Count: > 0 } ? report.Encounters : null,
+                // Known, if empty: null is a unit nobody has looked at yet, which the census backfill reads.
+                Npc = report.Npc ?? [],
+                Encounters = report.Encounters ?? [],
             };
             Persist();
             return true;
@@ -150,5 +151,119 @@ internal sealed partial class DirectGateway
                 WriteJson(context, 405, new { error = "GET or POST" });
                 return;
         }
+    }
+}
+
+internal sealed partial class GatewayRegistry
+{
+    /// <summary>SE-2941: offline units whose NPC census rows are unknown (a converted unit whose grids no offline row
+    /// held, or one parked by a build that predates the rows), after <paramref name="after"/>, with their newest save's
+    /// stamp. A node reads the rows from that save.</summary>
+    internal (long Unit, long Stamp)[] UnitsWithoutNpc(long after, int limit)
+    {
+        lock (_lock)
+            return
+            [
+                .. _state
+                    .Units.Values.Where(row =>
+                        row.Offline
+                        && row.Unit > after
+                        && _state.UnitSaves.ContainsKey(row.Unit)
+                        && _state.UnitLedgers.GetValueOrDefault(row.Unit)?.Npc == null
+                    )
+                    .OrderBy(row => row.Unit)
+                    .Take(limit)
+                    .Select(row => (row.Unit, _state.UnitSaves[row.Unit].Stamp)),
+            ];
+    }
+
+    /// <summary>SE-2941: a node's census rows of an offline unit, read from the save of <paramref name="stamp"/>. Kept
+    /// only while the unit is offline at that save and its rows are still unknown: the owner's report or an earlier
+    /// read wins.</summary>
+    internal bool BackfillUnitNpc(
+        long unit,
+        long stamp,
+        NpcGrid[] npc,
+        Dictionary<long, long> encounters
+    )
+    {
+        lock (_lock)
+        {
+            if (
+                !_state.Units.TryGetValue(unit, out UnitRow? row)
+                || !row.Offline
+                || _state.UnitSaves.GetValueOrDefault(unit)?.Stamp != stamp
+            )
+                return false;
+            UnitLedger ledger =
+                _state.UnitLedgers.GetValueOrDefault(unit) ?? new UnitLedger { Unit = unit };
+            if (ledger.Npc != null)
+                return false;
+            ledger.Npc = npc;
+            ledger.Encounters = encounters;
+            _state.UnitLedgers[unit] = ledger;
+            Persist();
+            return true;
+        }
+    }
+}
+
+internal sealed record UnitNpcBackfill(
+    long Unit,
+    long Stamp,
+    NpcGrid[]? Npc,
+    Dictionary<long, long>? Encounters
+);
+
+internal sealed partial class DirectGateway
+{
+    /// <summary>SE-2941: GET /registry/unit-ledgers/npc/missing?after=&amp;limit= (offline units whose census rows are
+    /// unknown, with their save stamp) and POST /registry/unit-ledgers/npc (a node's rows of one, UnitNpcBackfill
+    /// JSON).</summary>
+    private void HandleUnitNpcBackfill(HttpListenerContext context, string path)
+    {
+        GatewayRegistry registry = _registry!;
+        if (
+            context.Request.HttpMethod == "GET"
+            && path.EndsWith("/missing", StringComparison.OrdinalIgnoreCase)
+        )
+        {
+            long.TryParse(context.Request.QueryString["after"], out long after);
+            int limit = int.TryParse(context.Request.QueryString["limit"], out int n)
+                ? Math.Clamp(n, 1, 1000)
+                : 100;
+            WriteJson(
+                context,
+                200,
+                registry
+                    .UnitsWithoutNpc(after, limit)
+                    .Select(x => new { unit = x.Unit, stamp = x.Stamp })
+            );
+            return;
+        }
+        if (context.Request.HttpMethod == "POST")
+        {
+            UnitNpcBackfill? request = ReadJson<UnitNpcBackfill>(context);
+            if (request == null)
+            {
+                WriteJson(context, 400, new { error = "UnitNpcBackfill JSON" });
+                return;
+            }
+            WriteJson(
+                context,
+                200,
+                new
+                {
+                    kept = registry.BackfillUnitNpc(
+                        request.Unit,
+                        request.Stamp,
+                        request.Npc ?? [],
+                        request.Encounters ?? []
+                    ),
+                }
+            );
+            return;
+        }
+        WriteJson(context, 405, new { error = "GET .../missing or POST" });
     }
 }

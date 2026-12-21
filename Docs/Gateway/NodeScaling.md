@@ -42,8 +42,12 @@ automatic loop (never during recovery) drains it:
 
 With `partitions.enabled` false (SE-2943) nothing is pinned. The unit control loop drains the node instead: placement
 grants its units to the drain receiver (the spare, or the same-region served node with the fewest units), and the
-Gateway sends the bodies standing alone there. The node counts as drained once it owns no unit and no body alone. See
-"Units only" in `Docs/GhostGrids.md`.
+Gateway sends the bodies standing alone there. The node counts as drained once nothing the maintenance pause waits for
+is left on it (a unit it owns or is granted, a living body aboard or alone), no body move off it is under way, and no
+client whose body lives has its session on it: a body that went with its carrier's flip has a follow on its way, which
+the node may report to the Gateway only after the flip committed. A session without a living body does not hold the
+node; the close switches it to the receiver. After 5 minutes the node closes all the same. See "Units only" in
+`Docs/GhostGrids.md`.
 
 Entity and network ID ranges are per node epoch and never reused, so a stopped node leaves nothing to reclaim.
 Its registry row stays (Empty) because it may still hold catalogued saves, and so does its data dir until

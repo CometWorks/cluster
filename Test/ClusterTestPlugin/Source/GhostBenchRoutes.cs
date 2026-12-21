@@ -97,6 +97,34 @@ internal static class GhostBenchRoutes
                 );
             }
         );
+        // GET /character-test-builder?entity= - {body}: the character's builder as /cluster/character-arrive takes it
+        // (base64 XML), so a test can plant a second copy of a body on another node (SE-2940 duplicate guard).
+        TestRoutes.Add(
+            "GET",
+            "/character-test-builder",
+            context =>
+            {
+                long entity = TestRoutes.Long(context, "entity");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread<object>(() =>
+                    {
+                        if (
+                            MyEntities.GetEntityById(entity)
+                            is not Sandbox.Game.Entities.Character.MyCharacter body
+                        )
+                            return new { error = "no character " + entity };
+                        using var stream = new System.IO.MemoryStream();
+                        VRage.ObjectBuilders.Private.MyObjectBuilderSerializerKeen.SerializeXML(
+                            stream,
+                            body.GetObjectBuilder(true)
+                        );
+                        return new { body = Convert.ToBase64String(stream.ToArray()) };
+                    })
+                );
+            }
+        );
         // POST /ghost-test-close?grids=id,id - closes those grids (and stops their drives).
         TestRoutes.Add(
             "POST",

@@ -739,6 +739,11 @@ def census(bench):
         return str(exception)[:200]
 
 
+def census_or_none(bench):
+    answer = census(bench)
+    return answer if isinstance(answer, dict) else None
+
+
 def census_row(bench, grid: int):
     answer = census(bench)
     if not isinstance(answer, dict):
@@ -988,6 +993,29 @@ def start_units_only(bench) -> None:
     """The fixture world converted to units (units_only_region_scenario.py's setup, one host, no clients)."""
     bench.start_cluster()
     bench.cluster.handover_config({"unit.lifecycle": "false"})
+    # SE-2941: NPC grids and an encounter the partition era counts, to find in the census after the conversion.
+    npc = node(
+        bench,
+        N1,
+        "/trash-test-spawn?x=-300000&y=0&z=-300000&blocks=8&npc=true&encounter=-1",
+        "POST",
+    )
+    wreck = node(
+        bench,
+        N1,
+        "/trash-test-spawn?x=-300000&y=0&z=-301000&blocks=8&builtBy=0",
+        "POST",
+    )
+    spawned = {int(npc["grid"]), int(wreck["grid"])}
+    before = poll(
+        lambda: (c := census_or_none(bench))
+        and spawned <= {g["id"] for g in c["grids"]}
+        and c,
+        120,
+    )
+    bench.record(
+        "convert-census-before", {"spawned": sorted(spawned), "census": before}
+    )
     bench.cluster.post("/automatic/pause")
     time.sleep(10)
     if not bench.check(
@@ -1013,6 +1041,45 @@ def start_units_only(bench) -> None:
             raise RuntimeError(f"{label} {arguments[0]} {arguments[1]} failed")
     bench.cluster.start()
     bench.cluster.wait_ready(serving=True)
+    # Before any unit loads (nothing is near a player): the census counts what the partition era counted.
+    after = census_or_none(bench) or {}
+    bench.record("convert-census-after", after)
+    if before:
+        ids = lambda c: sorted(g["id"] for g in c.get("grids", []))
+        bench.check(
+            "setup: the census after the conversion lists the grids it listed before, offline, before any unit loads",
+            ids(after) == ids(before)
+            and all(g.get("o") for g in after.get("grids", []))
+            and after.get("offline", 0) == before["online"] + before["offline"],
+            json.dumps({"before": before, "after": after})[:600],
+        )
+        bench.check(
+            "setup: and the encounters it listed",
+            sorted(after.get("encounters") or {})
+            == sorted(before.get("encounters") or {})
+            and len(before.get("encounters") or {}) > 0,
+            json.dumps(
+                {"before": before.get("encounters"), "after": after.get("encounters")}
+            ),
+        )
+    else:
+        bench.check(
+            "setup: the partition-era census lists the spawned NPC grids", False
+        )
+    # The census backfill reads a unit's rows from its save as the conversion took them from the offline rows.
+    unit = int(npc["grid"])  # a lone grid's unit has its id
+    read = node(bench, N1, f"/npc-census?unit={unit}")
+    row = next((g for g in after.get("grids", []) if g["id"] == int(npc["grid"])), {})
+    bench.check(
+        "setup: the backfill's read of the NPC grid's unit save gives the converted row's kind and its encounter",
+        any(
+            r["id"] == row.get("id") and r["k"] == row.get("k")
+            for r in read.get("saved") or []
+        )
+        and set(read.get("savedEncounters") or {})
+        == set(before.get("encounters") or {}),
+        json.dumps({"read": read, "row": row})[:600],
+    )
     bench.cluster.post("/automatic/resume")
     # Off only for the conversion: a world on units runs the unit lifecycle (rest joins, loose riders).
     bench.cluster.handover_config({"unit.lifecycle": "true"})

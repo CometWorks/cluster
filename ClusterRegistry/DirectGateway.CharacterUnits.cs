@@ -480,6 +480,47 @@ internal sealed partial class DirectGateway
         _characterFollows.Values.Count(x => x.Source == node)
         + registry.CharacterUnits().Values.Count(x => x.Node == node && x.Transit && !x.Dead);
 
+    /// <summary>
+    /// SE-2943: what keeps retiring <paramref name="node"/> from closing, null when nothing does:
+    /// <list type="bullet">
+    /// <item>what the maintenance pause waits for on it (<see cref="GatewayRegistry.Working"/>): a unit it owns or is
+    /// granted, a living body it holds, aboard or alone;</item>
+    /// <item>a body move off it under way (<see cref="BodyMovesFrom"/>);</item>
+    /// <item>the session of a client with a living body, wherever the body is: a body that went with its carrier's flip
+    /// while the session is still here is a follow on its way. The node's follow request can reach the Gateway after
+    /// the flip committed and the body's row moved on, so neither a unit row nor a follow named the node, it closed,
+    /// and the follow's next call to it was refused: the client was force-reconnected (SE-2946's rotate run on nas).</item>
+    /// </list>
+    /// A session without a living body (the respawn screen) does not hold the node: the close switches it to the
+    /// receiver (SwitchUnpartitionedOff).
+    /// </summary>
+    private string? RetiringNodeHolds(GatewayRegistry registry, string node)
+    {
+        if (registry.Working(node))
+            return "units or bodies";
+        if (BodyMovesFrom(registry, node) is > 0 and int moves)
+            return $"{moves} body move(s)";
+        if (registry.Nodes().FirstOrDefault(x => x.Node == node) is not { Endpoint: not null } row)
+            return null;
+        IPEndPoint backend = BackendOf(row);
+        IReadOnlyDictionary<ulong, CharacterUnitRow> bodies = registry.CharacterUnits();
+        ulong[] players =
+        [
+            .. _clients
+                .Values.Where(x =>
+                    x.BackendEndpoint.Equals(backend)
+                    && bodies.TryGetValue(x.ClientId, out CharacterUnitRow? body)
+                    && !body.Dead
+                    && body.Character != 0
+                )
+                .Select(x => x.ClientId)
+                .Order(),
+        ];
+        return players.Length == 0
+            ? null
+            : $"the session(s) of client(s) {string.Join(", ", players)}, whose bodies live";
+    }
+
     private async Task<JsonElement> PostNode(NodeRegistration node, string route, string? body)
     {
         using HttpResponseMessage response = await _http.PostAsync(
@@ -516,6 +557,8 @@ internal sealed partial class DirectGateway
         {
             foreach (CharacterLoad load in _registry.CharacterLoadsDue())
                 _ = LoadSavedBody(load);
+            foreach (CharacterDuplicate duplicate in _registry.CharacterDuplicatesDue())
+                _ = CloseDuplicate(duplicate);
             foreach (
                 (
                     ulong client,
@@ -563,6 +606,29 @@ internal sealed partial class DirectGateway
     }
 
     private readonly ConcurrentDictionary<ulong, DateTimeOffset> _characterAwaySince = new();
+
+    /// <summary>Has a node close its second living copy of a body, without saving it (GatewayRegistry.DuplicateIgnored).</summary>
+    private async Task CloseDuplicate(CharacterDuplicate duplicate)
+    {
+        try
+        {
+            JsonElement closed = await PostNode(
+                ControlNode(_registry!, duplicate.Close),
+                $"character-close?client={duplicate.Client}&character={duplicate.Character}",
+                null
+            );
+            Console.WriteLine(
+                $"Character of client {duplicate.Client}: close of the copy on {duplicate.Close}: {closed}"
+            );
+            _registry!.CharacterDuplicateClosed(duplicate.Client);
+        }
+        catch (Exception error)
+        {
+            Console.WriteLine(
+                $"Character of client {duplicate.Client}: close of the copy on {duplicate.Close} failed: {error.Message}"
+            );
+        }
+    }
 
     /// <summary>Brings a body alone whose node was lost back from its save (GatewayRegistry.LoadSavedBody).</summary>
     private async Task LoadSavedBody(CharacterLoad load)
