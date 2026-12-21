@@ -883,6 +883,20 @@ internal static partial class GhostGrids
                 }
             }
         }
+        // SE-2947: the bodies standing aboard are in the save. A body that came or went and its inventory count like a
+        // grid's; its walks about the unit don't (a big station saved again at every few meters of each player).
+        foreach (MyEntity entity in LooseOf(unit))
+        {
+            if (entity is not Sandbox.Game.Entities.Character.MyCharacter body)
+                continue;
+            snapshot.Grids[body.EntityId] = (0, 0, default);
+            if (body.GetInventory() is MyInventory inventory)
+                foreach (MyPhysicalInventoryItem item in inventory.GetItems())
+                {
+                    MyDefinitionId id = item.Content.GetId();
+                    snapshot.Items[id] = snapshot.Items.GetValueOrDefault(id) + (double)item.Amount;
+                }
+        }
         return snapshot;
     }
 

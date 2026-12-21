@@ -320,7 +320,14 @@ The cluster services see units (SE-2941):
   owner node.
 - Remote pull and remote use. A pull of a unit grid summons the unit to the puller's node
   (`POST /registry/units/summon`). While a client uses a unit from afar (a remote control, a pinned terminal or
-  camera, its body elsewhere), the node summons the unit to itself again, so placement doesn't unload or move it.
+  camera, its body elsewhere), the node summons the unit to itself again, so placement doesn't unload or move it. No unit is summoned to a retiring
+  node or one that isn't Active (SE-2943): the Registry refuses such a summons (`until` is null), and a summons made
+  before its node began retiring counts as none. A rotation once stalled for the drain's whole patience because a
+  remote use renewed the summons of a station to the retiring node every 30 s; placement kept the station there
+  instead of granting it to the drain's receiver with the player standing on it, and the node closed with the body.
+  A retiring node is no load or grant target either: placement sends a unit it would load or grant there (a player of
+  that node is near) to the node's drain receiver, and a join loads the parked unit its body is aboard, or its saved
+  body, on that receiver or another node that stays. Self-test `retiring-summon`.
 
 ### Save durability
 
@@ -434,6 +441,17 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
 - A simulated unit with no player within 1.5 x `unit.wakeMeters` for `unit.idleSeconds` is unloaded.
 - A unit with a player seated in it is granted like any other, and the player goes with it. One with only a
   logged-off player's body aboard unloads, the body with it.
+- A unit a player comes back to is held (SE-2943, `unit.joinHoldSeconds`): its row names the player's living body
+  aboard, the player has no fresh place, and its client has a session (joining) or ended one within the hold
+  (reconnecting, away). Such a unit is not unloaded for idleness and not granted away; an offline one loads on the
+  node a join would load it on, ahead of every other load (still one of the node's paced loads). A drain moves it as
+  usual and a pin wins. The hold ends `unit.joinHoldSeconds` after the body's last report. Two players stood on a
+  station when their node was killed (SE-2947); placement unloaded the station while their clients reconnected, and
+  they joined dead. Self-test `units-held-aboard`.
+- A unit whose place carries a `blockedBy` (SE-2945: a shipyard job, whose state lives only in its node's memory
+  and does not survive a flip) stays on its node: no unload for idleness, no spread, no region move. Placement logs
+  the reason once per unit until it clears. A drain (its owner retires) and a shutdown still move or park it, with no
+  time limit. Self-test `units-blocked-place`.
 - A fast player counts for none of these until it slows down (SE-2899): one moving at `unit.fastMps` (500 m/s) or
   more, on foot or riding (a seated or standing player moves with its ship). A ship in a trade lane so wakes no unit
   along its way and pulls none to its node.
@@ -819,6 +837,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.placement` | true | the Gateway places units (see "Placement"); the owners flip what it grants; `false` for tests that place units by hand |
 | `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
+| `unit.joinHoldSeconds` | 300 | placement holds a unit with the living body of a joining or reconnecting player aboard at most this long after the body's last report |
 | `unit.maxPendingMoves` | 8 | placement's grants in flight to one node, and loads on one node per pass, at most |
 | `unit.spread` | true | send units beyond a player's near range away from an overloaded player's node (SE-2917) |
 | `unit.nearMeters` | 500 | the smallest near range of a player |
@@ -868,8 +887,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `GET /registry/character-units` | Registry | the character rows, placement's players, the follows in progress and their counters (`done`, `resumed`, `failed`) and the last ones (`character_follow` in the log) |
 | `POST /registry/character-units/follow?client=&source=&target=&unit=&grant=` | Registry, peer | a body went with a unit at T: the Gateway moves its session once the target started |
 | `GET /cluster/character-units`, `POST /cluster/character-release?client=&online=`, `/character-arrive`, `/character-drop?client=` | node, peer | the bodies sent away at T and the follow's steps on the source and the target |
-| `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room, or a remote use or pull (its reason in the body, for the log): placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}` |
 | `GET /registry/units/offline/grids[?owner=]`, `POST /registry/units/offline/grids`, `GET /registry/units/offline/grids/missing?after=&limit=` | Registry | SE-2945: the offline units' grids for the Entity List, the PCU tab, cycling and `!grids list` (`{unknown, grids: [{unit, offlineAt, grid}]}`, see GatewayAPI.md); a node's rows of one save (`{unit, stamp, grids}`); the offline units without rows, for the nodes' backfill |
+| `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room, or a remote use or pull (its reason in the body, for the log): placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}`, `until` null when the node retires or isn't Active |
 | `POST /registry/unit-ledgers?node=`, `GET /registry/unit-ledgers` | Registry | the owner's ledger of a unit (`{Unit, Usage, SafeZones, Antennas, Spheres}`), and the offline units' ledgers for the World Authority |
 | `POST /registry/units/respawns?node=`, `GET /registry/units/respawns` | Registry | the owner's respawn points of its units (`[{unit, points}]`, points the ClusterRespawnPoint[] JSON), and every unit's points for the World Authority |
 | `POST /registry/units/save?unit=&node=&epoch=&stamp=&wall=&grids=[&profiles=&x=&y=&z=&r=&box=&rest=&static=]`, `GET /registry/units/save?unit=` | Registry | a unit's auto-save, the body gzip'd builders, its stamp in `X-Unit-Stamp`; a parked unit's offline profiles follow the body (`profiles=` their length, `X-Unit-Profiles` on the GET) with its sphere, its box (`box=minX,minY,minZ,maxX,maxY,maxZ`) and rest flags (`rest=1`, `static=1`), its grid boxes after the profiles (JSON `[[minX, ..., maxZ], ...]`, `boxes=` their length); 410 once the unit ended |

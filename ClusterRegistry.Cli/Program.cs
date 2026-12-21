@@ -36,6 +36,7 @@ internal static class Program
                    | kick CLIENTID [--reconnect] | ban USERID | unban USERID
                    | player-promotion USERID None|Scripter|Moderator|SpaceMaster|Admin EXPECTED_REVISION
                    | clear-kick-cooldown USERID
+                   | character-reset CLIENTID (last resort: drop a client's character unit row)
                    | player-forget USERID (remove an offline player, #1487)
                    | chat MESSAGE --sender STEAMID
                    | ship-storage-settle SHIPID TAKEID release|consume (a stranded take, #1316)
@@ -114,6 +115,7 @@ internal static class Program
         ("clear-kick-cooldown {userId}", "DELETE /admin/v1/admission/kicks/{userId}", []),
         ("player-forget {userId}", "DELETE /admin/v1/players/{userId}", []),
         ("kick {id}", "POST /admin/v1/clients/{id}/kick", []),
+        ("character-reset {client}", "POST /admin/v1/characters/{client}/reset", []),
         ("bans", "GET /admin/v1/admission/bans", []),
         ("ban {userId}", "POST /admin/v1/admission/bans", []),
         ("unban {userId}", "DELETE /admin/v1/admission/bans/{userId}", []),
@@ -421,6 +423,8 @@ internal static class Program
                 is not { Command: "clients/7/kick", Method: "POST" }
             || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "ban", "9"])
                 is not { Command: "admission/bans", Method: "POST", Body: not null }
+            || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "character-reset", "7"])
+                is not { Command: "characters/7/reset", Method: "POST" }
             || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "unban", "9"])
                 is not { Command: "admission/bans/9", Method: "DELETE" }
             || CliOptions.Parse([
@@ -576,6 +580,7 @@ internal static class Program
             ["{node}"] = "node-1",
             ["{epoch}"] = "3",
             ["{unit}"] = "-7",
+            ["{client}"] = "9",
             ["{task}"] = "save",
             ["{userId}"] = "9",
             ["{message}"] = "hello",
@@ -857,6 +862,7 @@ internal static class Program
                             or "player-access-set"
                             or "player-forget"
                             or "clear-kick-cooldown"
+                            or "character-reset"
                             or "chat"
                             or "ship-storage-settle"
                             or "world-export"
@@ -1098,6 +1104,15 @@ internal static class Program
                         new Admin.KickClientRequest(reconnect),
                         JsonOptions
                     );
+                    break;
+                case "character-reset":
+                    if (
+                        positional.Count != 1
+                        || !ulong.TryParse(positional[0], out ulong resetId)
+                        || resetId == 0
+                    )
+                        throw new ArgumentException(Usage);
+                    (method, command, body) = ("POST", $"characters/{resetId}/reset", "{}");
                     break;
                 case "ban":
                     if (positional.Count != 1 || !ulong.TryParse(positional[0], out ulong banId))

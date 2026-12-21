@@ -277,6 +277,18 @@ foreach (
         "one",
         true,
         onUnload: n => parked = n,
+        mayPark: _ => true,
+        finalPassStarted: true
+    );
+    Check(
+        "a late unload cannot park the grids closed by the final pass",
+        parked == 0 && unit.Role == UnitNodeState.Sim && unit.UnloadSeen == 0
+    );
+    unit.Apply(
+        [("unload", 3, null, 1)],
+        "one",
+        true,
+        onUnload: n => parked = n,
         mayPark: _ => false
     );
     Check(

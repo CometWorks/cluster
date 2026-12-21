@@ -89,6 +89,7 @@ Where the documents and the code differ, the model follows the code:
 | --- | --- | --- | --- |
 | `rnode[n]` | The Registry's row of node `n`: epoch, state (None before the first registration, Active, Closed, Empty, Dead), age of the node lease in ticks | §3.2, §4.1 | `NodeRegistration` (`Epoch`, `State`, `LeaseExpires`) |
 | `urow` | The unit row: owner node, the owner's node epoch, unit epoch (`uepoch`) | GhostGrids "Unit ownership" | `UnitRow` (`Owner`: node and epoch; `Epoch`) |
+| `Retiring` | Nodes still Active but draining. `UnitsRetiring.cfg` sets this to `{n2}`, other runs leave it empty | | `Scale.Retiring`, checked by `ReassignTarget` and `RequireUnitTarget` |
 | `uprev` | The row's `Previous`: the owner before the last flip and its epoch. Fixed for a behavior | "Node loss and link loss" | `UnitRow.Previous` |
 | `gwUp` | The Gateway process, which hosts the Registry, is up | §9.5 | process |
 | `stall` | 0 while the Registry answers. Above 0 while a long pass holds the Registry's lock, counting the ticks it has held it (1 + ticks) | | `GatewayRegistry._lock` |
@@ -195,6 +196,7 @@ The fixes of F1, F3, F4 and F5 have no switch: they are what the model does (`Se
 | S7 | `OneSimulating` | At most one node simulates the unit |
 | S8 | (removed) | `NoClaimOverCopy`, the proposed fix of F2 |
 | S9 | `ReachableNotDead` | A node that keeps its link, never freezes or sticks and is not stall-killed is never declared Dead, whatever the Registry is busy with |
+| U4 | `GrantToServing` | No sweep assigns a unit to a retiring node |
 | U1 | `UnitHandedOver` | After every sweep and every death, the row names no lost owner while there is a candidate |
 | L1 | `SuspectResolves` | A node whose lease lapsed heartbeats again or is declared Dead |
 | L2 | `ClosedLeaves` | A Closed node becomes Empty or Dead |
@@ -255,6 +257,7 @@ and 6 GB, `UnitsFixedLarge` with 14 workers and 16 GB.
 | --- | --- | --- | --- | --- | --- | --- |
 | `UnitsEmptyRace.cfg` (CI) | 3, 1; 1, 0, 0, 0, 0, 0, 1, 0; 4 | `ReassignActive` | S7 | violated (U-F1) | 16,623, 4,056 | 1 s |
 | `UnitsClosedPrevious.cfg` (CI) | 3, 1; 1, 0, 0, 0, 0, 0, 1, 0; 4 | `EmptyWaitsResume` | S2 | violated (U-F2) | 2,135, 672 | 1 s |
+| `UnitsRetiring.cfg` (CI) | 3, 1; 1, 0, 0, 0, 0, 0, 1, 0; 4 | `ReassignActive`, `EmptyWaitsResume`, `Retiring = {n2}` | S2, U1, U4 | pass | 33,046, 7,254 | 1 s |
 | `UnitsEmptyHolds.cfg` (CI) | 3, 1; 1, 0, 0, 0, 0, 0, 1, 0; 4 | `ReassignActive`, `EmptyHolds` | S7 | pass | 29,722, 6,192 | 1 s |
 | `UnitsMain.cfg` (CI) | 3, 1; 1, 1, 0, 1, 0, 0, 0, 1; 4 | `ReassignActive`, `EmptyWaitsResume` | S2, S3, S4, S6, S7, U1 | pass | 3,766,600, 790,844 | 13 s |
 | `UnitsFixed.cfg` (CI) | 3, 1; 1, 1, 0, 1, 0, 0, 1, 0; 4 | `ReassignActive`, `EmptyWaitsResume` | S2, S3, S4, S6, S7, U1 | pass | 7,740,312, 1,438,876 | 26 s |

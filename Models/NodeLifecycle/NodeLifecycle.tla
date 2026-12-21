@@ -107,10 +107,13 @@ UnitLostIn(rn, n, e) == rn[n].epoch # e \/ rn[n].state \in {"None", "Dead", "Emp
 UnitOwnerLostIn(rn) == UnitLostIn(rn, urow.node, urow.epoch)
 UnitOwnerLost == UnitOwnerLostIn(rnode)
 \* ReassignTarget, asked inside the sweep after it declared the lapsed nodes Dead. With
-\* ReassignActive the candidates are the Active nodes; which of them comes first (the previous
-\* owner, the region, a host with a save copy, the fewest units) is a choice here. Without it the
-\* owner before the last flip comes first whenever it is not lost, Closed included.
-ActiveIn(rn) == {n \in Nodes : rn[n].state = "Active" /\ rn[n].age < TTL}
+\* ReassignActive the candidates are the Active nodes; which of them comes first (the previous owner,
+\* the region, a host with a save copy, the fewest units) is a choice here. Without it the owner before
+\* the last flip comes first whenever it is not lost, Closed included.
+\* One sweep may see a node still Active while the scale-in is draining it.
+\* UnitsRetiring holds that snapshot fixed, excluding the node even as a regional fallback.
+Retiring == {}
+ActiveIn(rn) == {n \in Nodes \ Retiring : rn[n].state = "Active" /\ rn[n].age < TTL}
 PrevOkIn(rn) == /\ rn[uprev.node].epoch = uprev.epoch /\ rn[uprev.node].age < TTL
                 /\ rn[uprev.node].state \in {"Active", "Closed"}
 CandidatesIn(rn) == IF ~ReassignActive /\ PrevOkIn(rn) THEN {uprev.node} ELSE ActiveIn(rn)
@@ -592,6 +595,11 @@ TypeOK ==
 GrantToActive ==
     [][(<<urow'.node, urow'.epoch>> # <<urow.node, urow.epoch>>)
           => ActiveAt(urow'.node, urow'.epoch)]_vars
+
+\* A unit may stay on a retiring node, but no sweep puts another one there.
+GrantToServing ==
+    [][(<<urow'.node, urow'.epoch>> # <<urow.node, urow.epoch>>)
+          => urow'.node \notin Retiring]_vars
 
 \* S3. As S2, and the node's lease has not lapsed ("Suspect" in Orchestration 3.2).
 GrantToLive ==

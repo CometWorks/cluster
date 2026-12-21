@@ -271,6 +271,7 @@ internal static class UnitService
                                     GridBoxes = place.AtRest ? place.GridBoxes : null,
                                     place.AtRest,
                                     place.Static,
+                                    place.BlockedBy,
                                 }
                                 : null,
                             Offer = report.Offer is { } offer
@@ -342,7 +343,8 @@ internal static class UnitService
                     },
                     onUnload: number => GhostGrids.Post(() => GhostGrids.ParkUnit(id, number)),
                     onRefuse: () => GhostGrids.Post(() => GhostGrids.ThawUnit(id)),
-                    mayPark: number => GhostGrids.ReadyToPark(id, number)
+                    mayPark: number => GhostGrids.ReadyToPark(id, number),
+                    finalPassStarted: GhostGrids.FinalPassStarted
                 );
                 Record(state, role, epoch);
             }

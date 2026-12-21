@@ -49,6 +49,7 @@ internal sealed partial class DirectGateway
         ["partitionAt"] = "v1",
         ["units"] = "v1",
         ["lobbyUnit"] = "v1",
+        ["characterReset"] = "v1",
         ["roll"] = "v1",
         ["regions"] = "v1",
         ["gatewaySwap"] = "v1",

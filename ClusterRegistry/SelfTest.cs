@@ -88,6 +88,8 @@ internal static partial class SelfTest
         ("capacity-warning-units", TestCapacityWarningUnits),
         ("regions-units", TestRegionsUnits),
         ("retiring-session-holds", TestRetiringSessionHolds), // SE-2943
+        ("retiring-summon", TestRetiringSummon), // SE-2943
+        ("units-held-aboard", TestHeldAboard), // SE-2943
         ("spare-promotion-units", TestSparePromotionUnits),
         ("thaw-disconnected-link", TestThawDisconnectedLink),
         ("plugin-persistence", TestPluginPersistence),
@@ -215,12 +217,15 @@ internal static partial class SelfTest
         ("unit-npc-convert", TestUnitNpcConvert),
         ("units-only-occupancy", TestUnitsOnlyOccupancy),
         ("unit-placement", TestUnitPlacement),
+        ("units-blocked-place", TestBlockedPlace), // SE-2945
         ("unit-control-reassign", TestUnitControlReassign),
+        ("unit-control-retiring-target", TestUnitControlRetiringTarget),
         ("unit-control-closed-previous", TestUnitControlClosedPrevious),
         ("unit-control-link-hold", TestUnitControlLinkHold),
         ("unit-control-drain", TestUnitControlDrain),
         ("rotation-aboard-switch", TestRotationAboardSwitch),
         ("character-closed-epoch", TestCharacterClosedEpoch),
+        ("character-lost-epoch", TestCharacterLostEpoch),
         ("node-kill-aboard", TestNodeKillAboard),
         ("rescue-kick-node", TestRescueKickNode),
         ("unit-control-region", TestUnitControlRegion),
@@ -263,6 +268,7 @@ internal static partial class SelfTest
         ("unit-offline-grids", TestUnitOfflineGrids),
         ("convert-unit-grid-lists", TestConvertedUnitGridLists),
         ("node-report-legacy-rows", TestNodeReportLegacyRows),
+        ("admin-character-reset", TestAdminCharacterReset),
         ("json-streaming", TestJsonStreaming),
         ("json-keepalive-latency", TestJsonKeepAliveLatency),
         ("http-nodelay-latency", TestHttpNoDelayLatency),

@@ -68,6 +68,7 @@ envelopes, error codes), `ClusterRegistry/AdminApi.cs` (routing),
 | `PUT /admin/v1/players/{userId}/promotion` | set `{level, expectedRevision}` through the current fenced World Authority; manage scope and `Idempotency-Key` required |
 | `DELETE /admin/v1/admission/kicks/{userId}` | clear this player's Gateway admission kick deadline; manage scope and `Idempotency-Key` required; bans are unchanged |
 | `POST /admin/v1/clients/{id}/kick` | punitive kick (arms the anti-flap cooldown) or, with `{"reconnect":true}`, a rescue reconnect that does not lock the player out |
+| `POST /admin/v1/characters/{client}/reset` | `features.characterReset == "v1"`: the last resort for a player a stale character unit row locks out. Drops the client's row, the Registry's save of its body alone and any move, load or duplicate close of it under way, the same as the Registry route `POST /registry/character-units/reset?client=`; the Registry also clears rows on a gone node epoch by itself. The next join takes the path of a client without a row, and a node that still holds a living body reports it again. Manage scope and `Idempotency-Key`; the operation result has `client`, `dropped` (`true`/`false`) and, when dropped, the row's `node` and `nodeEpoch` |
 | `GET /admin/v1/admission/bans` | the effective admin ban set |
 | `POST /admin/v1/admission/bans` | ban `{userId}`; persisted as an override in `admission-bans.json` under the registry dir (atomic rewrite, `{"banned":[...],"unbanned":[...]}`, applied over the admission config's `banned` at start), and the connected session is disconnected |
 | `DELETE /admin/v1/admission/bans/{userId}` | unban, persisted the same way; an unban of an id the admission config bans is kept in `unbanned`, so it survives a Gateway restart until an admin bans the id again. A file without `unbanned` (from an older Gateway) loads with no unbans; an older Gateway ignores `unbanned` |
@@ -288,7 +289,7 @@ Mutations (each takes `--key IDEMPOTENCY_KEY`, generated when omitted):
 `save-all [--sweep]`, `config-set FILE|-`, `node-close SLOT [--force-after N]`,
 `node-kill SLOT NODE EPOCH`, `wa-move [--force-after N]`,
 `trigger TASK [--node N] [--unthrottled]`,
-`kick CLIENTID [--reconnect]`, `ban USERID`, `unban USERID`,
+`kick CLIENTID [--reconnect]`, `character-reset CLIENTID`, `ban USERID`, `unban USERID`,
 `chat MESSAGE --sender STEAMID`, `ship-storage-settle SHIPID TAKEID release|consume`,
 `world-export [--ttl-hours H]`, `registry-backup [--ttl-hours H]`, `artifact-release ID`,
 `node-control-set HOST [--serving N] [--spares S] [--reason R] [--requested-by W]`,

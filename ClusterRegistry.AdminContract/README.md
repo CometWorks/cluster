@@ -64,7 +64,8 @@ Package `0.21.0` adds capability `units=v1`: `UnitSummary`, `UnitDetails`, `Unit
 `UnitState`, `UnitPlaceView` and `UnitSaveStamp` for `GET /admin/v1/units`, `/units/{unit}` and `/units/at`, the
 optional `ClusterCounts.Units`, `OperatorNode.Units`, `PartitionAtPosition.Unit`, and `ClientSummary.Character`/`CarrierUnit`. Capability
 `lobbyUnit=v1` adds `LobbyAnchor.Unit`, the unit that holds a dedicated lobby station. See `Docs/Gateway/AdminAPI.md`
-"Units" and `Docs/Gateway/Lobby.md`.
+"Units" and `Docs/Gateway/Lobby.md`. Capability `characterReset=v1` adds `POST /admin/v1/characters/{client}/reset`.
+
 
 Package `0.22.0` (SE-2946) deletes the partition code: the cluster runs on units only. The offline partition DTOs
 (`OfflinePartitionCatalog`, `OfflinePartitionSummary`, `OfflinePartitionDetails`, `OfflinePrediction`, the cache and

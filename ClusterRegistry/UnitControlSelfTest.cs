@@ -139,6 +139,20 @@ internal static partial class SelfTest
         );
     }
 
+    private static void TestUnitControlRetiringTarget()
+    {
+        using var bed = new UnitBed();
+        bed.Registry.NodeRegion = node => node == "three" ? "eu" : "us";
+        bed.Beat("two");
+        bed.Registry.BeginRetiring(["two"], "scale in");
+        UnitControlAssert(bed.Registry.IsRetiring("two"), "two is retiring");
+        bed.Lose("one");
+        UnitControlAssert(
+            bed.Registry.UnitOwner(TestUnit)?.Owner.Node == "three",
+            "the last node in the owner's region is retiring, so the unit leaves the region"
+        );
+    }
+
     /// <summary>Inside a link-loss window the region node keeps its unit and nothing moves into or out of it; after the
     /// window the main host takes the unit over (unit-save-link-loss has the save side).</summary>
     private static void TestUnitControlLinkHold()

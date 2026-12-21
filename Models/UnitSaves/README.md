@@ -46,6 +46,7 @@ as well: `unit-index-rebuild` and the rig `Test/unit_rebuild_scenario.py` (P2-UN
 | Model | Code |
 | --- | --- |
 | `Send` | `GhostGrids.TickUnitSaves` (periodic), `GhostGrids.FinalPass` and `SendFinal` in `Shared/Cluster/GhostGrids.Final.cs` (final, retried every second); one request per unit at a time (`Saving`, `FinalSave.Writing`) |
+| `LatePark` | `UnitNodeState.Apply` rejects unloads once the final pass starts. The heartbeat checks under the same lock that `UnitService.Owned` takes for the final pass. An earlier park leaves the simulated set before the pass takes its snapshot. `LatePark.cfg` reproduces an empty park overwriting the final save. |
 | `sentEpoch`, the `ResendAtNewEpoch` branch of `Send` | `FinalSave.Epoch`; `FinalUnitStep.Decide` (`Shared/Cluster/FinalUnitStep.cs`) answers `Resend` in `FinalPass` and `FinalSavesWritten`, which send the state again once the send still out is answered |
 | `GrantLost` | `ReconcileUnits`: a grant whose target is lost goes back to the owner at a new epoch (`SetUnitOwner(row, row.Owner, row.Next)`) |
 | `uepoch`, `memEpoch`, `diskEpoch` | `UnitRow.Epoch`; `UnitSave.Epoch`, the row's epoch when `SaveUnit` received the save |

@@ -42,7 +42,7 @@ public void Main(string argument, UpdateType updateSource) {
 
     public static void Register()
     {
-        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1][&antenna=1][&contract=1][&terminal=1][&safezone=1][&name=] (name: the grid, and its room as name-medbay)
+        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1][&antenna=1][&contract=1][&terminal=1][&safezone=1][&gravity=1][&name=] (name: the grid, and its room as name-medbay)
         //   -> {grid, blocks, pcu, medbay, antenna, contract, terminal}
         TestRoutes.Add(
             "POST",
@@ -63,7 +63,8 @@ public void Main(string argument, UpdateType updateSource) {
                     TestRoutes.Query(context, "antenna", "0") == "1",
                     TestRoutes.Query(context, "contract", "0") == "1",
                     TestRoutes.Query(context, "terminal", "0") == "1",
-                    TestRoutes.Query(context, "safezone", "0") == "1"
+                    TestRoutes.Query(context, "safezone", "0") == "1",
+                    TestRoutes.Query(context, "gravity", "0") == "1"
                 );
                 TestRoutes.Json(
                     context,
@@ -429,7 +430,15 @@ public void Main(string argument, UpdateType updateSource) {
 
     /// <summary>SE-2941: blocks for the unit ledger rig (unit_services_scenario.py): a radio antenna that broadcasts,
     /// a contract block, a Services terminal (ship storage), a safe zone block (off: /block-test-safezone-on).</summary>
-    private sealed record Extras(bool Antenna, bool Contract, bool Terminal, bool SafeZone = false);
+    /// SE-2943: gravity=1 adds a gravity generator under the armor row, 1 g down onto it in a 150 m field, so a player
+    /// standing on the station would fall through a missing floor.
+    private sealed record Extras(
+        bool Antenna,
+        bool Contract,
+        bool Terminal,
+        bool SafeZone = false,
+        bool Gravity = false
+    );
 
     /// <summary>SE-2880: rotor=1 adds a rotor with its top, so the station is a unit of two grids. SE-2893: pb=0 leaves
     /// out the programmable block. SE-2898: static=0 spawns it as a ship. SE-2911: medbay=1 adds a medical room.</summary>
@@ -564,6 +573,19 @@ public void Main(string argument, UpdateType updateSource) {
                     "shadow-safezone"
                 )
             );
+        if (extras.Gravity)
+        {
+            var gravity = Block<MyObjectBuilder_GravityGenerator>(
+                "",
+                13,
+                -1,
+                owner,
+                "shadow-gravity"
+            );
+            gravity.FieldSize = new SerializableVector3(150, 150, 150);
+            gravity.GravityAcceleration = 9.81f;
+            builder.CubeBlocks.Add(gravity);
+        }
         MyCubeGrid grid =
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false) as MyCubeGrid
             ?? throw new InvalidOperationException("Could not spawn the shadow station");
