@@ -374,8 +374,15 @@ internal static partial class GhostGrids
         List<MyCubeGrid> grids = UnitGrids(flip.Unit);
         // SE-2861: the bodies aboard go with the final state, and their clients follow once the target started.
         CharacterUnits.AtStop(flip.Unit, flip.Target, flip.Grant, grids);
-        // SE-2916: the grids stay as ghosts of the target, so this node's clients see no removal.
-        if (KeepEntity)
+        // A block's safe zone is a separate entity. Closing the block removes it at the source.
+        if (
+            KeepEntity
+            && !builders.Any(grid =>
+                grid.CubeBlocks.Any(block =>
+                    block is ObjectBuilders.SafeZone.MyObjectBuilder_SafeZoneBlock
+                )
+            )
+        )
             ToGhosts(flip.Target, grids, builders);
         else
             CloseNow(grids);

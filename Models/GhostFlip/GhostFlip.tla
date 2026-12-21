@@ -87,6 +87,8 @@ Msg(type, from, to, g, v, att, node, ok) ==
 
 Send(m) == msgs' = msgs \cup {m}
 
+\* A block's safe zone belongs to its simulation. Ghosts and shadows carry its builder
+\* only. AtT closes the source zone and only entry to sim can restore it.
 Simulating(n) == alive[n] /\ role[n] = "sim"
 
 -----------------------------------------------------------------------------

@@ -140,24 +140,26 @@ internal static partial class BlockSafeZones
     /// <summary>MySafeZoneBlock.OnAddedToScene postfix: restore the zone on the next frame, once the add is done.</summary>
     internal static void AddedToScene(MySafeZoneBlock block)
     {
-        if (!Active || !States.TryGetValue(block, out State state) || state.Value == null)
+        if (
+            !Active
+            || GhostGrids.IsGhost(block.CubeGrid)
+            || !States.TryGetValue(block, out State state)
+            || state.Value == null
+        )
             return;
         MySandboxGame.Static?.Invoke(() => Restore(block), "SE1-0231 safe zone");
     }
 
     private static void Restore(MySafeZoneBlock block)
     {
+        if (block.MarkedForClose || block.Closed || GhostGrids.IsGhost(block.CubeGrid))
+            return;
         if (MySession.Static?.Ready != true)
         {
             MySandboxGame.Static?.Invoke(() => Restore(block), "SE1-0231 safe zone");
             return;
         }
-        if (
-            block.MarkedForClose
-            || block.Closed
-            || !States.TryGetValue(block, out State state)
-            || state.Value == null
-        )
+        if (!States.TryGetValue(block, out State state) || state.Value == null)
             return;
         long zoneId = block.m_safeZoneManager?.SafeZoneEntityId ?? 0;
         if (state.PendingPower)
