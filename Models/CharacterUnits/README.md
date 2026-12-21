@@ -173,3 +173,16 @@ same distinct state counts (`Validated` 148,765,131 generated in 231 s, `Validat
   Registry holds the client's join while its body is being sent and, after the send, until the target reports it
   (`CharacterMoveStarted`, `CharacterMoveEnded`; self-test `character-send-join-hold`). An online player's session
   stays on the source until `CarryBody` moves it, so only a join (a reconnect or a logged-off player) hits this.
+
+### Failed adoption after a flip
+
+`FollowCleanup.tla` starts with the source's `CharacterUnits.Sent` entry. `Resume` keeps the body when the
+source resumes the ship. `Arrive` means the target started with the pilot or accepted the standing body.
+`Adopt` covers both outcomes of `DirectGateway.CarryBody` binding and switching the client. Once the target
+holds the body, the source must drop its entry even if adoption fails. Otherwise the source's `Heartbeat`
+can keep overwriting the target's report with `Transit`, blocking admission (`LostDrop.cfg`).
+`SettledFollow.cfg` checks that the route settles on the target while it keeps reporting the body.
+`MissingPilot.cfg` removes the target pilot before adoption. Dropping the source alone leaves the
+last transit report in the Registry forever. `SettledMissingPilot.cfg` also settles the route on the
+confirmed owner after a failed adoption (`GatewayRegistry.SettleCarrierFollow`), so the join reaches
+that node even if it has no pilot left to report.

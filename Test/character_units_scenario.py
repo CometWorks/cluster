@@ -8,6 +8,8 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
   seated    the client sits in the ship's cockpit; the ship flips to node-2. The client's session must follow to
             node-2 without a reconnect, still seated (SE-2861: the flip used to wait for the pilot to leave, and the
             seated player stayed in partition 0, invisible to placement)
+  lostpilot     run alone. Remove the target pilot before a failed adoption.
+  failedfollow  run alone. Hold adoption on the return flip and verify the source stops reporting transit.
   standing  the client stands up in the ship; the ship flips back to node-1 and the session follows again
   alone     the client stands 500 m away from the ship; the ship flips to node-2 and the session stays on node-1
   logoff    the client quits while its body stands alone on node-1, and joins again: the Gateway routes the join to
@@ -304,6 +306,71 @@ def case_seated(run: Run) -> None:
         "seated: the client still sits in the cockpit",
         (_character(run.api) or {}).get("state") == "sitting",
         json.dumps(_character(run.api) or {})[:300],
+    )
+
+
+def case_lostpilot(run: Run) -> None:
+    case_failedfollow(run, lost=True)
+
+
+def case_failedfollow(run: Run, lost: bool = False) -> None:
+    case_seated(run)
+    bench = run.bench
+    character = body_row(bench)["Character"]
+    before = connected_at(bench)
+    hold = "/cluster/debug/hold-adopt?on="
+    bench.cluster.node(N1, hold + "true", "POST")
+    try:
+        run.flip("failedfollow", N1)
+        if lost:
+            closed = bench.cluster.node(
+                N1, f"/character-close?client={CLIENT_ID}&character={character}", "POST"
+            )
+            run.check(
+                "the target copy was removed before adoption",
+                bool(closed.get("closed")),
+                str(closed),
+            )
+        failed = _poll(
+            lambda: _lines(
+                bench,
+                "gateway",
+                rf"Character follow of client {CLIENT_ID} .*held by the test seam",
+            ),
+            FOLLOW_SECONDS,
+        )
+        run.check("the target refused adoption", bool(failed), str(failed))
+    finally:
+        bench.cluster.node(N1, hold + "false", "POST")
+
+    def settled():
+        sent = bench.cluster.node(N2, "/character-units")["sent"]
+        row = body_row(bench)
+        return (
+            not any(x["Client"] == CLIENT_ID for x in sent)
+            and row.get("Node") == N1
+            and (lost or row.get("Character") == character)
+            and not row.get("Transit")
+        )
+
+    recovered = _poll(settled, 10)
+    run.snapshot("failedfollow")
+    run.check(
+        "the source stopped reporting transit and the row names the target",
+        bool(recovered),
+        json.dumps(body_row(bench)),
+    )
+
+    rejoined = _poll(
+        lambda: node_of(bench) == N1
+        and connected_at(bench)
+        and connected_at(bench) != before,
+        FOLLOW_SECONDS,
+    )
+    run.check(
+        "the client rejoined the target after adoption failed",
+        bool(rejoined),
+        str(rejoined),
     )
 
 
@@ -1253,7 +1320,11 @@ def main() -> int:
     parser.add_argument("--cases", default=",".join(CASES))
     args = parser.parse_args()
     selected = [name for name in args.cases.split(",") if name]
-    unknown = [name for name in selected if name not in CASES]
+    unknown = [
+        name
+        for name in selected
+        if name not in CASES and name not in ("failedfollow", "lostpilot")
+    ]
     if unknown:
         parser.error(f"unknown cases {unknown}")
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-character-units")

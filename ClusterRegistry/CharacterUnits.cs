@@ -332,6 +332,38 @@ internal sealed partial class GatewayRegistry
     internal CharacterDuplicate[] CharacterDuplicates() =>
         _characterDuplicates.Values.Where(duplicate => duplicate.Closed == null).ToArray();
 
+    /// <summary>The source dropped the body but the target refused adoption. If the pilot vanished there,
+    /// no heartbeat will clear the last transit report. Route the join to this grant's owner.</summary>
+    internal void SettleCarrierFollow(
+        ulong client,
+        long unit,
+        long grant,
+        string source,
+        string target
+    )
+    {
+        lock (_lock)
+        {
+            if (
+                !_state.CharacterUnits.TryGetValue(client, out CharacterUnitRow? row)
+                || !row.Transit
+                || row.Node != source
+                || row.Carrier != unit
+                || !_state.Units.TryGetValue(unit, out UnitRow? carrier)
+                || carrier.Offline
+                || carrier.Grant != null
+                || carrier.Epoch != grant
+                || carrier.Owner.Node != target
+            )
+                return;
+            row.Node = target;
+            row.NodeEpoch = carrier.Owner.Epoch;
+            row.Transit = false;
+            row.At = Math.Max(row.At, _clock().ToUnixTimeMilliseconds());
+            Persist();
+        }
+    }
+
     /// <summary>The Gateway ended the client's session (HoldStaleJoin): its next join waits for a newer body report.</summary>
     internal void CharacterSessionEnded(ulong client)
     {
