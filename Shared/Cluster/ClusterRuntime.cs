@@ -1234,6 +1234,11 @@ public static class ClusterRuntime
                             ? unitMessages
                             : default
                     );
+                if (
+                    !IsWorldAuthority
+                    && heartbeat.RootElement.TryGetProperty("NearbyGrids", out JsonElement nearby)
+                )
+                    GhostGrids.Discover(nearby);
                 long worldGeneration = heartbeat
                     .RootElement.GetProperty("WorldAuthorityGeneration")
                     .GetInt64();

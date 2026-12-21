@@ -1,0 +1,19 @@
+# Nearby grid discovery
+
+A viewer can learn about a grid after the owner has loaded it, including when a player changes regions.
+The visibility list has no authority to hand over a grid. Fetching a plain ghost leaves ownership unchanged
+in [GhostFlip](../GhostFlip/README.md). This model checks what happens if a snapshot arrives late.
+
+| Action | Implementation |
+| --- | --- |
+| Interest | `DirectGateway.NearbyGrids` selects simulated grids for each player's node. `GhostGrids.Discover` receives the latest list. |
+| Start | `GhostGrids.FetchNearby` requests a snapshot only for a missing grid. |
+| Flip | A shadow, a stopped grid or a local simulation takes priority. The ownership transitions are in GhostFlip. |
+| Finish | The game thread checks the source again and checks for a local entity or shadow before installing the snapshot. |
+
+The model tracks one outstanding fetch for one grid. A retired view can stay on screen during a short
+gap between reports. `shown` represents admission of a new snapshot, independent of that display delay.
+The model excludes rendering, transfer time and the order in which the viewer requests multiple grids.
+
+Run `Models/check.sh GhostDiscovery --all`. On Linux the guarded case reached 38 distinct states.
+Removing the role check violated LocalWins. Removing the source check violated CurrentSource.

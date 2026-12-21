@@ -39,8 +39,8 @@ namespace ClusterPlugin;
 /// <c>ghost.feedErrorCm</c> off, when the thrust or gyro input changed, or after <c>ghost.feedMaxMs</c>.
 ///
 /// Detail: the shell of the grid (<see cref="GhostShell"/>) beyond <c>ghost.weaponRangeMeters</c> of every player on
-/// this node, the full block list inside it. Which grids to ghost is asked for with <c>POST /cluster/ghost-watch</c>;
-/// discovery from the Registry is part of the ownership work (SE-2850).
+/// this node, the full block list inside it. Placement supplies nearby grids in the heartbeat.
+/// An operator can also request one with <c>POST /cluster/ghost-watch</c>.
 /// </summary>
 internal static partial class GhostGrids
 {
@@ -57,6 +57,8 @@ internal static partial class GhostGrids
         public string Source;
         public long SourceGrid;
         public bool Auto;
+        public bool Discovered;
+        public long LastNear;
         public Detail Built;
         public MyCubeGrid Entity;
         public int Blocks;
@@ -236,6 +238,7 @@ internal static partial class GhostGrids
         HookLifecycle();
         if (
             Ghosts.Count == 0
+            && Nearby.Count == 0
             && Subscribers.IsEmpty
             && Incoming.IsEmpty
             && Streams.IsEmpty
@@ -260,6 +263,7 @@ internal static partial class GhostGrids
             Interlocked.Add(ref m_sourceTicks, Stopwatch.GetTimestamp() - started);
         }
         TickShadows();
+        FetchNearby(Environment.TickCount64);
     }
 
     internal static bool NearZone(BoundingSphereD zone)
@@ -466,8 +470,16 @@ internal static partial class GhostGrids
             try
             {
                 byte[] snapshot = FetchSnapshot(source, grid, wanted);
-                MySandboxGameInvoke(() => Install(source, grid, ghost.Auto, wanted, snapshot));
-                Interlocked.Increment(ref m_rebuilds);
+                MySandboxGameInvoke(() =>
+                {
+                    if (!Ghosts.TryGetValue(grid, out Ghost current) || current != ghost)
+                        return;
+                    ghost.Rebuilding = false;
+                    if (ghost.Unit != 0 || ghost.Source != source || !ghost.Auto)
+                        return;
+                    Install(source, grid, ghost.Auto, wanted, snapshot);
+                    Interlocked.Increment(ref m_rebuilds);
+                });
             }
             catch (Exception exception)
             {
@@ -603,10 +615,11 @@ internal static partial class GhostGrids
                 SourceGrid = grid,
                 Phase = (int)(grid & 0xff),
             };
-        ghost.Auto = auto;
-        ghost.Rebuilding = false;
         if (MyEntities.GetEntityById(grid) is MyEntity existing && existing != ghost.Entity)
             throw new InvalidOperationException("Grid " + grid + " is simulated on this node");
+        ghost.Source = source;
+        ghost.Auto = auto;
+        ghost.Rebuilding = false;
         MyCubeGrid old = ghost.Entity;
         bool keep = unit != 0 || keepIds || ghost.KeepIds;
         // SE-2916: a full ghost of a unit remembers what it shows, for its upgrade to a shadow in place.
