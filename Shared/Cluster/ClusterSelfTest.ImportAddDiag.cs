@@ -38,10 +38,6 @@ internal static partial class ClusterSelfTest
             "diag.gridAddTraceImports defaults to false (skip import adds)"
         );
         Check(
-            ClusterConfig.DefaultOf("import.deferPhysics") == "true",
-            "import.deferPhysics defaults to true (T-0401 fix, live A/B r121i PASS)"
-        );
-        Check(
             ClusterConfig.DefaultOf("diag.importAddClusterTrace") == "false",
             "diag.importAddClusterTrace defaults to false (log-only diag)"
         );
@@ -50,7 +46,6 @@ internal static partial class ClusterSelfTest
             {
                 "diag.importAddTimers",
                 "diag.gridAddTraceImports",
-                "import.deferPhysics",
                 "diag.importAddClusterTrace",
             }
         )

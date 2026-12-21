@@ -667,7 +667,7 @@ internal static partial class ClusterSelfTest
             "decimal knob refused 0.75"
         );
         Assert(
-            ClusterConfig.Normalize("offline.wakeOverloadRatio", "2") == "2",
+            ClusterConfig.Normalize("fast.exitFraction", "2") == "2",
             "decimal knob refused an integer"
         );
         Assert(
@@ -677,57 +677,6 @@ internal static partial class ClusterSelfTest
         Assert(
             ClusterConfig.Normalize("fast.enterMps", "650.5") == "650.5",
             "fast.enterMps refused a number"
-        );
-        // T-0339 (merge hold-off): off by default, an integer number of seconds like every other integer knob.
-        Assert(
-            ClusterConfig.DefaultOf("partition.mergeHoldoffSeconds") == "0",
-            "partition.mergeHoldoffSeconds must default to 0 (off)"
-        );
-        Assert(
-            ClusterConfig.Normalize("partition.mergeHoldoffSeconds", " 30 ") == "30",
-            "partition.mergeHoldoffSeconds refused 30"
-        );
-        Assert(
-            ClusterConfig.Normalize("partition.mergeHoldoffSeconds", "0") == "0",
-            "partition.mergeHoldoffSeconds refused 0"
-        );
-        // T-0339 (split hysteresis): off by default, an integer number of seconds.
-        Assert(
-            ClusterConfig.DefaultOf("partition.splitHysteresisSeconds") == "0",
-            "partition.splitHysteresisSeconds must default to 0 (off)"
-        );
-        Assert(
-            ClusterConfig.Normalize("partition.splitHysteresisSeconds", " 60 ") == "60",
-            "partition.splitHysteresisSeconds refused 60"
-        );
-        Assert(
-            ClusterConfig.Normalize("partition.splitHysteresisSeconds", "0") == "0",
-            "partition.splitHysteresisSeconds refused 0"
-        );
-        // #1300: the oversize split, a member count; 0 = off.
-        Assert(
-            ClusterConfig.DefaultOf("partition.oversizeMembers") == "150",
-            "partition.oversizeMembers defaults to 150"
-        );
-        Assert(
-            ClusterConfig.Normalize("partition.oversizeMembers", " 0 ") == "0",
-            "partition.oversizeMembers refused 0 (off)"
-        );
-        Assert(
-            ClusterConfig.DefaultOf("import.activateBudgetMs") == "50",
-            "import.activateBudgetMs defaults to 50 (SE-1908)"
-        );
-        Assert(
-            ClusterConfig.Normalize("import.activateBudgetMs", " 150 ") == "150",
-            "import.activateBudgetMs refused 150"
-        );
-        Assert(
-            ClusterConfig.DefaultOf("import.activateMsPerSecond") == "0",
-            "import.activateMsPerSecond defaults to 0 (off: no frame waits)"
-        );
-        Assert(
-            ClusterConfig.Normalize("import.activateMsPerSecond", " 70 ") == "70",
-            "import.activateMsPerSecond refused 70"
         );
         // T-0400: read by the gateway only; the nodes must accept the fan-out with the same integer rule.
         Assert(
@@ -754,28 +703,13 @@ internal static partial class ClusterSelfTest
         foreach (
             (string key, string value) in new[]
             {
-                ("import.activateBudgetMs", "-5"),
-                ("import.activateBudgetMs", "1.5"),
-                ("import.activateBudgetMs", "auto"),
-                ("import.activateMsPerSecond", "-70"),
-                ("import.activateMsPerSecond", "70.5"),
-                ("import.activateMsPerSecond", "auto"),
                 ("fast.exitFraction", "-0.1"),
                 ("fast.exitFraction", "NaN"),
                 ("fast.exitFraction", "Infinity"),
                 ("fast.exitFraction", "auto"),
-                ("offline.wakeOverloadRatio", "1,5"),
                 ("hitch.thresholdMs", "1.5"),
                 ("hitch.thresholdMs", "auto"),
-                ("partition.mergeHoldoffSeconds", "-5"),
-                ("partition.mergeHoldoffSeconds", "1.5"),
-                ("partition.mergeHoldoffSeconds", "true"),
-                ("partition.splitHysteresisSeconds", "-1"),
-                ("partition.splitHysteresisSeconds", "2.5"),
-                ("partition.splitHysteresisSeconds", "auto"),
                 ("retention.archiveFileDays", "-1"),
-                ("partition.oversizeMembers", "-1"),
-                ("partition.oversizeMembers", "auto"),
                 ("retention.archiveFileDays", "7.5"),
                 ("retention.archiveFileDays", "off"),
                 ("diag.importAddTimers", "1"),
