@@ -555,6 +555,10 @@ internal static partial class GhostGrids
     /// <summary>The far riders each unit simulated here reported to the Registry last.</summary>
     private static readonly ConcurrentDictionary<long, string> ReportedRiders = new();
 
+    /// <summary>Units whose far riders the Registry refused or didn't get, with when to try again: once a minute,
+    /// logged once until it succeeds.</summary>
+    private static readonly ConcurrentDictionary<long, DateTime> RidersRetry = new();
+
     /// <summary>Game thread, once a pass: the nearest unit simulated here adopts each floating object, bag and
     /// logged-off body it carries (stands on, review finding 3) by <see cref="UnitRegroupPlanner.Ride"/> (review finding 8)
     /// and saves it with its grids. A body
@@ -635,6 +639,7 @@ internal static partial class GhostGrids
             {
                 // No longer simulated here: its new owner or its last save speaks for it now.
                 ReportedRiders.TryRemove(unit, out _);
+                RidersRetry.TryRemove(unit, out _);
                 continue;
             }
             double[][] riders = UnitRegroupPlanner.FarRiders(
@@ -642,15 +647,20 @@ internal static partial class GhostGrids
             );
             string json = JsonSerializer.Serialize(riders);
             string last = ReportedRiders.TryGetValue(unit, out string sent) ? sent : "[]";
-            if (json == last)
+            if (
+                json == last
+                || RidersRetry.TryGetValue(unit, out DateTime retry) && DateTime.UtcNow < retry
+            )
                 continue;
             ReportedRiders[unit] = json;
-            long epoch = UnitService.StateOf(unit).Epoch;
-            Task.Run(() => SendFarRiders(unit, epoch, json));
+            // The owner check is by node epoch, like the regroup's (SE-2940 found every report refused with the
+            // unit's epoch).
+            long nodeEpoch = Volatile.Read(ref ClusterRuntime.RegistryNodeEpoch);
+            Task.Run(() => SendFarRiders(unit, nodeEpoch, json));
         }
     }
 
-    private static void SendFarRiders(long unit, long epoch, string json)
+    private static void SendFarRiders(long unit, long nodeEpoch, string json)
     {
         try
         {
@@ -665,19 +675,29 @@ internal static partial class GhostGrids
                         + "&node="
                         + Uri.EscapeDataString(NodeId)
                         + "&epoch="
-                        + epoch.ToString(CultureInfo.InvariantCulture),
+                        + nodeEpoch.ToString(CultureInfo.InvariantCulture),
                     new StringContent(json, Encoding.UTF8, "application/json")
                 )
                 .GetAwaiter()
                 .GetResult();
             if (!response.IsSuccessStatusCode)
                 throw new InvalidOperationException(((int)response.StatusCode).ToString());
+            if (RidersRetry.TryRemove(unit, out _))
+                Log("unit " + unit + ": far riders reported again");
         }
         catch (Exception exception)
         {
-            // Sent again on the next pass, an empty list too.
+            // Sent again in a minute, an empty list too; logged once until it goes through.
             ReportedRiders[unit] = "unsent";
-            Log("unit " + unit + ": far riders not reported: " + exception.Message);
+            bool first = !RidersRetry.ContainsKey(unit);
+            RidersRetry[unit] = DateTime.UtcNow.AddMinutes(1);
+            if (first)
+                Log(
+                    "unit "
+                        + unit
+                        + ": far riders not reported, retrying once a minute: "
+                        + exception.Message
+                );
         }
     }
 

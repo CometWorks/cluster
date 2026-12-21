@@ -412,7 +412,15 @@ public static class ControlReassertService
                     // cooldown that would keep the stuck player out for minutes (Gateway KickTimeout).
                     Gateway
                         .PostAsync(
-                            gateway + "/admission/kick?reason=reconnect&user=" + client,
+                            gateway
+                                + "/admission/kick?reason=reconnect&user="
+                                + client
+                                // SE-2943: the Gateway ignores the rescue of a client whose session is on another node.
+                                + "&node="
+                                + Uri.EscapeDataString(
+                                    Environment.GetEnvironmentVariable("CLUSTER_NODE_ID")
+                                        ?? string.Empty
+                                ),
                             null
                         )
                         .GetAwaiter()

@@ -684,8 +684,13 @@ internal static class CharacterUnits
             }
             case "character-keep":
             {
+                // alone=true (SE-2943): the Gateway's send of a body alone ended "kept"; a flip that took the body
+                // meanwhile keeps it.
+                bool aloneOnly = context.Request.QueryString["alone"] == "true";
                 bool kept = ClusterControlServer.Invoke(() =>
-                    Keep(client, "the Gateway gave up its send")
+                    aloneOnly && Sent.TryGetValue(client, out SentBody riding) && riding.Unit != 0
+                        ? false
+                        : Keep(client, "the Gateway gave up its send")
                 );
                 answer = "{\"kept\":" + (kept ? "true" : "false") + "}";
                 break;

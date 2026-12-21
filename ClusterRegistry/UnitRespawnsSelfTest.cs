@@ -12,6 +12,14 @@ internal static partial class SelfTest
     {
         using var bed = new UnitBed();
         string points = "[" + RespawnPoint(11, 21) + "]";
+        // The log names what summoned a unit: a respawn without a reason, else the node's reason, cleaned.
+        UnitAssert(DirectGateway.SummonReason(null) == "a respawn", "no reason: a respawn");
+        UnitAssert(DirectGateway.SummonReason("") == "a respawn", "empty reason: a respawn");
+        UnitAssert(DirectGateway.SummonReason("remote use") == "remote use", "remote use kept");
+        UnitAssert(
+            DirectGateway.SummonReason("remote\r\nuse\nforged line") == "remote",
+            "the reason is one cleaned line"
+        );
         UnitAssert(bed.Registry.UnitRespawns().Length == 0, "no unit has points at first");
         UnitAssert(
             !bed.Registry.ReportUnitRespawns("two", TestUnit, points),
