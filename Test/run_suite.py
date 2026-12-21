@@ -56,16 +56,10 @@ from scenarios_player import SCENARIOS_PLAYER  # noqa: E402
 from scenarios_presence import SCENARIOS_PRESENCE  # noqa: E402
 from scenarios_recovery import SCENARIOS_RECOVERY  # noqa: E402
 from scenarios_leases import SCENARIOS_LEASES  # noqa: E402
-from scenarios_redeliver import SCENARIOS_REDELIVER  # noqa: E402
-from scenarios_property_sync import SCENARIOS_PROPERTY_SYNC  # noqa: E402
 from scenarios_suite import SCENARIOS_SUITE  # noqa: E402
-from scenarios_restart import SCENARIOS_RESTART  # noqa: E402
-from scenarios_saves import SCENARIOS_SAVES  # noqa: E402
-from scenarios_topology import SCENARIOS_TOPOLOGY  # noqa: E402
 from scenarios_wa import SCENARIOS_WA  # noqa: E402
 from scenarios_wa_ops import SCENARIOS_WA_OPS  # noqa: E402
 from scenarios_remote_node import SCENARIOS_REMOTE_NODE  # noqa: E402
-from scenarios_remote_handover import SCENARIOS_REMOTE_HANDOVER  # noqa: E402
 from scenarios_region_join import SCENARIOS_REGION_JOIN  # noqa: E402
 from scenarios_region_storage import SCENARIOS_REGION_STORAGE  # noqa: E402
 from scenarios_region_hangar import SCENARIOS_REGION_HANGAR  # noqa: E402
@@ -82,17 +76,13 @@ from scenarios_region_link_hold import SCENARIOS_REGION_LINK_HOLD  # noqa: E402
 from scenarios_region_link_model import SCENARIOS_REGION_LINK_MODEL  # noqa: E402
 from scenarios_region_authority_fence import SCENARIOS_REGION_AUTHORITY_FENCE  # noqa: E402
 from scenarios_region_storage_fence import SCENARIOS_REGION_STORAGE_FENCE  # noqa: E402
-from scenarios_region_hung_release import SCENARIOS_REGION_HUNG_RELEASE  # noqa: E402
 from scenarios_region_voxel_gap import SCENARIOS_REGION_VOXEL_GAP  # noqa: E402
 from scenarios_region_soak import SCENARIOS_REGION_SOAK  # noqa: E402
 from scenarios_three_region import SCENARIOS_THREE_REGION  # noqa: E402
-from scenarios_remote_client_handover import SCENARIOS_REMOTE_CLIENT_HANDOVER  # noqa: E402
 from scenarios_link_loss import SCENARIOS_LINK_LOSS  # noqa: E402
-from scenarios_freeze_rehandover import SCENARIOS_FREEZE_REHANDOVER  # noqa: E402
 from scenarios_region_dead_rejoin import SCENARIOS_REGION_DEAD_REJOIN  # noqa: E402
 from scenarios_jump import SCENARIOS_JUMP  # noqa: E402
 from scenarios_ai import SCENARIOS_AI  # noqa: E402
-from scenarios_offline import SCENARIOS_OFFLINE  # noqa: E402
 from scenarios_rejoin import SCENARIOS_REJOIN  # noqa: E402
 from scenarios_stale_member import SCENARIOS_STALE_MEMBER  # noqa: E402
 from scenarios_retire_loading import SCENARIOS_RETIRE_LOADING  # noqa: E402
@@ -105,31 +95,19 @@ from scenarios_respawns_offline import SCENARIOS_RESPAWNS_OFFLINE  # noqa: E402
 from scenarios_player_profiles import SCENARIOS_PLAYER_PROFILES  # noqa: E402
 from scenarios_admin_economy import SCENARIOS_ADMIN_ECONOMY  # noqa: E402
 from scenarios_admin_show_players import SCENARIOS_ADMIN_SHOW_PLAYERS  # noqa: E402
-from scenarios_save_lost_answer import SCENARIOS_SAVE_LOST_ANSWER  # noqa: E402
-from scenarios_client_balance import SCENARIOS_CLIENT_BALANCE  # noqa: E402
 from scenarios_rename import SCENARIOS_RENAME  # noqa: E402
 from scenarios_chat_event import SCENARIOS_CHAT_EVENT  # noqa: E402
-from scenarios_fast import SCENARIOS_FAST  # noqa: E402
-from scenarios_wake_handover import SCENARIOS_WAKE_HANDOVER  # noqa: E402
-from scenarios_big_grid import SCENARIOS_BIG_GRID  # noqa: E402
-from scenarios_region_big import SCENARIOS_REGION_BIG  # noqa: E402
 from scenarios_orphan import SCENARIOS_ORPHAN  # noqa: E402
 from scenarios_skins import SCENARIOS_SKINS  # noqa: E402
-from scenarios_panel import SCENARIOS_PANEL  # noqa: E402
-from scenarios_drift import SCENARIOS_DRIFT  # noqa: E402
 from scenarios_delete_fault import SCENARIOS_DELETE_FAULT  # noqa: E402
 from scenarios_grid_delete import SCENARIOS_GRID_DELETE  # noqa: E402
-from scenarios_recovery_frames import SCENARIOS_RECOVERY_FRAMES  # noqa: E402
 from scenarios_voxel_catchup import SCENARIOS_VOXEL_CATCHUP  # noqa: E402
 from scenarios_voxel_serve_gate import SCENARIOS_VOXEL_SERVE_GATE  # noqa: E402
-from scenarios_offline_behind import SCENARIOS_OFFLINE_BEHIND  # noqa: E402
-from scenarios_offline_lobby import SCENARIOS_OFFLINE_LOBBY  # noqa: E402
 from scenarios_voxel_octant import SCENARIOS_VOXEL_OCTANT  # noqa: E402
 from scenarios_voxel_compact import SCENARIOS_VOXEL_COMPACT  # noqa: E402
 from scenarios_store_bulk import SCENARIOS_STORE_BULK  # noqa: E402
 from scenarios_network_stabilizer import SCENARIOS_NETWORK_STABILIZER  # noqa: E402
 from scenarios_voxel_reset import SCENARIOS_VOXEL_RESET  # noqa: E402
-from scenarios_stop_after_warm_start import SCENARIOS_STOP_AFTER_WARM_START  # noqa: E402
 from scenarios_npc import SCENARIOS_NPC  # noqa: E402
 from scenarios_bot_ships import SCENARIOS_BOT_SHIPS  # noqa: E402
 from scenarios_player_forget import SCENARIOS_PLAYER_FORGET  # noqa: E402
@@ -141,29 +119,19 @@ from scenarios_contracts import SCENARIOS_CONTRACTS  # noqa: E402
 from scenarios_contract_crash import SCENARIOS_CONTRACT_CRASH  # noqa: E402
 from scenarios_contract_replaced import SCENARIOS_CONTRACT_REPLACED  # noqa: E402
 from scenarios_store_replaced import SCENARIOS_STORE_REPLACED  # noqa: E402
-from scenarios_asleep import SCENARIOS_ASLEEP  # noqa: E402
-from scenarios_staged_bags import SCENARIOS_STAGED_BAGS  # noqa: E402
-from scenarios_hand_drill import SCENARIOS_HAND_DRILL  # noqa: E402
-from scenarios_seed_id import SCENARIOS_SEED_ID  # noqa: E402
-from scenarios_seed_collide import SCENARIOS_SEED_COLLIDE  # noqa: E402
-from scenarios_stale_view import SCENARIOS_STALE_VIEW  # noqa: E402
-from scenarios_lag_cargo import SCENARIOS_LAG_CARGO  # noqa: E402
-from scenarios_inventory_dupe import SCENARIOS_INVENTORY_DUPE  # noqa: E402
 from scenarios_admin_menu import SCENARIOS_ADMIN_MENU  # noqa: E402
 from scenarios_wa_config import SCENARIOS_WA_CONFIG  # noqa: E402
 from scenarios_voxel_fence import SCENARIOS_VOXEL_FENCE  # noqa: E402
-from scenarios_partition_planet import SCENARIOS_PARTITION_PLANET  # noqa: E402
 from scenarios_voxel_regions import SCENARIOS_VOXEL_REGIONS  # noqa: E402
-from scenarios_dock_handover import SCENARIOS_DOCK_HANDOVER  # noqa: E402
 from scenarios_admin_sync import SCENARIOS_ADMIN_SYNC  # noqa: E402
 from scenarios_characters_churn import SCENARIOS_CHARACTERS_CHURN  # noqa: E402
 
-SCENARIOS = {**SCENARIOS_CORE, **SCENARIOS_CONTROL_STALL, **SCENARIOS_JUMP, **SCENARIOS_ADMIN_SYNC, **SCENARIOS_LIVE, **SCENARIOS_EXT, **SCENARIOS_ADMIN, **SCENARIOS_PLAYER, **SCENARIOS_RECOVERY, **SCENARIOS_LEASES, **SCENARIOS_RESTART,
-             **SCENARIOS_SAVES, **SCENARIOS_TOPOLOGY, **SCENARIOS_WA, **SCENARIOS_WA_OPS, **SCENARIOS_REMOTE_NODE, **SCENARIOS_REMOTE_HANDOVER, **SCENARIOS_REGION_JOIN, **SCENARIOS_REGION_BIG, **SCENARIOS_REGION_STORAGE, **SCENARIOS_REGION_HANGAR, **SCENARIOS_REGION_HOMES, **SCENARIOS_REGION_GRIDBACKUPS, **SCENARIOS_REGION_LINK_LOSS, **SCENARIOS_UNITS_ONLY_REGION, **SCENARIOS_REGION_WINDOW_CRASH, **SCENARIOS_REGION_EARLY_LAPSE, **SCENARIOS_REGION_LINK_STALL, **SCENARIOS_REGION_HUNG_RELEASE, **SCENARIOS_REGION_AUTHORITY_FENCE, **SCENARIOS_REGION_VOXEL_GAP, **SCENARIOS_REGION_STORAGE_FENCE, **SCENARIOS_REGION_LINK_HOLD, **SCENARIOS_REGION_LINK_MODEL, **SCENARIOS_REGION_VOXEL, **SCENARIOS_REGION_CATCHUP, **SCENARIOS_REGION_SOAK, **SCENARIOS_THREE_REGION, **SCENARIOS_REMOTE_CLIENT_HANDOVER, **SCENARIOS_LINK_LOSS, **SCENARIOS_FREEZE_REHANDOVER, **SCENARIOS_REGION_DEAD_REJOIN, **SCENARIOS_AI, **SCENARIOS_OFFLINE, **SCENARIOS_REJOIN, **SCENARIOS_PLANET, **SCENARIOS_PRESENCE, **SCENARIOS_SUITE, **SCENARIOS_FAST, **SCENARIOS_WAKE_HANDOVER, **SCENARIOS_VOXEL_SERVE_GATE, **SCENARIOS_BIG_GRID, **SCENARIOS_ORPHAN, **SCENARIOS_DELETE_FAULT, **SCENARIOS_GRID_DELETE, **SCENARIOS_RECOVERY_FRAMES, **SCENARIOS_VOXEL_CATCHUP, **SCENARIOS_VOXEL_OCTANT, **SCENARIOS_VOXEL_COMPACT, **SCENARIOS_STORE_BULK, **SCENARIOS_NETWORK_STABILIZER, **SCENARIOS_VOXEL_RESET, **SCENARIOS_STOP_AFTER_WARM_START, **SCENARIOS_NPC, **SCENARIOS_BOT_SHIPS, **SCENARIOS_PLAYER_FORGET, **SCENARIOS_MODS, **SCENARIOS_OFFLINE_BEHIND, **SCENARIOS_OFFLINE_LOBBY,
-             **SCENARIOS_REDELIVER, **SCENARIOS_PROPERTY_SYNC, **SCENARIOS_PANEL, **SCENARIOS_DRIFT, **SCENARIOS_SPAWN_PREVIEW, **SCENARIOS_BLOCKS, **SCENARIOS_CHARACTERS_CHURN,
+SCENARIOS = {**SCENARIOS_CORE, **SCENARIOS_CONTROL_STALL, **SCENARIOS_JUMP, **SCENARIOS_ADMIN_SYNC, **SCENARIOS_LIVE, **SCENARIOS_EXT, **SCENARIOS_ADMIN, **SCENARIOS_PLAYER, **SCENARIOS_RECOVERY, **SCENARIOS_LEASES,
+             **SCENARIOS_WA, **SCENARIOS_WA_OPS, **SCENARIOS_REMOTE_NODE, **SCENARIOS_REGION_JOIN, **SCENARIOS_REGION_STORAGE, **SCENARIOS_REGION_HANGAR, **SCENARIOS_REGION_HOMES, **SCENARIOS_REGION_GRIDBACKUPS, **SCENARIOS_REGION_LINK_LOSS, **SCENARIOS_UNITS_ONLY_REGION, **SCENARIOS_REGION_WINDOW_CRASH, **SCENARIOS_REGION_EARLY_LAPSE, **SCENARIOS_REGION_LINK_STALL, **SCENARIOS_REGION_AUTHORITY_FENCE, **SCENARIOS_REGION_VOXEL_GAP, **SCENARIOS_REGION_STORAGE_FENCE, **SCENARIOS_REGION_LINK_HOLD, **SCENARIOS_REGION_LINK_MODEL, **SCENARIOS_REGION_VOXEL, **SCENARIOS_REGION_CATCHUP, **SCENARIOS_REGION_SOAK, **SCENARIOS_THREE_REGION, **SCENARIOS_LINK_LOSS, **SCENARIOS_REGION_DEAD_REJOIN, **SCENARIOS_AI, **SCENARIOS_REJOIN, **SCENARIOS_PLANET, **SCENARIOS_PRESENCE, **SCENARIOS_SUITE, **SCENARIOS_VOXEL_SERVE_GATE, **SCENARIOS_ORPHAN, **SCENARIOS_DELETE_FAULT, **SCENARIOS_GRID_DELETE, **SCENARIOS_VOXEL_CATCHUP, **SCENARIOS_VOXEL_OCTANT, **SCENARIOS_VOXEL_COMPACT, **SCENARIOS_STORE_BULK, **SCENARIOS_NETWORK_STABILIZER, **SCENARIOS_VOXEL_RESET, **SCENARIOS_NPC, **SCENARIOS_BOT_SHIPS, **SCENARIOS_PLAYER_FORGET, **SCENARIOS_MODS,
+             **SCENARIOS_SPAWN_PREVIEW, **SCENARIOS_BLOCKS, **SCENARIOS_CHARACTERS_CHURN,
              **SCENARIOS_CONTRACTS, **SCENARIOS_CONTRACT_ORIGIN, **SCENARIOS_CONTRACT_CRASH, **SCENARIOS_CONTRACT_REPLACED, **SCENARIOS_STORE_REPLACED, **SCENARIOS_STALE_MEMBER, **SCENARIOS_RETIRE_LOADING, **SCENARIOS_BODYLESS, **SCENARIOS_CORPSE, **SCENARIOS_MEMBER_LIMIT,
-             **SCENARIOS_CHAT_NAMES, **SCENARIOS_CHAT_LATENCY, **SCENARIOS_PLAYER_PROFILES, **SCENARIOS_RESPAWNS_OFFLINE, **SCENARIOS_ADMIN_ECONOMY, **SCENARIOS_ADMIN_SHOW_PLAYERS, **SCENARIOS_SAVE_LOST_ANSWER, **SCENARIOS_RENAME, **SCENARIOS_CHAT_EVENT, **SCENARIOS_ASLEEP, **SCENARIOS_STAGED_BAGS, **SCENARIOS_HAND_DRILL,
-             **SCENARIOS_CLIENT_BALANCE, **SCENARIOS_SEED_ID, **SCENARIOS_SEED_COLLIDE, **SCENARIOS_STALE_VIEW, **SCENARIOS_LAG_CARGO, **SCENARIOS_INVENTORY_DUPE, **SCENARIOS_SKINS, **SCENARIOS_ADMIN_MENU, **SCENARIOS_WA_CONFIG, **SCENARIOS_VOXEL_FENCE, **SCENARIOS_PARTITION_PLANET, **SCENARIOS_VOXEL_REGIONS, **SCENARIOS_DOCK_HANDOVER}
+             **SCENARIOS_CHAT_NAMES, **SCENARIOS_CHAT_LATENCY, **SCENARIOS_PLAYER_PROFILES, **SCENARIOS_RESPAWNS_OFFLINE, **SCENARIOS_ADMIN_ECONOMY, **SCENARIOS_ADMIN_SHOW_PLAYERS, **SCENARIOS_RENAME, **SCENARIOS_CHAT_EVENT,
+             **SCENARIOS_SKINS, **SCENARIOS_ADMIN_MENU, **SCENARIOS_WA_CONFIG, **SCENARIOS_VOXEL_FENCE, **SCENARIOS_VOXEL_REGIONS}
 #: The longest a single scenario may take; used for the network-window guard.
 SCENARIO_BUDGET = timedelta(minutes=float(os.environ.get("CLUSTER_TEST_SCENARIO_BUDGET_MINUTES", "30")))
 #: Longest the suite will sit waiting for a network window to pass before giving up instead. The

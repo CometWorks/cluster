@@ -353,108 +353,6 @@ def p2_wa_06e(bench) -> None:
     bench.exercised(kit=entity, grid=grid, refused=refused["switchFailed"], reconnected=refused["reconnected"])
 
 
-def p2_wa_06f(bench) -> None:
-    """The kit's partition is split on its node between the Gateway's ownership check and the target's (SE-1124)."""
-    api, entity, grid, name = _kit_on_node1(bench)
-    _own_partition_on(bench, grid, "node-2")
-
-    def movers():
-        rows = _try(_partitions, bench, "node-1")
-        rows = rows if isinstance(rows, list) else []
-        row = next((p for p in rows if any(m.get("id") == grid for m in p.get("members") or [])), {})
-        others = [m["id"] for m in row.get("members") or [] if m.get("id") != grid]
-        return (row, others) if others else None
-
-    found = _poll(movers, HANDOVER_TIMEOUT)
-    bench.record("split-partition", found)
-    _require(bench, "the kit's partition has other members to split off", found is not None)
-    _, moved = found
-    _kill(bench, CLIENT_ID)
-    bench.record("split-armed", bench.cluster.node(
-        "node-1", f"/respawn-execute-fault?mode=split&count=1&movers={','.join(str(x) for x in moved)}", "POST"))
-    second = _preview_and_respawn(bench, api, "split", name, grid)
-    fault = bench.cluster.node("node-1", "/respawn-execute-fault")
-    bench.record("split-fault", fault)
-    faulted = (fault.get("faulted") or [{}])[0]
-    bench.check("split: the kit's partition was renumbered on node-1 during the switch",
-                faulted.get("partition") not in (0, faulted.get("requested")),
-                json.dumps(faulted))
-    bench.check("split: the client respawned on node-1, where the kit is", second["node"] == "node-1", str(second["node"]))
-    bench.check("split: node-1 executed at the kit's new partition",
-                bool(_lines(bench, "node-1", rf"respawn execute operation=\S+ grid={grid} partition-moved")))
-    bench.exercised(kit=entity, grid=grid, split=faulted)
-
-
-def p2_wa_06g(bench) -> None:
-    """A preview switch that fails before the Gateway moves the client keeps it, and one whose kit partition a fast
-    split retired after the click follows the kit (SE-1189)."""
-    api, entity, grid, name = _kit_on_node1(bench)
-    _own_partition_on(bench, grid, "node-2")
-
-    # Leg 1: the switch fails before the Gateway moved the backend. node-2 still has the player and its dead body; the
-    # restore used to refuse those bindings, give up and disconnect the client, which left a Steam client "Paused".
-    _kill(bench, CLIENT_ID)
-    bench.record("refuse-armed", bench.cluster.node("node-2", "/respawn-switch-fault?mode=refuse&count=1", "POST"))
-    _medical_click(bench, api, name)
-    refused = _watch_failed_switch(bench, api, "early-refuse", "node-2")
-    abandoned = _lines(bench, "node-2", r"spawn switch restore abandoned")
-    bench.record("early-refuse-abandoned", abandoned)
-    bench.screenshot(CLIENT_ID, "early-refuse-after-failure")
-    _require(bench, "early refuse: the preview switch failed", refused["switchFailed"])
-    bench.check("early refuse: node-2 took the client back", bool(refused["restored"]) and not abandoned,
-                json.dumps(abandoned)[:400])
-    bench.check("early refuse: the client never reconnected", not refused["reconnected"])
-    bench.check("early refuse: the client never paused", refused["pausedSamples"] == 0, str(refused["pausedSamples"]))
-    bench.check("early refuse: the client is still on the medical screen", refused["medicalAtEnd"] is True)
-    _reselect(bench, api)
-    first = _preview_and_respawn(bench, api, "early-refuse-retry", name, grid)
-    bench.check("early refuse retry: the client respawned on node-1, where the kit is", first["node"] == "node-1",
-                str(first["node"]))
-
-    # Leg 2: a fast flight splits the kit's partition between the click and the Gateway's switch. A fast split gives
-    # every part a new id, so the request names a retired partition, whose row has no owner.
-    _own_partition_on(bench, grid, "node-2")
-
-    def movers():
-        rows = _try(_partitions, bench, "node-1")
-        rows = rows if isinstance(rows, list) else []
-        row = next((p for p in rows if any(m.get("id") == grid for m in p.get("members") or [])), {})
-        others = [m["id"] for m in row.get("members") or [] if m.get("id") != grid]
-        return (row["id"], others[0]) if others else None
-
-    found = _poll(movers, HANDOVER_TIMEOUT)
-    bench.record("split-partition", found)
-    _require(bench, "the kit's partition has another member to fly away", found is not None)
-    _, mover = found
-    _kill(bench, CLIENT_ID)
-    session_before = _session_of(bench, CLIENT_ID) or {}
-    failed_before = len(_lines(bench, "node-2", r"spawn preview switch operation=\S+ failed"))
-    splits_before = len(_lines(bench, "node-1", r"topology Split committed"))
-    bench.record("hold-armed", bench.cluster.node("node-2", "/respawn-switch-fault?mode=hold&count=1&seconds=60", "POST"))
-    _medical_click(bench, api, name)
-    held = _poll(lambda: (lambda s: s if isinstance(s, dict) and s.get("faulted") else None)(
-        _try(bench.cluster.node, "node-2", "/respawn-switch-fault")), 60)
-    _require(bench, "node-2 holds the preview switch", held is not None, json.dumps(held))
-    partition = held["faulted"][0]["partition"]
-    bench.cluster.node("node-1", f"/fast-test-drive?entity={mover}&vx=3000&vy=0&vz=0&seconds=20&mode=teleport", "POST")
-    def retired(line: str) -> bool:
-        # A distance split keeps the larger group's id; only a split with the partition among its inputs and not among
-        # its outputs retires it, as the trader's fast split retired Alpha's.
-        m = re.search(r"inputs=(\S+) outputs=([\d,]+)", line)
-        return bool(m) and str(partition) in m.group(1).split(",") and str(partition) not in m.group(2).split(",")
-
-    split = _poll(lambda: [line for line in _lines(bench, "node-1", r"topology Split committed")[splits_before:]
-                           if retired(line)], 60)
-    bench.record("split", {"held": held, "split": split})
-    _require(bench, f"a fast split retired the kit's partition {partition} while the switch was held", bool(split))
-    bench.cluster.node("node-2", "/respawn-switch-fault-release", "POST")
-    second = _preview_and_respawn(bench, api, "retired", name, grid, session_before=session_before)
-    bench.check("retired: the client respawned on node-1, where the kit is", second["node"] == "node-1", str(second["node"]))
-    failed = _lines(bench, "node-2", r"spawn preview switch operation=\S+ failed")[failed_before:]
-    bench.check("retired: the Gateway did not fail the switch", not failed, json.dumps(failed)[:400])
-    bench.exercised(kit=entity, grid=grid, refused=refused["switchFailed"], retired=partition, mover=mover)
-
-
 def p2_wa_06h(bench) -> None:
     """A node that cannot take back a client after a failed preview switch has the Gateway send it to the main menu,
     and the client rejoins and respawns (SE-1199)."""
@@ -532,9 +430,6 @@ def p2_wa_06i(bench) -> None:
 SCENARIOS_SPAWN_PREVIEW = {
     "P2-WA-06d": (p2_wa_06d, "the respawn screen previews a spawn point on another node or offline (SE1-0122)", "3"),
     "P2-WA-06e": (p2_wa_06e, "a refused spawn preview switch keeps the client on its node, unpaused (SE-1124)", "3"),
-    "P2-WA-06f": (p2_wa_06f, "a split of the kit's partition during a spawn preview switch does not fail it (SE-1124)", "3"),
-    "P2-WA-06g": (p2_wa_06g, "a preview switch failing before the Gateway moves the client keeps it, and one whose kit "
-                  "partition was split away follows the kit (SE-1189)", "3"),
     "P2-WA-06h": (p2_wa_06h, "a node that cannot take back a client after a failed preview switch has the Gateway send "
                   "it to the main menu, and the client rejoins and respawns (SE-1199)", "3"),
     "P2-WA-06i": (p2_wa_06i, "a node's full credit window during a spawn preview switch does not overflow the Gateway's "

@@ -45,10 +45,9 @@ if PERFORMANCE:
 
 import bench as bench_module  # noqa: E402  (loads host.env, sets MAGNETAR_HOME)
 from cluster import ClusterError  # noqa: E402
-from pb_offline_scenario import set_offline  # noqa: E402
 from scenarios_ai import _post_json  # noqa: E402
 from scenarios_offline import _offline_row  # noqa: E402
-from scenarios_pb_worker import NODES, handover, log_text, partition_of, state  # noqa: E402
+from scenarios_pb_worker import NODES, set_offline, handover, log_text, partition_of, state  # noqa: E402
 from scenarios_wa import _founder  # noqa: E402
 
 # The live Octahedron performance.cfg, with admins not exempt

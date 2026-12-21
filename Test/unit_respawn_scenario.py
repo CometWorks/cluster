@@ -44,7 +44,6 @@ CONFIG = {
     "unit.saveMaxSeconds": "2",
     "flip.leadMs": "300",
     "offline.observeSeconds": "5",
-    "unit.placement": "true",
     # No player is near the stations: keep placement from unloading them while a case runs.
     "unit.idleSeconds": "3600",
     "unit.summonSeconds": "60",
@@ -114,12 +113,6 @@ class Case:
             lambda: units(bench, N1, self.grid)["role"] == "sim",
             30,
             f"{name}: node-1 owns the unit",
-        )
-        wait_until(
-            lambda: node(bench, N1, f"/partition-of?entity={self.grid}")["partition"]
-            == 0,
-            30,
-            f"{name}: the station leaves its partition",
         )
         try:
             wait_until(

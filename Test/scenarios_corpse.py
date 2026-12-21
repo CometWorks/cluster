@@ -180,62 +180,10 @@ def _suicide(api) -> float:
     raise RuntimeError("no suicide confirmation")
 
 
-def p2_hnd_suicide_in_flight_corpse(bench) -> None:
-    """SE-2341 (SE-2199 D2): suicide 1.2 s after the capture while the target's import is held; the target applies
-    the death, and the corpse and its gold stay after the respawn."""
-    _join(bench)
-    source, partition = _client_node(bench)
-    _require(bench, "SETUP: the living client is on a node's partition", source is not None)
-    target = "node-2" if source == "node-1" else "node-1"
-    body = _body(bench)
-    _carry_gold(bench, source, body)
-    captured_before = len(_lines(bench, "gateway", rf"partition={partition} state=captured"))
-    result: dict = {}
-
-    def handover():
-        result["answer"] = _try(
-            bench.cluster.post,
-            _handover_url(bench, partition, source=source, target=target, client=CLIENT_ID),
-            timeout=120,
-        )
-
-    _try(bench.cluster.node, target, "/game-thread-stall?ms=5000")
-    worker = threading.Thread(target=handover, daemon=True)
-    worker.start()
-    captured = _poll(
-        lambda: len(_lines(bench, "gateway", rf"partition={partition} state=captured")) > captured_before or None,
-        10,
-        0.1,
-    )
-    _require(bench, "SETUP: the handover captured", captured is not None)
-    time.sleep(1.2)
-    _suicide(bench.apis[CLIENT_ID])
-    worker.join(120)
-    bench.record("d2-handover", result)
-    bench.check(
-        f"the handover {source} -> {target} committed", _owned_by(bench, partition, target), json.dumps(result)[:400]
-    )
-    node, row = _corpse(bench, body) if _poll(lambda: _corpse(bench, body)[0], 30, 0.5) else (None, None)
-    bench.check(
-        f"{target} applied the death: the body it imported is dead there",
-        node == target,
-        json.dumps({"node": node, "row": row})[:300],
-    )
-    _corpse_kept(bench, body, "in-flight")
-    bench.exercised(
-        route=f"gold -> capture {source} -> suicide in the freeze -> dies on {target} -> respawns -> " "corpse kept"
-    )
-
-
 SCENARIOS_CORPSE = {
     "P2-CHR-CORPSE-KEPT": (
         p2_chr_corpse_kept,
         "SE-2341: a corpse and what it carries stay after the respawn on the same node",
-        "3",
-    ),
-    "P2-HND-SUICIDE-IN-FLIGHT-CORPSE": (
-        p2_hnd_suicide_in_flight_corpse,
-        "SE-2341: a suicide during a handover freeze leaves its corpse and items on the target",
         "3",
     ),
 }

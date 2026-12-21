@@ -10,7 +10,7 @@ verifying partition handovers and player character movement between nodes.
 
 Node control (T-0320): when the registry serves GET /admin/v1/node-control, the report opens with the
 `cluster nodes list` text (per host serving/spare counts against their targets and the hosts file,
-every live node as `#k node-N @host pid PID age AGE STATE partitions clients`, a stop's who/why/force
+every live node as `#k node-N @host pid PID age AGE STATE units clients`, a stop's who/why/force
 deadline, and what is not counted) plus the legend of the six operator states - Starting, Serving,
 Spare, Draining, Stopping, Failed - and that same line heads each node's section. The registry's
 internal Active/Closed/Empty states are not shown. An older registry (404) keeps the old header.

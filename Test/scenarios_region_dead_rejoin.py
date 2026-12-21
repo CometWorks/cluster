@@ -45,11 +45,6 @@ def p2_region_dead_rejoin(bench) -> None:
     _dead_rejoin(bench, in_flight=False)
 
 
-def p2_region_dead_handover(bench) -> None:
-    """SE-2199, see the module docstring."""
-    _dead_rejoin(bench, in_flight=True)
-
-
 def p2_region_dead_seated(bench) -> None:
     """SE-2199, see the module docstring."""
     _dead_rejoin(bench, in_flight=False, seated=True)
@@ -223,15 +218,12 @@ def _dead_rejoin(bench, in_flight: bool, seated: bool = False) -> None:
 
 p2_region_dead_rejoin.regular_nodes = 2
 
-p2_region_dead_handover.regular_nodes = 2
 
 p2_region_dead_seated.regular_nodes = 2
 
 SCENARIOS_REGION_DEAD_REJOIN = {
     "P2-REGION-DEAD-REJOIN": (p2_region_dead_rejoin,
                               "SE-2199: a region host's only node dead past the window, then the player's rejoin", "2"),
-    "P2-REGION-DEAD-HANDOVER": (p2_region_dead_handover,
-                                "SE-2199: the same, frozen in a handover after the target adopted the client", "2"),
     "P2-REGION-DEAD-SEATED": (p2_region_dead_seated,
                               "SE-2199: the same with the player seated in a cockpit: the rejoin keeps the seat", "2"),
 }

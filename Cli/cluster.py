@@ -254,8 +254,8 @@ SELF_EXIT_SECONDS = float(os.environ.get("CLUSTER_SELF_EXIT_SECONDS", "30"))
 OPERATOR_STATES = ("Starting", "Serving", "Spare", "Draining", "Stopping", "Failed")
 #: A node in one of these is an operation in flight: `--wait` and the rotator wait for none to be left.
 TRANSITIONAL_STATES = frozenset({"Starting", "Draining", "Stopping"})
-STATE_LEGEND = ("Starting = launched, not serving yet; Serving = may host partitions (0 is still Serving); "
-                "Spare = warm, holds nothing; Draining = handing its partitions over; "
+STATE_LEGEND = ("Starting = launched, not serving yet; Serving = may host units (0 is still Serving); "
+                "Spare = warm, holds nothing; Draining = handing its units over; "
                 "Stopping = forced or empty, process ending; Failed = crashed, until replaced")
 HOSTS_FILE_KEYS = frozenset({"version", "gateway", "worldAuthority", "hosts"})
 HOST_KEYS = frozenset({"serving", "spares", "ramFloorGb", "diskFloorGb"})
@@ -785,15 +785,13 @@ def _parse_stamp(text) -> float | None:
 
 def format_node_line(node: dict, now: float | None = None) -> str:
     """One node of the operator view, exactly as `cluster nodes list` and cluster-status print it:
-    ``  #1 node-3  @polaris pid 41233 age 3h12m Serving  12 partitions 3 clients``."""
+    ``  #1 node-3  @polaris pid 41233 age 3h12m Serving  12 units 3 clients``."""
     now = time.time() if now is None else now
     position = f"#{node['position']}" if node.get("position") else ""
     pid = node.get("pid")
     state = node.get("state") or "?"
     line = (f"  {position:<2} {node.get('node', '?'):<7} @{node.get('host', '?')} pid {pid if pid else '?'}"
-            f" age {fmt_age(node.get('ageSeconds')):<5} {state:<8} {node.get('partitions') or 0:>2} partitions")
-    if node.get("units") is not None:  # units=v1 (SE-2945)
-        line += f" {node['units']} units"
+            f" age {fmt_age(node.get('ageSeconds')):<5} {state:<8} {node.get('units') or 0:>2} units")
     if state not in ("Spare", "Starting") and node.get("clients") is not None:
         line += f" {node['clients']} clients"
     stop = node.get("stop")
@@ -888,7 +886,7 @@ def regular_node_processes(root: Path) -> list[tuple[int, str, str]]:
     """(pid, control port, node id) of every REGULAR node process of this run root on this host. No registry and
     no ledger: the process list names the nodes, and a node's environment names its control port, id and role
     (only those three keys are read - the environment also holds this start's tokens). The World Authority is
-    left out: it owns no partitions, and it keeps serving the nodes until they are gone."""
+    left out: it owns no units, and it keeps serving the nodes until they are gone."""
     found = subprocess.run(["pgrep", "-f", f"MagnetarInterim.*{re.escape(str(root))}/"], capture_output=True, text=True)
     out = []
     for pid in sorted({int(pid) for pid in found.stdout.split()}):
@@ -916,7 +914,7 @@ def local_stop_nodes(root: Path, budget: float) -> list[dict]:
                                              data=b"", method="POST")
             with urllib.request.urlopen(request, timeout=10) as response:
                 answer = json.loads(response.read().decode() or "{}")
-            entry.update(owned=answer.get("owned"), registryHeld=answer.get("registryHeld"))
+            entry.update(accepted=answer.get("accepted"), registryHeld=answer.get("registryHeld"))
         except Exception as error:  # noqa: BLE001 - a node that cannot be asked is killed at the grace as before
             entry["error"] = str(error)
         asked[port] = entry
@@ -975,6 +973,11 @@ class Config:
     # or one of the tool's fixture variants (`to-handover`, `to-proximity`, `to-clientless`,
     # `to-counters`, `to-fidelity`), which take the same two arguments (CLUSTER_SPLIT_STEP).
     split_step: str = field(default_factory=lambda: os.environ.get("CLUSTER_SPLIT_STEP", "to-split"))
+    # SE-2946: a fresh world starts on units. The split writes units-seed/ beside the world, and the new registry is
+    # made from it before the first Gateway start. Off (CLUSTER_UNITS_SEED=0) only for a split made by a build from
+    # before SE-2946, whose own registry starts it in partitions (the converter rig's source world).
+    units_seed: bool = field(default_factory=lambda: os.environ.get("CLUSTER_UNITS_SEED", "1").lower()
+                             not in ("0", "false", "no"))
     # Host port plan: Steam frontend 27016, Direct Transport frontend 27116 + port_base, Gateway
     # control 29416 + port_base, node-i backend 28416 + port_base + i and control 29416 + port_base + i.
     # port_base (CLUSTER_PORT_BASE) lets a second cluster share the host. DT stays on loopback -
@@ -1437,10 +1440,8 @@ class Cluster:
         stamp = (str(sdk), sdk.stat().st_mtime_ns, sdk.stat().st_size)
         if getattr(self, "_verified_sdk", None) == stamp:
             return
-        gateway_dll = os.environ.get("MAGNETAR_GATEWAY_DLL")
-        command = (["dotnet", str(Path(gateway_dll).expanduser())] if gateway_dll else
-                   ["dotnet", "run", "--project", str(self.config.gateway_repo / "ClusterRegistry"), "--"])
-        checked = subprocess.run(command + ["--check-plugin-sdk", str(sdk)], capture_output=True, text=True, timeout=60)
+        checked = subprocess.run(self._registry_command() + ["--check-plugin-sdk", str(sdk)], capture_output=True,
+                                 text=True, timeout=60)
         if checked.returncode:
             raise ClusterError("Magnetar SDK is incompatible: " + (checked.stderr or checked.stdout).strip())
         self._verified_sdk = stamp
@@ -1509,6 +1510,28 @@ class Cluster:
         subprocess.run(["dotnet", str(self.config.world_tool), self.config.split_step,
                         str(self.config.world_template), str(self.config.split_world)],
                        check=True, env=self._tool_env())
+        if self.config.units_seed:
+            self.seed_registry()
+
+    def seed_registry(self) -> None:
+        """SE-2946: the new registry of a freshly split world, in unit format 2, made from the split's units-seed/.
+        The registry refuses a folder that holds anything, so this runs only right after prepare() wiped it."""
+        seed = self.config.split_world / "units-seed"
+        if not seed.is_dir():
+            raise ClusterError(f"the split world has no units-seed/ ({seed}): `{self.config.split_step}` of"
+                               f" {self.config.world_tool} predates SE-2946, and a cluster starts only on units")
+        registry = self.config.root / "gateway-registry"
+        done = subprocess.run(self._registry_command() + ["--convert-units", "apply", "--fresh", str(registry),
+                                                          str(seed)], capture_output=True, text=True, timeout=1800)
+        if done.returncode:
+            raise ClusterError(f"the registry could not be made from {seed}: "
+                               + (done.stderr or done.stdout).strip()[-2000:])
+
+    def _registry_command(self) -> list[str]:
+        """The Registry: MAGNETAR_GATEWAY_DLL runs a packaged build; the default builds and runs from source."""
+        gateway_dll = os.environ.get("MAGNETAR_GATEWAY_DLL")
+        return (["dotnet", str(Path(gateway_dll).expanduser())] if gateway_dll else
+                ["dotnet", "run", "--project", str(self.config.gateway_repo / "ClusterRegistry"), "--"])
 
     def _tool_env(self) -> dict[str, str]:
         """The world tool resolves the game assemblies from the DedicatedServer64 and reads the
@@ -1702,10 +1725,7 @@ class Cluster:
         self._launch_gateway(self.config.multi_host)
 
     def _launch_gateway(self, multi: bool) -> None:
-        # MAGNETAR_GATEWAY_DLL runs a packaged gateway build; the default builds and runs from source.
-        gateway_dll = os.environ.get("MAGNETAR_GATEWAY_DLL")
-        gateway = (["dotnet", str(Path(gateway_dll).expanduser())] if gateway_dll else
-                   ["dotnet", "run", "--project", str(self.config.gateway_repo / "ClusterRegistry"), "--"])
+        gateway = self._registry_command()
         # The legacy two-node arguments; a multi-host ledger may hold fewer than two local nodes.
         first, second = (self.config.nodes[:2] if len(self.config.nodes) >= 2 or not multi
                          else [self.config.node_spec("node-1", 1), self.config.node_spec("node-2", 2)])
@@ -3017,8 +3037,7 @@ class Cluster:
     def nodes_prune(self, apply: bool = False) -> dict:
         """Data dirs of nodes that are gone for good: in history, not live, released by the registry (T-0323: it
         removes a stopped node's row only once no save - in memory or ARCHIVED, which /registry/saves does not
-        list - names it) and referenced by no catalogued save Location (partition saves, global saves, voxel
-        bases). Dry run unless ``apply``. Anything the registry cannot answer keeps every dir (a prune never
+        list - names it) and referenced by no catalogued save Location (global saves, voxel bases). Dry run unless ``apply``. Anything the registry cannot answer keeps every dir (a prune never
         guesses).
 
         T-0340 step 6: in host-store mode the registry releases a stopped row WITHOUT asking the archive, and an
@@ -3033,7 +3052,7 @@ class Cluster:
             | {entry.get("node") for entry in view.get("notCounted") or []}
         history = {record.get("node") for record in self.nodes_history_all()}
         rows = {str(_field(row, "node")) for row in self.get("/registry/nodes")}
-        catalogue = [*self.get("/registry/saves"), *self.get("/registry/global-saves"), *self.get("/registry/voxel-bases")]
+        catalogue = [*self.get("/registry/global-saves"), *self.get("/registry/voxel-bases")]
         referenced_paths, holders = [], set()
         for entry in catalogue:
             locations = list(_field(entry, "locations") or []) + [_field(entry, "location")]
@@ -3286,8 +3305,8 @@ class Cluster:
 
     def wait_ready(self, timeout: float = 300, nodes: list[str] | None = None, serving: bool = False) -> None:
         """Wait for the Gateway and each node's "Game ready". With ``serving``, a node is ready only
-        once it also logs ``node_state=Serving``: "Game ready" comes while it still claims and loads
-        its partitions, and a grid spawned in that window is lost (SE-1804). A node that logs
+        once it also logs ``node_state=Serving``: "Game ready" comes while it still loads, and a grid
+        spawned in that window is lost (SE-1804). A node that logs
         ``node_state=Failed`` instead fails the wait at once."""
         if self.config.multi_host and nodes is None:
             self.wait_ready_multi_host(max(timeout, 600))
@@ -3394,7 +3413,7 @@ class Cluster:
         """T-0347: the stop when the registry does not answer. The graceful path needs it (it closes the nodes,
         takes their releases and hears them Empty), and without it this used to SIGKILL every node at once: no
         Final saves, the world back at its last periodic saves (r113 drill D4, 2026-10-01). Instead every node
-        is asked on its own control port for a local stop: it writes a Final of each partition it owns to its
+        is asked on its own control port for a local stop: it writes a final save of each unit it owns to its
         own save store, journals the ones the registry could not be told about, and exits; the next start
         reports the journals before recovery (LateSaves.cs). Nodes get the grace less 20 s; what is still
         alive at the grace is SIGKILLed as before.
@@ -3421,7 +3440,7 @@ class Cluster:
         print(f"[cluster] graceful shutdown unavailable ({error}); {accepted} node(s) asked for a local stop "
               f"(Final saves to their own stores, {budget:.0f} s): "
               + "; ".join(f"{host}: " + ", ".join(f"{node.get('node')}"
-                                                 + (f" owned={node['owned']}" if "owned" in node else f" FAILED {node.get('error')}")
+                                                 + (f" FAILED {node['error']}" if "error" in node else "")
                                                  for node in nodes) for host, nodes in asked.items() if nodes))
 
         def left() -> list:
@@ -3810,10 +3829,6 @@ class Cluster:
             if isinstance(state, dict) and state.get("state") not in healthy:
                 problems.append(f"{node.node_id} process is alive but reports {state.get('state')}"
                                 + (f" ({state.get('detail')})" if state.get("detail") else ""))
-            # SE-2345: saves written but not catalogued; recovery cannot use them.
-            for lag in (state.get("catalogueLag") or []) if isinstance(state, dict) else []:
-                problems.append(f"{node.node_id} partition {lag.get('partition')} generation {lag.get('generation')}:"
-                                f" newest catalogued save is {lag.get('lagSeconds')} s older than its newest local save")
         rows = {str(field(row, "node")): row for row in (field(registry, "nodes") or [])}
         for node in self.config.nodes:
             if node.node_id not in rows:
@@ -3838,30 +3853,9 @@ class Cluster:
                 if datetime.now(timezone.utc) > lease + timedelta(seconds=self.config.lease_ttl_seconds):
                     problems.append(f"{node.node_id} registry lease expired at {expires}"
                                     " and is not being renewed")
-        # LostEarthStarterBase.md (2026-08-10): 27 of 37 partitions sat permanently unowned -
-        # never simulated, never recoverable - while status exited 0. A partition with no owner,
-        # no recovery in flight and no retirement is world content nobody serves; that is an
-        # outage, not a transient. (A node death shows here for the few seconds until recovery
-        # flips Recovering=true - a report that clears itself on the next status call.)
-        try:
-            partition_rows = self.get("/registry/partitions")
-        except Exception:
-            partition_rows = []
-        orphaned = sorted(int(field(row, "partition")) for row in partition_rows
-                          if isinstance(row, dict)
-                          and field(row, "node") is None
-                          and field(row, "recovering") is not True
-                          and field(row, "retired") is not True
-                          # T-0193: unowned BY DESIGN - an offline partition loads on demand.
-                          and field(row, "offline") is not True)
-        if orphaned:
-            listed = ", ".join(str(partition) for partition in orphaned[:10])
-            if len(orphaned) > 10:
-                listed += f", … ({len(orphaned) - 10} more)"
-            problems.append(f"{len(orphaned)} partition(s) unowned and not recovering: {listed}")
         return problems
 
-    def diag(self, depth: str = "partitions", **filters) -> dict:
+    def diag(self, depth: str = "nodes", **filters) -> dict:
         query = "&".join(f"{key}={value}" for key, value in filters.items() if value is not None)
         return self.get(f"/diag?depth={depth}" + ("&" + query if query else ""))
 
@@ -4189,9 +4183,6 @@ def main(argv: list[str] | None = None) -> int:
                          help="keep the newest N stopped dirs (CLUSTER_STORE_KEEP_DIRS, default 2)")
     sweeper.add_argument("--keep-hours", type=float, default=float(os.environ.get("CLUSTER_STORE_KEEP_HOURS", "24")),
                          help="keep stopped dirs younger than this (CLUSTER_STORE_KEEP_HOURS, default 24)")
-    sweeper.add_argument("--archive-retention-days", type=float,
-                         default=float(os.environ.get("CLUSTER_STORE_ARCHIVE_RETENTION_DAYS", "0")),
-                         help="delete files of partitions archived at least N days ago, rows kept (default 0 = off)")
     sweeper.add_argument("--batch", type=int, default=500, help="files per registry call (at most 2000)")
     sweeper.add_argument("--delete-unnamed", action="store_true",
                          help="also delete stopped dirs whose only save files are unnamed (no catalogue row names them),"
@@ -4214,15 +4205,14 @@ def main(argv: list[str] | None = None) -> int:
     killer = commands.add_parser("kill", help="SIGKILL a node or everything")
     killer.add_argument("slot", nargs="?", help="node id, e.g. node-1; omit for everything")
     diag = commands.add_parser("diag", help="the §11.1 runtime-state snapshot")
-    diag.add_argument("--depth", default="partitions", choices=["cluster", "nodes", "partitions", "entities"])
+    diag.add_argument("--depth", default="nodes", choices=["cluster", "nodes", "entities"])
     diag.add_argument("--node")
-    diag.add_argument("--partition")
     diag.add_argument("--player")
     diag.add_argument("--entity")
     diag.add_argument("--limit")
     diag.add_argument("--cursor")
     diag.add_argument("--registry", choices=["full", "summary"], default="full",
-                      help="summary: live partition rows plus counts, EntityId issue log summarised (for pollers)")
+                      help="summary: the EntityId issue log summarised (for pollers)")
     config = commands.add_parser("config", help="runtime handover config (HandoverImprovements.md §2)")
     config.add_argument("action", choices=["get", "set"])
     config.add_argument("pairs", nargs="*", help="key=value for set; key= (empty) restores the node default")
@@ -4230,12 +4220,11 @@ def main(argv: list[str] | None = None) -> int:
     trigger.add_argument("task")
     trigger.add_argument("--wait", action="store_true")
     trigger.add_argument("--node")
-    trigger.add_argument("--partition")
     trigger.add_argument("--unthrottled", action="store_true")
     nodes_parser = commands.add_parser("nodes", help="node control (T-0320): per-host serving/spare counts,"
                                        " remove/recycle a node, history, prune")
     verbs = nodes_parser.add_subparsers(dest="verb", required=True)
-    lister = verbs.add_parser("list", help="every live node: ID @host pid age STATE partitions clients")
+    lister = verbs.add_parser("list", help="every live node: ID @host pid age STATE units clients")
     lister.add_argument("--json", action="store_true")
     setter = verbs.add_parser("set", help="change a host's runtime serving/spare targets (until the next start)")
     setter.add_argument("host")
@@ -4245,7 +4234,7 @@ def main(argv: list[str] | None = None) -> int:
                        ("recycle", "drain and stop a node; a spare (or a new node) replaces it, count unchanged")):
         stopper = verbs.add_parser(verb, help=text)
         stopper.add_argument("selector", help="node-9, 12345@polaris (PID@host) or polaris#2 (host#position)")
-        stopper.add_argument("--now", action="store_true", help="force at once: offline the partitions, stop the process")
+        stopper.add_argument("--now", action="store_true", help="force at once: stop the process")
         stopper.add_argument("--drain-timeout", type=float, default=None,
                              help="seconds of graceful drain before it is forced (registry default 300)")
     for verb in (setter, *[verbs.choices[name] for name in ("remove", "recycle")]):
@@ -4263,7 +4252,7 @@ def main(argv: list[str] | None = None) -> int:
     pruner.add_argument("--apply", action="store_true", help="delete (default: dry run)")
     scaler = commands.add_parser("scale", help="DEPRECATED (use `nodes set`): online node scaling (T-0312);"
                                  " no --to = status")
-    scaler.add_argument("--to", type=int, help="desired regular (partition-hosting, non-spare) node count")
+    scaler.add_argument("--to", type=int, help="desired regular (serving, non-spare) node count")
     scaler.add_argument("--force", action="store_true", help="scale in past the capacity check")
     scaler.add_argument("--no-launch", action="store_true",
                         help="only set the target; another launcher (the harness rotator) starts and stops nodes")
@@ -4305,8 +4294,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(status, indent=2, default=str))
         return 0 if not problems else 1
     elif args.command == "diag":
-        print(json.dumps(cluster.diag(args.depth, node=args.node, partition=args.partition,
-                                      player=args.player, entity=args.entity,
+        print(json.dumps(cluster.diag(args.depth, node=args.node, player=args.player, entity=args.entity,
                                       limit=args.limit, cursor=args.cursor,
                                       registry=None if args.registry == "full" else args.registry),
                          indent=2, default=str))
@@ -4333,7 +4321,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "node-url":
         print(cluster.node_url(args.selector))
     elif args.command == "trigger":
-        scope = {"node": args.node, "partition": args.partition}
+        scope: dict = {"node": args.node}
         if args.unthrottled:
             scope["unthrottled"] = "true"
         print(json.dumps(cluster.trigger(args.task, args.wait, **scope), indent=2, default=str))

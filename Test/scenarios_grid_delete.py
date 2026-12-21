@@ -44,7 +44,6 @@ STARTED = [NODE, "wa-1"]
 FAR = 600_000.0
 SWEEP = Path(__file__).resolve().parent.parent / "Tools" / "leftover-ship-sweep.py"
 REAP_TIMEOUT = 120
-STALL_MS = 3000
 
 
 def _require(bench, label: str, passed, detail: str = "") -> None:
@@ -179,69 +178,12 @@ def p2_grid_delete(bench) -> None:
     bench.exercised(grids=grids, partitions=homes, swept=swept)
 
 
-def p2_grid_delete_slow_frame(bench) -> None:
-    bench.start_cluster(nodes=STARTED)
-    probe = bench.cluster.node(NODE, f"/trash-test-spawn?x={FAR}&y=0&z=0&static=false&blocks=27", "POST")
-    grid, name = int(probe["grid"]), probe["name"]
-    try:
-        partition = wait_until(lambda: (lambda home: home if home and _all_partitions(bench).get(home) == NODE else None)(
-            _members(bench).get(grid)), 120, "the probe in a partition node-1 owns")
-    except ClusterError:
-        partition = None
-    _require(bench, "setup: the probe is in a partition node-1 owns", partition, json.dumps(_members(bench))[:300])
-    _capture(bench, partition)
-    try:
-        wait_until(lambda: (_newest_entities(bench, partition) or 0) >= 1, 90, "a save of the probe")
-        saved = True
-    except ClusterError:
-        saved = False
-    _require(bench, "setup: the partition has a catalogued save holding the probe", saved)
-
-    # Long enough for the empty Final to be catalogued and a heartbeat (1 s apart) to run inside the stall.
-    bench.record("armed", bench.cluster.node(NODE, f"/test-empty-release-stall?ms={STALL_MS}", "POST"))
-    answer = bench.cluster.node(NODE, f"/grid-delete?{urllib.parse.urlencode({'entityId': grid, 'name': name})}", "POST")
-    bench.record("delete", answer)
-    _require(bench, "the delete queued the empty release", answer.get("deleted") and answer.get("emptyRelease") == "queued",
-             json.dumps(answer))
-    bench.check("the game thread stalled after the delete", bool(_lines(bench, NODE, rf"empty-release-stall partition {partition}\b")))
-    try:
-        wait_until(lambda: partition not in _rows(bench), REAP_TIMEOUT, "the emptied partition's row reaped")
-        reaped = True
-    except ClusterError:
-        reaped = False
-    bench.check("the release was not given up", not _lines(bench, NODE, rf"empty recovery {partition} generation \d+ left alone"))
-    bench.check("the registry reaped the emptied partition", reaped, json.dumps(_rows(bench).get(partition))[:400])
-    bench.exercised(grid=grid, partition=partition)
-
-
 SETTLE_SECONDS = 3
-DELETE_WINDOW = 30  # seconds of retries; the 300 s trash grace of a recovery load is far longer
-
-
-def _delete(bench, grid: int, name: str) -> dict:
-    return bench.cluster.node(NODE, f"/grid-delete?{urllib.parse.urlencode({'entityId': grid, 'name': name})}", "POST")
-
-
-def _delete_retrying(bench, grid: int, name: str) -> dict:
-    """Delete, retrying while the answer is the import grace refusal, for DELETE_WINDOW seconds."""
-    deadline = time.time() + DELETE_WINDOW
-    while True:
-        answer = _delete(bench, grid, name)
-        if answer.get("deleted") or answer.get("reason") != "arrived recently (import grace)" or time.time() > deadline:
-            return answer
-        time.sleep(1)
 
 
 def _offline_members(bench) -> dict[int, list[int]]:
     return {int(row["Partition"]): [int(x) for x in row.get("Members") or []]
             for row in bench.cluster.get("/registry/partitions/offline").get("Partitions", [])}
-
-
-def _spawn_set(bench, xs: dict[str, float]) -> tuple[dict[str, int], dict[str, str]]:
-    spawned = {key: bench.cluster.node(NODE, f"/trash-test-spawn?x={x}&y=0&z=0&static=false&blocks=27", "POST")
-               for key, x in xs.items()}
-    bench.record(f"probes-{'-'.join(xs)}", spawned)
-    return {k: int(p["grid"]) for k, p in spawned.items()}, {k: p["name"] for k, p in spawned.items()}
 
 
 def _homes(bench, grids: dict[str, int]) -> dict[str, int] | None:
@@ -283,78 +225,6 @@ def _gone_for_good(bench, label: str, grids: dict[str, int], partitions: set[int
     bench.check(f"{label}: no deleted grid is back online after a wake attempt", not back, json.dumps(back))
 
 
-def p2_grid_delete_wake(bench) -> None:
-    bench.start_cluster(nodes=STARTED)
-    bench.record("config-setup", bench.cluster.handover_config({"offline.enabled": "false"}))
-    try:
-        bench.record("config-settle", bench.cluster.handover_config({"gridDelete.linkSettleSeconds": str(SETTLE_SECONDS)}))
-    except ClusterError as error:   # a build before SE-1317 has no such key
-        bench.record("config-settle", str(error))
-
-    # (a) Three grids of one online partition, deleted in a row.
-    grids, names = _spawn_set(bench, {"T1": FAR, "T2": FAR + 100, "T3": FAR + 200})
-    homes = _homes(bench, grids)
-    _require(bench, "setup: T1, T2 and T3 share a partition node-1 owns", homes and len(set(homes.values())) == 1,
-             json.dumps(homes or _members(bench))[:300])
-    trio = homes["T1"]
-    _capture(bench, trio)
-    try:
-        wait_until(lambda: (_newest_entities(bench, trio) or 0) >= 3, 90, "a save of the three")
-        saved = True
-    except ClusterError:
-        saved = False
-    _require(bench, "setup: the partition has a catalogued save holding the three", saved)
-    answers = {k: _delete(bench, grids[k], names[k]) for k in ("T1", "T2", "T3")}
-    bench.record("trio-deletes", answers)
-    bench.check("trio: all three deletes succeed", all(a.get("deleted") for a in answers.values()), json.dumps(answers)[:500])
-    bench.check("trio: the last delete empties the partition and queues its empty release",
-                answers["T3"].get("emptyRelease") == "queued", json.dumps(answers["T3"]))
-    _gone_for_good(bench, "trio", grids, {trio})
-
-    # (b) A lone grid and a pair, each in an offline partition, deleted through a wake.
-    grids, names = _spawn_set(bench, {"L": FAR + 60_000, "P1": FAR + 120_000, "P2": FAR + 120_100})
-    homes = _homes(bench, grids)
-    _require(bench, "setup: L alone, P1 and P2 together, in partitions node-1 owns",
-             homes and homes["P1"] == homes["P2"] and homes["L"] != homes["P1"], json.dumps(homes or _members(bench))[:300])
-    woken = {homes["L"], homes["P1"]}
-    for partition in woken:
-        _capture(bench, partition)
-    bench.record("config-offline", bench.cluster.handover_config({
-        "offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0"}))
-    try:
-        wait_until(lambda: woken <= _offline_members(bench).keys(), 180, "both partitions offline")
-        went = True
-    except ClusterError:
-        went = False
-    offline = _offline_members(bench)
-    _require(bench, "setup: both partitions went offline holding their grids", went and all(
-        grids[k] in offline.get(homes[k], []) for k in grids), json.dumps({str(p): offline.get(p) for p in woken}))
-    # Woken partitions stay up long enough for the deletes; production's 60 + 180 s would too.
-    bench.record("config-woken", bench.cluster.handover_config({"offline.minOnlineSeconds": "120", "offline.graceSeconds": "0"}))
-    for partition in woken:
-        bench.record(f"wake-{partition}", bench.cluster.post(
-            f"/registry/partitions/offline/load?partition={partition}&node={NODE}&reason=se1317"))
-    try:
-        wait_until(lambda: set(grids.values()) <= _members(bench).keys(), 120, "the woken grids online")
-        loaded = time.time()
-    except ClusterError:
-        loaded = None
-    _require(bench, "setup: the wakes loaded all three grids on node-1", loaded, json.dumps(_members(bench))[:300])
-    answers = {k: _delete_retrying(bench, grids[k], names[k]) for k in ("L", "P1", "P2")}
-    took = round(time.time() - loaded, 1)
-    bench.record("woken-deletes", {"answers": answers, "secondsAfterLoad": took})
-    bench.check("woken: every grid of a woken partition is deleted within the trash grace (not refused as import grace)",
-                all(a.get("deleted") for a in answers.values()), json.dumps({"took": took, **answers})[:500])
-    bench.check("woken: both woken partitions are emptied and queue their empty release",
-                answers["L"].get("emptyRelease") == "queued" and answers["P2"].get("emptyRelease") == "queued",
-                json.dumps({k: answers[k].get("emptyRelease") for k in answers}))
-    bench.record("config-offline-off", bench.cluster.handover_config({"offline.enabled": "false"}))
-    _gone_for_good(bench, "woken", grids, woken)
-    bench.exercised(woken=sorted(woken), deleteSecondsAfterLoad=took)
-
-
 SCENARIOS_GRID_DELETE = {
     "P2-GRID-DELETE": (p2_grid_delete, "#1334: the leftover-ship sweep deletes unpiloted grids on their node, and an emptied partition is reaped", "3"),
-    "P2-GRID-DELETE-SLOW-FRAME": (p2_grid_delete_slow_frame, "SE-897: a slow frame right after the delete does not cost the emptied partition its release", "3"),
-    "P2-GRID-DELETE-WAKE": (p2_grid_delete_wake, "SE-1317: grids of a woken offline partition can be deleted, and deletes that empty a partition stay deleted", "3"),
 }

@@ -1282,116 +1282,7 @@ def p2_chr_04(bench) -> None:
     bench.exercised(character=entity, clientPartition=client_partition, stalePartition=stale)
 
 
-
 # -- P2-DROP-REMOVAL drop removal across a handover (#1391) ----------------------------------------
-
-
-DROP_DEADLINE = 120  # seconds the lane leaves on the drop before its handover
-
-
-def _drop_removal(bench, carried: bool) -> None:
-    """A drop container's vanilla removal deadline travels with the grid (#1391). Vanilla registers the
-    15-minute removal on the server that spawned the drop and, at the deadline, closes the grid only if
-    that server still holds it. A drop handed over to another node never despawned. The lane spawns a
-    real drop through the WA director, sets its deadline to DROP_DEADLINE s on the spawning node, hands
-    its partition to the other node and waits: the target's own vanilla removal must close it at the
-    carried deadline, with no knob on the target. CARRIED false (CLUSTER_DROP_REMOVAL_HANDOVER=0) is
-    the red run: the target holds no deadline and the drop outlives it."""
-    if not carried:
-        bench.cluster.config.node_env["CLUSTER_DROP_REMOVAL_HANDOVER"] = "0"
-    bench.cluster.config.world_template = _pod_world(bench)
-    _join(bench)
-    identity = _client_identity(bench)
-    mapped = _poll(lambda: "error" not in _try(bench.cluster.get, f"/registry/client-routes?client={CLIENT_ID}"),
-                   HANDOVER_TIMEOUT)
-    _require(bench, "the registry mapped the client before the drop", bool(mapped))
-
-    def grids(node: str) -> set | None:
-        answer = _try(bench.cluster.node, node, "/drop-container-grids")
-        return None if "error" in answer else set(answer.get("grids") or [])
-
-    def entry(node: str) -> dict | None:
-        rows = _try(bench.cluster.node, node, "/drop-container-removals").get("removals") or []
-        return next((row for row in rows if row.get("grid") == grid), None)
-
-    before = {node: grids(node) or set() for node in ("node-1", "node-2")}
-    dispatch = bench.cluster.node("wa-1", f"/drop-container-dispatch?identity={identity}", "POST")
-    bench.record("drop-removal-dispatch", dispatch)
-    _require(bench, "the WA drop container dispatch was accepted", dispatch.get("Spawned") is True, json.dumps(dispatch))
-    found: dict = {}
-
-    def spawned() -> bool:
-        for node in ("node-1", "node-2"):
-            new = (grids(node) or set()) - before[node]
-            if new:
-                found.update(node=node, grid=min(new))
-                return True
-        return False
-
-    _require(bench, "the drop container materialised on a regular node", bool(_poll(spawned, 40)))
-    source, grid = found["node"], found["grid"]
-    target = "node-2" if source == "node-1" else "node-1"
-    initial = _poll(lambda: entry(source), 30)
-    _require(bench, "the spawning node holds vanilla's removal entry for the drop",
-             initial is not None and 0 < initial["seconds"] <= 900, json.dumps(initial))
-    bench.cluster.node(source, f"/drop-test-deadline?grid={grid}&seconds={DROP_DEADLINE}", "POST")
-    armed = time.time()
-
-    # The move itself is the production handover; the drop may share the client's partition.
-    partition = bench.cluster.node(source, f"/partition-of?entity={grid}").get("partition")
-    _require(bench, "the drop grid is in a partition", bool(partition))
-    clientless = partition != _client_partition(_partitions(bench, source))
-    bench.record("drop-removal-handover", bench.cluster.post(
-        _handover_url(bench, partition, clientless=clientless, source=source, target=target), timeout=300))
-    def held(node: str):
-        return _try(bench.cluster.node, node, f"/partition-of?entity={grid}").get("partition")
-
-    moved = _poll(lambda: _owned_by(bench, partition, target) and held(target), HANDOVER_TIMEOUT)
-    views = {node: {"partition": held(node), "dropGrids": sorted(grids(node) or [])} for node in (source, target)}
-    bench.record("drop-removal-moved", views)
-    _require(bench, f"the drop grid's partition moved from {source} to {target}", bool(moved), json.dumps(views))
-    bench.check(f"{target} holds the drop container component", grid in (grids(target) or set()), json.dumps(views))
-    arrived = _poll(lambda: entry(target), 10) if carried else entry(target)
-    left = time.time() - armed
-    bench.record("drop-removal-entries", {"source": entry(source), "target": arrived, "elapsed": left, "initial": initial})
-    if carried:
-        bench.check("the source dropped its removal entry with the grid", entry(source) is None)
-        bench.check("the target holds the deadline the drop carried, not a restarted one",
-                    arrived is not None and DROP_DEADLINE - left - 15 <= arrived["seconds"] <= DROP_DEADLINE,
-                    f"entry={arrived} elapsed={left:.0f}s")
-    else:
-        bench.check("red: the source kept its entry for a grid it no longer holds", entry(source) is not None)
-        bench.check("red: the target holds no carried deadline", arrived is None or arrived["seconds"] > DROP_DEADLINE,
-                    f"entry={arrived}")
-
-    def closed() -> bool:
-        rows = [_try(bench.cluster.node, node, f"/partition-of?entity={grid}") for node in (target, source)]
-        listed = grids(target)
-        return all("error" not in row and not row.get("partition") for row in rows) and listed is not None and grid not in listed
-
-    wait = max(0.0, DROP_DEADLINE + 45 - (time.time() - armed))
-    gone = _poll(closed, wait, interval=3)
-    despawned_after = time.time() - armed
-    bench.record("drop-removal-outcome", {"gone": bool(gone), "secondsAfterArm": despawned_after,
-                                          "partitionOf": {n: _try(bench.cluster.node, n, f"/partition-of?entity={grid}") for n in (source, target)},
-                                          "target": entry(target), "grids": {n: sorted(grids(n) or []) for n in (source, target)}})
-    if carried:
-        bench.check(f"the drop despawned on {target} at its carried deadline", bool(gone), f"{despawned_after:.0f}s after arming")
-        bench.check("not before the deadline", despawned_after >= DROP_DEADLINE - 10, f"{despawned_after:.0f}s")
-    else:
-        bench.check("red: the drop outlived its deadline on the target", not gone, f"{despawned_after:.0f}s after arming")
-    _no_reconnect(bench, "drop removal")
-    bench.exercised(grid=grid, source=source, target=target, partition=partition, clientless=clientless)
-
-
-def p2_drop_removal(bench) -> None:
-    """#1391: a handed-over drop container despawns at its vanilla deadline on the node that holds it."""
-    _drop_removal(bench, carried=True)
-
-
-def p2_drop_removal_red(bench) -> None:
-    """#1391 falsifier: the same with CLUSTER_DROP_REMOVAL_HANDOVER=0 - the drop outlives its deadline."""
-    _drop_removal(bench, carried=False)
 
 
 # -- P2-DROP-GPS drop markers leave with their drops (SE-1146) -------------------------------------
@@ -2060,8 +1951,6 @@ SCENARIOS_WA_OPS = {
     "P2-WA-RC-HOME": (p2_wa_rc_home, "DIS-0205: a remote-controlling client stays with its body", "3"),
     "P2-WA-06b": (p2_wa_06b, "cross-node pod respawn with least-loaded placement", "3"),
     "P2-WA-06c": (p2_wa_06c, "WA killed holding a cross-node respawn arbitration", "4"),
-    "P2-DROP-REMOVAL": (p2_drop_removal, "#1391: a handed-over drop container despawns at its carried deadline", "3"),
-    "P2-DROP-REMOVAL-RED": (p2_drop_removal_red, "#1391: the same with CLUSTER_DROP_REMOVAL_HANDOVER=0 outlives it", "3"),
     "P2-DROP-GPS": (p2_drop_gps, "SE-1146: a drop's GPS marker leaves the WA and every node with the drop; drops.maxActive caps markers", "3"),
     "P2-GPS-BIND": (p2_gps_bind, "SE-2387: a node's GPS tables from the WA never pile handlers on an entity GPS's entity", "3"),
     "P2-DROP-CAP": (p2_drop_cap, "#1443: at most drops.maxActive container drops active cluster-wide, offline ones included", "3"),

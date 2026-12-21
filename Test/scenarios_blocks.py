@@ -631,32 +631,6 @@ def _move_all(bench, fixtures: Fixtures, leg: str, keys: list[str], target: str)
     return moved
 
 
-def p3_blk_01(bench) -> None:
-    """Every functional block type across a handover node-1 -> node-2 and back."""
-    catalog, skipped, fixtures, failed, links = _setup(bench)
-    before = fixtures.snapshot()
-    bench.record("state-initial", before)
-    exercise(bench, fixtures, "spawned", before, links)
-    before = _quiet_snapshot(bench, fixtures)
-    keys = sorted(fixtures.partition)
-    for leg, target in (("handover", "node-2"), ("back", "node-1")):
-        keys = _move_all(bench, fixtures, leg, keys, target)
-        bench.exercised(**{f"{leg}Moved": len(keys)})
-        before = _leg(bench, fixtures, leg, before, links, keys)
-    table(bench, catalog, fixtures, skipped, ["spawned", "handover", "back"], failed)
-
-
-def p3_blk_02(bench) -> None:
-    """Every functional block type through an offline round trip, woken on the other node."""
-    catalog, skipped, fixtures, failed, links = _setup(bench)
-    before = fixtures.snapshot()
-    exercise(bench, fixtures, "spawned", before, links)
-    before = _quiet_snapshot(bench, fixtures)
-    keys = _offline_and_wake(bench, fixtures, "offline", sorted(fixtures.partition), "node-1", "node-2")
-    _leg(bench, fixtures, "offline", before, links, keys)
-    table(bench, catalog, fixtures, skipped, ["spawned", "offline"], failed)
-
-
 def _offline_and_wake(bench, fixtures: Fixtures, leg: str, keys: list[str], source: str, target: str) -> list[str]:
     """Every key's partition offline, then each loaded on the node other than the one it went offline
     from (``target`` for those still on ``source``). Returns the keys woken.
@@ -1527,14 +1501,6 @@ def p3_blk_04_retry(bench) -> None:
     assert_node_sections(bench, "a lost ship storage answer leaves the node and the WA agreeing", "ship-storage-retry")
 
 
-def p3_blk_04_frozen(bench) -> None:
-    """SE-2466: the StoreRequest.Dispatch prefix lets a store of a grid that is not frozen run and refuses one of a
-    frozen grid, telling the caller; without it (the known positive inside the section) the frozen grid is stored and
-    closed while the handover carries it on."""
-    from scenarios_ext import assert_node_sections
-    assert_node_sections(bench, "a grid frozen for a handover is not stored", "ship-storage-frozen")
-
-
 STRANDED_AFTER = 600   # ShipStorageService.FetchedTakeReport
 
 
@@ -1637,13 +1603,10 @@ def p3_blk_09_race(bench) -> None:
 
 
 SCENARIOS_BLOCKS = {
-    "P3-BLK-01": (p3_blk_01, "every vanilla functional block type across a handover and back", "3"),
-    "P3-BLK-02": (p3_blk_02, "every vanilla functional block type through an offline round trip", "3"),
     "P3-BLK-03": (p3_blk_03, "every vanilla functional block type through a save and node restart", "4"),
     "P3-BLK-04": (p3_blk_04, "Services terminal ship storage across nodes", "3"),
     "P3-BLK-04-RACE": (p3_blk_04_race, "#1269: a lost or orphaned ship take is released", "1"),
     "P3-BLK-04-RETRY": (p3_blk_04_retry, "#1317: a lost ship storage answer leaves the node and the WA agreeing", "1"),
-    "P3-BLK-04-FROZEN": (p3_blk_04_frozen, "SE-2466: a grid frozen for a handover is not stored", "1"),
     "P3-BLK-04-ADMIN": (p3_blk_04_admin, "#1316: an admin releases or consumes a stranded ship take", "1"),
     "P3-BLK-04-DURABLE": (p3_blk_04_durable, "#1270: a ship storage answer waits for the global save; a WA kill neither "
                                              "loses nor duplicates the ship", "3"),

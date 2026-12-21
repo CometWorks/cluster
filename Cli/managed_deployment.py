@@ -306,6 +306,25 @@ def convert(root: Path, source: Path, destination: Path) -> dict:
         shutil.rmtree(staging)
 
 
+def fresh_registry(root: Path, staging: Path, run: Path) -> dict[str, str]:
+    """SE-2946: a new cluster starts on units. Its registry is made here, in unit format 2, from the split world's
+    units-seed/, and Quasar.Host seeds the runtime's gateway/registry with it before the Gateway first starts, as it
+    seeds the world. A runtime that has a registry already keeps it: Quasar.Host never seeds over existing data."""
+    if (run / "gateway/registry").exists():
+        return {}
+    seed = staging / "seed/world/units-seed"
+    if not seed.is_dir():
+        raise ValueError("the world has no units-seed/: a cluster release from before SE-2946 converted it, and a"
+                         " cluster starts only on units; convert the world again with this release")
+    done = subprocess.run(["dotnet", str(root / "Package/registry/ClusterRegistry.dll"), "--convert-units", "apply",
+                           "--fresh", str(staging / "seed/registry"), str(seed)],
+                          capture_output=True, text=True, timeout=1800)
+    if done.returncode:
+        raise ValueError("the registry could not be made from the world's units-seed/: "
+                         + (done.stderr or done.stdout).strip()[-2000:])
+    return {"gateway/registry": "seed/registry"}
+
+
 REGION_NOTICE_KEYS = frozenset({"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText",
                                 "pausedText", "resumedText", "reconnectGraceSeconds"})
 REGION_NAME = re.compile(r"[a-z][a-z0-9-]{0,15}")
@@ -431,6 +450,8 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
         raise ValueError("deployment requires regular nodes and one World Authority, or two with a warm standby")
     if len({name(node["slotKey"]) for node in nodes}) != len(nodes) or len({name(node["nodeId"]) for node in nodes}) != len(nodes):
         raise ValueError("duplicate node or slot")
+    # catalogSlot (Quasar writes it) once picked a node's partitions in the world's catalog seed. Since SE-2946 it
+    # only numbers the nodes: their epoch (CLUSTER_NODE_EPOCH) and their order on a host (CLUSTER_NODE_LOCAL_INDEX).
     if len({node["catalogSlot"] for node in nodes}) != len(nodes):
         raise ValueError("catalog slots must be unique")
     ports = {host: set() for host in hosts}
@@ -446,10 +467,6 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
             ports[node["host"]].add(port)
     if all(node["role"] != "regular" or node.get("spare") for node in nodes):
         raise ValueError("deployment requires a regular node that is not a hot spare")
-    # The world converter seeds catalog slots 1 and 2; a spare holding one would load seeded partitions at its start.
-    if max((n["catalogSlot"] for n in nodes if n["role"] == "regular" and not n.get("spare")), default=0) \
-            > min((n["catalogSlot"] for n in nodes if n.get("spare")), default=65536):
-        raise ValueError("hot spares need catalog slots after every serving regular node")
     # Client frontends. Steam is the production frontend. directListen enables the Direct Transport
     # frontend, which admits every client (development and test only): the Gateway refuses to bind
     # it to a publicly reachable interface. Either may be left out, not both.
@@ -534,6 +551,8 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
         if not 0 < sync_distance <= 1000000:
             raise ValueError("invalid world SyncDistance")
         seeds = {"world": "seed/world"}
+        if host_id == spec["gatewayHost"]:
+            seeds.update(fresh_registry(root, staging, run))
         ds = root / "Dependencies/payload/DedicatedServer/DedicatedServer64"
         replication_hash = hashlib.sha256(b"".join((ds / assembly).read_bytes() for assembly in
             ("Sandbox.Common.dll", "Sandbox.Game.dll", "SpaceEngineers.Game.dll", "SpaceEngineers.ObjectBuilders.dll", "VRage.dll", "VRage.Game.dll", "VRage.Library.dll"))).hexdigest().upper()

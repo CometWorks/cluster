@@ -24,11 +24,23 @@ import bench as bench_module
 from cluster import ClusterError
 from scenarios_ai import _post_json
 from scenarios_core import _handover_url, _partitions
-from scenarios_fast import _poll
+from scenarios_offline import _put_config
+from scenarios_saves import _poll
 from scenarios_wa import _founder
 
 MODE = os.environ.get("PB_WORKER", "on")
 NODES = ("node-1", "node-2")
+FAST_OFFLINE = {
+    "offline.graceSeconds": "3",
+    "offline.minOnlineSeconds": "0",
+    "offline.settleFrames": "0",
+    "offline.quietMeters": "0",
+    "offline.wakeMeters": "0",
+    "offline.leadSeconds": "0",
+    "offline.observeSeconds": "8",
+    "offline.retrySeconds": "5",
+    "offline.rewakeHoldSeconds": "0",
+}
 ON = MODE == "on"
 CONFIG = f"""<?xml version="1.0" encoding="utf-8"?>
 <PerformanceConfig>
@@ -791,3 +803,10 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def set_offline(bench, enabled: bool, compensate: bool = True) -> None:
+    values = FAST_OFFLINE | {"offline.enabled": str(enabled).lower(), "offline.compensate": str(compensate).lower()}
+    for node in NODES:
+        _put_config(bench, node, values if enabled else {"offline.enabled": "false"})
+

@@ -253,7 +253,6 @@ def p1_rec_05b(bench) -> None:
                     node1ExitSeconds=round(exited - started, 1))
 
 
-
 def _kit(bench):
     api = bench.apis[CLIENT_ID]
     return wait_until(lambda: next(iter(api.find_nearby_blocks(block_type="SurvivalKit", max_distance=100, limit=1)), None),
@@ -466,266 +465,9 @@ def _crash_and_recover(bench, variant: str) -> None:
                     rollbackExposureMs=exposure, variant=variant)
 
 
-
-#: P1-REC-14: how long node-2 holds a granted recovery claim before its census and materialization,
-#: against the bench's 15 s partition lease (node-1 took 36 s over them live, T-0295).
-CLAIM_DELAY_MS = 25000
-
-
-def _distinct(lines: list[str]) -> set[tuple[str, str]]:
-    """One entry per logged EVENT: _lines reads both <node>.log and the node's SpaceEngineersDedicated
-    log, and every [ClusterPlugin] line is in both (the second carrying a thread tag)."""
-    return {(line[:23], line[line.find("[ClusterPlugin]"):]) for line in lines}
-
-
-def _held_claim_setup(bench, node2_env: dict) -> tuple[int, int, int, int]:
-    """P1-REC-14/15: node-2 runs with ``node2_env``; a client joins node-1, node-2 holds the newest save of the
-    client partition, node-1 is killed, and node-2 is granted the recovery claim. Returns
-    (partition, generation before, granted generation, members of the newest save)."""
-    env = bench.cluster.config.node_env_by_id
-    env["node-2"] = {**env.get("node-2", {}), **node2_env}
-    _join(bench)
-    try:
-        result = bench.cluster.node("node-1", "/self-test?section=census-same-lineage")
-        bench.record("node-self-test-census-same-lineage", result)
-        passed = bool(result.get("ok")) and "census-same-lineage" in (result.get("ran") or [])
-        bench.check("node self-test section `census-same-lineage` passes", passed, json.dumps(result)[:300])
-    except ClusterError as error:
-        bench.check("node self-test section `census-same-lineage` passes", False, str(error)[:300])
-    partition = _client_partition(_partitions(bench, "node-1"))
-    if partition is None:
-        raise ClusterError("node-1 did not report the connected client's partition")
-    before = _wait_new_save(bench, partition)
-    bench.record("pre-kill-save-wait-s", before)
-    generation = next(row["Generation"] for row in _owners(bench) if row["Partition"] == partition)
-    # The recovery reads the newest save node-2 HOLDS: one still only on the killed node falls back to an
-    # older one by design (a bounded rollback, which is P1-REC-01's subject, not this one's). So kill only
-    # once node-2 has the newest save, and compare the members against what that save carried.
-    newest = bench.cluster.get(f"/registry/saves/newest?partition={partition}")
-    save_id = newest["SaveId"]
-    _wait_line(bench, "node-2", rf"replicated save {partition}/{save_id['Generation']}/{save_id['Sequence']} from node-1",
-               RECOVERY_TIMEOUT)
-    members = len(_world_tool("verify-mps", newest["Locations"][0])["entityIds"])
-    bench.record("pre-kill-save", {"saveId": save_id, "members": members})
-    bench.cluster.kill(slot="node-1")
-
-    def claimed():
-        bench.cluster.post("/registry/leases/expire")
-        row = next((r for r in _owners(bench) if r["Partition"] == partition), None)
-        return row if row and row.get("Node") == "node-2" and row["Generation"] > generation else None
-
-    owner = wait_until(claimed, RECOVERY_TIMEOUT, "node-2's recovery claim of node-1's partition")
-    delay = _wait_line(bench, "node-2", r"recovery claim test delay", 30)
-    bench.check("the seam held node-2's granted claim (the interleaving was forced)", bool(delay), delay[-120:])
-    return partition, generation, owner["Generation"], members
-
-
-def _sweep_leases(bench, seconds: float) -> None:
-    """Sweep leases as the Gateway's own timer does, for ``seconds``."""
-    end = time.time() + seconds
-    while time.time() < end:
-        bench.cluster.post("/registry/leases/expire")
-        time.sleep(2)
-
-
-def p1_rec_14(bench) -> None:
-    """T-0295 forced interleaving: a granted recovery claim keeps its lease while the node is still
-    taking the peer census and fetching the save.
-
-    Live 2026-09-29 16:52-16:53, node-1 spent 36 s between the registry's grant of 227734 and queueing
-    the load (a 5 s census timeout per silent peer plus a save fetched from the slow holder) with the
-    claim not yet on its heartbeat; the 15 s lease expired, the registry re-offered the partition to
-    node-5, and the two recoveries of one partition ended with neither keeping its two members.
-    The seam CLUSTER_TEST_RECOVERY_CLAIM_DELAY_MS holds node-2 there for 25 s after the grant. Green:
-    no lease expiry for node-2's claim, ONE claim, loaded with every member and kept. The red is the
-    same run with CLUSTER_RECOVERY_LEASE_AT_GRANT=0 (REGRESSION env P1_REC_14_RED=1).
-    Also runs the node self-test section census-same-lineage (the census half of the T-0295 fix)."""
-    red = os.environ.get("P1_REC_14_RED") == "1"
-    extra = {"CLUSTER_TEST_RECOVERY_CLAIM_DELAY_MS": str(CLAIM_DELAY_MS)}
-    if red:
-        extra["CLUSTER_RECOVERY_LEASE_AT_GRANT"] = "0"
-    partition, generation, granted, members = _held_claim_setup(bench, extra)
-    # Through the delay and two more lease periods.
-    _sweep_leases(bench, CLAIM_DELAY_MS / 1000 + 30)
-    expired = _lines(bench, "gateway", rf"lease expired partition={partition} node=node-2 ")
-    bench.record("lease-expired-lines", expired)
-    bench.check("node-2's claim kept its lease through the held materialization", not expired,
-                "; ".join(line[:160] for line in expired[:2]))
-    claims = _distinct(_lines(bench, "node-2", rf"recovery claimed partition {partition} generation "))
-    bench.record("claim-lines", sorted(claims))
-    bench.check("node-2 claimed the partition exactly once", len(claims) == 1, f"{len(claims)} claim(s)")
-    loaded = _distinct(_lines(bench, "node-2", rf"recovery loaded partition {partition} generation {granted} with {members} members"))
-    bench.check("node-2 loaded the granted generation with every member", len(loaded) == 1, f"{len(loaded)} line(s)")
-    discarded = _distinct(_lines(bench, "node-2", rf"discarded stale local ownership: {partition}$"))
-    bench.check("node-2 did not discard its recovered copy", not discarded, str(len(discarded)))
-    row = next((r for r in _owners(bench) if r["Partition"] == partition), {})
-    bench.check("the registry still has node-2 at the granted generation", row.get("Node") == "node-2"
-                and row.get("Generation") == granted, json.dumps(row)[:200])
-    held = next((p["memberCount"] for p in _partitions(bench, "node-2") if p["id"] == partition), None)
-    bench.check("node-2 holds the partition with every member", held == members, f"{held} of {members}")
-    bench.exercised(partition=partition, generation=[generation, granted], members=members,
-                    claimDelayMs=CLAIM_DELAY_MS, red=red)
-
-
-def p1_rec_15(bench) -> None:
-    """T-0297 forced interleaving: a recovery claim the registry takes back while it is still queued is
-    dropped, not loaded as a duplicate of the new claimant's load and then discarded (node-1's
-    16:53:15 load-then-discard of 227734 in T-0295).
-
-    node-2 holds every granted claim 25 s (CLUSTER_TEST_RECOVERY_CLAIM_DELAY_MS) and leaves pending claims
-    out of its heartbeat (CLUSTER_TEST_HEARTBEAT_OMIT_PENDING), so each claim's 15 s lease lapses while it
-    waits, with the node heartbeating normally. Nothing may be loaded under a lost claim. The seam makes
-    every re-claim lapse too, so the partition is never held here - that is the seam, not the product.
-    Red: CLUSTER_RECOVERY_DROP_LOST_PENDING=0 (REGRESSION env P1_REC_15_RED=1)."""
-    red = os.environ.get("P1_REC_15_RED") == "1"
-    extra = {"CLUSTER_TEST_RECOVERY_CLAIM_DELAY_MS": str(CLAIM_DELAY_MS), "CLUSTER_TEST_HEARTBEAT_OMIT_PENDING": "1"}
-    if red:
-        extra["CLUSTER_RECOVERY_DROP_LOST_PENDING"] = "0"
-    partition, generation, granted, members = _held_claim_setup(bench, extra)
-    _sweep_leases(bench, CLAIM_DELAY_MS / 1000 + 20)
-    expired = _lines(bench, "gateway", rf"lease expired partition={partition} node=node-2 epoch=[0-9]+ generation={granted} ")
-    bench.check("the granted claim lapsed while queued (the interleaving was forced)", bool(expired), str(len(expired)))
-    loaded = _distinct(_lines(bench, "node-2", rf"recovery loaded partition {partition} generation {granted} "))
-    bench.check("node-2 did not load the claim it lost while queued", not loaded, f"{len(loaded)} load(s)")
-    discarded = _distinct(_lines(bench, "node-2", rf"discarded stale local ownership: {partition}$"))
-    bench.check("node-2 discarded nothing (nothing was loaded under a lost claim)", not discarded, str(len(discarded)))
-    skipped = _distinct(_lines(bench, "node-2", rf"recovery skipped: claim {partition} generation {granted} was lost before its load"))
-    bench.check("node-2 logged the dropped load", len(skipped) == 1, f"{len(skipped)} line(s)")
-    bench.exercised(partition=partition, generation=[generation, granted], members=members,
-                    claimDelayMs=CLAIM_DELAY_MS, red=red)
-
-#: P1-REC-16: how long node-1 holds the discard of its lost partitions and its fenced exit once it resumes, so its
-#: doomed copies are still in its census when node-2's recovery census asks (CLAIM_DELAY_MS after the grant). Live,
-#: that window is one heartbeat: a fenced node exits within milliseconds of learning it.
-DISCARD_DELAY_MS = 40000
-
-
 def _require(bench, label: str, passed: bool, detail: str = "") -> None:
     if not bench.check(label, passed, detail):
         raise ClusterError(f"{label}: {detail}"[:400])
-
-
-def p1_rec_16(bench) -> None:
-    """#1286 (F41) forced interleaving: a recovery census does not screen content against a doomed peer copy of
-    ANOTHER partition. node-1 holds two stations in partition R; node-2 holds R's newest save, which carries both.
-    The test seam lifts station E out of R and drops it 30 km away, a new partition Q with no save and no lineage
-    record (the shape of an adoption after Q's last save), and node-1 is SIGSTOPped at once. node-2 is granted R's
-    recovery and holds the claim CLAIM_DELAY_MS (CLUSTER_TEST_RECOVERY_CLAIM_DELAY_MS); node-1 resumes, is fenced,
-    and holds its discard and exit DISCARD_DELAY_MS (CLUSTER_TEST_DISCARD_DELAY_MS), so node-2's census finds E in node-1's
-    Q - a Dead node's copy. Green: node-2 defers the load (bounded re-check) until node-1's copy is gone, then loads
-    E; E survives node-1's exit on node-2 only. Red: CLUSTER_RECOVERY_STALE_COPY_CHECK=0 (REGRESSION env
-    P1_REC_16_RED=1): node-2 skips E as "already live on another node", node-1 discards Q, and E is gone.
-    Also runs the node self-test section census-stale-copy."""
-    red = os.environ.get("P1_REC_16_RED") == "1"
-    env = bench.cluster.config.node_env_by_id
-    env["node-1"] = {**env.get("node-1", {}), "CLUSTER_TEST_DISCARD_DELAY_MS": str(DISCARD_DELAY_MS)}
-    node2 = {"CLUSTER_TEST_RECOVERY_CLAIM_DELAY_MS": str(CLAIM_DELAY_MS)}
-    if red:
-        node2["CLUSTER_RECOVERY_STALE_COPY_CHECK"] = "0"
-    env["node-2"] = {**env.get("node-2", {}), **node2}
-    bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
-    bench.cluster.post("/automatic/pause")
-    try:
-        result = bench.cluster.node("node-2", "/self-test?section=census-stale-copy")
-        bench.record("node-self-test-census-stale-copy", result)
-        bench.check("node self-test section `census-stale-copy` passes",
-                    bool(result.get("ok")) and "census-stale-copy" in (result.get("ran") or []), json.dumps(result)[:300])
-    except ClusterError as error:
-        bench.check("node self-test section `census-stale-copy` passes", False, str(error)[:300])
-
-    stations = {name: bench.cluster.node("node-1", f"/igc-test-ensure-laser-at?name={name}&x=870000&y=0&z={z}", "POST")
-                for name, z in (("f41-anchor", 0), ("f41-e", 60))}
-    bench.record("stations", stations)
-    anchor, entity = stations["f41-anchor"].get("grid"), stations["f41-e"].get("grid")
-    if not anchor or not entity:
-        raise ClusterError(f"the stations were not created: {json.dumps(stations)[:300]}")
-
-    def holder(node_id: str, entity_id: int) -> int:
-        try:
-            return int(bench.cluster.node(node_id, f"/partition-of?entity={entity_id}").get("partition") or 0)
-        except (ClusterError, OSError, ValueError):
-            return 0
-
-    partition = wait_until(lambda: holder("node-1", anchor) if holder("node-1", anchor) and holder("node-1", anchor) == holder("node-1", entity)
-                           else None, 60, "both stations in one partition on node-1")
-    wait_until(lambda: any(r["Partition"] == partition and r.get("Node") == "node-1" for r in _owners(bench)), 60,
-               f"the registry assigning partition {partition} to node-1")
-
-    def newest_save():
-        try:
-            return bench.cluster.get(f"/registry/saves/newest?partition={partition}")
-        except ClusterError:
-            return None
-
-    def fresh_replicated():
-        # A save registered just now, on node-2 already, carrying E: the lift below lands well before R's next save.
-        newest = newest_save()
-        if not newest:
-            return None
-        save_id = newest["SaveId"]
-        if not _lines(bench, "node-2", rf"replicated save {partition}/{save_id['Generation']}/{save_id['Sequence']} from node-1"):
-            return None
-        return newest if entity in _world_tool("verify-mps", newest["Locations"][0])["entityIds"] else None
-
-    _wait_new_save(bench, partition)
-    newest = wait_until(fresh_replicated, 20, f"node-2 holding partition {partition}'s newest save, with E")
-    bench.record("cover-save", newest["SaveId"])
-    generation = next(row["Generation"] for row in _owners(bench) if row["Partition"] == partition)
-    bench.record("lift", bench.cluster.node("node-1", f"/duplicate-test?entity={entity}&op=lift", "POST"))
-    # Only once R no longer lists E: dropped while R still did, the sweep mints E as a split piece of R - a lineage
-    # record, which cuts E out of R's cover (the safe case, not F41).
-    wait_until(lambda: not any(entity in [m["id"] for m in p.get("members") or []] for p in _partitions(bench, "node-1")),
-               30, "R no longer listing the lifted station")
-
-    def drop():
-        try:
-            return bench.cluster.node("node-1", f"/duplicate-test?entity={entity}&op=drop&dx=30000", "POST")
-        except ClusterError:
-            return None
-
-    pid = bench.cluster._node_pid("node-1")
-    dropped = wait_until(drop, 30, "the lifted station dropped 30 km away on node-1")
-    stray = dropped.get("partition") or wait_until(lambda: holder("node-1", entity) or None, 10, "E in a partition of its own")
-    os.kill(pid, signal.SIGSTOP)
-    stopped = time.time()
-    bench.record("dropped", {**dropped, "partition": stray, "pid": pid})
-    try:
-        _require(bench, "E landed in a new partition Q, not back in R", stray != partition, f"Q={stray} R={partition}")
-        minted = _lines(bench, "node-1", rf"topology minted_piece partition={stray} source={partition} ")
-        _require(bench, "Q is a new layout, not a split piece of R (no lineage record of E's move)", not minted,
-                 "; ".join(minted)[:300])
-        after = newest_save()
-        bench.record("cover-save-at-stop", after and after["SaveId"])
-        _require(bench, "R's newest save (the recovery's cover) still carries E",
-                 bool(after) and entity in _world_tool("verify-mps", after["Locations"][0])["entityIds"])
-
-        def claimed():
-            bench.cluster.post("/registry/leases/expire")
-            row = next((r for r in _owners(bench) if r["Partition"] == partition), None)
-            return row if row and row.get("Node") == "node-2" and row["Generation"] > generation else None
-
-        owner = wait_until(claimed, RECOVERY_TIMEOUT, "node-2's recovery claim of partition R")
-        _wait_line(bench, "node-2", r"recovery claim test delay", 30)
-    finally:
-        os.kill(pid, signal.SIGCONT)
-    bench.record("stopped-s", round(time.time() - stopped, 1))
-    held = _wait_line(bench, "node-1", r"lost ownership discard test delay", 30)
-    bench.check("node-1 resumed and holds its doomed copies (the interleaving was forced)", bool(held), held[-120:])
-    loaded = _wait_line(bench, "node-2", rf"recovery loaded partition {partition} generation {owner['Generation']} with",
-                        CLAIM_DELAY_MS / 1000 + 90)
-    bench.record("recovery-loaded", loaded)
-    skipped = _distinct(_lines(bench, "node-2", rf"recovery skipped entity {entity} for partition {partition}"))
-    bench.check("node-2 did not skip E against node-1's doomed copy", not skipped, "; ".join(line for _, line in sorted(skipped))[:300])
-    deferred = _distinct(_lines(bench, "node-2", rf"recovery of partition {partition} generation [0-9]+ deferred: "))
-    bench.record("deferred-lines", sorted(deferred))
-    bench.check("node-2 deferred the load while only the doomed copy held E", bool(deferred), str(len(deferred)))
-    wait_until(lambda: not bench.cluster._node_pids("node-1"), 120, "node-1's exit after its fence")
-    final = holder("node-2", entity)
-    bench.record("final", {"node2Partition": final, "q": stray, "qRow": next((r for r in _owners(bench) if r["Partition"] == stray), None)})
-    bench.check("E survives on node-2 after node-1 is gone", final != 0, f"partition {final}")
-    bench.check("node-2 holds E in the recovered partition", final == partition, f"partition {final}, R {partition}")
-    bench.exercised(partition=partition, stray=stray, entity=entity, generation=[generation, owner["Generation"]],
-                    claimDelayMs=CLAIM_DELAY_MS, discardDelayMs=DISCARD_DELAY_MS, red=red)
 
 
 def _raw(bench, node_id: str, path: str) -> str:
@@ -742,18 +484,8 @@ def _node_request(bench, url: str) -> urllib.request.Request:
     return request
 
 
-def p1_rec_01(bench) -> None:
-    _crash_and_recover(bench, "recovery")
-
-
 def p1_sav_05(bench) -> None:
     _crash_and_recover(bench, "rollback")
-
-
-def p1_sav_01(bench) -> None:
-    _crash_and_recover(bench, "fidelity")
-
-
 
 
 # P2-WAR-01 - a World Authority recovery that rewinds past a newer save on disk says so
@@ -1311,12 +1043,6 @@ SCENARIOS_RECOVERY = {
     "P1-DRAIN-01": (p1_drain_01, "registry-driven drain", "3"),
     "P1-REC-05a": (p1_rec_05a, "graceful drain-and-rotate", "4"),
     "P1-REC-05b": (p1_rec_05b, "force-drain deadline and reconnect", "4"),
-    "P1-REC-01": (p1_rec_01, "node kill, lease expiry and catalog recovery", "4"),
-    "P1-REC-14": (p1_rec_14, "a granted recovery claim keeps its lease through a slow materialization (T-0295)", "4"),
-    "P1-REC-15": (p1_rec_15, "a recovery claim lost while queued is dropped, not loaded (T-0297)", "4"),
-    "P1-REC-16": (p1_rec_16, "a recovery is not screened by a doomed peer copy of another partition (#1286)", "4"),
-    "P1-SAV-05": (p1_sav_05, "bounded rollback to the catalogued value", "4"),
-    "P1-SAV-01": (p1_sav_01, "round-trip fidelity across kill and recovery", "3"),
     "P2-WAR-01": (p2_war_01, "WA recovery announces a rewind past a newer global save", "3"),
     "P2-WAR-02": (p2_war_02, "saves after a lone Gateway crash register, past any rows it lost, and the stop ends clean", "3"),
     "P2-WAR-03": (p2_war_03, "a global save that does not land shows in the status, and a refusal logs the Registry's answer", "3"),

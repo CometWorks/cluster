@@ -1,4 +1,4 @@
-"""SE-2943: a cluster on units alone (partitions.enabled false) across two regions, on the multi-region rig.
+"""SE-2943: a cluster on units alone across two regions, on the multi-region rig.
 
 ``P2-UNITS-ONLY-REGION`` needs the rig with two regions, two region nodes, a hold window and the delay on:
 
@@ -8,11 +8,9 @@
 The main host (region ``home``) runs the Gateway, the Registry, the World Authority and one regular node; the remote
 host (region ``far``) runs the region relay and two regular nodes.
 
-Setup. The fixture world starts in partitions, as every scenario's does. Client 1 sits in the fixture ship's cockpit,
-client 2 stands 3 km away; both log off, the cluster stops cleanly, and the offline converter (Docs/GhostGrids.md
-"Converting a world") turns the world into units with ``partitions.enabled`` false and ``unit.placement`` on. The
-cluster starts again on it. The region tier's confirm and dwell (120 s and 600 s in ``CostModel.Deployed()``) are cut
-to seconds through ``POST /balance/cost-model``.
+Setup. The fixture world starts on units, as every fresh world does since SE-2946, with ``unit.placement`` on. Client 1
+sits in the fixture ship's cockpit, client 2 stands 3 km away, and both log off. The region tier's confirm and dwell
+(120 s and 600 s in ``CostModel.Deployed()``) are cut to seconds through ``POST /balance/cost-model``.
 
 Cases, in this order, each ending with a ``CASE <name>: PASS|FAIL`` line:
 
@@ -27,9 +25,6 @@ Cases, in this order, each ending with a ``CASE <name>: PASS|FAIL`` line:
   the window: the far nodes are declared Dead and their units go to the home node. After the return no unit is
   simulated twice, and client 1 joins again through the main relay.
 
-Every case, and the run's end, counts the ``PARTITIONS OFF`` lines of the Gateway and every node: a run on units
-alone has none.
-
 Knobs: ``SE2943_CASES`` (default ``region,rotate,nodekill,linkcut``), ``SE2943_SHORT_CUT_S`` (default 30).
 """
 
@@ -38,14 +33,12 @@ from __future__ import annotations
 import json
 import os
 import signal
-import subprocess
 import threading
 import time
 
 from cluster import ClusterError, wait_until
 from scenarios_core import _enter_nearest_cockpit, _lines
 
-import bench as bench_module
 import netem
 import remote as multiregion
 from rigconfig import load
@@ -53,11 +46,8 @@ from rigconfig import load
 CASES = [c for c in os.environ.get("SE2943_CASES", "region,rotate,nodekill,linkcut").split(",") if c]
 SHORT_CUT_S = int(os.environ.get("SE2943_SHORT_CUT_S", "30"))
 SHIP_CLIENT, ALONE_CLIENT = 1, 2
-OFF = "PARTITIONS OFF"
 CONFIG = {
-    "unit.placement": "true",
     "unit.lifecycle": "true",
-    "partitions.enabled": "false",
     "unit.saveSeconds": "5",
     "unit.saveMaxSeconds": "30",
     "shadow.intervalMs": "500",
@@ -65,8 +55,8 @@ CONFIG = {
     # Nothing unloads while the run goes on: a station without a player near would otherwise.
     "unit.idleSeconds": "3600",
     "character.lostNodeSeconds": "10",
-    # A respawn at the ship's medical room holds the ship on the respawn node like a pin for 90 s: client 2 joins
-    # without a body (the converter keeps no body alone of a logged-off player) and respawns aboard.
+    # A respawn at the ship's medical room holds the ship on the respawn node like a pin for 90 s: a client that joins
+    # without a body respawns aboard.
     "unit.summonSeconds": "10",
 }
 # The region tier's timers, from 120 s and 600 s (CostModel.Deployed()).
@@ -127,28 +117,6 @@ class Run:
         rows = _try(self.bench.cluster.node, node, "/units", timeout=10)
         return {r["unit"] for r in rows or [] if r.get("role") == "sim"}
 
-    def off_lines(self) -> dict[str, int]:
-        """PARTITIONS OFF lines per log of the run root (the Gateway's and every node's, the remote ones mirrored)."""
-        if self.bench.log_mirror is not None:
-            self.bench.log_mirror.sync()
-        counts: dict[str, int] = {}
-        for path in sorted(self.bench.run_root.glob("*.log*")):
-            name = path.name.split(".log")[0]
-            text = path.read_text(errors="replace")
-            counts[name] = counts.get(name, 0) + sum(OFF in line for line in text.splitlines())
-        for path in sorted(self.bench.run_root.glob("node-*-data/SpaceEngineersDedicated_*.log")):
-            name = path.parent.name.removesuffix("-data") + " (game log)"
-            counts[name] = counts.get(name, 0) + sum(OFF in line for line in path.read_text(errors="replace").splitlines())
-        return counts
-
-    def check_off(self, label: str) -> None:
-        counts = self.off_lines()
-        self.bench.record(f"partitions-off-{label}", counts)
-        found = {k: v for k, v in counts.items() if v}
-        self.bench.check(f"{label}: no PARTITIONS OFF line in the Gateway's or any node's log",
-                         not found, json.dumps(found or {k: v for k, v in counts.items()
-                                                         if k == "gateway" or k.startswith("node-")}))
-
     def snapshot(self, name: str) -> None:
         self.bench.record(name, {"units": self.units(), "rows": (_try(self.bench.cluster.get, "/registry/character-units")
                                                                  or {}).get("rows"),
@@ -174,96 +142,40 @@ class Run:
             self.bench.cluster.post(f"/registry/units/pin?unit={unit}&node=")
 
 
-# -- setup: the fixture world in partitions, converted to units -------------------------------------------------------
-
-
-def tool(bench, arguments: list[str], label: str) -> subprocess.CompletedProcess:
-    package = bench_module.HOST.package
-    executable = {
-        "registry": ["dotnet", str(package / "registry/ClusterRegistry.dll")],
-        "world": ["dotnet", str(package / "tools/MagnetarWorld/MagnetarWorld.dll")],
-    }[label]
-    done = subprocess.run(executable + arguments, capture_output=True, text=True, env=bench.cluster._tool_env(),
-                          timeout=1800)
-    step = arguments[1] if arguments[0] == "--convert-units" else arguments[0]
-    bench.record(f"convert-{label}-{step}.log",
-                 f"$ {' '.join(executable + arguments)}\nexit {done.returncode}\n{done.stdout}{done.stderr}")
-    return done
+# -- setup: the fixture world, on units from the start -------------------------------------------------------------
 
 
 def setup(run: Run) -> bool:
     bench = run.bench
-    bench.start_cluster()
-    # No unit before the conversion: the converter's plan wants every unit offline at the clean stop.
-    bench.cluster.handover_config({"unit.lifecycle": "false"})
-    # The fixture stays on the home node: the converter reads the saves from this host's disk.
-    bench.cluster.post("/automatic/pause")
     started = time.time()
+    bench.start_cluster()
+    config = bench.cluster.handover_config(CONFIG)
+    model = bench.cluster.post(f"/balance/cost-model?{COST_MODEL}")
+    bench.record("config", {"handover": config, "costModel": model})
+    homes, fars = run.active(multiregion.MAIN_REGION), run.active(multiregion.REMOTE_REGION)
+    bench.check("setup: the cluster serves one home node and two far nodes",
+                len(homes) == 1 and len(fars) == 2, json.dumps({"home": homes, "far": fars}))
+    got = _try(bench.cluster.handover_config) or {}
+    values = got.get("values") or got.get("Values") or got
+    bench.check("setup: unit.placement is on", str(values.get("unit.placement", "")).lower() == "true",
+                json.dumps(values)[:400])
     api = bench.start_client(SHIP_CLIENT, remote_port=24158)
     bench.wait_spawned(SHIP_CLIENT)
     bench.ensure_gameplay_focus(SHIP_CLIENT)
     cockpit = _enter_nearest_cockpit(bench, api)
     bench.start_client(ALONE_CLIENT, remote_port=24159)
     bench.wait_spawned(ALONE_CLIENT)
-    here = next((n for n in ("node-1", *run.active(multiregion.MAIN_REGION))
-                 if run.character(n, ALONE_CLIENT)), "node-1")
+    here = next((n for n in ("node-1", *homes) if run.character(n, ALONE_CLIENT)), "node-1")
     body = run.character(here, ALONE_CLIENT)
     bench.cluster.node(here, f"/test-position?entity={body}&relativeTo={body}&x=3000", "POST")
-    time.sleep(15)  # the bodies' reports and character homes reach the Registry
-    bench.record("setup-before-stop", {"cockpit": cockpit, "rows": (_try(bench.cluster.get, "/registry/character-units")
-                                                                    or {}).get("rows")})
+    seated = _try(wait_until, lambda: run.row(SHIP_CLIENT).get("Carrier"), 60, "client 1's row names its ship")
+    bench.record("setup-before-logoff", {"cockpit": cockpit, "rows": (_try(bench.cluster.get, "/registry/character-units")
+                                                                      or {}).get("rows")})
+    bench.check("setup: client 1 sits in the fixture ship, a unit", bool(seated), json.dumps(run.row(SHIP_CLIENT)))
     for client in (SHIP_CLIENT, ALONE_CLIENT):
         bench.kill_client(client)
     time.sleep(10)
-    if not bench.check("setup: the partition cluster stops cleanly", bench.cluster.stop(grace=240)):
-        return False
-
-    # A save a region node wrote is on its host only: fetch the region hosts' partition saves.
-    for host in run.config.remotes:
-        multiregion.rsync(run.config, f"{bench.run_root}/", str(bench.run_root), "--include=node-*-data/",
-                          "--include=node-*-data/cluster/", "--include=node-*-data/cluster/saves/***", "--exclude=*",
-                          pull=True, host=host)
-    registry = bench.cluster.config.root / "gateway-registry"
-    work = bench.run_root.parent / f"{bench.run_root.name}-convert"
-    subprocess.run(["rm", "-rf", str(work)], check=False)
-    work.mkdir(parents=True)
-    plan = work / "plan.json"
-    for arguments, label in ((["--convert-units", "plan", str(registry), str(plan)], "registry"),
-                             (["to-units", str(plan), str(work / "out")], "world"),
-                             (["--convert-units", "apply", str(registry), str(work / "out")], "registry")):
-        done = tool(bench, arguments, label)
-        if not bench.check(f"setup: {label} {arguments[0]} {arguments[1]}", done.returncode == 0,
-                           (done.stdout + done.stderr).strip()[-400:]):
-            return False
-    counts = json.loads((work / "out/result.json").read_text())["counts"]
-    bench.record("convert-counts", counts)
-    characters = [json.loads(line) for line in (work / "out/characters.jsonl").read_text().splitlines() if line]
-    bench.record("convert-characters", [{k: v for k, v in c.items() if k != "Body"} for c in characters])
-    bench.check("setup: the converter seated client 1 in its ship", counts.get("charactersSeated", 0) >= 1,
-                json.dumps(counts))
-
-    # The cluster again, on units. A multi-host start runs fresh node ids on every host.
-    bench.cluster.start()
-    bench.cluster.wait_ready(serving=True)
-    multiregion.start_remote_nodes(bench.cluster, bench.regular_nodes)
-    bench.cluster.config.nodes = multiregion.node_specs(bench.cluster, bench.run_root)
-    multiregion.install_node_token(bench.cluster)
-    bench.record("nodes-after-convert", [vars(spec) for spec in bench.cluster.config.nodes])
-    config = bench.cluster.handover_config(CONFIG)
-    bench.cluster.post("/automatic/resume")
-    model = bench.cluster.post(f"/balance/cost-model?{COST_MODEL}")
-    bench.record("config", {"handover": config, "costModel": model})
     run.timings["setup.s"] = round(time.time() - started)
-    homes, fars = run.active(multiregion.MAIN_REGION), run.active(multiregion.REMOTE_REGION)
-    bench.check("setup: the converted cluster serves one home node and two far nodes",
-                len(homes) == 1 and len(fars) == 2, json.dumps({"home": homes, "far": fars}))
-    got = _try(bench.cluster.handover_config) or {}
-    values = got.get("values") or got.get("Values") or got
-    bench.check("setup: partitions.enabled is false and unit.placement on",
-                str(values.get("partitions.enabled", "")).lower() == "false"
-                and str(values.get("unit.placement", "")).lower() == "true", json.dumps(values)[:400])
-    time.sleep(20)
-    run.check_off("setup")
     return True
 
 
@@ -557,13 +469,11 @@ def p2_units_only_region(bench) -> None:
         except Exception as error:  # noqa: BLE001 - a failed case must not hide the next one
             run.snapshot(f"{name}-failed")
             bench.check(f"{name}: ran to the end", False, f"{type(error).__name__}: {error}"[:400])
-        run.check_off(name)
         checks = bench.result.checks[first:]
         failed = [c.label for c in checks if not c.passed]
         run.cases[name] = "PASS" if not failed else "FAIL"
         print(f"CASE {name}: {run.cases[name]} ({len(checks) - len(failed)}/{len(checks)} checks)"
               + (f" failed: {'; '.join(failed)}" if failed else ""), flush=True)
-    run.check_off("end")
     bench.record("timings", run.timings)
     bench.record("cases", run.cases)
     print("CASES " + " ".join(f"{k}={v}" for k, v in run.cases.items()), flush=True)

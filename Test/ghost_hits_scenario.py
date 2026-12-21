@@ -29,14 +29,18 @@ import bench as bench_module
 from cluster import wait_until
 
 N1, N2 = "node-1", "node-2"
-# The node that simulates the wall and the node that shoots at its ghost. The scene is far from the origin, where new
-# grids would join node-1's partitions; each grid is made a unit of its node right away, which takes it out of the
-# partitions, so no handover moves it.
+# The node that simulates the wall and the node that shoots at its ghost. Each grid is made a unit of its node right
+# away, so it stays there.
 TARGET, SHOOTER = N1, N2
 WALL_Z = 40000
 FIRE_S = 3.0
 TURRET_S = 8.0
-CONFIG = {"offline.enabled": "false", "ghost.hitToleranceCm": "300"}
+# The rig places its units itself: placement (on by default since SE-2946) would move or unload them.
+CONFIG = {
+    "offline.enabled": "false",
+    "unit.placement": "false",
+    "ghost.hitToleranceCm": "300",
+}
 
 
 def node(bench, name: str, path: str, method: str = "GET", timeout: float = 120):
@@ -52,11 +56,10 @@ def state(bench, name: str, grid: int) -> dict:
 
 
 def unit(bench, name: str, grid: int, what: str) -> None:
-    """Makes ``grid`` a unit of ``name``, which takes it out of its partition: no handover moves it after that."""
+    """Makes ``grid`` a unit of ``name``, simulated there."""
     bench.cluster.post(f"/registry/units/create?unit={grid}&node={name}")
     wait_until(
-        lambda: node(bench, name, f"/partition-of?entity={grid}")["partition"] == 0
-        and any(
+        lambda: any(
             row["unit"] == grid and row["role"] == "sim"
             for row in node(bench, name, "/units")
         ),

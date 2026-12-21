@@ -195,74 +195,6 @@ def p1_inf_02(bench) -> None:
 # P1-MEM-05 - the split sweep, including the case no member moved
 # ---------------------------------------------------------------------------
 
-def p1_mem_05(bench) -> None:
-    bench.start_cluster()
-    bench.quiesce()
-    control = "127.0.0.1:29417"
-    # T-0319: the default split distance is 4 x D (12 km); the chain's ends below are 6 km apart and
-    # this scenario's subject is the no-movement sweep, not the distance - pin the pre-T-0319 5000 m.
-    bench.record("config-node-1", _put_config(bench, "node-1", {"partition.splitDistance": "5000"}))
-
-    # A chain far from everything else: A - bridge - B, each hop inside the D + m merge reach (3000 +
-    # 1000) so the three aggregate into one partition, but the ends 6 km apart, which is beyond the
-    # D + 2m split radius once the bridge is gone.
-    base = (500_000.0, 0.0, 0.0)
-    positions = {"a": base, "bridge": (base[0] + 3000, 0.0, 0.0), "b": (base[0] + 6000, 0.0, 0.0)}
-    spawned = {}
-    for name, (x, y, z) in positions.items():
-        spawned[name] = bench.cluster.node("node-1", f"/trash-test-spawn?x={x}&y={y}&z={z}&static=true", "POST")
-    bench.record("fixture-chain", spawned)
-
-    holders_seen = {}
-
-    def aggregated():
-        section = bench.sections(bench.diag("entities"))["node-1"]
-        # Record per-grid holders so a timeout says WHICH grid is unassigned or apart -
-        # "last=None" distinguished nothing when this timed out under sweep load 2026-07-28.
-        holders_seen.update({name: _partition_of(section, spawned[name]["grid"]) for name in positions})
-        holders = set(holders_seen.values())
-        return holders.pop() if len(holders) == 1 and None not in holders else None
-
-    # 120 s, not 60: the merge sweep runs on its own cadence and the box runs lanes back to
-    # back during sweeps - this scenario passed in isolation and timed out only under load.
-    try:
-        merged = wait_until(aggregated, 120, "the three probes to merge into one partition")
-    except ClusterError:
-        merged = None
-    bench.check("the chain aggregates into one partition", merged is not None,
-                f"partition {merged}" if merged is not None else f"holders after 120s: {holders_seen}")
-    if merged is None:
-        return
-
-    # The no-movement case: destroy the bridge while both halves stay exactly where they are. The
-    # incremental, dirty-entity-only pass cannot see this; only the sweep can.
-    bench.cluster.node("node-1", f"/test-close-entity?entity={spawned['bridge']['grid']}", "POST")
-
-    def split():
-        section = bench.sections(bench.diag("entities"))["node-1"]
-        left = _partition_of(section, spawned["a"]["grid"])
-        right = _partition_of(section, spawned["b"]["grid"])
-        return (left, right) if left and right and left != right else None
-
-    outcome = wait_until(split, 90, "the aggregate to split with no member moving")
-    bench.record("split-outcome", {"merged": merged, "children": outcome})
-    bench.check("a partition splits when the bridge is destroyed and nothing moves",
-                outcome is not None, f"{merged} -> {outcome}")
-
-    # No flapping against the merge threshold: the children stay separate.
-    time.sleep(10)
-    still = split()
-    bench.check("the split does not flap back into a merge", still is not None and still == outcome,
-                f"{outcome} -> {still}")
-
-    # Locked partitions are skipped and caught next cycle: a frozen partition is reported locked and
-    # the sweep leaves it alone.
-    locked = [partition for section in bench.sections(bench.diag("partitions")).values()
-              for partition in section["partitions"] if partition["locked"]]
-    bench.check("no partition is left locked in steady state", not locked, str(locked))
-
-    bench.exercised(chain=list(positions), mergedPartition=merged, children=outcome)
-
 
 # ---------------------------------------------------------------------------
 # P1-CHR-01 - a login or reconnect never duplicates a character
@@ -338,101 +270,6 @@ def _identity_of(bench, client_id: int) -> int | None:
 # P1-CHR-02 - on-foot cross-node handover: no duplicate, settings intact, controls live
 # ---------------------------------------------------------------------------
 
-def p1_chr_02(bench) -> None:
-    bench.start_cluster()
-    api = bench.start_client(CLIENT_ID)
-    bench.wait_spawned(CLIENT_ID)
-    bench.screenshot(CLIENT_ID, "01-spawned")
-    bench.assert_move_probe(CLIENT_ID, "after-spawn")
-
-    entity = bench._server_character(CLIENT_ID)
-    identity = _identity_of(bench, CLIENT_ID)
-    before_settings = _settings(bench, identity)
-    bench.record("settings-before", before_settings)
-    start_node = _node_of_entity(bench, entity)
-    start_partition = _partition_of(bench.sections(bench.diag("entities"))[start_node], entity)
-
-    # Cross the boundary by moving the CHARACTER to the other node's region - Clustering §6.4's
-    # direction rule, "the character moves, not the world", and the one mechanism that actually
-    # relocates a lone character:
-    #   * flying does not: a client never changes node by moving, the partitions come to it;
-    #   * a proximity merge does not: §7.1 moves the partition with NO attached clients first, so a
-    #     neighbour is pulled to the character, never the reverse;
-    #   * the PCU balancer does not: its improvement floor rejects a mover as small as a character;
-    #   * a drain does relocate the partition, but it terminates the node the client is attached to.
-    #     That path, and the "without reconnect" promise attached to it, is P1-REC-05a's to assert.
-    # This scenario is about the CHARACTER across that move: no duplicate, settings intact, controls
-    # live. P2-CHR-02 asserts the ownership/direction half of the same mechanism.
-    other = next(node.node_id for node in bench.cluster.config.nodes
-                 if node.node_id not in (start_node, "wa-1"))
-    destination = None
-    for node, section in bench.sections(bench.diag("entities")).items():
-        if node != other:
-            continue
-        for partition in section["partitions"]:
-            for candidate in partition["entities"] or []:
-                if candidate.get("position"):
-                    destination = candidate["position"]
-    if destination is None:
-        bench.check(f"{other} holds an entity to travel to", False, "no positioned entity found")
-        return
-    # ~1 km diagonal clear of it: a short offset along one axis lands inside a station's own volume,
-    # where the character is simulated and still cannot translate.
-    target = (destination[0] + 600, destination[1] + 600, destination[2] + 600)
-    bench.cluster.node(start_node,
-                       f"/teleport?client={CLIENT_ID}&x={target[0]}&y={target[1]}&z={target[2]}", "POST")
-    bench.exercised(travelledTo=other, target=target)
-
-    def moved():
-        # Tolerant on purpose: the drained node's control endpoint refuses connections while it shuts
-        # down, and a predicate that propagates that error ends the wait on the first poll - which is
-        # how this read "never crossed" while the logs showed node-2 recovering the partition 300 ms
-        # after the release.
-        try:
-            current = _node_of_entity(bench, entity)
-        except ClusterError:
-            return None
-        return current if current and current != start_node else None
-
-    try:
-        end_node = wait_until(moved, 300, "the character's partition to change node")
-    except ClusterError:
-        end_node = None
-    bench.check("the on-foot character crossed a node boundary", end_node is not None,
-                f"{start_node} -> {end_node}")
-
-    after = bench.quiesce()
-    bench.standing_audits(after, "after the on-foot handover")
-    bench.check("the character keeps its EntityId across the handover",
-                bench._server_character(CLIENT_ID) == entity,
-                f"{entity} -> {bench._server_character(CLIENT_ID)}")
-    after_settings = _settings(bench, identity)
-    bench.record("settings-after", after_settings)
-    bench.check("the suit settings fixture is identical after the handover",
-                _comparable(before_settings) == _comparable(after_settings),
-                f"{before_settings} -> {after_settings}")
-    # "Controls live" is asserted server-side by invariant 8 above. The probe needs a live client, and
-    # a graceful drain terminates the node the client was attached to: whether the session survives
-    # that is P1-REC-05a's assertion ("handed the client partition to node 2 without reconnect"), not
-    # this scenario's. Record which happened, and probe only when there is something to probe.
-    survived = bench.living_character(CLIENT_ID) is not None
-    bench.record("client-after-drain", {"remoteApiAlive": survived,
-                                        "session": _session(bench, CLIENT_ID)})
-    if survived:
-        bench.assert_move_probe(CLIENT_ID, "after-handover")
-        bench.screenshot(CLIENT_ID, "02-after-handover")
-    else:
-        print("  (the client did not survive the drained node's termination; "
-              "the character half is asserted server-side - see P1-REC-05a for the session half)")
-
-    # Invariant 7's hard half: the source holds none of the transferred entities after Release.
-    sections = bench.sections(after)
-    leftovers = [node for node, section in sections.items()
-                 if node != end_node and _partition_of(section, entity) is not None]
-    bench.check("the source node holds no copy of the transferred character", not leftovers, str(leftovers))
-    bench.exercised(startNode=start_node, endNode=end_node, characterEntityId=entity,
-                    startPartition=start_partition)
-
 
 def _settings(bench, identity_id: int | None) -> dict | None:
     if identity_id is None:
@@ -457,23 +294,6 @@ def _node_of_entity(bench, entity_id: int) -> str | None:
         if _partition_of(section, entity_id) is not None:
             return node
     return None
-
-
-def _skew(bench, node: str, blocks: int, count: int, origin: tuple[float, float, float],
-          spin: float = 0.0, members: int = 1) -> list[dict]:
-    """Create `count` well-separated heavy grid clusters on one node, so the balancer has a real
-    imbalance. `spin` (rad/s) keeps their physics bodies awake; `members` grids per cluster (30 m
-    apart, one partition each cluster) give it member weight - a node's unattributed main-thread
-    time is spread by member count, and on an idle bench node that is most of the measured load."""
-    spawned = []
-    for index in range(count):
-        x = origin[0] + index * 12_000
-        for member in range(members):
-            spawned.append(bench.cluster.node(node, f"/trash-test-spawn?x={x}&y={origin[1] + member * 30}"
-                                                    f"&z={origin[2]}&builtBy=0&isStatic=true&blocks={blocks}"
-                                                    f"&spin={spin}", "POST"))
-    bench.record(f"skew-{node}", spawned)
-    return spawned
 
 
 # ---------------------------------------------------------------------------
@@ -662,232 +482,15 @@ def _attached(bench, client_id: int) -> str | None:
 # P1-CHR-04 - the cross-node transition corner-case matrix
 # ---------------------------------------------------------------------------
 
-def p1_chr_04(bench) -> None:
-    bench.start_cluster()
-    bench.start_client(CLIENT_ID)
-    bench.wait_spawned(CLIENT_ID)
-    bench.screenshot(CLIENT_ID, "01-spawned")
-    entity = bench._server_character(CLIENT_ID)
-    identity = _identity_of(bench, CLIENT_ID)
-    cells = {}
-
-    # Cell 1: logout and login while a handover of the character's partition is possible.
-    _skew(bench, "node-1", blocks=900, count=4, origin=(700_000.0, 0.0, 0.0))
-    bench.cluster.trigger("balance", unthrottled="true")
-    bench.apis[CLIENT_ID].close()
-    bench.cluster.trigger("split-sweep", wait=True)
-    cells["logout-during-balance"] = bench.standing_audits(bench.quiesce(), "logout during balancing")
-
-    # Cell 2: two rapid successive handovers of the same partition (re-adoption with tombstones).
-    for _ in range(2):
-        bench.cluster.trigger("balance", unthrottled="true")
-        time.sleep(5)
-    cells["two-rapid-handovers"] = bench.standing_audits(bench.quiesce(), "two rapid handovers")
-
-    # Cell 3: a node kill with a character in the world - recovery must not produce a second body.
-    bench.cluster.kill("node-2")
-    time.sleep(10)
-    cells["source-kill"] = bench.standing_audits(
-        bench.diag("entities"), "after a node kill with a character present")
-
-    bench.record("matrix", cells)
-    bench.check("every corner-case cell keeps the standing audits green", all(cells.values()), str(cells))
-    bench.exercised(cells=sorted(cells), characterEntityId=entity, identityId=identity)
-
 
 # ---------------------------------------------------------------------------
 # P1-BAL-01 - automatic balancing exists and converges
 # ---------------------------------------------------------------------------
 
-def p1_bal_01(bench) -> None:
-    bench.start_cluster()
-    # The client leg (TestPlan §2.1): a live player rides through the whole rebalance. The §7.5
-    # model deprioritizes client-bearing movers (the γ term) without forbidding them, and a
-    # zero-PCU character never helps an imbalance, so convergence must neither move the player
-    # pointlessly nor be blocked by them.
-    bench.start_client(CLIENT_ID)
-    bench.wait_spawned(CLIENT_ID)
-    bench.assert_move_probe(CLIENT_ID, "before-balancing")
-    bench.quiesce()
-    before = _all_partitions(bench)
-    bench.record("distribution-before", before)
-
-    # Skewed by construction: well-separated clusters of client-less, SPINNING grids, all created on
-    # node-1. The clusters are further apart than D + 2m, so each is its own partition and the balancer
-    # has granular work.
-    #
-    # T-0168 (Viktor 2026-09-17): the balancer plans by MEASURED sim load, not by partition count or
-    # PCU, so the bar is its own verdict and the fixture has to carry real load: a still grid's physics
-    # body sleeps and costs nothing (the old 1200-block static-looking fixture moved twice and then
-    # correctly planned nothing at 8/3 partitions). Spinning keeps each body active (the physics share
-    # is attributed per active body) and 15 members per cluster carry the member-count share of the
-    # node's remaining main-thread time; one spinning grid per partition was still dwarfed by the
-    # client's partition (bench 20260917-152037Z). Partition counts are recorded, not asserted.
-    pins_before = len(_gateway_lines(bench, r"Automatic balance migration pinned"))
-    _skew(bench, "node-1", blocks=8, count=8, origin=(400_000.0, 0.0, 0.0), spin=0.5, members=15)
-    skewed = wait_until(lambda: _all_partitions(bench) if
-                        sum(1 for node in _all_partitions(bench).values() if node == "node-1") >= 8 else None,
-                        120, "the skewed distribution to register")
-    bench.record("distribution-skewed", skewed)
-    counts_before = _counts(skewed)
-    bench.check("the fixture is skewed onto node-1", counts_before.get("node-1", 0) >= 8, str(counts_before))
-    fixture = set(skewed) - set(before)
-    samples = []
-
-    def settled():
-        status = bench.cluster.get("/balance/status")
-        owners = _all_partitions(bench)
-        samples.append({"t": round(time.time(), 1), "status": status, "counts": _counts(owners),
-                        "owners": {p: owners.get(p) for p in fixture}})
-        moved = len(_gateway_lines(bench, r"Automatic balance migration pinned")) > pins_before
-        quiet = (status.get("evaluated") and status.get("movesPlanned") == 0 and not status.get("pauseReason")
-                 and status.get("worstDeviation", 1e9) <= status.get("tolerance", 0))
-        in_flight = len(bench.cluster.get("/registry/handovers"))
-        # Settled = the verdict holds on two consecutive samples with nothing in flight.
-        ok = moved and quiet and in_flight == 0
-        samples[-1]["ok"] = bool(ok)
-        return samples[-1] if ok and len(samples) >= 2 and samples[-2].get("ok") else None
-
-    # The balancer's OWN cadence - no trigger. TestPlan §1.2: a scenario whose subject is the scheduler
-    # must let it fire by itself in at least one leg. Budget: one move per 60 s cooldown, up to four
-    # moves for eight equal movers, plus load-EMA settling.
-    try:
-        final_sample = wait_until(settled, 600, "the balancer to settle (deviation within tolerance, nothing planned)",
-                                  interval=15)
-        passed = True
-    except ClusterError:
-        final_sample, passed = (samples[-1] if samples else {}), False
-    final = final_sample.get("counts", _counts(_all_partitions(bench)))
-    status = final_sample.get("status", {})
-    bench.check("the balancer moved at least one partition on its own cadence",
-                len(_gateway_lines(bench, r"Automatic balance migration pinned")) > pins_before,
-                f"{pins_before} pins before the fixture")
-    bench.check("the balancer settles: worst deviation within tolerance and no moves planned", passed,
-                json.dumps(status))
-    bench.record("distribution-after", final)
-    bench.record("balance-trace", samples)
-
-    # No oscillation: no fixture partition returns to a node it already left.
-    bounced = []
-    for partition in fixture:
-        path = [sample["owners"].get(partition) for sample in samples if sample["owners"].get(partition)]
-        hops = [node for index, node in enumerate(path) if index == 0 or node != path[index - 1]]
-        if len(hops) != len(set(hops)):
-            bounced.append({partition: hops})
-    bench.check("no partition moves back to a node it left (no oscillation)", not bounced, str(bounced))
-    moves = samples
-
-    # The balancer honours its budget: never more than one handover in flight.
-    concurrent = len(bench.cluster.get("/registry/handovers"))
-    bench.check("at most one handover in flight at a time", concurrent <= 1, str(concurrent))
-
-    # The aggregate-shape leg: split-sweep first, then balance - the prerequisite chain end to end.
-    bench.cluster.trigger("split-sweep", wait=True)
-    bench.check("the split sweep keeps partitions granular for the balancer",
-                sum(_counts(_all_partitions(bench)).values()) >= 8, str(_counts(_all_partitions(bench))))
-
-    # The player rode through: same body, controls live, invariants clean after the rebalance.
-    bench.check("the client survives the rebalance", bench.living_character(CLIENT_ID) is not None,
-                str(_session(bench, CLIENT_ID)))
-    bench.assert_move_probe(CLIENT_ID, "after-balancing")
-    bench.standing_audits(bench.quiesce(), "after the rebalance")
-    bench.exercised(before=counts_before, after=final, steps=len(moves), clientId=CLIENT_ID,
-                    worstDeviation=status.get("worstDeviation"), tolerance=status.get("tolerance"))
-
 
 # ---------------------------------------------------------------------------
 # P1-BAL-RATIO - a single sim-ratio dip moves nothing, a lasting overload does (SE-1134)
 # ---------------------------------------------------------------------------
-
-def p1_bal_ratio(bench) -> None:
-    """SE-1134: live, one hitch sample of the node's simulationRatio (0.72-0.92) read as 1e6/ratio, over the 800k load
-    floor, and the gateway pinned a balance migration every 1.8 min. On a node with real but sub-floor load (worker-pool
-    time every frame through the test plugin, which the node charges to its partitions by member count) single
-    main-thread hitches must move nothing; a lasting overload (more worker time and a slow frame) must still migrate."""
-    bench.start_cluster()
-    # The fixture is far from every player; offline it would leave the nodes before the overload phase.
-    for node in ("node-1", "node-2"):
-        bench.record(f"offline-off-{node}", _put_config(bench, node, {"offline.enabled": "false"}))
-    # A connected client keeps the paced planner (the one with the floor) in charge; with none the idle-cluster plan runs.
-    bench.start_client(CLIENT_ID)
-    bench.wait_spawned(CLIENT_ID)
-    bench.quiesce()
-    # The P1-BAL-01 fixture with a battery the player owns: the game's trash collector removes the ownerless armor
-    # cubes P1-BAL-01 spawns within a minute.
-    owner = wait_until(lambda: _identity_of(bench, CLIENT_ID), 60, "the client's identity")
-    spawned = [bench.cluster.node("node-1", f"/trash-test-spawn?x={400_000 + index * 12_000}&y={member * 30}&z=0"
-                                            f"&npc=true&owner={owner}&blocks=27&spin=0.5", "POST")
-               for index in range(8) for member in range(15)]
-    bench.record("fixture", spawned)
-
-    def node1_partitions() -> int:
-        return len(bench.cluster.node("node-1", "/partitions").get("partitions", []))
-
-    wait_until(lambda: True if node1_partitions() >= 9 else None, 120, "node-1 to report the fixture's partitions")
-    pin = r"Automatic balance migration pinned: .*node-1->"
-
-    def node_sample() -> tuple[float, int]:
-        report = bench.cluster.node("node-1", "/partitions")
-        return float(report.get("simulationRatio", 1)), sum(int(p.get("simLoadUs", 0)) for p in report.get("partitions", []))
-
-    # Sub-floor load: 2 x 3 ms of worker time every frame, ~360k sim-us/s measured at a ratio of 1.
-    bench.cluster.node("node-1", "/test-worker-load?ms=3&items=2", "POST")
-    time.sleep(20)  # the node's 10 s load EMA
-    bench.record("baseline", {"status": bench.cluster.get("/balance/status"), "node1": node_sample()})
-    # Hitches: one 200 ms frame every 15 s for 150 s, the node's ratio sampled twice a second throughout.
-    pins_before = len(_gateway_lines(bench, pin))
-    samples = []
-    hitches = 0
-    started = time.time()
-    while time.time() - started < 150:
-        if time.time() - started >= hitches * 15:
-            bench.cluster.node("node-1", "/test-game-thread-hitch?ms=200", "POST")
-            hitches += 1
-        samples.append(node_sample())
-        time.sleep(0.5)
-    hitch_pins = _gateway_lines(bench, pin)[pins_before:]
-    ratios = [round(ratio, 2) for ratio, _ in samples]
-    low = sum(1 for ratio in ratios if ratio < 0.98)
-    measured = max(load for _, load in samples)
-    bench.record("hitch-phase", {"hitches": hitches, "ratioSamples": len(samples), "below098": low,
-                                 "min": min(ratios), "maxMeasured": measured, "pins": hitch_pins})
-    bench.check("the hitches dip node-1's simulationRatio under 0.98", low > 0, f"{low} of {len(samples)}, min {min(ratios)}")
-    bench.check("node-1 measures real load under the 800k floor", 100_000 <= measured < 800_000, f"max {measured} sim-us/s")
-    bench.check("single hitches move nothing off node-1", not hitch_pins, f"{len(hitch_pins)} pin(s): {hitch_pins[:3]}")
-
-    # A lasting overload: 4 x 12 ms of worker time and a 10 ms main-thread sleep every frame, ~2.9M sim-us/s measured
-    # at a ratio of about 0.7, until the node sheds load.
-    pins_before = len(_gateway_lines(bench, pin))
-    overloaded = time.time()
-    bench.cluster.node("node-1", "/test-worker-load?ms=12&items=4", "POST")
-    bench.cluster.node("node-1", "/test-game-thread-load?ms=10", "POST")
-    trace = []
-
-    def migrated():
-        trace.append({"t": round(time.time() - overloaded, 1), "status": bench.cluster.get("/balance/status"),
-                      "node1": node_sample()})
-        return (_gateway_lines(bench, pin)[pins_before:] or [None])[0]
-
-    try:
-        first = wait_until(migrated, 180, "a balance migration off the overloaded node-1", interval=5)
-    except ClusterError:
-        first = None
-    seconds = round(time.time() - overloaded, 1)
-    loaded = node_sample()
-    # The planner's own input, for an offline --balance-replay node-1=... node-2=...
-    bench.record("overload-reports", {node: bench.cluster.node(node, "/partitions") for node in ("node-1", "node-2")})
-    bench.record("overload-trace", trace)
-    reported = {node: len(bench.cluster.node(node, "/partitions").get("partitions", [])) for node in ("node-1", "node-2")}
-    bench.check("the fixture's partitions outlast the phases", sum(reported.values()) >= 10, str(reported))
-    bench.cluster.node("node-1", "/test-game-thread-load?ms=0", "POST")
-    bench.cluster.node("node-1", "/test-worker-load?ms=0&items=0", "POST")
-    bench.record("overload-phase", {"node1": loaded, "firstPin": first, "seconds": seconds})
-    bench.check("a lasting overload still migrates off node-1", first is not None, f"after {seconds} s: {first}")
-    bench.exercised(hitches=hitches, below098=low, hitchPins=len(hitch_pins), overloadPinSeconds=seconds)
-
-
-def _gateway_lines(bench, pattern: str) -> list[str]:
-    return _lines(bench, "gateway", pattern)
 
 
 def _counts(owners: dict[int, str]) -> dict[str, int]:
@@ -1079,77 +682,6 @@ def p2_chr_03(bench) -> None:
 # P2-CHR-HELMET - the helmet a player toggles right after a handover (SE-1976)
 # ---------------------------------------------------------------------------
 
-def p2_chr_helmet(bench) -> None:
-    """The live Octahedron death loop of SE-1976: the target node's settle put the registry's helmet back on
-    the server's copy only, so a toggle the player made just after a handover left the server and the client
-    inverted for the life of the body (closed on screen, open on the server, LowPressure in vacuum). The bench
-    world is creative, so it asserts the server's copy instead of waiting for the damage: after each press of
-    the helmet key it must read what the client was asked to show."""
-    bench.start_cluster()
-    bench.start_client(CLIENT_ID)
-    bench.wait_spawned(CLIENT_ID)
-    api = bench.apis[CLIENT_ID]
-    if not bench.ensure_gameplay_focus(CLIENT_ID):
-        bench.check("a screen held focus, so the helmet key could not be sent", False, bench.focus(CLIENT_ID))
-        return
-    entity = bench._server_character(CLIENT_ID)
-    regulars = [node.node_id for node in bench.cluster.config.nodes if node.role != "WA"]
-
-    def helmet(node: str) -> bool | None:
-        row = bench.cluster.node(node, f"/helmet-test-state?client={CLIENT_ID}")
-        return row["helmet"] if row.get("present") else None
-
-    bench.quiesce(timeout=120)
-    places = bench.entity_owner(bench.diag("entities"), entity)
-    bench.check("exactly one copy of the character before the handover", len(places) == 1, str(places))
-    if len(places) != 1:
-        return
-    source, partition = places[0]
-    target = next(node for node in regulars if node != source)
-    # Past the spawn's own settle window, so the only settle left to run is the target's.
-    wait_until(lambda: helmet(source) is not None, 30, "the server's helmet on the source")
-    time.sleep(SETTLE_SECONDS)
-    start = helmet(source)
-    bench.record("start", {"source": source, "target": target, "partition": partition, "helmet": start})
-
-    toggled = back = None
-    pressed = float("nan")
-    bench.cluster.post("/automatic/pause")
-    try:
-        bench._wait_at_rest(entity)
-        _force_handover(bench, source, target, partition, client=CLIENT_ID)
-        handed_over = time.time()
-        api.key("J")
-        pressed = time.time() - handed_over
-        wait_until(lambda: target if _node_of_entity(bench, entity) == target else None,
-                   120, f"the character to arrive on {target}")
-        # The target settles a new body until it has read back the record for 3 s, 10 s at most.
-        time.sleep(SETTLE_SECONDS)
-        toggled = helmet(target)
-        api.key("J")
-        # Wait for the press itself: the server's copy moves off what it read. In sync that is the start
-        # value again; inverted (the server already at the start value) it is the other one.
-        try:
-            back = wait_until(lambda: helmet(target) if helmet(target) != toggled else None, 10,
-                              "the second press to reach the server")
-        except ClusterError:
-            back = helmet(target)
-    except ClusterError as error:
-        back = None
-        bench.record("error", str(error))
-    finally:
-        try:
-            bench.cluster.post("/automatic/resume")
-        except ClusterError:
-            pass
-    bench.record("helmet", {"start": start, "afterFirstPress": toggled, "afterSecondPress": back,
-                            "pressedSecondsAfterHandover": round(pressed, 2)})
-    bench.check(f"the first press, {pressed:.1f} s after the handover, held on the server through the target's "
-                "settle", toggled == (not start), f"{start} -> {toggled}")
-    bench.check("the second press brings the server's helmet back with the client's", back == start,
-                f"{toggled} -> {back}")
-    bench.exercised(source=source, target=target, pressedSecondsAfterHandover=round(pressed, 2))
-
 
 # ---------------------------------------------------------------------------
 # P3-CLU-01 - three-node coverage: every ordered node pair completes a handover
@@ -1296,121 +828,6 @@ p3_clu_01.regular_nodes = 3
 # ---------------------------------------------------------------------------
 # P3-CLU-02 - bidirectional player handover: three forced round trips A->B->A
 # ---------------------------------------------------------------------------
-
-def _semantic_diff(bench, before: Path, after: Path, entity_id: int) -> dict:
-    completed = subprocess.run(
-        ["dotnet", str(bench.cluster.config.world_tool), "semantic-diff",
-         str(before), str(after), str(entity_id)],
-        capture_output=True, text=True, timeout=300)
-    try:
-        return json.loads(completed.stdout)
-    except json.JSONDecodeError:
-        return {"equal": False, "error": (completed.stderr or completed.stdout)[:400]}
-
-
-def p3_clu_02(bench) -> None:
-    """The same client crosses A->B and back three times: same body, identical semantic OB, suit
-    settings and toolbar intact, controls live after every crossing, and no latency creep."""
-    bench.start_cluster()
-    api = bench.start_client(CLIENT_ID)
-    bench.wait_spawned(CLIENT_ID)
-    bench.screenshot(CLIENT_ID, "01-spawned")
-    entity = bench._server_character(CLIENT_ID)
-    identity = _identity_of(bench, CLIENT_ID)
-    settings_start = _settings(bench, identity)
-    bench.record("settings-start", settings_start)
-    try:
-        toolbar_start = api.get_toolbar()
-    except Exception as error:  # noqa: BLE001 - an endpoint gap is a finding, not a crash
-        toolbar_start = {"error": str(error)}
-    bench.record("toolbar-start", toolbar_start)
-    bench.assert_move_probe(CLIENT_ID, "before-round-trips")
-    bench.quiesce()
-
-    bench.cluster.post("/automatic/pause")
-    crossings = []
-    try:
-        for trip in (1, 2, 3):
-            for leg in ("out", "back"):
-                places = bench.entity_owner(bench.diag("entities"), entity)
-                bench.check(f"trip {trip} {leg}: exactly one copy of the character before the crossing",
-                            len(places) == 1, str(places))
-                if len(places) != 1:
-                    return
-                source, partition = places[0]
-                target = next(node.node_id for node in bench.cluster.config.nodes
-                              if node.role != "WA" and node.node_id != source)
-                # The semantic diff tolerates 1 m of position drift, so the exports bracket the
-                # crossing tightly: settle the character first, probe only after the diff.
-                bench._wait_at_rest(entity)
-                before_xml = bench.dir / f"trip{trip}-{leg}-before.xml"
-                before_xml.write_text(str(bench.cluster.node(source, "/export", timeout=300)))
-                _force_handover(bench, source, target, partition, client=CLIENT_ID)
-
-                def arrived():
-                    try:
-                        current = _node_of_entity(bench, entity)
-                    except ClusterError:
-                        return None
-                    return current if current == target else None
-
-                wait_until(arrived, 300, f"the character to arrive on {target}")
-                bench.quiesce(timeout=120)
-                after_xml = bench.dir / f"trip{trip}-{leg}-after.xml"
-                after_xml.write_text(str(bench.cluster.node(target, "/export", timeout=300)))
-
-                verdict = _semantic_diff(bench, before_xml, after_xml, entity)
-                bench.record(f"semantic-diff-trip{trip}-{leg}", verdict)
-                bench.check(f"trip {trip} {leg}: the character OB is semantically identical",
-                            verdict.get("equal") is True, json.dumps(verdict)[:300])
-                bench.check(f"trip {trip} {leg}: the character keeps its EntityId",
-                            bench._server_character(CLIENT_ID) == entity,
-                            f"{entity} -> {bench._server_character(CLIENT_ID)}")
-                places = bench.entity_owner(bench.diag("entities"), entity)
-                bench.check(f"trip {trip} {leg}: no residual copy on the source",
-                            len(places) == 1 and places[0][0] == target, str(places))
-                bench.standing_audits(bench.diag("entities"), f"trip {trip} {leg}")
-                settings_now = _settings(bench, identity)
-                bench.check(f"trip {trip} {leg}: suit settings intact",
-                            _comparable(settings_now) == _comparable(settings_start),
-                            f"{settings_start} -> {settings_now}")
-                bench.assert_move_probe(CLIENT_ID, f"trip{trip}-{leg}")
-
-                record = next((row for row in reversed(bench.cluster.get("/registry/handovers/history"))
-                               if row["SourceNode"] == source and row["TargetNode"] == target
-                               and int(row["Partition"]) == partition), None)
-                released_ms = None if record is None else next(
-                    (stamp["AtMs"] for stamp in record["States"] if stamp["State"] == "released"), None)
-                crossings.append({"trip": trip, "leg": leg, "source": source, "target": target,
-                                  "partition": partition, "releasedMs": released_ms})
-    finally:
-        try:
-            bench.cluster.post("/automatic/resume")
-        except ClusterError:
-            pass
-
-    bench.record("crossings", crossings)
-    bench.check("every crossing left a released transfer in the history",
-                all(crossing["releasedMs"] is not None for crossing in crossings), str(crossings))
-    latencies = [crossing["releasedMs"] for crossing in crossings if crossing["releasedMs"] is not None]
-    if len(latencies) >= 4:
-        first = latencies[:len(latencies) // 2]
-        last = latencies[len(latencies) - len(first):]
-        # Generous by design: the box runs lanes back to back, so "no upward trend" means the last
-        # crossings are not a multiple of the first ones, not that every sample descends.
-        bench.check("crossing latency shows no upward trend",
-                    sum(last) / len(last) <= 2 * sum(first) / len(first) + 1000, str(latencies))
-
-    try:
-        toolbar_end = api.get_toolbar()
-    except Exception as error:  # noqa: BLE001
-        toolbar_end = {"error": str(error)}
-    bench.record("toolbar-end", toolbar_end)
-    bench.check("the toolbar fixture is identical after the round trips",
-                toolbar_end == toolbar_start, f"{toolbar_start} -> {toolbar_end}")
-    bench.screenshot(CLIENT_ID, "02-after-round-trips")
-    bench.exercised(characterEntityId=entity, identityId=identity, roundTrips=3,
-                    crossings=len(crossings))
 
 
 # ---------------------------------------------------------------------------
@@ -1621,7 +1038,6 @@ def p3_sun_01(bench) -> None:
                     intervalMinutes=interval)
 
 
-
 # ---------------------------------------------------------------------------
 # P3-SUN-DRAG - SE-1596: a dragged Alt-F10 slider lands where the admin let go
 # ---------------------------------------------------------------------------
@@ -1714,21 +1130,13 @@ def p3_sun_drag(bench) -> None:
 SCENARIOS = {
     "P1-INF-01": (p1_inf_01, "diag endpoint self-test", "3"),
     "P1-INF-02": (p1_inf_02, "trigger endpoints self-test", "3"),
-    "P1-MEM-05": (p1_mem_05, "split sweep, including the no-movement case", "2"),
     "P1-CHR-01": (p1_chr_01, "login/reconnect never duplicates a character", "3"),
-    "P1-CHR-02": (p1_chr_02, "on-foot cross-node handover: no dup, settings intact, controls live", "3"),
     "P1-CHR-03": (p1_chr_03, "control-liveness fallback", "4"),
     "P1-CHR-SILENT": (p1_chr_silent, "SE-2836: a client controlling nothing is reconnected", "4"),
     "P1-CHR-SILENT-BOT": (p1_chr_silent_bot, "SE-2836: the client-silent check skips the NPC bots", "4"),
-    "P1-CHR-04": (p1_chr_04, "cross-node transition corner-case matrix", "3/4"),
-    "P1-BAL-01": (p1_bal_01, "automatic balancing exists and converges", "3"),
-    "P1-BAL-RATIO": (p1_bal_ratio, "a single sim-ratio dip moves nothing, a lasting overload does", "3"),
     "P2-CHR-01": (p2_chr_01, "Character Registry uniqueness under chaos", "4"),
     "P2-CHR-02": (p2_chr_02, "teleport & spawn-elsewhere direction", "3"),
     "P2-CHR-03": (p2_chr_03, "spawn defaults", "3"),
-    "P2-CHR-HELMET": (p2_chr_helmet, "a helmet toggled right after a handover stays in sync (SE-1976)", "3"),
-    "P3-CLU-01": (p3_clu_01, "three-node coverage: every ordered pair completes a handover", "3"),
-    "P3-CLU-02": (p3_clu_02, "bidirectional player handover: three A->B->A round trips", "3"),
     "P3-SUN-01": (p3_sun_01, "admin time-of-day: WA offset, one client step, rejection, restart", "4"),
     "P3-SUN-DRAG": (p3_sun_drag, "a dragged admin time-of-day slider lands on its last value (SE-1596)", "4"),
 }
