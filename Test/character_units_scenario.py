@@ -416,11 +416,15 @@ def unload_during_report(run: Run, here: str, label: str) -> str:
         )
     finally:
         bench.cluster.node(here, "/unit-fault?parkDelayMs=0", "POST")
+    return wait_unloaded(bench, run.grid, here, number)
+
+
+def wait_unloaded(bench, unit: int, owner: str, number: int) -> str:
     # Placement can reload in the same heartbeat. The request counter alone also counts refused unloads.
     return _wait_line(
         bench,
         "gateway",
-        rf"Unit {run.grid}: offline at epoch \d+ from save stamp \d+ \(unload {number} from {here}\)",
+        rf"Unit {unit}: offline at epoch \d+ from save stamp \d+ \(unload {number} from {owner}\)",
         60,
     )
 
@@ -876,13 +880,13 @@ def case_parked(run: Run) -> None:
         60,
         "the Gateway ends the session",
     )
-    run.bench.cluster.post(f"/registry/units/unload?unit={base}")
-    unloaded = _poll(lambda: unit_row(run.bench, base).get("Offline") is True, 60)
+    number = run.bench.cluster.post(f"/registry/units/unload?unit={base}")["unload"]
+    unloaded = wait_unloaded(run.bench, base, here, number)
     run.snapshot("parked-away")
     run.check(
         "parked: the base unloaded with its player logged off 20 m away",
         bool(unloaded),
-        json.dumps(unit_row(run.bench, base))[:300],
+        unloaded,
     )
     run.check(
         "parked: the row keeps the body alone on its node",
