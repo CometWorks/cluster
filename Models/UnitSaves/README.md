@@ -17,7 +17,8 @@ host's disk is covered by no model here. A unit here is one fixed thing: merges 
 too. The final pass waits for a regroup on its way and saves the adopted entities with the unit;
 the rig `Test/unit_final_scenario.py` (P2-UNIT-FINAL) checks both, and the self-test section
 `unit-save-import-regroup` checks that the import of host copies follows a merge and a split
-after the backup.
+after the backup. The unit index the hosts keep for a rebuild of a lost Registry is outside the model
+as well: `unit-index-rebuild` and the rig `Test/unit_rebuild_scenario.py` (P2-UNIT-REBUILD) cover it.
 
 ## Properties
 
@@ -25,6 +26,7 @@ after the backup.
 | --- | --- |
 | `NoAckedLoss` | Every version the owner was told is saved is still in the Registry, after any crash. Otherwise the owner believes a save the Registry lost, and does not save the unit again until it changes |
 | `CleanStopLosesNothing` | After a clean stop, `registry.db` and the shutdown manifest hold the state the unit stopped in |
+| `FencedWrites` | A save written by a lost owner is never newer than the state the current owner resumed from. The lost owner may still run (a cut region, a node declared dead that is not), and its late save (`StaleReceive`) must not replace the save of the timeline that went on. The partition models had this as SaveCatalog's `FencedWrites` |
 | `StopCompletes` | A stop that began completes (`FairSpec`), also when a grant out of the owner lost its target meanwhile |
 
 ## Configurations
@@ -36,6 +38,7 @@ after the backup.
 | `AckBeforeCommit.cfg` | violates `NoAckedLoss` | The code before SE-2942: a periodic save (`durable=0`, SE-2893) was answered at once and committed by the next persist. A crash in between loses an answered save |
 | `NoFinalSaves.cfg` | violates `CleanStopLosesNothing` | A clean stop that ignores units completes with the unit's last periodic save, older than its state |
 | `SimulateAfterFinal.cfg` | violates `CleanStopLosesNothing` | An owner that keeps simulating after its final save: the stop keeps a state older than the one the unit ended in |
+| `Unfenced.cfg` | violates `FencedWrites` | A Registry that keeps any newer stamp: the lost owner's late save replaces the save the new owner resumed from |
 | `GrantLost.cfg` | pass | The code (SE-2943): two grants out of the stopping owner lose their target; the owner sends its final state again at each new epoch |
 | `GrantLostStuck.cfg` | violates `StopCompletes` | The code before SE-2943: a final save once answered is not sent again, and the stop waits for a save at the new epoch forever |
 
@@ -52,6 +55,7 @@ after the backup.
 | `waiting`, `Flush` with `Answer` | `CommitUnitSave` in `ClusterRegistry/UnitSaveDurability.cs`: the group commit, once per `CLUSTER_UNIT_SAVE_COMMIT_MS` |
 | `RegistryCrash` | A Gateway restart on `registry.db` |
 | `TakeOver` (`NodeLoss`, `Expire`) | `ReconcileUnits` and `ReassignTarget`; the new owner's `Saved` is null at its epoch (`believed = 0`) |
+| `epoch`, `StaleReceive` with `Fenced` | `SaveUnit` refuses a node with `UnitNodeLost` (unregistered, another process epoch, Dead or Empty) and any node that is neither the row's `Owner` nor its `Previous`; self-test `unit-save-fenced` |
 | `memFinal` | `UnitSave.Received` later than `ShutdownStarted`, at the row's epoch (`UnitStopsClean`) |
 | `Complete` guard | `ShutdownDirtyState` lists `unit:N` (`UnitShutdownDirty`); the node reports Empty only after `GhostGrids.FinalSavesWritten`, and the Registry refuses it until the save at the row's epoch is in (`UnitsHoldingEmpty`) |
 | `manifest` | `ShutdownMarker.Units` (`UnitManifest`), checked at start by `UnitsMatchManifest` in `IsWarmShutdown` |
@@ -85,5 +89,5 @@ Models/check.sh UnitSaves            # the CI runs
 Models/check.sh UnitSaves --all      # with ValidatedLarge
 ```
 
-`Validated.cfg` reaches 7,830 distinct states, `ValidatedLarge.cfg` 94,910 (fewer since SE-2943: one
-save per unit at a time), `GrantLost.cfg` 2,664.
+`Validated.cfg` reaches 63,425 distinct states, `ValidatedLarge.cfg` 1,840,694 (6 s), `GrantLost.cfg`
+9,793 (fewer than with the fence alone since SE-2943: one save per unit at a time).
