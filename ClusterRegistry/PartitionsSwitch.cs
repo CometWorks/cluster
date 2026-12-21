@@ -3,18 +3,19 @@ using System.Globalization;
 namespace ClusterRegistry;
 
 /// <summary>
-/// SE-2943: <c>partitions.enabled</c> false runs the world on units alone (Docs/GhostGrids.md, "Units only"). The
-/// Registry then refuses every partition claim, id allocation, save registration, handover and offline partition, with
-/// an error line that starts with <c>PARTITIONS OFF</c>; the invariant audit reports a partition row or a node that
-/// reports a partition with members as a <c>partitions-off</c> finding; and the Gateway runs its unit loop instead of
-/// the partition balancer (DirectGateway.UnitControl.cs). On (the default) changes nothing. SE-2946 deletes the
-/// partition code and this switch.
+/// SE-2946: the cluster runs on units alone (Docs/GhostGrids.md, "Units only"); the <c>partitions.enabled</c> switch of
+/// SE-2943 is gone. Every partition step a node before SE-2946 might still ask for is refused with an error line that
+/// starts with <c>PARTITIONS OFF</c>, and the invariant audit reports a partition row or a node that reports a
+/// partition with members as a <c>partitions-off</c> finding. Such nodes read the switch from the handover config,
+/// which always answers it false.
 /// </summary>
 internal sealed partial class GatewayRegistry
 {
+    // wire: nodes before SE-2946 read this; they run units only while it is false.
     internal const string PartitionsEnabledKey = "partitions.enabled";
 
-    /// <summary>The switch as the handover config has it; a key that is not set or not a boolean is on. Caller holds _lock.</summary>
+    /// <summary>Interim, until the partition code it guards is deleted: the stored switch, on unless set false. Caller
+    /// holds _lock.</summary>
     private bool PartitionsOn =>
         !(
             _state.HandoverConfig.TryGetValue(PartitionsEnabledKey, out string? value)
@@ -22,20 +23,9 @@ internal sealed partial class GatewayRegistry
             && !on
         );
 
-    internal bool PartitionsEnabled()
-    {
-        lock (_lock)
-            return PartitionsOn;
-    }
-
-    /// <summary>
-    /// What a node still owns, for the rotation and node control lines: its partitions, or with the switch off its
-    /// units. Caller holds _lock.
-    /// </summary>
+    /// <summary>What a node still owns, for the rotation and node control lines: its units. Caller holds _lock.</summary>
     private string OwnedText(string node)
     {
-        if (PartitionsOn)
-            return $"{OwnedPartitions(node)} partition(s)";
         long epoch = _state.Nodes.TryGetValue(node, out NodeRegistration? row) ? row.Epoch : -1;
         int units = _state.Units.Values.Count(x =>
             !x.Offline && x.Owner.Node == node && x.Owner.Epoch == epoch
@@ -65,9 +55,7 @@ internal sealed partial class GatewayRegistry
         if (PartitionsOn)
             return;
         PartitionsOffError("refused " + what);
-        throw new RegistryConflictException(
-            $"partitions are off ({PartitionsEnabledKey}=false): {what} refused"
-        );
+        throw new RegistryConflictException($"partitions are gone (SE-2946): {what} refused");
     }
 
     /// <summary>A heartbeat with the switch off: each partition a node reports with members is an error line, once per
@@ -102,7 +90,7 @@ internal sealed partial class GatewayRegistry
             TimeSpan.Zero,
             now,
             partition =>
-                $"{PartitionsEnabledKey} is false but partition {partition} has "
+                $"partition {partition} exists in a units-only cluster: it has "
                 + (
                     _state.Partitions.TryGetValue(partition, out PartitionOwnership? row)
                         ? $"a row (owner {row.Node ?? "none"}, generation {row.Generation.ToString(CultureInfo.InvariantCulture)})"

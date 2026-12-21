@@ -1,8 +1,7 @@
 namespace ClusterRegistry;
 
 /// <summary>
-/// SE-2943: the control plane on units. The switch (partitions.enabled false refuses and reports every partition
-/// operation), the reassignment of a lost owner's units by region, save copy and host, no unit move across a link-loss
+/// SE-2943: the control plane on units. The reassignment of a lost owner's units by region, save copy and host, no unit move across a link-loss
 /// window, the drain of a retiring node's units to its receiver, and the region tier on character rows.
 /// </summary>
 internal static partial class SelfTest
@@ -29,86 +28,6 @@ internal static partial class SelfTest
             return null!;
         }
         throw new InvalidOperationException("unit control: " + what + " was not refused");
-    }
-
-    /// <summary>The switch: off, every partition operation is refused with a PARTITIONS OFF error and counted, a node that
-    /// reports a partition with members is an invariant audit finding; on, a claim goes through.</summary>
-    private static void TestUnitControlSwitch()
-    {
-        using var bed = new UnitBed();
-        GatewayRegistry registry = bed.Registry;
-        NodeRegistration one = bed.Nodes["one"],
-            two = bed.Nodes["two"];
-        UnitControlAssert(registry.PartitionsEnabled(), "on by default");
-        registry.SetHandoverConfig(
-            new Dictionary<string, string?> { [GatewayRegistry.PartitionsEnabledKey] = "false" }
-        );
-        UnitControlAssert(!registry.PartitionsEnabled(), "off once set false");
-        TextWriter errors = Console.Error;
-        var captured = new StringWriter();
-        Console.SetError(captured);
-        try
-        {
-            Refused(() => registry.ClaimPartition(901, one.Node, one.Epoch, null), "a claim");
-            Refused(
-                () => registry.AllocatePartitionIds(one.Node, one.Epoch, 2),
-                "an id allocation"
-            );
-            Refused(
-                () => registry.Begin("h-901", 901, one.Node, one.Epoch, 1, two.Node, two.Epoch),
-                "a handover"
-            );
-            Refused(
-                () =>
-                    registry.RegisterSave(
-                        "save-901",
-                        one.Node,
-                        one.Epoch,
-                        1,
-                        [901],
-                        "loc",
-                        DateTimeOffset.UnixEpoch
-                    ),
-                "a save"
-            );
-            UnitControlAssert(
-                registry.ClaimRecoveries(one.Node, one.Epoch, [901]).Length == 0,
-                "recovery claims answer nothing (no 409: that fences the node)"
-            );
-            // A node that reports a partition anyway: an error line and, from the next sweep on, an audit finding.
-            registry.Heartbeat(one.Node, one.Epoch, [new PartitionVersion(902, 1, 5)]);
-            registry.ExpireLeases();
-            bed.Pass(TimeSpan.FromSeconds(1));
-            registry.Heartbeat(one.Node, one.Epoch, [new PartitionVersion(902, 1, 5)]);
-            registry.ExpireLeases();
-        }
-        finally
-        {
-            Console.SetError(errors);
-        }
-        string log = captured.ToString();
-        UnitControlAssert(
-            log.Split('\n').Count(x => x.StartsWith("PARTITIONS OFF:", StringComparison.Ordinal))
-                == 6,
-            "an error line for each refusal, the claims asked for and the report: " + log
-        );
-        UnitControlAssert(registry.PartitionsOffErrors == 6, "six errors counted");
-        UnitControlAssert(
-            registry
-                .InvariantAudit()
-                .Active.Any(x => x.Kind == "partitions-off" && x.Partition == 902),
-            "the reported partition is a partitions-off finding"
-        );
-        // Units go on as before.
-        UnitControlAssert(
-            SaveOf(registry, TestUnit, one, 100),
-            "a unit save is kept with partitions off"
-        );
-        registry.SetHandoverConfig(
-            new Dictionary<string, string?> { [GatewayRegistry.PartitionsEnabledKey] = "true" }
-        );
-        registry.ClaimPartition(903, two.Node, two.Epoch, null);
-        UnitControlAssert(registry.PartitionsOffErrors == 6, "on again: a claim is no error");
     }
 
     /// <summary>A lost owner's unit goes back to the owner before its last flip whatever its region (it may hold the

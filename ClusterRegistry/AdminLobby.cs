@@ -954,11 +954,6 @@ internal sealed partial class DirectGateway
                 seen.Add(part.Id);
             }
         }
-        foreach (var row in _registry.OfflineGeometry())
-        {
-            spheres.Add(new(row.X, row.Y, row.Z, row.Radius));
-            seen.Add(row.Partition);
-        }
         // lobbyUnit=v1: a unit's grids are in no partition, so every unit counts on its own.
         if (_registry.UnitObstacles() is not { } units)
             return null;
@@ -1059,16 +1054,13 @@ internal sealed partial class DirectGateway
         }
     }
 
-    /// <summary>Lobby mode: a dedicated lobby partition or unit found offline (a cluster stop, a refused rotation) is
+    /// <summary>Lobby mode: a dedicated lobby unit found offline (a cluster stop, a refused rotation) is
     /// loaded again, a unit on the node its lobby pin names.</summary>
     internal void KeepLobbyAwake()
     {
         var registry = _registry!;
         if (registry.ShuttingDown)
             return;
-        ulong lobby = registry.LobbyPartition();
-        if (lobby != 0 && registry.IsOffline(lobby))
-            registry.RequestOfflineLoad(lobby, null, "lobby");
         long unit = registry.LobbyUnit();
         if (
             unit == 0

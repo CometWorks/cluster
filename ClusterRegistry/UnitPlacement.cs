@@ -85,10 +85,10 @@ internal sealed partial class DirectGateway
                 served.Contains(node) && !retiring.Contains(node) && _spreadLoad.ContainsKey(node)
             ),
         ];
-        double budget = OfflineConfig("unit.nodeLoadUs", 600000);
-        double moveCost = OfflineConfig("unit.moveCostUs", 150000);
-        double horizon = OfflineConfig("unit.moveHorizonSeconds", 120);
-        double otherHost = OfflineConfig("unit.moveCostOtherHost", 4);
+        double budget = HandoverSetting("unit.nodeLoadUs", 600000);
+        double moveCost = HandoverSetting("unit.moveCostUs", 150000);
+        double horizon = HandoverSetting("unit.moveHorizonSeconds", 120);
+        double otherHost = HandoverSetting("unit.moveCostOtherHost", 4);
         bool SameHost(string a, string b) =>
             hosts.TryGetValue(a, out string? x)
             && x != ""
@@ -114,8 +114,8 @@ internal sealed partial class DirectGateway
                 ),
             (owner, player) => owner != player && Factor(owner, player) < double.PositiveInfinity,
             node => _spreadLoad.GetValueOrDefault(node) > budget,
-            OfflineConfig("unit.nearMeters", 500),
-            OfflineConfig("unit.nearSeconds", 10)
+            HandoverSetting("unit.nearMeters", 500),
+            HandoverSetting("unit.nearSeconds", 10)
         );
     }
 
@@ -144,33 +144,36 @@ internal sealed partial class DirectGateway
             .ThenBy(node => node, StringComparer.Ordinal)
             .FirstOrDefault();
 
-    // A boolean key ("true"/"false", ClusterConfig's defaults); OfflineConfig reads numbers only.
+    // SE-2946: on unless the key says "false". With partitions gone nothing else places a unit, so a missing key is on;
+    // HandoverSetting reads numbers only.
     private bool UnitPlacementOn =>
         _registry != null
-        && _registry.HandoverConfig().Values.TryGetValue("unit.placement", out string? value)
-        && bool.TryParse(value, out bool on)
-        && on;
+        && !(
+            _registry.HandoverConfig().Values.TryGetValue("unit.placement", out string? value)
+            && bool.TryParse(value, out bool on)
+            && !on
+        );
 
     private void PlaceUnits((ServedNode Node, PartitionReport Report)[] reports)
     {
         GatewayRegistry? registry = _registry;
         if (registry == null || reports.Length == 0 || !UnitPlacementOn)
             return;
-        double wake = OfflineConfig("unit.wakeMeters", 3000);
-        TimeSpan idle = TimeSpan.FromSeconds(OfflineConfig("unit.idleSeconds", 120));
+        double wake = HandoverSetting("unit.wakeMeters", 3000);
+        TimeSpan idle = TimeSpan.FromSeconds(HandoverSetting("unit.idleSeconds", 120));
         DateTime now = DateTime.UtcNow;
         var served = reports.Select(x => x.Node.Node).ToHashSet();
         // SE-2899: a player passing by fast (a trade lane) wakes no unit and pulls none to its node until it slows down.
         // SE-2913: fast for placement is unit.fastMps (500 m/s), not the partitions' fast.enterMps: a ship flying at
         // 360 m/s past a station still pulls the units it may hit.
-        double fastMps = OfflineConfig("unit.fastMps", 500);
+        double fastMps = HandoverSetting("unit.fastMps", 500);
         List<PlayerPlace> players = PlayersOf(registry.CharacterPlaces(), served, fastMps);
         // SE-2913: grants and loads are paced. A rotation once moved a player's partition and placement granted all 214
         // units around it to the new node in one pass: their 214 shadow streams and flips starved both nodes' thread
         // pools, the old node missed its lease and held its simulation, and the player saw the world freeze. Now each
         // node has at most unit.maxPendingMoves grants in flight and takes as many loads per pass, the units nearest
         // to a player first. No unit goes to a retiring node; an idle unit of one unloads at once.
-        int cap = Math.Max(1, (int)OfflineConfig("unit.maxPendingMoves", 8));
+        int cap = Math.Max(1, (int)HandoverSetting("unit.maxPendingMoves", 8));
         var retiring = registry.RetiringNodes().ToHashSet();
         UnitRow[] rows = registry.Units();
         var pending = rows.Where(row => row.Grant != null)
@@ -196,8 +199,8 @@ internal sealed partial class DirectGateway
             pacer,
             now
         );
-        double join = OfflineConfig("unit.restJoinMeters", 1);
-        int pullMax = (int)OfflineConfig("unit.restPullMax", 10);
+        double join = HandoverSetting("unit.restJoinMeters", 1);
+        int pullMax = (int)HandoverSetting("unit.restPullMax", 10);
         List<UnitRestPlacement.Body> offline =
         [
             .. rows.Select(UnitRestPlacement.OfflineBody).OfType<UnitRestPlacement.Body>(),
@@ -376,7 +379,7 @@ internal sealed partial class DirectGateway
             rows.Where(row => !row.Offline && served.Contains(row.Owner.Node))
                 .Select(row => UnitRestPlacement.PlacedBody(row, registry.UnitPlaceOf(row.Unit)))
                 .OfType<UnitRestPlacement.Body>(),
-            OfflineConfig("unit.restJoinMeters", 1)
+            HandoverSetting("unit.restJoinMeters", 1)
         );
         HashSet<long> bound = [];
         // A pair on one node that the unit pass has not merged within UnitRestMergeWait (a regroup refused, say) is
@@ -517,7 +520,7 @@ internal sealed partial class DirectGateway
         {
             if (!_unitFarSince.TryGetValue(row.Unit, out DateTime far))
                 _unitFarSince[row.Unit] = far = now;
-            if (now - far < TimeSpan.FromSeconds(OfflineConfig("unit.spreadSeconds", 60)))
+            if (now - far < TimeSpan.FromSeconds(HandoverSetting("unit.spreadSeconds", 60)))
                 return null;
         }
         else
@@ -741,7 +744,7 @@ internal sealed partial class DirectGateway
     /// </summary>
     internal DateTime SummonUnit(long unit, string node)
     {
-        DateTime until = DateTime.UtcNow.AddSeconds(OfflineConfig("unit.summonSeconds", 90));
+        DateTime until = DateTime.UtcNow.AddSeconds(HandoverSetting("unit.summonSeconds", 90));
         _unitSummons[unit] = (node, until);
         Console.WriteLine($"Unit placement: unit {unit} summoned to {node} for a respawn");
         return until;

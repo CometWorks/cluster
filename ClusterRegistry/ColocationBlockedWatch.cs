@@ -23,11 +23,6 @@ internal sealed class ColocationBlockedWatch(
     TimeSpan retryEvery
 )
 {
-    internal TimeSpan AlarmAfter => alarmAfter;
-
-    /// <summary>Zero turns the faster retry off.</summary>
-    internal TimeSpan RetryEvery => retryEvery;
-
     private static readonly TimeSpan AlarmRepeat = TimeSpan.FromHours(1);
 
     /// <summary>A released member leaves the incident set for the passes that retry it; a component missing longer

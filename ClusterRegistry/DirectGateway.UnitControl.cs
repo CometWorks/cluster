@@ -5,9 +5,8 @@ using System.Text.Json;
 namespace ClusterRegistry;
 
 /// <summary>
-/// SE-2943: the Gateway's control plane on units, for a world that runs on units alone (<c>partitions.enabled</c> false,
-/// Docs/GhostGrids.md "Units only"). The partition balancer's pass (AutomaticHandoverLoop) then does nothing but its
-/// durability flush and handover bookkeeping, and this loop runs once a second on its own:
+/// SE-2943: the Gateway's control plane on units (Docs/GhostGrids.md "Units only"). The Registry's durability flush runs
+/// on a thread of its own (RegistryFlushLoop), and this loop once a second:
 ///
 /// - the nodes' reports (their unit loads), the sessions that are away from their body (ReconnectSessionsAwayFromCharacter);
 /// - scale-in and rotation (<see cref="ScaleInPass"/>): a retiring node's units go to its receiver (the hot spare of a
@@ -22,9 +21,6 @@ internal sealed partial class DirectGateway
     private Thread? _unitControlThread;
     private string? _unitPauseText;
 
-    /// <summary>The switch as the Registry has it; on without a Registry.</summary>
-    private bool PartitionsOnNow => _registry?.PartitionsEnabled() != false;
-
     private void StartUnitControl()
     {
         if (_registry == null)
@@ -37,14 +33,22 @@ internal sealed partial class DirectGateway
         _unitControlThread.Start();
     }
 
+    /// <summary>The newest complete pass of node load reports (GET /cluster/partitions: the node's load, sim speed and
+    /// the units' measured cost), for the managed roll's sim speed gate. Null before the first complete pass.</summary>
+    private sealed record NodeReportPass(
+        DateTime At,
+        (string Node, PartitionReport Report)[] Reports
+    );
+
+    private volatile NodeReportPass? _lastNodeReports;
+
     private void UnitControlLoop()
     {
         while (_running)
         {
             try
             {
-                if (!PartitionsOnNow)
-                    UnitControlPass(DateTime.UtcNow);
+                UnitControlPass(DateTime.UtcNow);
             }
             catch (Exception e)
             {
@@ -69,13 +73,18 @@ internal sealed partial class DirectGateway
             silent
         );
         string? missing = MissingReportPause([.. silent.Select(x => x.Node.Node)]);
+        if (missing == null)
+            _lastNodeReports = new(
+                DateTime.UtcNow,
+                [.. reports.Select(x => (x.Node.Node, x.Report))]
+            );
         ReconnectSessionsAwayFromCharacter(served);
         if (registry.MaintenanceId != null)
             return;
         // Not on a partial pass: SettleRetiring reads a node without a report as owning nothing and closes it.
         HashSet<string> retiring =
             missing == null && !_automaticSuspended
-                ? ScaleInPass(reports, new Dictionary<string, double>(), [], GapModel(_costModel))
+                ? ScaleInPass(reports)
                 : [.. registry.RetiringNodes()];
         PlaceUnits(reports);
         CostModel model = _costModel;

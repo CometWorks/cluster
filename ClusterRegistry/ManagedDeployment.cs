@@ -447,9 +447,8 @@ internal sealed partial class GatewayRegistry
     /// SE-2663: what a cold start needs before it serves. The slots on the main host and the World Authority always;
     /// the slots of a region host only until its start grace (the region's link-loss hold, <see cref="RegionLinkHosts"/>)
     /// has passed since this Registry loaded. A region host that is down or broken at a start then leaves the cluster
-    /// Degraded (<see cref="MissingRegionHosts"/>) instead of Bootstrapping for good. Its partitions recover on the main
-    /// host as any unowned partition does (after the late-save hold), and its nodes join through balancing when the
-    /// host comes back.
+    /// Degraded (<see cref="MissingRegionHosts"/>) instead of Bootstrapping for good. Its units are placed like those of
+    /// any dead node, and its nodes join when the host comes back.
     /// </summary>
     private bool ManagedStartServes(ManagedDeployment deployment)
     {

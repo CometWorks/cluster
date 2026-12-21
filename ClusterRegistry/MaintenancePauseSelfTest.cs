@@ -164,14 +164,6 @@ internal static partial class SelfTest
             Beats("pause", 1, false);
             Assert(registry.AllPaused());
             Assert(registry.ClaimRecoveries(idle.Node, idle.Epoch, [2]).Length == 0);
-            // Once node-3 holds the pause it may recover, and from then on the pause counts it.
-            Beats("pause", 2, true);
-            Assert(registry.ClaimRecoveries(idle.Node, idle.Epoch, [2]).Length == 1);
-            registry.SetMaintenance("next");
-            Beats("next", 3, false);
-            Assert(!registry.AllPaused());
-            Beats("next", 4, true);
-            Assert(registry.AllPaused());
             registry.SetMaintenance(null);
         }
         finally

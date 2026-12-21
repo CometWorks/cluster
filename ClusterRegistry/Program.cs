@@ -86,13 +86,6 @@ if (args.Length == 2 && args[0] == "--game-version")
     return;
 }
 
-// #1304: replay the balance planner on saved /cluster/partitions reports (see DirectGateway.BalanceReplay).
-if (args.Length > 1 && args[0] == "--balance-replay")
-{
-    DirectGateway.BalanceReplay(args[1..]);
-    return;
-}
-
 AppDomain.CurrentDomain.UnhandledException += (_, fatal) =>
     DiagnosticReports.Write(
         "unhandled_exception",
@@ -147,7 +140,13 @@ if (convertUnits >= 0)
     {
         Environment.ExitCode = GatewayRegistry.ConvertUnits(args[(convertUnits + 1)..]);
     }
-    catch (Exception e) when (e is InvalidOperationException or InvalidDataException)
+    catch (Exception e)
+        when (e
+                is InvalidOperationException
+                    or InvalidDataException
+                    or IOException
+                    or System.Text.Json.JsonException
+        )
     {
         Console.Error.WriteLine("error: " + e.Message);
         Environment.ExitCode = 2;

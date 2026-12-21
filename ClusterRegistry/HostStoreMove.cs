@@ -115,13 +115,6 @@ internal sealed partial class GatewayRegistry
         }
     }
 
-    /// <summary>The archived partitions, for the host agent's archive-retention knob (default off). Caller: the route.</summary>
-    internal ulong[] HostStoreArchivedPartitions()
-    {
-        lock (_lock)
-            return [.. _archivedPartitions.Keys.Order()];
-    }
-
     /// <summary>#1276 (T-0296 F33): a recovery claim hands the node its cover at the legacy paths, and the node fetches them
     /// later through the gone-holder proxy under a grant bound to that path. A re-key commits the agent to unlinking the
     /// path at once, so that fetch fails and the node silently loads an older fallback. Off only for the self-test's red.</summary>

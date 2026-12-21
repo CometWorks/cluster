@@ -78,14 +78,6 @@ internal sealed partial class DirectGateway
         }
         if (
             context.Request.HttpMethod == "POST"
-            && path.Equals(prefix + "/offline/cache/clear", StringComparison.OrdinalIgnoreCase)
-        )
-        {
-            AdminOfflineCacheClear(context, actor);
-            return;
-        }
-        if (
-            context.Request.HttpMethod == "POST"
             && path.Equals(prefix + "/shutdown", StringComparison.OrdinalIgnoreCase)
         )
         {
@@ -621,7 +613,6 @@ internal sealed partial class DirectGateway
                 {
                     NodeRegistration closed = await CloseNode(
                         TimeSpan.FromSeconds(request.ForceAfterSeconds ?? 900),
-                        forceOnly: false,
                         plan.ObservedNode
                     );
                     _registry.CompleteAdminOperation(
@@ -713,7 +704,7 @@ internal sealed partial class DirectGateway
                 clients[node.Node] = sessions.GetValueOrDefault(endpoint);
         return _registry.NodeControlView(
             clients,
-            CapacityWarningFor(_registry.ServingTargetTotal()),
+            null,
             Environment.MachineName.Split('.')[0],
             Environment.ProcessId
         );
@@ -822,7 +813,7 @@ internal sealed partial class DirectGateway
                     actor.Name,
                     request.RequestedBy,
                     request.Reason,
-                    CapacityWarningFor
+                    null
                 );
                 return change;
             }
@@ -1113,11 +1104,6 @@ internal sealed partial class DirectGateway
     private void AdminTrigger(HttpListenerContext context, AdminActor actor, string task)
     {
         task = task.ToLowerInvariant();
-        if (task == "profile")
-        {
-            AdminOfflineProfile(context, actor);
-            return;
-        }
         if (!AdminTriggerTasks.Contains(task))
         {
             WriteAdminError(

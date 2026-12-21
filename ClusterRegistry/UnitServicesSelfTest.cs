@@ -5,16 +5,12 @@ internal static partial class SelfTest
 {
     /// <summary>
     /// A unit keeps the voxel reset away from its asteroid, online (where its owner reports it) and offline (its parked
-    /// sphere), and partitionAt places a position next to it on its owner; a unit whose position the Gateway doesn't
-    /// know makes the occupancy incomplete, as a partition without one does.
+    /// sphere); a unit whose position the Gateway doesn't know makes the occupancy incomplete.
     /// </summary>
     private static void TestUnitVoxelReset()
     {
         using var bed = new UnitBed();
-        DateTime now = DateTime.UtcNow;
-        (DateTime, (string, PartitionReport)[]) pass = (now, [("one", new(3000, 1000, [], 0))]);
-        VoxelResetOccupancy Occupancy() =>
-            VoxelResetOccupancy.Build(now, pass, [], [], new(), bed.Registry.UnitOccupants());
+        VoxelResetOccupancy Occupancy() => VoxelResetOccupancy.Build(bed.Registry.UnitOccupants());
         static bool Holds(VoxelResetOccupancy occupancy, params double[] sphere) =>
             occupancy.Spheres.Any(x => x.Take(4).SequenceEqual(sphere));
 
@@ -48,7 +44,7 @@ internal static partial class SelfTest
         );
         UnitAssert(
             PartitionAt.Locate(9005, 0, 0, online, 3000, null)
-                is { Covered: true, Node: "one", Partition: null },
+                is { Covered: true, Node: "one", Partition: null, Unit: TestUnit },
             "partitionAt places a position at a far rider on the unit's owner"
         );
         UnitAssert(
@@ -59,6 +55,10 @@ internal static partial class SelfTest
             PartitionAt.Locate(5100, 0, 0, online, 3000, null)
                 is { Covered: true, Node: "one", Offline: false, Partition: null },
             "partitionAt places a position next to an online unit on its owner"
+        );
+        UnitAssert(
+            PartitionAt.Locate(5e6, 0, 0, online, 3000, null) is { Covered: false, Node: "one" },
+            "partitionAt names the nearest unit, uncovered, far from every unit"
         );
 
         bed.Registry.UnloadUnit(TestUnit);

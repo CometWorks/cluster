@@ -180,15 +180,6 @@ internal sealed partial class DirectGateway
             return false;
 
         if (
-            !session.BackendEndpoint.Equals(
-                EndpointParser.Parse(lobby.Route.Endpoint, DirectTransportConstants.DefaultPort)
-            )
-        )
-        {
-            lock (_teleportIntents)
-                _teleportIntents[session.ClientId] = DateTimeOffset.UtcNow;
-        }
-        if (
             session.AccessLobby?.GridId != grid
             || session.AccessLobby.MoveRevision != lobby.Anchor.MoveRevision
         )

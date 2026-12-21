@@ -214,14 +214,6 @@ internal sealed partial class GatewayRegistry
         (string? Target, long SinceMs)
     > _characterMoves = new();
 
-    internal CharacterUnitRow? CharacterUnitOf(ulong client)
-    {
-        lock (_lock)
-            return _state.CharacterUnits.TryGetValue(client, out CharacterUnitRow? row)
-                ? row.Copy()
-                : null;
-    }
-
     /// <summary>The saves of bodies alone, without their builders: body, time, size.</summary>
     internal object[] CharacterSaveSizes()
     {

@@ -493,13 +493,6 @@ internal static partial class SelfTest
                 NodeRegistration promoted = registry.Nodes().Single(x => x.Node == "s1");
                 Assert(!promoted.Spare && promoted.Activated == now);
                 Assert(registry.ClaimRecoveries(r2.Node, r2.Epoch, []).Length == 0);
-                Assert(
-                    registry
-                        .ClaimRecoveries(s1.Node, s1.Epoch, [])
-                        .Select(x => x.Ownership.Partition)
-                        .Order()
-                        .SequenceEqual([1UL, 2UL])
-                );
                 // The dead slot is the spare now: its next incarnation registers holding nothing.
                 NodeRegistration reborn = Register(
                     registry,
@@ -551,31 +544,10 @@ internal static partial class SelfTest
                 Assert(registry.ClaimRecoveries(s1.Node, s1.Epoch, []).Length == 0);
                 registry.ExpireLeases();
                 Assert(registry.ClaimRecoveries(s1.Node, s1.Epoch, []).Length == 0);
-                Assert(
-                    registry
-                        .ClaimRecoveries(reborn.Node, reborn.Epoch, [])
-                        .Select(x => x.Ownership.Partition)
-                        .Order()
-                        .SequenceEqual([5UL, 6UL])
-                );
                 host = registry
                     .NodeControlView(null, null, "host-1", 1)
                     .Hosts.Single(x => x.Host == "host-1");
                 Assert(host.Serving.Target == 2 && host.Spares.Target == 1);
-                foreach (ulong partition in new ulong[] { 5, 6 })
-                    registry.ReleasePartition(
-                        partition,
-                        reborn.Node,
-                        reborn.Epoch,
-                        registry.GetPartitionOwner(partition).Generation
-                    );
-                foreach (ulong partition in new ulong[] { 1, 2 })
-                    registry.ReleasePartition(
-                        partition,
-                        s1.Node,
-                        s1.Epoch,
-                        registry.GetPartitionOwner(partition).Generation
-                    );
                 registry.Flush();
             }
             using (

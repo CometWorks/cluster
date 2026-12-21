@@ -545,7 +545,7 @@ internal static partial class SelfTest
             );
             if (f.Dual)
             {
-                (status, body) = f.Send(HttpMethod.Get, "/balance/status", loopback: true);
+                (status, body) = f.Send(HttpMethod.Get, "/balance/cost-model", loopback: true);
                 MultiHostCheck(
                     status == 200,
                     S,
@@ -557,7 +557,7 @@ internal static partial class SelfTest
                     S,
                     $"loopback manage actor on the admin contract: {status} {body}"
                 );
-                (status, body) = f.Send(HttpMethod.Get, "/balance/status");
+                (status, body) = f.Send(HttpMethod.Get, "/balance/cost-model");
                 MultiHostCheck(status == 401, S, $"the LAN prefix needs a token: {status} {body}");
                 (status, body) = f.Send(HttpMethod.Post, ExecutorRoute, loopback: true, json: "{}");
                 MultiHostCheck(
@@ -1519,142 +1519,6 @@ internal static partial class SelfTest
             outcome == "held=[r] into=refused out=refused back=begun local=begun",
             S,
             "Begin refuses exactly the lapsed held node, as target and as source: " + outcome
-        );
-    }
-
-    /// <summary>
-    /// T-0296 r2: recovery inside a network window must not roll a partition back past a newer save whose only live
-    /// holder is a HELD remote node. Partition 11: save S1 on local L + remote R, then a handover to local X and save S2
-    /// on X + R. Inside the window R is held (silent, not dead) and X dies. HolderUsable reads R as unusable and X as
-    /// dead, so Newest() skipped S2 and the auto-pick handed 11 to L with S1: everything since the handover lost. Fixed:
-    /// the partition waits for the window (the hold says "no recovery until the window ends"), and once R is back the
-    /// claim names S2.
-    /// </summary>
-    private static void TestMultiHostWindowRecoveryHolder()
-    {
-        const string S = "multihost-window-recovery-holder";
-        DateTimeOffset day = DateTimeOffset.UnixEpoch + TimeSpan.FromDays(500);
-        var windows = new NetworkWindows(
-            [(TimeSpan.Parse("03:50"), TimeSpan.Parse("04:08"))],
-            TimeSpan.FromSeconds(30),
-            "polaris",
-            TimeZoneInfo.Utc
-        );
-        string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
-        TextWriter console = Console.Out;
-        Console.SetOut(new StringWriter());
-        string setup,
-            inWindow,
-            afterReturn;
-        try
-        {
-            DateTimeOffset now = day + TimeSpan.Parse("03:40:00");
-            using var registry = new GatewayRegistry(
-                directory,
-                Admission,
-                () => now,
-                TimeSpan.FromSeconds(10)
-            );
-            registry.LeaseHold = windows;
-            NodeRegistration l = registry.RegisterNode(
-                Join("l", "l-ep", Guid.NewGuid()) with
-                {
-                    Host = "polaris",
-                }
-            );
-            NodeRegistration x = registry.RegisterNode(
-                Join("x", "x-ep", Guid.NewGuid()) with
-                {
-                    Host = "polaris",
-                }
-            );
-            NodeRegistration r = registry.RegisterNode(
-                Join("r", "r-ep", Guid.NewGuid()) with
-                {
-                    Host = "ai",
-                }
-            );
-            PartitionOwnership first = registry.ClaimPartition(11, l.Node, l.Epoch, 0);
-            var s1 = new SaveId(11, first.Generation, 1);
-            registry.RegisterSave(
-                s1,
-                l.Node,
-                l.Epoch,
-                SaveKind.Periodic,
-                1,
-                "h1",
-                2,
-                "l/s1",
-                "http://l/control"
-            );
-            registry.RegisterHolder(s1, r.Node, r.Epoch, 1, "h1", "r/s1", "http://r/control");
-            registry.Begin("h11", 11, l.Node, l.Epoch, first.Generation, x.Node, x.Epoch);
-            registry.Activate("h11");
-            long moved = registry.Commit("h11").CommittedGeneration!.Value;
-            var s2 = new SaveId(11, moved, 1);
-            registry.RegisterSave(
-                s2,
-                x.Node,
-                x.Epoch,
-                SaveKind.Periodic,
-                1,
-                "h2",
-                3,
-                "x/s2",
-                "http://x/control"
-            );
-            registry.RegisterHolder(s2, r.Node, r.Epoch, 1, "h2", "r/s2", "http://r/control");
-            // The window: R goes silent (held), X dies (local: not held), L heartbeats.
-            Elapse(
-                ref now,
-                day + TimeSpan.Parse("03:55:00") - now,
-                () => registry.Heartbeat(l.Node, l.Epoch, [])
-            );
-            registry.ExpireLeases();
-            NodeRegistration[] rows = registry.Nodes();
-            setup =
-                $"x={rows.Single(n => n.Node == "x").State} r={rows.Single(n => n.Node == "r").State} owner={registry.GetPartitionOwner(11).Node ?? "none"}";
-            RecoveryClaim[] during = registry.ClaimRecoveries(l.Node, l.Epoch, []);
-            inWindow = string.Join(
-                ",",
-                during.Select(c =>
-                    $"{c.Ownership.Partition}:{string.Join("+", c.ResolveCover.Select(v => v.Save.SaveId.Generation))}"
-                )
-            );
-            if (during.Length != 0)
-                registry.ReleasePartition(11, l.Node, l.Epoch, during[0].Ownership.Generation);
-            // R comes back inside the window; the claim now names the newest save.
-            Elapse(ref now, TimeSpan.FromMinutes(5), () => registry.Heartbeat(l.Node, l.Epoch, []));
-            registry.Heartbeat(r.Node, r.Epoch, []);
-            registry.ExpireLeases();
-            RecoveryClaim[] after = registry.ClaimRecoveries(l.Node, l.Epoch, []);
-            afterReturn = string.Join(
-                ",",
-                after.Select(c =>
-                    $"{c.Ownership.Partition}:{string.Join("+", c.ResolveCover.Select(v => v.Save.SaveId.Generation))}"
-                )
-            );
-            setup += $" s1gen={first.Generation} s2gen={moved}";
-        }
-        finally
-        {
-            Console.SetOut(console);
-            Directory.Delete(directory, true);
-        }
-        MultiHostCheck(
-            setup.StartsWith("x=Dead r=Active owner=none", StringComparison.Ordinal),
-            S,
-            "setup: X dead, R held, 11 unowned: " + setup
-        );
-        MultiHostCheck(
-            inWindow == "",
-            S,
-            $"inside the window 11 waits for its newest save's held holder, not an older save: claimed [{inWindow}] ({setup})"
-        );
-        MultiHostCheck(
-            afterReturn == "11:" + setup.Split("s2gen=")[1],
-            S,
-            $"once R is back the claim names S2: [{afterReturn}] ({setup})"
         );
     }
 

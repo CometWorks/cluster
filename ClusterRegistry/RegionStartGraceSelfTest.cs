@@ -124,8 +124,6 @@ internal static partial class SelfTest
             if (!value)
                 throw new InvalidOperationException("region-late-host-fenced: " + what);
         }
-        TimeSpan configured = GatewayRegistry.LateSaveHold;
-        GatewayRegistry.LateSaveHold = TimeSpan.FromSeconds(300);
         string directory = Directory.CreateTempSubdirectory("gw-selftest-").FullName;
         try
         {
@@ -198,7 +196,6 @@ internal static partial class SelfTest
         }
         finally
         {
-            GatewayRegistry.LateSaveHold = configured;
             Directory.Delete(directory, true);
         }
     }

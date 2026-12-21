@@ -182,7 +182,6 @@ internal sealed partial class GatewayRegistry
                     && !_state.OfflinePartitions.ContainsKey(row.Partition)
                     && SavesOf(row.Partition).Any(Reachable)
                     && !NewerSaveHeld(row.Partition, now)
-                    && !HeldForLateSave(row.Partition, now)
                 )
                     abandoned.Add(row.Partition);
         Track(
