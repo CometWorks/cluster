@@ -135,11 +135,24 @@ def _fault_run(bench, guard_on: bool, fault: str = "delete") -> dict:
         and bool(_lines(bench, NODE, thrown_line.format(grid=grid))),
         "guarded": _lines(bench, NODE, guard_line.format(grid=grid)),
         "crashed": bool(
-            _lines(bench, NODE, r"at Sandbox\.Engine\.Physics\.MyPhysics\.ProcessCollisionFilterRefreshes")
+            _lines(
+                bench,
+                NODE,
+                r"at Sandbox\.Engine\.Physics\.MyPhysics\.ProcessCollisionFilterRefreshes",
+            )
         ),
         "gyro_nre": bool(_lines(bench, NODE, GYRO_NRE)),
-        "thrower_frame": bool(_lines(bench, NODE, r"at ClusterTestPlugin\.GridDeleteFaultRoutes\.")),
-        "unloaded": bool(_lines(bench, NODE, rf"drain final registered and partition unloaded: {partition}\b")),
+        "thrower_frame": bool(
+            _lines(bench, NODE, r"at ClusterTestPlugin\.GridDeleteFaultRoutes\.")
+        ),
+        "unloaded": bool(
+            _lines(
+                bench,
+                NODE,
+                rf"final state of unit {partition} taken at epoch .*its grids closed",
+            )
+        )
+        and bool(_lines(bench, NODE, rf"final state of unit {partition} saved ")),
         "empty": bool(_lines(bench, NODE, r"drain finals registered; node Empty")),
     }
     bench.record("result", result)
@@ -153,7 +166,9 @@ def p2_sav_filter(bench) -> None:
     bench.check("the guard dropped the stale refresh and logged it", bool(r["guarded"]), "no guard line")
     bench.check("no NullReferenceException in ProcessCollisionFilterRefreshes", not r["crashed"])
     bench.check(
-        f"{NODE} unloaded the faulted partition and drained to Empty", r["unloaded"] and r["empty"], json.dumps(r)[:300]
+        f"{NODE} unloaded the faulted unit and drained to Empty",
+        r["unloaded"] and r["empty"],
+        json.dumps(r)[:300],
     )
     bench.check("the shutdown left nothing dirty", r["dirty"] == [], json.dumps(r["dirty"]))
     for name, code in r["codes"].items():
@@ -181,7 +196,9 @@ def p2_sav_fault(bench) -> None:
         (r["guarded"] or ["no guard line"])[0][:400],
     )
     bench.check(
-        f"{NODE} unloaded the faulted partition and drained to Empty", r["unloaded"] and r["empty"], json.dumps(r)[:300]
+        f"{NODE} unloaded the faulted unit and drained to Empty",
+        r["unloaded"] and r["empty"],
+        json.dumps(r)[:300],
     )
     bench.check("the shutdown left nothing dirty", r["dirty"] == [], json.dumps(r["dirty"]))
     for name, code in r["codes"].items():
@@ -211,7 +228,9 @@ def p2_sav_remove(bench) -> None:
     )
     bench.check("no NullReferenceException in MyGridGyroSystem.GridOnOnPhysicsChanged", not r["gyro_nre"])
     bench.check(
-        f"{NODE} unloaded the faulted partition and drained to Empty", r["unloaded"] and r["empty"], json.dumps(r)[:300]
+        f"{NODE} unloaded the faulted unit and drained to Empty",
+        r["unloaded"] and r["empty"],
+        json.dumps(r)[:300],
     )
     bench.check("the shutdown left nothing dirty", r["dirty"] == [], json.dumps(r["dirty"]))
     for name, code in r["codes"].items():

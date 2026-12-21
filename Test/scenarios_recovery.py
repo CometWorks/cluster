@@ -62,12 +62,14 @@ def _wait_new_save(bench, unit: int) -> None:
 def _drain(bench, seconds: int, direct: bool = False) -> None:
     from rotation_aboard_scenario import setup, owner, row, session, node_at
 
-    api, unit = setup(bench)
+    _, unit = setup(bench)
     if not unit:
         raise ClusterError("the player has no ship")
     source = owner(bench, unit)
     epoch = _epoch(bench, source)
     capture_units(bench, source, [unit])
+    unit_epoch = next(r["Epoch"] for r in _owners(bench) if r["Unit"] == unit)
+    connected = session(bench)["connectedAt"]
     before = row(bench)
     stamp = unit_stamp(bench, unit)
     path = (
@@ -75,12 +77,22 @@ def _drain(bench, seconds: int, direct: bool = False) -> None:
         if direct
         else f"/close-node?node={source}"
     )
+    asked = time.monotonic()
     closed = bench.cluster.post(f"{path}&forceAfterSeconds={seconds}", timeout=120)
     bench.record("drain-close", closed)
     bench.check(
         "the Registry set the drain deadline",
         closed.get("ForceDrainAt") is not None,
         str(closed)[:240],
+    )
+
+    while time.monotonic() - asked < seconds:
+        if _lines(bench, source, rf"final state of unit {unit} taken at epoch"):
+            break
+        time.sleep(0.1)
+    bench.check(
+        "the forced drain did not start before its deadline",
+        time.monotonic() - asked >= seconds,
     )
 
     def arrived():
@@ -97,6 +109,10 @@ def _drain(bench, seconds: int, direct: bool = False) -> None:
 
     target = wait_until(arrived, 180, "the session and player to follow the ship")
     _wait_exit(bench, source)
+    bench.check(
+        "the drained node reached Empty",
+        bool(_lines(bench, source, "drain finals registered; node Empty")),
+    )
     after = row(bench)
     bench.check(
         "the same player is alive aboard the same ship",
@@ -105,14 +121,40 @@ def _drain(bench, seconds: int, direct: bool = False) -> None:
         and not after.get("Dead"),
         str(after)[:400],
     )
-    bench.check(
-        "the client never disconnected",
-        not _lines(
+    # Forced drains close the ship with its pilot and the Gateway reconnects the client.
+    # A graceful rotation must keep the original session (P1-REC-05a).
+    saves = _lines(bench, source, rf"final state of unit {unit} saved ")
+    if direct or saves:
+        taken = _lines(
             bench,
-            "gateway",
-            rf"Client {CLIENT_ID} disconnected|Force reconnect client {CLIENT_ID}:",
-        ),
-    )
+            source,
+            rf"final state of unit {unit} taken at epoch {unit_epoch}, its grids closed",
+        )
+        saved_stamp = re.search(r"stamp (\d+)", saves[-1]) if saves else None
+        loaded = saved_stamp and _lines(
+            bench,
+            target,
+            rf"unit {unit} simulated here from the auto-save \(stamp {saved_stamp[1]},",
+        )
+        bench.check(
+            "the receiver loaded the drained ship's final save",
+            bool(taken and loaded),
+            str(saves),
+        )
+        disconnects = _lines(bench, "gateway", rf"Client {CLIENT_ID} disconnected")
+        reconnects = _lines(bench, "gateway", rf"Force reconnect client {CLIENT_ID}:")
+        bench.check(
+            "the pilot reconnected exactly once",
+            len(disconnects) == len(reconnects) == 1
+            and session(bench)["connectedAt"] != connected,
+            str(disconnects),
+        )
+    else:
+        bench.check(
+            "the ship flipped before forced recovery and the client kept its session",
+            session(bench)["connectedAt"] == connected
+            and not _lines(bench, "gateway", rf"Client {CLIENT_ID} disconnected"),
+        )
     bench.check(
         "only the receiver simulates the ship",
         bench.entity_owner(bench.quiesce(), unit) == [(target, unit)],
@@ -120,7 +162,7 @@ def _drain(bench, seconds: int, direct: bool = False) -> None:
     gateway = bench.cluster.config.gateway_control
     status, body = _status(
         "POST",
-        f"http://{gateway}/registry/units/save?unit={unit}&node={source}&epoch={epoch}&stamp={stamp}&wall=0&grids=1",
+        f"http://{gateway}/registry/units/save?unit={unit}&node={source}&epoch={unit_epoch}&stamp={stamp}&wall=0&grids=1",
     )
     bench.record("drain-stale-save.txt", f"{status}\n{body}")
     bench.check("a save from the drained epoch is refused with 409 (P1-SEC-05)", status == 409, f"HTTP {status}")
@@ -129,7 +171,10 @@ def _drain(bench, seconds: int, direct: bool = False) -> None:
         "the receiver saved the ship under its new epoch",
         unit_stamp(bench, unit) > stamp,
     )
-    bench.screenshot(CLIENT_ID, "99-after")
+    bench.check(
+        "the client is alive after recovery",
+        bench.living_character(CLIENT_ID) is not None,
+    )
     bench.exercised(source=source, target=target, unit=unit, deadline=seconds)
 
 
@@ -266,7 +311,7 @@ def _save_writers(bench):
     def newest_save() -> int:
         return unit_stamp(bench, partition)
 
-    def capture_both() -> None:
+    def capture_both(global_only=False) -> None:
         sequences = newest_global(), newest_save()
         # A periodic save in flight answers 409 busy, which is not what this checks.
         wait_until(
@@ -274,12 +319,15 @@ def _save_writers(bench):
             90,
             "the WA to take a capture",
         )
-        _wait_new_save(bench, partition)
+        if not global_only:
+            _wait_new_save(bench, partition)
         wait_until(
             lambda: newest_global() > sequences[0] or None,
             90,
             "the WA to register a global save",
         )
+        if global_only:
+            return
         wait_until(
             lambda: newest_save() > sequences[1] or None,
             90,
@@ -314,7 +362,8 @@ def p2_war_02(bench) -> None:
     a second. So a plain SIGKILL keeps the saves registered before the last heartbeat; the first leg checks that, and
     that the writers' warm registry connections reconnect to the restarted Registry. The second leg makes the loss
     the Registry still allows, a World Authority that proposes no clock sample (stalled), with the test plugin's
-    accounting clock hold: the rows of two saves of each writer are then in memory only when the Gateway dies."""
+    accounting clock hold. A unit save commits registry.db, so only later global saves can be lost.
+    """
     record = {}
     previous = os.environ.get("CLUSTER_PERSIST_INTERVAL_SECONDS")
     os.environ["CLUSTER_PERSIST_INTERVAL_SECONDS"] = "3600"
@@ -368,9 +417,10 @@ def p2_war_02(bench) -> None:
             cluster.node("wa-1", "/accounting-clock-hold?ms=300000", "POST")
             time.sleep(2)  # a heartbeat already on its way may still carry a sample
             cluster.post("/registry/checkpoint")
+            capture_both()
             kept = newest_global(), newest_save()
-            capture_both()
-            capture_both()
+            capture_both(global_only=True)
+            capture_both(global_only=True)
             reached = newest_global(), newest_save()
             _kill_gateway(bench)
             cluster.node("wa-1", "/accounting-clock-hold?ms=0", "POST")
@@ -383,14 +433,23 @@ def p2_war_02(bench) -> None:
         reached, rewound, after = held["reached"], held["rewound"], held["after"]
         # PRECONDITION, NOT THE RESULT: without the rewind this would prove nothing.
         bench.check(
-            "the restarted Registry lost the saves registered while the clock was held (precondition)",
-            rewound[0] < reached[0] and rewound[1] < reached[1],
+            "the restarted Registry lost the uncommitted global saves (precondition)",
+            rewound[0] < reached[0],
+            json.dumps(record),
+        )
+        bench.check(
+            "the unit save survived even with the accounting clock held",
+            rewound[1] == reached[1],
             json.dumps(record),
         )
         bench.check(
             "the World Authority's next save registers past the lost rows", after[0] > reached[0], json.dumps(record)
         )
-        bench.check("the node's next save registers past the lost rows", after[1] > reached[1], json.dumps(record))
+        bench.check(
+            "the node's next save advances the stored stamp",
+            after[1] > reached[1],
+            json.dumps(record),
+        )
 
         shutdown = cluster.post("/registry/shutdown/graceful?timeoutSeconds=180&forceAfterSeconds=0", timeout=210)
         record["shutdown"] = shutdown
