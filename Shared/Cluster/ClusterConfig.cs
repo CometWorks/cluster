@@ -101,8 +101,9 @@ public static class ClusterConfig
         ["flip.queryMs"] = "5000",
         ["flip.auto"] = "false",
         // SE-2881: the Gateway places units (load near players, follow the nearest player's node, unload when nobody
-        // is near; unit.wakeMeters, unit.idleSeconds); the owners flip what it grants.
-        ["unit.placement"] = "false",
+        // is near; unit.wakeMeters, unit.idleSeconds); the owners flip what it grants. SE-2946: on by default, since
+        // with the partitions gone nothing else places a unit; "false" stops the placement (tests, emergencies).
+        ["unit.placement"] = "true",
         ["unit.wakeMeters"] = "3000",
         ["unit.idleSeconds"] = "120",
         // SE-2940: how long a join waits for a body alone whose node stopped reporting before it loads the body's save.
