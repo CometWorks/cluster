@@ -306,6 +306,25 @@ def convert(root: Path, source: Path, destination: Path) -> dict:
         shutil.rmtree(staging)
 
 
+def fresh_registry(root: Path, staging: Path, run: Path) -> dict[str, str]:
+    """SE-2946: a new cluster starts on units. Its registry is made here, in unit format 2, from the split world's
+    units-seed/, and Quasar.Host seeds the runtime's gateway/registry with it before the Gateway first starts, as it
+    seeds the world. A runtime that has a registry already keeps it: Quasar.Host never seeds over existing data."""
+    if (run / "gateway/registry").exists():
+        return {}
+    seed = staging / "seed/world/units-seed"
+    if not seed.is_dir():
+        raise ValueError("the world has no units-seed/: a cluster release from before SE-2946 converted it, and a"
+                         " cluster starts only on units; convert the world again with this release")
+    done = subprocess.run(["dotnet", str(root / "Package/registry/ClusterRegistry.dll"), "--convert-units", "apply",
+                           "--fresh", str(staging / "seed/registry"), str(seed)],
+                          capture_output=True, text=True, timeout=1800)
+    if done.returncode:
+        raise ValueError("the registry could not be made from the world's units-seed/: "
+                         + (done.stderr or done.stdout).strip()[-2000:])
+    return {"gateway/registry": "seed/registry"}
+
+
 REGION_NOTICE_KEYS = frozenset({"enabled", "delaySeconds", "repeatSeconds", "awayText", "backText",
                                 "pausedText", "resumedText", "reconnectGraceSeconds"})
 REGION_NAME = re.compile(r"[a-z][a-z0-9-]{0,15}")
@@ -530,6 +549,8 @@ def prepare(root: Path, spec_path: Path, expected_sha: str, host_id: str, world:
         if not 0 < sync_distance <= 1000000:
             raise ValueError("invalid world SyncDistance")
         seeds = {"world": "seed/world"}
+        if host_id == spec["gatewayHost"]:
+            seeds.update(fresh_registry(root, staging, run))
         ds = root / "Dependencies/payload/DedicatedServer/DedicatedServer64"
         replication_hash = hashlib.sha256(b"".join((ds / assembly).read_bytes() for assembly in
             ("Sandbox.Common.dll", "Sandbox.Game.dll", "SpaceEngineers.Game.dll", "SpaceEngineers.ObjectBuilders.dll", "VRage.dll", "VRage.Game.dll", "VRage.Library.dll"))).hexdigest().upper()
