@@ -185,6 +185,9 @@ internal sealed partial class DirectGateway
 
     private bool SendBodyAlone(ulong client, string source, string target, string why)
     {
+        // SE-2943: none starts while a maintenance pause holds (BeginBodyMove).
+        if (_registry?.MaintenanceId != null)
+            return false;
         // SE-2943: a client still loading the world stays with its body. The source can't hand over its view yet, and
         // a send then took the body of a player not bound to it, as a logged-off one's, and lost it.
         if (
@@ -232,8 +235,11 @@ internal sealed partial class DirectGateway
         NodeRegistration? source = null;
         // CharacterUnits HoldSendJoin: a join waits from here until the target reports the body.
         registry.CharacterMoveStarted(follow.Client);
+        bool moving = false;
         try
         {
+            await BeginBodyMove();
+            moving = true;
             source = ControlNode(registry, follow.Source, closed: true);
             await PostNode(
                 source,
@@ -277,6 +283,8 @@ internal sealed partial class DirectGateway
         }
         finally
         {
+            if (moving)
+                EndBodyMove();
             registry.CharacterMoveEnded(follow.Client, arrived.Value ? follow.Target : null);
             _characterFollows.TryRemove(follow.Client, out _);
             _characterFollowLog.Enqueue(

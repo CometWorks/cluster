@@ -70,6 +70,10 @@ The constants switch off a rule the code has, to show it is needed:
 
 `MaxSends` bounds the sends of a body alone (0 in the configurations from before SE-2943).
 
+The model has no maintenance pause. SE-2943: while one holds, the Gateway starts no send, hop or load from a save,
+and a follow's carry waits for the end of the pause (`BeginBodyMove`); the pause waits for the moves under way
+(Models/Maintenance).
+
 ## Runs
 
 `runs.txt` lists them. On 2026-12-20, Linux, `check.sh -j 3 CharacterUnits --all`:

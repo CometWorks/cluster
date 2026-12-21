@@ -247,6 +247,7 @@ internal static partial class SelfTest
         ("gateway-swap", TestGatewaySwap),
         ("steam-logon", TestSteamLogon),
         ("maintenance-pause", TestMaintenancePause),
+        ("maintenance-pause-units", TestMaintenancePauseUnits),
         ("thaw-disconnected-link", TestThawDisconnectedLink),
         ("client-placement", TestClientPlacement),
         ("plugin-persistence", TestPluginPersistence),
