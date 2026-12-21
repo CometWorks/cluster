@@ -1002,6 +1002,8 @@ def start_units_only(bench) -> None:
     bench.cluster.start()
     bench.cluster.wait_ready(serving=True)
     bench.cluster.post("/automatic/resume")
+    # Off only for the conversion: a world on units runs the unit lifecycle (rest joins, loose riders).
+    bench.cluster.handover_config({"unit.lifecycle": "true"})
     got = bench.cluster.handover_config()
     values = got.get("values") or got.get("Values") or got
     bench.check(
