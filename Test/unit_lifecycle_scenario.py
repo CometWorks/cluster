@@ -31,10 +31,10 @@ floating object or bag on node-1 is a partition member.
 
 Opt-in (not in the default run):
 
-  dormancy      gap 12: node-1 holds no partition and no client, so it may run at dormant.hz (4). Its frame rate
-                with a unit loaded (a dynamic ship) over 30 s, whether it goes dormant again once the unit is
-                unloaded, and whether it wakes before the unit's load lands (the node log's dormant= lines against
-                marks the rig writes there). Needs the partitions of a units-only node: none on node-1.
+  dormancy      gap 12: a regular node that holds no partition and no client may run at dormant.hz (4). On the
+                node the bench world's grids left without a partition: its frame rate with a unit loaded (a
+                dynamic ship) over 30 s, whether it goes dormant again once the unit is unloaded, and whether it
+                wakes before the unit's load lands (the node log's dormant= lines against marks the rig writes)
 
 Prints a line per check and PASS or FAIL.
 """
@@ -768,106 +768,132 @@ def mark(bench, text: str, name: str = N1) -> None:
 
 
 def case_dormancy(bench, case: Case) -> None:
-    listed = members(bench)
-    case.check("node-1 holds no partition member", not listed, json.dumps(listed)[:300])
+    # The bench world's own grids are partitions of one node: that node has owned a partition and never goes dormant
+    # again. The other one is a units-only node, the case's node.
+    held_by = {name: members(bench, name) for name in (N1, N2)}
+    case.record("members", held_by)
+    free = [name for name in (N1, N2) if not held_by[name]]
+    if not case.check(
+        "a regular node holds no partition member",
+        bool(free),
+        json.dumps({k: len(v) for k, v in held_by.items()}),
+    ):
+        return
+    on = free[0]
+    print(f"    the case runs on {on}", flush=True)
     try:
         wait_until(
-            lambda: frames(bench)["dormant"], 60, "dormancy: node-1 goes dormant"
+            lambda: frames(bench, on)["dormant"], 60, f"dormancy: {on} goes dormant"
         )
     except ClusterError:
         pass
-    empty = frame_rate(bench, 10)
+    empty = frame_rate(bench, 10, on)
     case.record("empty", empty)
     case.check(
-        "empty, node-1 is dormant at about 4 fps", empty["fps"] < 6, json.dumps(empty)
+        f"empty, {on} is dormant at about 4 fps", empty["fps"] < 6, json.dumps(empty)
     )
-    mark(bench, "build start")
+    mark(bench, "build start", on)
     token = node(
-        bench, N1, f"/lifecycle-test-build?{case.point()}&static=false", "POST"
+        bench, on, f"/lifecycle-test-build?{case.point()}&static=false", "POST"
     )["token"]
-    (grid,) = result(bench, token, 60)
-    unit = case.units_of([grid], 60)[grid]
-    mark(bench, f"unit {unit} held")
-    time.sleep(5)
-    held = frame_rate(bench, 30)
-    case.record("held", held)
-    case.check(
-        "with a unit loaded node-1 runs at full rate (over 30 fps, never dormant)",
-        held["fps"] > 30 and held["dormantSamples"].startswith("0/"),
-        json.dumps(held),
+    (grid,) = wait_until(
+        lambda: (r := node(bench, on, f"/lifecycle-test-result?token={token}"))["done"]
+        and [g for g in r["grids"] if g],
+        60,
+        "dormancy: the ship is built",
     )
-    mark(bench, f"unload start {unit}")
+
+    def held():
+        entry = state(bench, [grid], on)[grid]
+        row = rows(bench).get(entry["unit"]) or {}
+        return entry["unit"] if row.get("Owner", {}).get("Node") == on else None
+
+    try:
+        unit = wait_until(held, 60, f"dormancy: the ship is a unit of {on}")
+    except ClusterError:
+        unit = 0
+    if not case.check(f"the ship {grid} is unit {unit} of {on}", unit != 0):
+        return
+    mark(bench, f"unit {unit} held", on)
+    time.sleep(5)
+    loaded_rate = frame_rate(bench, 30, on)
+    case.record("held", loaded_rate)
+    case.check(
+        f"with a unit loaded {on} runs at full rate (over 30 fps, never dormant)",
+        loaded_rate["fps"] > 30 and loaded_rate["dormantSamples"].startswith("0/"),
+        json.dumps(loaded_rate),
+    )
+    mark(bench, f"unload start {unit}", on)
     bench.cluster.post(f"/registry/units/unload?unit={unit}")
     try:
         wait_until(
             lambda: rows(bench)[unit].get("Offline")
-            and not state(bench, [grid])[grid]["exists"],
+            and not state(bench, [grid], on)[grid]["exists"],
             90,
-            "dormancy: the unit leaves node-1",
+            f"dormancy: the unit leaves {on}",
         )
     except ClusterError:
         pass
-    mark(bench, f"unloaded {unit}")
+    mark(bench, f"unloaded {unit}", on)
     try:
         wait_until(
-            lambda: frames(bench)["dormant"], 60, "dormancy: node-1 dormant again"
+            lambda: frames(bench, on)["dormant"], 60, f"dormancy: {on} dormant again"
         )
         dormant_again = True
     except ClusterError:
         dormant_again = False
-    unloaded = frame_rate(bench, 10)
+    unloaded = frame_rate(bench, 10, on)
     case.record("unloaded", unloaded)
     case.check(
-        "unloaded, node-1 is dormant again",
+        f"unloaded, {on} is dormant again",
         dormant_again and unloaded["fps"] < 6,
         json.dumps(unloaded),
     )
-    was_dormant = frames(bench)["dormant"]
-    mark(bench, f"load start {unit}")
-    bench.cluster.post(f"/registry/units/load?unit={unit}&node={N1}")
+    was_dormant = frames(bench, on)["dormant"]
+    mark(bench, f"load start {unit}", on)
+    bench.cluster.post(f"/registry/units/load?unit={unit}&node={on}")
     try:
         wait_until(
-            lambda: state(bench, [grid])[grid]["exists"],
+            lambda: state(bench, [grid], on)[grid]["exists"],
             90,
             "dormancy: the unit is back",
         )
     except ClusterError:
         pass
-    mark(bench, f"load seen {unit}")
-    loaded = frame_rate(bench, 10)
+    mark(bench, f"load seen {unit}", on)
+    loaded = frame_rate(bench, 10, on)
     case.record("loaded", loaded)
     lines = sorted(
-        set(
-            scenarios_core._lines(
+        {
+            line
+            for line in scenarios_core._lines(
                 bench,
-                N1,
+                on,
                 r"\[ClusterPlugin\] dormant=|\[ClusterTestPlugin\] mark: "
                 + rf"|unit {unit} simulated here from",
             )
-        )
+            if " - Thread: " not in line
+        }
     )
     case.record("log", lines)
     for line in lines:
         print("    log: " + line[:200], flush=True)
-
-    def index(pattern: str) -> int:
-        return next((i for i, line in enumerate(lines) if pattern in line), -1)
-
-    start = index(f"mark: load start {unit}")
+    start = next(
+        (i for i, l in enumerate(lines) if f"mark: load start {unit}" in l), -1
+    )
     landed = next(
         (
             i
-            for i, line in enumerate(lines)
-            if i > start and f"unit {unit} simulated here from" in line
+            for i, l in enumerate(lines)
+            if i > start >= 0 and f"unit {unit} simulated here from" in l
         ),
         -1,
     )
     woke = next(
-        (i for i, line in enumerate(lines) if start < i and "dormant=false" in line),
-        -1,
+        (i for i, l in enumerate(lines) if i > start >= 0 and "dormant=false" in l), -1
     )
     case.check(
-        "the load wakes node-1 before the unit lands",
+        f"the load wakes {on} before the unit lands",
         start >= 0 and landed > start and (not was_dormant or start < woke < landed),
         json.dumps(
             {
@@ -879,7 +905,7 @@ def case_dormancy(bench, case: Case) -> None:
         ),
     )
     case.check(
-        "after the load node-1 runs at full rate",
+        f"after the load {on} runs at full rate",
         loaded["fps"] > 30,
         json.dumps(loaded),
     )
