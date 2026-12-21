@@ -195,6 +195,7 @@ internal sealed partial class DirectGateway
         int cap = Math.Max(1, (int)OfflineConfig("unit.maxPendingMoves", 8));
         var retiring = registry.RetiringNodes().ToHashSet();
         UnitRow[] rows = registry.Units();
+        _nearbyGrids = NearbyGrids(rows, registry.UnitPlaceOf, players, served, wake);
         var pending = rows.Where(row => row.Grant != null)
             .GroupBy(row => row.Grant!.Target.Node)
             .ToDictionary(group => group.Key, group => group.Count());

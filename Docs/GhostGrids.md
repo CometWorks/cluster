@@ -6,8 +6,13 @@ gives neither the grid nor its blocks any updates, never saves it and never coun
 it puts the ghost where the source's last movement record says the grid is now, and the game's replication shows the
 ghost to that node's clients like any other grid.
 
-Which grids a node ghosts is still asked for by hand (`POST /cluster/ghost-watch`). Unit ownership, shadows and the
-flip are below; the GhostFlip model (`Models/GhostFlip`) holds their requirements.
+Placement tells each player's node which remote grids are within `unit.wakeMeters`. The current owner reports
+the grid IDs with the unit's position. The Gateway returns the nearest units first, including units on another
+host or in another region. The viewer starts at most one snapshot every 50 ms and keeps at most four requests
+in flight. A late reply cannot replace a local grid or a shadow. Once a grid leaves the view of every player on
+this node for `ghost.leaseSeconds`, the node drops the plain ghost. An operator can also request a view with
+`POST /cluster/ghost-watch`. See `Models/GhostDiscovery` for the late reply checks and `Models/GhostFlip` for
+ownership, shadows and the flip.
 
 ## Unit ownership
 

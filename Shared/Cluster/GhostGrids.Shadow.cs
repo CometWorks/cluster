@@ -1276,6 +1276,7 @@ internal static partial class GhostGrids
             {
                 old = plain.State;
                 plain.Unit = message.Unit;
+                plain.Source = source;
                 fromGhost = true;
             }
             bool headerChanged = header != null;
