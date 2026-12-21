@@ -179,12 +179,6 @@ internal sealed partial class GatewayRegistry
         return answer;
     }
 
-    private bool CarrierOwnedElsewhere(string node, CharacterUnitReport report) =>
-        report.Carrier != 0
-        && _state.Units.TryGetValue(report.Carrier, out UnitRow? carrier)
-        && !carrier.Offline
-        && carrier.Owner.Node != node;
-
     // The last living report of each client's body that is not in transit, per node (under _lock).
     private readonly Dictionary<
         ulong,
@@ -265,6 +259,12 @@ internal sealed partial class GatewayRegistry
         }
         return false;
     }
+
+    private bool CarrierOwnedElsewhere(string node, CharacterUnitReport report) =>
+        report.Carrier != 0
+        && _state.Units.TryGetValue(report.Carrier, out UnitRow? carrier)
+        && !carrier.Offline
+        && carrier.Owner.Node != node;
 
     /// <summary>Which of two living copies of a body is the body: the one the client's session is on (the node refuses
     /// to close it), else one aboard a unit its node simulates, else one aboard a unit (the unit's save holds it), else
