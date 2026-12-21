@@ -42,6 +42,7 @@ from scenarios_core import (
     _join,
     _lines,
     _nodes,
+    _wait_line,
 )
 from scenarios_wa import _session as _session_of
 from scenarios_wa_ops import _medical_click, _poll, _points, _try
@@ -388,12 +389,12 @@ def case_helmet(run: Run) -> None:
     )
 
 
-def unload_during_report(run: Run, here: str, label: str) -> None:
+def unload_during_report(run: Run, here: str, label: str) -> str:
     """Hold the grids live for one heartbeat after the owner has changed its role to parked."""
     bench = run.bench
     bench.cluster.node(here, "/unit-fault?parkDelayMs=5000", "POST")
     try:
-        bench.cluster.post(f"/registry/units/unload?unit={run.grid}")
+        number = bench.cluster.post(f"/registry/units/unload?unit={run.grid}")["unload"]
 
         def parked_at():
             for unit in bench.cluster.node(here, "/units"):
@@ -415,6 +416,13 @@ def unload_during_report(run: Run, here: str, label: str) -> None:
         )
     finally:
         bench.cluster.node(here, "/unit-fault?parkDelayMs=0", "POST")
+    # Placement can reload in the same heartbeat. The request counter alone also counts refused unloads.
+    return _wait_line(
+        bench,
+        "gateway",
+        rf"Unit {run.grid}: offline at epoch \d+ from save stamp \d+ \(unload {number} from {here}\)",
+        60,
+    )
 
 
 def case_seatedunload(run: Run) -> None:
@@ -436,14 +444,11 @@ def case_seatedunload(run: Run) -> None:
         60,
         "the Gateway ends the session",
     )
-    # Placement keeps an online player's last place for 10 s: past that, the logged-off pilot doesn't load the ship.
-    time.sleep(12)
-    unload_during_report(run, here, "seatedunload")
-    unloaded = _poll(lambda: unit_row(run.bench, run.grid).get("Offline") is True, 60)
+    unloaded = unload_during_report(run, here, "seatedunload")
     run.check(
         "seatedunload: the ship unloaded with its pilot logged off in it",
         bool(unloaded),
-        json.dumps(unit_row(run.bench, run.grid))[:300],
+        unloaded,
     )
     time.sleep(5)
     lines = r"Character unit of client " + str(CLIENT_ID)
@@ -468,7 +473,7 @@ def case_seatedunload(run: Run) -> None:
     time.sleep(10)
     row = body_row(run.bench)
     run.check(
-        "seatedunload: the Registry's row stays aboard the offline ship, unchanged",
+        "seatedunload: the Registry's row stays aboard the same ship, unchanged",
         row.get("Carrier") == run.grid
         and row.get("Character") == character
         and len(_lines(run.bench, "gateway", lines)) == rows_before,
@@ -584,12 +589,7 @@ def case_standingunload(run: Run) -> None:
     character = body_row(run.bench).get("Character")
     before = connected_at(run.bench)
     warnings_before = len(_lines(run.bench, "gateway", r"WARNING: two living copies"))
-    unloads = unit_row(run.bench, run.grid).get("Unloads") or 0
-    unload_during_report(run, here, "standingunload")
-    # Placement may load it again within a second (the player is near): count the unload, not the offline state.
-    unloaded = _poll(
-        lambda: (unit_row(run.bench, run.grid).get("Unloads") or 0) > unloads, 60
-    )
+    unloaded = unload_during_report(run, here, "standingunload")
 
     def copies() -> dict:
         found = {}
