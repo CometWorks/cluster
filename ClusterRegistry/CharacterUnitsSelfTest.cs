@@ -132,6 +132,119 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>
+    /// The 0.3.108 flapping: two nodes each report a living copy of one body, here the unit's owner with the body seated
+    /// and another node with an ejected copy alone. The row stays on the unit's owner, the other node is told to close
+    /// its copy, and its reports are ignored until it did. A body's moves are no copies: a move's source reports the body
+    /// in transit, and a send holds the guard off while it runs.
+    /// </summary>
+    private static void TestCharacterDuplicates()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        var changes = new List<string?>();
+        void Both(int rounds)
+        {
+            for (int i = 0; i < rounds; i++)
+            {
+                bed.Pass(TimeSpan.FromSeconds(1));
+                Report(bed, "one", Body(bed.NowMs, carrier: TestUnit));
+                changes.Add(RouteNode(bed));
+                Report(bed, "three", Body(bed.NowMs + 1, online: false));
+                changes.Add(RouteNode(bed));
+            }
+        }
+        Both(4);
+        // The second copy's first report moves the row once; the first copy's next report finds the two.
+        int flips = changes.Zip(changes.Skip(1)).Count(pair => pair.First != pair.Second);
+        UnitAssert(
+            flips <= 2 && changes.Skip(2).All(node => node == "one"),
+            "the row doesn't flap between the two copies: " + string.Join(",", changes)
+        );
+        UnitAssert(RouteNode(bed) == "one", "the row stays with the copy aboard the unit's owner");
+        CharacterDuplicate[] due = bed.Registry.CharacterDuplicatesDue();
+        UnitAssert(
+            due is [{ Keep: "one", Close: "three", Character: 41 }],
+            "the other node is told to close its copy"
+        );
+        UnitAssert(
+            bed.Registry.CharacterDuplicatesDue().Length == 0,
+            "and not again before the retry interval"
+        );
+        bed.Registry.CharacterDuplicateClosed(CharacterClient);
+        Report(bed, "three", Body(bed.NowMs - 500, online: false));
+        UnitAssert(
+            RouteNode(bed) == "one",
+            "a heartbeat the node sampled before its close doesn't move the row"
+        );
+        UnitAssert(
+            bed.Registry.CharacterDuplicates().Length == 0,
+            "the guard lets go once the node closed its copy"
+        );
+
+        // A copy alone and an online body alone: the online one is the body.
+        using var alone = new UnitBed();
+        alone.Pass(TimeSpan.FromSeconds(1));
+        for (int i = 0; i < 3; i++)
+        {
+            alone.Pass(TimeSpan.FromSeconds(1));
+            Report(alone, "two", Body(alone.NowMs, online: false));
+            Report(alone, "three", Body(alone.NowMs + 1));
+        }
+        UnitAssert(
+            alone.Registry.CharacterDuplicates() is [{ Keep: "three", Close: "two" }],
+            "of two copies alone, the online player's stays"
+        );
+        UnitAssert(
+            alone.Registry.ResolveClientRoute(CharacterClient)?.Node == "three",
+            "and the row names it"
+        );
+
+        // An offline copy aboard the unit's owner and the online body alone: the session's body stays.
+        using var session = new UnitBed();
+        session.Pass(TimeSpan.FromSeconds(1));
+        for (int i = 0; i < 3; i++)
+        {
+            session.Pass(TimeSpan.FromSeconds(1));
+            Report(session, "one", Body(session.NowMs, carrier: TestUnit, online: false));
+            Report(session, "two", Body(session.NowMs + 1));
+        }
+        UnitAssert(
+            session.Registry.CharacterDuplicates() is [{ Keep: "two", Close: "one" }],
+            "the copy the client's session is on stays"
+        );
+
+        // A flip's follow: the source reports the body in transit, the target aboard.
+        using var follow = new UnitBed();
+        follow.Pass(TimeSpan.FromSeconds(1));
+        Report(follow, "one", Body(follow.NowMs, carrier: TestUnit));
+        follow.Pass(TimeSpan.FromSeconds(1));
+        Report(follow, "one", Body(follow.NowMs, carrier: TestUnit));
+        long grant = follow.Registry.GrantUnit(TestUnit, "two");
+        Report(follow, "one", Body(follow.NowMs + 1, carrier: TestUnit, transit: true));
+        follow.Beat("two", UnitReportOf(UnitReport.Sim, grant));
+        for (int i = 0; i < 3; i++)
+        {
+            follow.Pass(TimeSpan.FromSeconds(1));
+            Report(follow, "one", Body(follow.NowMs, carrier: TestUnit, transit: true));
+            Report(follow, "two", Body(follow.NowMs + 1, carrier: TestUnit));
+        }
+        UnitAssert(follow.Registry.CharacterDuplicates().Length == 0, "a follow is no second copy");
+
+        // A send of a body alone: the guard holds off while it runs.
+        using var send = new UnitBed();
+        send.Pass(TimeSpan.FromSeconds(1));
+        Report(send, "two", Body(send.NowMs, online: false));
+        send.Registry.CharacterMoveStarted(CharacterClient);
+        for (int i = 0; i < 3; i++)
+        {
+            send.Pass(TimeSpan.FromSeconds(1));
+            Report(send, "two", Body(send.NowMs, online: false));
+            Report(send, "three", Body(send.NowMs + 1, online: false));
+        }
+        UnitAssert(send.Registry.CharacterDuplicates().Length == 0, "a send is no second copy");
+    }
+
     /// <summary>SE-2943 (CharacterUnits SendJoinBeforeReport): a join waits while the Gateway moves the body alone and,
     /// once the body arrived, until the target reports it. The row named the source until then, and a join went to a
     /// node without the body: the respawn screen there while the body sat on the target.</summary>
