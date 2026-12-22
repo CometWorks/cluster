@@ -543,6 +543,16 @@ def case_seatedunload(run: Run) -> None:
     if not run.grid:
         case_seated(run)
     if (_character(run.api) or {}).get("state") != "sitting":
+        wait_until(
+            lambda: any(
+                block["gridId"] == run.grid
+                for block in run.api.find_nearby_blocks(
+                    block_type="Cockpit", max_distance=10
+                )
+            ),
+            15,
+            "the ship's cockpit to replicate after the move",
+        )
         _enter_nearest_cockpit(run.bench, run.api)
     _poll(lambda: body_row(run.bench).get("Carrier") == run.grid, 30)
     here = node_of(run.bench)
