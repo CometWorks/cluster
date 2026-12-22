@@ -621,7 +621,14 @@ internal static partial class SelfTest
     {
         const long yard = TestUnit + 7;
         // The station's grid box is x 990..1010, the yard's 1012..1032; both 20 m cubes around the x axis.
-        void Run(string? reach, bool fromYardNode, double x, bool hops, string what)
+        void Run(
+            string? reach,
+            bool fromYardNode,
+            double x,
+            bool hops,
+            string what,
+            bool yardStatic = false
+        )
         {
             using var bed = new UnitBed();
             bed.Pass(TimeSpan.FromSeconds(1));
@@ -653,6 +660,7 @@ internal static partial class SelfTest
                     1,
                     Place: new UnitPlace(1022, 0, 0, 18, false)
                     {
+                        Static = yardStatic,
                         GridBoxes =
                         [
                             [1012, -10, -10, 1032, 10, 10],
@@ -675,8 +683,23 @@ internal static partial class SelfTest
         }
         Run(null, true, 1020, false, "a body in its own node's yard stays");
         Run(null, true, 1005, true, "a body in the other node's station hops there at once");
-        Run(null, true, 1011, false, "a body halfway between the two structures stays");
-        Run(null, false, 1011, false, "from the other node too: no back and forth");
+        // Halfway neither is 1 m nearer: the keeper of the two decides. Both the same size: the station, the lower id.
+        Run(
+            null,
+            true,
+            1011,
+            true,
+            "a tie goes to the keeper: from the yard's node to the station's"
+        );
+        Run(
+            null,
+            false,
+            1011,
+            false,
+            "and the body stays there: no hop back from the station's node"
+        );
+        Run(null, false, 1011, true, "a static yard is the keeper: the tie goes to it", true);
+        Run(null, true, 1011, false, "and the body stays on the yard's node", true);
         Run(null, false, 1020, true, "back in the yard it hops to the yard's node");
         Run(
             null,

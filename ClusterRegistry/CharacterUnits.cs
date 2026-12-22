@@ -982,7 +982,8 @@ internal sealed partial class GatewayRegistry
     /// are within <c>character.hopAtMeters</c> (10 m, 0: none), when every unit <paramref name="node"/> simulates is
     /// more than <see cref="HopAtLeadMeters"/> further from the point. Such a body hops whatever else its node
     /// simulates within <c>character.hopMeters</c>, and after <c>character.hopAtSeconds</c> (0) instead of
-    /// <c>character.hopSeconds</c>: nothing stands on a ghost's floor, so a player who walks from a structure of its
+    /// <c>character.hopSeconds</c>. When both are within reach and neither is 1 m nearer, the body hops only if the
+    /// other node's unit is the keeper of the two (<see cref="UnitRestPlacement.Keeps"/>). Nothing stands on a ghost's floor, so a player who walks from a structure of its
     /// node onto one of another node falls through it. A unit without grid boxes counts by its sphere.
     /// </summary>
     private long AtUnit(string node, double x, double y, double z)
@@ -991,7 +992,8 @@ internal sealed partial class GatewayRegistry
         if (reach <= 0)
             return 0;
         double[] point = [x, y, z, x, y, z];
-        long nearest = 0;
+        (long Unit, UnitPlace? Place) nearest = default,
+            mine = default;
         double best = double.MaxValue,
             own = double.MaxValue;
         DateTime now = DateTime.UtcNow;
@@ -1014,11 +1016,23 @@ internal sealed partial class GatewayRegistry
                     ) - place.Radius
                 );
             if (owner.Owner.Node == node)
-                own = Math.Min(own, gap);
+            {
+                if (gap < own)
+                    (own, mine) = (gap, (unit, place));
+            }
             else if (gap <= reach && gap < best)
-                (best, nearest) = (gap, unit);
+                (best, nearest) = (gap, (unit, place));
         }
-        return best + HopAtLeadMeters < own ? nearest : 0;
+        if (nearest.Place == null || own + HopAtLeadMeters < best)
+            return 0;
+        if (best + HopAtLeadMeters < own)
+            return nearest.Unit;
+        // A tie: both are within reach and neither is 1 m nearer. The body belongs to the node of the pair's keeper
+        // by the resting pairs' order (static, then volume, then the lower id). After a hop the keeper is a unit of
+        // the body's own node, so the same test keeps it there.
+        static UnitRestPlacement.Body Of((long Unit, UnitPlace? Place) x) =>
+            new(x.Unit, "", [], x.Place!.GridBoxes ?? [], x.Place.AtRest, x.Place.Static);
+        return own <= reach && UnitRestPlacement.Keeps(Of(nearest), Of(mine)) ? nearest.Unit : 0;
     }
 
     private double HandoverNumber(string key, double fallback) =>
