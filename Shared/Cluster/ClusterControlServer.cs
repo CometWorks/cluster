@@ -1610,6 +1610,44 @@ internal sealed partial class ClusterControlServer
                 );
                 return;
             }
+            // SE-2860: missiles crossing nodes and explosions. ghost-weapons is a peer route (N12); ghost-missiles is
+            // the operator's.
+            if (
+                path.EndsWith("/ghost-weapons", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                string weapons = Encoding.UTF8.GetString(
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(GhostGrids.OnWeapons(weapons)))
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/ghost-missiles", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                bool resetMissiles = string.Equals(
+                    context.Request.QueryString["reset"],
+                    "true",
+                    StringComparison.OrdinalIgnoreCase
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(
+                        JsonSerializer.Serialize(GhostGrids.MissileStatus(resetMissiles))
+                    )
+                );
+                return;
+            }
             // SE-2852: the flip. ghost-announce is a peer route (N12); unit-flip and unit-flips are the operator's.
             if (
                 path.EndsWith("/ghost-announce", StringComparison.OrdinalIgnoreCase)
@@ -1673,7 +1711,9 @@ internal sealed partial class ClusterControlServer
                             context.Request.QueryString["grid"],
                             CultureInfo.InvariantCulture
                         ),
-                        context.Request.QueryString["detail"]
+                        context.Request.QueryString["detail"],
+                        // Tests: the source's entity ids, as a unit's discovered ghost has them.
+                        context.Request.QueryString["keepIds"] == "true"
                     ),
                     "DELETE" => GhostGrids.Unwatch(
                         context.Request.QueryString["grid"] is string unwatched
