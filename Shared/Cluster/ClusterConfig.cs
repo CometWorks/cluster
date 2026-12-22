@@ -90,6 +90,9 @@ public static class ClusterConfig
         ["unit.saveMoveMeters"] = "10",
         ["unit.savesPerSecond"] = "4",
         ["unit.saveBytesPerSecond"] = "2097152",
+        // SE-2961: the trash keeps a unit's grids and loose entities this long after they start on a node, while their
+        // rotor, piston and hinge links form again.
+        ["unit.arrivalGraceSeconds"] = "60",
         // SE-2852, the flip of a unit (Docs/GhostGrids.md "The flip"): the owner announces a release this far ahead of
         // the wall time T it stops at (at least the ack's round trip plus jitter), tries this many announcements before
         // it gives the grant back, and a node holding a unit frozen (stopped without "started", a shadow without states

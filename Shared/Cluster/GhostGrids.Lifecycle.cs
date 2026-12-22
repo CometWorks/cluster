@@ -772,6 +772,7 @@ internal static partial class GhostGrids
         {
             if (MyEntities.EntityExists(builder.EntityId))
                 continue;
+            ProtectStart(new[] { builder });
             try
             {
                 if (MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false) is { } entity)

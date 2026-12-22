@@ -62,6 +62,7 @@ internal static class TestRoutes
                 )
         );
         TrashRoutes.Register();
+        TrashArrivalWatch.Register(); // SE-2961 the trash's view of a unit's grids as they start
         GhostBenchRoutes.Register();
         LooseRoutes.Register();
         ShipAntennaTestRoutes.Register();
