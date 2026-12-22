@@ -11,6 +11,7 @@
   <ItemGroup>
     <Compile Include="../../Shared/Cluster/GhostPose.cs" Link="GhostPose.cs" />
     <Compile Include="../../Shared/Cluster/GhostShell.cs" Link="GhostShell.cs" />
+    <Compile Include="../../Shared/Cluster/LooseResidence.cs" Link="LooseResidence.cs" />
     <Compile Include="../../Shared/Cluster/UnitNodeState.cs" Link="UnitNodeState.cs" />
     <Compile Include="../../Shared/Cluster/UnitServiceRegroup.cs" Link="UnitServiceRegroup.cs" />
     <Reference Include="VRage.Math" HintPath="$(Dedicated64Dir)VRage.Math.dll" />

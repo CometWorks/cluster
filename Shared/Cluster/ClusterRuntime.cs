@@ -549,12 +549,6 @@ public static class ClusterRuntime
         );
     }
 
-    /// <summary>T-0256 plugin views: the partition holding a top-level entity here, and whether this node owns it.
-    /// SE-2946: no entity is in a partition any more; kept for the PluginSdk surface (PluginServices) and its unit
-    /// callers. Game thread.</summary>
-    internal static (ulong Partition, bool Owned) PluginEntityPartition(long topLevelEntityId) =>
-        (0, false);
-
     internal static bool PluginFenceCurrent(PluginSdk.Clustering.OwnerFence fence)
     {
         if (

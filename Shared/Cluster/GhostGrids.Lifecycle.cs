@@ -51,6 +51,11 @@ internal static partial class GhostGrids
     /// <summary>The loose entities each unit simulated here adopted: entity id to unit.</summary>
     private static readonly ConcurrentDictionary<long, long> Adopted = new();
 
+    /// <summary>Any thread (SE-2995): the unit simulated here that adopted a loose entity or carries a standing body,
+    /// 0 for none. As of the last unit pass.</summary>
+    internal static long AdoptedBy(long entity) =>
+        Adopted.TryGetValue(entity, out long unit) ? unit : 0;
+
     private static long m_regroups;
     private static long m_regroupErrors;
     private static long m_unitsCreated;

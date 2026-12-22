@@ -378,6 +378,26 @@ The cluster services see units (SE-2941):
 - Proxy antenna scan throttle and co-location hide (SE-2941). A node publishes the places of the units it simulates,
   once a second, so the throttle (T-0138) bands the proxies by their distance to them and the co-location hide
   (SE-2294) sees them. `/antenna-graph` shows the spheres the scan sees (`scan`).
+- Plugin views (SE-2891, SE-2995). `LocateEntity` of the PluginSdk answers per entity on the node:
+
+  | Entity | Residence | Partition |
+  |---|---|---|
+  | a grid of a unit, or anything seated in or attached to it | Local while the node simulates the unit, Frozen while it holds the unit stopped or parked, Unowned for a ghost or shadow | the unit |
+  | a character outside a seat (standing, floating or dead; online, logged off or an NPC) | Local; Frozen once it went with a unit at T or the Gateway released it, until the node drops it | the unit that carries it while simulated here, else 0 |
+  | a floating object, inventory bag, meteor or missile | Local; Frozen while the unit that adopted it is stopped or parked | the unit that adopted it, else 0 |
+  | a voxel, a safe zone, a grid no unit has yet, anything else | Unowned | 0 |
+  | not on the node | Absent | 0 |
+
+  A character outside a seat and a loose entity exist on one node only. A ghost or shadow is built from grids with
+  empty seats (`GhostGrids.EmptySeats`), no node builds a body or a floating object for a unit it doesn't start, and
+  a player on another node is only a name in the player list (`RemotePlayerMirrorService`), with no entity. So the
+  node that has such an entity holds it, with or without a session: a logged-off body is Local on the node that
+  simulates its carrier, or where it stood alone. The one time two nodes have the same body is a move between them,
+  from the release to the drop: the source answers Frozen, the target Local. A plugin changes, removes or pays out
+  only what is Local. The rule is `LooseResidence.Of` (checked in `Test/GhostGrids`); `SUITE-SDK-03` reads it on a
+  bench cluster. The partition is the unit's id, which `ResolveOwnerAsync` resolves to the owner and
+  `NodeContext.OwnedPartitions` lists; it comes from the last unit pass, so a new floating object has 0 for up to a
+  `unit.lifecycleMs`.
 - Cleaners. The wreckage cleaner, the bot ship cleaner, the unvisited NPC sweeper and the drop container removal act on
   a group only when one holder owns it here. A unit this node simulates, outside a flip, is such a holder
   (`UnitHolders`), so wrecks, idle bot ships, unvisited NPC grids and expired drops that are units get removed by their

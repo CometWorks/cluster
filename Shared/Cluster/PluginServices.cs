@@ -357,13 +357,29 @@ internal sealed class PluginServices
                 Node = node,
             };
         }
-        var (partition, owned) = ClusterRuntime.PluginEntityPartition(top);
-        var residence = owned ? PluginEntityResidence.Local : PluginEntityResidence.Unowned;
+        // SE-2995: a body outside a seat and a loose entity exist on one node only (a ghost or shadow is grids with
+        // empty seats), so the node that has one holds it. Anything else (a voxel, a safe zone, a grid no unit
+        // has yet) is on every node or not placed: unowned.
+        VRage.Game.Entity.MyEntity holder = entity.GetTopMostParent() ?? entity;
+        long adopter = GhostGrids.AdoptedBy(top);
+        var (held, scope) = LooseResidence.Of(
+            holder is Sandbox.Game.Entities.Character.MyCharacter ? LooseResidence.Kind.Body
+                : GhostGrids.IsLooseEntity(holder) ? LooseResidence.Kind.Loose
+                : LooseResidence.Kind.Other,
+            CharacterUnits.InTransit(top),
+            adopter,
+            adopter == 0 ? null : UnitService.StateOf(adopter).Role
+        );
         return new PluginEntityPlacement
         {
             EntityId = top,
-            Residence = residence,
-            Partition = partition,
+            Residence = held switch
+            {
+                LooseResidence.Held.Local => PluginEntityResidence.Local,
+                LooseResidence.Held.Frozen => PluginEntityResidence.Frozen,
+                _ => PluginEntityResidence.Unowned,
+            },
+            Partition = (ulong)scope,
             Node = node,
         };
     }
