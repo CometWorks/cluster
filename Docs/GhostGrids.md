@@ -470,10 +470,14 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   usual and a pin wins. The hold ends `unit.joinHoldSeconds` after the body's last report. Two players stood on a
   station when their node was killed (SE-2947); placement unloaded the station while their clients reconnected, and
   they joined dead. Self-test `units-held-aboard`.
-- A unit whose place carries a `blockedBy` (SE-2945: a shipyard job, whose state lives only in its node's memory
-  and does not survive a flip) stays on its node: no unload for idleness, no spread, no region move. Placement logs
-  the reason once per unit until it clears. A drain (its owner retires) and a shutdown still move or park it, with no
-  time limit. Self-test `units-blocked-place`.
+- A unit whose place carries a `blockedBy` (SE-2945: a plugin's offline blocker, like a running shipyard job) stays
+  loaded, since the job stops while nothing simulates the unit: no unload for idleness, and no spread or region move,
+  which would only interrupt it. The blocker does not tie the unit to a node. A nearby player pulls it to their node
+  like any other unit, and a drain (its owner retires) or a shutdown moves or parks it, with no time limit. The job
+  goes on after a flip: the final state holds the blocks' custom data and projections, where Octahedron's shipyard
+  keeps the running build (its queue and slots are at the World Authority), and a plugin that keeps state in memory
+  hands it over with the grid handover hooks (SE-2949). Placement logs the reason once per unit until it clears.
+  Self-test `units-blocked-place`, rig `Test/flip_scenario.py --cases job-state,job-state-rotor`.
 - A fast player counts for none of these until it slows down (SE-2899): one moving at `unit.fastMps` (500 m/s) or
   more, on foot or riding (a seated or standing player moves with its ship). Until SE-2913 this used the
   partitions' `fast.enterMps`, so a ship at 360 m/s past a station pulled none of the units it could hit. A ship in a trade lane so wakes no
@@ -628,7 +632,9 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
   before calling the Registry with `--delete`. An interrupted cleanup can retry. The Registry removes the
   remaining local files and empty partition folders and records the cleanup in `UnitConversion`.
   Only the node save directories beside `gateway/registry` (Quasar) or `gateway-registry` (CLI) qualify.
-  Restored archive paths to other deployments are ignored. A symbolic link in a selected path blocks cleanup.
+  Restored archive paths to other deployments are ignored. A symbolic link from the deployment's run root down blocks
+  the cleanup; the folders above it may be links. The hook treats the cleanup as best effort: it checks every host
+  before the first delete, and a failure prints a warning, leaves the files for the next update and lets this one go on.
   The Registry answers "not yet" (exit 0, an empty list) until the converted cluster has run and
   stopped cleanly since apply and `H` hours have passed (24 by default). That is the rollback window: the run that
   converts never deletes a file, so a rollback in that run, or from the Quasar backup taken before the conversion,

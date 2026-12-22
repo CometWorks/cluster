@@ -177,13 +177,15 @@ internal sealed partial class GatewayRegistry
                         files.Add(location);
         var (root, layout) = CleanupLayout(registry);
         cleanupRoot = root;
-        for (
-            var directory = new DirectoryInfo(registry);
-            directory != null;
-            directory = directory.Parent
-        )
+        // Links are refused from the run root down. The folders above it are the host's own business: /home or the data
+        // disk can be a link, and the paths below stay in this deployment all the same.
+        for (var directory = new DirectoryInfo(registry); ; directory = directory.Parent!)
+        {
             if (!ExistingUnlinkedPath(directory.FullName))
                 throw new DirectoryNotFoundException(directory.FullName);
+            if (directory.FullName == root)
+                break;
+        }
         var local = LocalPartitionFiles(root, layout, files);
         if (!delete)
             return Answer("", files);

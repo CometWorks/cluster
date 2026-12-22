@@ -112,3 +112,7 @@ Models/check.sh UnitSaves --all      # with ValidatedLarge
 ### Last grid removed just before shutdown
 
 `FinalEnd.tla` models a single unit with a save at its current epoch. `Delete` removes its last held grid before `Close` stops the regular unit pass. `FinalPass` waits for `Resume`, takes and closes a live grid in `Capture`, or submits an end-only regroup in `End`. The Registry accepts that end from the Closed owner at its current epoch. The row then no longer blocks `Empty`. The old behavior (`AllowEnd = FALSE`) leaves a saved row that can neither end nor receive a final save. The GhostFlip model covers the regroup's ownership checks.
+
+### Node closed while a unit parks
+
+`ParkEmpty.tla` models a node that is closed between an unload and the save of the parked state. The unit leaves the simulated set at the unload, but its grids run on until the park captures them, which waits for the accounting clock (`GhostGrids.ParkUnit`). `Capture` and `Save` are `ParkUnit` and `SaveParked`, `Empty` is `GhostGrids.FinalSavesWritten` followed by `MarkEmpty`. With `ParkHoldsEmpty` FALSE, the code before SE-2944, the node reports Empty meanwhile: the Registry finds a periodic save of the node at the row's epoch and accepts it (`UnitsHoldingEmpty`), and the next owner resumes from that older save. Now `FinalSavesWritten` also waits for `UnitService.UnsavedParks`, within the same patience as the final saves. The model leaves the patience out. Rig: `Test/flip_scenario.py --cases drain-parking`.
