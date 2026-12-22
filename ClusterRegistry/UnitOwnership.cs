@@ -426,6 +426,31 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>
+    /// SE-3005, at the start: an offline unit whose save holds no entity ends. Until that fix an owner whose last grid
+    /// the game closed between the unload and the park saved the unit with nothing in it. No node holds such a unit, a
+    /// load builds nothing and the end guard then sends it offline again, so it never ended, and its ledger kept
+    /// charging the owner's block limit and the NPC census for a ship that is gone. True when a unit ended; the
+    /// caller persists.
+    /// </summary>
+    private bool EndEmptyOfflineUnits()
+    {
+        UnitRow[] empty =
+        [
+            .. _state.Units.Values.Where(row =>
+                row.Offline
+                && _state.UnitSaves.TryGetValue(row.Unit, out UnitSave? save)
+                && save.Grids <= 0
+            ),
+        ];
+        foreach (UnitRow row in empty)
+        {
+            EndUnit(row, "ended at the start: offline with a save that holds no grid (SE-3005)");
+            _state.UnitLedgers.Remove(row.Unit);
+        }
+        return empty.Length > 0;
+    }
+
+    /// <summary>
     /// SE-2994: a unit ends whose owner never saved it at its epoch, so the end guard was passed on the node's word
     /// that the game closed every grid. That word is also given for a grid the game threw out after a bad load (out of
     /// the physics world), so the save the guard would have taken the unit offline from is kept aside for

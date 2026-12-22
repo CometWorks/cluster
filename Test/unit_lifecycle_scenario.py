@@ -28,6 +28,9 @@ in that unit on node-1.
   delete-loaded SE-2994: a parked unit is loaded and its only grid is deleted before the new owner's first save
                 (unit.saveSeconds is 30 for this case): the row ends at once, and a later load brings nothing back
   delete-flipped SE-2994: the same right after a flip to node-2
+  delete-parking SE-3005: the game closes the unit's only grid after the owner took an unload and before it parked
+                (unit-fault parkDelayMs holds the park back): the owner parks nothing, the row ends and the unit
+                never goes offline with an empty save
   resting       a small ship resting unlocked on a static pad in a gravity generator's field: one unit with the pad;
                 unloaded and loaded, the ship is back where it rested and stays at rest; moved 40 m away, it splits
                 into its own unit
@@ -77,6 +80,7 @@ CASES = [
     "delete",
     "delete-loaded",
     "delete-flipped",
+    "delete-parking",
     "resting",
     "loose",
 ]
@@ -824,6 +828,72 @@ def case_delete_loaded(bench, case: Case) -> None:
 
 def case_delete_flipped(bench, case: Case) -> None:
     delete_before_first_save(bench, case, flip=True)
+
+
+def case_delete_parking(bench, case: Case) -> None:
+    """SE-3005: the unit's only grid is closed by the game between the unload its owner took and the park. The park
+    saved an empty state and the Registry took the unit offline with it, for good.
+    """
+    token = node(
+        bench, N1, f"/lifecycle-test-build?{case.point()}&static=true", "POST"
+    )["token"]
+    (grid,) = result(bench, token)
+    unit = case.units_of([grid])[grid]
+
+    def role() -> str:
+        return next(
+            (u["role"] for u in node(bench, N1, "/units") if u["unit"] == unit), "ghost"
+        )
+
+    # The park runs this long after node-1 took the unload: the window a sweep or a player's delete falls into.
+    node(bench, N1, "/unit-fault?parkDelayMs=8000", "POST")
+    try:
+        bench.cluster.post(f"/registry/units/unload?unit={unit}")
+        wait_until(
+            lambda: role() == "parked",
+            90,
+            f"{case.name}: node-1 takes the unload",
+            0.1,
+        )
+        closed = node(bench, N1, f"/lifecycle-test-close?grid={grid}", "POST")
+        case.record("closed", closed)
+        seen = []
+
+        def settled():
+            row = rows(bench).get(unit)
+            seen.append(row and {k: row.get(k) for k in ("Epoch", "Offline", "Unload")})
+            return row is None or row.get("Offline")
+
+        try:
+            wait_until(settled, 60, f"{case.name}: the unit's row ends", 0.25)
+        except ClusterError:
+            pass
+    finally:
+        node(bench, N1, "/unit-fault?parkDelayMs=0", "POST")
+    row = rows(bench).get(unit)
+    case.record("row", {"row": row, "seen": seen[-5:], "role": role()})
+    case.check(
+        "the unit never went offline with nothing saved",
+        not any(entry and entry.get("Offline") for entry in seen),
+        json.dumps(seen[-3:]),
+    )
+    case.check(
+        "the unit's row ended",
+        row is None,
+        json.dumps(row),
+    )
+    case.check(
+        "node-1 forgot the unit",
+        role() == "ghost",
+        role(),
+    )
+    parks = node(bench, N1, "/unit-flips").get("offline") or {}
+    case.record("offline", parks)
+    case.check(
+        "node-1 holds no parked copy of it",
+        not any(p.get("unit") == unit for p in parks.get("parked") or []),
+        json.dumps(parks)[:300],
+    )
 
 
 def case_resting(bench, case: Case) -> None:

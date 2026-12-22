@@ -300,6 +300,11 @@ internal sealed partial class GatewayRegistry : IDisposable
                 FlushState();
             }
             RekeyCatalogueToHostStore();
+            if (EndEmptyOfflineUnits())
+            {
+                Persist();
+                FlushState();
+            }
         }
         catch
         {

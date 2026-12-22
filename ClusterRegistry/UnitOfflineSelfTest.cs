@@ -117,6 +117,64 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>SE-3005: an offline unit whose save holds no entity (parked empty by a build before the fix) ends at
+    /// the next start with its ledger; an offline unit with a grid stays.</summary>
+    private static void TestUnitOfflineEmpty()
+    {
+        const long full = TestUnit + 1;
+        using var bed = new UnitBed();
+        bed.Registry.CreateUnit(full, "one");
+        bed.Beat("one", UnitReportOf(UnitReport.Sim, 1, handled: 1));
+        foreach (long unit in new[] { TestUnit, full })
+        {
+            UnitAssert(
+                bed.Registry.ReportUnitLedger(
+                    "one",
+                    new UnitLedgerReport(unit, "[1]", null, null, null)
+                ),
+                "the owner's ledger is kept"
+            );
+            long unload = bed.Registry.UnloadUnit(unit);
+            bed.Registry.SaveUnit(
+                unit,
+                "one",
+                bed.Nodes["one"].Epoch,
+                100,
+                100,
+                unit == full ? 1 : 0,
+                [1, 2, 3]
+            );
+            bed.Beat(
+                "one",
+                new UnitReport(unit, UnitReport.Parked, 1, Offer: new UnitOffer(unload, 100))
+            );
+            UnitAssert(bed.Registry.UnitOwner(unit)!.Offline, "offline from the parked save");
+        }
+        UnitAssert(
+            bed.Registry.OfflineUnitLedgers().Select(x => x.Unit).SequenceEqual([TestUnit, full]),
+            "both offline units are charged before the restart"
+        );
+        bed.Reopen();
+        UnitAssert(
+            bed.Registry.UnitOwner(TestUnit) == null && bed.Registry.UnitEnded(TestUnit),
+            "the offline unit with an empty save ends at the start"
+        );
+        UnitAssert(
+            bed.Registry.UnitOwner(full) is { Offline: true }
+                && bed.Registry.UnitSaveOf(full)?.Grids == 1,
+            "the offline unit with a grid stays"
+        );
+        UnitAssert(
+            bed.Registry.OfflineUnitLedgers().Select(x => x.Unit).SequenceEqual([full]),
+            "only the unit with a grid is still charged"
+        );
+        bed.Reopen();
+        UnitAssert(
+            bed.Registry.UnitEnded(TestUnit) && bed.Registry.UnitOwner(full) is { Offline: true },
+            "the end survives another restart"
+        );
+    }
+
     /// <summary>RegOnOffer refuses its owner while a grant is pending; a grant drops an unload not acted on.</summary>
     private static void TestUnitOfflineRefused()
     {
