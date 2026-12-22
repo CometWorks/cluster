@@ -26,3 +26,7 @@ MainSwapLive.cfg ClusterPhases pass ci
 UnmanagedSwap.cfg ClusterPhases pass ci
 MainSwapNoLoss.cfg ClusterPhases pass ci
 MainSwapFailKeeps.cfg ClusterPhases violates:SwapAuthorized ci
+StartFirstRegistered.cfg StartWait violates:StartsInRegion ci
+StartWaits.cfg StartWait pass ci
+StartRegionDown.cfg StartWait pass ci
+StartOtherRegionOnly.cfg StartWait pass ci

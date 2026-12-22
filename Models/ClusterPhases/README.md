@@ -147,7 +147,8 @@ its save was destroyed.
   the set of units is fixed here. Characters are CharacterUnits'.
 - `Reassign` may pick any Active node. `ReassignTarget` picks the owner before the last flip first,
   then by region, spares, save copies, host and unit count; it never picks a node that is not
-  Active, which is all the model relies on. A reassignment or a load onto a node whose process is
+  Active, which is all the model relies on. Which node a unit starts on after a restart, with a hot
+  spare and two regions, is `StartWait.tla`'s (see "The start wait"). A reassignment or a load onto a node whose process is
   gone before its lease lapses is left out: the unit would be reassigned again once that node is
   Dead. The reassignment and the node's load of the save are one step.
 - `Expire` runs `ReconcileUnits` for the grants in the same step, as `ExpireLeases` does. The
@@ -288,6 +289,35 @@ The runs that list a number of properties check these:
 - `MainSwapLive.cfg`: L1 to L5. `UnmanagedLive.cfg`: L2, L4 and L5, with a kill and a swap.
 
 Safety configurations use node symmetry; the liveness ones do not.
+
+### The start wait
+
+`StartWait.tla` ([SE-3008](https://tasks.cometworks.se/tasks/SE-3008)) is a module of its own: one unit that was
+loaded at the stop, the player who was aboard, the regular node slots of two regions, one of them a hot spare,
+and a start in which the nodes register in any order. The main model has no spare and lets `Reassign` pick any
+Active node, so it can't show where the unit starts.
+
+| Model | Code |
+| --- | --- |
+| `Register(n)`, `Starters` | `GatewayRegistry.Register` (`NoteRegisteredHere`); a slot outside `Starters` stays down for the whole start |
+| `Expire`, `expired` | `UnitOwnership.StartWaitHolds`: `unit.startWaitSeconds` after the first registration with this Registry process |
+| `Reassign(n)`, `Ordered`, `Preferred` | `UnitOwnership.ReconcileUnits`, `ReassignTarget`: the unit's region first, there a regular node before a spare, then the other regions; with `Wait` only a regular node of the unit's region until the deadline. Save copies, host and unit count only choose among equals and are left out |
+| `Join` | `ResolveCharacterRoute`: a body aboard a unit joins the unit's owner, and is held while the unit has none. The holds of a join that loads something (`CharacterLoadNode`, a dead row on a spare) are the self-test's |
+
+`Wait` FALSE is the code before the fix. `StartsInRegion` says the unit starts on a regular node of its region
+unless the deadline has passed; `NotOnSpare` says the same of the player and a hot spare; `Starts` says the
+player joins in the end, whichever nodes come.
+
+| Configuration | Nodes that start | Result | States (generated, distinct) | Time |
+| --- | --- | --- | --- | --- |
+| `StartFirstRegistered.cfg` (CI) | all, `Wait` off | `StartsInRegion` violated | 27, 22 | 1 s |
+| `StartWaits.cfg` (CI) | all | pass | 399, 159 | 1 s |
+| `StartRegionDown.cfg` (CI) | the region's spare and the other region's node | pass | 21, 15 | 1 s |
+| `StartOtherRegionOnly.cfg` (CI) | the other region's node | pass | 5, 5 | 1 s |
+
+2026-12-22, TLC 2.19, 4 workers. The counts of the run that ends at the violation vary.
+
+The Registry's self-test `start-wait` runs the same orders against the code, with the joins the model leaves out.
 
 ## Findings
 

@@ -189,9 +189,17 @@ internal static partial class SelfTest
             $"a join loads the ship its body is aboard on a serving node, not {(carried.Offline ? "nowhere" : carried.Owner.Node)}"
         );
 
-        // With no other node serving, the hot spare is better than nothing: the join goes there.
+        // With no other node serving, the hot spare is better than nothing: the join goes there, once the start wait
+        // is over (SE-3008).
         registry.SetNodeSpare("one", true);
         registry.SetNodeSpare("two", true);
+        try
+        {
+            registry.ResolveCharacterRoute(dead, out _);
+            Check(false, "a dead player's join waits for a regular node during the start wait");
+        }
+        catch (RegistryBusyException) { }
+        bed.Pass(TimeSpan.FromSeconds(60));
         Check(
             registry.ResolveCharacterRoute(dead, out route) && route?.Node == "three",
             "a dead player joins the hot spare when no other node serves"
