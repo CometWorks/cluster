@@ -1,6 +1,6 @@
 """SE-2947: safe zones of units on two nodes: overlapping zones, lost reports and what the reports cost (P2-UNIT-ZONES).
 
-    python Test/unit_zones_scenario.py [--cases overlap,reports] [--zones 60]   (Test/'s virtualenv, host.env done)
+    python Test/unit_zones_scenario.py [--cases overlap,reports,parts,expire] [--zones 60]   (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2, no client.
 
@@ -10,6 +10,8 @@ WA + node-1 + node-2, no client.
            it (beside a copy of the other's zone only), an unload and load, and a restart of the cluster.
   reports  --zones stations with their zones on. An idle half minute costs a few hundred bytes a second, an edit costs
            the zone that changed, and a change made while the World Authority drops every message still arrives.
+  parts    12 zones with more settings than fit one report: a full report after a lost one keeps node-2's copies.
+  expire   two nodes' reports expire while the World Authority can't send: the nodes drop the zones of both.
 
 Prints a line per check and PASS or FAIL.
 """
@@ -27,7 +29,7 @@ from cluster import wait_until
 from scenarios_blocks import _identity
 from unit_services_scenario import N1, N2, WA, node, poll, row, units
 
-CASES = ["overlap", "reports"]
+CASES = ["overlap", "reports", "parts", "expire"]
 CONFIG = {
     "offline.enabled": "false",
     "offline.observeSeconds": "5",
@@ -258,6 +260,101 @@ def case_reports(bench, owner: int, count: int) -> None:
         bench.cluster.handover_config({"ghost.testViewerAt": None})
 
 
+def copies(bench, name: str, blocks) -> dict[int, int]:
+    """The enabled zone entity of each block at a node."""
+    return {
+        z["block"]: z["entityId"]
+        for z in node(bench, name, "/block-test-safezones")["zones"]
+        if z["block"] in blocks and z["enabled"]
+    }
+
+
+def case_parts(bench, owner: int) -> None:
+    def check(label: str, ok, detail="") -> None:
+        bench.check(f"parts: {label}", bool(ok), json.dumps(detail))
+
+    stations = [
+        spawn(bench, owner, 200.0 * (i % 4), 200.0 * (i // 4), 120000)
+        for i in range(12)
+    ]
+    blocks = [block for _, block in stations]
+    for grid, _ in stations:
+        owned(bench, N1, grid, 120)
+    bench.cluster.handover_config({"ghost.testViewerAt": "300,200,120000"})
+    try:
+        for block in blocks:
+            node(bench, N1, f"/block-test-safezone-on?block={block}", "POST")
+            node(bench, N1, f"/block-test-safezone-players?block={block}", "POST")
+        poll(lambda: len(copies(bench, N2, blocks)) == len(blocks), 30)
+        time.sleep(3)
+        before = copies(bench, N2, blocks)
+        check("node-2 has a copy of every zone", len(before) == len(blocks), before)
+        sent = node(bench, N1, "/global-test-bytes?subsystem=safezones")
+        node(bench, WA, "/test-wa-partition?ms=3000", "POST")
+        node(bench, N1, f"/block-test-safezone-tamper?block={blocks[0]}", "POST")
+        fewest, end = len(before), time.time() + 10
+        while time.time() < end:
+            fewest = min(fewest, len(copies(bench, N2, blocks)))
+        after = copies(bench, N2, blocks)
+        now = node(bench, N1, "/global-test-bytes?subsystem=safezones")
+        size = now["Request"]["bytes"] - sent.get("Request", {"bytes": 0})["bytes"]
+        check("node-1 sent all settings again", size > 2 * 128 * 1024, size)
+        rebuilt = [block for block in blocks if after.get(block) != before.get(block)]
+        check(
+            "no copy closed at node-2 meanwhile",
+            not rebuilt and fewest == len(before),
+            {"rebuilt": len(rebuilt), "fewest": fewest},
+        )
+    finally:
+        bench.cluster.handover_config({"ghost.testViewerAt": None})
+
+
+def case_expire(bench) -> None:
+    def check(label: str, ok, detail="") -> None:
+        bench.check(f"expire: {label}", bool(ok), json.dumps(detail))
+
+    blocks = [72057594999990001, 72057594999990011]
+    bench.cluster.handover_config({"ghost.testViewerAt": "0,0,180000"})
+    try:
+        for i, block in enumerate(blocks):
+            node(
+                bench,
+                WA,
+                f"/safezone-test-report?origin=gone-{i}&block={block}&x={200 * i}&y=0&z=180000",
+                "POST",
+            )
+
+        def held() -> dict[str, list]:
+            return {
+                name: [
+                    sorted(copies(bench, name, blocks)),
+                    sorted(
+                        z["block"]
+                        for z in node(bench, name, "/safe-zone-ledger")["remote"]
+                        if z["block"] in blocks
+                    ),
+                ]
+                for name in (N1, N2)
+            }
+
+        check(
+            "both nodes hold the zones of two others",
+            poll(lambda: all(v == [blocks, blocks] for v in held().values()), 15),
+            held(),
+        )
+        node(bench, WA, "/test-wa-partition?ms=5000", "POST")
+        expired = node(bench, WA, "/safezone-test-expire?origins=gone-0,gone-1", "POST")
+        check("both reports expire while the link is down", expired["expired"] == 2)
+        time.sleep(5)
+        check(
+            "both nodes drop both zones once it is back",
+            poll(lambda: all(v == [[], []] for v in held().values()), 15),
+            held(),
+        )
+    finally:
+        bench.cluster.handover_config({"ghost.testViewerAt": None})
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cases", default=",".join(CASES))
@@ -278,6 +375,10 @@ def main() -> int:
             try:
                 if name == "overlap":
                     case_overlap(bench, owner)
+                elif name == "parts":
+                    case_parts(bench, owner)
+                elif name == "expire":
+                    case_expire(bench)
                 else:
                     case_reports(bench, owner, args.zones)
             except (

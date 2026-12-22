@@ -292,6 +292,53 @@ internal static partial class ClusterSelfTest
             largest <= SafeZoneLedgerService.MaxReportLength / 2,
             $"a report of {largest} characters"
         );
+        // More settings than one report takes: a full one comes in parts, and no zone may be missing in between, at the
+        // World Authority, at a node, or at a node that takes the snapshot of a new World Authority half way.
+        string large = AdminSafeZones.ToXml(
+            new MyObjectBuilder_SafeZone
+            {
+                Enabled = true,
+                Radius = 50,
+                Players = Enumerable.Range(0, 200).Select(i => 144115188075855872L + i).ToArray(),
+            }
+        );
+        images = Enumerable
+            .Range(0, 100)
+            .Select(i => new BlockZoneReplicas.Image(i + 1, 1, i, 0, 0, 50, large))
+            .ToArray();
+        rows = images.Select(x => new SafeZoneLedgerService.Zone(x.Block, 21, 22)).ToArray();
+        Check(images.Sum(x => x.Xml.Length) > 2 * SafeZoneLedgerService.MaxReportXml, "too small");
+        Send(full: true);
+        Check(Same(), "zones over the size of a report are wrong");
+        replica = new SafeZoneLedgerService.OriginState();
+        replica.Apply(receiver.Full("node-1"));
+        var successor = new SafeZoneLedgerService.OriginState();
+        var part = source.Next("node-1", rows, images, full: true, out bool rest);
+        Check(rest && receiver.Apply(part) && successor.Apply(part), "a full report has one part");
+        Check(
+            Same(),
+            $"half a full report leaves {receiver.Copies.Count} of {images.Length} zones"
+        );
+        Check(
+            replica.Apply(successor.Full("node-1")) && replica.Copies.Count == images.Length,
+            $"a new World Authority's snapshot leaves {replica.Copies.Count} of {images.Length} zones"
+        );
+        images[^1] = images[^1] with { Xml = large + " " };
+        Send();
+        Check(Same(), "the rest of a full report is wrong");
+
+        // One zone the World Authority would refuse must not hold up the others.
+        images[0] = images[0] with
+        {
+            Xml = new string('<', SafeZoneLedgerService.MaxReportLength / 4),
+        };
+        Send();
+        images = images.Skip(1).ToArray();
+        Check(
+            receiver.Copies.Count == images.Length
+                && images.All(x => receiver.Copies[x.Block] == x),
+            "a zone too large to report"
+        );
         Console.WriteLine(
             $"Block safe zones: {count} zones, full {first} characters, largest report {largest}, "
                 + $"idle {idle}, one edit {edit}"

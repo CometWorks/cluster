@@ -43,6 +43,10 @@ public static class SafeZoneLedgerService
     /// <summary>Room for the rows of every zone and the settings above, escaped.</summary>
     internal const int MaxReportLength = 2 * 1024 * 1024;
 
+    /// <summary>The settings of one zone. In JSON a character can take six, and a report has to stay under
+    /// <see cref="MaxReportLength"/>, or the World Authority refuses it again and again.</summary>
+    internal const int MaxZoneXml = MaxReportLength / 8;
+
     /// <summary>A burst of zone changes makes one report per this many milliseconds.</summary>
     private const double MinReportGap = 100;
 
@@ -80,8 +84,8 @@ public static class SafeZoneLedgerService
         [JsonInclude]
         internal long Base { get; init; }
 
-        /// <summary>Every block with an enabled zone, so the others are gone. A block without settings here or before
-        /// has them in the next report.</summary>
+        /// <summary>Every block with an enabled zone, so the others are gone. A block without settings in
+        /// <see cref="Copies"/> keeps those the receiver has. In a full report that means they follow.</summary>
         [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         internal long[] Blocks { get; init; }
 
@@ -95,6 +99,10 @@ public static class SafeZoneLedgerService
         /// <summary>The nodes whose next report has to be a full one: the World Authority missed one of theirs.</summary>
         [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         internal string[] Want { get; init; }
+
+        /// <summary><see cref="Nodes"/> is everything the World Authority has, so other origins are gone.</summary>
+        [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        internal bool All { get; init; }
     }
 
     /// <summary>The sending end: remembers what the receiver has and makes the next report from the difference.</summary>
@@ -104,6 +112,7 @@ public static class SafeZoneLedgerService
         private long revision = DateTime.UtcNow.Ticks;
         private Zone[] zones;
         private readonly Dictionary<long, BlockZoneReplicas.Image> sent = new();
+        private readonly HashSet<long> refused = new();
 
         /// <summary><paramref name="more"/>: settings were left out for the size, so report again soon.</summary>
         internal NodeZones Next(
@@ -119,6 +128,13 @@ public static class SafeZoneLedgerService
                 sent.Clear();
                 zones = null;
             }
+            foreach (var image in images.Where(image => image.Xml.Length > MaxZoneXml))
+                if (refused.Add(image.Block))
+                    Console.WriteLine(
+                        $"[ClusterPlugin] safe zone of block {image.Block} is not enforced on other nodes: "
+                            + $"{image.Xml.Length} characters of settings, at most {MaxZoneXml}"
+                    );
+            images = images.Where(image => image.Xml.Length <= MaxZoneXml).ToArray();
             BlockZoneReplicas.Image[] changed = images
                 .Where(image => !sent.TryGetValue(image.Block, out var had) || had != image)
                 .ToArray();
@@ -162,6 +178,7 @@ public static class SafeZoneLedgerService
         internal double Received;
         internal Zone[] Zones = Array.Empty<Zone>();
         internal Dictionary<long, BlockZoneReplicas.Image> Copies = new();
+        private long[] blocks = Array.Empty<long>();
         private long revision;
 
         /// <summary>False when a report before this one is missing: only a full one helps.</summary>
@@ -173,11 +190,12 @@ public static class SafeZoneLedgerService
                 return false;
             var copies = new Dictionary<long, BlockZoneReplicas.Image>();
             foreach (long block in report.Blocks)
-                if (report.Base != 0 && Copies.TryGetValue(block, out var kept))
+                if (Copies.TryGetValue(block, out var kept))
                     copies[block] = kept;
             foreach (BlockZoneReplicas.Image image in report.Copies)
                 copies[image.Block] = image;
             Copies = copies;
+            blocks = report.Blocks;
             Zones = report.Zones;
             revision = report.Revision;
             return true;
@@ -187,7 +205,7 @@ public static class SafeZoneLedgerService
             new(origin, Zones)
             {
                 Revision = revision,
-                Blocks = Copies.Keys.ToArray(),
+                Blocks = blocks,
                 Copies = Copies.Values.ToArray(),
             };
     }
@@ -196,8 +214,8 @@ public static class SafeZoneLedgerService
     {
         BlockZoneReplicas.Install();
         GlobalStateChannel.RegisterAuthorityHandler(Subsystem, ReceiveReport);
-        GlobalStateChannel.RegisterReplicaHandler(Subsystem, ApplyBroadcast);
-        GlobalStateChannel.RegisterSnapshot(Subsystem, CurrentSnapshot, ApplySnapshot);
+        GlobalStateChannel.RegisterReplicaHandler(Subsystem, Apply);
+        GlobalStateChannel.RegisterSnapshot(Subsystem, CurrentSnapshot, Apply);
     }
 
     public static void Update()
@@ -356,14 +374,17 @@ public static class SafeZoneLedgerService
     }
 
     /// <summary>Under <see cref="Sync"/>, so the nodes get an origin's reports in the order they were applied here.</summary>
-    private static void Publish(Snapshot snapshot) =>
+    private static void Publish(Snapshot snapshot)
+    {
+        if (GlobalStateChannel.PublishWaits(Subsystem))
+            snapshot = Everything() with { Want = snapshot.Want };
         GlobalStateChannel.Publish(Subsystem, JsonSerializer.Serialize(snapshot));
+    }
 
-    private static void ApplySnapshot(string payload) => Apply(payload, everything: true);
+    private static Snapshot Everything() =>
+        new(m_origins.Select(entry => entry.Value.Full(entry.Key)).ToArray()) { All = true };
 
-    private static void ApplyBroadcast(string payload) => Apply(payload, everything: false);
-
-    private static void Apply(string payload, bool everything)
+    private static void Apply(string payload)
     {
         Snapshot snapshot =
             JsonSerializer.Deserialize<Snapshot>(payload)
@@ -377,15 +398,18 @@ public static class SafeZoneLedgerService
         BlockZoneReplicas.Image[] copies;
         lock (Sync)
         {
-            if (everything)
+            Dictionary<string, OriginState> before = m_origins;
+            if (snapshot.All)
             {
                 m_origins = new Dictionary<string, OriginState>(StringComparer.Ordinal);
                 m_known = true;
             }
             foreach (NodeZones report in snapshot.Nodes)
             {
-                if (!m_origins.TryGetValue(report.Origin, out OriginState state))
-                    m_origins[report.Origin] = state = new OriginState();
+                // The state before, also under a snapshot: it may list zones whose settings are still on their way.
+                if (!before.TryGetValue(report.Origin, out OriginState state))
+                    state = new OriginState();
+                m_origins[report.Origin] = state;
                 missed |= !state.Apply(report);
             }
             copies = m_origins
@@ -429,8 +453,6 @@ public static class SafeZoneLedgerService
     private static string CurrentSnapshot()
     {
         lock (Sync)
-            return JsonSerializer.Serialize(
-                new Snapshot(m_origins.Select(entry => entry.Value.Full(entry.Key)).ToArray())
-            );
+            return JsonSerializer.Serialize(Everything());
     }
 }

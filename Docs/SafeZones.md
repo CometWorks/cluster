@@ -19,8 +19,16 @@ Each report names the revision it builds on. When the World Authority doesn't ha
 it restarted or a report was lost, it asks for a full report (`Want`). A node that finds a gap asks the
 World Authority for a snapshot. The first report after a node or World Authority restart is always full.
 One report carries at most 128 KiB of zone settings, or a single zone's settings when those are larger.
-The rest follows in the next reports. Until then `Blocks` lists those zones, so receivers don't take
-them for switched off. A node reports up to 4,096 zones.
+The rest follows in the next reports, also after a full one. Until then `Blocks` lists those zones, and
+receivers keep the settings they have for them, so no copy closes. A node reports up to 4,096 zones. A
+zone with more than 256 KiB of settings is counted, but other nodes don't enforce it; its node logs that
+once.
+
+While the World Authority can't send, only its last publish waits for the link. A publish that takes the
+place of a waiting one therefore carries everything (`All`), and nodes drop the origins it doesn't list.
+
+A new World Authority starts without reports. A node that gets its snapshot before the owners have
+reported closes its copies, and opens them again after the next reports, about a second later.
 
 A node near the zone creates a local, unsaved copy with its own entity ID. The copy enforces
 the owner's rules with the game's normal safe zone checks. It has no separate upkeep or ledger
@@ -36,9 +44,15 @@ report it. This takes one to two seconds.
 ## Overlapping zones
 
 Vanilla doesn't switch a zone on, or enlarge it, when it would overlap another zone. The copies count
-in that check, so this also holds for zones on two nodes. Two zones switched on within the same few
-hundred milliseconds on different nodes can still both come on, as neither node has the other's
-copy yet.
+in that check, so this also holds for zones on two nodes. It fails when the other node has no copy, and
+then both zones can come on and stay on:
+
+- Both were switched on within the same few hundred milliseconds.
+- The first zone waits for power after a flip, a load or a restart. It is off meanwhile and isn't
+  reported. There is no limit on that wait.
+- The first zone's node has been down for more than 30 seconds, or its unit is offline.
+
+In the last two cases the first zone comes back on without a check, as described next.
 
 A zone that was on comes back on after a flip, a load or a restart without that check. A vanilla world
 load doesn't check either. With the check, a copy of the neighbor's zone would leave the station
@@ -97,6 +111,6 @@ updates zones directly. `factionObjects: stale` in `fields` means the faction li
 collection no longer has, which is what a missed rebind looks like.
 
 The regression test is `P3-BLK-05` in `Test/scenarios_blocks.py`. `Test/unit_zones_scenario.py` (P2-UNIT-ZONES)
-covers overlapping zones, a lost report and the size of the reports, and the self-test section `block-zone-report`
+covers overlapping zones, lost reports, reports in parts, expired reports and the size of the reports, and the self-test section `block-zone-report`
 the report sequence. The ledger's offline part is the `offline-safezone` case of `Test/unit_services_scenario.py`
 (P2-UNIT-SERVICES).
