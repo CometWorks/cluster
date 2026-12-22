@@ -256,6 +256,7 @@ internal static partial class SelfTest
         ("retiring-bodyless", TestRetiringBodyless),
         ("retiring-offline-body", TestRetiringOfflineBody),
         ("retiring-summon", TestRetiringSummon), // SE-2943
+        ("spare-respawn", TestSpareRespawn), // SE-2967
         ("units-held-aboard", TestHeldAboard), // SE-2943
         ("spare-promotion-units", TestSparePromotionUnits),
         ("thaw-disconnected-link", TestThawDisconnectedLink),
