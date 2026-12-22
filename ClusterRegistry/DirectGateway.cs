@@ -3926,7 +3926,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             + gatewayMilliseconds
                             - _authorityClockObservedMilliseconds;
                 UnitMessage[] units = _registry.UnitHeartbeat(node.Node, node.Epoch, request.Units);
-                _registry.ReportCharacters(node.Node, node.Epoch, request.Characters);
+                _registry.ReportCharacters(
+                    node.Node,
+                    node.Epoch,
+                    request.Characters,
+                    request.CharactersAsOf
+                );
                 WriteJson(
                     context,
                     200,
@@ -3969,7 +3974,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         LeaseMilliseconds: (long)
                             _registry.LeaseGuarantee(node.Node).TotalMilliseconds,
                         Units: units.Length == 0 ? null : units,
-                        NearbyGrids: _nearbyGrids.GetValueOrDefault(node.Node) ?? []
+                        NearbyGrids: _nearbyGrids.GetValueOrDefault(node.Node) ?? [],
+                        RegistryMilliseconds: _registry.NowMs
                     )
                 );
                 if (beat.ElapsedMilliseconds >= 1000)
@@ -4991,8 +4997,11 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     }
 
     /// <summary>Switches each attached client of <paramref name="sessions"/> (connected to <paramref name="source"/>) off the
-    /// closing node: to the node its body is on when that is another one, else the target.</summary>
-    private void SwitchClientsOff(
+    /// closing node: to the node its body is on when that is another one, else the target. The switches of dead players
+    /// call both nodes, so they run off this thread; the task answered ends with them, and the caller closes the node
+    /// after it (Models/BodylessDrain HoldClose). A session that stays is tried again after
+    /// <see cref="BodylessSwitchRetry"/>.</summary>
+    private Task SwitchClientsOff(
         NodeRegistration source,
         IReadOnlyList<ClientSession> sessions,
         string targetNode,
@@ -5004,10 +5013,23 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // always survive one (native teardown crashes on host-left are the single biggest source of pilot churn). A
         // client still in admission has no attachable binding yet and keeps the forced-reconnect path; so does one
         // whose switch fails.
+        List<Task> switches = [];
         foreach (ClientSession session in sessions)
         {
             if (session.PlayerReady == null)
                 continue;
+            if (
+                session.BodylessSwitch is { } tried
+                && (tried.Node, tried.Epoch) == (source.Node, source.Epoch)
+            )
+            {
+                TimeSpan since = DateTime.UtcNow - tried.Since;
+                if (!tried.Task.IsCompleted && since < BodylessSwitchPatience)
+                    switches.Add(tried.Task);
+                // Still here after its switch: refused because it had respawned, or failed.
+                if (!tried.Task.IsCompleted || since < BodylessSwitchRetry)
+                    continue;
+            }
             // SE-2943: never away from a living body on the node; its unit's drain or the body send moves the session.
             if (StaysWithBody(session, source, targetNode))
                 continue;
@@ -5040,9 +5062,17 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     session.WorldReady
                     && registry.CharacterUnitOf(session.ClientId) is { Dead: true }
                 )
-                    MoveSessionToBody(session, ControlNode(registry, rescueNode), null, source)
-                        .GetAwaiter()
-                        .GetResult();
+                {
+                    NodeRegistration rescue = ControlNode(registry, rescueNode);
+                    Task moving = Task.Run(() => SwitchBodyless(session, source, rescue));
+                    session.BodylessSwitch = new(
+                        source.Node,
+                        source.Epoch,
+                        DateTime.UtcNow,
+                        moving
+                    );
+                    switches.Add(moving);
+                }
                 else
                     ControlSwitchBackend(session, rescueBackend);
             }
@@ -5052,6 +5082,31 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     $"Client {session.ClientId} could not be switched off {source.Node}: {e.Message}"
                 );
             }
+        }
+        return Task.WhenAll(switches);
+    }
+
+    /// <summary>How long a node's close waits for the switch of a dead player's session off it.</summary>
+    private static readonly TimeSpan BodylessSwitchPatience = TimeSpan.FromSeconds(30);
+    internal static TimeSpan BodylessSwitchRetry = TimeSpan.FromSeconds(5);
+
+    private sealed record BodylessTry(string Node, long Epoch, DateTime Since, Task Task);
+
+    private async Task SwitchBodyless(
+        ClientSession session,
+        NodeRegistration source,
+        NodeRegistration target
+    )
+    {
+        try
+        {
+            await MoveSessionToBody(session, target, null, source);
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine(
+                $"Client {session.ClientId} could not be switched off {source.Node}: {e.Message}"
+            );
         }
     }
 
@@ -5117,7 +5172,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     $"Node {source.Node} holds {sessions.Length} client(s) "
                         + $"({string.Join(", ", sessions.Select(x => x.ClientId))})"
                 );
-                SwitchClientsOff(source, sessions, target.Node, targetBackend);
+                await Task.WhenAny(
+                    SwitchClientsOff(source, sessions, target.Node, targetBackend),
+                    Task.Delay(BodylessSwitchPatience)
+                );
             }
             NodeRegistration closed = _registry.CloseNode(
                 source.Node,
@@ -5699,7 +5757,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 context.Request.QueryString["static"] == "1",
                                 gridBoxes
                             )
-                            : null
+                            : null,
+                        context
+                            .Request.QueryString["bodies"]
+                            ?.Split(',', StringSplitOptions.RemoveEmptyEntries)
+                            .Select(id => long.Parse(id, CultureInfo.InvariantCulture))
+                            .ToArray()
                     );
                 }
                 catch (UnitEndedException ended)
@@ -7191,6 +7254,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         public ClientRoute? RegistryRoute;
         public readonly object RelayLock = new();
         public readonly SemaphoreSlim SwitchLock = new(1, 1);
+
+        /// <summary>The switch of this dead player's session off a closing node (SwitchClientsOff).</summary>
+        public volatile BodylessTry? BodylessSwitch;
         public readonly ManualResetEventSlim AttachCompleted = new(false);
         public readonly ManualResetEventSlim DetachCompleted = new(false);
 
@@ -7590,7 +7656,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // SE-2850: the units the node holds anything of (UnitOwnership.cs).
         UnitReport[]? Units = null,
         // SE-2940: the bodies the node holds, and its online players without one (CharacterUnits.cs).
-        CharacterUnitReport[]? Characters = null
+        CharacterUnitReport[]? Characters = null,
+        // SE-2982: the RegistryMilliseconds the node last had when it sampled them.
+        long? CharactersAsOf = null
     );
 
     private sealed record AccountingClockRequest(
@@ -7640,7 +7708,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         string? MaintenanceId = null,
         // SE-2850: decisions, grants and probes for the node's units; null when there are none.
         UnitMessage[]? Units = null,
-        GridView[]? NearbyGrids = null
+        GridView[]? NearbyGrids = null,
+        long RegistryMilliseconds = 0
     );
 
     /// <summary>SE-2326: the last voxel replica state each node reported (VoxelBehind in its heartbeat).</summary>

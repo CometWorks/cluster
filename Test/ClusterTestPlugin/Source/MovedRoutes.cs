@@ -3379,6 +3379,23 @@ internal static class MovedRoutes
                 return;
             }
         );
+        // SE-2940: POST ?on=true makes character-arrive fail until ?on=false.
+        TestRoutes.Add(
+            "POST",
+            "/debug/hold-arrive",
+            (context, path) =>
+            {
+                bool on = context.Request.QueryString["on"] == "true";
+                ClusterSeams.HoldArrive = on ? () => true : null;
+                Log("hold-arrive " + (on ? "armed" : "cleared"));
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes("{\"on\":" + (on ? "true" : "false") + "}")
+                );
+            }
+        );
         // SE-1167: keep a failing import's entities in the world for N seconds before the discard, so a test sees
         // what plugins do with them. Acts only while /debug/corrupt-import is armed, inside its perturbation, so
         // a passing import is not delayed unless ?healthy=true asks for that too (SE-2237). POST ?seconds=N arms it (0 clears), GET reads it. The import answers

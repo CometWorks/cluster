@@ -452,7 +452,7 @@ def scenario(bench, case: str = "ship") -> None:
     drained_s = round(time.time() - asked, 1)
     closed = _poll(
         lambda: _try(bench.cluster.actualize_step) is not None
-        and state_of(bench, node) not in ("Active", None)
+        and state_of(bench, node) not in ("Active", "0", None)
         and state_of(bench, node),
         420,
         1,
@@ -563,11 +563,13 @@ def scenario(bench, case: str = "ship") -> None:
     )
 
 
-def scenario_offline(bench) -> None:
-    """SE-2947 (0.3.108 managed rotation on ai1): the Gateway tried 166 times in 3.5 min to send the bodies of offline
-    players off the retiring node, each answered "409 no living body of this client here": the rows named the node, the
-    bodies lived only in the Registry's saves. An offline player's body alone moves as its saved data now. Here the
-    client logs off alone in space, its node's live copy is closed (the stale row of ai1), and the node is recycled.
+def scenario_offline(bench, player: str = "offline") -> None:
+    """The client logs off alone in space and its node is recycled. The body is newer than the Registry's save of it:
+
+    - offline: the body changed after its last save. It leaves the node as it is now.
+    - offline-gone: the node's copy is closed, the row and the save stay (SE-2947, the stale row of ai1: the Gateway
+      tried 166 times in 3.5 min to send such bodies). The save loads on another node.
+    - offline-dead: the body dies after its last save. It stays dead.
     """
     api, unit = setup(bench)
     if not api or not unit or not stand_up(bench, api, unit):
@@ -598,17 +600,39 @@ def scenario_offline(bench) -> None:
         or []
     )
     bench.check("offline: the Registry holds a save of the body alone", saved)
-    closed_copy = _try(
-        bench.cluster.node,
-        node,
-        f"/character-close?client={CLIENT_ID}&character={character}&reason=retire",
-        "POST",
+    # No save of the changes below.
+    bench.cluster.handover_config(
+        {"unit.saveSeconds": "120", "unit.saveMaxSeconds": "600"}
     )
-    bench.check(
-        f"offline: {node}'s live copy closed, its row stays (the stale row of ai1)",
-        (closed_copy or {}).get("closed") is True and row(bench).get("Node") == node,
-        json.dumps({"close": closed_copy, "row": row(bench)})[:300],
-    )
+    time.sleep(3)
+    amount = 7.0
+    if player == "offline-gone":
+        closed_copy = _try(
+            bench.cluster.node,
+            node,
+            f"/character-close?client={CLIENT_ID}&character={character}",
+            "POST",
+        )
+        bench.check(
+            f"offline: {node}'s live copy closed, its row stays (the stale row of ai1)",
+            (closed_copy or {}).get("closed") is True
+            and row(bench).get("Node") == node,
+            json.dumps({"close": closed_copy, "row": row(bench)})[:300],
+        )
+    elif player == "offline-dead":
+        killed = bench.cluster.node(
+            node, f"/body-test?entity={character}&client={CLIENT_ID}&kill=true", "POST"
+        )
+        bench.check(
+            "offline: the body dies after its save", killed["health"] == 0, str(killed)
+        )
+        time.sleep(3)
+    else:
+        bench.cluster.node(
+            node,
+            f"/inv-dupe-test-add?entity={character}&client={CLIENT_ID}&type=Ingot&subtype=Gold&amount={amount}",
+            "POST",
+        )
     sends = rf"Character of client {CLIENT_ID}: sending its body alone"
     refused = rf"send of client {CLIENT_ID} .*no living body"
     sends_before = len(_lines(bench, "gateway", sends))
@@ -630,31 +654,64 @@ def scenario_offline(bench) -> None:
             and now
         )
 
-    landed = _poll(moved, 180, 1)
+    dead = player == "offline-dead"
+    landed = None if dead else _poll(moved, 180, 1)
     moved_s = round(time.time() - asked, 1)
     closed = _poll(
         lambda: _try(bench.cluster.actualize_step) is not None
-        and state_of(bench, node) not in ("Active", None)
+        and state_of(bench, node) not in ("Active", "0", None)
         and state_of(bench, node),
         420,
         1,
     )
     lines = _lines(bench, "gateway", rf"client {CLIENT_ID}\b.*(body|saved)")[-20:]
     bench.record("rotation", {"node": node, "movedS": moved_s, "lines": lines})
-    bench.check(
-        f"offline: the body left {node} as its saved data",
-        bool(landed) and bool(_lines(bench, "gateway", r"moving its saved body alone")),
-        json.dumps({"row": row(bench), "seconds": moved_s, "lines": lines})[:600],
-    )
+    loaded = _lines(bench, "gateway", r"(loading its save of|moving its saved body)")
+    if dead:
+        bench.check(
+            "offline: the dead body was not brought back from its save",
+            not loaded and row(bench).get("Dead") is True,
+            json.dumps({"row": row(bench), "lines": lines})[:600],
+        )
+    else:
+        bench.check(
+            f"offline: the body left {node} as "
+            + ("its save" if player == "offline-gone" else "it is, not as its save"),
+            bool(landed) and bool(loaded) == (player == "offline-gone"),
+            json.dumps({"row": row(bench), "seconds": moved_s, "lines": lines})[:600],
+        )
     tries = len(_lines(bench, "gateway", sends)) - sends_before
+    refused_count = len(_lines(bench, "gateway", refused))
+    # Gone: once for the node's answer, and again when the save may take the body's place.
+    allowed = {"offline": 1, "offline-gone": 2, "offline-dead": 0}[player]
     bench.check(
-        "offline: no retry storm of live sends (at most one, no repeated 409)",
-        tries <= 1 and len(_lines(bench, "gateway", refused)) <= 1,
-        f"{tries} sends, {len(_lines(bench, 'gateway', refused))} refused",
+        f"offline: no retry storm of live sends (at most {allowed})",
+        tries <= allowed and refused_count <= 1,
+        f"{tries} sends, {refused_count} refused",
     )
     bench.check(
         f"offline: {node} closed", bool(closed), f"state {state_of(bench, node)}"
     )
+    if dead:
+        names = [str(_field(n, "node")) for n in nodes(bench)]
+        left = {
+            name: [
+                b
+                for b in (_try(bench.cluster.node, name, "/character-units") or {}).get(
+                    "bodies"
+                )
+                or []
+                if b["entity"] == character and not (b["closing"] or b["dead"])
+            ]
+            for name in names
+            if state_of(bench, name) in ("Active", "0")
+        }
+        bench.check(
+            "offline: no node holds a living copy of the dead body",
+            bool(left) and not any(left.values()),
+            json.dumps(left)[:400],
+        )
+        return
     api = bench.start_client(CLIENT_ID)
     bench.wait_spawned(CLIENT_ID)
     back = _character(api) or {}
@@ -669,6 +726,17 @@ def scenario_offline(bench) -> None:
         row(bench).get("Character") == character and gap is not None and gap < 10,
         json.dumps({"row": row(bench), "gapM": gap})[:400],
     )
+    if player == "offline":
+        state = bench.cluster.node(
+            row(bench)["Node"],
+            f"/inv-dupe-test-state?entity={character}&client={CLIENT_ID}",
+        )
+        gold = sum(i["amount"] for i in state["items"] if i["subtype"] == "Gold")
+        bench.check(
+            "offline: what the body got after its last save is still there",
+            gold == amount,
+            f"gold {gold} of {amount}",
+        )
     bench.exercised(
         route=f"offline alone on {node} -> recycle -> {(landed or {}).get('Node')}",
     )
@@ -680,7 +748,11 @@ def main() -> int:
         "--case", choices=("ship", "station", "station-kill"), default="ship"
     )
     # offline (SE-2947): an offline player's body alone on the recycled node.
-    parser.add_argument("--player", choices=("standing", "offline"), default="standing")
+    parser.add_argument(
+        "--player",
+        choices=("standing", "offline", "offline-gone", "offline-dead"),
+        default="standing",
+    )
     args = parser.parse_args()
     label = datetime.now(timezone.utc).strftime(
         f"%Y%m%d-%H%M%SZ-rotation-aboard-{args.case}-{args.player}"
@@ -689,8 +761,8 @@ def main() -> int:
     results.mkdir(parents=True, exist_ok=True)
 
     def run(bench):
-        if args.player == "offline":
-            scenario_offline(bench)
+        if args.player.startswith("offline"):
+            scenario_offline(bench, args.player)
         else:
             scenario(bench, args.case)
 

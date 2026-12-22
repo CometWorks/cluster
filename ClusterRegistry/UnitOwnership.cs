@@ -381,6 +381,8 @@ internal sealed partial class GatewayRegistry
         _state.UnitSaves.Remove(row.Unit);
         _state.UnitRiders.Remove(row.Unit);
         _unitPlaces.TryRemove(row.Unit, out _);
+        _unitSimSince.Remove(row.Unit);
+        _unitNoCopy.Remove(row.Unit);
         _unitGrantedAt.TryRemove(row.Unit, out _);
         Console.WriteLine($"Unit {row.Unit}: {why} at epoch {row.Epoch}");
     }
@@ -462,7 +464,8 @@ internal sealed partial class GatewayRegistry
         byte[]? profiles = null,
         double[]? sphere = null,
         bool durable = true,
-        UnitRestFacts? rest = null
+        UnitRestFacts? rest = null,
+        long[]? bodies = null
     )
     {
         // SE-2893: the encoding stays out of the lock.
@@ -503,9 +506,11 @@ internal sealed partial class GatewayRegistry
                 AtRest = rest?.AtRest,
                 Static = rest?.Static ?? false,
                 Received = _clock(),
+                Bodies = bodies,
                 // SE-2939: every later save carries the unit's newest regroup lineage on (SE-2942's import).
                 Lineage = stored?.Lineage,
             };
+            DropSavesIn(_state.UnitSaves[unit]);
             if (durable)
             {
                 PersistOwnership();
@@ -642,6 +647,15 @@ internal sealed partial class GatewayRegistry
                 changed = true;
             }
         }
+        if (report.NoCopy && row.Owner == from && row.Epoch == report.Epoch)
+            _unitNoCopy[row.Unit] = row.Epoch;
+        if (
+            report.Place != null
+            && row.Owner == from
+            && row.Epoch == report.Epoch
+            && _unitSimSince.GetValueOrDefault(row.Unit).Epoch != row.Epoch
+        )
+            _unitSimSince[row.Unit] = (row.Epoch, _clock().ToUnixTimeMilliseconds());
         // SE-2881: placement's view of the unit, from its owner only; kept in memory, not in the store.
         if (report.Place is { } place && row.Owner == from && row.Epoch == report.Epoch)
             _unitPlaces[row.Unit] = (place, DateTime.UtcNow);
@@ -1171,6 +1185,9 @@ internal sealed class UnitSave
     /// <summary>SE-2939: the newest regroup that made or changed this unit, carried on by every later save, so an
     /// import of host copies can follow merges and splits; null for a unit no regroup has touched.</summary>
     public UnitLineage? Lineage { get; set; }
+
+    /// <summary>SE-2982: the entity ids of the characters in it, when its node named them.</summary>
+    public long[]? Bodies { get; set; }
 }
 
 /// <summary>A pending grant: the target and the unit epoch it will own the unit at.</summary>
@@ -1260,7 +1277,8 @@ internal sealed class UnitRow
 /// <see cref="Shadow"/> or <see cref="Stopped"/>, at unit epoch <paramref name="Epoch"/>. <paramref name="Handled"/> is the
 /// newest decision epoch it has acted on or ignored as outdated; <paramref name="Query"/> asks who owns the unit (a
 /// stopped source or a shadow without an end marker); <paramref name="Abandoned"/> gives a grant back;
-/// <paramref name="Answer"/> answers the probe.
+/// <paramref name="Answer"/> answers the probe. <paramref name="NoCopy"/>: an owner that found no copy of the unit and will
+/// not build it at this epoch.
 /// </summary>
 internal sealed record UnitReport(
     long Unit,
@@ -1271,7 +1289,8 @@ internal sealed record UnitReport(
     long Abandoned = 0,
     UnitAnswer? Answer = null,
     UnitOffer? Offer = null,
-    UnitPlace? Place = null
+    UnitPlace? Place = null,
+    bool NoCopy = false
 )
 {
     public const string Sim = "sim";

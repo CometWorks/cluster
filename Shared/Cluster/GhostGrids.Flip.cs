@@ -110,6 +110,13 @@ internal static partial class GhostGrids
     /// player deleted them) is not brought back from a copy.</summary>
     private static readonly Dictionary<long, long> Held = new();
 
+    /// <summary>SE-2982: the epoch at which this node owns a unit there is no copy of, so it will not build it.</summary>
+    private static readonly ConcurrentDictionary<long, long> NoCopies = new();
+
+    /// <summary>Any thread: no grids of the unit will be built here at <paramref name="epoch"/>.</summary>
+    internal static bool NoCopy(long unit, long epoch) =>
+        NoCopies.TryGetValue(unit, out long at) && at == epoch;
+
     private static long m_flipAttempts;
     private static long m_flipStops;
     private static long m_flipAbandons;
@@ -868,6 +875,7 @@ internal static partial class GhostGrids
                 {
                     // Logged once: the retry in TickFlips skips a unit held at this epoch.
                     Held[unit] = epoch;
+                    NoCopies[unit] = epoch;
                     Log(
                         "unit " + unit + ": owner at epoch " + epoch + " but no copy of it anywhere"
                     );

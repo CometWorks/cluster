@@ -536,8 +536,9 @@ internal sealed partial class PartitionPersistence
                         // SE-2236: past the force-drain deadline the WA outbox journals what it cannot send.
                         WaOutbox.StopBy(deadline.GetDateTimeOffset().UtcDateTime);
                     m_closed = true;
-                    // SE-2942: Empty once every unit this node simulates is saved with its final state.
-                    if (GhostGrids.FinalSavesWritten())
+                    // SE-2942: Empty once every unit this node simulates is saved with its final state. Then every body:
+                    // aboard one of them, or alone with a save of its own.
+                    if (GhostGrids.FinalSavesWritten() && CharacterUnits.FinalReported())
                     {
                         try
                         {

@@ -88,6 +88,11 @@ internal static partial class SelfTest
         ("capacity-warning-units", TestCapacityWarningUnits),
         ("regions-units", TestRegionsUnits),
         ("retiring-session-holds", TestRetiringSessionHolds), // SE-2943
+        ("retiring-bodyless", TestRetiringBodyless),
+        ("retiring-offline-body", TestRetiringOfflineBody),
+        ("character-hop-refused", TestCharacterHopRefused),
+        ("retiring-bodyless-again", TestRetiringBodylessAgain),
+        ("character-follow-retry", TestCharacterFollowRetry),
         ("retiring-summon", TestRetiringSummon), // SE-2943
         ("spare-respawn", TestSpareRespawn), // SE-2967
         ("units-held-aboard", TestHeldAboard), // SE-2943
@@ -237,10 +242,20 @@ internal static partial class SelfTest
         ("unit-rest-pair", TestUnitRestPair),
         ("character-units", TestCharacterUnits),
         ("character-saves", TestCharacterSaves),
+        ("character-lost-body", TestCharacterLostBody),
+        ("character-closed-reports", TestCharacterClosedReports),
         ("character-load-region", TestCharacterLoadRegion),
         ("character-places", TestCharacterPlaces),
         ("body-send-loading", TestBodySendLoading),
         ("character-hops", TestCharacterHops),
+        ("character-hop-once", TestCharacterHopOnce),
+        ("character-dead-on-arrival", TestCharacterDeadOnArrival),
+        ("character-boarded-lost", TestCharacterBoardedLost),
+        ("character-boarded-stale", TestCharacterBoardedStale),
+        ("character-boarded-sample", TestCharacterBoardedSample),
+        ("character-boarded-held", TestCharacterBoardedHeld),
+        ("character-boarded-slow-build", TestCharacterBoardedSlowBuild),
+        ("character-rejoin-unbuilt", TestCharacterRejoinUnbuilt),
         ("character-send-join-hold", TestCharacterSendJoinHold),
         ("character-save-registry-crash", TestCharacterSaveRegistryCrash),
         ("character-duplicates", TestCharacterDuplicates),

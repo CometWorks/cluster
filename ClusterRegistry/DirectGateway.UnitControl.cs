@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Runtime.CompilerServices;
@@ -298,77 +299,17 @@ internal sealed partial class DirectGateway
 
     private readonly Dictionary<ulong, DateTime> _bodySendAsked = [];
 
-    // The bodies a node answered it doesn't hold (under _bodySendAsked's lock).
-    private readonly HashSet<(ulong Client, string Node, long Epoch)> _bodyNotOn = [];
-
-    /// <summary>
-    /// SE-2947: an offline player's body alone on a retiring node goes to <paramref name="target"/> as the Registry's
-    /// save of it: the source closes its copy without a save, the target loads the save (<c>character-arrive</c>). No
-    /// session follows. A join waits while it runs (<see cref="GatewayRegistry.CharacterMoveStarted"/>). Paced like a
-    /// send. On a failure before the close the body stays on the source; after it, the save is the body, and the join
-    /// loads it once the source is gone.
-    /// </summary>
-    private bool MoveSavedBody(ulong client, string source, string target, CharacterSave save)
-    {
-        DateTime now = DateTime.UtcNow;
-        lock (_bodySendAsked)
-        {
-            if (
-                _bodySendAsked.TryGetValue(client, out DateTime asked)
-                && now - asked < TimeSpan.FromSeconds(10)
-            )
-                return false;
-            if (_characterFollows.Values.Count(x => x.Unit == 0) >= MaxBodySends)
-                return false;
-            var follow = new CharacterFollow(client, source, target, 0, 0, now);
-            if (!_characterFollows.TryAdd(client, follow))
-                return false;
-            _bodySendAsked[client] = now;
-            Console.WriteLine(
-                $"Character of client {client}: moving its saved body alone {source} -> {target} (player offline, save of {DateTimeOffset.FromUnixTimeMilliseconds(save.At):u}): its node {source} retires"
-            );
-            _ = Task.Run(async () =>
-            {
-                GatewayRegistry registry = _registry!;
-                string? arrivedOn = null;
-                registry.CharacterMoveStarted(client);
-                try
-                {
-                    await PostNode(
-                        ControlNode(registry, source, closed: true),
-                        $"character-close?client={client}&character={save.Character}&reason=retire",
-                        null
-                    );
-                    await PostNode(
-                        ControlNode(registry, target),
-                        $"character-arrive?client={client}",
-                        save.Body
-                    );
-                    arrivedOn = target;
-                    Console.WriteLine(
-                        $"Character of client {client}: saved body loaded on {target}"
-                    );
-                }
-                catch (Exception failure)
-                {
-                    Console.WriteLine(
-                        $"Character of client {client}: move of its saved body {source} -> {target} failed: {failure.Message}"
-                    );
-                }
-                finally
-                {
-                    registry.CharacterMoveEnded(client, arrivedOn);
-                    _characterFollows.TryRemove(client, out _);
-                }
-            });
-            return true;
-        }
-    }
+    // When a node last answered it holds no living body of a client whose row names it.
+    private readonly ConcurrentDictionary<
+        (ulong Client, string Node, long Epoch),
+        long
+    > _bodyNotOn = new();
 
     /// <summary>
     /// SE-2943: the bodies alone on a retiring node go to its receiver (<see cref="DrainReceiver"/>), at most
-    /// <see cref="MaxBodySends"/> on their way at a time and one try per body every 10 s. A body aboard a unit goes with its
-    /// unit, which placement grants to the receiver.
+    /// <see cref="MaxBodySends"/> on their way at a time and one try per body every 10 s. The node sends the live body,
+    /// also of an offline player; the Registry's save goes only for a body no node holds. A body aboard a unit goes
+    /// with its unit, which placement grants to the receiver.
     /// </summary>
     private void DrainBodiesAlone(
         GatewayRegistry registry,
@@ -387,33 +328,26 @@ internal sealed partial class DirectGateway
             long epoch = registry.Nodes().FirstOrDefault(x => x.Node == node)?.Epoch ?? 0;
             foreach (ulong client in BodiesAloneOn(registry, node))
             {
-                // SE-2947: the node answered it holds no such body; the row is stale, and the sweep settles it once
-                // the node is gone. 0.3.108 retried each of these every 10 s for the whole drain.
-                lock (_bodySendAsked)
-                    if (_bodyNotOn.Contains((client, node, epoch)))
-                        continue;
-                // SE-2947: an offline player's body alone moves as the Registry's save of it, not as a live send.
+                // SE-2947: the node answered it holds no such body: 0.3.108 retried each of these every 10 s for the
+                // whole drain. The next try waits until the Registry's save may take the body's place, if it has one.
                 if (
-                    !_clients.ContainsKey(client)
-                    && registry.CharacterSaveOf(client) is { } save
-                    && registry.CharacterUnits().GetValueOrDefault(client)?.Character
-                        == save.Character
+                    _bodyNotOn.TryGetValue((client, node, epoch), out long answered)
+                    && registry.LostBodySave(client, node, answered) == null
                 )
-                    MoveSavedBody(client, node, receiver, save);
-                else
-                    SendBodyAlone(client, node, receiver, $"its node {node} retires");
+                    continue;
+                SendBodyAlone(client, node, receiver, $"its node {node} retires");
             }
         }
     }
+
+    /// <summary>SE-2943: a body alone is not sent while its client is connected but not world-ready.</summary>
+    internal static bool BodySendWaits(bool connected, bool worldReady) => connected && !worldReady;
 
     /// <summary>
     /// SE-2943: moves the body alone of <paramref name="client"/> from <paramref name="source"/> to
     /// <paramref name="target"/> (node <c>/cluster/character-send</c>, then the follow's steps, <see cref="CarryBody"/>);
     /// the session follows. False when it is not started now: a follow under way, the pace, or the last try too recent.
     /// </summary>
-    /// <summary>SE-2943: a body alone is not sent while its client is connected but not world-ready.</summary>
-    internal static bool BodySendWaits(bool connected, bool worldReady) => connected && !worldReady;
-
     private bool SendBodyAlone(ulong client, string source, string target, string why)
     {
         // SE-2943: none starts while a maintenance pause holds (BeginBodyMove).
@@ -455,6 +389,32 @@ internal sealed partial class DirectGateway
         }
     }
 
+    /// <summary>The node answered that it holds no living body of the client. The Registry's save takes its place when
+    /// the node said so before and no other node reported the body since (<see cref="GatewayRegistry.LostBodySave"/>),
+    /// for an offline player only. Otherwise notes the answer.</summary>
+    private CharacterSave? TakeLostBody(
+        GatewayRegistry registry,
+        ulong client,
+        NodeRegistration source
+    )
+    {
+        var key = (client, source.Node, source.Epoch);
+        if (
+            !_clients.ContainsKey(client)
+            && _bodyNotOn.TryGetValue(key, out long answered)
+            && registry.LostBodySave(client, source.Node, answered) is { } save
+        )
+            return save;
+        foreach (var old in _bodyNotOn.Keys)
+            if (old.Node == source.Node && old.Epoch != source.Epoch)
+                _bodyNotOn.TryRemove(old, out _);
+        _bodyNotOn[key] = registry.NowMs;
+        Console.WriteLine(
+            $"Character of client {client}: {source.Node} holds no body of it; its save moves once no other node holds it either"
+        );
+        return null;
+    }
+
     private async Task MoveBodyAlone(CharacterFollow follow)
     {
         GatewayRegistry registry = _registry!;
@@ -472,11 +432,32 @@ internal sealed partial class DirectGateway
             await BeginBodyMove();
             moving = true;
             source = ControlNode(registry, follow.Source, closed: true);
-            await PostNode(
-                source,
-                $"character-send?client={follow.Client}&target={Uri.EscapeDataString(follow.Target)}",
-                null
-            );
+            try
+            {
+                await PostNode(
+                    source,
+                    $"character-send?client={follow.Client}&target={Uri.EscapeDataString(follow.Target)}",
+                    null
+                );
+            }
+            catch (InvalidOperationException none)
+                when (none.Message.Contains("no living body", StringComparison.Ordinal))
+            {
+                if (TakeLostBody(registry, follow.Client, source) is not { } save)
+                    throw;
+                Console.WriteLine(
+                    $"Character of client {follow.Client}: no node holds its body; loading its save of {DateTimeOffset.FromUnixTimeMilliseconds(save.At):u} on {follow.Target}"
+                );
+                await PostNode(
+                    ControlNode(registry, follow.Target),
+                    $"character-arrive?client={follow.Client}",
+                    save.Body
+                );
+                arrived.Value = true;
+                outcome = "saved";
+                Interlocked.Increment(ref _characterFollowsDone);
+                return;
+            }
             sent = true;
             (outcome, switchedMs) = await CarryBody(follow, watch, arrived);
             // The body sat down, died or rides a flip on the source meanwhile: it stays there. SE-2943: so does one whose
@@ -495,19 +476,6 @@ internal sealed partial class DirectGateway
             Console.Error.WriteLine(
                 $"Character send of client {follow.Client} {follow.Source} -> {follow.Target} failed: {failure.Message}"
             );
-            if (
-                !sent
-                && source != null
-                && failure.Message.Contains("no living body", StringComparison.Ordinal)
-            )
-                lock (_bodySendAsked)
-                {
-                    _bodyNotOn.RemoveWhere(x => x.Node == source.Node && x.Epoch != source.Epoch);
-                    _bodyNotOn.Add((follow.Client, source.Node, source.Epoch));
-                    Console.WriteLine(
-                        $"Character of client {follow.Client}: {source.Node} holds no body of it; no more sends from there"
-                    );
-                }
             // The target has the body once it arrived: the source drops its own. Before that the source keeps it.
             if (sent && source != null)
                 try
