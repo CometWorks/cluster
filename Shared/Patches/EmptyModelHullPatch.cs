@@ -27,7 +27,7 @@ namespace Shared.Patches;
 [HarmonyPatch]
 public static class EmptyModelHullPatch
 {
-    private static readonly bool Enabled =
+    internal static readonly bool Enabled =
         Environment.GetEnvironmentVariable("CLUSTER_EMPTY_HULL_FIX") != "0";
 
     /// <summary>The shape arrays already checked, by reference: a model that loads again gets a new one.</summary>
