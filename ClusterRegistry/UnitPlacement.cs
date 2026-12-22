@@ -14,6 +14,8 @@ namespace ClusterRegistry;
 ///   held for a returning player whose body is aboard;
 /// - SE-2981: the unload of a retiring node's unit stays pending, but a player, a pin or a summons of another node
 ///   still gets the unit by a grant;
+/// - SE-3010: no grant and no unload while a connected client aboard the unit is still loading the world, except from
+///   a retiring node (<see cref="LoadingKeeps"/>);
 /// - SE-2899: a fast player (on foot or riding, at <c>unit.fastMps</c> or more) counts for none of these until it slows
 ///   down.
 ///
@@ -47,6 +49,9 @@ internal sealed partial class DirectGateway
 
     // SE-2945: log each plugin block once until it clears.
     private readonly Dictionary<long, string> _unitBlocked = [];
+
+    /// <summary>SE-3010: the units placement is keeping for a loading client aboard, each logged once.</summary>
+    private readonly HashSet<long> _unitLoadingNoted = [];
 
     /// <summary>SE-2945: whether the unit's place has a BlockedBy; logs it once per unit until it clears.</summary>
     private bool NoteBlocked(long unit, UnitPlace? place)
@@ -212,6 +217,35 @@ internal sealed partial class DirectGateway
         UnitSpread? spread = UnitSpreadOn ? Spread(registry, reports, served, retiring) : null;
         // SE-2943: no move into or out of a node cut off inside a link-loss window (the Registry refuses it too).
         IReadOnlySet<string> held = registry.LapsedHeldNodes();
+        // SE-3010: the units with a client aboard who is still loading the world.
+        HashSet<long> loadingAboard =
+        [
+            .. registry
+                .CharacterUnits()
+                .Where(x =>
+                    x.Value is { Carrier: not 0, Character: not 0, Dead: false }
+                    && ClientLoading(x.Key)
+                )
+                .Select(x => x.Value.Carrier),
+        ];
+        _unitLoadingNoted.IntersectWith(loadingAboard);
+        bool LoadingKeepsUnit(UnitRow row, UnitDecision decision)
+        {
+            if (
+                !LoadingKeeps(
+                    decision,
+                    retiring.Contains(row.Owner.Node),
+                    loadingAboard.Contains(row.Unit)
+                )
+            )
+                return false;
+            if (_unitLoadingNoted.Add(row.Unit))
+                Console.WriteLine(
+                    $"Unit placement: unit {row.Unit} stays on {row.Owner.Node} while a client aboard loads the world "
+                        + $"(no {decision.Move.ToString().ToLowerInvariant()}: {decision.Why})"
+                );
+            return true;
+        }
         Dictionary<string, string?> receivers = [];
         string? DrainTo(string node) =>
             receivers.TryGetValue(node, out string? known)
@@ -226,7 +260,8 @@ internal sealed partial class DirectGateway
             retiring,
             held,
             pacer,
-            now
+            now,
+            LoadingKeepsUnit
         );
         double join = HandoverSetting("unit.restJoinMeters", 1);
         int pullMax = (int)HandoverSetting("unit.restPullMax", 10);
@@ -337,6 +372,8 @@ internal sealed partial class DirectGateway
                                 )
                             )
                                 return false;
+                            if (LoadingKeepsUnit(row, decision))
+                                return false;
                             if (!pacer.Admit(decision))
                                 return false;
                             if (
@@ -414,7 +451,8 @@ internal sealed partial class DirectGateway
         HashSet<string> retiring,
         IReadOnlySet<string> held,
         UnitMovePacer pacer,
-        DateTime now
+        DateTime now,
+        Func<UnitRow, UnitDecision, bool> loadingKeeps
     )
     {
         var byUnit = rows.ToDictionary(row => row.Unit);
@@ -467,7 +505,11 @@ internal sealed partial class DirectGateway
             )
                 continue;
             UnitDecision decision = UnitRestPlacement.Decide(pair, Busy, retiring, held);
-            if (decision.Move != UnitMove.Grant || !pacer.Admit(decision))
+            if (
+                decision.Move != UnitMove.Grant
+                || loadingKeeps(byUnit[pair.Mover.Unit], decision)
+                || !pacer.Admit(decision)
+            )
                 continue;
             try
             {
