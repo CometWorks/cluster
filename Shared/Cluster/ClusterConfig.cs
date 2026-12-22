@@ -119,6 +119,8 @@ public static class ClusterConfig
         // when placement doesn't bring the unit to it within character.hopSeconds.
         ["character.hopMeters"] = "50",
         ["character.hopSeconds"] = "3",
+        // SE-2940: a body sent with a unit's flip and not taken over within this is asked for again, and again after it.
+        ["character.followRetrySeconds"] = "15",
         // SE-2913: placement's grants in flight to one node, and its loads on one node per pass, at most.
         ["unit.maxPendingMoves"] = "8",
         // SE-2913: units beyond a player's near range (unit.nearMeters, or its speed times unit.nearSeconds) go to the

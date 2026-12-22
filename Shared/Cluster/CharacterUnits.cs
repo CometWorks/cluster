@@ -70,6 +70,12 @@ internal static class CharacterUnits
         public Vector3 Velocity;
         public long SentMs;
 
+        // When this node last asked the Gateway for the follow of a body sent with a unit.
+        public long AskedMs;
+
+        // The lethal hit came after a release.
+        public bool DeathLate;
+
         // SE-2943: the Gateway took the body (character-release).
         public bool Released;
 
@@ -269,7 +275,8 @@ internal static class CharacterUnits
                     at,
                     default,
                     0,
-                    false
+                    false,
+                    sentAt: sent.SentMs
                 );
                 return;
             }
@@ -410,7 +417,8 @@ internal static class CharacterUnits
         Vector3D position,
         double speed,
         bool fast,
-        string body = null
+        string body = null,
+        long sentAt = 0
     ) =>
         new
         {
@@ -428,6 +436,7 @@ internal static class CharacterUnits
             Speed = speed,
             Fast = fast,
             Body = body,
+            SentAt = sentAt,
         };
 
     /// <summary>The Steam id of a real player's identity (its first serial), else null.</summary>
@@ -610,7 +619,7 @@ internal static class CharacterUnits
     /// Game thread, SE-2966: true when the body must not die here because it went with a unit at T or was released: the
     /// target has a living copy, so a death here would leave its backpack here and the body alive there. The first
     /// lethal hit is kept and goes with the release, or is applied here when the body stays (<see cref="Stays"/>). One
-    /// after the release is refused: it is lost with this copy. A body alone not released yet dies here, and its
+    /// after the release is refused: it is lost with this copy, unless the follow failed and releases the body again. A body alone not released yet dies here, and its
     /// release is refused.
     /// </summary>
     internal static bool DefersDeath(MyCharacter body, MyDamageInformation? damage = null)
@@ -626,6 +635,7 @@ internal static class CharacterUnits
             if (sent.Death == null)
             {
                 sent.Death = damage;
+                sent.DeathLate = sent.Released;
                 Log(
                     $"character of client {sent.Client} took a lethal hit ({damage.Value.Type.String}) "
                         + (
@@ -643,16 +653,27 @@ internal static class CharacterUnits
     /// <summary>Dead, or killed in this frame and dead at its end.</summary>
     private static bool Dies(MyCharacter body) => body.IsDead || body.m_dieAfterSimulation;
 
-    /// <summary>Game thread: a body whose entry is gone stays here, and dies here if it was hit while sent.</summary>
+    /// <summary>Game thread: a body whose entry is gone stays here, and dies here if it was hit while sent: at once, or
+    /// (<see cref="ApplyDeaths"/>) when the resumed unit has its pilot back.</summary>
     private static void Stays(SentBody sent)
     {
         Interlocked.Increment(ref m_kept);
-        if (
-            sent.Death is MyDamageInformation death
-            && MyEntities.GetEntityById(sent.Character) is MyCharacter body
-        )
+        if (sent.Death is not MyDamageInformation death)
+            return;
+        if (MyEntities.GetEntityById(sent.Character) is MyCharacter { MarkedForClose: false } body)
             body.Kill(true, death);
+        else
+            Dying[sent.Client] = (sent.Character, death, WallMs);
     }
+
+    /// <summary>Game thread: a player's transfer from or to this body is refused. The target has a pilot as its seat's
+    /// builder of T holds it, also when it left the ghost seat since, and any body as it was at the release.</summary>
+    internal static bool InventoryFrozen(MyEntity owner) =>
+        !Sent.IsEmpty
+        && owner is MyCharacter
+        && Sent.Values.Any(sent =>
+            sent.Character == owner.EntityId && (sent.Seated || sent.Released)
+        );
 
     /// <summary>Game thread, every frame: applies the deaths that came with a body.</summary>
     internal static void ApplyDeaths()
@@ -678,8 +699,11 @@ internal static class CharacterUnits
         }
     }
 
-    private static void PostFollow(SentBody body)
+    /// <summary>Asks the Gateway to follow the body. <paramref name="again"/>: long after T, so it finds out first where
+    /// the body belongs by now (DirectGateway.RetryFollow).</summary>
+    private static void PostFollow(SentBody body, bool again = false)
     {
+        body.AskedMs = WallMs;
         if (string.IsNullOrEmpty(GatewayRoot))
             return;
         Task.Run(() =>
@@ -699,13 +723,28 @@ internal static class CharacterUnits
                                 + "&unit="
                                 + body.Unit
                                 + "&grant="
-                                + body.Grant,
+                                + body.Grant
+                                + (
+                                    again
+                                        ? "&sent="
+                                            + body.SentMs
+                                            + "&seated="
+                                            + (body.Seated ? "true" : "false")
+                                        : ""
+                                ),
                             new StringContent(string.Empty)
                         )
                         .GetAwaiter()
                         .GetResult();
                     if (response.IsSuccessStatusCode)
                         return;
+                    Log(
+                        "character follow of client "
+                            + body.Client
+                            + " not posted: "
+                            + (int)response.StatusCode
+                    );
+                    Thread.Sleep(500);
                 }
                 catch (Exception exception)
                 {
@@ -715,7 +754,7 @@ internal static class CharacterUnits
                             + " not posted: "
                             + SecretRedactor.Redact(exception.Message)
                     );
-                    Thread.Sleep(200);
+                    Thread.Sleep(500);
                 }
             Interlocked.Increment(ref m_followFailures);
         });
@@ -740,7 +779,16 @@ internal static class CharacterUnits
                 continue;
             }
             if (UnitService.StateOf(sent.Unit).Role != UnitNodeState.Sim)
+            {
+                // The follow failed, or never reached the Gateway. Held at its place of T and spared every hit, the body
+                // would stay so for good.
+                if (
+                    WallMs - sent.AskedMs
+                    >= ClusterConfig.GetInt("character.followRetrySeconds") * 1000L
+                )
+                    PostFollow(sent, again: true);
                 continue;
+            }
             if (!Sent.TryRemove(sent.Client, out _))
                 continue;
             if (sent.Builder != null)
@@ -951,10 +999,13 @@ internal static class CharacterUnits
                             : null;
                     string body = standing == null ? sent.Builder : Serialize(standing, sent);
                     Interlocked.Increment(ref m_released);
-                    // The Gateway passes it on to character-die as it is.
-                    string death = sent.Death is MyDamageInformation hit
-                        ? $"character={sent.Character}&cause={Uri.EscapeDataString(hit.Type.String)}&attacker={hit.AttackerId}"
-                        : null;
+                    // The Gateway passes it on to character-die as it is. A copy of a body that arrived elsewhere
+                    // (settle) took the late hit alone.
+                    string death =
+                        sent.Death is MyDamageInformation hit
+                        && !(sent.DeathLate && context.Request.QueryString["settle"] == "true")
+                            ? $"character={sent.Character}&cause={Uri.EscapeDataString(hit.Type.String)}&attacker={hit.AttackerId}"
+                            : null;
                     return JsonSerializer.Serialize(
                         new
                         {
@@ -1010,6 +1061,8 @@ internal static class CharacterUnits
             }
             case "character-arrive":
             {
+                if (ClusterSeams.HoldArrive?.Invoke() == true)
+                    throw new InvalidOperationException("held by the test seam hold-arrive");
                 string encoded = new StreamReader(context.Request.InputStream).ReadToEnd();
                 long entity = ClusterControlServer.Invoke(() => Arrive(encoded));
                 Interlocked.Increment(ref m_arrived);

@@ -151,7 +151,10 @@ release doesn't kill the body on the source, seated or standing: the hit goes al
 body dies on the target once its player controls it there, or on the source if the unit resumes. After the release the
 source's copy takes no more hits. A body alone (a hop or a send) dies where it is until its release, which is then
 refused. A logged-off player's body moves the same way, taken at T and without the switch. If the source resumes the
-unit instead, the follow ends and the source keeps the body. The CharacterUnits model checks these rules
+unit instead, the follow ends and the source keeps the body. A follow that fails, or that the Gateway never got, is
+asked for again every `character.followRetrySeconds` while the source still marks the body as sent
+(`DirectGateway.RetryFollow`): the body goes to the unit's owner with its death, a copy of a body another node reported
+since T is dropped, and a standing body of an offline unit stays where it is. The CharacterUnits model checks these rules
 (`Models/CharacterUnits`).
 
 ### Keeping the entity
@@ -390,7 +393,11 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
 - The Registry keeps a row per client (`CharacterUnits` in its state, durable). It takes a report only from an Active
   node at its epoch, newer than the row, and a report of a body aboard a unit only from the unit's owner (any other
   node holds a stale copy). A dead report of a node without the body doesn't override a living body another node
-  reported in the last 5 s: that is a session that hasn't followed its body yet.
+  reported in the last 5 s: that is a session that hasn't followed its body yet. An offline player's death names the
+  body. It takes a row in transit at once, since the body can die on the target before its first living report there.
+- A transit report says when the body was sent. Once another node reported the body since then, it no longer moves the
+  row. A row in transit that no node reports for `character.lostNodeSeconds` goes to the unit's owner; for a body alone,
+  the join loads its save, or the player respawns.
 - A join goes to the carrier's owner for a body aboard a unit, else to the row's node, else (dead) to the node the
   player died on. A dead player's join leaves that node out when it is the hot spare now and another node serves
   (SE-2967): each rotation restarts the retired slot as the spare under the same name, no unit comes to a spare, and
@@ -891,6 +898,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
 | `unit.joinHoldSeconds` | 300 | placement holds a unit with the living body of a joining or reconnecting player aboard at most this long after the body's last report |
+| `character.followRetrySeconds` | 15 | a node asks the Gateway again for a body it sent with a flip and still holds after this long (see "Players aboard") |
 | `unit.maxPendingMoves` | 8 | placement's grants in flight to one node, and loads on one node per pass, at most |
 | `unit.spread` | true | send units beyond a player's near range away from an overloaded player's node (SE-2917) |
 | `unit.nearMeters` | 500 | the smallest near range of a player |
