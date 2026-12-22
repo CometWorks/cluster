@@ -16,7 +16,9 @@ namespace ClusterTestPlugin;
 /// <summary>
 /// SE-2906: Havok penetration queries around a point every frame, the kind thrusters, characters, safe zones and
 /// FindFreePlace run. A node crashed in HkWorld_GetPenetrationsShape while many unit shadows turned back into ghosts; a
-/// rig keeps these queries running near units that flip and lose their grants.
+/// rig keeps these queries running near units that flip and lose their grants. The shadows were a coincidence: the
+/// crashing query was an armor block's placement check with an empty hull, which PlacementHullTest injects. The
+/// model routes inject one into a model instead, the branch EmptyModelHullPatch guards and no crash came from.
 /// </summary>
 internal static class PenetrationProbeRoutes
 {
@@ -104,7 +106,8 @@ internal static class PenetrationProbeRoutes
     }
 
     /// <summary>Replaces the collision shapes of the first large-grid block (the size of the probe's grid) whose
-    /// placement check uses them with one convex hull without vertices, as the crashed node's query had (SE-2906).</summary>
+    /// placement check uses them with one convex hull without vertices. The crashed nodes' queries had such a hull,
+    /// but built from an armor block's cube topology, not taken from a model (SE-2906).</summary>
     private static object InjectEmptyHull()
     {
         MyCubeBlockDefinition definition = MyDefinitionManager
@@ -397,8 +400,9 @@ internal static class PenetrationProbeRoutes
         }
     }
 
-    /// <summary>A projected block's placement check next to the grid, as a welder's or the shipyard's (SE-2906: the
-    /// crash's caller), for the next block whose check uses its model's collision shapes.</summary>
+    /// <summary>A projected block's placement check next to the grid, as a welder's or the shipyard's, for the next
+    /// block whose check uses its model's collision shapes. The crashes of SE-2906 came through the same call, but
+    /// for armor blocks, which have no such shapes: see PlacementHullTest.</summary>
     private static void TestPlacement(MyCubeGrid grid)
     {
         m_modelBlocks ??= MyDefinitionManager

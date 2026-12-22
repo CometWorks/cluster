@@ -49,11 +49,12 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    shadow); the same flips with ghost.keepEntity off, the behavior before, for comparison
   shadow-storm     SE-2906: six stations' shadows on node-2 turn back into ghosts at once, three times over, while
                    node-2 runs Havok penetration queries (FindFreePlace, shape probes) and projected-block placement
-                   checks next to them. One model the checks use gets a single convex hull without vertices, as the
-                   crashed node's query had, and grids and asteroids sit at the broadphase corners. node-2 must live
-                   through it, and the hull must be left out of the checks (CLUSTER_EMPTY_HULL_FIX=0: queried). Then
-                   an armor block's check, which builds its hull from the cube topology (the live crashes' branch),
-                   gets an empty hull once and twice: the fix builds it again, then tests a box instead
+                   checks next to them. One model the checks use gets a single convex hull without vertices, and
+                   grids and asteroids sit at the broadphase corners. node-2 must live through it, and the hull must
+                   be left out of the checks (CLUSTER_EMPTY_HULL_FIX=0: queried). No crash came from a model's hull or
+                   from the shadows; the live crashes' branch is the last part: an armor block's check, which builds
+                   its hull from the cube topology, gets an empty hull once and twice. The fix builds it again, then
+                   tests a box instead (CLUSTER_EMPTY_HULL_FIX=0: the empty hull stays in the check)
   lobby-move       SE-2945: an operator makes the station (a medical room on it) the lobby: lobby-set moves it to the
                    previewed site alone in its unit, confirmed by the unit's next save; the lobby reads unit, owner
                    node-1 and the landing at the medical room. Unloaded by hand, the lobby unit is loaded again within
@@ -1558,8 +1559,8 @@ def case_shadow_storm(bench, case: Case) -> None:
         not hulls["empty"],
         json.dumps(hulls["empty"][:5]) + f" of {hulls['checkedBlocks']} blocks",
     )
-    # The crashed node's placement query held a single convex hull without vertices: give one model the placement
-    # checks use the same
+    # A single convex hull without vertices in a model the placement checks use: the branch EmptyModelHullPatch guards.
+    # The crashed nodes' hulls were like it, but built from an armor block's cube topology (further down)
     injected = node(bench, N2, "/model-shapes-inject", "POST")
     bench.record("shadow-storm-injected-hull", injected)
     stations = [case] + [
@@ -1583,7 +1584,7 @@ def case_shadow_storm(bench, case: Case) -> None:
             f"/voxel-test-spawn-asteroid?x={corner}&y={corner}&z={corner}&radius=60",
             "POST",
         )
-    # A real grid of node-2 next to them, for the projected-block placement checks (the crash's caller)
+    # A real grid of node-2 next to them, for the projected-block placement checks (the crashes' caller)
     local = node(
         bench, N2, f"/shadow-test-spawn?x={case.x - 120.0}&y=0&z=0&owner=0&pb=0", "POST"
     )["grid"]
