@@ -9,7 +9,9 @@ four blocks deep on node-1 (GhostHitTestHarness):
 - reference: the gun on node-1 as well, so the game alone decides the damage;
 - across: the gun on node-2, which shows the wall as a ghost. node-2 hands the missile to node-1 at launch.
 
-Each gun fires one shot. Per weapon it checks that node-2 sent one missile and node-1 took it, that node-1 told
+Each gun fires one shot, without scatter: the harness sets the weapons' shot deviation to zero in this world, since a
+blast's damage depends on where it is (two rockets of one node differed by 2 % to 29 % with the launcher's 0.1
+degrees). Per weapon it checks that node-2 sent one missile and node-1 took it, that node-1 told
 node-2 of its end, that the wall across took damage, that both walls lost the same blocks and their total integrity
 differs by at most TOLERANCE (the blast and the penetration have no randomness at a square hit; the deformation of the
 blocks around a destroyed one does), that node-1 saw as many explosions at the wall across as at the reference wall,
@@ -21,7 +23,9 @@ wall from 600 m and 150 m to the side, so only a homing torpedo hits: it homes o
 for its clients. The last phases switch missile.handover and explosion.relay off: the rocket stays on node-2, the
 warhead's blast stays there too, and the wall is untouched, as before SE-2860.
 
-The plain torpedo is fired without a lock, so it flies straight. Prints a line per check and PASS or FAIL.
+The plain torpedo is fired without a lock, so it flies straight: the harness switches the launcher's "require target
+lock" off, with which a launcher loaded with seeking ammunition holds fire. A gun that can't fire fails the shoot call
+with the game's reason. Prints a line per check and PASS or FAIL.
 """
 
 from __future__ import annotations
@@ -119,8 +123,17 @@ def shoot(bench, name: str, gun: int) -> dict:
     return node(bench, name, f"/ghost-hit-test-shoot?grid={gun}", "POST")
 
 
-def quiet(bench) -> None:
-    """Waits until no missile flies on either node and every end was delivered."""
+def quiet(bench, kind: str) -> None:
+    """Waits until the shot across left node-2, no missile flies on either node and every end was delivered. A shot
+    leaves the barrel some time after the trigger (2 s for the large railgun). The reference gun was triggered first
+    and has the same delay, so it has fired by then too.
+    """
+    left = "explosionsSent" if kind == "warhead" else "sent"
+    wait_until(
+        lambda: missiles(bench, SHOOTER)["counters"][left] >= 1,
+        15,
+        f"{kind}: the shot across left node-2",
+    )
 
     def done():
         one, two = missiles(bench, TARGET), missiles(bench, SHOOTER)
@@ -130,7 +143,7 @@ def quiet(bench) -> None:
             and one["counters"]["endsSent"] <= two["counters"]["endsApplied"]
         )
 
-    time.sleep(2.0)
+    time.sleep(0.5)
     wait_until(done, 40, "the missiles ended")
     # A destroyed block deforms and damages its neighbors after the step.
     time.sleep(1.0)
@@ -171,7 +184,7 @@ def weapon(bench, kind: str, index: int, owners: dict) -> None:
         "reference": shoot(bench, TARGET, reference["gun"]),
         "across": shoot(bench, SHOOTER, shot["gun"]),
     }
-    quiet(bench)
+    quiet(bench, kind)
     after = {name: state(bench, TARGET, made["wall"]) for name, made in walls.items()}
     if kind != "warhead":
         after["gun"] = state(bench, SHOOTER, shot["gun"])

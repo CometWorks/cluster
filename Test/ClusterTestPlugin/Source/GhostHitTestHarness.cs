@@ -10,6 +10,7 @@ using Sandbox.Game.Weapons;
 using Sandbox.ModAPI.Interfaces;
 using VRage;
 using VRage.Game;
+using VRage.Game.ModAPI;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
 using VRageMath;
@@ -426,14 +427,20 @@ internal static class GhostHitTestHarness
         MyCubeGrid grid =
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false) as MyCubeGrid
             ?? throw new InvalidOperationException("Could not spawn the " + kind);
-        // One magazine: several torpedoes or shells don't fit, and each test fires once.
         foreach (MyUserControllableGun weapon in grid.GetFatBlocks<MyUserControllableGun>())
+        {
+            // One magazine: several torpedoes or shells don't fit, and each test fires once.
             if (
                 !weapon
                     .GetInventory(0)
                     .AddItems(1, new MyObjectBuilder_AmmoMagazine { SubtypeName = magazine })
             )
                 throw new InvalidOperationException(magazine + " does not fit the " + kind);
+            // The tests compare one shot with another, and a blast's damage depends on where it is: no scatter in
+            // this world (the rocket launcher's 0.1 degrees is half a meter at 300 m).
+            weapon.GunBase.WeaponDefinition.DeviateShotAngle = 0;
+            weapon.GunBase.WeaponDefinition.DeviateShotAngleAiming = 0;
+        }
         return new { grid = grid.EntityId, blocks = grid.BlocksCount };
     }
 
@@ -446,6 +453,18 @@ internal static class GhostHitTestHarness
             // A railgun charges for a while off a battery: the test does not wait for it.
             if (weapon is MySmallMissileLauncher { CapacitorComponent: { } capacitor })
                 capacitor.SetStoredPower(capacitor.Capacity);
+            // A gun that holds fire fails the call with the game's reason, not the test a minute later.
+            if (!weapon.CanShoot(MyShootActionEnum.PrimaryAction, weapon.OwnerId, out var status))
+                throw new InvalidOperationException(
+                    weapon.BlockDefinition.Id + " can't shoot: " + status
+                );
+            if (
+                weapon is MySmallMissileLauncher { IsTargetLockRequired: true } launcher
+                && !launcher.HasSeekTarget()
+            )
+                throw new InvalidOperationException(
+                    weapon.BlockDefinition.Id + " needs a target lock"
+                );
             ((Sandbox.ModAPI.Ingame.IMyUserControllableGun)weapon).ShootOnce();
         }
         foreach (MyWarhead warhead in grid.GetFatBlocks<MyWarhead>().ToArray())
