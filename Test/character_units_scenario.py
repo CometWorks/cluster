@@ -1874,11 +1874,11 @@ def container(run: Run, node: str, label: str, up: int = 400) -> int:
     return grid
 
 
-def move(bench, node: str, to: int, subtype: str = MARK[1]) -> dict:
+def move(bench, node: str, to: int, subtype: str = MARK[1], entity: int = 0) -> dict:
     """The client's body puts its stack of SUBTYPE into TO, as the player's drag does."""
     return bench.cluster.node(
         node,
-        f"/inv-dupe-test-move?entity=0&client={CLIENT_ID}&to={to}&subtype={subtype}",
+        f"/inv-dupe-test-move?entity={entity}&client={CLIENT_ID}&to={to}&subtype={subtype}",
         "POST",
     )
 
@@ -1992,9 +1992,14 @@ def case_itemspilot(run: Run) -> None:
         bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node={target}")
         wait_until(sent, 60, f"{here} stops the ship at T", interval=0.1)
         api.character_use()
-        time.sleep(1.5)
+        left = _poll(
+            lambda: (_character(api) or {}).get("state") not in (None, "sitting"),
+            3,
+            interval=0.2,
+        )
         bodies = living(bench, character)[here]
-        moved = move(bench, here, station)
+        moved = move(bench, here, station, entity=character)
+        bodies.append({"client left the seat": bool(left)})
         run.check("itemspilot: all of it happened before the release", sent())
         bench.record("itemspilot-window", {"bodies": bodies, "moved": moved})
     finally:
