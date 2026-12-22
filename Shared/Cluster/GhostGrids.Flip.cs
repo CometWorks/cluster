@@ -834,18 +834,25 @@ internal static partial class GhostGrids
             if (Volatile.Read(ref UnitFaults.ResumeHoldMs) is > 0 and int hold)
                 Thread.Sleep(hold);
             // SE-3016: the build waits its turn in Builds, a frame builds only unit.buildBudgetMs of them. The unit
-            // stays in Resuming until then, which is what tells the rest of the node that it has no grids yet. A unit
-            // with a body aboard (a join may wait for it) or with a copy on this node (it was simulated here a moment
-            // ago: a flip given back, a parked state) goes ahead of the units nobody waits for.
-            int blocks = saved.Builders?.Sum(grid => grid.CubeBlocks.Count) ?? 0;
-            bool waited =
-                Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp) != 0
-                || BodiesIn(saved.Builders ?? [], saved.Loose).Any();
+            // stays in Resuming until then, which is what tells the rest of the node that it has no grids yet. The
+            // queue builds static and bigger units first, the Gateway's rule for supports (UnitRestPlacement.Neighbors,
+            // SE-2943), so a pad is built before the ship resting on it. It goes by the save, or by the stopped or
+            // parked copy when there is no save; a unit with only a shadow counts as small and not static.
             Post(() =>
+            {
+                MyObjectBuilder_CubeGrid[] known =
+                    saved.Builders
+                    ?? (StoppedUnits.TryGetValue(unit, out StoppedUnit own) ? own.Builders : null)
+                    ?? (
+                        ParkedUnits.TryGetValue(unit, out ParkedUnit parked)
+                            ? parked.Builders
+                            : null
+                    )
+                    ?? [];
                 Builds.Add(
                     unit,
-                    blocks,
-                    waited,
+                    known.Sum(grid => grid.CubeBlocks.Count),
+                    known.Any(grid => grid.IsStatic),
                     () =>
                     {
                         try
@@ -857,8 +864,8 @@ internal static partial class GhostGrids
                             Log("build of unit " + unit + " failed: " + exception);
                         }
                     }
-                )
-            );
+                );
+            });
             void BuildResumed()
             {
                 Resuming.Remove(unit);

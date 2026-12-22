@@ -929,20 +929,20 @@ foreach (
 }
 
 // SE-3016: a node builds the units it resumes under a time budget per frame (UnitBuildQueue). The clock is the test's:
-// each build moves it by the unit's cost.
+// each build moves it by the unit's cost. A unit's blocks are 3 per ms of cost unless given.
 {
     long now = 0;
     List<long> order = new();
-    UnitBuildQueue Queue(params (long Unit, int CostMs, bool Waited)[] units)
+    UnitBuildQueue Queue(params (long Unit, int CostMs, bool Static)[] units)
     {
         now = 0;
         order = new();
         var queue = new UnitBuildQueue(() => now);
-        foreach ((long unit, int cost, bool waited) in units)
+        foreach ((long unit, int cost, bool isStatic) in units)
             queue.Add(
                 unit,
                 cost * 3,
-                waited,
+                isStatic,
                 () =>
                 {
                     now += cost;
@@ -972,7 +972,7 @@ foreach (
         $"{frames.Count} frames, largest {frames.Max()}"
     );
     Check(
-        "build budget: the order of arrival holds",
+        "build order: equal units build in their order of arrival",
         order.SequenceEqual(Enumerable.Range(1, 95).Select(i => (long)i))
     );
     Check("build queue: empty after the last frame", many.Count == 0 && many.Blocks == 0);
@@ -988,12 +988,41 @@ foreach (
         string.Join(",", frames)
     );
 
-    // One unit larger than the budget builds alone, and the units behind it wait for the next frame.
+    // The Gateway's rule for supports (UnitRestPlacement.Neighbors): static first, then bigger, then arrival. A ship
+    // (1, 3) arrives before its pad (2, static) and a larger ship (4): the pad is built first, over several frames.
+    (long, int, bool)[] mixed =
+    [
+        (1, 200, false),
+        (2, 300, true),
+        (3, 200, false),
+        (4, 900, false),
+        (5, 800, true),
+        (6, 300, true),
+    ];
+    frames = Frames(Queue(mixed), 100);
+    Check(
+        "build order: statics before dynamics, larger before smaller, ties by arrival, across frames",
+        order.SequenceEqual([5L, 2, 6, 4, 1, 3]) && frames.Count == 6,
+        string.Join(",", order) + " in " + frames.Count + " frames"
+    );
+    // A unit that arrives while others wait takes its place by the same rule, not at the end.
+    var late = Queue((1, 200, false), (2, 200, false), (3, 200, false));
+    late.RunFrame(100);
+    late.Add(8, 0, false, () => order.Add(8));
+    late.Add(9, 30, true, () => order.Add(9));
+    Frames(late, 100);
+    Check(
+        "build order: a static unit that arrives later passes the waiting ships, a small ship goes last",
+        order.SequenceEqual([1L, 9, 2, 3, 8]),
+        string.Join(",", order)
+    );
+
+    // One unit larger than the budget builds alone in its frame, and the units behind it wait for the next.
     var big = Queue((1, 20, false), (2, 5000, false), (3, 20, false), (4, 20, false));
     frames = Frames(big, 100);
     Check(
-        "build budget: an oversized unit ends its frame, the rest follows in the next",
-        frames.SequenceEqual([2, 2]) && order.SequenceEqual([1L, 2, 3, 4]),
+        "build budget: an oversized unit builds alone, the rest follows in the next frame",
+        frames.SequenceEqual([1, 3]) && order.SequenceEqual([2L, 1, 3, 4]),
         string.Join(",", frames) + " order " + string.Join(",", order)
     );
     var alone = Queue((1, 5000, false), (2, 5000, false));
@@ -1002,33 +1031,15 @@ foreach (
         Frames(alone, 100).SequenceEqual([1, 1])
     );
 
-    // A unit somebody waits for goes first; inside each group the order of arrival holds.
-    var waited = Queue((1, 600, false), (2, 600, true), (3, 600, false), (4, 600, true));
-    Frames(waited, 100);
-    Check(
-        "build budget: waited-for units first, each group in its order of arrival",
-        order.SequenceEqual([2L, 4, 1, 3]),
-        string.Join(",", order)
-    );
-    // One that arrives while others wait still goes ahead of them.
-    var late = Queue((1, 600, false), (2, 600, false));
-    late.RunFrame(100);
-    late.Add(9, 0, true, () => order.Add(9));
-    Frames(late, 100);
-    Check(
-        "build budget: a waited-for unit that arrives later passes the waiting ones",
-        order.SequenceEqual([1L, 9, 2]),
-        string.Join(",", order)
-    );
-
-    // Zero and negative: no limit, every unit in one frame (the behavior before SE-3016), never "build nothing".
+    // Zero and negative: no limit, every unit in one frame, in the same order; never "build nothing".
     foreach (int budget in new[] { 0, -1, int.MinValue })
     {
-        var all = Queue(Enumerable.Range(1, 50).Select(i => ((long)i, 600, false)).ToArray());
+        var all = Queue(mixed);
         int built = all.RunFrame(budget).Count;
         Check(
-            $"build budget {budget}: no limit, all 50 in one frame",
-            built == 50 && all.Count == 0
+            $"build budget {budget}: no limit, all 6 in one frame in the same order",
+            built == 6 && all.Count == 0 && order.SequenceEqual([5L, 2, 6, 4, 1, 3]),
+            string.Join(",", order)
         );
     }
     // The smallest budget still builds a unit per frame, and an empty queue builds nothing.
@@ -1047,7 +1058,7 @@ foreach (
         "build budget: 200 builds that cost nothing run in one frame",
         frames.SequenceEqual([200])
     );
-    // A build that throws still leaves the queue: the count the heartbeat reports comes down.
+    // A build that throws still leaves the queue: the count comes down.
     var broken = new UnitBuildQueue(() => now);
     broken.Add(1, 10, false, () => throw new InvalidOperationException("test"));
     bool threw = false;

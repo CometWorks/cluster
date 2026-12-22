@@ -144,9 +144,13 @@ closes the grids it simulates.
 A node given many units at once (a cluster start, the units of a dead node) builds them over several frames (SE-3016,
 `Shared/Cluster/UnitBuildQueue.cs`). Each resume reads its copy off the game thread and then queues its build. A frame
 builds queued units until `unit.buildBudgetMs` has passed, at least one, and leaves the rest to the next frames. A
-unit is never split over frames, so one that takes longer than the budget builds alone in its frame. Units with a body
-aboard, or with a copy on this node (a flip given back, a parked state), are built before the others; inside each
-group the order of arrival holds. A queued unit stays "resuming": the node reports no grids and no place for it, so
+unit is never split over frames, so one that takes longer than the budget builds alone in its frame. Of the waiting
+units the next is one with a static grid before one without, then the one with the most blocks, then the one that
+arrived first: the Gateway's rule for supports, "static and bigger first" (`UnitRestPlacement.Neighbors`, SE-2943), so
+a pad is built before the ship resting on it. The order the Gateway decided the loads in does not reach the queue,
+because every save is read on its own thread. The cost: a joining player's small ship is built late in a large batch,
+at most the time the queue takes to drain (about a minute for 170,000 blocks). Known limit: a ship whose save arrives
+while its pad's save is still being read can be built first; it is asleep when it loads alone (`unit.keepAsleep`). A queued unit stays "resuming": the node reports no grids and no place for it, so
 the Registry and the join gate treat it as not built yet (`character.buildWaitSeconds`). The queue does not extend the
 Gateway's stall limits (45 and 90 s without a new frame): frames go on while units wait, so a node that stops making
 frames with builds queued is hung and is replaced as fast as any other. The start of a flip's target at T and the thaw of a refused
