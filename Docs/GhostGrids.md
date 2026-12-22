@@ -451,7 +451,9 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   (`/cluster/character-hop`), then moves the body and the session exactly as for a flip (release,
   arrive, bind, switch, drop). A unit simulated on the body's own node within the same distance keeps the body there,
   so it doesn't hop back and forth between two near units. Once aboard, the body rides the unit's flips. A hop gives
-  way when its body sits down (the flip takes it), dies, or the target is lost: the source keeps the body.
+  way when its body sits down (the flip takes it), dies, or the target is lost: the source keeps the body. The next
+  hop waits for the target's first report of the body, and a hop the source refuses leaves the session alone
+  ([SE-2974](https://tasks.cometworks.se/tasks/SE-2974)).
 - A connected session that stays on another node than its body for `SessionAwayGrace` is reconnected, which routes
   it to the body. A client without a row goes to the default backend.
 - The spawn, encounter and drop directors resolve a player's node through `GET /registry/client-routes`, so they

@@ -90,6 +90,7 @@ internal static partial class SelfTest
         ("retiring-session-holds", TestRetiringSessionHolds), // SE-2943
         ("retiring-bodyless", TestRetiringBodyless),
         ("retiring-offline-body", TestRetiringOfflineBody),
+        ("character-hop-refused", TestCharacterHopRefused),
         ("retiring-summon", TestRetiringSummon), // SE-2943
         ("spare-respawn", TestSpareRespawn), // SE-2967
         ("units-held-aboard", TestHeldAboard), // SE-2943
@@ -245,6 +246,7 @@ internal static partial class SelfTest
         ("character-places", TestCharacterPlaces),
         ("body-send-loading", TestBodySendLoading),
         ("character-hops", TestCharacterHops),
+        ("character-hop-once", TestCharacterHopOnce),
         ("character-send-join-hold", TestCharacterSendJoinHold),
         ("character-save-registry-crash", TestCharacterSaveRegistryCrash),
         ("character-duplicates", TestCharacterDuplicates),

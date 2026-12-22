@@ -613,6 +613,47 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>SE-2974 (HopReport.tla): the row names the source until the target's first report. A second hop started
+    /// from that row, the source refused it and the Gateway reconnected the player.</summary>
+    private static void TestCharacterHopOnce()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        string owner = bed.Row.Owner.Node;
+        string other = bed.Nodes.Keys.First(x => x != owner);
+        void Place() =>
+            bed.Beat(
+                owner,
+                UnitReportOf(UnitReport.Sim, bed.Row.Epoch, handled: bed.Row.Epoch) with
+                {
+                    Place = new UnitPlace(1000, 0, 0, 20, false),
+                }
+            );
+        int Due() => bed.Registry.CharacterHopsDue().Length;
+        Place();
+        Report(bed, other, Body(bed.NowMs - 4000, x: 950));
+        Report(bed, other, Body(bed.NowMs, x: 950));
+        UnitAssert(Due() == 1, "the body near the unit hops");
+
+        bed.Registry.CharacterMoveStarted(CharacterClient);
+        bed.Pass(TimeSpan.FromMilliseconds(200));
+        bed.Registry.CharacterMoveEnded(CharacterClient, owner);
+        UnitAssert(Due() == 0, "not again before the target reported the body");
+        Report(bed, other, Body(bed.NowMs - 100, x: 950));
+        UnitAssert(Due() == 0, "nor on a late report of the source");
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, owner, Body(bed.NowMs, x: 950));
+        UnitAssert(Due() == 0, "nor once it is on the unit's node");
+
+        // A hop the source kept the body of: the next pass may try again.
+        Report(bed, other, Body(bed.NowMs + 1, x: 2000));
+        Report(bed, other, Body(bed.NowMs + 2, x: 950));
+        Report(bed, other, Body(bed.NowMs + 4000, x: 950));
+        bed.Registry.CharacterMoveStarted(CharacterClient);
+        bed.Registry.CharacterMoveEnded(CharacterClient, null);
+        UnitAssert(Due() == 1, "a hop that failed is due again");
+    }
+
     /// <summary>A body save is on disk before the heartbeat's answer (SE-2942's group commit): a Registry that crashes
     /// right after the answer still has it, and so does one that crashes after a death dropped it. A crash before the
     /// answer leaves the node without an acknowledgment, so it sends the save again and the new Registry takes it.</summary>

@@ -43,7 +43,7 @@ fork: `NoFork`)? And does the session, and the Registry's row, end up where the 
 | `ParkReport` | `Shared/Cluster/CharacterUnits.cs` uses the live grids of both simulating and parking units in `CarrierOf`. The heartbeat can change the role before the game thread closes the grids. Reporting the pilot or a standing body as alone in that interval overwrites the route and creates a second save. `LostCarrierReport.cfg` reproduces the fork when the old node then dies and a join loads the lone save. |
 | `Stop` (T, the body goes with the final state) | `Shared/Cluster/GhostGrids.Flip.cs` `StopUnitNow` → `Shared/Cluster/CharacterUnits.cs` `AtStop`. An online player's standing body stays live on the source until the release, held at its place at T (`SentBody.Pose`, `HoldSent`): left alone it fell through the ghost's floor in gravity (SE-2947). `ReleaseState.tla` checks what the release hands over |
 | `Start`, `Resume` | the flip's start and resume (GhostFlip); `ClusterRegistry/DirectGateway.CharacterUnits.cs` `FollowBody` waits for one of them |
-| `HopStart` | `ReportCharacters` marks a body alone within `character.hopMeters` of another node's unit (`NearUnit`, by the units' places); `GatewayRegistry.CharacterHopsDue` after `character.hopSeconds`; `FollowBody` with grant -1 posts `/cluster/character-hop`, a `SentBody` with unit 0 reported in transit |
+| `HopStart` | `ReportCharacters` marks a body alone within `character.hopMeters` of another node's unit (`NearUnit`, by the units' places); `GatewayRegistry.CharacterHopsDue` after `character.hopSeconds`, not before the target of the body's last move reported it ([repeated hops](#a-second-hop-from-an-old-row)); `FollowBody` with grant -1 posts `/cluster/character-hop`, a `SentBody` with unit 0 reported in transit |
 | `HopDone` | `FollowBody` and `CarryBody`: `character-release?alone=true`, `character-arrive`, `character-bind`, `MoveSessionToBody`, `character-drop` |
 | `HopFail` | `character-release` refuses a hop whose body sat down, died or rides a flip (`AtStop` replaces a hop's entry); `FollowBody` posts `character-hop?cancel=true` when the target never got the body |
 | `Board`, `LeaveCarrier` | `CharacterUnits.CarrierOf`: the seat's grid, or the unit grid whose box (3 m grown) holds the body. The separate [carrier save model](../UnitSaves/README.md#carrier-saves) checks when `Update` requests a new snapshot. |
@@ -125,6 +125,25 @@ items into a backpack where it happens.
 A seated pilot goes with its seat's builder as of T, and its items can't move: both ends of a transfer in the ghost
 seat are refused. Damage it takes there is lost unless it kills; a lethal hit goes along like a standing body's. A
 helmet or jetpack switched in the seat between T and the release goes back to its state at T.
+
+### A second hop from an old row
+
+`CharacterUnits.tla` starts a hop from where the body is. The Gateway starts it from the Registry's row, which names
+the source of a finished hop until the target's next heartbeat. `HopReport.tla` has the row, the reports on their way
+and a unit that flips ([SE-2974](https://tasks.cometworks.se/tasks/SE-2974)).
+
+| Action | Code |
+| --- | --- |
+| `Due`, `Hop` | `GatewayRegistry.CharacterHopsDue`; `Awaited` is `AwaitsMoveReport`, which the join's wait uses too |
+| `HoldOver` | the wait ends after `CharacterLeftHold` without a report of the target |
+| `Refuse` | `character-hop` answers 409, and `FollowBody` ends as `refused` without touching the session |
+
+| Configuration | Rule left out | Result |
+| --- | --- | --- |
+| `HopOnce` | none, the report comes in time | pass, no refused hop, with `Settles` |
+| `RefusedHop` | none, the wait can run out | pass, with `Settles` |
+| `RepeatedHop` | both | `NoReconnect` violated |
+| `LateHopReport` | `KeepRefused`, the wait can run out | `NoReconnect` violated |
 
 ### An offline player's body on a retiring node
 
