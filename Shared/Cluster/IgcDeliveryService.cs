@@ -13,6 +13,7 @@ using Sandbox.Game.World;
 using Sandbox.ModAPI.Ingame;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.Utils;
 
 namespace ClusterPlugin;
 
@@ -276,6 +277,9 @@ public static class IgcDeliveryService
         /// (<see cref="Apply"/>). Vanilla: a block that never opened IGC receives nothing.</summary>
         public bool UsesIgc;
 
+        /// <summary>Messages <see cref="HoldEnqueue"/> could not keep since the unit stopped.</summary>
+        public int Discarded;
+
         public bool AwaitsAt(double now) => now < Awaiting;
     }
 
@@ -292,6 +296,9 @@ public static class IgcDeliveryService
 
     // The service's own delivery of a held message, which HoldEnqueue lets through. Game thread.
     private static bool m_delivering;
+
+    // Messages HoldEnqueue could not keep: past the bound of a block, or of a shape that cannot cross to another node.
+    private static long m_heldDiscarded;
 
     /// <summary>
     /// Game thread, at T, before the unit's grids turn into ghosts or close (<see cref="GhostGrids"/> StopUnitNow):
@@ -328,6 +335,7 @@ public static class IgcDeliveryService
                 hold.Arrived = false;
                 hold.Awaiting = 0;
                 hold.UsesIgc = true;
+                hold.Discarded = 0;
             }
             if (context == null)
                 continue;
@@ -370,29 +378,49 @@ public static class IgcDeliveryService
                 return false;
             List<ClusterIgcDelivery> queue = stopped ? hold.Queue : hold.Fresh;
             bool broadcast = listener is BroadcastListener;
-            // Past the bound, or a shape that cannot cross to another node, the message is dropped, as a listener
-            // drops what exceeds its own bound.
-            if (
-                queue.Count < MaxHeldPerBlock
-                && !string.IsNullOrEmpty(message.Tag)
-                && IgcDeliveryCodec.TryEncode(message.Data, out string type, out string payload)
-            )
-                queue.Add(
-                    new ClusterIgcDelivery(
-                        Guid.NewGuid(),
-                        Node,
-                        message.Source,
-                        broadcast ? 0 : block.EntityId,
-                        message.Tag,
-                        type,
-                        payload,
-                        (int)TransmissionDistance.AntennaRelay,
-                        0,
-                        Node,
-                        // The original broadcast reached every other listener: this copy is for the one block.
-                        broadcast ? block.EntityId : 0
-                    )
+            string type = null,
+                payload = null;
+            string error =
+                queue.Count >= MaxHeldPerBlock ? "hold buffer full"
+                : string.IsNullOrEmpty(message.Tag) ? "a message without a tag cannot be held"
+                : !IgcDeliveryCodec.TryEncode(message.Data, out type, out payload)
+                    ? "data of this type cannot be held"
+                : null;
+            ClusterIgcDelivery delivery = new ClusterIgcDelivery(
+                Guid.NewGuid(),
+                Node,
+                message.Source,
+                broadcast ? 0 : block.EntityId,
+                message.Tag,
+                type,
+                payload,
+                (int)TransmissionDistance.AntennaRelay,
+                0,
+                Node,
+                // The original broadcast reached every other listener: this copy is for the one block.
+                broadcast ? block.EntityId : 0
+            );
+            if (error == null)
+            {
+                queue.Add(delivery);
+                return true;
+            }
+            // The message is discarded, as a listener drops what exceeds its own bound. The counter has every one, the
+            // journal and the log the first of each stop.
+            m_heldDiscarded++;
+            if (hold.Discarded++ == 0)
+            {
+                RecordJournal(delivery, Node, false, error);
+                MyLog.Default?.WriteLineAndConsole(
+                    "[ClusterPlugin] igc: a message for programmable block "
+                        + block.EntityId
+                        + " of stopped unit "
+                        + hold.Unit
+                        + " is discarded, "
+                        + error
+                        + "; the status counts the rest (heldDiscarded)"
                 );
+            }
             return true;
         }
     }
@@ -425,17 +453,28 @@ public static class IgcDeliveryService
             MyIntergridCommunicationContext stopped = hold.Stopped;
             if (stopped is { IsActive: true } && system?.GetContextForPB(block) == stopped)
             {
-                // A unicast sent in the last frame is dispatched in the next one, to a context that is gone by then.
+                // What was sent in the last frame is dispatched in the next one, to a context that is gone by then.
                 foreach (MyIGCSystemSessionComponent.Message sent in system.m_messagesForNextTick)
-                    if (sent.UnicastDestination == stopped && sent.Source.IsActive)
-                        HoldEnqueue(
-                            stopped.UnicastListener,
-                            new MyIGCMessage(
-                                sent.Data,
-                                sent.Tag,
-                                sent.Source.GetAddressOfThisContext()
-                            )
-                        );
+                {
+                    if (!sent.Source.IsActive || sent.Source == stopped)
+                        continue;
+                    MyIGCMessage message = new MyIGCMessage(
+                        sent.Data,
+                        sent.Tag,
+                        sent.Source.GetAddressOfThisContext()
+                    );
+                    if (sent.UnicastDestination == stopped)
+                        HoldEnqueue(stopped.UnicastListener, message);
+                    // A broadcast, by the game's own dispatch rule.
+                    else if (
+                        !sent.IsUnicast
+                        && stopped.m_broadcastListeners != null
+                        && sent.Source.IsConnectedTo(stopped, sent.TransmissionDistance)
+                    )
+                        foreach (BroadcastListener listener in stopped.m_broadcastListeners)
+                            if (listener.IsActive && listener.Tag == sent.Tag)
+                                HoldEnqueue(listener, message);
+                }
                 system.EvictContextFor(stopped.ProgrammableBlock);
             }
             lock (Sync)
@@ -768,6 +807,7 @@ public static class IgcDeliveryService
                 buffered = Buffered.Sum(entry => entry.Value.Count),
                 holds = Holds.Count,
                 held = Holds.Sum(entry => entry.Value.Queue.Count + entry.Value.Fresh.Count),
+                heldDiscarded = m_heldDiscarded,
                 listeners = m_listeners,
                 journal = Journal.ToArray(),
             };

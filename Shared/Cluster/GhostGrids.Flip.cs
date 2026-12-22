@@ -62,6 +62,10 @@ internal static partial class GhostGrids
 
         /// <summary>Game thread: <see cref="IgcDeliveryService"/> was told that the unit runs again.</summary>
         public bool Released;
+
+        /// <summary>Game thread: client requests refused since the last log line about them, and that line's time.</summary>
+        public int RefusedUnlogged;
+        public double RefusedLoggedMs;
         public int EndAnswered;
         public int Sending;
         public long NextEndMs;
@@ -69,6 +73,34 @@ internal static partial class GhostGrids
 
     private static readonly Dictionary<long, FlipState> Flips = new();
     private static readonly ConcurrentDictionary<long, StoppedUnit> StoppedUnits = new();
+
+    // SE-2964: the stopped units by grid, and their number. The client request guard reads them on every client event
+    // of the server, so the usual case (nothing stopped) costs one volatile read and a stopped unit one lookup.
+    private static readonly ConcurrentDictionary<long, StoppedUnit> StoppedGrids = new();
+    private static int m_stoppedCount;
+
+    /// <summary>Game thread: this node holds the final state of a unit it stopped.</summary>
+    private static void HoldStopped(StoppedUnit stopped)
+    {
+        TakeStopped(stopped.Unit, out _);
+        StoppedUnits[stopped.Unit] = stopped;
+        foreach (MyObjectBuilder_CubeGrid grid in stopped.Builders)
+            StoppedGrids[grid.EntityId] = stopped;
+        Volatile.Write(ref m_stoppedCount, StoppedUnits.Count);
+    }
+
+    /// <summary>Game thread: the stopped unit leaves this node's hands. False when it holds none.</summary>
+    private static bool TakeStopped(long unit, out StoppedUnit stopped)
+    {
+        if (!StoppedUnits.TryRemove(unit, out stopped))
+            return false;
+        foreach (MyObjectBuilder_CubeGrid grid in stopped.Builders)
+            StoppedGrids.TryRemove(new KeyValuePair<long, StoppedUnit>(grid.EntityId, stopped));
+        Volatile.Write(ref m_stoppedCount, StoppedUnits.Count);
+        if (stopped.RefusedUnlogged > 0)
+            Log("unit " + unit + ": " + stopped.RefusedUnlogged + " more requests refused");
+        return true;
+    }
 
     /// <summary>Units this node is resuming (fetching the Registry's auto-save). Game thread.</summary>
     private static readonly HashSet<long> Resuming = new();
@@ -90,13 +122,10 @@ internal static partial class GhostGrids
         && Volatile.Read(ref stopped.Saved) == 1;
 
     private static StoppedUnit StoppedOf(long grid) =>
-        StoppedUnits.IsEmpty
-            ? null
-            : StoppedUnits.Values.FirstOrDefault(stopped =>
-                stopped.Builders.Any(builder => builder.EntityId == grid)
-            );
+        AnyStopped && StoppedGrids.TryGetValue(grid, out StoppedUnit stopped) ? stopped : null;
 
-    internal static bool AnyStopped => !StoppedUnits.IsEmpty;
+    /// <summary>Any thread: this node holds a stopped unit.</summary>
+    internal static bool AnyStopped => Volatile.Read(ref m_stoppedCount) != 0;
 
     /// <summary>
     /// Any thread: this node stopped the grid's unit for a flip and still holds its final state. No node simulates the
@@ -119,11 +148,35 @@ internal static partial class GhostGrids
 
     private static long m_stoppedRequests;
 
-    /// <summary>Game thread: a client request on a grid of a stopped unit was refused (SE-2964).</summary>
-    internal static void RequestRefused(long grid, string request)
+    /// <summary>
+    /// Game thread: a client request on a grid of a stopped unit was refused (SE-2964). The log gets one line per unit
+    /// and second, with the number of refusals since the last one: a client can send requests every frame.
+    /// </summary>
+    internal static void RequestRefused(long grid, object request, string outcome, ulong client = 0)
     {
         Interlocked.Increment(ref m_stoppedRequests);
-        Log("request on grid " + grid + " refused, its unit is stopped for a flip: " + request);
+        StoppedUnit stopped = StoppedOf(grid);
+        if (stopped == null)
+            return;
+        stopped.RefusedUnlogged++;
+        double now = ClusterRuntime.LocalMilliseconds;
+        if (stopped.RefusedLoggedMs != 0 && now - stopped.RefusedLoggedMs < 1000)
+            return;
+        Log(
+            "unit "
+                + stopped.Unit
+                + " is stopped for a flip: "
+                + stopped.RefusedUnlogged
+                + " requests refused, the latest on grid "
+                + grid
+                + ": "
+                + request
+                + (client == 0 ? "" : " of client " + client)
+                + ", "
+                + outcome
+        );
+        stopped.RefusedUnlogged = 0;
+        stopped.RefusedLoggedMs = now;
     }
 
     /// <summary>Game thread: POST /cluster/unit-flip?unit= - flip the unit to its grant's target as soon as the shadow
@@ -188,7 +241,7 @@ internal static partial class GhostGrids
                 )
                     Resume(unit, epoch);
         }
-        if (Flips.Count == 0 && StoppedUnits.IsEmpty && Shadows.Count == 0 && !AutoFlip)
+        if (Flips.Count == 0 && !AnyStopped && Shadows.Count == 0 && !AutoFlip)
             return;
         int lead = Math.Max(20, ClusterConfig.GetInt("flip.leadMs"));
         int attempts = Math.Max(1, ClusterConfig.GetInt("flip.attempts"));
@@ -445,7 +498,7 @@ internal static partial class GhostGrids
             Baseline = baseline,
             BaseStamp = baseStamp,
         };
-        StoppedUnits[flip.Unit] = stopped;
+        HoldStopped(stopped);
         Interlocked.Increment(ref m_flipStops);
         Log(
             "unit "
@@ -565,7 +618,7 @@ internal static partial class GhostGrids
 
     private static void DropStopped(long unit, string why)
     {
-        if (!StoppedUnits.TryRemove(unit, out StoppedUnit stopped))
+        if (!TakeStopped(unit, out StoppedUnit stopped))
             return;
         // Not started by the flip's target: the endpoint directory names the node the Registry gave the unit to.
         if (!stopped.Released)
@@ -821,7 +874,7 @@ internal static partial class GhostGrids
                     return;
                 }
                 // The flip is given back: what waited for the unit's programmable blocks is delivered here.
-                if (StoppedUnits.TryRemove(unit, out StoppedUnit returning))
+                if (TakeStopped(unit, out StoppedUnit returning))
                     IgcDeliveryService.UnitReleased(unit, null);
                 // SE-2939: the clean-ups of a partition recovery, for a copy that may be older than the node's world.
                 if (copy && LifecycleOn)

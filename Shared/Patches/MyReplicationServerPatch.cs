@@ -15,8 +15,8 @@ namespace Shared.Patches;
 /// with the game's own refusal, so the client's take ends at once.
 /// <para>
 /// The request's target is walked up to its root replicable, so a block, its state groups and a body seated in the
-/// grid count as the grid. An event with no target object (a static event, like an inventory transfer) is not seen
-/// here.
+/// grid count as the grid. An event with no target object (a static event, like an inventory transfer or a change of
+/// a grid's ownership) is not seen here; <see cref="MyTurretControllerPatch"/> refuses the one that takes a turret.
 /// </para>
 /// <para>
 /// A prefix runs before the game's own checks of the client and the server flag, so on a stopped unit a packet those
@@ -58,7 +58,7 @@ public static class MyReplicationServerPatch
         )
             return true;
         data.Return();
-        GhostGrids.RequestRefused(root, site + " of client " + source.Value + ", dropped");
+        GhostGrids.RequestRefused(root, site, "dropped", source.Value);
         return false;
     }
 }

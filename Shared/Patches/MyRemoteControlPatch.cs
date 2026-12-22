@@ -30,7 +30,8 @@ public static class MyRemoteControlPatch
             return true;
         GhostGrids.RequestRefused(
             grid,
-            "remote control " + __instance.EntityId + " use by " + usedById + ", access denied"
+            "remote control " + __instance.EntityId + " use by " + usedById,
+            "access denied"
         );
         if (MyEventContext.Current.IsLocallyInvoked)
             __instance.UseFailureCallback(useAction, usedById, UseActionResult.AccessDenied);

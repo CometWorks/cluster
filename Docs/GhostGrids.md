@@ -155,8 +155,10 @@ owner's stopped copy only looks like the grid (SE-2963, SE-2964).
   30 s it sends on what still arrives. The target keeps the messages sent to the blocks since its start behind that
   word (3 s at most), so a script reads the held ones first. When the flip is given back, the owner delivers them
   to its own blocks once their scripts are made again. A block holds at most 256 messages; past that a
-  cross-node delivery is refused and shows in the sender's journal, and a local one is dropped as a full listener
-  drops it. The holds are in memory. `GET /cluster/igc-status` counts them (`holds`, `held`). The FlipMail model
+  cross-node delivery is refused and shows in the sender's journal, and a local one is discarded as a full listener
+  discards it. So is a local message with no tag or with data that can't cross to another node. Discarded messages
+  are counted (`heldDiscarded`), and the first of each stop is logged and journaled. The holds are in memory.
+  `GET /cluster/igc-status` counts them (`holds`, `held`). The FlipMail model
   checks the order (`Models/GhostFlip`, README "FlipMail"). For about a second after the start, until the endpoint
   directory names the new owner, a send to the blocks can be refused. The sending script sees that, as it does for
   an address that is out of reach.
@@ -164,8 +166,23 @@ owner's stopped copy only looks like the grid (SE-2963, SE-2964).
   (`MyReplicationServerPatch`): a terminal change, a block placement, a use. It would change a copy that the final
   state no longer reads. A remote control take is answered with "access denied" (`MyRemoteControlPatch`), so the
   client's view stays right. The window ends when the owner drops the final state or resumes the unit.
-  `GET /cluster/unit-flips` counts the refusals (`stoppedRequests`), and the log names each one. Requests the game
-  sends without a target entity, like an inventory transfer, are not covered.
+  The take of a turret, searchlight or turret controller gets the same answer (`MyTurretControllerPatch`).
+  `GET /cluster/unit-flips` counts the refusals (`stoppedRequests`). The log has one line per unit and second, with
+  the number of refusals since the last one and the latest request. The guard reads a counter when no unit is
+  stopped and looks the grid up in a map when one is, since it runs on every client request of the server.
+
+  Not covered:
+  - Other requests the game sends as static events, with no target entity: a grid's share mode or ownership change
+    (`MyCubeGrid.OnChangeShareRequest`, `OnChangeOwnersRequestConfirmation`), a paste, an inventory transfer. The
+    guard sees no entity for them. The player body work refuses transfers into a ghost.
+  - A broadcast from another node that still reaches the old owner after it released the unit. A unicast is sent on
+    for 30 s; a broadcast is delivered to the listeners the node has, and the unit's are gone. The endpoint directory
+    names the new owner's listeners about a second after the start.
+  - A stopped unit dropped before its owner heard "started" (the answer to the end marker was lost for
+    `flip.queryMs`, and the Registry's decision came first). The held messages go to the node the endpoint directory
+    names, without the word that this was all. By then the target's 3 s wait is over, so messages sent to the blocks
+    since the start are read before the held ones. The Registry's decision names the new owner, but the node keeps
+    only its own role, and the wait would be over anyway.
 
 ### Keeping the entity
 
