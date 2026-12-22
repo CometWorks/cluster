@@ -428,19 +428,19 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   until an answer comes, so a Registry crash loses no save it acknowledged. When the body's node is lost, a join loads that save on a serving node (`/cluster/character-arrive`) and
   goes there: one in the player's region (where it connects, else its home region) when there is one, the fewest
   units first. An offline unit a joining player is aboard loads the same way when its last node is gone. The load waits until no unit is in a flip, none is left on the lost node, and every serving node has
-  sent a heartbeat since the unit owners last changed: the body may have been aboard one of those units after all.
+  sampled its bodies since the unit owners last changed (`character.lostNodeSeconds` at most): the body may have been aboard one of those units after all.
   Without a save the join goes to the default backend and the player gets a fresh body.
 - The first report of a body aboard a unit brings its save as well (SE-2982), since the unit's next save, the first
   with the body in it, comes later. The Registry drops the body's save with that one (`bodies=` in the unit save names
   the characters in it) and takes no older one afterwards: from then on it would bring back what the player stowed
   aboard. If the unit then comes back from a state without the body, the player respawns. When the node is lost before
   that save, the unit goes on without the body. A join waits until the unit's owner has built it and every serving node
-  has sampled its bodies since. A node's sample carries the Registry's time from the last heartbeat answer
+  has sampled its bodies since. If none has this one, its own save is loaded on the unit's owner. The player stands next
+  to the seat it was in, with what it carried when it boarded. A node's sample carries the Registry's time from the last heartbeat answer
   (`CharactersAsOf`), since heartbeats go on with an old sample while the game thread is busy. After
   `character.lostNodeSeconds` the join goes to the unit's owner without the save: an owner with no copy of the unit
   never builds it. A player who is online on
-  that node before the unit is built has no body there yet: the node's report of that is not taken for a death. If none has this one, its own
-  save is loaded on the unit's owner. The player stands next to the seat it was in, with what it carried when it boarded.
+  that node before the unit is built has no body there yet: the node's report of that is not taken for a death.
 - A body alone on a retiring node goes to the drain's receiver as it is on the node (`/cluster/character-send`), also
   when its player is offline: the Registry's save can be `unit.saveSeconds` old. The save goes only when the node
   answers that it holds no living body of the player, no unit is in a flip and every serving node has sent a heartbeat
