@@ -10243,8 +10243,10 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     }
 
     /// <summary>Switches each attached client of <paramref name="unpartitioned"/> (connected to <paramref name="source"/>, in no partition
-    /// it reports) off the closing node: to the node owning its registry partition, else its character home, else the target.</summary>
-    private void SwitchUnpartitionedOff(
+    /// it reports) off the closing node: to the node owning its registry partition, else its character home, else the target.
+    /// The switches of dead players call both nodes, so they run off this thread; the task answered ends with them, and the
+    /// caller closes the node after it (Models/BodylessDrain HoldClose). Each session is tried once per node.</summary>
+    private Task SwitchUnpartitionedOff(
         NodeRegistration source,
         IReadOnlyList<ClientSession> unpartitioned,
         string targetNode,
@@ -10260,10 +10262,20 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // (the stranded-client case), otherwise to the drain target. A client still in
         // admission has no attachable binding yet and keeps the old forced-reconnect path;
         // so does one whose switch fails - that is no worse than before.
+        List<Task> switches = [];
         foreach (ClientSession session in unpartitioned)
         {
             if (session.PlayerReady == null)
                 continue;
+            if (
+                session.BodylessSwitch is { } tried
+                && (tried.Node, tried.Epoch) == (source.Node, source.Epoch)
+            )
+            {
+                if (DateTime.UtcNow - tried.Since < BodylessSwitchPatience)
+                    switches.Add(tried.Task);
+                continue;
+            }
             // SE-2943: never away from a living body on the node; its unit's drain or the body send moves the session.
             if (StaysWithBody(session, source, targetNode))
                 continue;
@@ -10330,9 +10342,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     session.WorldReady
                     && registry.CharacterUnitOf(session.ClientId) is { Dead: true }
                 )
-                    MoveSessionToBody(session, ControlNode(registry, rescueNode), null, source)
-                        .GetAwaiter()
-                        .GetResult();
+                {
+                    NodeRegistration rescue = ControlNode(registry, rescueNode);
+                    Task moving = Task.Run(() => SwitchBodyless(session, source, rescue));
+                    session.BodylessSwitch = (source.Node, source.Epoch, DateTime.UtcNow, moving);
+                    switches.Add(moving);
+                }
                 else
                     ControlSwitchBackend(session, rescueBackend);
             }
@@ -10342,6 +10357,28 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     $"Unpartitioned client {session.ClientId} could not be switched off {source.Node}: {e.Message}"
                 );
             }
+        }
+        return Task.WhenAll(switches);
+    }
+
+    /// <summary>How long a node's close waits for the switch of a dead player's session off it.</summary>
+    private static readonly TimeSpan BodylessSwitchPatience = TimeSpan.FromSeconds(30);
+
+    private async Task SwitchBodyless(
+        ClientSession session,
+        NodeRegistration source,
+        NodeRegistration target
+    )
+    {
+        try
+        {
+            await MoveSessionToBody(session, target, null, source);
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine(
+                $"Unpartitioned client {session.ClientId} could not be switched off {source.Node}: {e.Message}"
+            );
         }
     }
 
@@ -10453,11 +10490,14 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                     $"Node {source.Node} holds {unpartitioned.Length} client(s) in no partition "
                         + $"({string.Join(", ", unpartitioned.Select(x => x.ClientId))})"
                 );
-                SwitchUnpartitionedOff(
-                    source,
-                    unpartitioned,
-                    target.Registration.Node,
-                    targetBackend
+                await Task.WhenAny(
+                    SwitchUnpartitionedOff(
+                        source,
+                        unpartitioned,
+                        target.Registration.Node,
+                        targetBackend
+                    ),
+                    Task.Delay(BodylessSwitchPatience)
                 );
             }
             var plans = sessions
@@ -16063,6 +16103,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         public ClientRoute? RegistryRoute;
         public readonly object RelayLock = new();
         public readonly SemaphoreSlim SwitchLock = new(1, 1);
+
+        /// <summary>The switch of this dead player's session off a closing node (SwitchUnpartitionedOff).</summary>
+        public (string Node, long Epoch, DateTime Since, Task Task)? BodylessSwitch;
         public readonly ManualResetEventSlim AttachCompleted = new(false);
         public readonly ManualResetEventSlim DetachCompleted = new(false);
 

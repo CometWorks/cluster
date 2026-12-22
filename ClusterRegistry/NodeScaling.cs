@@ -486,8 +486,7 @@ internal sealed partial class DirectGateway
                         is { } receiver
                     && registry.Nodes().FirstOrDefault(x => x.Node == receiver)
                         is { Endpoint: not null } target
-                )
-                    SwitchUnpartitionedOff(
+                    && !SwitchUnpartitionedOff(
                         row,
                         [
                             .. _clients.Values.Where(x =>
@@ -496,7 +495,10 @@ internal sealed partial class DirectGateway
                         ],
                         target.Node,
                         BackendOf(target)
-                    );
+                    ).IsCompleted
+                )
+                    // The next pass closes it.
+                    continue;
                 registry.CloseNode(node, row.Epoch, TimeSpan.FromSeconds(60));
                 Console.WriteLine($"Scale: retiring node {node} owns nothing; closed");
             }

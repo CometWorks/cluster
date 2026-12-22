@@ -167,7 +167,9 @@ internal static partial class GhostGrids
                     ended.Add(unit);
                 continue;
             }
+            // With the bodies players still control: nothing else saves those here (Models/UnitSaves StopBody).
             MyObjectBuilder_EntityBase[] loose = CaptureLoose(unit);
+            CharacterUnits.AtFinal(unit, grids, loose);
             var gridIds = PluginHandoverService.Grids(grids);
             string pluginStates = PluginHandoverService.Leaving(gridIds);
             CloseWithPilots(grids);

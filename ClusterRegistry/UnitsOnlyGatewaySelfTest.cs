@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Net;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 
@@ -30,6 +31,9 @@ internal static partial class SelfTest
             ["one"] = (0.99, 900_000),
             ["two"] = (1.0, 900_000),
         };
+
+        /// <summary>What the nodes answer to a node route ("one/character-send?client=1"); null for 404.</summary>
+        public Func<string, (int Status, string Body)?>? Answer;
 
         public UnitsOnlyGatewayBed()
         {
@@ -96,6 +100,35 @@ internal static partial class SelfTest
         public object? Call(string method, params object[] args) =>
             typeof(DirectGateway).GetMethod(method, Flags)!.Invoke(Gateway, args);
 
+        /// <summary>Both nodes in one region, so each is the other's drain receiver.</summary>
+        public void OneRegion() =>
+            Gateway.TestNodeRegions = new()
+            {
+                ["one"] = GatewayOptions.HomeRegion,
+                ["two"] = GatewayOptions.HomeRegion,
+            };
+
+        /// <summary>The pass's report of <paramref name="name"/>, serving without a partition: (ServedNode,
+        /// PartitionReport)[], both private to the Gateway.</summary>
+        public Array Served(string name)
+        {
+            Type tuple = typeof(DirectGateway)
+                .GetMethod("ScaleInPass", Flags)!
+                .GetParameters()[0]
+                .ParameterType.GetElementType()!;
+            object node = RuntimeHelpers.GetUninitializedObject(tuple.GetGenericArguments()[0]);
+            node.GetType().GetField("<Node>k__BackingField", Flags)!.SetValue(node, name);
+            object report = RuntimeHelpers.GetUninitializedObject(tuple.GetGenericArguments()[1]);
+            FieldInfo partitions = report.GetType().GetField("<Partitions>k__BackingField", Flags)!;
+            partitions.SetValue(
+                report,
+                Array.CreateInstance(partitions.FieldType.GetElementType()!, 0)
+            );
+            Array reports = Array.CreateInstance(tuple, 1);
+            reports.SetValue(Activator.CreateInstance(tuple, node, report), 0);
+            return reports;
+        }
+
         /// <summary>One pass of the unit loop.</summary>
         public void Pass() => Call("UnitControlPass", DateTime.UtcNow);
 
@@ -130,6 +163,11 @@ internal static partial class SelfTest
                         )
                         : "{}";
                 context.Response.StatusCode = json == "{}" ? 404 : 200;
+                if (
+                    path is [var asked, "cluster", var route]
+                    && Answer?.Invoke($"{asked}/{route}{context.Request.Url.Query}") is { } answer
+                )
+                    (context.Response.StatusCode, json) = answer;
                 byte[] body = Encoding.UTF8.GetBytes(json);
                 context.Response.OutputStream.Write(body);
                 context.Response.Close();

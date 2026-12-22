@@ -1860,6 +1860,7 @@ public static class ClusterRuntime
                 RequestGatewayPass();
             PartitionPhysics.Update(m_partitions);
             GhostGrids.Tick(); // SE-2849
+            CharacterUnits.HoldSent();
         }
         catch (Exception exception)
         {

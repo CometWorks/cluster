@@ -14,6 +14,7 @@ using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Multiplayer;
 using Sandbox.Game.World;
+using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.ObjectBuilders;
@@ -60,8 +61,10 @@ internal static class CharacterUnits
         // A standing body of a player who is offline: taken at T and closed then (nobody keeps it on its feet here).
         public string Builder;
 
-        // An online player's standing body serialized at T (AtStop): the release hands this one over.
-        public string AtStop;
+        // Where an online player's standing body was at T (AtStop): it is held there until it goes, and the release
+        // hands over the live body at this pose.
+        public MatrixD? Pose;
+        public Vector3 Velocity;
         public long SentMs;
 
         // SE-2943: the Gateway took the body (character-release).
@@ -82,12 +85,14 @@ internal static class CharacterUnits
 
     private sealed record Sampled(
         object[] Reports,
-        (ulong Client, long Character, bool Online, long At)[] Saves
+        (ulong Client, long Character, bool Online, long At)[] Saves,
+        bool Final
     );
 
     private static Sampled m_reports = new(
         Array.Empty<object>(),
-        Array.Empty<(ulong, long, bool, long)>()
+        Array.Empty<(ulong, long, bool, long)>(),
+        false
     );
     private static Sampled m_posted;
     private static readonly ConcurrentQueue<(
@@ -123,8 +128,64 @@ internal static class CharacterUnits
     internal static void Acknowledge()
     {
         if (Interlocked.Exchange(ref m_posted, null) is { } posted)
+        {
             foreach (var save in posted.Saves)
                 Acknowledged.Enqueue(save);
+            if (posted.Final)
+                Volatile.Write(ref m_finalReported, true);
+        }
+    }
+
+    /// <summary>The bodies a Closed node took with a unit's final state: reported aboard it from then on, whatever is
+    /// left of them here.</summary>
+    private static readonly ConcurrentDictionary<
+        ulong,
+        (long Identity, long Character, long Unit)
+    > Finals = new();
+    private static long m_finalAskedMs;
+    private static bool m_finalReported;
+
+    /// <summary>The longest a Closed node waits for the Registry to take its last body reports.</summary>
+    private const long FinalReportPatienceMs = 15_000;
+
+    /// <summary>Game thread, the Closed node's final pass, before the unit's grids close: the living bodies in its final
+    /// state, seated in its grids or among its loose entities.</summary>
+    internal static void AtFinal(
+        long unit,
+        List<MyCubeGrid> grids,
+        MyObjectBuilder_EntityBase[] loose
+    )
+    {
+        MyPlayerCollection players = MySession.Static.Players;
+        foreach (
+            MyCharacter body in grids
+                .SelectMany(grid => grid.GetFatBlocks<MyCockpit>())
+                .Select(seat => seat.Pilot)
+                .Concat(
+                    loose.Select(builder =>
+                        MyEntities.GetEntityById(builder.EntityId) as MyCharacter
+                    )
+                )
+        )
+            if (
+                body is { IsDead: false }
+                && RealClient(players, body.GetPlayerIdentityId()) is ulong client
+            )
+                Finals[client] = (body.GetPlayerIdentityId(), body.EntityId, unit);
+    }
+
+    /// <summary>Any thread, the Closed node's registry loop once its final unit saves are written: true once the Registry
+    /// answered a report sampled after them, which carries a new save of every body alone. A stop closes the nodes as
+    /// soon as the last player left, before that player's logoff save is sent.</summary>
+    internal static bool FinalReported()
+    {
+        if (ClusterRuntime.IsWorldAuthority || Volatile.Read(ref m_finalReported))
+            return true;
+        long asked = Interlocked.CompareExchange(ref m_finalAskedMs, WallMs, 0);
+        if (asked == 0 || WallMs - asked < FinalReportPatienceMs)
+            return false;
+        Log("the last body reports were not answered; the node goes Empty without them");
+        return true;
     }
 
     private static long WallMs => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -168,7 +229,8 @@ internal static class CharacterUnits
         var pending = new List<(ulong, long, bool, long)>();
         long at = WallMs;
         double fastMps = ClusterConfig.GetInt("unit.fastMps");
-        long saveMs = ClusterConfig.GetInt("unit.saveSeconds") * 1000L;
+        bool final = Interlocked.Read(ref m_finalAskedMs) != 0;
+        long saveMs = final ? 0 : ClusterConfig.GetInt("unit.saveSeconds") * 1000L;
         List<(long Unit, BoundingBoxD Box)> boxes = CarrierBoxes();
         Dictionary<long, object> reports = new Dictionary<long, object>();
         HashSet<ulong> reported = new HashSet<ulong>();
@@ -195,15 +257,33 @@ internal static class CharacterUnits
                 );
                 return;
             }
+            if (Finals.TryGetValue(client, out var taken))
+            {
+                reports[identity] = Report(
+                    client,
+                    taken.Identity,
+                    taken.Character,
+                    taken.Unit,
+                    online,
+                    false,
+                    false,
+                    at,
+                    default,
+                    0,
+                    false
+                );
+                return;
+            }
             if (dead || body == null)
             {
-                if (online)
+                // The body of an offline player names itself: it may be an older life's, whose player lives elsewhere.
+                if (online || body != null)
                     reports[identity] = Report(
                         client,
                         identity,
+                        online ? 0 : body.EntityId,
                         0,
-                        0,
-                        true,
+                        online,
                         true,
                         false,
                         at,
@@ -274,15 +354,17 @@ internal static class CharacterUnits
             );
         }
         // The bodies of players who are not online here: logged off, or online on another node.
-        foreach (MyCharacter body in Bodies())
+        foreach (MyCharacter body in Bodies().OrderBy(body => body.IsDead))
         {
             long identity = body.GetPlayerIdentityId();
-            if (identity == 0 || body.IsDead || RealClient(players, identity) is not ulong client)
+            if (identity == 0 || RealClient(players, identity) is not ulong client)
                 continue;
-            Add(client, identity, body, false, false);
+            Add(client, identity, body, false, body.IsDead);
         }
         foreach (SentBody sent in Sent.Values)
             Add(sent.Client, sent.Identity, null, sent.Online, false);
+        foreach (var (client, taken) in Finals)
+            Add(client, taken.Identity, null, false, false);
         foreach (ulong gone in Saves.Keys.Where(client => !reported.Contains(client)).ToList())
             Saves.Remove(gone);
         // A pilot lives in the seat builder, a standing body in the loose entities. Both ends of a
@@ -294,7 +376,10 @@ internal static class CharacterUnits
             if (!Aboard.TryGetValue(client, out var previous) || previous != current)
                 GhostGrids.CarrierChanged(current.Unit);
         Aboard = aboard;
-        Volatile.Write(ref m_reports, new Sampled(reports.Values.ToArray(), pending.ToArray()));
+        Volatile.Write(
+            ref m_reports,
+            new Sampled(reports.Values.ToArray(), pending.ToArray(), final)
+        );
     }
 
     private static object Report(
@@ -337,7 +422,7 @@ internal static class CharacterUnits
         return id.SteamId != 0 && id.SerialId == 0 ? id.SteamId : null;
     }
 
-    /// <summary>Every living character on this node: standing ones (top-level entities) and pilots of seats.</summary>
+    /// <summary>Every character on this node, dead ones too: standing ones (top-level entities) and pilots of seats.</summary>
     private static IEnumerable<MyCharacter> Bodies()
     {
         foreach (MyEntity entity in MyEntities.GetEntities())
@@ -431,11 +516,14 @@ internal static class CharacterUnits
                 entry.Builder = Serialize(body);
                 body.Close();
             }
-            // SE-2947: an online player's standing body as it is at T. Its unit turns into a ghost right after, and the
-            // body, still live here until the release, fell through the ghost's floor: on ai1 both players standing in
-            // North Station ended 15 m off their place after a rotation (45 m on 0.3.108).
+            // SE-2947: an online player's standing body stays live here until the release, but its unit turns into a
+            // ghost right after, and nothing holds the body on the ghost's floor. Only its place and motion are taken
+            // at T: its player goes on using its inventory, helmet and gas, which go as they are at the release.
             else if (!seated)
-                entry.AtStop = Serialize(body);
+            {
+                entry.Pose = body.WorldMatrix;
+                entry.Velocity = body.Physics?.LinearVelocity ?? Vector3.Zero;
+            }
             Sent[client] = entry;
             sent.Add(entry);
         }
@@ -478,6 +566,26 @@ internal static class CharacterUnits
                     + (body.Online ? ")" : ", player offline)")
             );
             PostFollow(body);
+        }
+    }
+
+    /// <summary>Game thread, every frame: holds the standing bodies sent with a unit where they were at T, so none
+    /// falls through the ghost's floor and is hurt by the landing. One that sat down meanwhile is left alone.</summary>
+    internal static void HoldSent()
+    {
+        if (Sent.IsEmpty)
+            return;
+        foreach (SentBody sent in Sent.Values)
+        {
+            if (
+                sent.Pose is not MatrixD pose
+                || MyEntities.GetEntityById(sent.Character)
+                    is not MyCharacter { IsDead: false, Parent: null, MarkedForClose: false } body
+            )
+                continue;
+            body.PositionComp.SetWorldMatrix(ref pose);
+            if (body.Physics != null)
+                body.Physics.LinearVelocity = Vector3.Zero;
         }
     }
 
@@ -555,9 +663,14 @@ internal static class CharacterUnits
         }
     }
 
-    private static string Serialize(MyCharacter body)
+    private static string Serialize(MyCharacter body, SentBody at = null)
     {
         MyObjectBuilder_EntityBase builder = body.GetObjectBuilder(true);
+        if (at?.Pose is MatrixD pose && builder is MyObjectBuilder_Character character)
+        {
+            character.PositionAndOrientation = new MyPositionAndOrientation(pose);
+            character.LinearVelocity = at.Velocity;
+        }
         using MemoryStream stream = new MemoryStream();
         if (!MyObjectBuilderSerializerKeen.SerializeXML(stream, builder))
             throw new InvalidDataException("the character did not serialize");
@@ -717,15 +830,20 @@ internal static class CharacterUnits
                     // A body alone (a hop or a send) that rides a flip now: the flip's follow moves it.
                     if (context.Request.QueryString["alone"] == "true" && sent.Unit != 0)
                         return null;
-                    // A body alone, still live here, that sat down or died meanwhile: it stays here (the model's
-                    // HopFail). A logged-off body's send took it already (Builder).
+                    // A standing body, still live here, that died meanwhile stays here: the next report says so. So
+                    // does a body alone that sat down (the model's HopFail). A logged-off body was taken already
+                    // (Builder).
+                    MyCharacter standing =
+                        sent.Seated || sent.Builder != null
+                            ? null
+                            : MyEntities.GetEntityById(sent.Character) as MyCharacter;
                     if (
-                        sent.Unit == 0
+                        !sent.Seated
                         && sent.Builder == null
                         && (
-                            MyEntities.GetEntityById(sent.Character) is not MyCharacter hopping
-                            || hopping.IsDead
-                            || hopping.Parent != null
+                            standing == null
+                            || standing.IsDead
+                            || sent.Unit == 0 && standing.Parent != null
                         )
                     )
                     {
@@ -738,13 +856,7 @@ internal static class CharacterUnits
                         online && ReplicationServerPatch.HasClient(client)
                             ? WithBody(ClusterControlServer.DetachClientView(client), sent)
                             : null;
-                    string body = sent.Builder;
-                    if (
-                        !sent.Seated
-                        && body == null
-                        && MyEntities.GetEntityById(sent.Character) is MyCharacter standing
-                    )
-                        body = sent.AtStop ?? Serialize(standing);
+                    string body = standing == null ? sent.Builder : Serialize(standing, sent);
                     Interlocked.Increment(ref m_released);
                     return JsonSerializer.Serialize(new { state, body });
                 });
@@ -787,9 +899,7 @@ internal static class CharacterUnits
                         ?? throw new ArgumentException("Missing character query parameter"),
                     CultureInfo.InvariantCulture
                 );
-                // retire: the Gateway moves an offline player's body off a retiring node as its saved data.
-                bool retire = context.Request.QueryString["reason"] == "retire";
-                answer = ClusterControlServer.Invoke(() => CloseCopy(client, character, retire));
+                answer = ClusterControlServer.Invoke(() => CloseCopy(client, character));
                 if (answer.StartsWith("{\"error\"", StringComparison.Ordinal))
                     status = 409;
                 break;
@@ -840,7 +950,7 @@ internal static class CharacterUnits
     /// (GatewayRegistry.DuplicateIgnored). It closes without a save; a seated copy leaves its seat as it closes. The body
     /// the client's session controls here never goes this way.
     /// </summary>
-    private static string CloseCopy(ulong client, long character, bool retire = false)
+    private static string CloseCopy(ulong client, long character)
     {
         if (MyEntities.GetEntityById(character) is not MyCharacter copy || copy.MarkedForClose)
             return "{\"closed\":false,\"gone\":true}";
@@ -856,16 +966,12 @@ internal static class CharacterUnits
         bool seated = copy.Parent != null;
         ClusterCloseScope.Run(() => copy.Close());
         Log(
-            (retire ? "closed client " : "WARNING: closed the second copy of client ")
+            "WARNING: closed the second copy of client "
                 + client
                 + "'s body, entity "
                 + character
                 + (seated ? " (seated)" : "")
-                + (
-                    retire
-                        ? ", without a save: the Registry's save of it goes to another node"
-                        : ": the Registry keeps the body on another node"
-                )
+                + ": the Registry keeps the body on another node"
         );
         return "{\"closed\":true}";
     }
