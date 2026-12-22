@@ -267,7 +267,8 @@ internal sealed partial class DirectGateway
             held,
             pacer,
             now,
-            LoadingKeepsUnit
+            LoadingKeepsUnit,
+            spread
         );
         double join = HandoverSetting("unit.restJoinMeters", 1);
         int pullMax = (int)HandoverSetting("unit.restPullMax", 10);
@@ -458,7 +459,8 @@ internal sealed partial class DirectGateway
         IReadOnlySet<string> held,
         UnitMovePacer pacer,
         DateTime now,
-        Func<UnitRow, UnitDecision, bool> loadingKeeps
+        Func<UnitRow, UnitDecision, bool> loadingKeeps,
+        UnitSpread? spread = null
     )
     {
         var byUnit = rows.ToDictionary(row => row.Unit);
@@ -488,6 +490,50 @@ internal sealed partial class DirectGateway
         bool Busy(long unit) =>
             byUnit.TryGetValue(unit, out UnitRow? row)
             && (row.Grant != null || row.Unload != 0 || row.Probing);
+        // SE-3020: units whose players would not see each other come together the same way, after the resting ones.
+        // Not onto a node over its load budget: a busy base whose manned ships all came to the station's node would
+        // slow it down, and a slow node is worse for its players than two of them not seeing each other.
+        double meet = HandoverSetting("unit.playersMeetMeters", 50);
+        if (meet > 0)
+        {
+            HashSet<long> carriers =
+            [
+                .. registry.CharacterPlaces().Where(x => x.Carrier != 0).Select(x => x.Carrier),
+            ];
+            pairs =
+            [
+                .. pairs,
+                .. UnitRestPlacement
+                    .MeetPairs(
+                        [
+                            .. rows.Where(row =>
+                                    !row.Offline
+                                    && served.Contains(row.Owner.Node)
+                                    && carriers.Contains(row.Unit)
+                                )
+                                .Select(row => (Row: row, Place: registry.UnitPlaceOf(row.Unit)))
+                                .Where(x => x.Place is { Fast: false })
+                                .Select(x =>
+                                    (
+                                        new UnitRestPlacement.Body(
+                                            x.Row.Unit,
+                                            x.Row.Owner.Node,
+                                            x.Place!.Box ?? [],
+                                            x.Place.GridBoxes ?? [],
+                                            x.Place.AtRest,
+                                            x.Place.Static
+                                        ),
+                                        new[] { x.Place.X, x.Place.Y, x.Place.Z, x.Place.Radius },
+                                        RegionOfNode(x.Row.Owner.Node)
+                                    )
+                                ),
+                        ],
+                        meet,
+                        Pinned
+                    )
+                    .Where(pair => spread?.Overloaded(pair.Keeper.Node) != true),
+            ];
+        }
         foreach (
             UnitRestPlacement.Pair pair in UnitRestPlacement.Moves(
                 pairs

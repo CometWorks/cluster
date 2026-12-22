@@ -715,6 +715,31 @@ flight, while the keeper's node retires, and while either node is cut off in a l
 like any other. Until the pair is together, and until the node's unit pass has merged a pair on one node into one
 unit, no other rule moves either unit; the merged unit then moves as one, so the ship goes with its pad or not at all.
 
+Units whose players would not see each other come together the same way (SE-3020, `UnitRestPlacement.MeetPairs`).
+Players aboard units of two nodes have no body on each other's node, however the units came to be split: a rotation,
+a region move, two players arriving one by one. Two loaded units on different nodes of one region, neither fast, each
+with a living online body aboard, are a pair when their spheres are within `unit.playersMeetMeters` (50 m, 0 turns it
+off). The spheres are the ones the hop rule and the respawn's summons measure with; the grid boxes are for resting.
+The keeper is chosen as for a resting pair, so a ship comes to the station's node. The units are not merged.
+How it orders with the other rules:
+
+- Resting pairs are placed first, and each unit moves at most once per pass.
+- A pinned or summoned unit stays where its pin wants it and the other one comes to it. Two pinned units are left
+  to their pins.
+- The pair waits while the keeper's node retires (the drain moves the keeper first) and while a client aboard the
+  mover still loads the world; a spare serves no unit pass, so nothing goes there.
+- Only inside a region. The region tier moves a carrier with its players to another region, and this rule does not
+  bring it back.
+- Spread and the nearest-player rule leave both units alone in the pass that grants the mover, and afterwards they
+  agree with it: each unit has a player of its own node aboard, so neither rule moves it.
+- A unit with such a partner on its own node already stays. A ship between two manned stations of two nodes stays
+  with the one it is with, and the players on the other station do not see its pilot.
+- No unit joins a node that is over its load budget (`unit.nodeLoadUs`, with spread on). That bounds a busy base:
+  every manned unit within reach of a manned keeper would otherwise end up on the keeper's node.
+
+Units only join; nothing here parts them. A player who walks in and out of the range moves a unit once. Two piloted
+ships in flight stay as they are while either is fast.
+
 An offline unit keeps its boxes and rest flags from its parked save (`Box`, `GridBoxes`, `AtRest`, `Static` on the
 unit row; the grid boxes travel after the save's profiles, so a unit of many grids fits). When placement loads an
 offline unit, it loads the offline units it rests on directly onto the same node first, and the offline units resting
@@ -1122,6 +1147,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.restJoinMeters` | 1 | grids at rest whose boxes are this close are one unit, lock or no lock |
 | `unit.restLeaveMeters` | 5 | grids of one unit stay one unit until their boxes are this far apart |
 | `unit.restSpeedCms` | 50 | a grid moving slower than this (cm/s, and nearly no spin) counts as at rest |
+| `unit.playersMeetMeters` | 50 | two units of different nodes of one region, each with a living player aboard and neither fast, come onto one node when their spheres are this near; 0: off (see "Placement") |
 | `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
 | `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
