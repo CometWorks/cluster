@@ -9,9 +9,26 @@ The node simulating the block owns the zone and pays upkeep. At a flip the sourc
 and the receiver rebuilds it from the final builder. A shadow or a ghost never restores that zone.
 
 The owner sends the active zone's settings and position in its safe zone report. Creation,
-removal and edits trigger a report. A periodic report also runs once a second. The World Authority
-publishes changes with the merged ledger. If two nodes report the block during a move, receivers
-prefer the higher unit epoch. Report expiry on the World Authority is 30 seconds.
+removal and edits trigger a report, at most one per 100 ms. A report also goes out once a second.
+It carries only the settings that changed since the report before it. With nothing changed it
+holds just the revision number. The World Authority passes changes on in the same form. If two
+nodes report the block during a move, receivers prefer the higher unit epoch. Report expiry on
+the World Authority is 30 seconds.
+
+Each report names the revision it builds on. When the World Authority doesn't have that one, because
+it restarted or a report was lost, it asks for a full report (`Want`). A node that finds a gap asks the
+World Authority for a snapshot. The first report after a node or World Authority restart is always full.
+One report carries at most 128 KiB of zone settings, or a single zone's settings when those are larger.
+The rest follows in the next reports, also after a full one. Until then `Blocks` lists those zones, and
+receivers keep the settings they have for them, so no copy closes. A node reports up to 4,096 zones. A
+zone with more than 256 KiB of settings is counted, but other nodes don't enforce it; its node logs that
+once.
+
+While the World Authority can't send, only its last publish waits for the link. A publish that takes the
+place of a waiting one therefore carries everything (`All`), and nodes drop the origins it doesn't list.
+
+A new World Authority starts without reports. A node that gets its snapshot before the owners have
+reported closes its copies, and opens them again after the next reports, about a second later.
 
 A node near the zone creates a local, unsaved copy with its own entity ID. The copy enforces
 the owner's rules with the game's normal safe zone checks. It has no separate upkeep or ledger
@@ -19,6 +36,28 @@ entry. The range is the greater of the world's sync distance and `unit.wakeMeter
 from the zone to a local player or a simulated unit. The node rechecks range every half second
 and applies new settings on receipt. Turning the block off withdraws the copies. Admin zones
 continue to use `AdminSafeZones`.
+
+At a flip the source's zone closes with its grid. Until the source holds a copy of the target's zone,
+players still on the source are unprotected: the target has to build the unit, power the zone and
+report it. This takes one to two seconds.
+
+## Overlapping zones
+
+Vanilla doesn't switch a zone on, or enlarge it, when it would overlap another zone. The copies count
+in that check, so this also holds for zones on two nodes. It fails when the other node has no copy, and
+then both zones can come on and stay on:
+
+- Both were switched on within the same few hundred milliseconds.
+- The first zone waits for power after a flip, a load or a restart. It is off meanwhile and isn't
+  reported. There is no limit on that wait.
+- The first zone's node has been down for more than 30 seconds, or its unit is offline.
+
+In the last two cases the first zone comes back on without a check, as described next.
+
+A zone that was on comes back on after a flip, a load or a restart without that check. A vanilla world
+load doesn't check either. With the check, a copy of the neighbor's zone would leave the station
+unprotected. Clients also run it when they get a change, so an overlapping zone is replicated to them
+again as a new entity (`BlockZoneReplicas.Apply`).
 
 ## What the block's builder carries
 
@@ -71,5 +110,7 @@ A `drift` line means something other than a player changed the zone: a cluster o
 updates zones directly. `factionObjects: stale` in `fields` means the faction list holds objects the faction
 collection no longer has, which is what a missed rebind looks like.
 
-The regression test is `P3-BLK-05` in `Test/scenarios_blocks.py`. The ledger's offline part is the `offline-safezone` case of
-`Test/unit_services_scenario.py` (P2-UNIT-SERVICES).
+The regression test is `P3-BLK-05` in `Test/scenarios_blocks.py`. `Test/unit_zones_scenario.py` (P2-UNIT-ZONES)
+covers overlapping zones, lost reports, reports in parts, expired reports and the size of the reports, and the self-test section `block-zone-report`
+the report sequence. The ledger's offline part is the `offline-safezone` case of `Test/unit_services_scenario.py`
+(P2-UNIT-SERVICES).
