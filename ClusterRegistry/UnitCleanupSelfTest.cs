@@ -37,9 +37,29 @@ internal static partial class SelfTest
         var root = Directory.CreateTempSubdirectory("unit-cleanup-");
         try
         {
-            foreach (bool managed in new[] { true, false })
+            // The second pass runs below a linked folder, as on a host whose /home is a link.
+            string home = root.FullName;
+            foreach (
+                var (managed, linkedHome) in new[]
+                {
+                    (true, false),
+                    (false, false),
+                    (true, true),
+                    (false, true),
+                }
+            )
             {
-                string run = Path.Combine(root.FullName, managed ? "runtime" : "cli");
+                if (linkedHome && OperatingSystem.IsWindows())
+                    continue;
+                if (linkedHome && home == root.FullName)
+                {
+                    home = Path.Combine(root.FullName, "home");
+                    Directory.CreateSymbolicLink(
+                        home,
+                        Directory.CreateDirectory(Path.Combine(root.FullName, "disk")).FullName
+                    );
+                }
+                string run = Path.Combine(home, managed ? "runtime" : "cli");
                 string registry = managed
                     ? Path.Combine(run, "gateway", "registry")
                     : Path.Combine(run, "gateway-registry");
@@ -72,18 +92,26 @@ internal static partial class SelfTest
                     GatewayRegistry.ConvertUnits(["cleanup", registry, list, "--delete"]);
                 if (!OperatingSystem.IsWindows())
                 {
+                    bool Refused(string path)
+                    {
+                        try
+                        {
+                            Delete();
+                        }
+                        catch (IOException error) when (error.Message.EndsWith(": " + path))
+                        {
+                            return File.Exists(local) && File.Exists(sibling);
+                        }
+                        return false;
+                    }
                     Directory.CreateSymbolicLink(link, target);
-                    bool refused = false;
-                    try
-                    {
-                        Delete();
-                    }
-                    catch (IOException error) when (error.Message.Contains(link))
-                    {
-                        refused = true;
-                    }
-                    Assert(refused && File.Exists(local) && File.Exists(sibling));
+                    Assert(Refused(link));
                     Directory.Delete(link);
+                    Directory.Move(run, run + "-moved");
+                    Directory.CreateSymbolicLink(run, run + "-moved");
+                    Assert(Refused(run));
+                    Directory.Delete(run);
+                    Directory.Move(run + "-moved", run);
                 }
                 Assert(
                     GatewayRegistry.ConvertUnits(["cleanup", registry, list]) == 0
