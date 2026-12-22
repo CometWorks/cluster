@@ -93,8 +93,8 @@ internal static partial class GhostGrids
     }
 
     /// <summary>SE-2945: why a plugin keeps this unit loaded (PluginSdk <c>RegisterOfflineBlocker</c>), as
-    /// "plugin/reason" of the first grid a blocker claims, or null. Placement leaves a blocked unit where it is: no idle
-    /// unload, no spread or region move (a drain or a shutdown still moves it).</summary>
+    /// "plugin/reason" of the first grid a blocker claims, or null. Placement keeps a blocked unit loaded: no idle unload,
+    /// no spread or region move. A nearby player, a drain or a shutdown still moves it.</summary>
     private static string UnitBlocker(long unit)
     {
         foreach (MyCubeGrid grid in UnitGrids(unit))
