@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using ClusterPlugin;
 using HarmonyLib;
 using Havok;
@@ -37,7 +38,10 @@ public static class MyPhysicsIdleWorldsPatch
         );
 
     private static readonly List<HkWorld> Stepped = new();
-    private static readonly Dictionary<HkWorld, int> IdleFrames = new();
+
+    // Weak keys: a destroyed world must not stay reachable from here. Its body list can still hold a closed grid's
+    // orphaned child body (T-0274), which roots the whole grid (P1-HVK-ORPHAN).
+    private static readonly ConditionalWeakTable<HkWorld, StrongBox<int>> IdleFrames = new();
     private static int s_frame;
     private static bool s_on;
     private static int s_every = 1;
@@ -72,22 +76,20 @@ public static class MyPhysicsIdleWorldsPatch
                 || world.GetActiveSimulationIslandsCount() != 0
             )
             {
-                IdleFrames.Remove(world);
+                if (IdleFrames.TryGetValue(world, out StrongBox<int> awake))
+                    awake.Value = 0;
                 Stepped.Add(world);
                 continue;
             }
-            int frames = (IdleFrames.TryGetValue(world, out int count) ? count : 0) + 1;
-            if (frames < s_every)
+            StrongBox<int> idle = IdleFrames.GetOrCreateValue(world);
+            if (++idle.Value < s_every)
             {
-                IdleFrames[world] = frames;
                 SkippedWorlds++;
                 continue;
             }
-            IdleFrames.Remove(world);
+            idle.Value = 0;
             Stepped.Add(world);
         }
-        if (IdleFrames.Count > 4 * clusters.Count + 16)
-            IdleFrames.Clear();
         SteppedWorlds += Stepped.Count;
         if (Stepped.Count == 0)
             return false;
@@ -114,6 +116,7 @@ public static class MyPhysicsIdleWorldsPatch
                 world.MarkForWrite();
             }
         }
+        Stepped.Clear();
         return false;
     }
 }
