@@ -474,6 +474,11 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   respawns at an idle station does not wait for the park and a load. This holds for a summons to the owner's own
   node too. A unit pinned or summoned to another node is kept first and granted there on a later pass.
   Rig: `Test/unit_respawn_scenario.py --cases idle`.
+- The unload of a retiring node's unit is never withdrawn: the unit has to leave that node. A player of another
+  node within `unit.wakeMeters`, or a pin or a summons to another node, still gets the unit by a grant, which drops
+  the pending unload (SE-2981), so a respawn at such a unit does not wait for the park, the offer and a load. A
+  unit nobody wants unloads as before, so the drain does not stall.
+  Rig: `Test/unit_respawn_scenario.py --cases retiring`.
 - A unit with a player seated in it is granted like any other, and the player goes with it. One with only a
   logged-off player's body aboard unloads, the body with it.
 - A unit a player comes back to is held (SE-2943, `unit.joinHoldSeconds`): its row names the player's living body
