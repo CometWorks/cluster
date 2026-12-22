@@ -403,7 +403,8 @@ The cluster services see units (SE-2941):
 
   A client's delete of such a grid (`MyCubeGrid.OnGridClosedRequest`) is dropped on the node
   (`MyReplicationServerPatch`, `deletesRefused` in `GET /cluster/unit-flips`), for the same reason: it closed the
-  copy and the grid came back. The delete is not sent on to the owner; the player repeats it once the unit is on
+  copy and the grid came back. The client gets a notification that the grid was not removed (a cut would otherwise leave the
+  grid and a copy in the clipboard). The delete is not sent on to the owner; the player repeats it once the unit is on
   the player's node. The flip scenario's `clean` case reads the mark and `LocateEntity` on both nodes before the
   grant, under it and after the flip.
 

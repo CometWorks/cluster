@@ -201,6 +201,15 @@ internal static partial class GhostGrids
                 + UnitService.UnitOf(grid)
                 + " is not simulated here or is in a flip"
         );
+        // The client's cut or delete did nothing: say so, or a cut leaves the grid and a copy in the clipboard.
+        long identity = Sandbox.Game.World.MySession.Static?.Players?.TryGetIdentityId(client) ?? 0;
+        if (identity != 0)
+            Sandbox.Game.MyVisualScriptLogicProvider.ShowNotification(
+                "That grid is moving between servers and was not removed. Try again in a moment.",
+                5000,
+                "Red",
+                identity
+            );
     }
 
     /// <summary>Game thread: POST /cluster/unit-flip?unit= - flip the unit to its grant's target as soon as the shadow
