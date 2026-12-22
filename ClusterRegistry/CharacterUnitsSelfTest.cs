@@ -654,6 +654,55 @@ internal static partial class SelfTest
         UnitAssert(Due() == 1, "a hop that failed is due again");
     }
 
+    /// <summary>SE-2982: a node is killed right after a player boarded a ship. The row says aboard, and the ship goes on from
+    /// a save without the body. The body's own save, which came with that row, is loaded on the ship's new owner. When
+    /// the ship did bring the body, the owner's report takes the row and nothing is loaded.</summary>
+    private static void TestCharacterBoardedLost()
+    {
+        foreach (bool aboard in new[] { false, true })
+        {
+            using var bed = new UnitBed();
+            bed.Pass(TimeSpan.FromSeconds(1));
+            Report(bed, "one", Body(bed.NowMs) with { Body = "before" });
+            bed.Pass(TimeSpan.FromSeconds(1));
+            Report(bed, "one", Body(bed.NowMs, carrier: TestUnit) with { Body = "boarding" });
+            NodeRegistration killed = bed.Nodes["one"];
+            bed.Nodes["one"] = Register(bed.Registry, "one", "ep-one", Guid.NewGuid());
+            bed.Registry.ExpireLeases();
+            bed.Pass(TimeSpan.FromSeconds(1));
+            bed.Registry.SweepLostCharacterRows();
+            string owner = bed.Row.Owner.Node;
+            UnitAssert(
+                !bed.Row.Offline && (owner != "one" || bed.Row.Owner.Epoch != killed.Epoch),
+                "the ship has a new owner"
+            );
+            UnitAssert(Holds(bed), "the join waits for the new owner to start the ship");
+            bed.Beat(owner, UnitReportOf(UnitReport.Sim, bed.Row.Epoch));
+            UnitAssert(Holds(bed), "and for its report of the bodies");
+            UnitAssert(bed.Registry.CharacterLoadsDue().Length == 0, "nothing is loaded yet");
+            bed.Pass(TimeSpan.FromSeconds(4));
+            if (aboard)
+                Report(bed, owner, Body(bed.NowMs, carrier: TestUnit, online: false));
+            else
+            {
+                UnitAssert(Holds(bed), "the owner has no body: the join loads its save");
+                CharacterLoad load = bed.Registry.CharacterLoadsDue().Single();
+                UnitAssert(
+                    load.Node == owner && load.Character == 41 && load.Body == "boarding",
+                    $"the save of the boarding, on the ship's owner: {load}"
+                );
+                Report(bed, owner, Body(bed.NowMs, online: false) with { Body = "loaded" });
+            }
+            UnitAssert(
+                RouteNode(bed) == owner
+                    && bed.Registry.CharacterUnitOf(CharacterClient)
+                        is { Dead: false, Character: 41 },
+                "the player joins alive"
+            );
+            UnitAssert(bed.Registry.CharacterLoadsDue().Length == 0, "one body");
+        }
+    }
+
     /// <summary>A body that dies on the target before its first living report there: the row still names the source, which
     /// reported it as sent or no more at all. The death takes the row. Without a report from either side the row lets go
     /// after character.lostNodeSeconds.</summary>

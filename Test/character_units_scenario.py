@@ -9,6 +9,9 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
             node-2 without a reconnect, still seated (SE-2861: the flip used to wait for the pilot to leave, and the
             seated player stayed in partition 0, invisible to placement)
   pilotkill     run alone. Board after the first save, then lose the node before the next periodic save.
+  boardkill     run alone. The player takes the ship's seat and the node is killed 1.5 s later, before the ship was saved
+                with it (its saves are off meanwhile). It comes back alive with its items, not in the seat
+  boardkill3    run alone. The same 3 s later
   diesflip      run alone. The pilot dies and its ship flips within the 5 s before the game tells the client it is dead (SE-2250)
   diesrollback  run alone. The same, but the target never gets the end marker: the ship freezes at T and resumes on the source
   diesinflight  run alone. The player stands aboard and kills itself (Backspace, Yes) after T, its body already sent with
@@ -94,6 +97,8 @@ ALONE = (
     "failedfollow",
     "lostpilot",
     "pilotkill",
+    "boardkill",
+    "boardkill3",
     "diesflip",
     "diesrollback",
     "diesinflight",
@@ -1685,10 +1690,62 @@ def case_pilotkill(run: Run) -> None:
         recover_aboard(run, N1, body_row(bench), carried, seated=True)
 
 
+def case_boardkill(run: Run, delay: float = 1.5, label: str = "boardkill") -> None:
+    bench = run.bench
+    here = board(run)
+
+    def stamp():
+        units = bench.cluster.get("/admin/v1/units")["data"]
+        return next(
+            (
+                (u.get("save") or {}).get("stamp", 0)
+                for u in units
+                if u["unit"] == run.grid
+            ),
+            0,
+        )
+
+    wait_until(stamp, 30, "the ship's first save")
+    before = stamp()
+    place(run, here, x=20, y=20)
+    wait_until(lambda: body_row(bench).get("Carrier") == 0, 15, "the player is off")
+    wait_until(lambda: stamp() > before, 30, "a save of the ship without the player")
+    time.sleep(2)
+    bench.cluster.handover_config({"unit.saveSeconds": "0"})
+    empty = stamp()
+    carried = (marked(bench, here) or 0) + MARK[2]
+    give_mark(bench, here)
+    time.sleep(3)
+    place(run, here, y=3)
+    run.cockpit = _enter_nearest_cockpit(bench, run.api)
+    time.sleep(delay)
+    killed = body_row(bench)
+    run.check(
+        f"{label}: the ship has no save with the player aboard",
+        stamp() == empty and killed.get("Carrier") == run.grid,
+        json.dumps({"stamps": [empty, stamp()], "row": killed}),
+    )
+    recover_aboard(run, here, killed, carried, seated=None, label=label)
+    run.check(
+        f"{label}: nobody has a second copy of the body",
+        sum(map(len, living(bench, killed["Character"]).values())) == 1,
+        json.dumps(living(bench, killed["Character"])),
+    )
+
+
+def case_boardkill3(run: Run) -> None:
+    case_boardkill(run, 3, "boardkill3")
+
+
 def recover_aboard(
-    run: Run, here: str, killed: dict, carried: float, seated: bool
+    run: Run,
+    here: str,
+    killed: dict,
+    carried: float,
+    seated: bool | None,
+    label: str = "",
 ) -> None:
-    label = "pilotkill" if seated else "nodekillaboard"
+    label = label or ("pilotkill" if seated else "nodekillaboard")
     pid = node_pid(run.bench, here)
     run.check(f"{label}: {here} has a process", pid is not None)
     if pid is None:
@@ -1698,6 +1755,10 @@ def recover_aboard(
     reconnects = r"Force reconnect client " + str(CLIENT_ID) + r": session on"
     before = len(_lines(run.bench, "gateway", reconnects))
     os.kill(pid, signal.SIGKILL)
+    if seated is None:
+        run.bench.cluster.handover_config(
+            {"unit.saveSeconds": CONFIG["unit.saveSeconds"]}
+        )
     run.bench.kill_client(CLIENT_ID)
     run.bench.cluster.restart_node(here)
 
@@ -1741,15 +1802,21 @@ def recover_aboard(
         row.get("Character") == killed.get("Character") and not row.get("Dead"),
         json.dumps({"killed": killed.get("Character"), "row": row})[:400],
     )
-    run.check(
-        f"{label}: the body returns to its position aboard",
-        row.get("Carrier") == run.grid
-        and (_character(run.api) or {}).get("state") is not None
-        and ((_character(run.api) or {}).get("state") == "sitting") == seated,
-        json.dumps({"row": row, "state": (_character(run.api) or {}).get("state")})[
-            :400
-        ],
-    )
+    if seated is None:
+        # The ship's save has no pilot: the player stands by the ship.
+        run.bench.record(
+            f"{label}-place", {"row": row, "character": _character(run.api)}
+        )
+    else:
+        run.check(
+            f"{label}: the body returns to its position aboard",
+            row.get("Carrier") == run.grid
+            and (_character(run.api) or {}).get("state") is not None
+            and ((_character(run.api) or {}).get("state") == "sitting") == seated,
+            json.dumps({"row": row, "state": (_character(run.api) or {}).get("state")})[
+                :400
+            ],
+        )
     back = marked(run.bench, node_of(run.bench))
     run.check(
         f"{label}: the body's inventory is as saved",

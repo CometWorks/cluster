@@ -99,21 +99,24 @@ internal static class CharacterUnits
 
     private static readonly ConcurrentDictionary<ulong, SentBody> Sent = new();
 
-    /// <summary>Game thread: the last save of each body alone the Registry acknowledged: body, online then, when. A save
-    /// goes with every report until a heartbeat answer acknowledges it (the Registry answers after its commit).</summary>
-    private static readonly Dictionary<ulong, (long Character, bool Online, long At)> Saves = new();
+    /// <summary>Game thread: the last save of each body the Registry acknowledged: body, online then, when, and the unit
+    /// it was aboard (0: alone). A save goes with every report until a heartbeat answer acknowledges it (the Registry answers after its commit).</summary>
+    private static readonly Dictionary<
+        ulong,
+        (long Character, bool Online, long At, long Carrier)
+    > Saves = new();
 
     private static Dictionary<ulong, (long Unit, long Character, long Seat)> Aboard = new();
 
     private sealed record Sampled(
         object[] Reports,
-        (ulong Client, long Character, bool Online, long At)[] Saves,
+        (ulong Client, long Character, bool Online, long At, long Carrier)[] Saves,
         bool Final
     );
 
     private static Sampled m_reports = new(
         Array.Empty<object>(),
-        Array.Empty<(ulong, long, bool, long)>(),
+        Array.Empty<(ulong, long, bool, long, long)>(),
         false
     );
     private static Sampled m_posted;
@@ -121,7 +124,8 @@ internal static class CharacterUnits
         ulong Client,
         long Character,
         bool Online,
-        long At
+        long At,
+        long Carrier
     )> Acknowledged = new();
     private static long m_sent,
         m_released,
@@ -245,10 +249,11 @@ internal static class CharacterUnits
                 Saves[acknowledged.Client] = (
                     acknowledged.Character,
                     acknowledged.Online,
-                    acknowledged.At
+                    acknowledged.At,
+                    acknowledged.Carrier
                 );
         var aboard = new Dictionary<ulong, (long Unit, long Character, long Seat)>();
-        var pending = new List<(ulong, long, bool, long)>();
+        var pending = new List<(ulong, long, bool, long, long)>();
         long at = WallMs;
         double fastMps = ClusterConfig.GetInt("unit.fastMps");
         bool final = Interlocked.Read(ref m_finalAskedMs) != 0;
@@ -320,27 +325,22 @@ internal static class CharacterUnits
             MyEntity moving = body.GetTopMostParent() ?? body;
             double speed = moving.Physics?.LinearVelocity.Length() ?? 0;
             // A body alone has no unit save to live in: the Registry keeps one of its own, refreshed as often as a
-            // unit's, and at once when the body steps off a unit or its player logs off or on.
+            // unit's, and at once when the body steps off a unit or its player logs off or on. SE-2982: the first report
+            // aboard a unit brings one too, since the unit's next save, the first with the body, comes later.
             string save = null;
-            if (carrier == 0)
+            if (
+                !Saves.TryGetValue(client, out var last)
+                || last.Character != body.EntityId
+                || last.Carrier != carrier
+                || carrier == 0 && (last.Online != online || at - last.At >= saveMs)
+            )
             {
-                if (
-                    !Saves.TryGetValue(client, out var last)
-                    || last.Character != body.EntityId
-                    || last.Online != online
-                    || at - last.At >= saveMs
-                )
-                {
-                    save = Serialize(body);
-                    pending.Add((client, body.EntityId, online, at));
-                    Interlocked.Increment(ref m_saves);
-                }
+                save = Serialize(body);
+                pending.Add((client, body.EntityId, online, at, carrier));
+                Interlocked.Increment(ref m_saves);
             }
-            else
-            {
-                Saves.Remove(client);
+            if (carrier != 0)
                 aboard[client] = (carrier, body.EntityId, body.Parent?.EntityId ?? 0);
-            }
             reports[identity] = Report(
                 client,
                 identity,
@@ -841,6 +841,19 @@ internal static class CharacterUnits
             )
                 return existing.EntityId;
             GhostGrids.CloseNow([copy]);
+        }
+        // SE-2982: saved in a seat, and its ship was built without it: it stands next to the seat.
+        if (
+            builder.MovementState == MyCharacterMovementEnum.Sitting
+            && builder.PositionAndOrientation is MyPositionAndOrientation seat
+        )
+        {
+            builder.MovementState = MyCharacterMovementEnum.Standing;
+            if (MyEntities.FindFreePlace((Vector3D)seat.Position, 1) is Vector3D free)
+            {
+                seat.Position = free;
+                builder.PositionAndOrientation = seat;
+            }
         }
         // SE-1976 on units: the body keeps the helmet it had on the source, not the Registry's record, which may be a
         // report or more behind (an open helmet of record in vacuum killed the player).
