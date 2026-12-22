@@ -4896,6 +4896,11 @@ internal sealed partial class GatewayRegistry : IDisposable
         /// the id would have had: a new row of that id starts there (UnitOwnership.cs).</summary>
         public TrackedDictionary<long, long> UnitsEnded { get; set; } = [];
 
+        /// <summary>SE-2994: the last save of each unit that ended as closed by the game before its owner saved it at
+        /// its epoch, kept for <c>unit.endedSaveKeepHours</c> so an operator can bring the unit back
+        /// (UnitOwnership.cs, RestoreEndedUnit).</summary>
+        public TrackedDictionary<long, UnitSaveKept> UnitSavesKept { get; set; } = [];
+
         /// <summary>SE-2941: the ledger facts of each unit as its owner last reported them (UnitLedgers.cs).</summary>
         public TrackedDictionary<long, UnitLedger> UnitLedgers { get; set; } = [];
 

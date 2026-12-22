@@ -5581,6 +5581,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
             case ("create", "POST"):
                 WriteJson(context, 200, registry.CreateUnit(Unit(), Required(context, "node")));
                 return;
+            case ("restore", "POST"):
+                WriteJson(context, 200, registry.RestoreEndedUnit(Unit()));
+                return;
             case ("grant", "POST"):
                 WriteJson(
                     context,

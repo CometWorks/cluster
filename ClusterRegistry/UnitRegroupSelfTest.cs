@@ -314,6 +314,25 @@ internal static partial class SelfTest
             plain?.Ends is [{ Unit: 1, Epoch: 2, Closed: false }],
             "an end without the closed field reads as not closed"
         );
+        // The save the guard would have gone back to is kept aside, survives a Gateway restart and restores the unit
+        // offline above its old epochs; a second restore finds nothing.
+        bed.Reopen();
+        UnitAssert(
+            UnitRefused(() => bed.Registry.RestoreEndedUnit(9003)),
+            "an end the guard took keeps no save aside"
+        );
+        UnitRow back = bed.Registry.RestoreEndedUnit(9004);
+        UnitAssert(
+            back.Offline
+                && back.Epoch > closed
+                && !bed.Registry.UnitEnded(9004)
+                && bed.Registry.UnitSaveOf(9004)?.Node == "one",
+            "the kept save restores the unit offline"
+        );
+        UnitAssert(
+            UnitRefused(() => bed.Registry.RestoreEndedUnit(9004)),
+            "a restored unit is not restored twice"
+        );
         // SE-2997: the grids of a unit that ended with no grid left go to every node, so a ghost of one is dropped.
         // A unit merged into another keeps its grids there: they are not named.
         Regroup(

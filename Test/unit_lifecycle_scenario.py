@@ -751,6 +751,10 @@ def delete_before_first_save(bench, case: Case, flip: bool) -> None:
                     )
                 except ClusterError:
                     return None  # the grid is not built yet
+                watched.append(time.monotonic())
+            if not flip and not shown(N2) and time.monotonic() - watched[0] < 3:
+                return None  # the snapshot is on its way
+            if not flip:
                 watched.append(shown(N2))
             answer = node(bench, on, f"/grid-delete?{query}", "POST")
             return answer if answer.get("deleted") else None
@@ -817,7 +821,7 @@ def delete_before_first_save(bench, case: Case, flip: bool) -> None:
         seen = {n: node(bench, n, f"/shadow-test-state?grid={grid}") for n in (N1, N2)}
         numbers = {
             "seconds": time.monotonic() - ended,
-            "ghostShownBefore": watched[0] if watched else None,
+            "ghostShownBefore": watched[-1] if watched else None,
             "after": {
                 n: {k: s.get(k) for k in ("present", "ghost")} for n, s in seen.items()
             },
@@ -826,7 +830,7 @@ def delete_before_first_save(bench, case: Case, flip: bool) -> None:
         if not flip:
             case.check(
                 f"{other} showed a ghost of the grid before the delete",
-                bool(watched and watched[0]),
+                bool(watched and watched[-1] is True),
             )
         case.check(
             "no node simulates or shows the deleted grid within 15 s of its end",

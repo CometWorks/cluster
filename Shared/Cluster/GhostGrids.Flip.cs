@@ -723,7 +723,9 @@ internal static partial class GhostGrids
         {
             if (live)
             {
-                UnitService.SetUnitGrids(unit, UnitGrids(unit).Select(grid => grid.EntityId));
+                long[] grids = UnitGrids(unit).Select(grid => grid.EntityId).ToArray();
+                NoteLost(unit, grids);
+                UnitService.SetUnitGrids(unit, grids);
                 return;
             }
             // SE-2939 (UnitLifecycle's HeldGuard): a unit this node already held at this epoch lost its grids here
@@ -1083,6 +1085,7 @@ internal static partial class GhostGrids
         KeepAsleep(unit, builders, created, neighbors, steady);
         UnitService.SetUnitGrids(unit, builders.Select(builder => builder.EntityId));
         Held[unit] = UnitService.StateOf(unit).Epoch;
+        ForgetCloses(unit, builders.Select(builder => builder.EntityId), created.Count);
         SeenStamp(stamp);
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
         Log(

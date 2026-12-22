@@ -549,7 +549,8 @@ internal static partial class GhostGrids
             return;
         if (ByEntity.TryRemove(entity.EntityId, out _))
             Interlocked.Decrement(ref m_count);
-        entity.Close();
+        // SE-2994: the cluster's own close, of a picture.
+        ClusterCloseScope.Run(() => entity.Close());
     }
 
     private static byte[] FetchSnapshot(string source, long grid, Detail detail)

@@ -125,6 +125,7 @@ public static class ClusterConfig
         ["character.followRetrySeconds"] = "15",
         // SE-2913: placement's grants in flight to one node, and its loads on one node per pass, at most.
         ["unit.maxPendingMoves"] = "8",
+        ["unit.endedSaveKeepHours"] = "24",
         // SE-2913: units beyond a player's near range (unit.nearMeters, or its speed times unit.nearSeconds) go to the
         // node on the player's host with the fewest units; the player's node keeps their ghosts.
         ["unit.spread"] = "true",
