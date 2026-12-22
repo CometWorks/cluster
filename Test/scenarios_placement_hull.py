@@ -25,7 +25,9 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import time
+from pathlib import Path
 
 from cluster import ClusterError
 from scenarios_blocks import ORIGIN
@@ -51,26 +53,63 @@ def _test(
     )
 
 
-def _crash_report(bench, timeout: float = 300) -> dict | None:
-    """The node's .NET crash report (DOTNET_EnableCrashReport), once createdump has written it."""
+def _crash_report(bench, timeout: float = 300) -> tuple[dict, Path] | None:
+    """The node's .NET crash report (DOTNET_EnableCrashReport) and its core dump, once createdump is done with both."""
     deadline = time.monotonic() + timeout
+    sizes = None
     while time.monotonic() < deadline:
         reports = sorted(bench.run_root.glob(f"dumps/{NODE}.*.crashreport.json"))
         if reports:
-            try:
-                return json.loads(reports[-1].read_text())
-            except (OSError, ValueError):
-                pass  # still being written
+            dump = reports[-1].with_name(
+                reports[-1].name.removesuffix(".crashreport.json")
+            )
+            now = (
+                reports[-1].stat().st_size,
+                dump.stat().st_size if dump.exists() else -1,
+            )
+            if now == sizes:  # neither file grew for two seconds
+                try:
+                    return json.loads(reports[-1].read_text()), dump
+                except ValueError:
+                    pass
+            sizes = now
         time.sleep(2)
     return None
 
 
-def _crash_frame(report: dict) -> dict | None:
-    """The first frame of the crashed thread."""
-    for thread in (report.get("payload") or {}).get("threads") or []:
-        if str(thread.get("crashed")).lower() == "true":
-            frames = thread.get("stack_frames") or []
-            return frames[0] if frames else None
+def _fault_ip(report: dict, dump: Path) -> int | None:
+    """The instruction the node faulted at, from its core dump. The crash report's stack of the crashed thread
+    starts in the runtime's signal handler and has no frame for Havok's native code. The frame of libc's signal
+    trampoline is where the kernel put the interrupted thread's registers (x86-64: a ucontext at that frame's stack
+    pointer, RIP 168 bytes into it)."""
+    threads = (report.get("payload") or {}).get("threads") or []
+    crashed = next(
+        (t for t in threads if str(t.get("crashed")).lower() == "true"), None
+    )
+    frames = (crashed or {}).get("stack_frames") or []
+    # The trampoline is the last libc frame before the interrupted code's frames
+    libc = [
+        n
+        for n, frame in enumerate(frames[:12])
+        if "libc" in str(frame.get("native_module"))
+    ]
+    if len(libc) < 2:
+        return None
+    address = int(frames[libc[-1]]["stack_pointer"], 16) + 168
+    with dump.open("rb") as core:
+        header = core.read(64)
+        if header[:4] != b"\x7fELF":
+            return None
+        (phoff,) = struct.unpack_from("<Q", header, 32)
+        phentsize, phnum = struct.unpack_from("<HH", header, 54)
+        for index in range(phnum):
+            core.seek(phoff + index * phentsize)
+            kind, _, offset, vaddr, _, filesz = struct.unpack_from(
+                "<IIQQQQ", core.read(phentsize)
+            )
+            if kind == 1 and vaddr <= address < vaddr + filesz:  # PT_LOAD
+                core.seek(offset + address - vaddr)
+                return struct.unpack("<Q", core.read(8))[0]
     return None
 
 
@@ -219,26 +258,46 @@ def _crash_expected(
         error is not None,
         error or "it answered",
     )
-    report = _crash_report(bench)
-    bench.check(f"{NODE} died and left a crash report", report is not None)
-    if report is None:
+    crash = _crash_report(bench)
+    bench.check(f"{NODE} died and left a crash report", crash is not None)
+    if crash is None:
         return
+    report, dump = crash
     bench.record("30-crash-report", report)
-    frame = _crash_frame(report) or {}
+    crashed = next(
+        (
+            t
+            for t in report["payload"]["threads"]
+            if str(t.get("crashed")).lower() == "true"
+        ),
+        {},
+    )
+    stack = [
+        frame["method_name"].split("(")[0]
+        for frame in crashed.get("stack_frames", [])
+        if frame.get("method_name")
+    ]
+    ip = _fault_ip(report, dump) if dump.exists() else None
     base = int(havok["havokBase"], 16) if havok.get("havokBase") else None
-    address = frame.get("native_address") or frame.get("ip")
-    offset = int(str(address), 16) - base if base is not None and address else None
+    offset = ip - base if ip is not None and base is not None else None
     found = {
-        "frame": frame,
+        "ip": hex(ip) if ip is not None else None,
         "havokBase": havok.get("havokBase"),
         "offset": hex(offset) if offset is not None else None,
-        "signal": (report.get("payload") or {}).get("signal"),
+        "managedStack": stack[:6],
+        "dump": str(dump),
     }
     bench.record("31-crash-offset", found)
     bench.check(
         f"{NODE} crashed at Havok.dll+{CRASH_OFFSET:#x}, the live cores' instruction",
         offset == CRASH_OFFSET,
         json.dumps(found)[:600],
+    )
+    bench.check(
+        f"{NODE} crashed in the placement check's Havok query",
+        any("HkWorld.GetPenetrationsShape" in name for name in stack[:3])
+        and any("TestBlockPlacementArea" in name for name in stack[:6]),
+        " <- ".join(stack[:6]),
     )
 
 

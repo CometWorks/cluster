@@ -84,7 +84,7 @@ internal static class PlacementHullRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Answers(grid)));
             }
         );
-        // GET /placement-hull-havok - where Havok.dll is mapped, to turn a crash address into Havok.dll+offset,
+        // GET /placement-hull-havok - where Havok.dll's file is mapped, to turn a crash address into Havok.dll+offset,
         // and whether the fix is applied in this process
         TestRoutes.Add(
             "GET",
@@ -255,7 +255,8 @@ internal static class PlacementHullRoutes
     /// <summary>Placement checks without an injected hull, for comparing the answers with the fix on and off: every
     /// public block of the grid's size whose check builds its hull from the cube topology (no model intersection),
     /// in four cells (beside the grid's corner, one further, diagonal to it, and a built block's cell) and three
-    /// orientations. seen counts the empty hulls the fix caught meanwhile, which should stay 0.</summary>
+    /// orientations, each with the grid's own body ignored (as PlacementHullTest does) and counted (a built block's
+    /// cell is then taken). seen counts the empty hulls the fix caught meanwhile, which should stay 0.</summary>
     private static object Answers(long gridId)
     {
         PatchOnce();
@@ -290,12 +291,13 @@ internal static class PlacementHullRoutes
         )
         foreach (Vector3I cell in cells)
         foreach (MyBlockOrientation orientation in orientations)
+        foreach (bool ignoreGrid in new[] { true, false })
         {
-            bool answer = ArmorPlacement(grid, definition, cell, orientation);
+            bool answer = ArmorPlacement(grid, definition, cell, orientation, ignoreGrid);
             if (answer)
                 free++;
             answers.Add(
-                $"{definition.Id.SubtypeName} {cell} {orientation.Forward}/{orientation.Up} {(answer ? "free" : "taken")} {m_placementHits}"
+                $"{definition.Id.SubtypeName} {cell} {orientation.Forward}/{orientation.Up} {(ignoreGrid ? "grid ignored" : "grid counted")} {(answer ? "free" : "taken")} {m_placementHits}"
             );
         }
         return new
@@ -359,7 +361,8 @@ internal static class PlacementHullRoutes
         MyCubeGrid grid,
         MyCubeBlockDefinition definition,
         Vector3I at,
-        MyBlockOrientation orientation
+        MyBlockOrientation orientation,
+        bool ignoreGrid = true
     )
     {
         m_placementHits = -1;
@@ -372,7 +375,7 @@ internal static class PlacementHullRoutes
             orientation,
             definition,
             0,
-            grid,
+            ignoreGrid ? grid : null,
             false,
             true,
             true
@@ -433,17 +436,18 @@ internal static class PlacementHullRoutes
             );
     }
 
-    /// <summary>The lowest address Havok.dll is mapped at (its file mapping base), from /proc/self/maps.</summary>
+    /// <summary>The address the start of the file Havok.dll is mapped at (a mapping's start less its file offset),
+    /// from /proc/self/maps. The kernel's segfault line and the live cores give the fault as an offset from it.</summary>
     private static string HavokBase()
     {
-        ulong lowest = ulong.MaxValue;
         foreach (string line in File.ReadLines("/proc/self/maps"))
         {
             if (!line.EndsWith("Havok.dll", StringComparison.OrdinalIgnoreCase))
                 continue;
-            ulong start = Convert.ToUInt64(line.Substring(0, line.IndexOf('-')), 16);
-            lowest = Math.Min(lowest, start);
+            string[] fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            ulong start = Convert.ToUInt64(fields[0].Substring(0, fields[0].IndexOf('-')), 16);
+            return $"0x{start - Convert.ToUInt64(fields[2], 16):x}";
         }
-        return lowest == ulong.MaxValue ? null : $"0x{lowest:x}";
+        return null;
     }
 }
