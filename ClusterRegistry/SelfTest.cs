@@ -95,6 +95,8 @@ internal static partial class SelfTest
         ("character-follow-retry", TestCharacterFollowRetry),
         ("retiring-summon", TestRetiringSummon), // SE-2943
         ("spare-respawn", TestSpareRespawn), // SE-2967
+        ("respawn-neighbors", TestRespawnNeighbors), // SE-3020
+        ("players-meet", TestPlayersMeet), // SE-3020
         ("start-wait", TestStartWait), // SE-3008
         ("units-held-aboard", TestHeldAboard), // SE-2943
         ("spare-promotion-units", TestSparePromotionUnits),
@@ -251,6 +253,7 @@ internal static partial class SelfTest
         ("character-places", TestCharacterPlaces),
         ("body-send-loading", TestBodySendLoading),
         ("character-hops", TestCharacterHops),
+        ("character-hop-at", TestCharacterHopAt), // SE-3020
         ("character-hop-once", TestCharacterHopOnce),
         ("character-dead-on-arrival", TestCharacterDeadOnArrival),
         ("character-boarded-lost", TestCharacterBoardedLost),
@@ -266,6 +269,7 @@ internal static partial class SelfTest
         ("unit-offline-stale-offer", TestUnitOfflineStaleOffer),
         ("unit-offline-lost-owner", TestUnitOfflineLostOwner),
         ("unit-keep", TestUnitKeep), // SE-2969
+        ("unload-session-aboard", TestUnloadSessionAboard), // SE-3019
         ("unit-grant", TestUnitGrant),
         ("unit-grant-refused", TestUnitGrantToOwner),
         ("unit-abandon", TestUnitAbandon),

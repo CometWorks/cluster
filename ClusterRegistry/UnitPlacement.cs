@@ -12,10 +12,14 @@ namespace ClusterRegistry;
 /// - SE-2969: that unload is withdrawn while it is pending once a player is within <c>unit.wakeMeters</c> again, so the
 ///   unit stays loaded in front of a player who comes back; SE-2970: also once the unit is pinned or summoned, or
 ///   held for a returning player whose body is aboard;
-/// - SE-2981: the unload of a retiring node's unit stays pending, but a player, a pin or a summons of another node
-///   still gets the unit by a grant;
+/// - SE-2981: the unload of a retiring node's unit stays pending, but a player (SE-3019: of the retiring node too), a
+///   pin or a summons of another node still gets the unit by a grant;
 /// - SE-3010: no grant and no unload while a connected client aboard the unit is still loading the world; on a
 ///   retiring node until the drain's patience for its units is over (<see cref="LoadingKeeps"/>);
+/// - SE-3019: no unload while the living body of a connected player (a session admitted, loading or world-ready) is
+///   aboard, wherever the players' places put that player; a pending idle unload is withdrawn. On a retiring node
+///   such a unit is granted to the drain's receiver, which drops a pending unload, or that unload is withdrawn while
+///   the client still loads (<see cref="DecideSessionAboard"/>);
 /// - SE-2899: a fast player (on foot or riding, at <c>unit.fastMps</c> or more) counts for none of these until it slows
 ///   down.
 ///
@@ -229,18 +233,30 @@ internal sealed partial class DirectGateway
                 .Select(x => x.Value.Carrier),
         ];
         _unitLoadingNoted.IntersectWith(loadingAboard);
+        // SE-3019: the units with a connected player's living body aboard, by the players' rows. A node reports the
+        // place of such a player only once the client controls its body, seconds after it is world-ready.
+        HashSet<long> sessionAboard =
+        [
+            .. registry
+                .CharacterUnits()
+                .Where(x =>
+                    x.Value is { Carrier: not 0, Character: not 0, Dead: false }
+                    && _clients.ContainsKey(x.Key)
+                )
+                .Select(x => x.Value.Carrier),
+        ];
+        bool DrainIsOverdue(string node) =>
+            DrainOverdue(
+                retiring.Contains(node),
+                _retiringUnitsSince.TryGetValue(node, out DateTime since) ? now - since : null,
+                UnitDrainPatience
+            );
         bool LoadingKeepsUnit(UnitRow row, UnitDecision decision)
         {
             if (
                 !LoadingKeeps(
                     decision,
-                    DrainOverdue(
-                        retiring.Contains(row.Owner.Node),
-                        _retiringUnitsSince.TryGetValue(row.Owner.Node, out DateTime since)
-                            ? now - since
-                            : null,
-                        UnitDrainPatience
-                    ),
+                    DrainIsOverdue(row.Owner.Node),
                     loadingAboard.Contains(row.Unit)
                 )
             )
@@ -267,7 +283,8 @@ internal sealed partial class DirectGateway
             held,
             pacer,
             now,
-            LoadingKeepsUnit
+            LoadingKeepsUnit,
+            spread
         );
         double join = HandoverSetting("unit.restJoinMeters", 1);
         int pullMax = (int)HandoverSetting("unit.restPullMax", 10);
@@ -397,7 +414,9 @@ internal sealed partial class DirectGateway
                         spread,
                         DrainTo,
                         Load,
-                        aboard
+                        aboard,
+                        sessionAboard.Contains(row.Unit),
+                        loadingAboard.Contains(row.Unit) && !DrainIsOverdue(row.Owner.Node)
                     ) is
                     { } decision
                 )
@@ -458,7 +477,8 @@ internal sealed partial class DirectGateway
         IReadOnlySet<string> held,
         UnitMovePacer pacer,
         DateTime now,
-        Func<UnitRow, UnitDecision, bool> loadingKeeps
+        Func<UnitRow, UnitDecision, bool> loadingKeeps,
+        UnitSpread? spread = null
     )
     {
         var byUnit = rows.ToDictionary(row => row.Unit);
@@ -488,6 +508,50 @@ internal sealed partial class DirectGateway
         bool Busy(long unit) =>
             byUnit.TryGetValue(unit, out UnitRow? row)
             && (row.Grant != null || row.Unload != 0 || row.Probing);
+        // SE-3020: units whose players would not see each other come together the same way, after the resting ones.
+        // Not onto a node over its load budget: a busy base whose manned ships all came to the station's node would
+        // slow it down, and a slow node is worse for its players than two of them not seeing each other.
+        double meet = HandoverSetting("unit.playersMeetMeters", 50);
+        if (meet > 0)
+        {
+            HashSet<long> carriers =
+            [
+                .. registry.CharacterPlaces().Where(x => x.Carrier != 0).Select(x => x.Carrier),
+            ];
+            pairs =
+            [
+                .. pairs,
+                .. UnitRestPlacement
+                    .MeetPairs(
+                        [
+                            .. rows.Where(row =>
+                                    !row.Offline
+                                    && served.Contains(row.Owner.Node)
+                                    && carriers.Contains(row.Unit)
+                                )
+                                .Select(row => (Row: row, Place: registry.UnitPlaceOf(row.Unit)))
+                                .Where(x => x.Place is { Fast: false })
+                                .Select(x =>
+                                    (
+                                        new UnitRestPlacement.Body(
+                                            x.Row.Unit,
+                                            x.Row.Owner.Node,
+                                            x.Place!.Box ?? [],
+                                            x.Place.GridBoxes ?? [],
+                                            x.Place.AtRest,
+                                            x.Place.Static
+                                        ),
+                                        new[] { x.Place.X, x.Place.Y, x.Place.Z, x.Place.Radius },
+                                        RegionOfNode(x.Row.Owner.Node)
+                                    )
+                                ),
+                        ],
+                        meet,
+                        Pinned
+                    )
+                    .Where(pair => spread?.Overloaded(pair.Keeper.Node) != true),
+            ];
+        }
         foreach (
             UnitRestPlacement.Pair pair in UnitRestPlacement.Moves(
                 pairs
@@ -587,7 +651,9 @@ internal sealed partial class DirectGateway
         UnitSpread? spread,
         Func<string, string?> drainTo,
         Func<UnitRow, string, string> load,
-        IReadOnlyDictionary<long, string> aboard
+        IReadOnlyDictionary<long, string> aboard,
+        bool sessionAboard = false,
+        bool loadingWaits = false
     )
     {
         TimeSpan? idleFor = _unitIdleSince.TryGetValue(row.Unit, out DateTime since)
@@ -649,6 +715,15 @@ internal sealed partial class DirectGateway
             )
                 decision = default;
         }
+        if (pinned == null && sessionAboard)
+            decision = DecideSessionAboard(
+                row,
+                decision,
+                retiring.Contains(row.Owner.Node),
+                retiring.Contains(row.Owner.Node) ? drainTo(row.Owner.Node) : null,
+                idleUnload,
+                loadingWaits
+            );
         // SE-2943: a retiring node is never a load or grant target. Its players move to its drain's receiver, so the unit
         // goes there instead; without a receiver it stays where it is (the pacer refused such a move and the unit
         // waited, offline or on its node, while its player was drained away).
@@ -714,6 +789,53 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>
+    /// SE-3019: placement's rule for a unit with the living body of a connected player aboard (a session admitted,
+    /// loading or world-ready), applied to <paramref name="decision"/>, the answer of <see cref="DecideUnit"/> and of
+    /// the hold for a returning player. The players' places do not show such a player until its client controls the
+    /// body, so a retiring node's ship was unloaded in the second its pilot became world-ready, and an unload ordered
+    /// before the join ran to its end under the pilot. The unit is in use:
+    ///
+    /// - it is never unloaded and never counted as idle, and its pending idle unload is withdrawn;
+    /// - on a retiring node it is granted to the drain's receiver, which drops a pending unload; while the client
+    ///   still loads and the drain's patience lasts (<paramref name="loadingWaits"/>, SE-3010), or with no receiver,
+    ///   it stays and the pending unload is withdrawn instead.
+    ///
+    /// A grant, a withdrawal or a keep already decided stands, and so does an administrator's unload of a unit on a
+    /// node that stays.
+    /// </summary>
+    internal static UnitDecision DecideSessionAboard(
+        UnitRow row,
+        UnitDecision decision,
+        bool ownerRetiring,
+        string? drainTo,
+        bool idleUnload,
+        bool loadingWaits
+    )
+    {
+        if (
+            row.Offline
+            || row.Grant != null
+            || decision.Move is not (UnitMove.None or UnitMove.Idle or UnitMove.Unload)
+        )
+            return decision;
+        UnitDecision keep =
+            row.Unload != 0 && (idleUnload || ownerRetiring)
+                ? new UnitDecision(UnitMove.Keep, null, "a connected player is aboard")
+                : default;
+        // SE-3010 holds and logs the unload or the idle time of a unit whose client loads; only a pending unload has
+        // to go here, as the owner would park the unit under that client.
+        if (loadingWaits)
+            return keep.Move == UnitMove.Keep ? keep : decision;
+        return ownerRetiring && drainTo != null && drainTo != row.Owner.Node
+            ? new UnitDecision(
+                UnitMove.Grant,
+                drainTo,
+                $"its node {row.Owner.Node} retires, a connected player is aboard; to the drain's receiver"
+            )
+            : keep;
+    }
+
+    /// <summary>
     /// Placement's rule for one unit, without side effects. <paramref name="idleFor"/> is how long the unit has had no
     /// player near (null: it had one at the last pass); the caller keeps that time from the <see cref="UnitMove.Idle"/>
     /// answers. <paramref name="idleUnload"/>: the row's pending unload is one placement asked for idleness.
@@ -757,9 +879,9 @@ internal sealed partial class DirectGateway
         // SE-2969: a player is back within wakeMeters while the owner still prepares the park (it profiles the unit
         // for offline.observeSeconds first): the unit would load again as soon as it went offline, so it stays
         // loaded. The unload was asked beyond 1.5 x wakeMeters, which keeps a player at the edge from flapping it.
-        // SE-2981: the unload of a retiring owner's unit is never withdrawn, but a player of another node within
-        // wakeMeters still gets the unit by a grant, which drops the unload (the rules below). The player would wait
-        // for the park, the offer and a load.
+        // SE-2981: the unload of a retiring owner's unit is not withdrawn here, but a player within wakeMeters still
+        // gets the unit by a grant, which drops the unload (the rules below). The player would wait for the park, the
+        // offer and a load. SE-3019: DecideSessionAboard withdraws it for a connected player aboard who can't move yet.
         if (row.Unload != 0 && !ownerRetiring)
             return
                 idleUnload
@@ -799,8 +921,10 @@ internal sealed partial class DirectGateway
             // SE-2943: a player of the retiring node itself moves to the drain's receiver (the hot spare of a rotation):
             // a body aboard goes with the unit, a body alone is sent there (DrainBodiesAlone). Waiting for that player
             // to leave first held the unit, and a pilot aboard it, until the drain's patience ran out.
+            // SE-3019: also with an unload pending, which the grant drops, as for a player of another node (SE-2981).
+            // The unload used to run to its end in front of that player, and the unit loaded again on the receiver.
             if (near.Node == row.Owner.Node)
-                return row.Unload == 0 && drainTo != null && drainTo != row.Owner.Node
+                return drainTo != null && drainTo != row.Owner.Node
                     ? new UnitDecision(
                         UnitMove.Grant,
                         drainTo,
@@ -960,7 +1084,107 @@ internal sealed partial class DirectGateway
         Console.WriteLine(
             $"Unit placement: unit {unit} summoned to {node} for {SummonReason(reason)}"
         );
+        // A remote use or pull names itself and brings one unit. A respawn and its spawn point preview name nothing:
+        // they put a new body beside the unit.
+        if (string.IsNullOrWhiteSpace(reason))
+            SummonRespawnNeighbors(unit, node, until);
         return until;
+    }
+
+    /// <summary>SE-3020: a respawn's summons takes at most this many neighbors along, the nearest.</summary>
+    internal const int RespawnNeighborMax = 16;
+
+    /// <summary>
+    /// SE-3020: a respawn's summons of <paramref name="unit"/> also summons the loaded units of other nodes within
+    /// <c>unit.respawnNeighborMeters</c> (50 m, 0: none) of it, to the same node and until the same time. A body
+    /// alone beside the summoned unit hops after it only when no unit of its own node is within
+    /// <c>character.hopMeters</c> (<see cref="GatewayRegistry.CharacterHopsDue"/>); a neighbor left behind kept such
+    /// a body on the old node, a few meters from the respawned player and invisible to it. The gap is between the
+    /// units' places, the bounding spheres the hop rule measures against.
+    /// A neighbor with players aboard comes too and its players ride it, as in any other move of a unit: a player
+    /// standing on the neighbor is as invisible to the respawned one as a body alone. Placement holds the grant while
+    /// a client aboard still loads the world (<see cref="LoadingKeeps"/>).
+    /// Left where they are: a fast unit (a ship in flight), one with a grant, an unload or a probe under way, a
+    /// pinned one and one summoned to another node. Only direct neighbors of the summoned unit come, never theirs,
+    /// and at most <see cref="RespawnNeighborMax"/>.
+    /// </summary>
+    private void SummonRespawnNeighbors(long unit, string node, DateTime until)
+    {
+        double meters = HandoverSetting("unit.respawnNeighborMeters", 50);
+        if (meters <= 0 || _registry is not { } registry)
+            return;
+        UnitRow[] rows = registry.Units();
+        double[]? at = registry.UnitPlaceOf(unit) is { } place
+            ? [place.X, place.Y, place.Z, place.Radius]
+            : rows.FirstOrDefault(row => row.Unit == unit)?.Sphere;
+        if (at == null)
+            return;
+        DateTime now = DateTime.UtcNow;
+        (long[] taken, int dropped) = RespawnNeighbors(
+            at,
+            rows.Where(row =>
+                    row.Unit != unit
+                    && row is { Offline: false, Grant: null, Unload: 0, Probing: false }
+                    && row.Owner.Node != node
+                    && !_unitPins.ContainsKey(row.Unit)
+                    && LobbyPinOf(row.Unit) == null
+                    && !(
+                        _unitSummons.TryGetValue(row.Unit, out var other)
+                        && other.Node != node
+                        && other.Until > now
+                    )
+                )
+                .Select(row => (row.Unit, Place: registry.UnitPlaceOf(row.Unit)))
+                .Where(x => x.Place is { Fast: false })
+                .Select(x => (x.Unit, x.Place!)),
+            meters,
+            RespawnNeighborMax
+        );
+        foreach (long neighbor in taken)
+            _unitSummons[neighbor] = (node, until);
+        if (taken.Length > 0)
+            Console.WriteLine(
+                $"Unit placement: unit {unit}'s respawn summons takes its neighbors within {meters:F0} m to {node}: "
+                    + string.Join(",", taken)
+                    + (
+                        dropped > 0
+                            ? $"; {dropped} more stay, over the cap of {RespawnNeighborMax}"
+                            : ""
+                    )
+            );
+    }
+
+    /// <summary>SE-3020: the units of <paramref name="loaded"/> whose sphere is within <paramref name="meters"/> of the
+    /// sphere <paramref name="at"/> ([x, y, z, r]), the nearest first, at most <paramref name="max"/>; <c>Dropped</c>
+    /// counts the rest.</summary>
+    internal static (long[] Taken, int Dropped) RespawnNeighbors(
+        double[] at,
+        IEnumerable<(long Unit, UnitPlace Place)> loaded,
+        double meters,
+        int max
+    )
+    {
+        long[] near =
+        [
+            .. loaded
+                .Select(x =>
+                    (
+                        x.Unit,
+                        Gap: Math.Sqrt(
+                            (x.Place.X - at[0]) * (x.Place.X - at[0])
+                                + (x.Place.Y - at[1]) * (x.Place.Y - at[1])
+                                + (x.Place.Z - at[2]) * (x.Place.Z - at[2])
+                        )
+                            - at[3]
+                            - x.Place.Radius
+                    )
+                )
+                .Where(x => x.Gap <= meters)
+                .OrderBy(x => x.Gap)
+                .ThenBy(x => x.Unit)
+                .Select(x => x.Unit),
+        ];
+        return ([.. near.Take(max)], Math.Max(0, near.Length - max));
     }
 
     /// <summary>A node's summons reason as the log shows it: a respawn without one, else its first line, at most 40

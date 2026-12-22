@@ -26,7 +26,8 @@ internal static class UnitRestPlacement
 
     /// <summary>Two units at rest whose boxes are within the join gap: <see cref="Mover"/> goes to
     /// <see cref="Keeper"/>'s node.</summary>
-    internal readonly record struct Pair(Body Mover, Body Keeper, double Gap)
+    /// <see cref="Meet"/>: a pair of <see cref="MeetPairs"/>, which rests on nothing.
+    internal readonly record struct Pair(Body Mover, Body Keeper, double Gap, bool Meet = false)
     {
         internal bool Split => Mover.Node != Keeper.Node;
     }
@@ -111,6 +112,58 @@ internal static class UnitRestPlacement
         return [.. pairs.OrderBy(pair => pair.Gap).ThenBy(pair => pair.Mover.Unit)];
     }
 
+    /// <summary>
+    /// SE-3020: players aboard two units of different nodes don't see each other, however the units came to be split
+    /// (a rotation, a region move, two players arriving one by one). The pairs to bring together for that:
+    /// <paramref name="manned"/> are the loaded units that aren't fast and have a living online body aboard, each with
+    /// its sphere [x, y, z, r] and its node's region. Two of them on different nodes of one region whose spheres are
+    /// within <paramref name="meters"/> are a pair, the keeper by <see cref="Keeps"/>, so a ship comes to the station's
+    /// node. A pinned unit stays and the other one comes to it; two pinned units are the pins' business. A unit that
+    /// has such a partner on its own node already stays there: between two stations of two nodes a ship would go back
+    /// and forth otherwise. Units join only and nothing here parts them, so a player walking at the edge of the range
+    /// moves a unit once.
+    /// </summary>
+    internal static List<Pair> MeetPairs(
+        IReadOnlyList<(Body Body, double[] Sphere, string Region)> manned,
+        double meters,
+        Func<long, bool> pinned
+    )
+    {
+        // ponytail: every pair is compared; only units with a connected player aboard come here. Sweep along X like
+        // Pairs if a base ever has hundreds of them.
+        var near = new List<(Body A, Body B, double Gap)>();
+        for (int i = 0; i < manned.Count; i++)
+        for (int j = i + 1; j < manned.Count; j++)
+        {
+            (Body a, double[] p, string region) = manned[i];
+            (Body b, double[] q, string other) = manned[j];
+            double gap =
+                Math.Sqrt(
+                    (p[0] - q[0]) * (p[0] - q[0])
+                        + (p[1] - q[1]) * (p[1] - q[1])
+                        + (p[2] - q[2]) * (p[2] - q[2])
+                )
+                - p[3]
+                - q[3];
+            if (region == other && gap <= meters)
+                near.Add((a, b, Math.Max(0, gap)));
+        }
+        HashSet<long> met =
+        [
+            .. near.Where(x => x.A.Node == x.B.Node).SelectMany(x => new[] { x.A.Unit, x.B.Unit }),
+        ];
+        var pairs = new List<Pair>();
+        foreach ((Body a, Body b, double gap) in near.Where(x => x.A.Node != x.B.Node))
+        {
+            (Body keeper, Body mover) = Keeps(a, b) ? (a, b) : (b, a);
+            if (pinned(mover.Unit))
+                (keeper, mover) = (mover, keeper);
+            if (!pinned(mover.Unit) && !met.Contains(mover.Unit))
+                pairs.Add(new Pair(mover, keeper, gap, true));
+        }
+        return [.. pairs.OrderBy(pair => pair.Gap).ThenBy(pair => pair.Mover.Unit)];
+    }
+
     /// <summary>The pairs on different nodes to bring together this pass, nearest first: each unit moves once, and a
     /// unit that moves keeps none (a pair whose keeper moves waits for the next pass, which sees it on its new
     /// node).</summary>
@@ -145,7 +198,9 @@ internal static class UnitRestPlacement
         IReadOnlySet<string> held
     )
     {
-        string why = $"rests on unit {pair.Keeper.Unit} on {pair.Keeper.Node} ({pair.Gap:F1} m)";
+        string why = pair.Meet
+            ? $"its player meets the player aboard unit {pair.Keeper.Unit} on {pair.Keeper.Node} ({pair.Gap:F0} m)"
+            : $"rests on unit {pair.Keeper.Unit} on {pair.Keeper.Node} ({pair.Gap:F1} m)";
         if (busy(pair.Mover.Unit) || busy(pair.Keeper.Unit))
             return new DirectGateway.UnitDecision(
                 DirectGateway.UnitMove.None,
