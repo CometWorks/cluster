@@ -29,3 +29,7 @@ SaveOfDead.cfg           OfflineSend.tla  violates:DeadStaysDead  ci
 UnheardSave.cfg          OfflineSend.tla  violates:OneBody        ci
 SpareJoin.cfg            SpareRespawn.tla violates:Respawns ci
 SpareAvoided.cfg         SpareRespawn.tla pass              ci
+HopOnce.cfg              HopReport.tla    pass                    ci
+RepeatedHop.cfg          HopReport.tla    violates:NoReconnect    ci
+LateHopReport.cfg        HopReport.tla    violates:NoReconnect    ci
+RefusedHop.cfg           HopReport.tla    pass                    ci

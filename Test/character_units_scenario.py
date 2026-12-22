@@ -98,7 +98,9 @@ ALONE = (
     "parkitems",
     "saveburst",
     "cleanstop",
+    "hops",
 )
+HOPS = 12
 CONFIG = {
     "shadow.intervalMs": "500",
     "ghost.leaseSeconds": "5",
@@ -1350,6 +1352,85 @@ def case_hop(run: Run) -> None:
         )
     finally:
         run.bench.cluster.post(f"/registry/units/pin?unit={station}&node=")
+
+
+def case_hops(run: Run) -> None:
+    """SE-2974: hops in a row between a unit pinned to each node. The Registry's row names the old node until the new
+    one's first report; the Gateway started a second hop from it, was refused and reconnected the player.
+    """
+    bench = run.bench
+    if (_character(run.api) or {}).get("state") == "sitting":
+        run.api.character_use()
+        time.sleep(2)
+    home = _character(run.api)["position"]
+    # Away from the ship: a unit of the body's own node near it keeps it there.
+    places = {
+        node: [home[0] + x, home[1] + 600, home[2]]
+        for node, x in ((N1, -150), (N2, 150))
+    }
+    stations = {}
+    for node, at in places.items():
+        stations[node] = bench.cluster.node(
+            node,
+            f"/shadow-test-spawn?x={at[0]}&y={at[1]}&z={at[2]}&owner=0",
+            "POST",
+        )["grid"]
+        make_unit(bench, stations[node], node)
+        bench.cluster.post(f"/registry/units/pin?unit={stations[node]}&node={node}")
+    character = body_row(bench)["Character"]
+    before = connected_at(bench)
+
+    def fly(node: str, to: list) -> None:
+        """In steps of 150 m; ends early when the body hops on the way."""
+        while node_of(bench) == node:
+            gap = [b - a for a, b in zip(_character(run.api)["position"], to)]
+            length = sum(g * g for g in gap) ** 0.5
+            if length < 5:
+                return
+            x, y, z = (g * min(1, 150 / length) for g in gap)
+            _try(
+                bench.cluster.node,
+                node,
+                f"/test-position?entity={character}&relativeTo={character}&x={x}&y={y}&z={z}",
+                "POST",
+            )
+            time.sleep(0.5)
+
+    done = 0
+    try:
+        for _ in range(HOPS):
+            here = node_of(bench)
+            other = N1 if here == N2 else N2
+            x, y, z = places[other]
+            fly(here, [x, y + 30, z])
+            if not _poll(lambda: node_of(bench) == other, 30, interval=0.2):
+                break
+            done += 1
+            # A repeated hop comes within the next passes of the Gateway's loop.
+            time.sleep(3)
+            if connected_at(bench) != before:
+                break
+    finally:
+        for station in stations.values():
+            _try(bench.cluster.post, f"/registry/units/pin?unit={station}&node=")
+    recent = [
+        r
+        for r in character_units(bench).get("recent") or []
+        if str(r.get("Client", r.get("client"))) == str(CLIENT_ID)
+    ]
+    bench.record("hops-follows", recent)
+    outcomes = [r.get("outcome") for r in recent]
+    run.check(f"hops: {HOPS} hops in a row", done == HOPS, f"{done} hops")
+    run.check(
+        "hops: the client never reconnected",
+        connected_at(bench) == before,
+        f"after {done} hops",
+    )
+    run.check(
+        "hops: each hop ran once",
+        outcomes.count("switched") == done and len(outcomes) == done,
+        json.dumps(outcomes),
+    )
 
 
 def case_nodeloss(run: Run) -> None:

@@ -273,4 +273,47 @@ internal static partial class SelfTest
         Drain();
         Check(asked.IsEmpty, "a body that died offline does not come back: " + Asked());
     }
+
+    /// <summary>SE-2974: a node that refuses a hop has changed nothing, so the player keeps the session. A hop that
+    /// fails otherwise still ends in a reconnect.</summary>
+    private static void TestCharacterHopRefused()
+    {
+        (int Posts, int Reconnects) Hop(int status)
+        {
+            using var bed = new UnitsOnlyGatewayBed();
+            int posts = 0;
+            bed.Answer = route =>
+            {
+                Interlocked.Increment(ref posts);
+                return route.StartsWith("one/character-hop") && !route.Contains("cancel=true")
+                    ? (status, "{\"hop\":false}")
+                    : (200, "{}");
+            };
+            // The hop before took the body and its session from "one" to "two".
+            object hop = Activator.CreateInstance(
+                typeof(DirectGateway).GetNestedType("CharacterFollow", BindingFlags.NonPublic)!,
+                501UL,
+                "one",
+                "two",
+                7L,
+                -1L,
+                DateTime.UtcNow
+            )!;
+            ((Task)bed.Call("FollowBody", hop)!).Wait(10_000);
+            bool connected = ((System.Collections.IDictionary)bed.Field("_clients")!).Contains(
+                501UL
+            );
+            return (posts, connected ? 0 : 1);
+        }
+        var refused = Hop(409);
+        if (refused != (1, 0))
+            throw new InvalidOperationException(
+                $"character-hop-refused: posts and reconnects after a refusal: {refused}"
+            );
+        var failed = Hop(500);
+        if (failed.Reconnects != 1)
+            throw new InvalidOperationException(
+                $"character-hop-refused: a hop that failed must reconnect: {failed}"
+            );
+    }
 }

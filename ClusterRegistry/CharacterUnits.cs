@@ -425,6 +425,17 @@ internal sealed partial class GatewayRegistry
         (string? Target, long SinceMs)
     > _characterMoves = new();
 
+    /// <summary>The body arrived on the move's target, and <paramref name="row"/> is still from before the target's
+    /// report of it. At most <see cref="CharacterLeftHold"/>.</summary>
+    private static bool AwaitsMoveReport(
+        CharacterUnitRow row,
+        (string? Target, long SinceMs) move,
+        long nowMs
+    ) =>
+        move.Target != null
+        && (row.Node != move.Target || row.At < move.SinceMs)
+        && nowMs - move.SinceMs < CharacterLeftHold.TotalMilliseconds;
+
     internal CharacterUnitRow? CharacterUnitOf(ulong client)
     {
         lock (_lock)
@@ -511,10 +522,7 @@ internal sealed partial class GatewayRegistry
                 throw new RegistryBusyException(
                     $"Client {client} character: its body is being moved alone"
                 );
-            if (
-                (row.Node != move.Target || row.At < move.SinceMs)
-                && nowMs - move.SinceMs < CharacterLeftHold.TotalMilliseconds
-            )
+            if (AwaitsMoveReport(row, move, nowMs))
                 throw new RegistryBusyException(
                     $"Client {client} character: waiting for {move.Target}'s report of the body it was sent"
                 );
@@ -684,8 +692,8 @@ internal sealed partial class GatewayRegistry
     /// <summary>
     /// The online bodies alone to move to another node: near a unit (<c>NearUnit</c>) that node simulates
     /// for <c>character.hopSeconds</c>, with no flip of it under way. Placement brings a unit to its nearest player's
-    /// node, so the body moves only when the unit stays where it is (pinned, or other players nearer). The model's
-    /// <c>Hop</c>.
+    /// node, so the body moves only when the unit stays where it is (pinned, or other players nearer). SE-2974: not
+    /// from a row older than the body's last move, which still names the node it left. The model's <c>Hop</c>.
     /// </summary>
     /// <summary>The nearest unit another node simulates within <c>character.hopMeters</c> of the point (by the units'
     /// places, as their owners measure them), or 0. A unit <paramref name="node"/> simulates within that distance keeps
@@ -738,6 +746,7 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
         {
             double hopMs = HandoverNumber("character.hopSeconds", 3) * 1000;
+            long nowMs = _clock().ToUnixTimeMilliseconds();
             List<(ulong, string, string, long)> due = [];
             foreach ((ulong client, (long unit, string node, long since)) in _characterNear)
             {
@@ -748,6 +757,8 @@ internal sealed partial class GatewayRegistry
                     || row.Carrier != 0
                     || row.Node != node
                     || row.At - since < hopMs
+                    || _characterMoves.TryGetValue(client, out var move)
+                        && AwaitsMoveReport(row, move, nowMs)
                     || !_state.Units.TryGetValue(unit, out UnitRow? owner)
                     || owner.Offline
                     || owner.Grant != null

@@ -155,11 +155,22 @@ internal sealed partial class DirectGateway
             {
                 await BeginBodyMove();
                 moving = true;
-                await PostNode(
-                    ControlNode(registry, follow.Source),
-                    $"character-hop?client={follow.Client}&target={follow.Target}",
-                    null
-                );
+                try
+                {
+                    await PostNode(
+                        ControlNode(registry, follow.Source),
+                        $"character-hop?client={follow.Client}&target={follow.Target}",
+                        null
+                    );
+                }
+                // SE-2974: the body sat down, died or left before the hop, and nothing changed. The session is with it,
+                // or ReconnectSessionsAwayFromCharacter finds it elsewhere.
+                catch (InvalidOperationException refusal)
+                    when (refusal.Message.Contains("answered 409", StringComparison.Ordinal))
+                {
+                    outcome = "refused";
+                    return;
+                }
             }
             // Start: the target reports the unit in role sim at the grant's epoch, which commits the grant.
             while (follow.Grant >= 0)
