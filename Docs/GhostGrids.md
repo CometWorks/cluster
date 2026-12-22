@@ -592,7 +592,14 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   (`/cluster/character-hop`), then moves the body and the session exactly as for a flip (release,
   arrive, bind, switch, drop). A unit simulated on the body's own node within the same distance keeps the body there,
   so it doesn't hop back and forth between two near units. A respawn's summons takes the neighbors of its unit along
-  for this reason (see "Respawning in a unit"). Once aboard, the body rides the unit's flips. A hop gives
+  for this reason (see "Respawning in a unit"). One case overrides that (SE-3020): a body alone within
+  `character.hopAtMeters` (10 m) of a grid box of another node's unit, and at least 1 m nearer to it than to every
+  unit of its own node, hops to that unit's node after `character.hopAtSeconds` (0: at the body's next report).
+  Nothing stands on a ghost's floor, so a player who walked from a structure of its node onto one of another node
+  fell through it. Between two structures the body hops one way only, to the nearer one, so it doesn't go back and
+  forth; within 3 m of a grid of its node it is aboard that unit and doesn't hop at all. The hop takes the time of
+  a session switch, so a player who steps from one structure straight onto the other in gravity may still drop
+  before the body arrives, at the place and with the velocity it then has. Once aboard, the body rides the unit's flips. A hop gives
   way when its body sits down (the flip takes it), dies, or the target is lost: the source keeps the body. The next
   hop waits for the target's first report of the body, and a hop the source refuses leaves the session alone
   ([SE-2974](https://tasks.cometworks.se/tasks/SE-2974)).
@@ -1103,6 +1110,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.moveCostUs` | 150000 | a move's cost on the receiving node, us |
 | `unit.moveHorizonSeconds` | 120 | a unit moves only when its load over this many seconds pays for the move |
 | `unit.moveCostOtherHost` | 4 | the move cost's factor to another host of the region |
+| `character.hopAtMeters` | 10 | a body alone this near a grid box of another node's unit, and 1 m nearer to it than to every unit of its own node, hops there whatever else is near; 0: off (Registry) |
+| `character.hopAtSeconds` | 0 | that hop's wait; 0: at the body's next report (Registry) |
 | `unit.summonSeconds` | 90 | a unit summoned for a respawn stays on the player's node this long, like a pin (Registry) |
 | `unit.respawnNeighborMeters` | 50 | a respawn's summons takes the loaded units this near the summoned unit along, at most 16; 0: none (Registry) |
 | `respawns.unitWaitSeconds` | 60 | a respawn waiting for its unit to come to the node is given up after this |

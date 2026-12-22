@@ -174,7 +174,12 @@ internal sealed partial class GatewayRegistry
                 if (near == 0)
                     _characterNear.TryRemove(report.Client, out _);
                 else if (_characterNear.GetValueOrDefault(report.Client).Unit != near)
-                    _characterNear[report.Client] = (near, node, report.At);
+                    _characterNear[report.Client] = (
+                        near,
+                        node,
+                        report.At,
+                        AtUnit(node, report.X, report.Y, report.Z) == near
+                    );
                 bool durable = row == null || !row.SameBody(updated);
                 _state.CharacterUnits[report.Client] = updated;
                 // A body alone comes with its save now and then, one that boards a unit once; a death drops the save of the
@@ -921,7 +926,7 @@ internal sealed partial class GatewayRegistry
     private readonly Dictionary<ulong, (long Owners, long Since)> _characterLoadMarks = [];
     private readonly ConcurrentDictionary<
         ulong,
-        (long Unit, string Node, long Since)
+        (long Unit, string Node, long Since, bool At)
     > _characterNear = new();
 
     /// <summary>
@@ -935,6 +940,8 @@ internal sealed partial class GatewayRegistry
     /// the body there (no hopping back and forth between two near units).</summary>
     private long NearUnit(string node, double x, double y, double z)
     {
+        if (AtUnit(node, x, y, z) is var reached and not 0)
+            return reached;
         double hop = HandoverNumber("character.hopMeters", 50);
         if (hop <= 0)
             return 0;
@@ -965,6 +972,55 @@ internal sealed partial class GatewayRegistry
         return nearest;
     }
 
+    /// <summary>SE-3020: a body counts as at another node's unit only when it is this much nearer to it than to every
+    /// unit of its own node. From a place between two structures the body hops one way only, so it never goes back
+    /// and forth.</summary>
+    internal const double HopAtLeadMeters = 1;
+
+    /// <summary>
+    /// SE-3020: the unit another node simulates that the body at the point is at, or 0: the nearest one whose grid boxes
+    /// are within <c>character.hopAtMeters</c> (10 m, 0: none), when every unit <paramref name="node"/> simulates is
+    /// more than <see cref="HopAtLeadMeters"/> further from the point. Such a body hops whatever else its node
+    /// simulates within <c>character.hopMeters</c>, and after <c>character.hopAtSeconds</c> (0) instead of
+    /// <c>character.hopSeconds</c>: nothing stands on a ghost's floor, so a player who walks from a structure of its
+    /// node onto one of another node falls through it. A unit without grid boxes counts by its sphere.
+    /// </summary>
+    private long AtUnit(string node, double x, double y, double z)
+    {
+        double reach = HandoverNumber("character.hopAtMeters", 10);
+        if (reach <= 0)
+            return 0;
+        double[] point = [x, y, z, x, y, z];
+        long nearest = 0;
+        double best = double.MaxValue,
+            own = double.MaxValue;
+        DateTime now = DateTime.UtcNow;
+        foreach ((long unit, (UnitPlace place, DateTime at)) in _unitPlaces)
+        {
+            if (
+                now - at > TimeSpan.FromSeconds(10)
+                || !_state.Units.TryGetValue(unit, out UnitRow? owner)
+                || owner.Offline
+            )
+                continue;
+            double gap = place.GridBoxes is { Length: > 0 } boxes
+                ? boxes.Min(box => UnitRestPlacement.BoxGap(point, box))
+                : Math.Max(
+                    0,
+                    Math.Sqrt(
+                        (place.X - x) * (place.X - x)
+                            + (place.Y - y) * (place.Y - y)
+                            + (place.Z - z) * (place.Z - z)
+                    ) - place.Radius
+                );
+            if (owner.Owner.Node == node)
+                own = Math.Min(own, gap);
+            else if (gap <= reach && gap < best)
+                (best, nearest) = (gap, unit);
+        }
+        return best + HopAtLeadMeters < own ? nearest : 0;
+    }
+
     private double HandoverNumber(string key, double fallback) =>
         HandoverConfig().Values.TryGetValue(key, out string? text)
         && double.TryParse(
@@ -980,11 +1036,15 @@ internal sealed partial class GatewayRegistry
     {
         lock (_lock)
         {
-            double hopMs = HandoverNumber("character.hopSeconds", 3) * 1000;
+            double nearMs = HandoverNumber("character.hopSeconds", 3) * 1000;
+            double atMs = HandoverNumber("character.hopAtSeconds", 0) * 1000;
             long nowMs = _clock().ToUnixTimeMilliseconds();
             List<(ulong, string, string, long)> due = [];
-            foreach ((ulong client, (long unit, string node, long since)) in _characterNear)
+            foreach (
+                (ulong client, (long unit, string node, long since, bool at)) in _characterNear
+            )
             {
+                double hopMs = at ? atMs : nearMs;
                 if (
                     !_state.CharacterUnits.TryGetValue(client, out CharacterUnitRow? row)
                     || row.Dead

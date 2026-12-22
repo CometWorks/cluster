@@ -252,6 +252,7 @@ internal static partial class SelfTest
         ("character-places", TestCharacterPlaces),
         ("body-send-loading", TestBodySendLoading),
         ("character-hops", TestCharacterHops),
+        ("character-hop-at", TestCharacterHopAt), // SE-3020
         ("character-hop-once", TestCharacterHopOnce),
         ("character-dead-on-arrival", TestCharacterDeadOnArrival),
         ("character-boarded-lost", TestCharacterBoardedLost),

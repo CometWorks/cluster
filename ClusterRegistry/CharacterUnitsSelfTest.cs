@@ -614,6 +614,81 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>SE-3020: a body alone at a unit of another node hops there at once, even with a unit of its own node
+    /// within character.hopMeters: a player walked from a shipyard of its node onto the station 2 m away, a ghost there,
+    /// and fell through its floor. Between the two structures the body hops one way only.</summary>
+    private static void TestCharacterHopAt()
+    {
+        const long yard = TestUnit + 7;
+        // The station's grid box is x 990..1010, the yard's 1012..1032; both 20 m cubes around the x axis.
+        void Run(string? reach, bool fromYardNode, double x, bool hops, string what)
+        {
+            using var bed = new UnitBed();
+            bed.Pass(TimeSpan.FromSeconds(1));
+            if (reach != null)
+                bed.Registry.SetHandoverConfig(
+                    new Dictionary<string, string?> { ["character.hopAtMeters"] = reach }
+                );
+            string stationNode = bed.Row.Owner.Node;
+            string yardNode = bed.Nodes.Keys.First(node => node != stationNode);
+            bed.Registry.CreateUnit(yard, yardNode);
+            bed.Beat(
+                stationNode,
+                UnitReportOf(UnitReport.Sim, bed.Row.Epoch, handled: bed.Row.Epoch) with
+                {
+                    Place = new UnitPlace(1000, 0, 0, 18, false)
+                    {
+                        GridBoxes =
+                        [
+                            [990, -10, -10, 1010, 10, 10],
+                        ],
+                    },
+                }
+            );
+            bed.Beat(
+                yardNode,
+                new UnitReport(
+                    yard,
+                    UnitReport.Sim,
+                    1,
+                    Place: new UnitPlace(1022, 0, 0, 18, false)
+                    {
+                        GridBoxes =
+                        [
+                            [1012, -10, -10, 1032, 10, 10],
+                        ],
+                    }
+                )
+            );
+            string here = fromYardNode ? yardNode : stationNode;
+            Report(bed, here, Body(bed.NowMs, x: x));
+            var due = bed.Registry.CharacterHopsDue();
+            UnitAssert(
+                hops
+                    ? due is [var hop]
+                        && hop.Source == here
+                        && hop.Target == (fromYardNode ? stationNode : yardNode)
+                        && hop.Unit == (fromYardNode ? TestUnit : yard)
+                    : due.Length == 0,
+                $"hop-at: {what} ({due.Length} due)"
+            );
+        }
+        Run(null, true, 1020, false, "a body in its own node's yard stays");
+        Run(null, true, 1005, true, "a body in the other node's station hops there at once");
+        Run(null, true, 1011, false, "a body halfway between the two structures stays");
+        Run(null, false, 1011, false, "from the other node too: no back and forth");
+        Run(null, false, 1020, true, "back in the yard it hops to the yard's node");
+        Run(
+            null,
+            true,
+            985,
+            true,
+            "a body 5 m from the station, 27 m from its yard, hops on approach"
+        );
+        Run(null, true, 975, false, "a body 15 m from the station stays with its yard 37 m away");
+        Run("0", true, 1005, false, "with character.hopAtMeters 0 the yard keeps the body");
+    }
+
     /// <summary>SE-2974 (HopReport.tla): the row names the source until the target's first report. A second hop started
     /// from that row, the source refused it and the Gateway reconnected the player.</summary>
     private static void TestCharacterHopOnce()
