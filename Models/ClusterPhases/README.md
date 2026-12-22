@@ -51,7 +51,7 @@ which unit saves the last stop's manifest named (S9b, F4) until SE-2943.
 - `ClusterRegistry/GatewaySwap.cs`: `GatewaySwapRefusal`, `RunGatewaySwap`, `ResumeGatewaySwap`
 - `ClusterRegistry/DirectGateway.cs`: `ShutdownCluster`, the SIGTERM handler, the heartbeat route
   (`UnitHeartbeat` in the answer)
-- `Shared/Cluster/GhostGrids.Final.cs`: `FinalSavesWritten`, `FinalPass`, with `FinalUnitStep`
+- `Shared/Cluster/GhostGrids.Final.cs`: `FinalSavesWritten`, `FinalPass` (its body is `TakeFinals`; a pass that throws runs again), with `FinalUnitStep`
   (`Shared/Cluster/FinalUnitStep.cs`, SE-2943)
 - `Shared/Cluster/ClusterRuntime.cs`: `RegistrationHeartbeat` (the unit reports), `FailNode`. The
   node's `RegistryLoop` (it reports Empty once `FinalSavesWritten`) and `FenceForRejection` were in

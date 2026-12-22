@@ -118,6 +118,25 @@ internal static partial class GhostGrids
     /// once this began; only this does, for a grid that has no unit yet).</summary>
     private static void FinalPass()
     {
+        try
+        {
+            TakeFinals();
+        }
+        catch (Exception exception)
+        {
+            // SE-2947: the pass posts its own next run at its end. One that threw before that left the node Closed with
+            // no pass ahead, until the patience ran out and it reported Empty without its saves.
+            Log("final pass failed, it runs again: " + exception);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                Thread.Sleep(1000);
+                Post(FinalPass);
+            });
+        }
+    }
+
+    private static void TakeFinals()
+    {
         bool waiting = Volatile.Read(ref m_regrouping) != 0;
         // SE-2968: a grid pasted or split off since the last unit pass is in no unit, so no save has it. The pass runs
         // once more and stores its unit and save together, before the grid its blocks came from is saved without them.
@@ -190,8 +209,15 @@ internal static partial class GhostGrids
             }
             bool held = LifecycleOn && Held.TryGetValue(unit, out long at) && at == epoch;
             List<MyCubeGrid> grids = held ? LastGrids(unit) : UnitGrids(unit);
-            MyObjectBuilder_CubeGrid[] builders = CaptureGrids(grids, save: true);
-            Saving.TryRemove(unit, out _);
+            MyObjectBuilder_CubeGrid[] builders;
+            try
+            {
+                builders = CaptureGrids(grids, save: true);
+            }
+            finally
+            {
+                Saving.TryRemove(unit, out _);
+            }
             if (builders.Length == 0)
             {
                 if (held && UnitService.GridIdsOf(unit).Length > 0)
@@ -203,9 +229,29 @@ internal static partial class GhostGrids
             CharacterUnits.AtFinal(unit, grids, loose);
             var gridIds = PluginHandoverService.Grids(grids);
             string pluginStates = PluginHandoverService.Leaving(gridIds);
-            CloseWithPilots(grids);
-            PluginHandoverService.Left(gridIds);
-            CloseLoose(unit);
+            // SE-2947: the state is taken, so a close that throws (a vanilla delete fault, as in #1295 and SE-1964) costs
+            // neither this unit its final save nor the units after it theirs. The node stops once they are kept.
+            foreach (
+                Action close in new Action[]
+                {
+                    () => CloseWithPilots(grids),
+                    () => PluginHandoverService.Left(gridIds),
+                    () => CloseLoose(unit),
+                }
+            )
+                try
+                {
+                    close();
+                }
+                catch (Exception exception)
+                {
+                    Log(
+                        "final pass: closing unit "
+                            + unit
+                            + " failed, its final state is saved all the same: "
+                            + exception
+                    );
+                }
             UnitService.SetUnitGrids(unit, Array.Empty<long>());
             FinalSaves[unit] = new FinalSave
             {
