@@ -134,6 +134,8 @@ def scenario(bench) -> None:
                 f"{' '.join(arguments[:2])}: {(done.stdout + done.stderr)[-600:]}"
             )
     start(bench, "the converted world")
+    # Units that just started are kept from deletion for a minute (SE-2961).
+    bench.cluster.handover_config({"unit.arrivalGraceSeconds": "1"})
     for grid in grids.values():
         bench.cluster.post(f"/registry/units/load?unit={grid}&node={N1}")
     wait_until(
@@ -146,7 +148,11 @@ def scenario(bench) -> None:
     query = urllib.parse.urlencode(
         {"entityId": grids["first"], "name": before["first"][N1]["name"]}
     )
-    bench.cluster.node(N1, f"/grid-delete?{query}", "POST")
+    wait_until(
+        lambda: bench.cluster.node(N1, f"/grid-delete?{query}", "POST")["deleted"],
+        120,
+        "the first station is deleted",
+    )
     later = spawn(bench, N1, 28000.0)
 
     def played():
