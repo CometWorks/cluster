@@ -176,7 +176,8 @@ Where the code differs from the model:
 - Nearby grid discovery only installs a plain ghost. It changes no role or grant. [GhostDiscovery](../GhostDiscovery/README.md) checks the guards on late snapshots.
 - Placement (SE-2881, `ClusterRegistry/UnitPlacement.cs`) only takes the model's placement actions: `RegLoad`,
   `RegGrant`, `RegWithdraw`, `RegUnload` and `RegKeep`, which the model lets happen at any time, so its rule needs
-  no model of its own.
+  no model of its own. The players' meeting rule (SE-3020, `UnitRestPlacement.MeetPairs`) is one more reason for
+  a `RegGrant`.
 - `RegUnload` is placement's and has no fairness, like `RegWithdraw`. A grant drops a pending unload, so the owner
   never meets both; the model lets both exist and has the owner refuse to park in a flip. Placement grants a
   unit with a pending unload in one case (SE-2981): a retiring node's unit that a player, a pin or a summons of

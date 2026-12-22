@@ -488,6 +488,18 @@ The medical rooms and survival kits of units are listed through the Registry (SE
   Otherwise the node summons it (`POST /registry/units/summon?unit=&node=`): placement holds the unit on that node
   like a pin for `unit.summonSeconds`, loading it there if it is offline or granting it there if another node has it.
   The request stays pending and is retried every second until the unit is simulated here.
+- A respawn's summons takes the unit's neighbors along (SE-3020): the loaded units of other nodes whose place is
+  within `unit.respawnNeighborMeters` (50 m, 0 turns it off) of the summoned unit's, sphere to sphere, are summoned to
+  the same node until the same time. A body alone beside the unit hops after it only when no unit of its own node is
+  within `character.hopMeters`; a neighbor left behind kept such a body on the old node, a few meters from the
+  respawned player, and neither saw the other. Only direct neighbors of the summoned unit come, the nearest
+  16 at most, and the Gateway's log names them and counts the rest. A neighbor with players aboard comes too: a
+  player standing on it is as invisible to the respawned one as a body alone, and the players aboard ride the unit as
+  in any other move (see "Players aboard"); while a client aboard still loads the world, placement holds that grant
+  (SE-3010). A neighbor stays where it is when it is fast (a ship in flight), when a grant, an unload or a probe of
+  it is under way, when it is pinned, or when it is summoned to another node. A remote use or pull summons its one
+  unit only. After `unit.summonSeconds` the neighbor stays on its new node: its players are there, and placement
+  keeps a unit with the nearest player's node.
 - A pending respawn ends with the respawn screen shown again and a chat line, so the player can pick another point,
   when the unit hasn't come for `respawns.unitWaitSeconds`, or when the World Authority has refused it ("Respawn point
   is unavailable", "is not working", "has no oxygen", "access denied") for `respawns.refusalGraceSeconds`. A manual
@@ -579,7 +591,19 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   spheres their owners report for placement), the Gateway asks the source to keep the session as sent
   (`/cluster/character-hop`), then moves the body and the session exactly as for a flip (release,
   arrive, bind, switch, drop). A unit simulated on the body's own node within the same distance keeps the body there,
-  so it doesn't hop back and forth between two near units. Once aboard, the body rides the unit's flips. A hop gives
+  so it doesn't hop back and forth between two near units. A respawn's summons takes the neighbors of its unit along
+  for this reason (see "Respawning in a unit"). One case overrides that (SE-3020): a body alone within
+  `character.hopAtMeters` (10 m) of a grid box of another node's unit, and at least 1 m nearer to it than to every
+  unit of its own node, hops to that unit's node after `character.hopAtSeconds` (0: at the body's next report).
+  Nothing stands on a ghost's floor, so a player who walked from a structure of its node onto one of another node
+  fell through it. Between two structures the body hops one way only, to the nearer one, so it doesn't go back and
+  forth. When both are within reach and neither is 1 m nearer (overlapping boxes, say), the body belongs to the node
+  of the keeper of the two, by the resting pairs' order: the static one, else the bigger one, else the lower id. That
+  holds from either node, so the body stays after the hop. A body within 3 m of a grid box of its own node is aboard
+  that unit and this rule does not see it: a pilot standing beside a ship parked inside another node's station stays
+  on the ship's node, without a floor, until placement brings the two units together; within 3 m of a grid of its node it is aboard that unit and doesn't hop at all. The hop takes the time of
+  a session switch, so a player who steps from one structure straight onto the other in gravity may still drop
+  before the body arrives, at the place and with the velocity it then has. Once aboard, the body rides the unit's flips. A hop gives
   way when its body sits down (the flip takes it), dies, or the target is lost: the source keeps the body. The next
   hop waits for the target's first report of the body, and a hop the source refuses leaves the session alone
   ([SE-2974](https://tasks.cometworks.se/tasks/SE-2974)).
@@ -694,6 +718,31 @@ grid boxes hold more volume, else the lower unit id. A pair waits while a grant,
 flight, while the keeper's node retires, and while either node is cut off in a link-loss window, and the grant is paced
 like any other. Until the pair is together, and until the node's unit pass has merged a pair on one node into one
 unit, no other rule moves either unit; the merged unit then moves as one, so the ship goes with its pad or not at all.
+
+Units whose players would not see each other come together the same way (SE-3020, `UnitRestPlacement.MeetPairs`).
+Players aboard units of two nodes have no body on each other's node, however the units came to be split: a rotation,
+a region move, two players arriving one by one. Two loaded units on different nodes of one region, neither fast, each
+with a living online body aboard, are a pair when their spheres are within `unit.playersMeetMeters` (50 m, 0 turns it
+off). The spheres are the ones the hop rule and the respawn's summons measure with; the grid boxes are for resting.
+The keeper is chosen as for a resting pair, so a ship comes to the station's node. The units are not merged.
+How it orders with the other rules:
+
+- Resting pairs are placed first, and each unit moves at most once per pass.
+- A pinned or summoned unit stays where its pin wants it and the other one comes to it. Two pinned units are left
+  to their pins.
+- The pair waits while the keeper's node retires (the drain moves the keeper first) and while a client aboard the
+  mover still loads the world; a spare serves no unit pass, so nothing goes there.
+- Only inside a region. The region tier moves a carrier with its players to another region, and this rule does not
+  bring it back.
+- Spread and the nearest-player rule leave both units alone in the pass that grants the mover, and afterwards they
+  agree with it: each unit has a player of its own node aboard, so neither rule moves it.
+- A unit with such a partner on its own node already stays. A ship between two manned stations of two nodes stays
+  with the one it is with, and the players on the other station do not see its pilot.
+- No unit joins a node that is over its load budget (`unit.nodeLoadUs`, with spread on). That bounds a busy base:
+  every manned unit within reach of a manned keeper would otherwise end up on the keeper's node.
+
+Units only join; nothing here parts them. A player who walks in and out of the range moves a unit once. Two piloted
+ships in flight stay as they are while either is fast.
 
 An offline unit keeps its boxes and rest flags from its parked save (`Box`, `GridBoxes`, `AtRest`, `Static` on the
 unit row; the grid boxes travel after the save's profiles, so a unit of many grids fits). When placement loads an
@@ -1090,7 +1139,10 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.moveCostUs` | 150000 | a move's cost on the receiving node, us |
 | `unit.moveHorizonSeconds` | 120 | a unit moves only when its load over this many seconds pays for the move |
 | `unit.moveCostOtherHost` | 4 | the move cost's factor to another host of the region |
+| `character.hopAtMeters` | 10 | a body alone this near a grid box of another node's unit, and 1 m nearer to it than to every unit of its own node, hops there whatever else is near; 0: off (Registry) |
+| `character.hopAtSeconds` | 0 | that hop's wait; 0: at the body's next report (Registry) |
 | `unit.summonSeconds` | 90 | a unit summoned for a respawn stays on the player's node this long, like a pin (Registry) |
+| `unit.respawnNeighborMeters` | 50 | a respawn's summons takes the loaded units this near the summoned unit along, at most 16; 0: none (Registry) |
 | `respawns.unitWaitSeconds` | 60 | a respawn waiting for its unit to come to the node is given up after this |
 | `respawns.refusalGraceSeconds` | 20 | a respawn the World Authority keeps refusing is given up after this |
 | `unit.lifecycle` | true | every grid is a unit (see "Every grid a unit") |
@@ -1099,6 +1151,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.restJoinMeters` | 1 | grids at rest whose boxes are this close are one unit, lock or no lock |
 | `unit.restLeaveMeters` | 5 | grids of one unit stay one unit until their boxes are this far apart |
 | `unit.restSpeedCms` | 50 | a grid moving slower than this (cm/s, and nearly no spin) counts as at rest |
+| `unit.playersMeetMeters` | 50 | two units of different nodes of one region, each with a living player aboard and neither fast, come onto one node when their spheres are this near; 0: off (see "Placement") |
 | `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
 | `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |

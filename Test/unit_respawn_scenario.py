@@ -30,6 +30,10 @@ refusal and wait timers in seconds:
               and the unit never goes offline. Without the grant the summons waits for the park, the offer and a
               load. Runs alone (--cases retiring): it needs node control with a hot spare, and node-1 leaves. It
               needs the survival world like idle.
+  neighbor    SE-3020: a second station stands 30 m from the first one on node-1, a unit of its own. The respawn's
+              summons takes it along (unit.respawnNeighborMeters, 50 m): the Gateway's log names it, and node-2
+              simulates both units within 15 s of the request. This rig has no client, so the body hovering beside
+              the two stations on node-1, which then hops to node-2, is not part of the case.
 
 Before the fix a unit's room wasn't in the World Authority's list at all: every case stayed pending for 5 minutes and
 the client's respawn screen hung.
@@ -50,7 +54,7 @@ from cluster import wait_until
 from scenarios_core import _lines
 
 N1, N2, WA = "node-1", "node-2", "wa-1"
-CASES = ["offline", "elsewhere", "refused", "pinned", "idle"]
+CASES = ["offline", "elsewhere", "refused", "pinned", "idle", "neighbor"]
 # Runs alone, with a hot spare: node-1 is recycled in it.
 ROTATION_CASE = "retiring"
 CONFIG = {
@@ -84,6 +88,10 @@ RETIRING_CONFIG = {
     "respawns.unitWaitSeconds": "150",
 }
 RETIRING_ALIVE_SECONDS = 20
+# The neighbor case: the second station's center is this far from the first one's, and both units are on node-2 this
+# long after the request.
+NEIGHBOR_OFFSET = 30
+NEIGHBOR_SECONDS = 15
 STEAM_BASE = int(os.environ.get("CLIENT_ID_BASE", "76561199500010300")) + 50
 
 
@@ -131,10 +139,11 @@ def refusals(bench, steam: int) -> list[str]:
 class Case:
     def __init__(self, bench, name: str, index: int):
         self.bench, self.name = bench, name
+        self.x = index * 20000.0
         spawned = node(
             bench,
             N1,
-            f"/shadow-test-spawn?x={index * 20000.0}&y=0&z=0&owner=0&medbay=1",
+            f"/shadow-test-spawn?x={self.x}&y=0&z=0&owner=0&medbay=1",
             "POST",
         )
         self.grid, self.room = spawned["grid"], spawned["medbay"]
@@ -433,6 +442,53 @@ def case_retiring(bench, case: Case) -> None:
         and now["Owner"]["Node"] == N2,
         json.dumps({"offline": offline[-1:], "row": now})[:400],
     )
+
+
+def case_neighbor(bench, case: Case) -> None:
+    yard = node(
+        bench,
+        N1,
+        f"/shadow-test-spawn?x={case.x + NEIGHBOR_OFFSET}&y=0&z=0&owner=0",
+        "POST",
+    )["grid"]
+    bench.cluster.post(f"/registry/units/create?unit={yard}&node={N1}")
+    wait_until(
+        lambda: units(bench, N1, yard)["role"] == "sim",
+        30,
+        "neighbor: node-1 owns the second station",
+    )
+    case.check(
+        "the two stations are two units of node-1",
+        row(bench, case.grid)["Owner"]["Node"] == N1
+        and row(bench, yard)["Owner"]["Node"] == N1,
+    )
+    case.listed(f"unit:{case.grid}")
+    started = case.request()
+    case.alive_on_node2(started)
+
+    def both():
+        return all(
+            units(bench, N2, unit)["role"] == "sim" for unit in (case.grid, yard)
+        )
+
+    try:
+        wait_until(both, 60, "neighbor: node-2 simulates both stations")
+    except Exception as exception:  # noqa: BLE001
+        case.check("node-2 simulates both stations", False, str(exception))
+        return
+    seconds = time.monotonic() - started
+    case.check(
+        f"node-2 simulates both stations within {NEIGHBOR_SECONDS} s",
+        seconds <= NEIGHBOR_SECONDS,
+        f"{seconds:.1f} s",
+    )
+    # A player alive on node-2 pulls the second station there too, later; the log line says the summons took it.
+    taken = _lines(
+        bench,
+        "gateway",
+        rf"unit {case.grid}'s respawn summons takes its neighbors within 50 m to {N2}: {yard}\b",
+    )
+    case.check("the summons took the second station along", bool(taken))
 
 
 def run(bench, selected: list[str]) -> None:
