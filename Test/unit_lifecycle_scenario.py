@@ -22,6 +22,9 @@ floating object or bag on node-1 is a partition member.
   lobby         a lobby station uploaded as a blueprint (PUT /admin/v1/lobby blueprintXml): created as any new grid
                 is, it is a unit of its own (SE-2945), and the lobby's anchor names that unit
   merge         a station and a ship docked by connector (the ship moved in from 10 m): one unit, the other row ends
+  reconcile     SE-2965: the same dock while node-1's reconciles reach its game thread 3 s late (unit-fault
+                reconcileDelayMs), so one queued for the unit that ends runs after the merge: both grids stay, and the
+                unit's next save holds both
   delete        an admin grid delete of a unit's last grid ends the row; a later save is answered 410
   resting       a small ship resting unlocked on a static pad in a gravity generator's field: one unit with the pad;
                 unloaded and loaded, the ship is back where it rested and stays at rest; moved 40 m away, it splits
@@ -68,6 +71,7 @@ CASES = [
     "storage",
     "lobby",
     "merge",
+    "reconcile",
     "delete",
     "resting",
     "loose",
@@ -547,6 +551,95 @@ def case_merge(bench, case: Case) -> None:
     case.check(
         "node-1 no longer holds the ended unit",
         all(u["unit"] != other for u in node(bench, N1, "/units")),
+    )
+
+
+def unit_save(bench, unit: int) -> tuple[int, int]:
+    """The stamp of the unit's auto-save at the Registry and how many entities it holds."""
+    config = bench.cluster.config
+    request = urllib.request.Request(
+        f"http://{config.gateway_bind}/registry/units/save?unit={unit}"
+    )
+    if token := config.admin_token():
+        request.add_header("Authorization", "Bearer " + token)
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return int(response.headers["X-Unit-Stamp"]), int(
+            response.headers["X-Unit-Grids"]
+        )
+
+
+def case_reconcile(bench, case: Case) -> None:
+    pair = node(bench, N1, f"/lifecycle-test-pair?{case.point()}&lift=10", "POST")
+    case.record("pair", pair)
+    station, ship = pair["station"], pair["ship"]
+    units = case.units_of([station, ship])
+    case.check(
+        "station and ship start as two units",
+        units[station] == station and units[ship] == ship,
+        json.dumps(units),
+    )
+    keeper, other = min(station, ship), max(station, ship)
+    delay = 3.0
+    # Every heartbeat answer queues a reconcile per unit. Held back 3 s, the ones queued for the unit that ends
+    # in the merge run after node-1 applied it.
+    node(bench, N1, f"/unit-fault?reconcileDelayMs={int(delay * 1000)}", "POST")
+    try:
+        node(bench, N1, f"/lifecycle-test-move?grid={ship}&dx=0&dy=-10&dz=0", "POST")
+
+        def docked():
+            node(
+                bench,
+                N1,
+                f"/lifecycle-test-connect?connector={pair['shipConnector']}",
+                "POST",
+            )
+            group = state(bench, [station])[station]["group"]
+            return set(group) == {station, ship} and group
+
+        wait_until(docked, 60, "reconcile: the connectors lock")
+        wait_until(
+            lambda: other not in rows(bench), 30, f"reconcile: the row of {other} ends"
+        )
+        wait_until(
+            lambda: all(u["unit"] != other for u in node(bench, N1, "/units")),
+            30,
+            f"reconcile: node-1 applied the merge of {other}",
+        )
+        time.sleep(delay + 2)
+    finally:
+        node(bench, N1, "/unit-fault?reconcileDelayMs=0", "POST")
+    seen = state(bench, [station, ship])
+    case.record("after", seen)
+    case.check(
+        "the station and the ship are still simulated on node-1",
+        seen[station]["exists"] and seen[ship]["exists"],
+        json.dumps({g: seen[g]["exists"] for g in (station, ship)}),
+    )
+    case.check(
+        f"both grids are in unit {keeper}",
+        seen[station]["unit"] == keeper
+        and seen[ship]["unit"] == keeper
+        and set(seen[keeper]["unitGrids"]) == {station, ship},
+        json.dumps({g: [seen[g]["unit"], seen[g]["unitGrids"]] for g in seen}),
+    )
+    closed = scenarios_core._lines(bench, N1, rf"unit {other} is owned elsewhere")
+    case.check(
+        "no late reconcile closed the ended unit's grid", not closed, json.dumps(closed)
+    )
+    stamp, _ = unit_save(bench, keeper)
+    try:
+        wait_until(
+            lambda: unit_save(bench, keeper)[0] > stamp,
+            30,
+            f"reconcile: the next save of {keeper}",
+        )
+    except ClusterError:
+        pass
+    saved = unit_save(bench, keeper)
+    case.check(
+        f"the next save of unit {keeper} holds the station and the ship",
+        saved[0] > stamp and saved[1] == 2,
+        f"stamp {stamp} -> {saved[0]}, {saved[1]} entities",
     )
 
 
