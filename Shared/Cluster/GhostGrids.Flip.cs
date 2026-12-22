@@ -782,6 +782,21 @@ internal static partial class GhostGrids
         });
     }
 
+    /// <summary>
+    /// SE-2961: vanilla trash removed a rotor base 1.34 s after a partition recovery added it, before its rotor link
+    /// formed again. A unit's own grids are added in one frame and their links hold before the next trash pass
+    /// (flip_scenario.py trash-arrival), but a grid that just started still reads as a lone grid while a partner it
+    /// links to is not here yet. Every start of a unit here (a flip, a resume from a save or a parked state, a refused
+    /// unload) gets the arrival grace a partition import had, <c>unit.arrivalGraceSeconds</c>.
+    /// </summary>
+    private static void ProtectStart(
+        IEnumerable<VRage.ObjectBuilders.MyObjectBuilder_EntityBase> builders
+    ) =>
+        MySessionComponentTrashPatch.ProtectArrivals(
+            builders.Select(builder => builder.EntityId),
+            ClusterConfig.GetInt("unit.arrivalGraceSeconds")
+        );
+
     /// <summary>The Registry's auto-save of the unit; (null, 0) when it has none.</summary>
     internal static (
         MyObjectBuilder_CubeGrid[] Builders,
@@ -935,6 +950,7 @@ internal static partial class GhostGrids
             if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is MyEntity entity)
                 created.Add(entity);
         List<MyCubeGrid> neighbors = SleepingNeighbors(created);
+        ProtectStart(builders);
         // SE-2939: the unit's own grids, not new ones for the unit pass.
         Building(() =>
         {
