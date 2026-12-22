@@ -1646,72 +1646,87 @@ def case_shadow_storm(bench, case: Case) -> None:
     # Beside the grid, and in the cell of one of its blocks, where Havok has a body to test the hull against (a welder
     # checks projected blocks that touch built ones)
     # and inside a 200 m safe zone sphere, the kind of body the live cores show next to the empty hull
-    for where, overlap in (("beside", 0), ("inside", 1), ("in a zone", 2)):
-        for empty, outcome in ((1, "rebuilt"), (2, "boxed")):
-            result = node(
-                bench,
-                N2,
-                f"/placement-hull-test?grid={local}&empty={empty}&overlap={overlap % 2}&zone={200 if overlap == 2 else 0}",
-                "POST",
-            )
-            bench.record(
-                f"shadow-storm-placement-hull-{where.replace(' ', '-')}-{outcome}",
-                result,
-            )
-            detail = json.dumps(result)
-            if overlap:
+    # The live queries' AABB was infinite on every axis and their first transform tilted on all three. Havok
+    # rotates the hull's -inf half extents: on a tilted grid every axis sums infinities and the query covers the whole
+    # world, on an axis-aligned one 0 * inf gives NaN and the query finds nothing. So first a tilted station with the
+    # -inf hull, then the axis-aligned one, then that one with a hull that has no vertices but the cell's bounds
+    tilted = node(
+        bench,
+        N2,
+        f"/shadow-test-spawn?x={case.x - 120.0}&y=400&z=0&owner=0&pb=0&tilt=1",
+        "POST",
+    )["grid"]
+    for variant, target, bounds in (
+        ("tilted", tilted, "inf"),
+        ("aligned", local, "inf"),
+        ("valid bounds", local, "valid"),
+    ):
+        for where, overlap in (("beside", 0), ("inside", 1), ("in a zone", 2)):
+            for empty, outcome in ((1, "rebuilt"), (2, "boxed")):
+                result = node(
+                    bench,
+                    N2,
+                    f"/placement-hull-test?grid={target}&empty={empty}&overlap={overlap % 2}&zone={200 if overlap == 2 else 0}&bounds={bounds}",
+                    "POST",
+                )
+                bench.record(
+                    f"shadow-storm-placement-hull-{variant.replace(' ', '-')}-{where.replace(' ', '-')}-{outcome}",
+                    result,
+                )
+                detail = json.dumps(result)
+                if overlap:
+                    case.check(
+                        f"placement hull {variant} {where}: Havok's query with the block's own hull returns a body, so the "
+                        "narrowphase runs there",
+                        result["controlHits"] > 0,
+                        detail,
+                    )
+                if os.environ.get("CLUSTER_EMPTY_HULL_FIX") == "0":
+                    case.check(
+                        f"placement hull {variant} {where}, {empty} empty: with the fix off the empty hull stays in the check",
+                        result["seen"] == 0
+                        and result["injected"] == 1
+                        and result["shapes"][-1]["vertices"] == 0,
+                        detail,
+                    )
+                    continue
                 case.check(
-                    f"placement hull {where}: Havok's query with the block's own hull returns a body, so the "
-                    "narrowphase runs there",
-                    result["controlHits"] > 0,
+                    f"placement hull {variant} {where}, {empty} empty: caught once and {outcome}",
+                    result["seen"] == 1
+                    and result[outcome] == 1
+                    and result["injected"] == empty,
                     detail,
                 )
-            if os.environ.get("CLUSTER_EMPTY_HULL_FIX") == "0":
                 case.check(
-                    f"placement hull {where}, {empty} empty: with the fix off the empty hull stays in the check",
-                    result["seen"] == 0
-                    and result["injected"] == 1
-                    and result["shapes"][-1]["vertices"] == 0,
+                    f"placement hull {variant} {where}, {empty} empty: the check runs with "
+                    + ("the block's hull" if outcome == "rebuilt" else "a box"),
+                    [shape["type"] for shape in result["shapes"]]
+                    == (
+                        [shape["type"] for shape in result["controlShapes"]]
+                        if outcome == "rebuilt"
+                        else ["Box"]
+                    )
+                    and all(shape["vertices"] != 0 for shape in result["shapes"]),
                     detail,
                 )
-                continue
-            case.check(
-                f"placement hull {where}, {empty} empty: caught once and {outcome}",
-                result["seen"] == 1
-                and result[outcome] == 1
-                and result["injected"] == empty,
-                detail,
-            )
-            case.check(
-                f"placement hull {where}, {empty} empty: the check runs with "
-                + ("the block's hull" if outcome == "rebuilt" else "a box"),
-                [shape["type"] for shape in result["shapes"]]
-                == (
-                    [shape["type"] for shape in result["controlShapes"]]
-                    if outcome == "rebuilt"
-                    else ["Box"]
+                case.check(
+                    f"placement hull {variant} {where}, {empty} empty: the same answer as without an empty hull",
+                    result["free"] == result["control"],
+                    detail,
                 )
-                and all(shape["vertices"] != 0 for shape in result["shapes"]),
-                detail,
-            )
-            case.check(
-                f"placement hull {where}, {empty} empty: the same answer as without an empty hull",
-                result["free"] == result["control"],
-                detail,
-            )
-            case.check(
-                f"placement hull {where}, {empty} empty: every shape handed on holds its creator's reference alone, and "
-                "each empty hull lost its creator's reference once",
-                all(shape["references"] == 1 for shape in result["shapes"])
-                and result["injectedReferences"] == [1] * empty,
-                detail,
-            )
-            case.check(
-                f"placement hull {where}, {empty} empty: the log line names the block",
-                "SE-2906: placement hull" in (result["line"] or "")
-                and result["block"] in (result["line"] or ""),
-                detail,
-            )
+                case.check(
+                    f"placement hull {variant} {where}, {empty} empty: every shape handed on holds its creator's reference alone, and "
+                    "each empty hull lost its creator's reference once",
+                    all(shape["references"] == 1 for shape in result["shapes"])
+                    and result["injectedReferences"] == [1] * empty,
+                    detail,
+                )
+                case.check(
+                    f"placement hull {variant} {where}, {empty} empty: the log line names the block",
+                    "SE-2906: placement hull" in (result["line"] or "")
+                    and result["block"] in (result["line"] or ""),
+                    detail,
+                )
     for station_case in stations:
         case.check(
             f"{station_case.grid} is still simulated on node-1",

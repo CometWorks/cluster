@@ -42,7 +42,7 @@ public void Main(string argument, UpdateType updateSource) {
 
     public static void Register()
     {
-        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1][&antenna=1][&contract=1][&terminal=1][&safezone=1][&gravity=1][&job=1][&name=] (name: the grid, and its room as name-medbay)
+        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1][&antenna=1][&contract=1][&terminal=1][&safezone=1][&gravity=1][&job=1][&name=][&tilt=1] (name: the grid, and its room as name-medbay)
         //   -> {grid, blocks, pcu, medbay, antenna, contract, terminal}
         TestRoutes.Add(
             "POST",
@@ -79,7 +79,8 @@ public void Main(string argument, UpdateType updateSource) {
                             isStatic,
                             medbay,
                             extras,
-                            TestRoutes.Query(context, "name", "shadow-station")
+                            TestRoutes.Query(context, "name", "shadow-station"),
+                            TestRoutes.Query(context, "tilt", "0") == "1"
                         )
                     )
                 );
@@ -480,10 +481,19 @@ public void Main(string argument, UpdateType updateSource) {
         bool isStatic = true,
         bool medbay = false,
         Extras extras = null,
-        string name = "shadow-station"
+        string name = "shadow-station",
+        bool tilt = false
     )
     {
         extras ??= new Extras(false, false, false);
+        // SE-2906: tilt=1 turns the station about all three axes, so no axis of it lies along a world axis
+        MatrixD orientation = tilt
+            ? MatrixD.CreateFromYawPitchRoll(
+                MathHelper.ToRadians(30),
+                MathHelper.ToRadians(20),
+                MathHelper.ToRadians(40)
+            )
+            : MatrixD.Identity;
         var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
         builder.GridSizeEnum = MyCubeSize.Large;
         builder.IsStatic = isStatic;
@@ -492,8 +502,8 @@ public void Main(string argument, UpdateType updateSource) {
             MyPersistentEntityFlags2.InScene | MyPersistentEntityFlags2.CastShadows;
         builder.PositionAndOrientation = new MyPositionAndOrientation(
             at,
-            Vector3D.Forward,
-            Vector3D.Up
+            orientation.Forward,
+            orientation.Up
         );
         builder.DisplayName = name;
         for (int x = 0; x < 16; x++)

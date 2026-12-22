@@ -90,7 +90,7 @@ internal static class PenetrationProbeRoutes
             "/model-shapes-inject",
             context => TestRoutes.Json(context, 200, TestRoutes.OnGameThread(InjectEmptyHull))
         );
-        // POST /placement-hull-test?grid=&empty=[&block=][&overlap=1][&zone=RADIUS] - see PlacementHullTest.
+        // POST /placement-hull-test?grid=&empty=[&block=][&overlap=1][&zone=RADIUS][&bounds=valid] - see PlacementHullTest.
         TestRoutes.Add(
             "POST",
             "/placement-hull-test",
@@ -104,11 +104,12 @@ internal static class PenetrationProbeRoutes
                     TestRoutes.Query(context, "zone", "0"),
                     System.Globalization.CultureInfo.InvariantCulture
                 );
+                bool validBounds = TestRoutes.Query(context, "bounds", "") == "valid";
                 TestRoutes.Json(
                     context,
                     200,
                     TestRoutes.OnGameThread(() =>
-                        PlacementHullTest(grid, empty, block, overlap, zone)
+                        PlacementHullTest(grid, empty, block, overlap, zone, validBounds)
                     )
                 );
             }
@@ -153,18 +154,35 @@ internal static class PenetrationProbeRoutes
     /// <summary>A convex hull as in the crashed nodes' cores: hkpConvexVerticesShape, no vertices, no planes, AABB
     /// center 0 and half extents -inf at +0x30, which made the query's list shape AABB NaN. A hull built from no
     /// points here may get other bounds, so it is given the cores' ones.</summary>
-    private static HkShape CrashLikeEmptyHull(out string before, out IntPtr native)
+    /// <remarks>With boundsHalfExtent above zero the half extents are that cube's instead of -inf: still no
+    /// vertices and a null vertex pointer, but a query AABB Havok's broadphase can use, as the live queries'
+    /// must have been, since Havok got as far as comparing the hull with another shape.</remarks>
+    private static HkShape CrashLikeEmptyHull(
+        out string before,
+        out IntPtr native,
+        float boundsHalfExtent = 0f
+    )
     {
         HkShape empty = new HkConvexVerticesShape(Array.Empty<Vector3>(), 0, false, 0.05f);
         native = (IntPtr)
             AccessTools.PropertyGetter(typeof(HkShape), "NativeObject").Invoke(empty, null);
         before = NativeHex(native);
+        int extent =
+            boundsHalfExtent > 0f
+                ? BitConverter.SingleToInt32Bits(boundsHalfExtent)
+                : unchecked((int)0xff800000);
         for (int offset = 0x30; offset < 0x40; offset += 4)
-            Marshal.WriteInt32(native, offset, unchecked((int)0xff800000));
+            Marshal.WriteInt32(
+                native,
+                offset,
+                boundsHalfExtent > 0f && offset == 0x3c ? 0 : extent
+            );
         return empty;
     }
 
     private static int m_emptyBudget;
+    private static float m_boundsHalfExtent;
+    private static string m_injectedBounds;
     private static readonly System.Collections.Generic.List<HkShape> InjectedHulls = new();
     private static readonly System.Collections.Generic.List<object> BuiltShapes = new();
     private static bool m_hullPatches;
@@ -186,7 +204,8 @@ internal static class PenetrationProbeRoutes
         int empty,
         string subtype,
         bool overlap,
-        float zoneRadius
+        float zoneRadius,
+        bool validBounds
     )
     {
         if (!m_hullPatches)
@@ -266,6 +285,8 @@ internal static class PenetrationProbeRoutes
 
         InjectedHulls.Clear();
         m_emptyBudget = empty;
+        m_boundsHalfExtent = validBounds ? grid.GridSize / 2f : 0f;
+        m_injectedBounds = null;
         bool free = ArmorPlacement(grid, definition, at);
         m_emptyBudget = 0;
         int hits = m_placementHits;
@@ -289,6 +310,7 @@ internal static class PenetrationProbeRoutes
             free,
             control,
             hits,
+            injectedBounds = m_injectedBounds,
             controlHits = m_placementHits,
             injected = injectedReferences.Length,
             injectedReferences,
@@ -334,8 +356,16 @@ internal static class PenetrationProbeRoutes
             return;
         m_emptyBudget--;
         shapes[^1].RemoveReference();
-        HkShape empty = CrashLikeEmptyHull(out _, out _);
+        HkShape empty = CrashLikeEmptyHull(out _, out IntPtr native, m_boundsHalfExtent);
         empty.AddReference();
+        // The bounds Havok reports for the hull, and for a list shape of it as the placement check builds
+        // (policy None: the list's reference on the hull goes with the list)
+        empty.GetLocalAABB(0f, out Vector4 min, out Vector4 max);
+        var list = new HkListShape(new[] { empty }, 1, HkReferencePolicy.None);
+        list.Base.GetLocalAABB(0f, out Vector4 listMin, out Vector4 listMax);
+        list.Base.RemoveReference();
+        m_injectedBounds =
+            $"hull {min} .. {max}; list {listMin} .. {listMax}; vertices {((HkConvexVerticesShape)empty).VertexCount}; vertex pointer {Marshal.ReadInt64(native, 0x50):x}";
         InjectedHulls.Add(empty);
         shapes[^1] = empty;
     }
