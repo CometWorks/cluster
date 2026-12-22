@@ -38,6 +38,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 from scenarios_wa import _medbays
 from bench import survival_template
@@ -452,12 +453,9 @@ def p2_wa_04(bench) -> None:
         json.dumps(remote),
     )
 
-    # Cross-node take: the grid left this node, so the first take finds nothing - but the
-    # absent-replicable demand triggers the on-demand partition PULL: the Gateway hands the station
-    # partition back to the client's node, and a retried take succeeds through plain vanilla
-    # replication. First wait for node-1's replication destroy to reach the client: while the stale
-    # local entity lingers, the take's presence check short-circuits and no replication request (hence
-    # no pull demand) is ever sent.
+    # Cross-node take: the grid left this node, so the click asks for a grid that is not there, and node-1 demands
+    # its unit back. First wait for node-1's replication destroy to reach the client: while the stale local entity
+    # lingers, the take's presence check short-circuits and no replication request is ever sent.
     def stale_gone():
         return _try(api.get_remote_control, block).get("found") is False
 
@@ -471,41 +469,61 @@ def p2_wa_04(bench) -> None:
             )
         )
 
-    # The preceding remote use already summoned the grid. Keep the fixture pinned until a new
-    # demand is observed so that the old summons alone cannot satisfy this leg.
-    def request_pull(action, label):
-        before = accepted_pulls()
-        responses = []
-        # The antenna graph can still list the departed station on its old node at the first click.
-        for _ in range(5):
-            responses.append(action())
-            if _poll(lambda: accepted_pulls() > before, 3):
-                break
-        bench.record(label + "-attempts", responses)
+    # One click, held as the game holds the request while the terminal is open. The unit stays pinned to node-2 until
+    # the click's own pull is logged, so an older summons cannot bring it back; then the same click has to work.
+    # Repeating the click here once hid a first click that did nothing. node-1's antenna graph can name the old node
+    # for a report cycle (5 to 12 s) after the flip, and the demand outlasts that.
+    def one_click(action, label):
+        before, clicked = accepted_pulls(), time.time()
+        with ThreadPoolExecutor(1) as pool:
+            click = pool.submit(_try, action)
+            pulled = _poll(lambda: click.done() or accepted_pulls() > before, 45)
+            after = round(time.time() - clicked, 1)
+            held = (
+                not click.done()
+                and _owned_by(bench, rc_partition, "node-2")
+                and stale_gone()
+            )
+            asked = accepted_pulls() - before
+            _unpin(bench, rc_partition)
+            result = click.result()
+        bench.record(
+            label,
+            {
+                "pullAfterSeconds": after,
+                "pulls": accepted_pulls() - before,
+                "result": result,
+            },
+        )
         _require(
             bench,
-            f"{label} requested a fresh remote pull",
-            accepted_pulls() > before,
-            json.dumps(responses[-1]),
+            f"{label}: one click requested a fresh remote pull",
+            bool(pulled) and asked == 1,
+            f"{asked} pulls after {after} s: {json.dumps(result)[:300]}",
         )
-        return responses[-1]
+        bench.check(
+            f"{label}: the click waited while the station was pinned to node-2", held
+        )
+        _require(
+            bench,
+            f"{label}: the station partition returned to node-1",
+            bool(
+                _poll(
+                    lambda: _owned_by(bench, rc_partition, "node-1"), HANDOVER_TIMEOUT
+                )
+            ),
+        )
+        return result
 
-    cross = request_pull(
-        lambda: _try(api.take_remote_control, grid, block, timeout=8),
+    pulled = one_click(
+        lambda: api.take_remote_control(grid, block, timeout=90),
         "rc-control-cross-take",
     )
-    bench.record("rc-control-cross-take", cross)
     bench.check(
         "the cross-node take sent the replication request",
-        cross.get("replicationRequested") is True,
-        json.dumps(cross),
+        pulled.get("replicationRequested") is True,
+        json.dumps(pulled),
     )
-    bench.check(
-        "the cross-node take cannot reach the station while it is pinned elsewhere",
-        cross.get("found") is False and _owned_by(bench, rc_partition, "node-2"),
-        json.dumps(cross),
-    )
-    _unpin(bench, rc_partition)
     bench.check(
         "the Gateway logged the pull demand",
         bool(
@@ -514,13 +532,12 @@ def p2_wa_04(bench) -> None:
             )
         ),
     )
-    _require(bench, "the station partition returned to node-1 after the pull demand",
-             bool(_poll(lambda: _owned_by(bench, rc_partition, "node-1"), HANDOVER_TIMEOUT)))
-
-    pulled = take(10, 10)
-    bench.record("rc-control-pulled-take", pulled)
-    _require(bench, "the retried take succeeded after the pull", pulled.get("controlledByMe") is True,
-             f"client={json.dumps(pulled)[:200]} server={_try(status)}")
+    _require(
+        bench,
+        "the first take after the flip took control",
+        pulled.get("controlledByMe") is True,
+        f"client={json.dumps(pulled)[:200]} server={_try(status)}",
+    )
     current = status()
     bench.check("node-1 reports the client controlling the pulled block",
                 current.get("controlled") is True and current.get("controllingIdentity") == identity, json.dumps(current))
@@ -545,25 +562,39 @@ def p2_wa_04(bench) -> None:
     bench.record("rc-control-hud-signals", signals.get("last"))
     bench.check("the cross-node station is in the client HUD signal set", bool(seen), json.dumps(signals.get("last"))[:300])
 
-    accepted_before = accepted_pulls()
-    request_pull(
-        lambda: _try(api.open_remote_terminal, grid, timeout=8), "rc-terminal-demand"
+    # The open checks the antenna connection once, right when the grid streams in; a player's ships table shows the
+    # ship connected a moment later, so only an open that found the grid is repeated.
+    terminal = one_click(
+        lambda: api.open_remote_terminal(grid, timeout=90), "rc-terminal-demand"
     )
-    _unpin(bench, rc_partition)
-    terminal = {}
-    for attempt in range(12):
-        terminal = _try(api.open_remote_terminal, grid, timeout=10)
+    _require(
+        bench,
+        "the first terminal open after the flip streamed the station",
+        terminal.get("found") is True,
+        json.dumps(terminal)[:300],
+    )
+    for _ in range(5):
         if terminal.get("screenOpen") is True:
             break
-        if attempt < 11:
-            time.sleep(2)
+        time.sleep(2)
+        terminal = _try(api.open_remote_terminal, grid, timeout=10)
     bench.record("rc-control-remote-terminal", terminal)
-    _require(bench, "the remote terminal opened across nodes", terminal.get("screenOpen") is True, json.dumps(terminal)[:300])
-    bench.check("the remote terminal opened on a streamed, antenna-connected grid",
-                terminal.get("found") is True and terminal.get("connected") is True, json.dumps(terminal)[:300])
-    bench.check("the terminal leg went through a second accepted pull", accepted_pulls() > accepted_before,
-                f"{accepted_before} -> {accepted_pulls()}")
-    bench.check("the station partition is back on node-1 after the terminal pull", _owned_by(bench, rc_partition, "node-1"))
+    _require(
+        bench,
+        "the remote terminal opened across nodes",
+        terminal.get("screenOpen") is True,
+        json.dumps(terminal)[:300],
+    )
+    bench.check(
+        "the remote terminal opened on a streamed, antenna-connected grid",
+        terminal.get("found") is True and terminal.get("connected") is True,
+        json.dumps(terminal)[:300],
+    )
+    bench.check(
+        "the station partition is back on node-1 after the terminal pull",
+        _owned_by(bench, rc_partition, "node-1"),
+    )
+
     def terminal_visible():
         screens = _try(api.list_screens)
         return isinstance(screens, list) and any(s.get("type") == "MyGuiScreenTerminal" and s.get("visible") is True
@@ -579,6 +610,136 @@ def p2_wa_04(bench) -> None:
     bench.check("the client process is alive", bench.clients[CLIENT_ID].alive())
     bench.check("the client's character is alive", bench.living_character(CLIENT_ID) is not None)
     bench.exercised(grid=grid, block=block, unit=rc_partition, pulls=accepted_pulls())
+
+
+def p2_wa_04_flip(bench) -> None:
+    """A remote-control take while the station's unit is in flight between two nodes.
+
+    The owner stops the unit at T and the target starts it on the owner's end marker. Dropping the marker holds the
+    unit in between: node-1 keeps the frozen station, and the player beside it still has it streamed. The take must not
+    get control of that copy, the control would be lost with it. After the flip the station has no controller, and the
+    player's next take works. Fails on SE-2964."""
+    api, identity, _, grid, block, unit = _rc_ready(bench)
+    nodes = ("node-1", "node-2")
+
+    def controllers() -> dict:
+        # A node without the block answers with an error: it controls nothing.
+        return {
+            n: status
+            for n in nodes
+            if (
+                status := _try(bench.cluster.node, n, f"/rc-test-status?block={block}")
+            ).get("controlled")
+        }
+
+    # Beside the station, so the client has it streamed on its own account and its take is a plain use request.
+    x, y, z = bench.cluster.node("node-1", f"/rc-test-status?block={block}")["position"]
+    bench.cluster.node(
+        "node-1", f"/teleport?client={CLIENT_ID}&x={x}&y={y + 60}&z={z}", "POST"
+    )
+    _require(
+        bench,
+        "the client has the station streamed",
+        _poll(
+            lambda: _try(api.get_remote_control, block).get("found"), HANDOVER_TIMEOUT
+        ),
+    )
+    # The take works before: a refusal in the frozen window is then the window's.
+    _require(
+        bench,
+        "the client takes the station before the flip",
+        _poll(
+            lambda: _try(api.take_remote_control, grid, block, timeout=10).get(
+                "controlledByMe"
+            ),
+            90,
+        ),
+    )
+    bench.cluster.node("node-1", f"/rc-test-release?block={block}", "POST")
+    _require(
+        bench,
+        "the release settled",
+        _poll(
+            lambda: not controllers()
+            and _try(api.get_remote_control, block).get("controlledByMe") is False,
+            30,
+        ),
+    )
+
+    bench.cluster.handover_config({"flip.queryMs": "120000"})
+    bench.cluster.node("node-1", "/unit-fault?end=1000000", "POST")
+    try:
+        bench.cluster.post(f"/registry/units/pin?unit={unit}&node=node-2")
+        _require(
+            bench,
+            "the station's unit stopped at T",
+            _poll(
+                lambda: _lines(
+                    bench, "node-1", rf"unit {unit} stopped at T for node-2 "
+                ),
+                HANDOVER_TIMEOUT,
+                interval=0.1,
+            ),
+        )
+        taken = _try(api.take_remote_control, grid, block, timeout=8)
+        time.sleep(1)
+        held = controllers()
+        view = _try(api.get_remote_control, block)
+        roles = {n: bench.node_units(n).get(unit, {}).get("role") for n in nodes}
+    finally:
+        bench.cluster.node("node-1", "/unit-fault?end=0", "POST")
+    bench.record(
+        "rc-flip-take",
+        {"take": taken, "controllers": held, "view": view, "roles": roles},
+    )
+    _require(
+        bench,
+        "no node simulated the station during the takes",
+        "sim" not in roles.values(),
+        json.dumps(roles),
+    )
+    _require(
+        bench,
+        "the client still had the station streamed",
+        taken.get("found"),
+        json.dumps(taken),
+    )
+    bench.check(
+        "a take gained no control while the station was in flight",
+        taken.get("controlledByMe") is False
+        and not held
+        and view.get("controlledByMe") is not True,
+        json.dumps([taken, held, view])[:600],
+    )
+
+    _move_unit(bench, unit, "node-2")
+    status = bench.cluster.node("node-2", f"/rc-test-status?block={block}")
+    bench.check(
+        "the station arrived without a controller",
+        status.get("controlled") is False,
+        json.dumps(status),
+    )
+    character = _try(api.get_view)
+    bench.check(
+        "the client still controls its own body",
+        bool(character.get("localCharacterId"))
+        and character.get("controlledEntityId") == character.get("localCharacterId"),
+        json.dumps(character)[:300],
+    )
+    _unpin(bench, unit)
+    taken = _try(api.take_remote_control, grid, block, timeout=90)
+    status = _try(bench.cluster.node, "node-1", f"/rc-test-status?block={block}")
+    bench.check(
+        "one take after the flip gets the station back under control",
+        taken.get("controlledByMe") is True
+        and status.get("controllingIdentity") == identity,
+        json.dumps([taken, status])[:500],
+    )
+    bench.check(
+        "the client never disconnected",
+        not _lines(bench, "gateway", rf"Client {CLIENT_ID} disconnected"),
+    )
+    bench.exercised(grid=grid, block=block, unit=unit)
 
 
 def _pod_world(bench):
@@ -2002,6 +2163,7 @@ def p2_store_settle_restart(bench) -> None:
     bench.exercised(before=before, after=after, final=final)
 
 SCENARIOS_WA_OPS = {
+    "P2-WA-04-FLIP": (p2_wa_04_flip, "no remote-control take while the station's unit is in flight, a normal one after", "3"),
     "P2-WA-04": (p2_wa_04, "antenna relay chain, remote terminal, on-demand pull", "3"),
     "P2-WA-RC-HOME": (p2_wa_rc_home, "DIS-0205: a remote-controlling client stays with its body", "3"),
     "P2-WA-06b": (p2_wa_06b, "cross-node pod respawn with least-loaded placement", "3"),
