@@ -13,6 +13,7 @@ on the live cluster 357 KB per publish, 82 MB/min of its 118 MB/min of global-st
 
 from __future__ import annotations
 
+from collections import Counter
 import json
 import time
 
@@ -135,8 +136,14 @@ def p2_wa_respawns_offline(bench) -> None:
     bench.check("respawns-offline was not republished while the offline points stayed the same",
                 offline["publishes"] == 0, json.dumps(offline))
     snapshot = (_subsystems(bench).get("respawns-offline") or {}).get("payload") or "{}"
-    count = len(json.loads(snapshot).get("Points") or [])
-    bench.check(f"respawns-offline holds the {OFFLINE_COUNT} offline points", count == OFFLINE_COUNT, str(count))
+    # The fixture's own grids are offline units with no player near, so their respawn blocks are offline points
+    # too (origin "unit:<id>"). Only the test's points are counted.
+    origins = Counter(p["Origin"] for p in json.loads(snapshot).get("Points") or [])
+    count = origins.pop("offline:test", 0)
+    bench.check(f"respawns-offline holds the {OFFLINE_COUNT} offline points", count == OFFLINE_COUNT,
+                json.dumps({"offline:test": count, "others": dict(origins)}))
+    bench.check("every other point of respawns-offline belongs to an offline unit",
+                all(origin.startswith("unit:") for origin in origins), json.dumps(dict(origins)))
 
     before = (_subsystems(bench).get("respawns-offline") or {}).get("sequence", 0)
     _offline(bench, OFFLINE_COUNT - OFFLINE_REMOVED)

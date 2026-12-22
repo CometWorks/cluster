@@ -204,6 +204,34 @@ def _graceful_shutdown(bench, label: str) -> dict:
     return shutdown
 
 
+def _allow_world_export(bench, nodes: tuple[str, ...] = ("node-1", "node-2", "wa-1")) -> None:
+    """Before the cluster starts: gives the Gateway what POST /admin/v1/world-exports needs."""
+    config = bench.cluster.config
+    config.gateway_args += [
+        "--world", str(config.split_world), "--export-root", str(config.root / "exports"),
+        "--export-data-roots", ",".join(str(config.root / f"{node}-data") for node in nodes)]
+    config.gateway_env["MAGNETAR_WORLD_TOOL"] = str(config.world_tool)
+
+
+def _world_export(bench, label: str) -> tuple[dict, Path | None]:
+    """The Gateway's world export, as the admin API runs it: the Registry's unit saves go to the tool with
+    ``to-vanilla --units`` (a unit's state is its auto-save in the Registry, in no save store the tool reads).
+    The Gateway exits after a graceful shutdown, so it is started alone again on its registry folder first.
+    Returns the finished operation and the exported world's folder, None when the export failed."""
+    control = bench.cluster.config.gateway_control
+    if _try(lambda: bench.cluster.get("/registry/units")) is None:
+        bench.cluster.restart_gateway()
+        _require(bench, f"the Gateway serves again for the export ({label})",
+                 _poll(lambda: _try(lambda: bench.cluster.get("/registry/units")) is not None or None, 120))
+    op = bench.cluster._request("POST", "/admin/v1/world-exports", control, 60, body={"ttlHours": 1},
+                                headers={"Idempotency-Key": f"world-export-{label}"})["data"]
+    done = _poll(lambda: (lambda d: d if d["state"] in ("Succeeded", "Failed") else None)(
+        bench.cluster._request("GET", f"/admin/v1/operations/{op['operationId']}", control)["data"]), 600, interval=3)
+    bench.record(f"{label}-world-export", done or op)
+    path = ((done or {}).get("result") or {}).get("localPath")
+    return done or op, Path(path) if path else None
+
+
 def _wait_exited(bench, names: list[str], label: str) -> None:
     processes = bench.cluster.processes
     _poll(lambda: all(processes[name].poll() is not None for name in names if name in processes), RECOVERY_TIMEOUT)
@@ -1287,22 +1315,23 @@ def p2_vox_01(bench) -> None:
 
     client2_node = _client_node(bench, CLIENT2_ID)
     _require(bench, "a cluster node owns the second client character", client2_node)
-    # Site 2 sits at the surface projection of the base area's partition anchor; site 1 is rotated 7.5 km
-    # along the surface - far enough that it clears the anchored zone's ~2.5 km envelope by more than
-    # sync+margin (4 km), so the sites sit in DISTINCT partitions, yet close enough that the flights are minutes.
+    # Site 2 sits at the surface projection of the base on the planet, which is the unit nearest to the surface
+    # (the Registry's unit rows carry each unit's sphere, simulated or offline); site 1 is rotated 7.5 km along
+    # the surface, more than the sync distance and its margin (4 km) away, yet close enough that the flights are
+    # minutes.
     owner1 = _client_node(bench, CLIENT_ID)
     _require(bench, "a cluster node owns the first client character", owner1)
-    other = "node-1" if owner1 == "node-2" else "node-2"
     pre = api1.get_character()["position"]
-    other_partitions = _partitions(bench, other)
-    bench.record("p2-vox-travel-other-partitions", other_partitions)
+    units = [row for row in bench.cluster.get("/registry/units") if row.get("Sphere")]
+    bench.record("p2-vox-travel-units", units)
     radius = _norm(_sub(pre, center))
-    spheres = [{**p["sphere"], "altitude": _norm(_sub([p["sphere"]["x"], p["sphere"]["y"], p["sphere"]["z"]], center)) - radius}
-               for p in other_partitions]
+    spheres = [{"unit": row["Unit"], "x": row["Sphere"][0], "y": row["Sphere"][1], "z": row["Sphere"][2],
+                "radius": row["Sphere"][3], "altitude": _norm(_sub(row["Sphere"][:3], center)) - radius}
+               for row in units]
     anchor = min(spheres, key=lambda s: abs(s["altitude"]), default=None)
-    _require(bench, f"the other node ({other}) anchors a partition near the planet", anchor is not None)
+    _require(bench, "a unit sits near the planet", anchor is not None)
     bench.record("p2-vox-travel-anchor", anchor)
-    _require(bench, "the other node's nearest partition anchor is near the surface", abs(anchor["altitude"]) < 2500,
+    _require(bench, "the nearest unit to the surface is near the surface", abs(anchor["altitude"]) < 2500,
              json.dumps(anchor))
     anchor_direction = _unit(_sub([anchor["x"], anchor["y"], anchor["z"]], center))
     site2 = anchor_direction
@@ -1329,10 +1358,8 @@ def p2_vox_01(bench) -> None:
     # the partition merges and splits the sites exercise are node-local and keep running.
     bench.cluster.post("/automatic/pause")
     bench.record("p2-vox-client1-placement", _place(bench, owner1, CLIENT_ID, storage, site1, False))
-    # Site 2 sits under the anchor inside the base area's anchored partition zone, so a client arriving there
-    # deterministically MERGES into that partition and a client departing deterministically SPLITS out - real
-    # movement-driven route switches at the registry (this world's geometry keeps both sites node-1-owned
-    # because the only node-2 surface anchor sits inside the anchored base zone).
+    # Site 2 sits under the base's unit. A character on foot is a body alone and rides no unit, so the flights
+    # below move bodies between the sites and no unit changes owner.
     bench.record("p2-vox-client2-placement", _place(bench, client2_node, CLIENT2_ID, storage, site2, False))
     time.sleep(3)
     before1, query1, drill_state1 = _prepare_drill_region(bench, api1, "client 1", center, coord, storage, False)
@@ -1524,15 +1551,11 @@ def p2_vox_01(bench) -> None:
     # flight crosses the partition boundary), the cluster re-routes each client to the other owner, and each
     # RENDERED client then observes the other site's tunnel with its own client-side raycast.
     def census(client_id):
-        node_id = _client_node(bench, client_id)
-        if node_id is None:
-            return None
-        return next((p["id"] for p in _try(lambda: _partitions(bench, node_id), []) or []
-                     if client_id in (p.get("clients") or [])), None)
+        return _client_node(bench, client_id)
 
     route1_before, route2_before = census(CLIENT_ID), census(CLIENT2_ID)
-    _require(bench, "the clients start in distinct partitions",
-             route1_before is not None and route2_before is not None and route1_before != route2_before,
+    _require(bench, "a node owns each client's body before the flights",
+             route1_before is not None and route2_before is not None,
              f"client1 {route1_before}, client2 {route2_before}")
     # The drill stances are wherever the drillers ENDED after the re-aligned cutting, not the original
     # placement ray - read them live so the flights and the rendered-cut observation target the deep cuts.
@@ -1542,9 +1565,8 @@ def p2_vox_01(bench) -> None:
     for api in (api1, api2):
         _try(api.clear_input_state)
         _try(lambda: api.character_primary_action(False))
-    # SEQUENCED: client 1 flies first while client 2 holds its site. The arrival inside sync distance merges
-    # the two client partitions - a movement-driven handover that switches a real client route. Client 2 then
-    # flies to site 1, splitting back out of the merged partition on the way.
+    # SEQUENCED: client 1 flies first while client 2 holds its site, then client 2 flies to site 1. Each body
+    # must still have its node after the flight.
     flight1 = _fly_route(api1, s1, s2, center)
     bench.record("p2-vox-travel-client1", flight1)
     _require(bench, "client 1 flew to the opposite drill site", flight1["land"].get("reached") is True, json.dumps(flight1))
@@ -1552,9 +1574,9 @@ def p2_vox_01(bench) -> None:
 
     def merged():
         routes.update(client1=census(CLIENT_ID), client2=census(CLIENT2_ID))
-        return routes["client1"] is not None and routes["client1"] != route1_before and routes["client1"] == routes["client2"]
+        return routes["client1"] is not None and routes["client2"] is not None
 
-    _require(bench, "client 1's flight switched its route into the destination partition", _poll(merged, HANDOVER_TIMEOUT),
+    _require(bench, "a node owns both bodies after client 1's flight", _poll(merged, HANDOVER_TIMEOUT),
              f"route {route1_before} -> {routes}")
     bench.record("p2-vox-travel-client2-prefly", {
         "character": _try(api2.get_character), "screens": _try(api2.list_screens),
@@ -1566,9 +1588,9 @@ def p2_vox_01(bench) -> None:
 
     def split():
         routes.update(client1=census(CLIENT_ID), client2=census(CLIENT2_ID))
-        return routes["client1"] is not None and routes["client2"] is not None and routes["client1"] != routes["client2"]
+        return routes["client1"] is not None and routes["client2"] is not None
 
-    _require(bench, "client 2's departure split it back into its own partition", _poll(split, HANDOVER_TIMEOUT), json.dumps(routes))
+    _require(bench, "a node owns both bodies after client 2's flight", _poll(split, HANDOVER_TIMEOUT), json.dumps(routes))
 
     def place_observer(client_id, direction) -> bool:
         # Try the placement on BOTH nodes: this leg runs right after the flights switched the clients'
@@ -1711,7 +1733,9 @@ def p2_cnv_01(bench) -> None:
     Leg 1 proves pure tool fidelity: converting the split world straight back (no cluster state) is
     semantically identical to the source for every partitioned entity. Leg 2 proves the live path: a real
     client mutation and the run's identity bindings survive graceful shutdown, newest-generation reassembly
-    across the node/WA data roots, and a stock (non-clustered) server load of the converted world."""
+    across the node/WA data roots, and a stock (non-clustered) server load of the converted world. The live
+    path is the Gateway's world export, which hands the units' saves to the tool (to-vanilla --units)."""
+    _allow_world_export(bench)
     api = _join(bench)
     config = bench.cluster.config
     template = Path(config.world_template)
@@ -1736,15 +1760,12 @@ def p2_cnv_01(bench) -> None:
 
     shutdown = _graceful_shutdown(bench, "conversion")
     _wait_exited(bench, ["node-1", "node-2", "wa-1"], "conversion")
-    nodes = _nodes(bench)
-    vanilla = config.root / "vanilla-world"
-    shutil.rmtree(vanilla, ignore_errors=True)
-    converted = _world_tool(bench, "to-vanilla", config.split_world, vanilla,
-                            *(config.node_data(nodes[node]) for node in ("node-1", "node-2", "wa-1")))
-    bench.record("conversion-to-vanilla.txt", converted.stdout + converted.stderr)
-    _require(bench, "to-vanilla converted the live cluster state", converted.returncode == 0, converted.stderr[-300:])
-    bench.check("the conversion took the checkpoint from a global save",
-                "checkpoint from global save" in converted.stdout + converted.stderr)
+    exported, vanilla = _world_export(bench, "conversion")
+    _require(bench, "to-vanilla converted the live cluster state",
+             exported.get("state") == "Succeeded" and vanilla is not None and (vanilla / "Sandbox.sbc").is_file(),
+             json.dumps(exported)[:400])
+    units = [row["Unit"] for row in _try(lambda: bench.cluster.get("/registry/units")) or []]
+    bench.check("the Registry still lists the units whose saves the export read", bool(units), str(units))
     # Identity round trip: the run's client identity binding must be in the converted checkpoint. Every
     # original GRID must survive; the premade character may legitimately be replaced by a fresh one when the
     # client spawns through the respawn screen instead of attaching, so characters are asserted by presence.
@@ -1771,7 +1792,7 @@ def p2_cnv_01(bench) -> None:
 
     # Stock load: a server without any cluster plugin loads the converted world to Game ready.
     _stock_load_check(bench, vanilla, template / "SANDBOX_0_0_0_.sbs", "converted", ("Session loaded", "Game ready"))
-    bench.record("conversion", {"shutdown": shutdown, "roundtripDiff": diff.stdout, "toVanilla": converted.stdout})
+    bench.record("conversion", {"shutdown": shutdown, "roundtripDiff": diff.stdout, "export": exported})
     bench.exercised(kitGrid=kit["gridId"], grids=len(grids), characters=len(characters))
 
 
