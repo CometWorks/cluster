@@ -23,6 +23,10 @@ SentForgotten.cfg        SentSettles.tla  violates:SourceLetsGo   ci
 DeadOnArrival.cfg        SentSettles.tla  violates:RouteSettles   ci
 SentAlternates.cfg       SentSettles.tla  violates:NoAlternation  ci
 SilentTransit.cfg        SentSettles.tla  violates:RouteSettles   ci
+BoardingSaved.cfg        BoardedSave.tla  pass                    ci
+BoardedLost.cfg          BoardedSave.tla  violates:Survives       ci
+BoardedOldSave.cfg       BoardedSave.tla  violates:ItemsKept      ci
+BoardedEarlyLoad.cfg     BoardedSave.tla  violates:OneBody        ci
 LiveRelease.cfg          ReleaseState.tla pass                    ci
 SnapshotRelease.cfg      ReleaseState.tla violates:ItemsConserved ci
 GhostTransfer.cfg        ReleaseState.tla violates:ItemsConserved ci

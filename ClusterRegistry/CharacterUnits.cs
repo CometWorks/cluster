@@ -162,14 +162,9 @@ internal sealed partial class GatewayRegistry
                     _characterNear[report.Client] = (near, node, report.At);
                 bool durable = row == null || !row.SameBody(updated);
                 _state.CharacterUnits[report.Client] = updated;
-                // A body alone comes with its save now and then; a death drops the save of the body that died.
-                if (
-                    report.Body != null
-                    && report.Carrier == 0
-                    && !report.Dead
-                    && !report.Transit
-                    && report.Character != 0
-                )
+                // A body alone comes with its save now and then, one that boards a unit once; a death drops the save of the
+                // body that died.
+                if (report.Body != null && !report.Dead && !report.Transit && report.Character != 0)
                 {
                     _state.CharacterSaves[report.Client] = new CharacterSave
                     {
@@ -616,7 +611,18 @@ internal sealed partial class GatewayRegistry
         }
         route = RoutableNode(client, node, epoch);
         if (route != null)
+        {
+            // SE-2982: the unit went on from a save or a ghost, which may be from before the body boarded.
+            if (
+                row.Carrier != 0
+                && (row.Node, row.NodeEpoch) != (node, epoch)
+                && EpochGone(row.Node, row.NodeEpoch)
+                && _state.CharacterSaves.TryGetValue(client, out CharacterSave? boarded)
+                && boarded.Character == row.Character
+            )
+                LoadSavedBody(client, row, boarded, NotAboard(row, node, epoch), node);
             return true;
+        }
         // SE-2943: a body aboard a unit whose owner is lost waits for the unit's next owner: the Registry gives a lost
         // owner's units to a live node, or takes them offline, which loads them for the join. Falling back after
         // character.lostNodeSeconds put the client on a node that held only the ghost of its ship, before the ship was
@@ -635,7 +641,13 @@ internal sealed partial class GatewayRegistry
             && _state.CharacterSaves.TryGetValue(client, out CharacterSave? save)
             && save.Character == row.Character
         )
-            LoadSavedBody(client, row, save, nowMs);
+            LoadSavedBody(
+                client,
+                row,
+                save,
+                BodyUnheard(client, UnresumedUnit(row), nowMs),
+                CharacterLoadNode(row.Node, client)
+            );
         Console.WriteLine(
             $"Client {client} character on {node} was not reported for {lostHoldMs / 1000:F0} s and its node is gone; the join falls back to the default backend"
         );
@@ -647,15 +659,38 @@ internal sealed partial class GatewayRegistry
     /// then reports it, and the join goes there. The model's JoinFromSave with WaitResumed: the body may have been
     /// aboard a unit of the lost node after all (stepped on it after its last report), so this waits until no unit
     /// is in a flip, none is left on the lost node, and every serving node has sent a heartbeat (the list of all the
-    /// bodies it holds) since the units last changed owner. Throws busy until the node reports the body.
+    /// bodies it holds) since the units last changed owner (<paramref name="busy"/> says what is missing). Throws busy
+    /// until the node reports the body.
     /// </summary>
-    private void LoadSavedBody(ulong client, CharacterUnitRow row, CharacterSave save, long nowMs)
+    private void LoadSavedBody(
+        ulong client,
+        CharacterUnitRow row,
+        CharacterSave save,
+        string? busy,
+        string load
+    )
     {
         if (_characterLoads.TryGetValue(client, out CharacterLoad? pending))
             throw new RegistryBusyException(
                 $"Client {client} character: loading its saved body on {pending.Node}"
             );
-        string? busy = _state.Units.Values.FirstOrDefault(x =>
+        if (busy != null)
+            throw new RegistryBusyException(
+                $"Client {client} character on lost node {row.Node}: {busy}"
+            );
+        _characterLoads[client] = new CharacterLoad(client, load, save.Character, save.Body);
+        _characterLoadMarks.Remove(client);
+        Console.WriteLine(
+            $"Client {client} character {save.Character} was {(row.Carrier == 0 ? "alone" : $"aboard unit {row.Carrier}, which went on without it,")} on lost node {row.Node}: loading its save of {DateTimeOffset.FromUnixTimeMilliseconds(save.At):u} on {load}"
+        );
+        throw new RegistryBusyException(
+            $"Client {client} character: loading its saved body on {load}"
+        );
+    }
+
+    /// <summary>A unit the row's lost node still owns, or null: the body may have been aboard it.</summary>
+    private string? UnresumedUnit(CharacterUnitRow row) =>
+        _state.Units.Values.FirstOrDefault(x =>
             !x.Offline
             && x.Owner.Node == row.Node
             && (row.NodeEpoch == 0 || x.Owner.Epoch == row.NodeEpoch)
@@ -663,20 +698,23 @@ internal sealed partial class GatewayRegistry
             is UnitRow left
             ? $"unit {left.Unit} of {row.Node} has not resumed elsewhere"
             : null;
-        busy = BodyUnheard(client, busy, nowMs);
-        if (busy != null)
-            throw new RegistryBusyException(
-                $"Client {client} character on lost node {row.Node}: {busy}"
-            );
-        string load = CharacterLoadNode(row.Node, client);
-        _characterLoads[client] = new CharacterLoad(client, load, save.Character, save.Body);
-        _characterLoadMarks.Remove(client);
-        Console.WriteLine(
-            $"Client {client} character {save.Character} was alone on lost node {row.Node}: loading its save of {DateTimeOffset.FromUnixTimeMilliseconds(save.At):u} on {load}"
-        );
-        throw new RegistryBusyException(
-            $"Client {client} character: loading its saved body on {load}"
-        );
+
+    // When each unit's owner first reported to simulate it at its epoch (under _lock).
+    private readonly Dictionary<long, (long Epoch, long SinceMs)> _unitSimSince = [];
+
+    /// <summary>SE-2982: null once the row's body is known to be missing from its unit: the unit's owner simulates it, and
+    /// every serving node has sent a sample of its bodies since. One that has the body takes the row with that report.
+    /// Else what is missing. Other units' flips don't restart the wait.</summary>
+    private string? NotAboard(CharacterUnitRow row, string owner, long epoch)
+    {
+        if (UnresumedUnit(row) is { } left)
+            return left;
+        if (
+            !_unitSimSince.TryGetValue(row.Carrier, out (long Epoch, long SinceMs) sim)
+            || sim.Epoch != _state.Units[row.Carrier].Epoch
+        )
+            return $"{owner} has not started unit {row.Carrier}";
+        return UnheardSince(sim.SinceMs);
     }
 
     internal long NowMs => _clock().ToUnixTimeMilliseconds();
@@ -700,15 +738,17 @@ internal sealed partial class GatewayRegistry
             _characterLoadMarks[client] = (owners, nowMs);
             return busy ?? "waiting for the heartbeats of every node";
         }
-        return
-            _state.Nodes.Values.FirstOrDefault(x =>
-                RoutableNode(0, x.Node) != null
-                && x.Heard.ToUnixTimeMilliseconds() <= mark.Since + BodySampleMs
-            )
-                is NodeRegistration silent
+        return UnheardSince(mark.Since);
+    }
+
+    private string? UnheardSince(long sinceMs) =>
+        _state.Nodes.Values.FirstOrDefault(x =>
+            RoutableNode(0, x.Node) != null
+            && x.Heard.ToUnixTimeMilliseconds() <= sinceMs + BodySampleMs
+        )
+            is NodeRegistration silent
             ? $"waiting for a heartbeat of {silent.Node}"
             : null;
-    }
 
     /// <summary>
     /// The save of the client's body alone when the row's node does not hold the body, which it answered at
@@ -930,7 +970,8 @@ internal sealed partial class GatewayRegistry
     /// - a body aboard a unit goes back to the unit: the row names the unit's owner once it serves the unit and no flip
     ///   of it runs (an offline unit loads at the join; the owner's report, or its report of a player without a body,
     ///   takes the row on from there);
-    /// - a body alone with a save of it stays for the join to load the save (<see cref="LoadSavedBody"/>);
+    /// - a body with a save of its own, alone or aboard, stays for the join, which waits for a node's report of the body
+    ///   and else loads the save (<see cref="LoadSavedBody"/>, SE-2982);
     /// - a body alone without one is gone with its node: past <c>character.lostNodeSeconds</c> the row says dead and the
     ///   player respawns.
     /// The same goes for a row in transit that neither its source nor any other node has reported for that long.
@@ -962,7 +1003,22 @@ internal sealed partial class GatewayRegistry
                     continue;
                 CharacterUnitRow updated;
                 string why;
-                if (row.Carrier != 0 && _state.Units.TryGetValue(row.Carrier, out UnitRow? carrier))
+                bool saved =
+                    _state.CharacterSaves.TryGetValue(client, out CharacterSave? save)
+                    && save.Character == row.Character;
+                if (saved && !silent)
+                    continue;
+                if (saved)
+                {
+                    // No epoch of a node: the join takes the lost node path, which loads the save when it must.
+                    updated = row.Copy();
+                    (updated.NodeEpoch, updated.Transit) = (-1, false);
+                    why = "a join finds the body or loads its save";
+                }
+                else if (
+                    row.Carrier != 0
+                    && _state.Units.TryGetValue(row.Carrier, out UnitRow? carrier)
+                )
                 {
                     if (
                         carrier.Offline && !silent
@@ -980,24 +1036,9 @@ internal sealed partial class GatewayRegistry
                     why =
                         $"back aboard unit {carrier.Unit} on {carrier.Owner.Node} epoch {carrier.Owner.Epoch}";
                 }
-                else if (
-                    silent
-                    && _state.CharacterSaves.TryGetValue(client, out CharacterSave? kept)
-                    && kept.Character == row.Character
-                )
-                {
-                    // No epoch of a node: the join takes the lost node path and loads the save.
-                    updated = row.Copy();
-                    (updated.NodeEpoch, updated.Transit) = (-1, false);
-                    why = "the join loads its save";
-                }
                 else
                 {
-                    if (
-                        nowMs - row.At < lostHoldMs
-                        || _state.CharacterSaves.TryGetValue(client, out CharacterSave? save)
-                            && save.Character == row.Character
-                    )
+                    if (nowMs - row.At < lostHoldMs)
                         continue;
                     updated = row.Copy();
                     (updated.Character, updated.Carrier, updated.Dead, updated.Transit) = (

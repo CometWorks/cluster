@@ -381,6 +381,7 @@ internal sealed partial class GatewayRegistry
         _state.UnitSaves.Remove(row.Unit);
         _state.UnitRiders.Remove(row.Unit);
         _unitPlaces.TryRemove(row.Unit, out _);
+        _unitSimSince.Remove(row.Unit);
         _unitGrantedAt.TryRemove(row.Unit, out _);
         Console.WriteLine($"Unit {row.Unit}: {why} at epoch {row.Epoch}");
     }
@@ -642,6 +643,13 @@ internal sealed partial class GatewayRegistry
                 changed = true;
             }
         }
+        if (
+            report.Role == UnitReport.Sim
+            && row.Owner == from
+            && row.Epoch == report.Epoch
+            && _unitSimSince.GetValueOrDefault(row.Unit).Epoch != row.Epoch
+        )
+            _unitSimSince[row.Unit] = (row.Epoch, _clock().ToUnixTimeMilliseconds());
         // SE-2881: placement's view of the unit, from its owner only; kept in memory, not in the store.
         if (report.Place is { } place && row.Owner == from && row.Epoch == report.Epoch)
             _unitPlaces[row.Unit] = (place, DateTime.UtcNow);

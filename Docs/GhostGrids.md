@@ -87,7 +87,8 @@ Periodic saves (SE-2893) are paced so that hundreds of owned units don't flood t
   ships to the front of the queue on the next character sample, normally within a second. These saves still
   respect the new owner's initial delay and the node's write budget, and a unit gets at most one per
   `unit.passengerSaveSeconds`: a body hopping seats or drifting along the edge of the unit's box would otherwise save
-  the whole unit once a second. Changes can roll back until the save commits.
+  the whole unit once a second. Changes can roll back until the save commits. The body itself can't get lost in that
+  time: it boards with a save of its own (SE-2982, see "Characters").
   A failed passenger save retries after a second if the owner still holds the same epoch.
 - It saves the unit only when it changed since its last save at this epoch, or that save is `unit.saveMaxSeconds` old.
   A change is a grid that came or went, a changed block count or integrity (damage, building), a move of more than
@@ -429,6 +430,10 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   units first. An offline unit a joining player is aboard loads the same way when its last node is gone. The load waits until no unit is in a flip, none is left on the lost node, and every serving node has
   sent a heartbeat since the unit owners last changed: the body may have been aboard one of those units after all.
   Without a save the join goes to the default backend and the player gets a fresh body.
+- The first report of a body aboard a unit brings its save as well (SE-2982), since the unit's next save, the first
+  with the body in it, comes later. When the node is lost in between, the unit goes on without the body. A join waits
+  until the unit's owner simulates it and every serving node has reported its bodies since. If none has this one, its own
+  save is loaded on the unit's owner. The player stands next to the seat it was in, with what it carried when it boarded.
 - A body alone on a retiring node goes to the drain's receiver as it is on the node (`/cluster/character-send`), also
   when its player is offline: the Registry's save can be `unit.saveSeconds` old. The save goes only when the node
   answers that it holds no living body of the player, no unit is in a flip and every serving node has sent a heartbeat

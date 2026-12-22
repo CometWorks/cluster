@@ -316,3 +316,19 @@ in transit for good, where a join waits. In `SentAlternates.cfg` the source and 
 
 On 2026-12-22 (Linux), TLC 2.19, 4 workers: `SentAskedAgain` passes with 168 states generated, 51 distinct; the other
 four are violated as expected, each within 1 s.
+
+### A node lost right after a boarding
+
+`BoardedSave.tla` (SE-2982): the Registry's row says aboard before the unit has a save with the body in it. When the node
+dies in between, the unit goes on without the body.
+
+| Constant | Rule | Code |
+| --- | --- | --- |
+| `SaveOnBoarding` | the first report aboard a unit brings the body's own save, committed with the row | `CharacterUnits.Update`, `GatewayRegistry.ReportCharacters` |
+| `LoadMissing` | a join loads that save when the unit went on without the body | `ResolveCharacterRoute`, `LoadSavedBody` |
+| `WaitReport` | only once the unit's owner simulates it and every node reported its bodies since | `GatewayRegistry.NotAboard` |
+
+`BoardingSaved.cfg` has all three: the player joins, with one body and at least what it carried when it boarded.
+`BoardedLost.cfg` is the code before, where the player came up dead. With the last save of the body alone instead
+(`BoardedOldSave.cfg`) it loses what it picked up since, and loading at once (`BoardedEarlyLoad.cfg`) can make a second
+body.
