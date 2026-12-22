@@ -714,6 +714,169 @@ internal static partial class SelfTest
         }
     }
 
+    /// <summary>The unit's save, as a node writes it, with these characters in it.</summary>
+    private static void SaveAboard(UnitBed bed, string node, long wallMs, params long[] bodies) =>
+        bed.Registry.SaveUnit(
+            TestUnit,
+            node,
+            bed.Nodes[node].Epoch,
+            wallMs,
+            DateTimeOffset.FromUnixTimeMilliseconds(wallMs).UtcTicks,
+            1,
+            [1],
+            bodies: bodies
+        );
+
+    /// <summary>"one" is killed and comes back as a new process; the unit's new owner.</summary>
+    private static string Killed(UnitBed bed)
+    {
+        bed.Nodes["one"] = Register(bed.Registry, "one", "ep-one", Guid.NewGuid());
+        bed.Registry.ExpireLeases();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        bed.Registry.SweepLostCharacterRows();
+        return bed.Row.Owner.Node;
+    }
+
+    /// <summary>SE-2982: the save a body boards with is only good until the unit has a save with the body in it. Loaded
+    /// hours later, it brought back what the player had stowed aboard since and lost what it had taken.</summary>
+    private static void TestCharacterBoardedStale()
+    {
+        // The boarding report can also reach the Registry after the unit's save.
+        foreach (bool late in new[] { false, true })
+        {
+            using var bed = new UnitBed();
+            bed.Pass(TimeSpan.FromSeconds(1));
+            CharacterUnitReport boarding = Body(bed.NowMs, carrier: TestUnit) with
+            {
+                Body = "boarding",
+            };
+            if (!late)
+            {
+                Report(bed, "one", boarding);
+                SaveAboard(bed, "one", bed.NowMs - 1, 41);
+                UnitAssert(
+                    bed.Registry.CharacterSaveOf(CharacterClient) != null,
+                    "a unit save from before the boarding replaces nothing"
+                );
+                SaveAboard(bed, "one", bed.NowMs + 1, 40);
+                UnitAssert(
+                    bed.Registry.CharacterSaveOf(CharacterClient) != null,
+                    "nor does one without the body"
+                );
+            }
+            SaveAboard(bed, "one", bed.NowMs + 2, 40, 41);
+            if (late)
+                Report(bed, "one", boarding);
+            UnitAssert(
+                bed.Registry.CharacterSaveOf(CharacterClient) == null,
+                "the unit's save has the body: its own is gone"
+            );
+            bed.Reopen();
+            bed.Pass(TimeSpan.FromHours(3));
+            string owner = Killed(bed);
+            // The ship goes on from a state without loose entities.
+            bed.Beat(owner, Built(bed));
+            bed.Pass(TimeSpan.FromSeconds(5));
+            UnitAssert(
+                RouteNode(bed) == owner && bed.Registry.CharacterLoadsDue().Length == 0,
+                "the join goes to the ship's owner and nothing old is loaded"
+            );
+            Report(bed, owner, Body(bed.NowMs) with { Character = 0, Dead = true });
+            UnitAssert(
+                bed.Registry.CharacterUnitOf(CharacterClient) is { Dead: true },
+                "no body aboard: the player respawns"
+            );
+        }
+    }
+
+    /// <summary>SE-2982: heartbeats go on with the last sample while a node's game thread builds the ship. The join waits
+    /// for a sample taken after it, from every node, however long that takes.</summary>
+    private static void TestCharacterBoardedSample()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, "one", Body(bed.NowMs, carrier: TestUnit) with { Body = "boarding" });
+        string owner = Killed(bed);
+        long before = bed.NowMs;
+        void Sample(string node, long asOf) =>
+            bed.Registry.ReportCharacters(node, bed.Nodes[node].Epoch, [], asOf);
+        bed.Pass(TimeSpan.FromSeconds(1));
+        bed.Beat(owner, Built(bed));
+        foreach (string node in bed.Nodes.Keys)
+            Sample(node, before);
+        UnitAssert(Holds(bed), "no node sampled its bodies since the ship is there");
+        bed.Pass(TimeSpan.FromSeconds(10));
+        foreach (string node in bed.Nodes.Keys)
+            Sample(node, before);
+        bed.Registry.ReportCharacters(
+            owner,
+            bed.Nodes[owner].Epoch,
+            [Body(bed.NowMs) with { Character = 0, Dead = true }],
+            before
+        );
+        UnitAssert(
+            Holds(bed)
+                && bed.Registry.CharacterLoadsDue().Length == 0
+                && bed.Registry.CharacterUnitOf(CharacterClient) is { Dead: false },
+            "a heartbeat with an old sample says nothing"
+        );
+        foreach (string node in bed.Nodes.Keys.Where(x => x != owner))
+            Sample(node, bed.NowMs);
+        UnitAssert(
+            Holds(bed) && bed.Registry.CharacterLoadsDue().Length == 0,
+            "the owner's sample is still the old one"
+        );
+        Sample(owner, bed.NowMs);
+        UnitAssert(
+            Holds(bed) && bed.Registry.CharacterLoadsDue().Single().Body == "boarding",
+            "every node sampled since: the save is loaded"
+        );
+        // The node dies with the body it was sent, before it reported it.
+        bed.Nodes[owner] = Register(bed.Registry, owner, "ep-" + owner, Guid.NewGuid());
+        bed.Registry.ExpireLeases();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        string next = bed.Row.Owner.Node;
+        bed.Beat(next, Built(bed));
+        bed.Pass(TimeSpan.FromSeconds(1));
+        foreach (string node in bed.Nodes.Keys)
+            Sample(node, bed.NowMs);
+        UnitAssert(
+            Holds(bed) && bed.Registry.CharacterLoadsDue().Single().Node == next,
+            "a load on a node that is gone starts again"
+        );
+    }
+
+    /// <summary>SE-2982: an owner without any copy of the ship never builds it. The join waits
+    /// character.lostNodeSeconds for it, then goes to the owner, and the player respawns there.</summary>
+    private static void TestCharacterBoardedHeld()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, "one", Body(bed.NowMs, carrier: TestUnit) with { Body = "boarding" });
+        string owner = Killed(bed);
+        bed.Beat(owner, UnitReportOf(UnitReport.Sim, bed.Row.Epoch));
+        CharacterUnitReport Bodyless() => Body(bed.NowMs) with { Character = 0, Dead = true };
+        UnitAssert(Holds(bed), "the owner may still build it");
+        Report(bed, owner, Bodyless());
+        bed.Pass(GatewayRegistry.CharacterLostNodeHold - TimeSpan.FromSeconds(1));
+        Report(bed, owner, Bodyless());
+        UnitAssert(
+            Holds(bed) && bed.Registry.CharacterUnitOf(CharacterClient) is { Dead: false },
+            "all of character.lostNodeSeconds"
+        );
+        bed.Pass(TimeSpan.FromSeconds(1));
+        UnitAssert(
+            RouteNode(bed) == owner && bed.Registry.CharacterLoadsDue().Length == 0,
+            "then the join goes to the owner"
+        );
+        Report(bed, owner, Bodyless());
+        UnitAssert(
+            bed.Registry.CharacterUnitOf(CharacterClient) is { Dead: true }
+                && bed.Registry.CharacterSaveOf(CharacterClient) == null,
+            "where the player respawns"
+        );
+    }
+
     private static UnitReport Built(UnitBed bed) =>
         UnitReportOf(UnitReport.Sim, bed.Row.Epoch) with
         {

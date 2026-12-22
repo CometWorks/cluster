@@ -1121,7 +1121,10 @@ public static class ClusterRuntime
                             // SE-2851: the node's unit states (the Registry's UnitReport); its answer's Units below.
                             Units = IsWorldAuthority ? null : UnitService.Reports(),
                             // SE-2940: the bodies here (CharacterUnits).
-                            Characters = IsWorldAuthority ? null : CharacterUnits.Reports(),
+                            Characters = IsWorldAuthority ? null : CharacterUnits.Post(),
+                            CharactersAsOf = IsWorldAuthority
+                                ? (long?)null
+                                : CharacterUnits.PostedAsOf,
                         }
                     ),
                     System.Text.Encoding.UTF8,
@@ -1139,6 +1142,8 @@ public static class ClusterRuntime
                 posted = beat.ElapsedMilliseconds;
                 double clockReceive = LocalMilliseconds;
                 using JsonDocument heartbeat = JsonDocument.Parse(response.Content.ReadAsStream());
+                if (heartbeat.RootElement.TryGetProperty("RegistryMilliseconds", out var registry))
+                    CharacterUnits.OnRegistryTime(registry.GetInt64());
                 if (!IsWorldAuthority)
                     UnitService.OnMessages(
                         heartbeat.RootElement.TryGetProperty("Units", out JsonElement unitMessages)

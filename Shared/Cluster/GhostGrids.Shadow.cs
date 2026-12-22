@@ -1018,6 +1018,19 @@ internal static partial class GhostGrids
         return stamp;
     }
 
+    /// <summary>SE-2982: the entity ids of the characters in a save, seated or loose.</summary>
+    private static IEnumerable<long> BodiesIn(
+        MyObjectBuilder_CubeGrid[] builders,
+        MyObjectBuilder_EntityBase[] loose
+    ) =>
+        builders
+            .SelectMany(grid => grid.CubeBlocks)
+            .OfType<Sandbox.Common.ObjectBuilders.MyObjectBuilder_Cockpit>()
+            .Select(seat => (MyObjectBuilder_EntityBase)seat.Pilot)
+            .Concat(loose ?? [])
+            .OfType<MyObjectBuilder_Character>()
+            .Select(body => body.EntityId);
+
     /// <summary>Any thread: writes <paramref name="builders"/> as the unit's auto-save off the game thread. The caller
     /// holds the unit's <see cref="Saving"/> entry, released when the write ends. SE-2880: a parked unit's save also
     /// carries its offline profiles (appended to the body, their length in <c>profiles</c>) and its bounding sphere, for
@@ -1118,6 +1131,8 @@ internal static partial class GhostGrids
                             + wall.ToString(CultureInfo.InvariantCulture)
                             + "&grids="
                             + entities.ToString(CultureInfo.InvariantCulture)
+                            + "&bodies="
+                            + string.Join(",", BodiesIn(builders, loose))
                             + (periodic ? "&durable=0" : "")
                             + offline,
                         new ByteArrayContent(body)

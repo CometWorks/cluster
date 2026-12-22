@@ -3926,7 +3926,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             + gatewayMilliseconds
                             - _authorityClockObservedMilliseconds;
                 UnitMessage[] units = _registry.UnitHeartbeat(node.Node, node.Epoch, request.Units);
-                _registry.ReportCharacters(node.Node, node.Epoch, request.Characters);
+                _registry.ReportCharacters(
+                    node.Node,
+                    node.Epoch,
+                    request.Characters,
+                    request.CharactersAsOf
+                );
                 WriteJson(
                     context,
                     200,
@@ -3969,7 +3974,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                         LeaseMilliseconds: (long)
                             _registry.LeaseGuarantee(node.Node).TotalMilliseconds,
                         Units: units.Length == 0 ? null : units,
-                        NearbyGrids: _nearbyGrids.GetValueOrDefault(node.Node) ?? []
+                        NearbyGrids: _nearbyGrids.GetValueOrDefault(node.Node) ?? [],
+                        RegistryMilliseconds: _registry.NowMs
                     )
                 );
                 if (beat.ElapsedMilliseconds >= 1000)
@@ -5751,7 +5757,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                                 context.Request.QueryString["static"] == "1",
                                 gridBoxes
                             )
-                            : null
+                            : null,
+                        context
+                            .Request.QueryString["bodies"]
+                            ?.Split(',', StringSplitOptions.RemoveEmptyEntries)
+                            .Select(id => long.Parse(id, CultureInfo.InvariantCulture))
+                            .ToArray()
                     );
                 }
                 catch (UnitEndedException ended)
@@ -7645,7 +7656,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // SE-2850: the units the node holds anything of (UnitOwnership.cs).
         UnitReport[]? Units = null,
         // SE-2940: the bodies the node holds, and its online players without one (CharacterUnits.cs).
-        CharacterUnitReport[]? Characters = null
+        CharacterUnitReport[]? Characters = null,
+        // SE-2982: the RegistryMilliseconds the node last had when it sampled them.
+        long? CharactersAsOf = null
     );
 
     private sealed record AccountingClockRequest(
@@ -7695,7 +7708,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         string? MaintenanceId = null,
         // SE-2850: decisions, grants and probes for the node's units; null when there are none.
         UnitMessage[]? Units = null,
-        GridView[]? NearbyGrids = null
+        GridView[]? NearbyGrids = null,
+        long RegistryMilliseconds = 0
     );
 
     /// <summary>SE-2326: the last voxel replica state each node reported (VoxelBehind in its heartbeat).</summary>
