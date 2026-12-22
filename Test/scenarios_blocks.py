@@ -1050,6 +1050,8 @@ def p3_blk_11(bench) -> None:
     queued = bench.cluster.node(node, f"/block-test-order-grid?terminal={terminal}&id={ids['ship-2']}&owner={owner}"
                                       f"&maxMinutes=30", "POST")
     _require(bench, "a retrieval order for ship-2 is queued", queued.get("queued") == 1, json.dumps(queued))
+    # The node answers "queued" before the World Authority holds the order; a shutdown in between loses it.
+    bench.cluster.wait_node_log("wa-1", rf"ship storage Order id={ids['ship-2']}", 60)
 
     config = bench.cluster.config
     _graceful_shutdown(bench, "export")

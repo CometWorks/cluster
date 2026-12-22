@@ -136,8 +136,10 @@ def p2_rejoin_rename(bench) -> None:
                 json.dumps(_identity_names(bench, identity)))
     _check_client1_sees(bench, api1, api2, "local", new, third)
     mirror = _try(bench, "node-1", "/player-mirror") or {}
-    bench.check("node-1 replaced the phantom at the player's login there (replacedByLoginTotal)",
-                (mirror.get("replacedByLoginTotal") or 0) >= 1,
+    # The login is routed to the node that holds the player's body (node-2), whichever node the client asked
+    # for, so node-1 sees a second rename of the mirrored row and no login of its own.
+    bench.check("node-1 replaced the phantom again at the second rename (renamedTotal)",
+                (mirror.get("renamedTotal") or 0) >= 2,
                 json.dumps({k: mirror.get(k) for k in ("renamedTotal", "replacedByLoginTotal", "mirrored")}))
     bench.exercised(route="client 2 node-2 old -> node-2 new -> node-1 third, client 1 watching on node-1")
 

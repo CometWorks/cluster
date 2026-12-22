@@ -207,7 +207,9 @@ def p2_vox_reset(bench) -> None:
 
     bench.record("config-reset", bench.cluster.handover_config({
         "offline.enabled": "false", "voxelReset.enabled": "true", "voxelReset.ageSeconds": "5",
-        "voxelReset.scanSeconds": "2", "voxelReset.gridMeters": "300", "voxelReset.playerMeters": "1000"}))
+        "voxelReset.scanSeconds": "2", "voxelReset.gridMeters": "300", "voxelReset.playerMeters": "1000",
+        # A unit's sphere grows by unit.looseMeters (1000 m) before gridMeters applies; these legs measure gridMeters.
+        "unit.looseMeters": "0"}))
     started = time.time()
     try:
         wait_until(
@@ -268,6 +270,7 @@ def p2_vox_reset(bench) -> None:
                 "voxelReset.ageSeconds": "5",
                 "voxelReset.scanSeconds": "2",
                 "voxelReset.gridMeters": "50",
+                "unit.looseMeters": "0",
             }
         ),
     )
