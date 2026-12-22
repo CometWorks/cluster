@@ -474,14 +474,15 @@ def case_seatedunload(run: Run) -> None:
     if not run.grid:
         case_seated(run)
     if (_character(run.api) or {}).get("state") != "sitting":
-        # SE-2979: the flip of the case before has only just moved the client to this node, and the ship streams in a
-        # moment after the client connects.
-        _poll(
-            lambda: run.api.find_nearby_blocks(
-                block_type="Cockpit", max_distance=10, limit=1
+        wait_until(
+            lambda: any(
+                block["gridId"] == run.grid
+                for block in run.api.find_nearby_blocks(
+                    block_type="Cockpit", max_distance=10
+                )
             ),
             15,
-            interval=0.5,
+            "the ship's cockpit to replicate after the move",
         )
         _enter_nearest_cockpit(run.bench, run.api)
     _poll(lambda: body_row(run.bench).get("Carrier") == run.grid, 30)
