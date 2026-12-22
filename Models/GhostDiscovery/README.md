@@ -10,6 +10,7 @@ in [GhostFlip](../GhostFlip/README.md). This model checks what happens if a snap
 | Start | `GhostGrids.FetchNearby` requests a snapshot only for a missing grid. |
 | Flip | A shadow, a stopped grid or a local simulation takes priority. The ownership transitions are in GhostFlip. |
 | Finish | The game thread checks the source again and checks for a local entity or shadow before installing the snapshot. |
+| (not modeled) | SE-2997: `GatewayRegistry.GridsGone` names the grids of units that ended with no grid left, and `GhostGrids.DropGone` drops a plain ghost of one. It removes a view and admits nothing: a shadow, a stopped grid or a local simulation of that id is left alone, as in Flip. A snapshot of an ended grid cannot arrive late, since its source no longer has the grid. |
 
 The model tracks one outstanding fetch for one grid. A retired view can stay on screen during a short
 gap between reports. `shown` represents admission of a new snapshot, independent of that display delay.

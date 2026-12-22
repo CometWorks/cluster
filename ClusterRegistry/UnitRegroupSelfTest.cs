@@ -333,6 +333,40 @@ internal static partial class SelfTest
             UnitRefused(() => bed.Registry.RestoreEndedUnit(9004)),
             "a restored unit is not restored twice"
         );
+        // SE-2997: the grids of a unit that ended with no grid left go to every node, so a ghost of one is dropped.
+        // A unit merged into another keeps its grids there: they are not named.
+        Regroup(
+            bed,
+            "one",
+            [
+                RegroupPart(9005, 0, 100, 2),
+                RegroupPart(9006, 0, 100, 1),
+                RegroupPart(9007, 0, 100, 1),
+            ]
+        );
+        foreach (
+            (long unit, long[] grids) in new[] { (9005L, new long[] { 9005, 77 }), (9007L, [9007]) }
+        )
+            bed.Beat(
+                "one",
+                new UnitReport(
+                    unit,
+                    UnitReport.Sim,
+                    1,
+                    Place: new UnitPlace(1, 2, 3, 4, false, ViewGrids: grids)
+                )
+            );
+        UnitAssert(bed.Registry.GridsGone().Length == 0, "no grid is gone yet");
+        Regroup(
+            bed,
+            "one",
+            [RegroupPart(9006, 1, 200, 2) with { From = [9006, 9007] }],
+            [new UnitRegroupEnd(9005, 1, Closed: true), new UnitRegroupEnd(9007, 1)]
+        );
+        UnitAssert(
+            bed.Registry.GridsGone().Order().SequenceEqual([77L, 9005L]),
+            "the ended unit's grids are named gone, the merged unit's are not"
+        );
     }
 
     /// <summary>Review finding 2: a save newer than the regroup (the final save of the old grouping at a clean stop)

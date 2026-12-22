@@ -1150,6 +1150,11 @@ public static class ClusterRuntime
                     && heartbeat.RootElement.TryGetProperty("NearbyGrids", out JsonElement nearby)
                 )
                     GhostGrids.Discover(nearby);
+                if (
+                    !IsWorldAuthority
+                    && heartbeat.RootElement.TryGetProperty("GridsGone", out JsonElement gone)
+                )
+                    GhostGrids.DropGone(gone);
                 long worldGeneration = heartbeat
                     .RootElement.GetProperty("WorldAuthorityGeneration")
                     .GetInt64();
