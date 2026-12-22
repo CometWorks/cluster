@@ -254,6 +254,7 @@ internal static partial class SelfTest
         ("regions-units", TestRegionsUnits),
         ("retiring-session-holds", TestRetiringSessionHolds), // SE-2943
         ("retiring-summon", TestRetiringSummon), // SE-2943
+        ("spare-respawn", TestSpareRespawn), // SE-2967
         ("units-held-aboard", TestHeldAboard), // SE-2943
         ("spare-promotion-units", TestSparePromotionUnits),
         ("thaw-disconnected-link", TestThawDisconnectedLink),
