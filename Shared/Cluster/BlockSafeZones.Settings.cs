@@ -169,11 +169,7 @@ internal static partial class BlockSafeZones
                 apply.SafeZoneBlockId = block.EntityId;
                 apply.Enabled = zone.Enabled;
                 apply.PositionAndOrientation = null;
-                zone.InitInternal(apply);
-                MyMultiplayer.RaiseStaticEvent(
-                    (IMyEventOwner x) => MySessionComponentSafeZones.UpdateSafeZone_Broadcast,
-                    apply
-                );
+                BlockZoneReplicas.Apply(zone, apply);
                 MyLog.Default?.WriteLineAndConsole(
                     "[ClusterPlugin] safe zone settings reapplied block="
                         + block.EntityId

@@ -30,7 +30,8 @@ namespace ClusterTestPlugin;
 /// way a projector's weld does (<c>BuildBlockRequestInternal</c> with <c>isProjection</c>), whose top part comes as a new
 /// grid. <c>POST /lifecycle-test-bar</c> spawns armor - reactor - armor - armor, whose reactor
 /// <c>/test-remove-block</c> takes out (a split). <c>POST /lifecycle-test-pair</c> spawns a station and a ship with
-/// connectors 0.3 m apart, <c>POST /lifecycle-test-connect</c> locks them. <c>POST /lifecycle-test-body</c> stands a
+/// connectors 0.3 m apart, <c>POST /lifecycle-test-connect</c> locks them. <c>POST /lifecycle-test-close?grid=</c> closes a
+/// grid. <c>POST /lifecycle-test-body</c> stands a
 /// character nobody controls (a logged-off body). <c>GET /lifecycle-test-state?ids=</c> and
 /// <c>GET /lifecycle-test-loose?x=&amp;y=&amp;z=&amp;radius=</c> show the unit, the partition and the physical group
 /// of each entity, and the loose entities, bodies and grids near a point with the unit that adopted them.
@@ -167,6 +168,24 @@ internal static class UnitLifecycleTestRoutes
             {
                 long connector = TestRoutes.Long(context, "connector");
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Connect(connector)));
+            }
+        );
+        TestRoutes.Add(
+            "POST",
+            "/lifecycle-test-close",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        // Like the last block ground off, also with a rotor's other half attached.
+                        ((MyCubeGrid)MyEntities.GetEntityById(id)).Close();
+                        return new { closed = id };
+                    })
+                );
             }
         );
         TestRoutes.Add(

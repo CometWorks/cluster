@@ -45,11 +45,18 @@ internal static partial class GhostGrids
     /// Registry then names the units it misses in the stop's dirty list.</summary>
     private const long FinalSavesPatienceMs = 120_000;
 
+    /// <summary>SE-2968: how long the final pass holds the final states back for a grid that is in no unit yet.</summary>
+    private const long NewGridsPatienceMs = 30_000;
+
     /// <summary>Any thread (the Closed node's registry loop): true once every unit this node simulated when it closed is
     /// saved with its final state, or the patience ran out. The first call starts the final saves.</summary>
     internal static bool FinalSavesWritten()
     {
-        if (Volatile.Read(ref m_finalPass) == 0 && UnitService.Owned().Count == 0)
+        if (
+            Volatile.Read(ref m_finalPass) == 0
+            && UnitService.Owned().Count == 0
+            && UnitService.NewGrids().Length == 0
+        )
             return true;
         if (Interlocked.CompareExchange(ref m_finalPass, 1, 0) == 0)
         {
@@ -100,11 +107,34 @@ internal static partial class GhostGrids
 
     /// <summary>Game thread: takes the final state of every simulated unit not taken yet and (re)sends what is not kept.
     /// A unit with a save still out waits for the next pass, a second later, and so does every unit while a regroup is
-    /// on its way: its merge or split changes which grids each unit holds (no new one starts once the pass began,
-    /// <see cref="TickLifecycle"/>).</summary>
+    /// on its way: its merge or split changes which grids each unit holds (<see cref="TickLifecycle"/> starts none
+    /// once this began; only this does, for a grid that has no unit yet).</summary>
     private static void FinalPass()
     {
         bool waiting = Volatile.Read(ref m_regrouping) != 0;
+        // SE-2968: a grid pasted or split off since the last unit pass is in no unit, so no save has it. The pass runs
+        // once more and stores its unit and save together, before the grid its blocks came from is saved without them.
+        long[] unplaced = waiting
+            ? []
+            : UnitService.NewGrids().Where(id => LiveGrid(id) != null).ToArray();
+        if (unplaced.Length > 0)
+        {
+            if (WallMs - m_finalsSinceMs < NewGridsPatienceMs)
+            {
+                waiting = true;
+                try
+                {
+                    Regroup(WallMs);
+                }
+                catch (Exception exception)
+                {
+                    // Must not keep the other units from their final save.
+                    Log("final pass: unit pass failed: " + exception);
+                }
+            }
+            else
+                Log("final pass: grids in no unit are not saved: " + string.Join(",", unplaced));
+        }
         bool resuming = false;
         List<long> ended = new();
         foreach ((long unit, long epoch) in UnitService.Owned())
@@ -151,19 +181,13 @@ internal static partial class GhostGrids
                 waiting = true;
                 continue;
             }
-            List<MyCubeGrid> grids = UnitGrids(unit);
-            MyObjectBuilder_CubeGrid[] builders = CaptureUnit(unit, save: true);
+            bool held = LifecycleOn && Held.TryGetValue(unit, out long at) && at == epoch;
+            List<MyCubeGrid> grids = held ? LastGrids(unit) : UnitGrids(unit);
+            MyObjectBuilder_CubeGrid[] builders = CaptureGrids(grids, save: true);
             Saving.TryRemove(unit, out _);
             if (builders.Length == 0)
             {
-                // A missing root alone does not mean the last member was deleted.
-                if (
-                    LifecycleOn
-                    && Held.TryGetValue(unit, out long held)
-                    && held == epoch
-                    && UnitService.GridIdsOf(unit) is { Length: > 0 } ids
-                    && ids.All(id => LiveGrid(id) == null)
-                )
+                if (held && UnitService.GridIdsOf(unit).Length > 0)
                     ended.Add(unit);
                 continue;
             }
@@ -211,6 +235,10 @@ internal static partial class GhostGrids
                 Post(FinalPass);
             });
     }
+
+    /// <summary>Game thread: <see cref="UnitGrids"/>, or what is left of the unit when its root grid is gone.</summary>
+    private static List<MyCubeGrid> LastGrids(long unit) =>
+        UnitRegroupPlanner.LastGrids(UnitGrids(unit), UnitService.GridIdsOf(unit), LiveGrid);
 
     private static void SendFinal(long unit, FinalSave final)
     {

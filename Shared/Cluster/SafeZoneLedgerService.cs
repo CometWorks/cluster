@@ -13,7 +13,8 @@ namespace ClusterPlugin;
 /// SE-2477: every safe zone block on the cluster whose zone is on, so a plugin can cap them per player or faction. A node
 /// sees only the blocks it simulates. Regular nodes report theirs once a second, the World Authority adds the zones the
 /// offline units held when they were unloaded (<see cref="OfflineUnitService.SafeZones"/>) and replicates the merge, the
-/// way the PCU ledger does for block limits.
+/// way the PCU ledger does for block limits. A report and a publish carry only what changed
+/// (<see cref="NodeZones"/>).
 /// <para>
 /// A zone is on while its block has a zone entity (<c>MySafeZoneComponent.SafeZoneEntityId</c>), whether it is still
 /// activating or waits for power. Vanilla removes the zone when the block stops working or runs out of zone chips; such a
@@ -36,15 +37,28 @@ public static class SafeZoneLedgerService
 
     internal const string OfflineOrigin = "offline:partitions";
 
+    /// <summary>The zone settings one report may carry; what is over goes in the next one.</summary>
+    internal const int MaxReportXml = 128 * 1024;
+
+    /// <summary>Room for the rows of every zone and the settings above, escaped.</summary>
+    internal const int MaxReportLength = 2 * 1024 * 1024;
+
+    /// <summary>A burst of zone changes makes one report per this many milliseconds.</summary>
+    private const double MinReportGap = 100;
+
     private static readonly object Sync = new object();
-    private static readonly Dictionary<string, StampedReport> Reports = new(StringComparer.Ordinal);
+
+    /// <summary>What each node has on, and the offline units under <see cref="OfflineOrigin"/>.</summary>
+    private static Dictionary<string, OriginState> m_origins = new(StringComparer.Ordinal);
     private static readonly string Node =
         Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? string.Empty;
 
-    private static Zone[] m_offline = Array.Empty<Zone>();
-    private static Dictionary<string, Zone[]> m_merged = new(StringComparer.Ordinal);
-    private static string m_snapshot;
-    private static double m_nextReport;
+    private static readonly ReportSource Source = new();
+    private static readonly ReportSource OfflineSource = new();
+    private static bool m_known;
+    private static volatile bool m_full = true;
+    private static long m_reportedGeneration;
+    private static double m_lastReport;
 
     /// <summary>A safe zone block whose zone is on: its block id, the block's owner and its builder.</summary>
     public sealed record Zone(
@@ -53,25 +67,136 @@ public static class SafeZoneLedgerService
         [property: JsonPropertyName("b")] long Builder
     );
 
+    /// <summary>
+    /// One origin's zones, from a node to the World Authority and on to every node. It holds what changed since the
+    /// sender's report <see cref="Base"/> (0: everything), so a receiver that missed one notices and asks for a full
+    /// report. <paramref name="Zones"/> null means nothing changed.
+    /// </summary>
     public sealed record NodeZones(string Origin, Zone[] Zones)
     {
+        [JsonInclude]
+        internal long Revision { get; init; }
+
+        [JsonInclude]
+        internal long Base { get; init; }
+
+        /// <summary>Every block with an enabled zone, so the others are gone. A block without settings here or before
+        /// has them in the next report.</summary>
+        [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        internal long[] Blocks { get; init; }
+
+        /// <summary>The settings that are new or changed.</summary>
         [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         internal BlockZoneReplicas.Image[] Copies { get; init; }
     }
 
-    public sealed record Snapshot(NodeZones[] Nodes);
+    public sealed record Snapshot(NodeZones[] Nodes)
+    {
+        /// <summary>The nodes whose next report has to be a full one: the World Authority missed one of theirs.</summary>
+        [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        internal string[] Want { get; init; }
+    }
 
-    private sealed record StampedReport(
-        double Received,
-        Zone[] Zones,
-        BlockZoneReplicas.Image[] Copies = null
-    );
+    /// <summary>The sending end: remembers what the receiver has and makes the next report from the difference.</summary>
+    internal sealed class ReportSource
+    {
+        // A restarted process never continues at a revision of the one before.
+        private long revision = DateTime.UtcNow.Ticks;
+        private Zone[] zones;
+        private readonly Dictionary<long, BlockZoneReplicas.Image> sent = new();
+
+        /// <summary><paramref name="more"/>: settings were left out for the size, so report again soon.</summary>
+        internal NodeZones Next(
+            string origin,
+            Zone[] rows,
+            BlockZoneReplicas.Image[] images,
+            bool full,
+            out bool more
+        )
+        {
+            if (full)
+            {
+                sent.Clear();
+                zones = null;
+            }
+            BlockZoneReplicas.Image[] changed = images
+                .Where(image => !sent.TryGetValue(image.Block, out var had) || had != image)
+                .ToArray();
+            var blocks = images.Select(image => image.Block).ToHashSet();
+            long[] gone = sent.Keys.Where(block => !blocks.Contains(block)).ToArray();
+            more = false;
+            if (
+                changed.Length == 0
+                && gone.Length == 0
+                && zones != null
+                && zones.SequenceEqual(rows)
+            )
+                return new NodeZones(origin, null) { Revision = revision, Base = revision };
+            int size = 0,
+                count = 0;
+            while (
+                count < changed.Length
+                && (count == 0 || size + changed[count].Xml.Length <= MaxReportXml)
+            )
+                size += changed[count++].Xml.Length;
+            more = count < changed.Length;
+            foreach (long block in gone)
+                sent.Remove(block);
+            foreach (var image in changed.Take(count))
+                sent[image.Block] = image;
+            zones = rows;
+            long before = revision++;
+            return new NodeZones(origin, rows)
+            {
+                Revision = revision,
+                Base = full ? 0 : before,
+                Blocks = blocks.ToArray(),
+                Copies = changed.Take(count).ToArray(),
+            };
+        }
+    }
+
+    /// <summary>The receiving end: one origin's zones as its reports built them up.</summary>
+    internal sealed class OriginState
+    {
+        internal double Received;
+        internal Zone[] Zones = Array.Empty<Zone>();
+        internal Dictionary<long, BlockZoneReplicas.Image> Copies = new();
+        private long revision;
+
+        /// <summary>False when a report before this one is missing: only a full one helps.</summary>
+        internal bool Apply(NodeZones report)
+        {
+            if (report.Base != 0 && report.Revision == revision)
+                return true;
+            if (report.Base != 0 && report.Base != revision)
+                return false;
+            var copies = new Dictionary<long, BlockZoneReplicas.Image>();
+            foreach (long block in report.Blocks)
+                if (report.Base != 0 && Copies.TryGetValue(block, out var kept))
+                    copies[block] = kept;
+            foreach (BlockZoneReplicas.Image image in report.Copies)
+                copies[image.Block] = image;
+            Copies = copies;
+            Zones = report.Zones;
+            revision = report.Revision;
+            return true;
+        }
+
+        internal NodeZones Full(string origin) =>
+            new(origin, Zones)
+            {
+                Revision = revision,
+                Blocks = Copies.Keys.ToArray(),
+                Copies = Copies.Values.ToArray(),
+            };
+    }
 
     internal static void Install()
     {
         BlockZoneReplicas.Install();
         GlobalStateChannel.RegisterAuthorityHandler(Subsystem, ReceiveReport);
-        GlobalStateChannel.RegisterReplicaHandler(Subsystem, ApplySnapshot);
+        GlobalStateChannel.RegisterReplicaHandler(Subsystem, ApplyBroadcast);
         GlobalStateChannel.RegisterSnapshot(Subsystem, CurrentSnapshot, ApplySnapshot);
     }
 
@@ -81,31 +206,34 @@ public static class SafeZoneLedgerService
             return;
         if (!ClusterRuntime.IsWorldAuthority)
             BlockZoneReplicas.Update();
-        if (ClusterRuntime.LocalMilliseconds < m_nextReport && !BlockZoneReplicas.Changed)
+        double now = ClusterRuntime.LocalMilliseconds;
+        if (now < m_lastReport + (BlockZoneReplicas.Changed ? MinReportGap : 1000))
             return;
         BlockZoneReplicas.Changed = false;
-        m_nextReport = ClusterRuntime.LocalMilliseconds + 1000;
+        m_lastReport = now;
         if (ClusterRuntime.IsWorldAuthority)
         {
-            // SE-2941: the offline units'.
-            Zone[] offline = OfflineUnitService.SafeZones();
-            lock (Sync)
-            {
-                Reports[Node] = new StampedReport(
-                    ClusterRuntime.LocalMilliseconds,
-                    Array.Empty<Zone>()
-                );
-                m_offline = offline;
-            }
-            PublishMerged();
+            // SE-2941: the offline units'. An offline row can't change, and a failed poll keeps the last rows.
+            PublishOffline(OfflineUnitService.SafeZones());
+            DropExpired(now);
+            return;
         }
-        else
-            GlobalStateChannel.SendRequest(
-                Subsystem,
-                JsonSerializer.Serialize(
-                    new NodeZones(Node, Local()) { Copies = BlockZoneReplicas.Capture() }
-                )
-            );
+        // A new World Authority has none of this node's reports.
+        long generation = ClusterRuntime.AuthorityGeneration;
+        bool full = m_full || generation != m_reportedGeneration;
+        m_full = false;
+        m_reportedGeneration = generation;
+        NodeZones report = Source.Next(
+            Node,
+            Local(),
+            BlockZoneReplicas.Capture(MaxZonesPerReport),
+            full,
+            out bool more
+        );
+        if (!GlobalStateChannel.SendRequest(Subsystem, JsonSerializer.Serialize(report)))
+            m_full = true;
+        else if (more)
+            BlockZoneReplicas.Changed = true;
     }
 
     /// <summary>True once this node has a merge to answer from: always on the World Authority, on a node after its first
@@ -117,7 +245,7 @@ public static class SafeZoneLedgerService
             if (!ClusterRuntime.IsClustered || ClusterRuntime.IsWorldAuthority)
                 return true;
             lock (Sync)
-                return m_snapshot != null;
+                return m_known;
         }
     }
 
@@ -142,11 +270,11 @@ public static class SafeZoneLedgerService
         var seen = new HashSet<long>();
         var zones = new List<(long, long, long)>();
         lock (Sync)
-            foreach ((string origin, Zone[] list) in m_merged)
+            foreach ((string origin, OriginState state) in m_origins)
             {
                 if (string.Equals(origin, Node, StringComparison.Ordinal))
                     continue;
-                foreach (Zone zone in list)
+                foreach (Zone zone in state.Zones)
                     if (seen.Add(zone.Block))
                         zones.Add((zone.Block, zone.Owner, zone.Builder));
             }
@@ -160,94 +288,119 @@ public static class SafeZoneLedgerService
             {
                 node = Node,
                 known = Known,
-                nodes = m_merged
+                nodes = m_origins
                     .OrderBy(entry => entry.Key, StringComparer.Ordinal)
-                    .Select(entry => new { origin = entry.Key, zones = entry.Value })
+                    .Select(entry => new { origin = entry.Key, zones = entry.Value.Zones })
                     .ToArray(),
             };
     }
 
     private static void ReceiveReport(string origin, string payload)
     {
-        NodeZones report = Read(payload);
-        lock (Sync)
-            Reports[origin] = new StampedReport(
-                ClusterRuntime.LocalMilliseconds,
-                report.Zones,
-                report.Copies
-            );
-        PublishMerged();
-    }
-
-    private static void PublishMerged()
-    {
-        string payload;
+        NodeZones report = Read(payload) with { Origin = origin };
         lock (Sync)
         {
-            double now = ClusterRuntime.LocalMilliseconds;
+            bool known = m_origins.TryGetValue(origin, out OriginState state);
+            state ??= new OriginState();
+            if ((!known && report.Base != 0) || !state.Apply(report))
+            {
+                Publish(new Snapshot(Array.Empty<NodeZones>()) { Want = new[] { origin } });
+                return;
+            }
+            state.Received = ClusterRuntime.LocalMilliseconds;
+            m_origins[origin] = state;
+            if (report.Zones != null)
+                Publish(new Snapshot(new[] { report }));
+        }
+    }
+
+    private static void PublishOffline(Zone[] zones)
+    {
+        lock (Sync)
+        {
+            if (!m_origins.TryGetValue(OfflineOrigin, out OriginState state))
+            {
+                if (zones.Length == 0)
+                    return;
+                m_origins[OfflineOrigin] = state = new OriginState { Received = double.MaxValue };
+            }
+            NodeZones report = OfflineSource.Next(
+                OfflineOrigin,
+                zones,
+                Array.Empty<BlockZoneReplicas.Image>(),
+                full: false,
+                out _
+            );
+            if (report.Zones == null)
+                return;
+            report = report with { Base = 0 };
+            state.Apply(report);
+            Publish(new Snapshot(new[] { report }));
+        }
+    }
+
+    private static void DropExpired(double now)
+    {
+        lock (Sync)
             foreach (
-                string stale in Reports
+                string stale in m_origins
                     .Where(entry => now - entry.Value.Received >= ReportExpiryMilliseconds)
                     .Select(entry => entry.Key)
                     .ToArray()
             )
             {
-                Reports.Remove(stale);
+                m_origins.Remove(stale);
                 Console.WriteLine("[ClusterPlugin] safe zone report expired origin=" + stale);
+                Publish(new Snapshot(new[] { new OriginState().Full(stale) }));
             }
-            m_merged = Reports.ToDictionary(
-                entry => entry.Key,
-                entry => entry.Value.Zones,
-                StringComparer.Ordinal
-            );
-            // An offline row can't change, and a failed poll keeps the last rows: never expires
-            if (m_offline.Length != 0)
-                m_merged[OfflineOrigin] = m_offline;
-            payload = JsonSerializer.Serialize(
-                new Snapshot(
-                    m_merged
-                        .OrderBy(entry => entry.Key, StringComparer.Ordinal)
-                        .Select(entry => new NodeZones(entry.Key, entry.Value)
-                        {
-                            Copies = Reports.TryGetValue(entry.Key, out var report)
-                                ? report.Copies
-                                : null,
-                        })
-                        .ToArray()
-                )
-            );
-            if (payload == m_snapshot)
-                return;
-            m_snapshot = payload;
-        }
-        GlobalStateChannel.Publish(Subsystem, payload);
     }
 
-    private static void ApplySnapshot(string payload)
+    /// <summary>Under <see cref="Sync"/>, so the nodes get an origin's reports in the order they were applied here.</summary>
+    private static void Publish(Snapshot snapshot) =>
+        GlobalStateChannel.Publish(Subsystem, JsonSerializer.Serialize(snapshot));
+
+    private static void ApplySnapshot(string payload) => Apply(payload, everything: true);
+
+    private static void ApplyBroadcast(string payload) => Apply(payload, everything: false);
+
+    private static void Apply(string payload, bool everything)
     {
         Snapshot snapshot =
             JsonSerializer.Deserialize<Snapshot>(payload)
             ?? throw new InvalidOperationException("Invalid safe zone snapshot");
-        BlockZoneReplicas.Receive(
-            snapshot
-                .Nodes.Where(n => n.Origin != Node && n.Copies != null)
-                .SelectMany(n => n.Copies)
-        );
+        if (snapshot.Want?.Contains(Node) == true)
+        {
+            m_full = true;
+            BlockZoneReplicas.Changed = true;
+        }
+        bool missed = false;
+        BlockZoneReplicas.Image[] copies;
         lock (Sync)
         {
-            m_merged = snapshot.Nodes.ToDictionary(
-                node => node.Origin,
-                node => node.Zones,
-                StringComparer.Ordinal
-            );
-            m_snapshot = payload;
+            if (everything)
+            {
+                m_origins = new Dictionary<string, OriginState>(StringComparer.Ordinal);
+                m_known = true;
+            }
+            foreach (NodeZones report in snapshot.Nodes)
+            {
+                if (!m_origins.TryGetValue(report.Origin, out OriginState state))
+                    m_origins[report.Origin] = state = new OriginState();
+                missed |= !state.Apply(report);
+            }
+            copies = m_origins
+                .Where(entry => entry.Key != Node)
+                .SelectMany(entry => entry.Value.Copies.Values)
+                .ToArray();
         }
+        BlockZoneReplicas.Receive(copies);
+        if (missed)
+            GlobalStateChannel.RequestResync(Subsystem);
     }
 
     internal static NodeZones Read(string payload)
     {
-        // Active zones now carry their builders in addition to the ledger rows.
-        if (payload == null || payload.Length > 16 * 1024 * 1024)
+        if (payload == null || payload.Length > MaxReportLength)
             throw new InvalidOperationException("Invalid safe zone report");
         NodeZones report =
             JsonSerializer.Deserialize<NodeZones>(payload)
@@ -255,14 +408,19 @@ public static class SafeZoneLedgerService
         if (
             string.IsNullOrEmpty(report.Origin)
             || report.Origin.Length > 128
-            || report.Zones == null
-            || report.Zones.Length > MaxZonesPerReport
-            || report.Zones.Any(zone => zone == null)
-            || report.Copies is { } images
-                && (
-                    images.Length > MaxZonesPerReport
-                    || images.Any(image => image == null || string.IsNullOrEmpty(image.Xml))
-                )
+            || (
+                report.Zones == null
+                    ? report.Base == 0 || report.Base != report.Revision
+                    : report.Zones.Length > MaxZonesPerReport
+                        || report.Zones.Any(zone => zone == null)
+                        || report.Blocks == null
+                        || report.Blocks.Length > MaxZonesPerReport
+                        || report.Copies == null
+                        || report.Copies.Length > report.Blocks.Length
+                        || report.Copies.Any(image =>
+                            image == null || string.IsNullOrEmpty(image.Xml)
+                        )
+            )
         )
             throw new InvalidOperationException("Invalid safe zone report");
         return report;
@@ -271,6 +429,8 @@ public static class SafeZoneLedgerService
     private static string CurrentSnapshot()
     {
         lock (Sync)
-            return m_snapshot ?? JsonSerializer.Serialize(new Snapshot(Array.Empty<NodeZones>()));
+            return JsonSerializer.Serialize(
+                new Snapshot(m_origins.Select(entry => entry.Value.Full(entry.Key)).ToArray())
+            );
     }
 }

@@ -128,8 +128,8 @@ internal static partial class GhostGrids
             )
         )
             return;
-        List<MyCubeGrid> grids = UnitGrids(unit);
-        MyObjectBuilder_CubeGrid[] builders = CaptureUnit(unit, save: true);
+        List<MyCubeGrid> grids = LastGrids(unit);
+        MyObjectBuilder_CubeGrid[] builders = CaptureGrids(grids, save: true);
         byte[] profiles = null;
         bool complete = Preparing.TryRemove(unit, out PrepareState prepare) && prepare.Complete;
         try
