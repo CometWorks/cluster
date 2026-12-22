@@ -24,6 +24,9 @@ internal sealed partial class GatewayRegistry
     /// <summary>How long a join waits for the lost node of a body alone to be replaced before it gives up on the body.</summary>
     internal static TimeSpan CharacterLostNodeHold = TimeSpan.FromSeconds(120);
 
+    /// <summary>SE-2982: how long a join waits for the owner of the body's unit to build it.</summary>
+    private static readonly TimeSpan CharacterBuildWait = TimeSpan.FromSeconds(900);
+
     /// <summary>How long a living body's row holds against a dead report from another node.</summary>
     internal static TimeSpan CharacterDeadOverride = TimeSpan.FromSeconds(5);
 
@@ -795,15 +798,33 @@ internal sealed partial class GatewayRegistry
         )
         && StillAwaited(client, row);
 
-    /// <summary>Under _lock: false once the client has waited <c>character.lostNodeSeconds</c> for the unit's owner at this
-    /// epoch. An owner with no copy of the unit never builds it.</summary>
+    /// <summary>Under _lock: false once the client has waited too long for the unit's owner at this epoch: for one that may
+    /// still be building the unit <c>character.buildWaitSeconds</c> (a node builds hundreds of units after a start, and
+    /// the body can come with this one), for the rest <c>character.lostNodeSeconds</c>: an owner that is gone or found no
+    /// copy of the unit, and the samples of the bodies once the unit is built.</summary>
     private bool StillAwaited(ulong client, UnitRow unit)
     {
         (long, long) awaited = (unit.Unit, unit.Epoch);
         if (!_characterAwaits.TryGetValue(client, out var wait) || wait.Unit != awaited)
             _characterAwaits[client] = wait = (awaited, NowMs);
-        return NowMs - wait.SinceMs < LostNodeHoldMs();
+        if (
+            _unitSimSince.TryGetValue(unit.Unit, out (long Epoch, long SinceMs) built)
+            && built.Epoch == unit.Epoch
+        )
+            return NowMs - Math.Max(wait.SinceMs, built.SinceMs) < LostNodeHoldMs();
+        bool building =
+            !EpochGone(unit.Owner.Node, unit.Owner.Epoch)
+            && _unitNoCopy.GetValueOrDefault(unit.Unit, -1) != unit.Epoch;
+        return NowMs - wait.SinceMs
+            < (
+                building
+                    ? HoldMs("character.buildWaitSeconds", CharacterBuildWait)
+                    : LostNodeHoldMs()
+            );
     }
+
+    // The epoch at which each unit's owner said it has no copy of it (under _lock).
+    private readonly Dictionary<long, long> _unitNoCopy = [];
 
     private readonly Dictionary<ulong, ((long, long) Unit, long SinceMs)> _characterAwaits = [];
 
@@ -1058,9 +1079,11 @@ internal sealed partial class GatewayRegistry
             ?? throw new RegistryBusyException("no serving node to load the unit on");
     }
 
-    private double LostNodeHoldMs() =>
+    private double LostNodeHoldMs() => HoldMs("character.lostNodeSeconds", CharacterLostNodeHold);
+
+    private double HoldMs(string key, TimeSpan fallback) =>
         (
-            HandoverConfig().Values.TryGetValue("character.lostNodeSeconds", out string? held)
+            HandoverConfig().Values.TryGetValue(key, out string? held)
             && double.TryParse(
                 held,
                 System.Globalization.NumberStyles.Float,
@@ -1068,7 +1091,7 @@ internal sealed partial class GatewayRegistry
                 out double seconds
             )
                 ? seconds
-                : CharacterLostNodeHold.TotalSeconds
+                : fallback.TotalSeconds
         ) * 1000;
 
     /// <summary>The node no longer runs at that epoch: missing, Empty, Dead, or registered again under the same name.</summary>

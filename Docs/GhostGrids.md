@@ -467,9 +467,10 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   that save, the unit goes on without the body. A join waits until the unit's owner has built it and every serving node
   has sampled its bodies since. If none has this one, its own save is loaded on the unit's owner. The player stands next
   to the seat it was in, with what it carried when it boarded. A node's sample carries the Registry's time from the last heartbeat answer
-  (`CharactersAsOf`), since heartbeats go on with an old sample while the game thread is busy. After
-  `character.lostNodeSeconds` the join goes to the unit's owner without the save: an owner with no copy of the unit
-  never builds it. A player who is online on
+  (`CharactersAsOf`), since heartbeats go on with an old sample while the game thread is busy. The join
+  waits up to `character.buildWaitSeconds` for an owner that may still be building the unit, and up to
+  `character.lostNodeSeconds` for one that is gone or reports that it found no copy of the unit (`NoCopy`), or for the
+  samples once the unit is built. Then it goes to the unit's owner without the save. A player who is online on
   that node before the unit is built has no body there yet: the node's report of that is not taken for a death.
 - A body alone on a retiring node goes to the drain's receiver as it is on the node (`/cluster/character-send`), also
   when its player is offline: the Registry's save can be `unit.saveSeconds` old. The save goes only when the node
@@ -968,6 +969,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
 | `unit.joinHoldSeconds` | 300 | placement holds a unit with the living body of a joining or reconnecting player aboard at most this long after the body's last report |
+| `character.buildWaitSeconds` | 900 | a join waits at most this long for the owner of the unit its body is aboard to build that unit, and the owner's reports of the player without a body are no death until then |
 | `character.followRetrySeconds` | 15 | a node asks the Gateway again for a body it sent with a flip and still holds after this long (see "Players aboard") |
 | `unit.maxPendingMoves` | 8 | placement's grants in flight to one node, and loads on one node per pass, at most |
 | `unit.spread` | true | send units beyond a player's near range away from an overloaded player's node (SE-2917) |
