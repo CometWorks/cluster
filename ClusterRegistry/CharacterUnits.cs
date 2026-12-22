@@ -497,8 +497,16 @@ internal sealed partial class GatewayRegistry
         }
         if (row.Dead)
         {
-            // A dead player has no body to fork: its last node if it serves, else anywhere.
+            // A dead player has no body to fork: its last node if it serves, else anywhere. SE-2967: a hot spare only
+            // when no other node serves. No unit comes to a spare for a respawn (placement runs over the serving
+            // nodes), and each rotation restarts the retired slot as the spare under the name the row holds.
             route = RoutableNode(client, row.Node);
+            if (
+                route != null
+                && IsSpare(row.Node)
+                && _state.Nodes.Keys.Any(node => !IsSpare(node) && RoutableNode(0, node) != null)
+            )
+                route = null;
             return true;
         }
         if (row.Transit)
@@ -732,6 +740,11 @@ internal sealed partial class GatewayRegistry
         );
     }
 
+    /// <summary>SE-2967: a hot spare. Unit placement runs over the serving nodes (<c>DirectGateway.ServedNodes</c>): it
+    /// brings no unit to a spare and sees no player there.</summary>
+    private bool IsSpare(string node) =>
+        _state.Nodes.TryGetValue(node, out NodeRegistration? registration) && registration.Spare;
+
     /// <summary>SE-2943: the region of a client for the load of its body: where it connects, else its home region.
     /// Set by the Gateway; null leaves the region out.</summary>
     internal Func<ulong, string?>? ClientRegion { get; set; }
@@ -739,21 +752,25 @@ internal sealed partial class GatewayRegistry
     /// <summary>Where a join loads the offline unit its body is aboard, or its saved body alone: the node it was on,
     /// else a serving node in the client's region (SE-2943: a body alone of a lost node loaded on whichever node had the
     /// fewest units, so a player of one region could wake up in another), else any serving node; the fewest units
-    /// first. SE-2943: never a retiring node; a body of one loads on its drain's receiver when that one serves.</summary>
+    /// first. SE-2943: never a retiring node; a body of one loads on its drain's receiver when that one serves.
+    /// SE-2967: a hot spare only when no other node can take the load: placement loads nothing else around a player
+    /// on a spare.</summary>
     private string CharacterLoadNode(string preferred, ulong client)
     {
-        bool Loadable(string node) =>
+        bool Loadable(string node, bool spare = false) =>
             LiveUnitNode(node) != null
             && RoutableNode(0, node) != null
-            && !_state.Scale.Retiring.Contains(node);
+            && !_state.Scale.Retiring.Contains(node)
+            && (spare || !IsSpare(node));
         if (Loadable(preferred))
             return preferred;
         if (PreferredDrainReceiver(preferred) is { } receiver && Loadable(receiver))
             return receiver;
         string? region = ClientRegion?.Invoke(client);
         return _state
-                .Nodes.Values.Where(x => Loadable(x.Node))
-                .OrderBy(x => region != null && UnitNodeRegion(x.Node) == region ? 0 : 1)
+                .Nodes.Values.Where(x => Loadable(x.Node, spare: true))
+                .OrderBy(x => x.Spare ? 1 : 0)
+                .ThenBy(x => region != null && UnitNodeRegion(x.Node) == region ? 0 : 1)
                 .ThenBy(x => _state.Units.Values.Count(u => u.Owner.Node == x.Node))
                 .ThenBy(x => x.Node, StringComparer.Ordinal)
                 .Select(x => x.Node)
