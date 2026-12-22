@@ -27,23 +27,30 @@ internal static class UnitRestPlacement
     /// <summary>Two units at rest whose boxes are within the join gap: <see cref="Mover"/> goes to
     /// <see cref="Keeper"/>'s node.</summary>
     /// <see cref="Meet"/>: a pair of <see cref="MeetPairs"/>, which rests on nothing.
-    /// <see cref="Course"/>: a pair of <see cref="UnitContactCourse.Pairs"/> (SE-3026), with its closing speed in m/s,
-    /// the horizon it was found with, the seconds until the spheres touch (infinite when they do not close in) and
-    /// the seconds a takeover ordered now may need.
+    /// <see cref="Course"/>: a pair of <see cref="UnitContactCourse.Pairs"/> (SE-3026).
     internal readonly record struct Pair(
         Body Mover,
         Body Keeper,
         double Gap,
         bool Meet = false,
-        (double Closing, double Seconds, double Contact, double Takeover)? Course = null
+        Approach? Course = null
     )
     {
         internal bool Split => Mover.Node != Keeper.Node;
-
-        /// <summary>SE-3029: the spheres touch before a takeover ordered now is over, so the mover would start on
-        /// the keeper's node inside the keeper. Such a pair waits until the units have passed or stopped.</summary>
-        internal bool Late => Course is { } course && course.Contact < course.Takeover;
     }
+
+    /// <summary>SE-3026: how a pair on a contact course comes together: its closing speed in m/s, the horizon it was
+    /// found with, the seconds until the units touch (0 when they may touch already, infinite when they never do)
+    /// and the seconds a takeover ordered now may need. <see cref="Late"/> (SE-3029): the units touch before that
+    /// takeover is over and fast enough to break, so the mover would start on the keeper's node inside the keeper.
+    /// Such a pair waits until the units have passed or stopped.</summary>
+    internal readonly record struct Approach(
+        double Closing,
+        double Seconds,
+        double Contact,
+        double Takeover,
+        bool Late
+    );
 
     /// <summary>The gap between two boxes [minX, minY, minZ, maxX, maxY, maxZ]; 0 when they touch or overlap. The same
     /// as the node's <c>UnitRegroupPlanner.BoxGap</c>, which ClusterRegistry does not compile.</summary>
@@ -212,13 +219,15 @@ internal static class UnitRestPlacement
     )
     {
         string why =
-            pair.Course is var (closing, seconds, contact, takeover)
+            pair.Course is var (closing, seconds, contact, takeover, _)
                 ? $"on a contact course with unit {pair.Keeper.Unit} on {pair.Keeper.Node} (gap {pair.Gap:F0} m, "
                     + $"closing {closing:F0} m/s, horizon {seconds:0.#} s"
                     + (
-                        double.IsFinite(contact)
-                            ? $", contact in {contact:F1} s, takeover within {takeover:F1} s)"
-                            : ")"
+                        !double.IsFinite(contact) ? ")"
+                        : contact <= 0
+                            ? ", may touch already: the node holds the takeover while blocks touch)"
+                        : $", contact in {contact:F1} s, takeover within {takeover:F1} s"
+                            + (contact < takeover ? ", slow enough to bump)" : ")")
                     )
             : pair.Meet
                 ? $"its player meets the player aboard unit {pair.Keeper.Unit} on {pair.Keeper.Node} ({pair.Gap:F0} m)"

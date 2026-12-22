@@ -14,14 +14,16 @@ internal static class UnitContactCourse
 {
     /// <summary>A unit for the contact rule: its sphere [x, y, z, r], whether it moves (at the rest speed or faster),
     /// its velocity [x, y, z] in m/s (zero at rest, null while it moves and its heading is not known yet), its
-    /// node's region and how many seconds old its place may be.</summary>
+    /// node's region, how many seconds old its place may be and its reported speed in m/s. Its body holds its
+    /// boxes: each grid's while it rests, their union while it moves, none when the owner sent none.</summary>
     internal readonly record struct Craft(
         UnitRestPlacement.Body Body,
         double[] Sphere,
         double[]? Velocity,
         bool Moving,
         string Region,
-        double Age = 0
+        double Age = 0,
+        double Speed = 0
     );
 
     /// <summary>The direction a unit moves in, from its place at the last pass (<paramref name="seen"/>, with the
@@ -36,11 +38,39 @@ internal static class UnitContactCourse
         return moved < 0.01 ? last.Heading : [step[0] / moved, step[1] / moved, step[2] / moved];
     }
 
+    /// <summary>Seconds until box <paramref name="b"/>, moving at (vx, vy, vz) m/s as box <paramref name="a"/> sees
+    /// it, touches <paramref name="a"/> on a straight course: 0 when they overlap now, infinite when it never does.
+    /// Boxes are [minX, minY, minZ, maxX, maxY, maxZ] along the world's axes.</summary>
+    internal static double BoxContact(double[] a, double[] b, double vx, double vy, double vz)
+    {
+        double enter = 0,
+            exit = double.PositiveInfinity;
+        for (int axis = 0; axis < 3; axis++)
+        {
+            double v =
+                axis == 0 ? vx
+                : axis == 1 ? vy
+                : vz;
+            // They overlap along this axis while b has moved between lo and hi.
+            double lo = a[axis] - b[axis + 3],
+                hi = a[axis + 3] - b[axis];
+            if (v == 0)
+            {
+                if (lo > 0 || hi < 0)
+                    return double.PositiveInfinity;
+                continue;
+            }
+            enter = Math.Max(enter, Math.Min(lo / v, hi / v));
+            exit = Math.Min(exit, Math.Max(lo / v, hi / v));
+        }
+        return enter <= exit ? enter : double.PositiveInfinity;
+    }
+
     /// <summary>
     /// Whether <paramref name="a"/> and <paramref name="b"/> are on a contact course, with the gap between their
-    /// spheres and their closing speed (negative when they part). One of them has to move, and a moving one needs a
-    /// heading: a unit seen for the first time is judged a pass later, since nothing says whether it flies at the
-    /// other one. Within
+    /// spheres, their closing speed (negative when they part) and the seconds until they touch. One of them has to
+    /// move. A unit seen for the first time has no heading yet and counts as flying straight at the other one at its
+    /// reported speed, the most it can close in at. Within
     /// <paramref name="meters"/> they are, whatever their headings. Farther apart they are when the gap is at most the
     /// closing speed times <paramref name="seconds"/> and the spheres come within <paramref name="meters"/> at the
     /// closest point of approach, so a ship flying past at a distance is left alone. A pilot can still turn in: the
@@ -48,8 +78,12 @@ internal static class UnitContactCourse
     /// closest approach (t * t * steer / 2), so a ship that can reach the other one that way is a pair as early as
     /// one flying straight at it. The closing speed counts up to <paramref name="top"/>, twice the world's top
     /// speed, which bounds the distance a wrong report can pair units at.
+    ///
+    /// The seconds until they touch come from the best shape the owners report: the boxes on straight courses
+    /// (<see cref="BoxContact"/>, 0 when two overlap now). Without boxes it is the spheres' gap over the closing
+    /// speed, and 0 when the spheres overlap, since a sphere says nothing about what is inside it.
     /// </summary>
-    internal static (double Gap, double Closing)? Course(
+    internal static (double Gap, double Closing, double Contact)? Course(
         Craft a,
         Craft b,
         double meters,
@@ -58,7 +92,7 @@ internal static class UnitContactCourse
         double top = double.MaxValue
     )
     {
-        if (!a.Moving && !b.Moving || a.Velocity == null || b.Velocity == null)
+        if (!a.Moving && !b.Moving)
             return null;
         double x = b.Sphere[0] - a.Sphere[0],
             y = b.Sphere[1] - a.Sphere[1],
@@ -66,14 +100,29 @@ internal static class UnitContactCourse
         double reach = a.Sphere[3] + b.Sphere[3];
         double distance = Math.Sqrt(x * x + y * y + z * z);
         double gap = distance - reach;
+        double aim = distance > 0 ? 1 / distance : 0;
+        double[] va = a.Velocity ?? [x * aim * a.Speed, y * aim * a.Speed, z * aim * a.Speed],
+            vb = b.Velocity ?? [-x * aim * b.Speed, -y * aim * b.Speed, -z * aim * b.Speed];
         // The velocity of b as a sees it.
-        double vx = b.Velocity[0] - a.Velocity[0],
-            vy = b.Velocity[1] - a.Velocity[1],
-            vz = b.Velocity[2] - a.Velocity[2];
+        double vx = vb[0] - va[0],
+            vy = vb[1] - va[1],
+            vz = vb[2] - va[2];
         double approach = -(x * vx + y * vy + z * vz);
-        double closing = Math.Min(distance > 0 ? approach / distance : 0, top);
+        double closing = Math.Min(approach * aim, top);
+        double Contact()
+        {
+            if (a.Body.GridBoxes.Length == 0 || b.Body.GridBoxes.Length == 0)
+                return gap <= 0 ? 0
+                    : closing > 0 ? gap / closing
+                    : double.PositiveInfinity;
+            double contact = double.PositiveInfinity;
+            foreach (double[] boxA in a.Body.GridBoxes)
+            foreach (double[] boxB in b.Body.GridBoxes)
+                contact = Math.Min(contact, BoxContact(boxA, boxB, vx, vy, vz));
+            return contact;
+        }
         if (gap <= meters)
-            return (Math.Max(0, gap), closing);
+            return (Math.Max(0, gap), closing, Contact());
         if (closing <= 0 || gap > closing * seconds)
             return null;
         double time = approach / (vx * vx + vy * vy + vz * vz);
@@ -82,23 +131,28 @@ internal static class UnitContactCourse
             nz = z + vz * time;
         double turn = Math.Min(time, seconds);
         return Math.Sqrt(nx * nx + ny * ny + nz * nz) - reach <= meters + steer * turn * turn / 2
-            ? (gap, closing)
+            ? (gap, closing, Contact())
             : null;
     }
 
     /// <summary>Every pair of <paramref name="crafts"/> of one region on a contact course, on one node or two, the
     /// soonest contact first. The keeper is the one of the rest rule (<see cref="UnitRestPlacement.Keeps"/>): the
-    /// static one, else the bigger one, else the lower id. Each pair carries the seconds until its spheres touch at
-    /// the closing speed and the seconds a takeover ordered now may need: <paramref name="takeover"/> plus the age
-    /// of the older place, since the units have come that much closer than their places say
-    /// (<see cref="UnitRestPlacement.Pair.Late"/>).</summary>
+    /// static one, else the bigger one, else the lower id.
+    ///
+    /// A pair is late (<see cref="UnitRestPlacement.Approach.Late"/>, SE-3029) when its boxes show that it touches
+    /// before a takeover ordered now can be over, <paramref name="takeover"/> seconds plus the age of the older
+    /// place (the units have come that much closer than their places say), and it closes in at
+    /// <paramref name="wait"/> m/s or faster. Slower than that a takeover that comes late is an ordinary bump, and
+    /// a ship creeping at a pad inside a station's sphere has to get there. Boxes that overlap now are not late
+    /// either: only the node can tell whether the blocks inside them touch.</summary>
     internal static List<UnitRestPlacement.Pair> Pairs(
         IReadOnlyList<Craft> crafts,
         double meters,
         double seconds,
         double steer = 0,
         double top = double.MaxValue,
-        double takeover = 0
+        double takeover = 0,
+        double wait = 0
     )
     {
         // ponytail: every moving unit is compared with every loaded unit. A sweep along X, like
@@ -112,20 +166,22 @@ internal static class UnitContactCourse
             // Two moving units meet twice in this loop: the lower index takes the pair.
             if (i == j || b.Moving && j < i || a.Region != b.Region)
                 continue;
-            if (Course(a, b, meters, seconds, steer, top) is not var (gap, closing))
+            if (Course(a, b, meters, seconds, steer, top) is not var (gap, closing, contact))
                 continue;
             (Craft keeper, Craft mover) = UnitRestPlacement.Keeps(a.Body, b.Body) ? (a, b) : (b, a);
+            double within = takeover + Math.Max(a.Age, b.Age);
             pairs.Add(
                 (
                     new UnitRestPlacement.Pair(
                         mover.Body,
                         keeper.Body,
                         gap,
-                        Course: (
+                        Course: new(
                             closing,
                             seconds,
-                            closing > 0 ? Math.Max(0, gap) / closing : double.PositiveInfinity,
-                            takeover + Math.Max(a.Age, b.Age)
+                            contact,
+                            within,
+                            closing >= wait && contact > 0 && contact < within
                         )
                     ),
                     gap <= meters ? 0 : gap / closing

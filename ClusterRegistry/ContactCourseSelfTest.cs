@@ -29,29 +29,38 @@ internal static partial class SelfTest
             double size = 0,
             string region = "eu",
             bool heading = true,
-            double age = 0
+            double age = 0,
+            double radius = 10,
+            double box = 0
         )
         {
-            bool moving = Math.Sqrt(vx * vx + vy * vy) >= 0.5;
+            double speed = Math.Sqrt(vx * vx + vy * vy);
+            bool moving = speed >= 0.5;
             return new(
                 new(
                     unit,
                     node,
                     [],
                     size > 0
-                        ?
-                        [
-                            [0, 0, 0, size, size, size],
-                        ]
+                            ?
+                            [
+                                [0, 0, 0, size, size, size],
+                            ]
+                        : box > 0
+                            ?
+                            [
+                                [x - box, y - box, -box, x + box, y + box, box],
+                            ]
                         : [],
                     !moving,
                     isStatic
                 ),
-                [x, y, 0, 10],
+                [x, y, 0, radius],
                 moving && !heading ? null : [vx, vy, 0],
                 moving,
                 region,
-                age
+                age,
+                speed
             );
         }
         static string Moves(params UnitContactCourse.Craft[] crafts) =>
@@ -111,9 +120,10 @@ internal static partial class SelfTest
             "two regions: no pair"
         );
         Check(
-            Moves(Craft(1, "one", 0), Craft(2, "two", 300, vx: -90, heading: false)) == ""
-                && Moves(Craft(1, "one", 0), Craft(2, "two", 60, vx: -90, heading: false)) == "",
-            "without a heading a moving ship is no pair, far or near"
+            Moves(Craft(1, "one", 0), Craft(2, "two", 300, vx: -90, heading: false)) == "2>1"
+                && Moves(Craft(1, "one", 0), Craft(2, "two", 300, vx: 90, heading: false)) == "2>1"
+                && Moves(Craft(1, "one", 0), Craft(2, "two", 600, vx: -90, heading: false)) == "",
+            "without a heading a moving ship counts as flying straight at the other unit at its speed"
         );
         Check(
             Moves(Craft(1, "one", 0, size: 10), Craft(2, "two", 300, vx: -90, size: 20)) == "1>2",
@@ -168,25 +178,73 @@ internal static partial class SelfTest
             "the closing speed counts up to twice the world's top speed"
         );
         // A takeover may take 2.5 s, and the places are as old as they say. A pair that touches sooner is late: at
-        // 30 m/s 40 m apart (1.3 s), or 100 m apart (3.3 s) with a place 1.5 s old. Spheres that overlap and still
-        // close in are late, and a ship flying away never is.
-        bool Late(double x, double vx, double age = 0) =>
-            UnitContactCourse
-                .Pairs(
-                    [Craft(1, "one", 0), Craft(2, "two", x, vx: vx, age: age)],
-                    50,
-                    6,
-                    takeover: 2.5
-                )
-                .Single()
-                .Late;
+        // 30 m/s 40 m apart (1.3 s), or 100 m apart (3.3 s) with a place 1.5 s old. Under 15 m/s nothing is late,
+        // and a ship flying away never is.
+        bool Late(params UnitContactCourse.Craft[] crafts) =>
+            UnitContactCourse.Pairs(crafts, 50, 6, takeover: 2.5, wait: 15).Single().Course
+                is { Late: true };
+        bool LateAt(double x, double vx, double age = 0) =>
+            Late(Craft(1, "one", 0), Craft(2, "two", x, vx: vx, age: age));
         Check(
-            Late(60, -30) && !Late(120, -30) && Late(120, -30, age: 1.5),
+            LateAt(60, -30) && !LateAt(120, -30) && LateAt(120, -30, age: 1.5),
             "a pair that touches before the takeover is over is late, counted from the older place"
         );
         Check(
-            Late(15, -2) && !Late(15, 2) && !Late(60, 30),
-            "overlapping spheres that close in are late, a ship flying away is not"
+            LateAt(50, -16) && !LateAt(50, -14) && !LateAt(60, 30),
+            "a pair closing in under 15 m/s is not late, nor is a ship flying away"
+        );
+        // Spheres that overlap say nothing about what is inside them: the boxes do. A station 600 m across with
+        // a box of 60 m, and a ship with a box of 12 m, 40 m from the station's box.
+        UnitContactCourse.Craft Hub(double box = 30) => Craft(1, "one", 0, radius: 300, box: box);
+        UnitContactCourse.Craft Lander(
+            double x,
+            double y = 0,
+            double vx = 0,
+            bool heading = true
+        ) => Craft(2, "two", x, y, vx: vx, box: 6, heading: heading);
+        Check(
+            Late(Hub(), Lander(76, vx: -30)) && Late(Hub(), Lander(76, vx: -30, heading: false)),
+            "inside the station's sphere a ship 40 m from its box at 30 m/s is late, with or without a heading"
+        );
+        Check(
+            !Late(Hub(), Lander(76, vx: -2))
+                && !Late(Hub(), Lander(136, vx: -2, heading: false))
+                && Moves(Hub(), Lander(136, vx: -2, heading: false)) == "2>1",
+            "a ship creeping at 2 m/s toward a pad 100 m away inside the station's sphere is a pair and not late"
+        );
+        Check(
+            !Late(Hub(), Lander(30, vx: -30)),
+            "boxes that overlap already are not late: only the node knows whether blocks touch"
+        );
+        Check(
+            !Late(Hub(), Lander(76, 100, vx: -30)),
+            "a ship that flies past the station's box inside its sphere is not late"
+        );
+        Check(!Late(Hub(0), Lander(76, vx: -30)), "without boxes overlapping spheres are not late");
+        Check(
+            UnitContactCourse.BoxContact([0, 0, 0, 10, 10, 10], [50, 2, 2, 60, 8, 8], -20, 0, 0)
+                == 2
+                && UnitContactCourse.BoxContact([0, 0, 0, 10, 10, 10], [5, 5, 5, 6, 6, 6], 3, 0, 0)
+                    == 0
+                && double.IsPositiveInfinity(
+                    UnitContactCourse.BoxContact(
+                        [0, 0, 0, 10, 10, 10],
+                        [50, 20, 2, 60, 28, 8],
+                        -20,
+                        0,
+                        0
+                    )
+                )
+                && double.IsPositiveInfinity(
+                    UnitContactCourse.BoxContact(
+                        [0, 0, 0, 10, 10, 10],
+                        [50, 2, 2, 60, 8, 8],
+                        20,
+                        0,
+                        0
+                    )
+                ),
+            "two boxes touch after their gap over their speed, at once when they overlap, never when they miss or part"
         );
         UnitRestPlacement.Pair course = UnitContactCourse
             .Pairs([Craft(1, "one", 0), Craft(2, "two", 300, vx: -90)], 50, 6, takeover: 2.5)
@@ -245,11 +303,19 @@ internal static partial class SelfTest
             rushStation = 9991,
             rushShip = 9992,
             crewStation = 9993,
-            crewShip = 9994;
+            crewShip = 9994,
+            creepStation = 9995,
+            creepShip = 9996,
+            restStation = 9997,
+            restShip = 9998,
+            jumpStation = 9931,
+            jumpShip = 9932;
         const ulong host = 9941,
             guest = 9942,
             keeper = 9993,
-            pilot = 9994;
+            pilot = 9994,
+            dweller = 9997,
+            sleeper = 9998;
         UnitPlace Station(double x) => new(x, 0, 0, 50, false, AtRest: true, Static: true);
         var places = new Dictionary<long, (string Node, UnitPlace Place)>
         {
@@ -260,6 +326,7 @@ internal static partial class SelfTest
             [pinnedStation] = ("one", Station(20000)),
             [busyStation] = ("one", Station(30000)),
             [heldStation] = ("one", Station(40000)),
+            [jumpStation] = ("one", Station(50000)),
             [lateShip] = ("two", new UnitPlace(30700, 0, 0, 10, true, AtRest: true)),
         };
         void Fly(double x, double speed = 90)
@@ -268,6 +335,8 @@ internal static partial class SelfTest
             places[fastShip] = ("two", Ship(10000 + x, speed) with { Fast = true });
             places[pinnedShip] = ("two", Ship(20000 + x, speed));
             places[freeShip] = ("two", Ship(40000 + x, speed));
+            // One teleport reads as hundreds or thousands of m/s for a sample: 5.7 s from the station at that speed.
+            places[jumpShip] = ("two", Ship(53000 + x, 600));
         }
         static UnitPlace Ship(double x, double speed) =>
             new(x, 0, 0, 10, true, Speed: speed, AtRest: speed < 0.5);
@@ -390,13 +459,8 @@ internal static partial class SelfTest
         registry.SetHandoverConfig(
             new Dictionary<string, string?> { ["unit.contactSeconds"] = null }
         );
+        // The rule saw no ship while it was off, so none has a heading: each counts as flying straight at its station.
         Fly(500);
-        Pass();
-        Check(
-            !log.ToString().Contains("granted"),
-            "a ship seen for the first time has no heading and waits a pass:\n" + log
-        );
-        Fly(410);
         Pass();
         long grant = registry.UnitOwner(ship)!.Grant?.Epoch ?? 0;
         Check(
@@ -404,12 +468,16 @@ internal static partial class SelfTest
                 && log.ToString()
                     .Contains(
                         $"unit {ship} granted to one at {grant}: on a contact course with unit {station} on one "
-                            + "(gap 350 m, closing 90 m/s, horizon 7 s, contact in 3.9 s, takeover within 3."
+                            + "(gap 440 m, closing 90 m/s, horizon 7 s, contact in 4.9 s, takeover within 3."
                     ),
-            "the ship flying at the station is granted to the station's node 350 m out:\n" + log
+            "the ship flying at the station is granted to the station's node 440 m out:\n" + log
         );
         Check(!Granted(station) && !Granted(pad), "the station and the pad stay:\n" + log);
         Check(!Granted(fastShip) && !Granted(fastStation), "a fast ship is left alone:\n" + log);
+        Check(
+            !Granted(jumpShip) && !Granted(jumpStation),
+            "a ship whose speed reads 600 m/s, a teleport's sample, is left alone:\n" + log
+        );
         Check(
             !Granted(pinnedShip) && !Granted(pinnedStation),
             "a pinned ship stays, and the station does not come to it:\n" + log
@@ -463,31 +531,69 @@ internal static partial class SelfTest
         );
 
         // SE-3029: a takeover that ends with the units inside each other tears both apart. Two ships of "two" come
-        // at two stations of "one" at 30 m/s and are first judged 40 m out, 1.3 s before they touch. The nearest
-        // player's rule wants the first ship on "one" (a player stands on its station) and the players' meeting
-        // the second one (both are manned): no rule orders either until the ships have passed.
+        // at two stations of "one" at 30 m/s and are first judged 40 m from the stations' boxes, 1.3 s before they
+        // touch. The nearest player's rule wants the first ship on "one" (a player stands on its station) and the
+        // players' meeting the second one (both are manned): no rule orders either until the ships have passed.
         reports = Reports(0);
-        places[rushStation] = ("one", Station(60000));
-        places[rushShip] = ("two", Ship(60250, 30));
-        places[crewStation] = ("one", Station(70000));
-        places[crewShip] = ("two", Ship(70250, 30));
-        foreach (long unit in new[] { rushStation, rushShip, crewStation, crewShip })
+        static double[] Cube(double x, double half) =>
+            [x - half, -half, -half, x + half, half, half];
+        UnitPlace Base(double x) => Station(x) with { Box = Cube(x, 30) };
+        static UnitPlace Lighter(double x, double speed) =>
+            Ship(x, speed) with
+            {
+                Box = Cube(x, 6),
+            };
+        places[rushStation] = ("one", Base(60000));
+        places[rushShip] = ("two", Lighter(60400, 0));
+        places[crewStation] = ("one", Base(70000));
+        places[crewShip] = ("two", Lighter(70400, 0));
+        // A station 600 m across with a box 100 m wide. A ship of "two" seen for the first time creeps at 2 m/s
+        // toward a pad inside the station's sphere, 5 m from the station's box: it joins at once, though it touches
+        // before the takeover is over. And a manned ship parked inside the sphere of a manned station still joins
+        // by the players' meeting.
+        UnitPlace Wide(double x) =>
+            new(x, 0, 0, 300, true, AtRest: true, Static: true) { Box = Cube(x, 50) };
+        places[creepStation] = ("one", Wide(80000));
+        places[restStation] = ("one", Wide(90000));
+        foreach (
+            long unit in new[]
+            {
+                rushStation,
+                rushShip,
+                crewStation,
+                crewShip,
+                creepStation,
+                restStation,
+            }
+        )
             registry.CreateUnit(unit, places[unit].Node);
         void Rush(double x, double hostAt)
         {
-            places[rushShip] = ("two", Ship(60000 + x, 30));
-            places[crewShip] = ("two", Ship(70000 + x, 30));
+            places[rushShip] = ("two", Lighter(60000 + x, 30));
+            places[crewShip] = ("two", Lighter(70000 + x, 30));
             bodies =
             [
                 (host, "one", hostAt, 0),
                 (guest, "two", 400, 0),
                 (keeper, "one", 70000, crewStation),
                 (pilot, "two", 70000 + x, crewShip),
+                (dweller, "one", 90000, restStation),
+                .. registry.UnitOwner(restShip) != null
+                    ? new[] { (sleeper, "two", 90200.0, restShip) }
+                    : [],
             ];
         }
-        Rush(250, 0);
+        Rush(400, 0);
         Pass();
-        Rush(100, 60000);
+        Check(
+            !Granted(rushShip) && !Granted(crewShip),
+            "400 m out at 30 m/s the ships are beyond the horizon:\n" + log
+        );
+        places[creepShip] = ("two", Lighter(80061, 2));
+        places[restShip] = ("two", Lighter(90200, 0));
+        registry.CreateUnit(creepShip, "two");
+        registry.CreateUnit(restShip, "two");
+        Rush(76, 60000);
         Pass();
         Check(
             !Granted(rushShip)
@@ -501,9 +607,23 @@ internal static partial class SelfTest
             log.ToString()
                 .Contains(
                     $"unit {rushShip} not granted to one: on a contact course with unit {rushStation} "
-                        + "(gap 40 m, closing 30 m/s), contact in 1.3 s is sooner than a takeover within 3."
+                        + "(gap 16 m, closing 30 m/s), contact in 1.3 s is sooner than a takeover within 3."
                 ),
             "the log names the pair that waits, its time to contact and the takeover's:\n" + log
+        );
+        Check(
+            Granted(
+                creepShip,
+                $"on a contact course with unit {creepStation} on one (gap 0 m, closing 2 m/s, "
+            )
+                && Granted(creepShip, "contact in 2.5 s")
+                && Granted(creepShip, "slow enough to bump"),
+            "a ship creeping toward a pad inside a station's sphere joins in its first pass:\n"
+                + log
+        );
+        Check(
+            Granted(restShip, $"its player meets the player aboard unit {restStation} on one"),
+            "the players' meeting still joins units at rest inside overlapping spheres:\n" + log
         );
         Rush(-100, 60000);
         Pass();

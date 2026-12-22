@@ -661,7 +661,7 @@ internal sealed partial class DirectGateway
     private readonly Dictionary<(long, long), (long Mover, DateTime OnCourse)> _unitContacts = [];
 
     /// <summary>SE-3029: the units no rule grants to the given node in this pass: a unit of that node is on a contact
-    /// course with it and they touch before a takeover would be over (<see cref="UnitRestPlacement.Pair.Late"/>).
+    /// course with it and they touch before a takeover would be over (<see cref="UnitRestPlacement.Approach.Late"/>).
     /// Kept from pass to pass so the log names a pair once.</summary>
     private HashSet<(long Unit, string Node)> _unitLate = [];
 
@@ -686,10 +686,12 @@ internal sealed partial class DirectGateway
     /// The owner measures a place once a second, its heartbeat carries it once a second and this pass runs once a
     /// second, so the grant comes up to 3 s after the crossing, 1.5 s on average. From the grant to the unit running
     /// on the new node took 0.8 to 2.3 s in the test flights of SE-3026 and SE-3029;
-    /// <c>unit.contactTakeoverSeconds</c> (2.5 s) is what a takeover may take. A pair that touches sooner than that,
-    /// counted from places as old as they may be, is not ordered at all (SE-3029): the takeover would end with the
-    /// units inside each other. The first pass that sees a pair sees it up to 2 s inside the horizon and needs up to
-    /// 4.5 s to contact, which is why the horizon is 7 s.
+    /// <c>unit.contactTakeoverSeconds</c> (2.5 s) is what a takeover may take. A pair whose boxes touch sooner than
+    /// that, counted from places as old as they may be, and that closes in at <c>unit.contactWaitMps</c> (15 m/s) or
+    /// faster is not ordered at all (SE-3029): the takeover would end with the units inside each other. A slower
+    /// pair and one whose boxes overlap already are ordered; the node holds a takeover while blocks touch. The first
+    /// pass that sees a pair sees it up to 2 s inside the horizon and needs up to 4.5 s to contact, which is why the
+    /// horizon is 7 s.
     ///
     /// No unit goes back and forth. A unit this rule moved stays with that partner while their course lasts, so a
     /// ship between two stations of two nodes moves once. The other rules grant neither unit of such a pair away until
@@ -713,6 +715,7 @@ internal sealed partial class DirectGateway
             return [];
         }
         double restMps = HandoverSetting("unit.restSpeedCms", 50) / 100;
+        double fastMps = HandoverSetting("unit.fastMps", 500);
         var crafts = new List<UnitContactCourse.Craft>();
         var headings = new Dictionary<long, (double[] At, double[]? Heading)>();
         foreach (UnitRow row in rows)
@@ -729,7 +732,9 @@ internal sealed partial class DirectGateway
                 at
             );
             headings[row.Unit] = (at, heading);
-            if (place.Fast)
+            // The owner measures the speed from positions, so one teleport (a jump drive, a respawn) reads as
+            // thousands of m/s for a sample: such a unit is left out like a fast one.
+            if (place.Fast || place.Speed >= fastMps)
                 continue;
             bool moving = place.Speed >= restMps;
             crafts.Add(
@@ -752,7 +757,8 @@ internal sealed partial class DirectGateway
                     moving,
                     RegionOfNode(row.Owner.Node),
                     // The owner measured the place up to 1 s before the heartbeat that carried it.
-                    registry.UnitPlaceAge(row.Unit) + 1
+                    registry.UnitPlaceAge(row.Unit) + 1,
+                    place.Speed
                 )
             );
         }
@@ -765,19 +771,24 @@ internal sealed partial class DirectGateway
             seconds,
             HandoverSetting("unit.contactSteerMps2", 10),
             topSpeed > 0 ? 2 * topSpeed : double.MaxValue,
-            HandoverSetting("unit.contactTakeoverSeconds", 2.5)
+            HandoverSetting("unit.contactTakeoverSeconds", 2.5),
+            HandoverSetting("unit.contactWaitMps", 15)
         );
-        // SE-3029: a takeover that ends while the two units are inside each other tears both apart. A pair that
-        // touches sooner than a takeover may take is not ordered, by this rule or another one, until the units
-        // have passed or stopped; passing through each other as ghosts harms neither.
+        // SE-3029: a takeover that ends while the two units are inside each other tears both apart. A fast pair
+        // whose boxes touch sooner than a takeover may take is not ordered, by this rule or another one, until the
+        // units have passed or stopped; passing through each other as ghosts harms neither.
         HashSet<(long Unit, string Node)> late = [];
-        foreach (UnitRestPlacement.Pair pair in courses.Where(pair => pair.Split && pair.Late))
+        foreach (
+            UnitRestPlacement.Pair pair in courses.Where(pair =>
+                pair.Split && pair.Course is { Late: true }
+            )
+        )
         {
             late.Add((pair.Mover.Unit, pair.Keeper.Node));
             late.Add((pair.Keeper.Unit, pair.Mover.Node));
             if (
                 !_unitLate.Contains((pair.Mover.Unit, pair.Keeper.Node))
-                && pair.Course is var (closing, _, contact, takeover)
+                && pair.Course is var (closing, _, contact, takeover, _)
             )
                 Console.WriteLine(
                     $"Unit placement: unit {pair.Mover.Unit} not granted to {pair.Keeper.Node}: on a contact course "
