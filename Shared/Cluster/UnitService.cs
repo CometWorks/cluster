@@ -241,6 +241,19 @@ internal static class UnitService
                 .ToList();
     }
 
+    /// <summary>Any thread: the units this node parks whose parked state is not saved yet: the Registry's newest save of
+    /// them is an older one.</summary>
+    internal static List<long> UnsavedParks()
+    {
+        lock (Lock)
+            return States
+                .Values.Where(state =>
+                    state.Role == UnitNodeState.Parked && !GhostGrids.ParkedSaved(state.Unit)
+                )
+                .Select(state => state.Unit)
+                .ToList();
+    }
+
     /// <summary>Any thread (SE-2945): how many grids this node counts in <paramref name="unit"/>.</summary>
     internal static int GridCountOf(long unit) => UnitGridIds.Count(pair => pair.Value == unit);
 
