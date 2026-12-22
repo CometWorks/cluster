@@ -500,6 +500,26 @@ foreach (
         Show(rootGone) == "created [11] changed [] ended [10] 11:11,12",
         Show(rootGone)
     );
+    // SE-2968: the root goes and the unit parks, or its node closes, before the next pass: the save holds the rest.
+    string Last(string[] throughRoot, params string[] live) =>
+        string.Join(
+            ",",
+            UnitRegroupPlanner.LastGrids(
+                throughRoot.ToList(),
+                [10, 11, 12],
+                id => live.FirstOrDefault(grid => grid == "g" + id)
+            )
+        );
+    Check(
+        "park: a unit with its root is saved through it",
+        Last(["g10", "g11"], "g11") == "g10,g11"
+    );
+    Check(
+        "park: with the root gone the remaining grids are saved",
+        Last([], "g11", "g12") == "g11,g12",
+        Last([], "g11", "g12")
+    );
+    Check("park: with every grid gone there is nothing to save", Last([]) == "");
     var lastGone = Plan([], [], 10);
     Check(
         "last grid gone: the unit ends",

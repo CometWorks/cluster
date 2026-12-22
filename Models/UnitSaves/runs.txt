@@ -11,6 +11,7 @@ LatePark.cfg         UnitSaves.tla violates:NoAckedLoss              ci
 FinalEndTRUE.cfg FinalEnd.tla pass ci
 FinalEndFALSE.cfg FinalEnd.tla violates:StopCompletes ci
 FinalEndRootGone.cfg FinalEnd.tla violates:StopCompletes ci
+FinalEndNewGrid.cfg FinalEnd.tla violates:SplitKept ci
 CarrierSave.cfg CarrierSave.tla pass ci
 PeriodicOnly.cfg CarrierSave.tla violates:Covered ci
 LostRetry.cfg CarrierSave.tla violates:Covered ci
