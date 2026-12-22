@@ -388,6 +388,24 @@ The cluster services see units (SE-2941):
   | a voxel, a safe zone, a grid no unit has yet, anything else | Unowned | 0 |
   | not on the node | Absent | 0 |
 
+  The frozen mark (SE-2996). Plugins that store, remove, move or put to sleep a grid first read the
+  `CometWorks.Cluster.IsFrozen` slot of the AppDomain, a `Func<long, bool>` by grid id (Hangar, the Performance
+  plugin's forced sleep and terrain wake, Octahedron's bridge moves). It answers true for every grid the node does
+  not act on (`UnitService.Frozen`, `UnitNodeState.Acts`): a ghost or shadow of a unit another node simulates, a
+  unit stopped or parked here, and a unit granted to another node, from the grant until the flip ends or the grant
+  is given back. It answers false for a grid of a unit simulated here with no grant, a new grid no unit has yet and
+  an id that is no grid on the node. So a Hangar store of a ship the player only sees a copy of is refused ("moving
+  between servers"), where it used to close the copy and leave the unit online on its owner: a duplicate. The
+  answer costs two lock-free map reads and, for a unit's grid, one map read under the unit lock. Ghosts and shadows
+  have their physics disabled, so nothing else changes for forced sleep and terrain wake on the showing node.
+  `LocateEntity` differs in one case: a granted unit is still Local until it stops at T.
+
+  A client's delete of such a grid (`MyCubeGrid.OnGridClosedRequest`) is dropped on the node
+  (`MyReplicationServerPatch`, `deletesRefused` in `GET /cluster/unit-flips`), for the same reason: it closed the
+  copy and the grid came back. The delete is not sent on to the owner; the player repeats it once the unit is on
+  the player's node. The flip scenario's `clean` case reads the mark and `LocateEntity` on both nodes before the
+  grant, under it and after the flip.
+
   A character outside a seat and a loose entity exist on one node only. A ghost or shadow is built from grids with
   empty seats (`GhostGrids.EmptySeats`), no node builds a body or a floating object for a unit it doesn't start, and
   a player on another node is only a name in the player list (`RemotePlayerMirrorService`), with no entity. So the
@@ -1031,7 +1049,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
 | `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken, query) with their role changes and wall times |
 | `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
-| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes, and the client requests refused on stopped units (`stoppedRequests`); `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
+| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes, and the client requests refused on stopped units (`stoppedRequests`) and the deletes dropped on grids the node doesn't act on (`deletesRefused`); `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
 | `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant |
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |

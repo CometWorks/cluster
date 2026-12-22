@@ -690,8 +690,27 @@ def case_plugin_save(bench, case: Case) -> None:
     )
 
 
+def acts(bench, name: str, grid: int) -> tuple:
+    """SE-2996: what a plugin on ``name`` is told about the grid: (the frozen mark, LocateEntity's residence)."""
+    views = node(bench, name, f"/plugin-views?entity={grid}")
+    return views.get("frozen"), (views.get("placement") or {}).get("residence")
+
+
 def case_clean(bench, case: Case) -> None:
+    told = {"owned": acts(bench, N1, case.grid)}
     grant = case.grant()
+    told["granted"] = acts(bench, N1, case.grid)
+    told["shadow"] = acts(bench, N2, case.grid)
+    case.check(
+        "SE-2996: a plugin may act on the unit its node simulates (not frozen, Local)",
+        told["owned"] == (False, "Local"),
+        json.dumps(told),
+    )
+    case.check(
+        "SE-2996: a unit granted away is frozen on its owner; its shadow is frozen and not Local on the target",
+        told["granted"][0] is True and told["shadow"][0] is True and told["shadow"][1] != "Local",
+        json.dumps(told),
+    )
     before = last_runs(bench, N1, case.grid)
     case.flip()
     case.owner_is(N2)
@@ -712,6 +731,12 @@ def case_clean(bench, case: Case) -> None:
         "clean: node-1 drops its final state",
     )
     case.check("one announcement", flips(bench, N1)["attempts"] >= 1)
+    told = {"ghost": acts(bench, N1, case.grid), "owner": acts(bench, N2, case.grid)}
+    case.check(
+        "SE-2996: after the flip the old owner's ghost is frozen and not Local; the new owner may act",
+        told["ghost"][0] is True and told["ghost"][1] != "Local" and told["owner"] == (False, "Local"),
+        json.dumps(told),
+    )
     case.finish(N2, before, "the state before the announcement")
 
 

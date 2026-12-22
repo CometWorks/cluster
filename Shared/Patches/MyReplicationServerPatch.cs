@@ -14,6 +14,12 @@ namespace Shared.Patches;
 /// is not reported as a cheater. A remote control use request passes: <see cref="MyRemoteControlPatch"/> answers it
 /// with the game's own refusal, so the client's take ends at once.
 /// <para>
+/// SE-2996: a client's delete (<c>MyCubeGrid.OnGridClosedRequest</c>) of a grid this node does not act on
+/// (<see cref="UnitService.Frozen"/>: a ghost or shadow of another node's unit, a unit stopped, parked or granted
+/// away) is dropped too. It closed the copy here while the unit stayed online on its owner, and the grid came back.
+/// The player deletes it again once the unit is on the player's node.
+/// </para>
+/// <para>
 /// The request's target is walked up to its root replicable, so a block, its state groups and a body seated in the
 /// grid count as the grid. An event with no target object (a static event, like an inventory transfer or a change of
 /// a grid's ownership) is not seen here; <see cref="MyTurretControllerPatch"/> refuses the one that takes a turret.
@@ -43,7 +49,10 @@ public static class MyReplicationServerPatch
         EndpointId source
     )
     {
-        if (!GhostGrids.AnyStopped)
+        bool delete =
+            site.MethodInfo?.Name == "OnGridClosedRequest"
+            && site.MethodInfo.DeclaringType == typeof(MyCubeGrid);
+        if (!GhostGrids.AnyStopped && !delete)
             return true;
         IMyReplicable current = sendAs as IMyReplicable ?? (sendAs as IMyStateGroup)?.Owner;
         if (current == null)
@@ -51,6 +60,13 @@ public static class MyReplicationServerPatch
         while (current.GetParent() != null)
             current = current.GetParent();
         long root = (current as IMyEntityReplicable)?.EntityId ?? 0;
+        // SE-2996: a delete of a grid this node only shows would close the copy and leave the unit on its owner.
+        if (delete && UnitService.Frozen(root))
+        {
+            data.Return();
+            GhostGrids.DeleteRefused(root, source.Value);
+            return false;
+        }
         if (
             !GhostGrids.StoppedHere(root)
             || site.MethodInfo?.DeclaringType == typeof(MyRemoteControl)

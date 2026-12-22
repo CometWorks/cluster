@@ -646,11 +646,12 @@ public static class ClusterRuntime
         // Coordinate-system ids are per-process in vanilla and every node loads the same base world,
         // so without this every node issues the same first id and a handover crashes the client (T-0046).
         CoordinateSystemIdPatch.IsClustered = () => IsClustered;
-        // SE-2946: nothing freezes a grid for a handover any more. The slot stays, always false, for plugins built
-        // before SE-2946 that read it (the Octahedron plugin's BridgeMoves).
+        // SE-2996: the mark plugins read before they store, remove, move or put to sleep a grid (Hangar, the
+        // Performance plugin's forced sleep and terrain wake, Octahedron's BridgeMoves). True for a grid this node only
+        // shows or holds a final state of, and for one a flip is about to take.
         AppDomain.CurrentDomain.SetData(
             "CometWorks.Cluster.IsFrozen",
-            (Func<long, bool>)(_ => false)
+            (Func<long, bool>)UnitService.Frozen
         );
         ReplicationTypeTablePatch.Enabled = true;
         MyMultiplayerServerBaseSeams.ClusterAdjustUpdateTime = vanilla =>
