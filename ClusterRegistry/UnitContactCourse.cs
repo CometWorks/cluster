@@ -5,7 +5,8 @@ namespace ClusterRegistry;
 /// dock, grind or weld. Placement brings two units on a contact course onto one node before they touch
 /// (Docs/GhostGrids.md, "Placement"). Two units are on a contact course when at least one of them moves and either
 /// the gap between their bounding spheres is within the contact range, or they close in, reach each other within the
-/// horizon at their closing speed and pass within the contact range at their closest approach.
+/// horizon at their closing speed and pass within the contact range at their closest approach, or near enough to
+/// it for a pilot to turn in.
 /// The owners report a unit's sphere and speed once a second, without a heading. Placement takes the heading from the
 /// unit's last two places (<see cref="Heading"/>), which changes no report.
 /// </summary>
@@ -39,13 +40,19 @@ internal static class UnitContactCourse
     /// spheres and their closing speed (negative when they part, 0 without a heading). One of them has to move. Within
     /// <paramref name="meters"/> they are, whatever their headings. Farther apart they are when the gap is at most the
     /// closing speed times <paramref name="seconds"/> and the spheres come within <paramref name="meters"/> at the
-    /// closest point of approach, so a ship flying past at a distance is left alone.
+    /// closest point of approach, so a ship flying past at a distance is left alone. A pilot can still turn in: the
+    /// miss distance may be larger by what a sideways acceleration of <paramref name="steer"/> m/s2 covers until the
+    /// closest approach (t * t * steer / 2), so a ship that can reach the other one that way is a pair as early as
+    /// one flying straight at it. The closing speed counts up to <paramref name="top"/>, twice the world's top
+    /// speed, which bounds the distance a wrong report can pair units at.
     /// </summary>
     internal static (double Gap, double Closing)? Course(
         Craft a,
         Craft b,
         double meters,
-        double seconds
+        double seconds,
+        double steer = 0,
+        double top = double.MaxValue
     )
     {
         if (!a.Moving && !b.Moving)
@@ -62,7 +69,7 @@ internal static class UnitContactCourse
             vy = known ? b.Velocity![1] - a.Velocity![1] : 0,
             vz = known ? b.Velocity![2] - a.Velocity![2] : 0;
         double approach = -(x * vx + y * vy + z * vz);
-        double closing = distance > 0 ? approach / distance : 0;
+        double closing = Math.Min(distance > 0 ? approach / distance : 0, top);
         if (gap <= meters)
             return (Math.Max(0, gap), closing);
         if (!known || closing <= 0 || gap > closing * seconds)
@@ -71,7 +78,10 @@ internal static class UnitContactCourse
         double nx = x + vx * time,
             ny = y + vy * time,
             nz = z + vz * time;
-        return Math.Sqrt(nx * nx + ny * ny + nz * nz) - reach <= meters ? (gap, closing) : null;
+        double turn = Math.Min(time, seconds);
+        return Math.Sqrt(nx * nx + ny * ny + nz * nz) - reach <= meters + steer * turn * turn / 2
+            ? (gap, closing)
+            : null;
     }
 
     /// <summary>Every pair of <paramref name="crafts"/> of one region on a contact course, on one node or two, the
@@ -80,7 +90,9 @@ internal static class UnitContactCourse
     internal static List<UnitRestPlacement.Pair> Pairs(
         IReadOnlyList<Craft> crafts,
         double meters,
-        double seconds
+        double seconds,
+        double steer = 0,
+        double top = double.MaxValue
     )
     {
         // ponytail: every moving unit is compared with every loaded unit. A sweep along X, like
@@ -94,7 +106,7 @@ internal static class UnitContactCourse
             // Two moving units meet twice in this loop: the lower index takes the pair.
             if (i == j || b.Moving && j < i || a.Region != b.Region)
                 continue;
-            if (Course(a, b, meters, seconds) is not var (gap, closing))
+            if (Course(a, b, meters, seconds, steer, top) is not var (gap, closing))
                 continue;
             (Craft keeper, Craft mover) = UnitRestPlacement.Keeps(a.Body, b.Body) ? (a, b) : (b, a);
             pairs.Add(

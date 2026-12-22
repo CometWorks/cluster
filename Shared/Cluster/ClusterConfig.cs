@@ -637,6 +637,7 @@ public static class ClusterConfig
         "import.thawEnsureGroups",
         "import.thawEnsureSpace",
         "import.warmup",
+        // The Registry reads this one for the contact course of two units (SE-3026); the nodes skip it.
         "lookahead.maxSpeed",
         "offline.graceSeconds",
         "offline.leadSeconds",

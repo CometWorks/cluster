@@ -765,37 +765,59 @@ fast, are a pair when at least one of them moves (its owner reports `unit.restSp
 
 - the gap between their spheres is at most `unit.contactMeters` (50 m), whatever their headings, or
 - they close in, the gap is at most their closing speed times `unit.contactSeconds` (6 s, 0 turns the rule off), and
-  their spheres come within `unit.contactMeters` at the closest point of approach.
+  on straight courses their spheres come within `unit.contactMeters` plus the steering margin at the closest point
+  of approach.
 
-The closing speed is the relative velocity along the line between the two centers. The owners report a speed and no
-heading, so placement takes a unit's heading from its last two reported places and scales it with the reported
-speed, which changes no report. A unit seen for the first time has no heading for one pass and pairs inside the
-contact range only. A ship flying past stays where it is when its closest approach is beyond the contact range. Two
-parked units are never a pair here, with or without players aboard: the rest rule, the players' meeting and the
-nearest-player rule place those.
+The closing speed is the pair's own: the relative velocity along the line between the two centers, with no speed
+assumed for the world. The owners report a speed and no heading, so placement takes a unit's heading from its last
+two reported places and scales it with the reported speed, which changes no report. A unit seen for the first time
+has no heading for one pass and pairs inside the contact range only. The closing speed counts up to twice the
+world's top speed where the deployment sets `lookahead.maxSpeed` (360 for a world with Relative Top Speed at
+360 m/s), so a wrong speed report cannot pair units farther apart than two ships at top speed. Without the key the
+nodes' fast limit bounds it (about 1,000 m/s for each unit, SE-2899; no ship of a 360 m/s world ever gets there).
+
+The steering margin is for a pilot who turns toward the other unit inside the horizon. It is what a sideways
+acceleration of `unit.contactSteerMps2` (10 m/s2) covers until the closest approach: 5 m times the square of the
+seconds left, so 180 m at 6 s, 45 m at 3 s and 5 m at 1 s. A ship that can reach the other unit by steering that
+hard is a pair as early as one flying straight at it. A harder turn shows in the heading one or two reports later,
+and the pair then has less than the horizon. A ship flying past stays where it is when it misses by more than the
+margin, 230 m six seconds out; 0 counts straight courses only. Two parked units are never a pair here, with or
+without players aboard: the rest rule, the players' meeting and the nearest-player rule place those.
 
 | Closing speed | The pair forms at a gap of |
 |---|---|
 | under 8.3 m/s | 50 m |
 | 10 m/s | 60 m |
 | 20 m/s (two ships at 10 m/s head-on) | 120 m |
-| 50 m/s | 300 m |
 | 100 m/s | 600 m |
 | 200 m/s | 1,200 m |
-| 258.6 m/s (one ship at the live world's speed cap) | 1,552 m |
-| 517.2 m/s (two ships at that cap, head-on) | 3,103 m |
+| 360 m/s (a ship at a top speed of 360 m/s flying at a station) | 2,160 m |
+| 600 m/s | 3,600 m |
+| 720 m/s (two ships at that top speed, head-on) | 4,320 m |
 
 The mover is granted to the keeper's node and the units are not merged. The keeper is chosen as for a resting pair.
 A moving unit reports no grid boxes, so its union box counts as its volume.
 
 The horizon covers the time from the units crossing that gap to the mover running on the keeper's node. The owner
-measures a unit's place once a second, its heartbeat carries the place once a second and placement runs once a
-second, so the grant comes up to 3 s after the crossing, 1.5 s on average. From the grant to the unit running on the
-new node took 0.8 to 2.1 s in the test flights of SE-3026. The worst case is 5.1 s, which the 4 s of the near-field
-benchmark did not cover, so the default is 6 s. Two ships head-on at the speed cap are 3.1 km apart at the
-horizon and close 2.6 km in the worst 5.1 s. A unit that the node counts as fast (SE-2899, about 1,000 m/s) is left
-out. A ship that starts from rest inside the contact range and reaches its target sooner than those seconds is still
-a ghost to it on contact.
+measures the place of every unit it simulates once a second, its heartbeat carries the places once a second and
+placement runs once a second, so the grant comes up to 3 s after the crossing, 1.5 s on average. Placement has both
+places however far apart the units are: `unit.wakeMeters` only decides whether a unit is loaded, and an offline
+unit ahead of a ship loads on the pilot's node, with the ship. From the grant to the unit running on the new node
+took 0.8 to 2.1 s in the test flights of SE-3026, at 50 to 90 m/s. The worst case is 5.1 s, which the 4 s of the
+near-field benchmark did not cover, so the default is 6 s.
+
+The budget is time, so the margin is the same at every speed: 0.9 s in the worst case, 3 s on average. Two ships
+head-on at 360 m/s each are 4,320 m apart at the horizon, close 3,672 m in the worst 5.1 s and are on one node 648 m
+before their spheres touch (2,160 m on average). The rule comes late, and the units touch as ghosts, when
+
+- the flip takes more than 3 s after a grant that came as late as it can; flips at more than 90 m/s have not been
+  timed yet,
+- a heartbeat is late, a decision on the mover was made in the last 2 s, or the keeper's node already has
+  `unit.maxPendingMoves` grants in flight,
+- the ship still accelerates at its target: the gap is sized by its present closing speed. From rest at a steady
+  acceleration a pair formed after 1 s has 2.6 s left, after 3 s 3.7 s and after 6 s 4.4 s,
+- the pilot turns in harder than the steering margin allows for, or
+- the ship starts inside the contact range and reaches its target sooner than those seconds.
 
 How it orders with the other rules:
 
@@ -805,8 +827,10 @@ How it orders with the other rules:
   ships passing through each other are worse than a slow node.
 - Grants are paced as for every rule (`unit.maxPendingMoves` in flight per node). The 10 s between two decisions on
   a unit are 2 s for this rule: 10 s is longer than the horizon.
-- A pinned or summoned unit never moves for a contact course. A unit that is free still comes to it, but a station
-  does not come to a pinned ship.
+- A pinned or summoned unit never moves for a contact course, and a station does not come to a pinned ship. A free
+  unit still comes to a summoned unit and to the lobby unit. A unit an administrator pinned
+  (`POST /registry/units/pin`) takes no partner at all, so a test can keep a target on another node than the ship
+  flying at it. A ship summoned for a respawn stays where it is until its summons ends (`unit.summonSeconds`).
 - The pair waits while a grant, unload or probe of either unit is under way, while the keeper's node retires, while
   either node is cut off in a link-loss window and while a client aboard the mover still loads the world.
 - Only inside a region. Units of two regions on a contact course stay ghosts to each other, and the region tier
@@ -815,7 +839,7 @@ How it orders with the other rules:
   moves once, to the station on another node it reaches first, and the other station stays a ghost to it.
 - No other rule grants a unit of such a pair away until `unit.contactQuietSeconds` (40 s) after their course ended.
   The nearest-player rule and spread wait; a drain, a pin and a new contact course still move the unit, and an idle
-  unit still unloads. A fly-by inside the contact range therefore moves a unit once. The Gateway keeps these pairs
+  unit still unloads. A fly-by inside the steering margin therefore moves a unit once. The Gateway keeps these pairs
   in memory, so after its restart the other rules are free at once.
 
 An offline unit keeps its boxes and rest flags from its parked save (`Box`, `GridBoxes`, `AtRest`, `Static` on the
@@ -1228,7 +1252,9 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.restSpeedCms` | 50 | a grid moving slower than this (cm/s, and nearly no spin) counts as at rest |
 | `unit.playersMeetMeters` | 50 | two units of different nodes of one region, each with a living player aboard and neither fast, come onto one node when their spheres are this near; 0: off (see "Placement") |
 | `unit.contactSeconds` | 6 | the contact course's horizon: two units of different nodes of one region come onto one node when they close in and the gap between their spheres is at most their closing speed times this; 0: the rule is off (Registry, see "Placement") |
-| `unit.contactMeters` | 50 | the contact range: such a pair forms at this gap whatever its closing speed, and a closest approach beyond it is no contact course (Registry) |
+| `unit.contactMeters` | 50 | the contact range: such a pair forms at this gap whatever its closing speed, and a closest approach beyond it plus the steering margin is no contact course (Registry) |
+| `unit.contactSteerMps2` | 10 | the steering margin of a contact course: a ship that could reach the other unit with this sideways acceleration (m/s2) before its closest approach is on one; 0: straight courses only (Registry) |
+| `lookahead.maxSpeed` | unset | the world's top speed in m/s (360 with Relative Top Speed at 360 m/s): the closing speed of a contact course counts up to twice this; unset: no bound but the nodes' fast limit (Registry; the nodes skip the key) |
 | `unit.contactQuietSeconds` | 40 | no other rule grants a unit of such a pair away until this long after their course ended (Registry) |
 | `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
 | `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |

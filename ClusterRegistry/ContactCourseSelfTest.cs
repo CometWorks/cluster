@@ -62,8 +62,8 @@ internal static partial class SelfTest
             );
 
         // Head-on, each at half the closing speed: a pair once the gap is the closing speed times the horizon, at
-        // least the contact range. 517 m/s is two ships at the world's speed cap.
-        foreach (double closing in new[] { 5.0, 20, 100, 200, 517 })
+        // least the contact range. 720 m/s is two ships at a top speed of 360 m/s.
+        foreach (double closing in new[] { 5.0, 20, 100, 200, 600, 720 })
         {
             double at = Math.Max(50, closing * 6);
             string Gap(double gap) =>
@@ -124,6 +124,47 @@ internal static partial class SelfTest
                     .Count == 1,
             "a pair on one node is a pair with nothing to move"
         );
+        // A pilot can turn in: with 10 m/s2 a ship passing 110 m away is a pair 6 s before its closest approach
+        // (50 m + 180 m), and no longer 2 s before it (50 m + 20 m). At 360 m/s one passing 150 m away is a pair
+        // 5.6 s before its closest approach (50 m + 154 m), one passing 300 m away is none.
+        string Passing(double x, double miss, double speed = 100) =>
+            string.Join(
+                " ",
+                UnitContactCourse
+                    .Pairs(
+                        [Craft(1, "one", 0), Craft(2, "two", x, miss + 20, vx: -speed)],
+                        50,
+                        6,
+                        steer: 10
+                    )
+                    .Select(pair => $"{pair.Mover.Unit}>{pair.Keeper.Unit}")
+            );
+        Check(
+            Passing(590, 110) == "2>1" && Passing(200, 110) == "",
+            "a ship passing within a pilot's reach is a pair at the horizon, and none once it is too late to turn in"
+        );
+        Check(
+            Passing(2000, 150, 360) == "2>1" && Passing(2000, 300, 360) == "",
+            "at 360 m/s a ship passing 150 m away is a pair, one passing 300 m away is none"
+        );
+        // The closing speed counts up to twice the world's top speed: at 100 m/s two units reported 500 m/s
+        // head-on are a pair 1,200 m apart, no farther.
+        string Capped(double gap) =>
+            string.Join(
+                " ",
+                UnitContactCourse
+                    .Pairs(
+                        [Craft(1, "one", 0, vx: 250), Craft(2, "two", gap + 20, vx: -250)],
+                        50,
+                        6,
+                        top: 200
+                    )
+                    .Select(pair => $"{pair.Mover.Unit}>{pair.Keeper.Unit}")
+            );
+        Check(
+            Capped(1199) == "2>1" && Capped(1201) == "",
+            "the closing speed counts up to twice the world's top speed"
+        );
         UnitRestPlacement.Pair course = UnitContactCourse
             .Pairs([Craft(1, "one", 0), Craft(2, "two", 300, vx: -90)], 50, 6)
             .Single();
@@ -155,7 +196,7 @@ internal static partial class SelfTest
             "the heading comes from two places, and a place read twice keeps it"
         );
 
-        // Through placement. Four stations of "one", 10 km apart, each with a ship of "two" flying at it at 90 m/s.
+        // Through placement. Five stations of "one", 10 km apart, each with a ship of "two" flying at it at 90 m/s.
         using var bed = new UnitBed();
         GatewayRegistry registry = bed.Registry;
         bed.Pass(TimeSpan.FromSeconds(10));
@@ -174,7 +215,9 @@ internal static partial class SelfTest
             pinnedStation = 9961,
             pinnedShip = 9962,
             busyStation = 9971,
-            lateShip = 9972;
+            lateShip = 9972,
+            heldStation = 9981,
+            freeShip = 9982;
         const ulong host = 9941,
             guest = 9942;
         UnitPlace Station(double x) => new(x, 0, 0, 50, false, AtRest: true, Static: true);
@@ -186,6 +229,7 @@ internal static partial class SelfTest
             [fastStation] = ("one", Station(10000)),
             [pinnedStation] = ("one", Station(20000)),
             [busyStation] = ("one", Station(30000)),
+            [heldStation] = ("one", Station(40000)),
             [lateShip] = ("two", new UnitPlace(30700, 0, 0, 10, true, AtRest: true)),
         };
         void Fly(double x, double speed = 90)
@@ -193,6 +237,7 @@ internal static partial class SelfTest
             places[ship] = (places.GetValueOrDefault(ship).Node ?? "two", Ship(x, speed));
             places[fastShip] = ("two", Ship(10000 + x, speed) with { Fast = true });
             places[pinnedShip] = ("two", Ship(20000 + x, speed));
+            places[freeShip] = ("two", Ship(40000 + x, speed));
         }
         static UnitPlace Ship(double x, double speed) =>
             new(x, 0, 0, 10, true, Speed: speed, AtRest: speed < 0.5);
@@ -249,6 +294,7 @@ internal static partial class SelfTest
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
         typeof(DirectGateway).GetField("_registry", flags)!.SetValue(gateway, registry);
         gateway.PinUnit(pinnedShip, "two");
+        gateway.PinUnit(heldStation, "one");
         Type served = typeof(DirectGateway).GetNestedType("ServedNode", BindingFlags.NonPublic)!;
         Type pairType = typeof(ValueTuple<,>).MakeGenericType(served, typeof(PartitionReport));
         string[] nodes = ["one", "two"];
@@ -333,6 +379,10 @@ internal static partial class SelfTest
         Check(
             !Granted(pinnedShip) && !Granted(pinnedStation),
             "a pinned ship stays, and the station does not come to it:\n" + log
+        );
+        Check(
+            !Granted(freeShip) && !Granted(heldStation),
+            "no ship comes to a station an administrator pinned:\n" + log
         );
 
         // The flip, then the ship creeps between the station and the pad of "two", inside the contact range of both.

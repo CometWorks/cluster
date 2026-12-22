@@ -663,8 +663,12 @@ internal sealed partial class DirectGateway
     /// SE-3026: the pairs of loaded units on a contact course (<see cref="UnitContactCourse"/>) whose two nodes differ,
     /// the soonest contact first, for <see cref="PlaceRestPairs"/> to grant the mover to the keeper's node. The units
     /// are not merged. <c>unit.contactSeconds</c> is the horizon (6 s; 0 turns the rule off), <c>unit.contactMeters</c>
-    /// the contact range (50 m). A unit moves when its owner reports <c>unit.restSpeedCms</c> or more; a fast unit
-    /// (SE-2899) is left out, and a pinned or summoned unit never moves for a course, though a mover still comes to it.
+    /// the contact range (50 m), <c>unit.contactSteerMps2</c> the sideways acceleration a pilot may turn in with
+    /// (10 m/s2). The closing speed is the pair's own and counts up to twice <c>lookahead.maxSpeed</c>, the world's top
+    /// speed, where a deployment sets it. A unit moves when its owner reports <c>unit.restSpeedCms</c> or more; a
+    /// fast unit (SE-2899) is left out. A pinned or summoned unit never moves for a course. A mover still comes to a
+    /// summoned unit and to the lobby unit, but not to one an administrator pinned (<see cref="PinUnit"/>): a test
+    /// keeps a target on another node than the ship flying at it that way.
     ///
     /// The horizon covers the time from the units crossing its distance to the mover running on the keeper's node.
     /// The owner measures a place once a second, its heartbeat carries it once a second and this pass runs once a
@@ -734,10 +738,14 @@ internal sealed partial class DirectGateway
             );
         }
         _unitHeadings = headings;
+        // The world's top speed, where the deployment sets it (360 with Relative Top Speed at 360 m/s).
+        double topSpeed = HandoverSetting("lookahead.maxSpeed", 0);
         List<UnitRestPlacement.Pair> courses = UnitContactCourse.Pairs(
             crafts,
             HandoverSetting("unit.contactMeters", 50),
-            seconds
+            seconds,
+            HandoverSetting("unit.contactSteerMps2", 10),
+            topSpeed > 0 ? 2 * topSpeed : double.MaxValue
         );
         foreach (UnitRestPlacement.Pair pair in courses)
         {
@@ -762,6 +770,7 @@ internal sealed partial class DirectGateway
             .. courses.Where(pair =>
                 pair.Split
                 && !pinned(pair.Mover.Unit)
+                && !_unitPins.ContainsKey(pair.Keeper.Unit)
                 && !(
                     staysWith.TryGetValue(pair.Mover.Unit, out long partner)
                     && partner != pair.Keeper.Unit
