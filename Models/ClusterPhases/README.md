@@ -70,7 +70,7 @@ Where the documents and the code differ, the model follows the code (the SE-2946
 | §3.1: "Down: Gateway may exit" | The Gateway stays up after Down until its host stops it, and still writes (`FlushState` checkpoints while Down) |
 | §5.3: a recovery start bumps generations on first load and reconciles save manifests from every joining node's disk | A plain recovery start changes nothing but `Startup`. A managed one (`CLUSTER_START_RECOVERY`) fences every node and leaves the unit rows: their owners are lost now, and `ReconcileUnits` gives each unit to a live node, which loads its save |
 | §8.1: nodes are saved in place, then terminated; no drain | A stop closes every node (`BeginShutdown`). Each takes the final state of every unit it simulates, closes its grids, saves it (`FinalPass`) and reports Empty. The unit rows stay the node's |
-| §8.2: the marker is omitted or carries `dirty` | Always written, with the dirty list and the unit manifest. `IsWarmShutdown` also checks at the start that every unit's save is still the one the manifest names (`UnitsMatchManifest`) |
+| §8.2: the marker is omitted or carries `dirty` | Always written, with the dirty list and the unit manifest. `IsWarmShutdown` also checks at the start that every unit's save is still the one the manifest names (`UnitsMatchManifest`); a named unit that ended since is skipped (SE-3005) |
 | §8.3: emergency stop saves best effort for 30 s, then kills | `ShutdownCluster(emergency)` sets the force-drain deadline to now, waits for `ShutdownReady` up to the request's timeout and completes with `allowDirty` |
 | §9.5: "a Gateway restart is a client-only event"; split-brain "impossible by construction" | Holds for the unit rows and saves, which are commit points (`PersistOwnership`, `CommitUnitSave`). Everything else is written every 60 s (`PersistInterval`), so a killed Gateway returns up to a minute behind its nodes in stops, lease expiry and Empty reports |
 | §9.5: nodes re-register after a Gateway restart with their partitions and generations, and the Registry reconciles claims | No rejoin. A node keeps heartbeating with its epoch, and the Registry trusts its own rows. A node whose row has another epoch, or is Dead, discards everything and exits |
@@ -178,6 +178,13 @@ its save was destroyed.
 - SE-2409 (PR 330): after a swap the Gateway announces the links again, the thaw does not wait on
   a link that dropped, and the nodes resend what was unanswered. `SwapThaw` already happens either
   when every link is back or when the freeze limit runs out, so the model does not change.
+- The units are a fixed set: none ends. In the code one can end while the cluster is down, by the
+  start's own cleanup of offline units whose save holds no entity (`EndEmptyOfflineUnits`, SE-3005).
+  That cleanup runs after `GatewayStart` has read the marker, and only when no marker stands (a
+  restart of a Down cluster in its generation leaves the units to the start that consumes the marker), so
+  what `ManifestStands` says of `disk.marker = "clean"` is unchanged. `UnitsMatchManifest` also takes a
+  named unit that has ended since as matching: a registry in which a build ran the cleanup ahead of the
+  check starts warm. A model with a unit that ends at the start is owed.
 - Not modeled: clients beyond admission, executors, hot spares, drains other than the stop's,
   managed rolls (see [OnlineRoll](../OnlineRoll/README.md)), restore authorization
   (`managed-restore.json`, which also clears `LastShutdown`), link-loss windows

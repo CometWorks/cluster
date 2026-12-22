@@ -425,8 +425,19 @@ internal sealed partial class GatewayRegistry
         Console.WriteLine($"Unit {row.Unit}: {why} at epoch {row.Epoch}");
     }
 
+    /// <summary>Self-test: the cleanup as the build before the fix ran it, whatever marker stands, persisted.</summary>
+    internal void EndEmptyOfflineUnitsBeforeMarkerForSelfTest()
+    {
+        lock (_lock)
+            if (EndEmptyOfflineUnits())
+            {
+                Persist();
+                FlushState();
+            }
+    }
+
     /// <summary>
-    /// SE-3005, at the start: an offline unit whose save holds no entity ends. Until that fix an owner whose last grid
+    /// SE-3005, at the start, after the clean shutdown marker was read: an offline unit whose save holds no entity ends. Until that fix an owner whose last grid
     /// the game closed between the unload and the park saved the unit with nothing in it. No node holds such a unit, a
     /// load builds nothing and the end guard then sends it offline again, so it never ended, and its ledger kept
     /// charging the owner's block limit and the NPC census for a ship that is gone. True when a unit ended; the
@@ -506,13 +517,19 @@ internal sealed partial class GatewayRegistry
     /// <summary>
     /// SE-2994, for an operator: the unit that ended as closed by the game comes back from the save kept at its end
     /// (<see cref="KeepEndedSave"/>), as an offline row above its old epochs, so placement loads it where a player is
-    /// near. Refused when the id has a row again or no save is kept. Only for a ship that was lost: a ship a player
+    /// near. Refused when the id has a row again, no save is kept or the cluster is stopped. Only for a ship that was lost: a ship a player
     /// deleted or stored would exist twice.
     /// </summary>
     internal UnitRow RestoreEndedUnit(long unit)
     {
         lock (_lock)
         {
+            // SE-3005: the clean shutdown marker names every unit; a row added behind it made the stop look dirty to
+            // the next start, which a managed generation refuses.
+            if (_state.CleanShutdown != null)
+                throw new RegistryConflictException(
+                    $"the cluster is stopped: restore unit {unit} after it has started"
+                );
             if (_state.Units.ContainsKey(unit))
                 throw new RegistryConflictException($"unit {unit} has an owner row");
             if (!_state.UnitSavesKept.TryGetValue(unit, out UnitSaveKept? kept))

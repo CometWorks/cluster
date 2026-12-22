@@ -291,6 +291,10 @@ internal sealed partial class GatewayRegistry : IDisposable
             }
             bool formatRaised = RequireUnitFormat(directory);
             NormalizeState();
+            // SE-3005: from here until the start has read the clean shutdown marker, no change that makes a warm
+            // stop look dirty is persisted (RequireMarkerStillWarm).
+            _markerWarmAtLoad = IsWarmShutdown(_state.CleanShutdown);
+            _startReadsMarker = true;
             _store.Attach(_state);
             if (migrate)
                 MigrateLegacyFiles();
@@ -300,11 +304,6 @@ internal sealed partial class GatewayRegistry : IDisposable
                 FlushState();
             }
             RekeyCatalogueToHostStore();
-            if (EndEmptyOfflineUnits())
-            {
-                Persist();
-                FlushState();
-            }
         }
         catch
         {
@@ -363,8 +362,18 @@ internal sealed partial class GatewayRegistry : IDisposable
                 FlushState();
             }
         }
+        _startReadsMarker = false;
         try
         {
+            // SE-3005: only once the start has read the clean shutdown marker. The marker names every unit, and a
+            // unit ended before the warm-start check made a clean stop look dirty: a managed generation was refused
+            // on every start. A marker still standing (a restart of a Down cluster in the same generation) waits for
+            // the start that consumes it.
+            if (_state.CleanShutdown == null && EndEmptyOfflineUnits())
+            {
+                Persist();
+                FlushState();
+            }
             ReclaimNetworkIdBlocksAtColdStart();
         }
         catch
@@ -4436,8 +4445,31 @@ internal sealed partial class GatewayRegistry : IDisposable
     /// Records a mutation. The bytes reach the disk on the next <see cref="FlushDue"/> tick or
     /// at the next explicit commit point, not here - see Docs/StateDurability.md.
     /// </summary>
+    private bool _startReadsMarker;
+    private bool _markerWarmAtLoad;
+
+    /// <summary>
+    /// SE-3005, during construction: the clean shutdown marker was warm when the state was loaded and the start has not
+    /// read it yet, so nothing that makes it look dirty may be persisted. A build that ended a unit there left a
+    /// registry no managed generation would start and no stopped-fleet recovery of an update could take: only a
+    /// restore of a backup helped. The start fails instead, with the stored state as it was.
+    /// </summary>
+    private void RequireMarkerStillWarm()
+    {
+        if (
+            _startReadsMarker
+            && _markerWarmAtLoad
+            && _state.CleanShutdown is { } marker
+            && !IsWarmShutdown(marker)
+        )
+            throw new InvalidOperationException(
+                "A change made at the start would make the clean shutdown look dirty; nothing was persisted."
+            );
+    }
+
     private void Persist()
     {
+        RequireMarkerStillWarm();
         Volatile.Write(ref _authorityGeneration, _state.WorldAuthority.Generation);
         _state.StateSequence++;
         if (!_dirty)
