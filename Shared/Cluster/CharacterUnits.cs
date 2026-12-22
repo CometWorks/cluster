@@ -695,6 +695,20 @@ internal static class CharacterUnits
             sent.Character == owner.EntityId && (sent.Seated || sent.Released)
         );
 
+    /// <summary>Game thread, SE-2995: the body is on its way to another node: it went with a unit at T, or the Gateway
+    /// released it. The target has or gets a living copy, so nothing here may change this one (the rule of
+    /// <see cref="DefersDeath"/>). A body alone marked for a hop or send and not released yet is still this node's.</summary>
+    internal static bool InTransit(long character)
+    {
+        if (Sent.IsEmpty)
+            return false;
+        // Sent is keyed by client and holds a handful of entries: walked in place, no snapshot.
+        foreach (KeyValuePair<ulong, SentBody> pair in Sent)
+            if (pair.Value.Character == character)
+                return pair.Value.Unit != 0 || pair.Value.Released;
+        return false;
+    }
+
     /// <summary>Game thread, every frame: applies the deaths that came with a body.</summary>
     internal static void ApplyDeaths()
     {

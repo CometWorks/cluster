@@ -332,8 +332,9 @@ def suite_sdk_03(bench) -> None:
 
     CONTROL: before the client joins, every process lists NO players (an empty list, not null) - the view
     reflects the cluster, not a constant. After it spawns, all three list the same player on the same node
-    and its character at its position. A standing character has no grid ownership fence.
-    A newly simulated grid does, and ResolveOwnerAsync must confirm it from the other node.
+    and its character at its position. A standing character and a floating object are Local on the node that
+    holds them (SE-2995).
+    A newly simulated grid has an ownership fence, and ResolveOwnerAsync must confirm it from the other node.
     """
     bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
     _plugin_services_ready(bench, ["node-1", "node-2", "wa-1"])
@@ -370,9 +371,8 @@ def suite_sdk_03(bench) -> None:
     bench.record("views-placement", placed)
     hosted = placed.get(host) or {}
     bench.check(
-        f"LocateEntity: the standing body is present on {host} without a grid fence",
-        hosted.get("residence") == "Unowned"
-        and hosted.get("partition") == "0"
+        f"LocateEntity: the standing body is Local on {host}, which holds it (SE-2995)",
+        hosted.get("residence") == "Local"
         and hosted.get("EntityId") == body
         and hosted.get("Node") == host,
         json.dumps(placed)[:500],
@@ -381,6 +381,23 @@ def suite_sdk_03(bench) -> None:
                 all((placed.get(n) or {}).get("residence") == "Absent" for n in processes if n != host), json.dumps(placed)[:500])
     other = next(n for n in ("node-1", "node-2") if n != host)
     x, y, z = (positions.get(host) or {}).get("position") or [0, 0, 0]
+    # SE-2995: a floating object is Local on the node it is on, and nowhere else.
+    before_ore = set(bench.cluster.node(host, f"/test-floating?x={x + 12}&y={y}&z={z}&radius=10").get("floating") or [])
+    bench.cluster.node(host, f"/test-spawn-floating?x={x + 12}&y={y}&z={z}", method="POST")
+    ore = wait_until(
+        lambda: next(iter(set(bench.cluster.node(host, f"/test-floating?x={x + 12}&y={y}&z={z}&radius=10").get("floating") or []) - before_ore), None),
+        30,
+        "the floating object to appear",
+    )
+    ore_placed = {n: views(n, f"?entity={ore}").get("placement") for n in processes}
+    bench.record("views-floating", ore_placed)
+    bench.check(
+        f"LocateEntity: the floating object is Local on {host} and Absent elsewhere (SE-2995)",
+        (ore_placed.get(host) or {}).get("residence") == "Local"
+        and (ore_placed.get(host) or {}).get("EntityId") == ore
+        and all((ore_placed.get(n) or {}).get("residence") == "Absent" for n in processes if n != host),
+        json.dumps(ore_placed)[:500],
+    )
     grid = bench.cluster.node(host, f"/trash-test-spawn?x={x + 30}&y={y}&z={z}&blocks=27", method="POST").get("grid")
     wait_until(
         lambda: (views(host, f"?entity={grid}").get("placement") or {}).get("residence")

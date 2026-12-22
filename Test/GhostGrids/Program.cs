@@ -763,5 +763,59 @@ foreach (
     );
 }
 
+// SE-2995: what LocateEntity tells a plugin about an entity that is no grid of a unit.
+{
+    var body = LooseResidence.Kind.Body;
+    var loose = LooseResidence.Kind.Loose;
+    var other = LooseResidence.Kind.Other;
+    var local = LooseResidence.Held.Local;
+    var frozen = LooseResidence.Held.Frozen;
+    var unowned = LooseResidence.Held.Unowned;
+    Check(
+        "a body alone and a floating object no unit adopted are local on the node that has them, in no scope",
+        LooseResidence.Of(body, false, 0, null) == (local, 0)
+            && LooseResidence.Of(loose, false, 0, null) == (local, 0)
+    );
+    Check(
+        "a standing body and a loose entity of a unit simulated here are local in the unit's scope",
+        LooseResidence.Of(body, false, 7, UnitNodeState.Sim) == (local, 7)
+            && LooseResidence.Of(loose, false, 7, UnitNodeState.Sim) == (local, 7)
+    );
+    Check(
+        "a body that went with a unit at T or was released is frozen, alone or aboard",
+        LooseResidence.Of(body, true, 0, null) == (frozen, 0)
+            && LooseResidence.Of(body, true, 7, UnitNodeState.Sim) == (frozen, 7)
+            && LooseResidence.Of(body, true, 7, UnitNodeState.Stopped) == (frozen, 7)
+    );
+    Check(
+        "everything aboard a stopped unit is frozen in its scope, also a body with no client (an NPC)",
+        LooseResidence.Of(loose, false, 7, UnitNodeState.Stopped) == (frozen, 7)
+            && LooseResidence.Of(body, false, 7, UnitNodeState.Stopped) == (frozen, 7)
+    );
+    Check(
+        "a parked unit holds its loose entities frozen; a controlled body stays local, in no scope",
+        LooseResidence.Of(loose, false, 7, UnitNodeState.Parked) == (frozen, 7)
+            && LooseResidence.Of(body, false, 7, UnitNodeState.Parked) == (local, 0)
+    );
+    Check(
+        "a leftover of a unit decided to another node (a ghost or shadow here) is an unowned copy in the unit's scope",
+        LooseResidence.Of(loose, false, 7, UnitNodeState.Ghost) == (unowned, 7)
+            && LooseResidence.Of(loose, false, 7, UnitNodeState.Shadow) == (unowned, 7)
+            && LooseResidence.Of(body, false, 7, UnitNodeState.Ghost) == (unowned, 7)
+            && LooseResidence.Of(body, true, 7, UnitNodeState.Ghost) == (unowned, 7)
+    );
+    Check(
+        "a voxel, a safe zone or a grid without a unit is unowned whatever else is said: it is on every node or unplaced",
+        LooseResidence.Of(other, false, 0, null) == (unowned, 0)
+            && LooseResidence.Of(other, true, 7, UnitNodeState.Sim) == (unowned, 0)
+    );
+    Check(
+        "only a grid held here is reported as a jump obstacle, not a body or a floating object held here",
+        LooseResidence.BlocksJump(true, true)
+            && !LooseResidence.BlocksJump(false, true)
+            && !LooseResidence.BlocksJump(true, false)
+    );
+}
+
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");
 return failed == 0 ? 0 : 1;
