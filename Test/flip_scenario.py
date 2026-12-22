@@ -72,6 +72,14 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    in place
   drain-parking    SE-2944: node-1 is closed while it parks the unit, before the parked state is saved: it reports Empty
                    only after that save, so node-2 resumes from the state at the unload or newer
+  overlap-held     SE-3029, compiled only, not run: a second station simulated on node-2 sits inside the unit's blocks.
+                   node-2 holds every ack back, node-1 simulates on and gives the grant back, and neither station
+                   loses a block; with the unit moved clear, the next grant flips it
+  overlap-refused  SE-3029, compiled only, not run: the same with node-2 acking blind (/unit-fault blindAnnounce), so
+                   the overlap is found at the end marker: node-2 does not start, node-1 asks the Registry at once
+                   and resumes the unit at a new epoch, and neither station loses a block
+  touching-taken   SE-3029, compiled only, not run: the second station is one block and 3 cm beside the unit's
+                   (landing gear distance): the flip goes through with no hold, and neither station loses a block
   placement-idle   SE-2881: with unit.placement on and no player anywhere, the Gateway unloads the unit after
                    unit.idleSeconds (5 s here); run it last, it unloads every unit of the run
 
@@ -129,6 +137,9 @@ CASES = [
     "job-state",
     "job-state-rotor",
     "drain-parking",
+    "overlap-held",
+    "overlap-refused",
+    "touching-taken",
     "placement-idle",
 ]
 CONFIG = {
@@ -196,6 +207,7 @@ def clear_faults(bench) -> None:
             holdOffer=0,
             resumeHoldMs=0,
             parkDelayMs=0,
+            blindAnnounce=0,
         )
 
 
@@ -1335,6 +1347,170 @@ def case_trash_debris(bench, case: Case) -> None:
     )
 
 
+# SE-3029: the unit's station and the one on node-2 are dynamic and at rest. With the default join gap the unit pass
+# would merge the two into one unit as soon as they are on one node and touch.
+OVERLAP_CONFIG = {"unit.restJoinMeters": "0"}
+
+
+def obstacle(bench, case: Case, dx: float, dy: float, dz: float) -> int:
+    """A second station, simulated on node-2 and moved by (dx, dy, dz) from the unit's: what the unit arrives at."""
+    grid = node(
+        bench,
+        N2,
+        f"/shadow-test-spawn?x={case.x + dx}&y={dy}&z={dz}&owner=0&pb=0&static=0"
+        "&name=overlap-obstacle",
+        "POST",
+    )["grid"]
+    wait_until(
+        lambda: station(bench, N2, grid).get("present"),
+        30,
+        f"{case.name}: node-2 simulates the second station",
+    )
+    return grid
+
+
+def blocks(bench, name: str, grid: int) -> int:
+    return station(bench, name, grid).get("blocks", 0)
+
+
+def check_whole(bench, case: Case, full: dict, owner: str, other: int) -> None:
+    """Neither station lost a block: the unit's on ``owner``, the second one on node-2."""
+    now = {case.grid: blocks(bench, owner, case.grid), other: blocks(bench, N2, other)}
+    case.check("no block lost on either station", now == full, json.dumps([full, now]))
+
+
+def with_overlap_config(bench, body) -> None:
+    bench.cluster.handover_config(OVERLAP_CONFIG)
+    try:
+        time.sleep(2)
+        body()
+    finally:
+        bench.cluster.handover_config({key: CONFIG.get(key) for key in OVERLAP_CONFIG})
+
+
+def case_overlap_held(bench, case: Case) -> None:
+    with_overlap_config(bench, lambda: overlap_held(bench, case))
+
+
+def overlap_held(bench, case: Case) -> None:
+    # The second station's armor row is 1 m, 0.6 m and 0.4 m off the unit's: cube inside cube on every axis.
+    other = obstacle(bench, case, 1.0, 0.6, 0.4)
+    full = {case.grid: blocks(bench, N1, case.grid), other: blocks(bench, N2, other)}
+    case.grant()
+    holds = flips(bench, N2)["overlapHolds"]
+    abandons = flips(bench, N1)["abandons"]
+    case.flip()
+    wait_until(
+        lambda: flips(bench, N1)["abandons"] > abandons,
+        30,
+        "overlap-held: the owner gives the grant back",
+    )
+    wait_until(
+        lambda: row(bench, case.grid)["Grant"] is None,
+        30,
+        "overlap-held: the Registry clears the grant",
+    )
+    wait_until(
+        lambda: units(bench, N2, case.grid)["role"] == "ghost",
+        30,
+        "overlap-held: node-2's shadow ends",
+    )
+    status = flips(bench, N2)
+    case.check(
+        "node-2 held the ack of every announcement",
+        status["overlapHolds"] - holds == int(CONFIG["flip.attempts"]),
+        json.dumps(status),
+    )
+    r = row(bench, case.grid)
+    case.check("node-1 keeps the unit", r["Owner"]["Node"] == N1, json.dumps(r))
+    case.check("node-1 never stopped", units(bench, N1, case.grid)["role"] == "sim")
+    check_whole(bench, case, full, N1, other)
+    # Clear of the second station, the unit is taken over. The ghost on node-2 follows the move first.
+    node(bench, N1, f"/lifecycle-test-move?grid={case.grid}&dx=0&dy=100&dz=0", "POST")
+    time.sleep(3)
+    case.grant()
+    holds = flips(bench, N2)["overlapHolds"]
+    before = last_runs(bench, N1, case.grid)
+    case.flip()
+    case.owner_is(N2)
+    case.check(
+        "moved clear, the flip is not held",
+        flips(bench, N2)["overlapHolds"] == holds,
+        json.dumps(flips(bench, N2)),
+    )
+    check_whole(bench, case, full, N2, other)
+    case.finish(N2, before, "the state before the announcement")
+
+
+def case_overlap_refused(bench, case: Case) -> None:
+    with_overlap_config(bench, lambda: overlap_refused(bench, case))
+
+
+def overlap_refused(bench, case: Case) -> None:
+    other = obstacle(bench, case, 1.0, 0.6, 0.4)
+    full = {case.grid: blocks(bench, N1, case.grid), other: blocks(bench, N2, other)}
+    grant = case.grant()
+    refusals = flips(bench, N2)["overlapRefusals"]
+    fault(bench, N2, blindAnnounce=1)
+    before = last_runs(bench, N1, case.grid)
+    case.flip()
+    wait_until(
+        lambda: flips(bench, N2)["overlapRefusals"] > refusals,
+        30,
+        "overlap-refused: node-2 does not start on the end marker",
+    )
+    refused_at = time.time()
+    case.owner_is(N1, timeout=60, epoch_above=grant)
+    waited = time.time() - refused_at
+    fault(bench, N2, blindAnnounce=0)
+    r = row(bench, case.grid)
+    case.check(
+        "node-1 owns it at a new epoch",
+        r["Owner"]["Node"] == N1 and r["Epoch"] > grant,
+        json.dumps(r),
+    )
+    case.check(
+        "node-2 promised not to start", units(bench, N2, case.grid)["refused"] >= grant
+    )
+    case.check(
+        "node-2 never simulated the unit",
+        not any(
+            entry["role"] == "sim" and entry["wallMs"] >= case.started_ms
+            for entry in units(bench, N2, case.grid)["history"] or []
+        ),
+        json.dumps(units(bench, N2, case.grid)["history"]),
+    )
+    bench.record("overlap-refused-resume-seconds", round(waited, 1))
+    check_whole(bench, case, full, N1, other)
+    case.finish(N1, before, "the state before the announcement")
+
+
+def case_touching_taken(bench, case: Case) -> None:
+    with_overlap_config(bench, lambda: touching_taken(bench, case))
+
+
+def touching_taken(bench, case: Case) -> None:
+    # One block and 3 cm beside the unit's armor row: the faces of the two rows 3 cm apart.
+    other = obstacle(bench, case, 0.0, 0.0, 2.53)
+    full = {case.grid: blocks(bench, N1, case.grid), other: blocks(bench, N2, other)}
+    case.grant()
+    counts = {key: flips(bench, N2)[key] for key in ("overlapHolds", "overlapRefusals")}
+    attempts = flips(bench, N1)["attempts"]
+    before = last_runs(bench, N1, case.grid)
+    case.flip()
+    case.owner_is(N2)
+    status = flips(bench, N2)
+    case.check(
+        "a unit that touches another is taken over: no hold, no refusal",
+        all(status[key] == value for key, value in counts.items()),
+        json.dumps(status),
+    )
+    case.check("one announcement", flips(bench, N1)["attempts"] - attempts == 1)
+    time.sleep(2)
+    check_whole(bench, case, full, N2, other)
+    case.finish(N2, before, "the state before the announcement")
+
+
 def case_placement_idle(bench, case: Case) -> None:
     bench.cluster.handover_config({"unit.placement": "true", "unit.idleSeconds": "5"})
     try:
@@ -1715,6 +1891,7 @@ def run(bench, selected: list[str], credentials: bool = False) -> None:
                 name,
                 index,
                 rotor=name in ("offline", "trash-arrival", "job-state-rotor"),
+                static=not name.startswith(("overlap-", "touching-")),
                 medbay=name == "lobby-move",
                 job=name.startswith("job-state"),
             )

@@ -1513,6 +1513,36 @@ internal static partial class GhostGrids
         Interlocked.Add(ref m_shadowRebuilt, rebuilt);
         Interlocked.Add(ref m_shadowApplyTicks, Stopwatch.GetTimestamp() - started);
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+        // SE-3029 RefuseEnd: the final state is inside a grid simulated here. No start; the owner asks the Registry,
+        // whose probe binds this node, and resumes the unit.
+        if (
+            message.End
+            && UnitService.MayStart(message.Unit, message.Grant)
+            && OverlapAtEnd(shadow) is { } inside
+        )
+        {
+            Interlocked.Increment(ref m_overlapRefusals);
+            Log(
+                "unit "
+                    + message.Unit
+                    + " is not started at the end marker of grant "
+                    + message.Grant
+                    + ": "
+                    + inside
+                    + "; "
+                    + source
+                    + " resumes it"
+            );
+            return (
+                409,
+                new
+                {
+                    applied = true,
+                    started = false,
+                    reason = "overlap",
+                }
+            );
+        }
         // SE-2852 OnEnd: the end marker starts this node from the shadow it just completed.
         bool startedHere = message.End && UnitService.OnEnd(message.Unit, message.Grant);
         if (startedHere)

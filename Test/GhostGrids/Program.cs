@@ -1073,5 +1073,167 @@ foreach (
     Check("build queue: a failed build is not counted as waiting", threw && broken.Count == 0);
 }
 
+// SE-3029: the overlap test of a takeover (UnitOverlap). Large cells are 2.5 m, small ones 0.5 m; the tolerance is
+// the default of flip.overlapToleranceCm.
+{
+    const float large = 2.5f,
+        small = 0.5f,
+        tolerance = 0.25f;
+
+    UnitOverlap.Body Grid(
+        float size,
+        MatrixD world,
+        IEnumerable<Vector3I> cells,
+        int kind = UnitOverlap.Cube
+    )
+    {
+        HashSet<Vector3I> set = cells.ToHashSet();
+        Vector3I min = Vector3I.MaxValue,
+            max = Vector3I.MinValue;
+        foreach (Vector3I cell in set)
+        {
+            min = Vector3I.Min(min, cell);
+            max = Vector3I.Max(max, cell);
+        }
+        return new UnitOverlap.Body
+        {
+            World = world,
+            CellSize = size,
+            Min = min,
+            Max = max,
+            Blocks = set.Select(cell => (cell, cell, kind == UnitOverlap.Cube)),
+            At = cell => set.Contains(cell) ? kind : UnitOverlap.Empty,
+        };
+    }
+
+    IEnumerable<Vector3I> Box(Vector3I min, Vector3I max)
+    {
+        for (int x = min.X; x <= max.X; x++)
+        for (int y = min.Y; y <= max.Y; y++)
+        for (int z = min.Z; z <= max.Z; z++)
+            yield return new Vector3I(x, y, z);
+    }
+
+    MatrixD At(double x, double y = 0, double z = 0) =>
+        MatrixD.CreateTranslation(new Vector3D(x, y, z));
+
+    // Any block counts for a moving pair, only a full armor cube inside a full armor cube for one at rest.
+    int Moving(UnitOverlap.Body a, UnitOverlap.Body b) =>
+        UnitOverlap.Test(a, b, tolerance, cubesOnly: false).Cells;
+    int Resting(UnitOverlap.Body a, UnitOverlap.Body b) =>
+        UnitOverlap.Test(a, b, tolerance, cubesOnly: true).Cells;
+
+    // Two ships of 3 x 3 x 3 large armor cubes (7.5 m), the second moved along X.
+    IEnumerable<Vector3I> ship = Box(new Vector3I(-1), new Vector3I(1));
+    UnitOverlap.Body a = Grid(large, At(1000), ship);
+    UnitOverlap.Body Other(double gap) => Grid(large, At(1000 + 7.5 + gap), ship);
+
+    (int inside, float depth) = UnitOverlap.Test(
+        a,
+        Grid(large, At(1001, 0.5, 0.3), ship),
+        0.25f,
+        false
+    );
+    Check(
+        "overlap: one ship inside the other",
+        inside > 20 && depth > 1,
+        $"{inside} cells, {depth:F2} m"
+    );
+    Check("overlap: the same pair at rest", Resting(a, Grid(large, At(1001, 0.5, 0.3), ship)) > 20);
+    Check("overlap: a full block deep", Moving(a, Other(-2.5)) > 0 && Resting(a, Other(-2.5)) > 0);
+    Check("overlap: half a meter deep", Moving(a, Other(-0.5)) > 0);
+    (_, depth) = UnitOverlap.Test(a, Other(-0.5), tolerance, false);
+    Check("overlap: the depth is reported", Math.Abs(depth - 0.5f) < 0.01f, $"{depth:F3} m");
+    Check(
+        "overlap: hulls that touch are clear",
+        Moving(a, Other(0)) == 0 && Resting(a, Other(0)) == 0
+    );
+    Check("overlap: a landing gear 5 cm into the pad is clear", Moving(a, Other(-0.05)) == 0);
+    Check("overlap: 20 cm is within the tolerance", Moving(a, Other(-0.2)) == 0);
+    Check("overlap: a gap is clear", Moving(a, Other(0.3)) == 0 && Moving(a, Other(50)) == 0);
+    Check(
+        "overlap: the order of the grids does not matter",
+        Moving(Other(-0.5), a) == Moving(a, Other(-0.5))
+    );
+
+    // A corner of a ship turned 45 degrees pokes into the other's side: no corner of the other is inside it.
+    MatrixD turned = MatrixD.CreateRotationZ(Math.PI / 4);
+    turned.Translation = new Vector3D(1000 + 3.75 + 3.75 * Math.Sqrt(2) - 1, 0, 0);
+    Check("overlap: a turned ship's corner 1 m inside", Moving(a, Grid(large, turned, ship)) > 0);
+    turned.Translation = new Vector3D(1000 + 3.75 + 3.75 * Math.Sqrt(2) + 0.1, 0, 0);
+    Check("overlap: a turned ship's corner 10 cm away", Moving(a, Grid(large, turned, ship)) == 0);
+
+    // A hangar: a shell of large cubes around 5 x 5 x 5 empty cells (12.5 m inside, from -6.25 to 6.25).
+    UnitOverlap.Body hangar = Grid(
+        large,
+        At(0),
+        Box(new Vector3I(-3), new Vector3I(3))
+            .Where(cell =>
+                Math.Max(Math.Max(Math.Abs(cell.X), Math.Abs(cell.Y)), Math.Abs(cell.Z)) == 3
+            )
+    );
+    // A small ship of 5 x 3 x 5 small cubes: 2.5 x 1.5 x 2.5 m, its belly at y - 0.75.
+    IEnumerable<Vector3I> smallShip = Box(new Vector3I(-2, -1, -2), new Vector3I(2, 1, 2));
+    UnitOverlap.Body Parked(double y, MatrixD? turn = null)
+    {
+        MatrixD world = turn ?? MatrixD.Identity;
+        world.Translation = new Vector3D(0, y, 0);
+        return Grid(small, world, smallShip);
+    }
+    Check(
+        "overlap: parked on the hangar floor with 3 cm of clearance",
+        Moving(hangar, Parked(-6.25 + 0.75 + 0.03)) == 0 && Resting(hangar, Parked(-5.47)) == 0
+    );
+    Check("overlap: parked on the floor, touching", Moving(hangar, Parked(-5.5)) == 0);
+    Check(
+        "overlap: floating in the hangar, turned",
+        Moving(hangar, Parked(0, MatrixD.CreateFromYawPitchRoll(0.5, 0.3, 0.2))) == 0
+    );
+    Check(
+        "overlap: a small ship sunk 1 m into the floor",
+        Moving(hangar, Parked(-6.5)) > 0 && Resting(hangar, Parked(-6.5)) > 0
+    );
+    Check("overlap: a small ship inside the wall", Moving(hangar, Parked(-7.5)) == 75);
+
+    // A station ring in the XY plane, 25 m in radius, and a ship flying through along Z.
+    UnitOverlap.Body ring = Grid(
+        large,
+        At(0),
+        Enumerable
+            .Range(0, 360)
+            .Select(degree => new Vector3I(
+                (int)Math.Round(10 * Math.Cos(degree * Math.PI / 180)),
+                (int)Math.Round(10 * Math.Sin(degree * Math.PI / 180)),
+                0
+            ))
+    );
+    Check(
+        "overlap: a ship in the hollow of a ring",
+        Moving(ring, Grid(large, At(0), ship)) == 0
+            && Moving(ring, Grid(large, At(3, -4, 1), ship)) == 0
+            && Moving(ring, Grid(small, At(0), smallShip)) == 0
+    );
+    Check("overlap: a ship crossing the ring's rim", Moving(ring, Grid(large, At(24), ship)) > 0);
+
+    // At rest only cube in cube counts: a rover on a ramp shares the cells of the slope blocks, and a sloped hull
+    // lying on a pad shares the cells of the pad's cubes.
+    IEnumerable<Vector3I> strip = Box(new Vector3I(0), new Vector3I(3, 0, 0));
+    UnitOverlap.Body ramp = Grid(large, At(0), strip, UnitOverlap.Block);
+    UnitOverlap.Body pad = Grid(large, At(0), strip);
+    UnitOverlap.Body rover = Grid(small, At(2.5, 0.4, 0), smallShip);
+    UnitOverlap.Body slopes = Grid(small, At(2.5, 0.4, 0), smallShip, UnitOverlap.Block);
+    Check("overlap: a rover parked on a ramp is clear", Resting(ramp, rover) == 0);
+    Check("overlap: a sloped hull lying on a pad is clear", Resting(pad, slopes) == 0);
+    Check("overlap: a rover at rest inside the pad's cubes", Resting(pad, rover) > 0);
+    Check(
+        "overlap: a ship flying through the ramp's blocks",
+        Moving(ramp, rover) > 0 && Moving(pad, slopes) > 0
+    );
+    Check(
+        "overlap: a tolerance larger than the cells switches the test off",
+        UnitOverlap.Test(a, Other(-2.5), 6, false).Cells == 0
+    );
+}
+
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");
 return failed == 0 ? 0 : 1;
