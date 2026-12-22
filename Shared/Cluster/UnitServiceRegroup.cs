@@ -118,6 +118,16 @@ internal static class UnitRegroupPlanner
         );
     }
 
+    /// <summary>SE-2994: the game closed every grid the node counted in <paramref name="unit"/> (ground down,
+    /// deleted, stored, merged away), so the unit's end is real: <paramref name="closedIn"/> gives the unit a grid
+    /// counted in when the game closed it, 0 for a grid it never saw close. A grid gone any other way (a close the
+    /// cluster made, or one nobody saw) leaves the end to the Registry's end guard.</summary>
+    internal static bool ClosedByGame(
+        long unit,
+        IReadOnlyCollection<long> counted,
+        Func<long, long> closedIn
+    ) => counted.Count > 0 && counted.All(grid => closedIn(grid) == unit);
+
     /// <summary>Review finding 5: the units whose grids a part of the plan holds now, the grids' labels before the pass
     /// (the lineage the Registry records). New grids have none.</summary>
     internal static long[] SourcesOf(

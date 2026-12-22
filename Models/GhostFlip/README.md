@@ -367,6 +367,7 @@ merge), else to a new unit named after its lowest grid.
 | `next` (the epoch after an end) | `RegistryState.UnitsEnded`, used by `NewUnitRow` |
 | `wrote` | `UnitSave.Node` and `UnitSave.Epoch` of the unit's newest save |
 | `EndBlocked`, `EndRefused`, the `EndGuard` switch | The end guard in `UnitOwnership.RegroupUnits`: an end with no `from` naming the unit, while the newest save is another node's or an older epoch's, refuses the request (409) and takes the unit offline from that save (`OfflineFromSave`); a later load resumes it |
+| `lost`, the `CloseWitness` switch, `NoEndRefused` | SE-2994: `GhostGrids.GameClosed`, filled by `OnGridMarkedForClose` for every close of a unit's grid outside `ClusterCloseScope` and cleared by `WatchCloses` when a grid of that id is added. `UnitRegroupPlanner.ClosedByGame` marks an ended unit whose counted grids the game all closed, `SendRegroup` sends it as `Closed` and the end guard in `RegroupUnits` takes it. The model keeps the complement: `lost[n]` holds the units that lost a grid on `n` without a close by the game (`Drop`, a reconcile's close) |
 | `Drop` | A defect, bounded by `MaxDrops`: the node loses a unit's grids without a close before its first save of it (dd0ecf0c's stale reconcile role, `UnitNodeState.ReconcileLater`) |
 | `queued`, `QueueReconcile` | `UnitService.Reconcile`, after every heartbeat answer: `UnitNodeState.ReconcileLater` posted to the game thread for each unit the node has a state of |
 | `RunReconcile` and the `ReconcileGuard` switch | `GhostGrids.ReconcileUnit` for a node that doesn't own the unit: `UnitService.StateOf` answers ghost for a unit the node forgot (`UnitService.Forget`, from `GhostGrids.ApplyRegroup`), and `UnitNodeState.ClosesGrids(role, unit, countedIn)` closes the live root grid only while `UnitService.UnitOf` counts it in that unit or in none |
@@ -391,21 +392,27 @@ Constants in the order nodes, grids, ops (build, link, unlink, land, lift, depar
 named. On msi (Linux, 20 cores) on 2026-12-20 with 4 workers and a 4 GB heap (`UnitsValidated` 3 workers), after the
 end guard was added (SE-2943). The reconcile runs (SE-2965) are from sdx0 (Linux, 8 vCPUs) on 2026-12-22 with 4
 workers and a 6 GB heap (`UnitsReconcileCrash` 8 workers and 8 GB); with `MaxReconciles = 0` the queue stays empty,
-so the other runs explore the states they did before.
+so the other runs explore the states they did before. The passing runs and the two `UnitsClose` runs are from ai2
+(Linux, 32 cores) on 2026-12-22 with 4 workers and a 4 GB heap, after the close witness was added (SE-2994,
+`CloseWitness` on unless named). They have fewer states than before: an end the guard used to refuse, with the
+load that follows it, is now taken. With `CloseWitness = FALSE` `UnitsReconcile` has the 863,020 and 206,729
+states it had before the change.
 
 | Configuration | Constants | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
-| `UnitsValidated` | 2, 3, 2, 1, 1, 1, 1 | U1 to U7 hold | 14,435,217, 4,337,859 | 785 s |
+| `UnitsValidated` | 2, 3, 2, 1, 1, 1, 1 | U1 to U7 hold | 8,704,364, 2,671,183 | 188 s |
 | `UnitsSaveLater` | 2, 3, 2, 1, 1, 1, 0; `AtomicRegroup = FALSE` | U3 violated | 5,573, 2,458 | 1 s |
 | `UnitsSaveLaterHome` | same; `AtomicRegroup = FALSE` | U2 violated | 55,261, 18,910 | 2 s |
 | `UnitsResumeClosed` | same; `HeldGuard = FALSE` | U4 violated | 831, 424 | 1 s |
 | `UnitsEndUnheld` | same; `HoldToEnd = FALSE`, `EndGuard = FALSE` (the guard alone also refuses that end) | U3 violated | 2,968, 1,363 | 1 s |
 | `UnitsEndUnsaved` | as `UnitsValidated`; `EndGuard = FALSE` | U3 violated | 7,246, 2,954 | 2 s |
-| `UnitsReconcile` | 2, 3, 2, 1, 0, 1, 0; `MaxReconciles = 1` | U1 to U7 hold | 863,020, 206,729 | 25 s |
+| `UnitsCloseEnds` | 2, 3, 2, 1, 1, 1, 0 | U1 to U7 and `NoEndRefused` hold | 1,682,664, 511,200 | 38 s |
+| `UnitsCloseRefused` | same; `CloseWitness = FALSE` | `NoEndRefused` violated | 2,877, 1,310 | 1 s |
+| `UnitsReconcile` | 2, 3, 2, 1, 0, 1, 0; `MaxReconciles = 1` | U1 to U7 hold | 530,532, 121,046 | 13 s |
 | `UnitsStaleReconcile` | same; `ReconcileGuard = FALSE` | U3 violated | 36,367, 10,622 | 1 s |
 | `UnitsRestIgnored` | 2, 3, 2, 1, 1, 1, 0; `RestGroups = FALSE` | U6 violated | 280, 159 | 1 s |
 | `UnitsNoHysteresis` | same; `Hysteresis = FALSE` | U7 violated | 2,858, 1,296 | 1 s |
-| `UnitsReconcileCrash` (manual) | 2, 3, 2, 1, 1, 1, 0; `MaxReconciles = 1` | U1 to U7 hold | 18,174,951, 4,360,352 | 235 s |
+| `UnitsReconcileCrash` (manual) | 2, 3, 2, 1, 1, 1, 0; `MaxReconciles = 1` | U1 to U7 hold | 10,074,807, 2,390,047 | 206 s |
 | `UnitsValidatedThreeNodes` (manual) | 3, 3, 2, 1, 2, 2, 0 | U1 to U7 hold | THREE | |
 | `UnitsValidatedFour` (manual) | 2, 4, 3, 2, 1, 1, 0 | U1 to U7 hold | FOUR | |
 
@@ -433,9 +440,15 @@ so the other runs explore the states they did before.
    saw a held unit with no grids and ended the row, and with it the source's final save, the only copy of the
    ship. The model's `Drop` stands for any such loss. Rule: the Registry refuses an end that is no merge while the
    unit's newest save is another node's or an older epoch's, and takes the unit offline from that save
-   (`EndGuard`). A grid really closed in that window (after the flip or load, before the new owner's first save)
-   comes back with the unit, as after a crash, so `NoResurrect` allows it.
-6. **A late reconcile closes a docked ship (U3, `UnitsStaleReconcile`, SE-2965).** Every heartbeat answer queues a
+   (`EndGuard`). With the guard alone a grid really closed in that window (after the flip or load, before the new
+   owner's first save) comes back with the unit, as after a crash, so `NoResurrect` allows it.
+6. **A real end is refused (`UnitsCloseRefused`, SE-2994).** The Registry could not tell the loss from a close by
+   the game, so a ship deleted, ground down or stored into the Hangar within about 5 s of its load or flip came
+   back from the old save: with the Hangar it then existed twice. Rule: the node records the closes the game
+   makes (every close outside `ClusterCloseScope`) and marks an end whose grids the game all closed; the guard
+   takes that end (`CloseWitness`). A unit that lost a grid any other way is still refused (`UnitsValidated` with
+   one `Drop`, `UnitsEndUnsaved` with the guard off).
+7. **A late reconcile closes a docked ship (U3, `UnitsStaleReconcile`, SE-2965).** Every heartbeat answer queues a
    reconcile per unit, and the game thread reads the node's role when it runs it. A ship docks to a station and the
    unit pass merges the two: the ship's unit ends and the node forgets it. A reconcile queued for the ship's unit
    before that runs next. No state reads as a ghost, the grid with the unit's id is still simulated here, so the

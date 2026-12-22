@@ -800,9 +800,16 @@ checks the rules below (README, "UnitLifecycle").
    or a load and never saved it, so it never held a confirmed state of it. The whole request is refused, and the
    unit goes offline from that save, at its last reported place; the node hears that nobody owns it and plans
    again without it. In the rig a flip target's stale reconcile role closed a ship it had just started, and its
-   pass reported the ship ended while the source's final save was the only copy. The cost: a ship whose last grid
-   really is closed in that window (after the flip or load, before the new owner's first auto-save) comes back
-   from the save.
+   pass reported the ship ended while the source's final save was the only copy.
+
+   A real end in that window (after the flip or load, before the new owner's first auto-save, about 5 s) has to go
+   through, or the ship comes back from the save: a ship stored into the Hangar right after it loaded existed twice
+   (SE-2994). So the node tells the two apart. It records every close of a unit's grid that the cluster did not
+   make itself: the cluster's own closes (park, flip, reconcile, a ghost replaced) run inside `ClusterCloseScope`,
+   any other close is the game's or a plugin's (a grinder, a delete, trash removal, a merge block, a Hangar store,
+   a ship destroyed). When the game closed every grid the node counted in an ended unit, the pass sends that end
+   with `closed: true` and the guard takes it. An end without it is refused as before, also when only some of the
+   unit's grids were closed by the game. A grid added with the same id (a restore) clears its record.
 
 Rules the model found:
 

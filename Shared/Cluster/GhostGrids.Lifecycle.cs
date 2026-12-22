@@ -48,6 +48,12 @@ internal static partial class GhostGrids
     /// <summary>Units a regroup request is on its way for: no periodic save, park or flip of them meanwhile.</summary>
     private static readonly ConcurrentDictionary<long, bool> Regrouping = new();
 
+    /// <summary>SE-2994: the grids of units the game closed on this node (ground down, deleted, stored by a plugin,
+    /// merged away), with the unit each counted in: every close outside <see cref="ClusterCloseScope"/>, which marks
+    /// the closes the cluster makes itself (park, flip, reconcile). A grid added with the same id drops its entry.
+    /// The unit pass reads it for the units it ends (<see cref="UnitRegroupPlanner.ClosedByGame"/>).</summary>
+    private static readonly ConcurrentDictionary<long, long> GameClosed = new();
+
     /// <summary>The loose entities each unit simulated here adopted: entity id to unit.</summary>
     private static readonly ConcurrentDictionary<long, long> Adopted = new();
 
@@ -63,7 +69,33 @@ internal static partial class GhostGrids
     private static void HookLifecycle()
     {
         if (m_lifecycleHooked == 0 && Interlocked.Exchange(ref m_lifecycleHooked, 1) == 0)
+        {
             MyEntities.OnEntityAdd += OnEntityAdd;
+            MyEntities.OnEntityAdd += WatchCloses;
+        }
+    }
+
+    /// <summary>Game thread: every grid added tells when it is marked for close, and is no closed grid any more.</summary>
+    private static void WatchCloses(MyEntity entity)
+    {
+        if (entity is not MyCubeGrid)
+            return;
+        GameClosed.TryRemove(entity.EntityId, out _);
+        // Through the interface: MyEntity declares the event twice (its own and the mod API's).
+        ((VRage.ModAPI.IMyEntity)entity).OnMarkForClose -= OnGridMarkedForClose;
+        ((VRage.ModAPI.IMyEntity)entity).OnMarkForClose += OnGridMarkedForClose;
+    }
+
+    /// <summary>SE-2994: a unit's grid closes. Inside <see cref="ClusterCloseScope"/> the cluster closes it and its
+    /// state lives on in a save or on another node; the session's unload closes everything. Any other close is the
+    /// game's or a plugin's: the grid is gone for good.</summary>
+    private static void OnGridMarkedForClose(VRage.ModAPI.IMyEntity entity)
+    {
+        if (ClusterCloseScope.Active || MyEntities.IsClosingAll)
+            return;
+        long unit = UnitService.UnitOf(entity.EntityId);
+        if (unit != 0)
+            GameClosed[entity.EntityId] = unit;
     }
 
     /// <summary>Game thread: a grid added that is no ghost and no unit's grid is new: the unit pass gives it a
@@ -273,11 +305,22 @@ internal static partial class GhostGrids
         foreach (long unit in plan.Touched.Concat(plan.Created))
             Regrouping[unit] = true;
         Volatile.Write(ref m_regrouping, 1);
+        // SE-2994: the ended units whose grids the game closed, all of them: the end guard takes these.
+        HashSet<long> closed = plan
+            .Ended.Where(unit =>
+                UnitRegroupPlanner.ClosedByGame(
+                    unit,
+                    UnitService.GridIdsOf(unit),
+                    grid => GameClosed.TryGetValue(grid, out long of) ? of : 0
+                )
+            )
+            .ToHashSet();
         string why =
             (plan.Created.Length > 0 ? "new " + string.Join(",", plan.Created) + " " : "")
             + (plan.Changed.Length > 0 ? "changed " + string.Join(",", plan.Changed) + " " : "")
-            + (plan.Ended.Length > 0 ? "ended " + string.Join(",", plan.Ended) : "");
-        RegistryWrite(() => SendRegroup(plan, parts, epochs, stamp, wall, why.Trim()));
+            + (plan.Ended.Length > 0 ? "ended " + string.Join(",", plan.Ended) : "")
+            + (closed.Count > 0 ? " closed by the game " + string.Join(",", closed) : "");
+        RegistryWrite(() => SendRegroup(plan, parts, epochs, closed, stamp, wall, why.Trim()));
     }
 
     /// <summary>
@@ -401,6 +444,7 @@ internal static partial class GhostGrids
             long[] From
         )> parts,
         Dictionary<long, long> epochs,
+        HashSet<long> closed,
         long stamp,
         long wall,
         string why
@@ -430,7 +474,12 @@ internal static partial class GhostGrids
                     })
                     .ToArray(),
                 Ends = plan
-                    .Ended.Select(unit => new { Unit = unit, Epoch = epochs[unit] })
+                    .Ended.Select(unit => new
+                    {
+                        Unit = unit,
+                        Epoch = epochs[unit],
+                        Closed = closed.Contains(unit),
+                    })
                     .ToArray(),
                 Why = why,
             };
@@ -540,6 +589,10 @@ internal static partial class GhostGrids
         foreach (long unit in plan.Touched.Concat(plan.Created))
             Regrouping.TryRemove(unit, out _);
         Volatile.Write(ref m_regrouping, 0);
+        // A closed grid the node no longer counts in that unit (the unit ended or changed) is done with.
+        foreach (KeyValuePair<long, long> gone in GameClosed)
+            if (UnitService.UnitOf(gone.Key) != gone.Value)
+                GameClosed.TryRemove(gone);
     }
 
     // ------------------------------------------------------------------ loose entities

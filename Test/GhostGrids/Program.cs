@@ -642,6 +642,25 @@ foreach (
     );
 }
 
+// SE-2994: an ended unit is closed by the game only when the node saw the game close every grid it counted in it.
+{
+    var closedIn = new Dictionary<long, long>
+    {
+        [10] = 10,
+        [11] = 10,
+        [20] = 21,
+    };
+    bool Closed(long unit, params long[] counted) =>
+        UnitRegroupPlanner.ClosedByGame(unit, counted, grid => closedIn.GetValueOrDefault(grid));
+    Check("end: every grid closed by the game is a real end", Closed(10, 10, 11));
+    Check(
+        "end: one grid closed by the cluster, or gone unseen, leaves it to the end guard",
+        !Closed(10, 10, 11, 12)
+    );
+    Check("end: a grid closed while it counted in another unit doesn't count", !Closed(20, 20));
+    Check("end: a unit that counted no grid proves nothing", !Closed(30));
+}
+
 // Review finding 5: a part's sources are its grids' labels before the pass, once each; a new grid adds none.
 {
     long[] sources = UnitRegroupPlanner.SourcesOf(

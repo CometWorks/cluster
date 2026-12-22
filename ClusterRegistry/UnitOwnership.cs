@@ -60,7 +60,9 @@ internal sealed partial class GatewayRegistry
     /// unit it lost its grids of by a defect is not deleted with the state its owner before the flip saved. The whole
     /// request is refused, as for any other refused part, and the unit goes offline from that save
     /// (<see cref="OfflineFromSave"/>); the node forgets it, plans again without it, and placement loads it where a
-    /// player needs it.
+    /// player needs it. SE-2994: an end the node marks <see cref="UnitRegroupEnd.Closed"/> is taken: it saw the game
+    /// close every grid of the unit (a delete, a grinder, a Hangar store right after a load), so nothing was lost by a
+    /// defect, and refusing it brought the removed ship back from the old save.
     /// </summary>
     internal UnitRegroupResult RegroupUnits(string node, long nodeEpoch, UnitRegroup regroup)
     {
@@ -198,7 +200,8 @@ internal sealed partial class GatewayRegistry
                 }
                 RequireRegroupable(row, end.Unit, end.Epoch, from);
                 if (
-                    !sourceStamps.ContainsKey(end.Unit)
+                    !end.Closed
+                    && !sourceStamps.ContainsKey(end.Unit)
                     && _state.UnitSaves.TryGetValue(end.Unit, out UnitSave? last)
                     && (last.Node != node || last.Epoch != row.Epoch)
                 )
@@ -1124,8 +1127,10 @@ internal sealed class UnitLineage
     public bool Ended { get; set; }
 }
 
-/// <summary>SE-2939: a unit a regroup ends, at the epoch the node owns it at.</summary>
-internal sealed record UnitRegroupEnd(long Unit, long Epoch);
+/// <summary>SE-2939: a unit a regroup ends, at the epoch the node owns it at. <paramref name="Closed"/> (SE-2994):
+/// the node saw the game close every grid it counted in the unit (ground down, deleted, stored, merged away), so
+/// the end is real and the end guard takes it. Without it the node only found the unit's grids gone.</summary>
+internal sealed record UnitRegroupEnd(long Unit, long Epoch, bool Closed = false);
 
 /// <summary>SE-2939: the body of <c>POST /registry/units/regroup</c>; <paramref name="Why"/> is for the log.</summary>
 internal sealed record UnitRegroup(
