@@ -470,6 +470,10 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   Between `unit.wakeMeters` and 1.5 times that, a pending unload goes on, so a player at the edge causes no flapping.
   Placement remembers which unloads it asked for in memory; after a Gateway restart a pending unload completes.
   Self-test `unit-keep`, rig `Test/unit_keep_scenario.py`.
+- A pin, a summons and the hold for a returning player withdraw that unload as well (SE-2970), so a player who
+  respawns at an idle station does not wait for the park and a load. This holds for a summons to the owner's own
+  node too. A unit pinned or summoned to another node is kept first and granted there on a later pass.
+  Rig: `Test/unit_respawn_scenario.py --cases idle`.
 - A unit with a player seated in it is granted like any other, and the player goes with it. One with only a
   logged-off player's body aboard unloads, the body with it.
 - A unit a player comes back to is held (SE-2943, `unit.joinHoldSeconds`): its row names the player's living body

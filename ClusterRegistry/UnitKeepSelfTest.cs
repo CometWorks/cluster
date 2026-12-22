@@ -10,6 +10,9 @@ namespace ClusterRegistry;
 /// <c>offline.observeSeconds</c> before it parks. Now a player within <c>unit.wakeMeters</c> of a unit whose idle
 /// unload is pending keeps it loaded (the GhostFlip model's RegKeep). A retiring node's unit and an administrator's
 /// unload still leave.
+/// SE-2970: a pin or a summons (a respawn at the unit's medical room, a remote use) and the hold for a returning
+/// player whose body is aboard keep such a unit loaded too, on the owner's node as well: the player's respawn would
+/// wait for the park and a load.
 /// </summary>
 internal static partial class SelfTest
 {
@@ -97,6 +100,18 @@ internal static partial class SelfTest
             Decide(3000, ownerRetiring: true) == DirectGateway.UnitMove.None,
             "a retiring node's unit still leaves it"
         );
+        // SE-2970: a pin or a summons keeps it too, whichever node it names; the move to another node comes later.
+        DirectGateway.UnitMove Pinned(string pin, bool idleUnload = true) =>
+            DirectGateway.DecidePinned(pending, pin, null, served, idleUnload).Move;
+        Check(
+            Pinned(pending.Owner.Node) == DirectGateway.UnitMove.Keep,
+            "a unit summoned to its own node is kept"
+        );
+        Check(Pinned("two") == DirectGateway.UnitMove.Keep, "one summoned elsewhere is kept first");
+        Check(
+            Pinned("two", idleUnload: false) == DirectGateway.UnitMove.None,
+            "a summons does not withdraw an unload placement did not ask for idleness"
+        );
 
         // The placement pass: an idle unload, then the player comes back before the owner parks.
         using var bed = new UnitBed();
@@ -112,13 +127,17 @@ internal static partial class SelfTest
         );
         const long idle = 9801,
             byHand = 9802,
-            leaving = 9803;
-        const ulong player = 981;
+            leaving = 9803,
+            home = 9804;
+        const ulong player = 981,
+            sleeper = 982;
         var at = new Dictionary<long, (string Node, double X)>
         {
             [idle] = ("one", 0),
             [byHand] = ("one", 100),
             [leaving] = ("three", 200),
+            // Far from every place the player goes, with the body of a logged-off player aboard.
+            [home] = ("one", 40000),
         };
         void Report()
         {
@@ -152,6 +171,21 @@ internal static partial class SelfTest
                         false,
                         bed.NowMs,
                         x,
+                        0,
+                        0,
+                        0,
+                        false
+                    ),
+                    new CharacterUnitReport(
+                        sleeper,
+                        2,
+                        5982,
+                        home,
+                        false,
+                        false,
+                        false,
+                        bed.NowMs,
+                        40000,
                         0,
                         0,
                         0,
@@ -275,6 +309,45 @@ internal static partial class SelfTest
         Check(
             Unload(idle) == asked + 1,
             "the unit unloads again once the player has left for good:\n" + log
+        );
+
+        // SE-2970: a summons keeps a unit whose idle unload is pending, on its own node too (a respawn at the player's
+        // own station). An administrator's unload and a retiring node's stay, summons or not.
+        long homeAsked = Unload(home);
+        Check(
+            homeAsked != 0,
+            "the unit with a logged-off player's body aboard is asked to unload:\n" + log
+        );
+        Check(
+            gateway.SummonUnit(idle, "one") != null
+                && gateway.SummonUnit(byHand, "one") != null
+                && gateway.SummonUnit(leaving, "two") != null,
+            "the units are summoned"
+        );
+        // The logged-off player comes back: placement holds the unit its body is aboard (units-held-aboard).
+        registry.CharacterSessionEnded(sleeper);
+        Pass();
+        Check(
+            Unload(idle) == 0
+                && log.ToString()
+                    .Contains(
+                        $"unit {idle} kept loaded (unload {asked + 1} withdrawn): pinned or summoned to one"
+                    ),
+            "a summons to the unit's own node withdraws its pending idle unload:\n" + log
+        );
+        Check(
+            Unload(byHand) == byHandUnload && Unload(leaving) != 0,
+            "a summons withdraws neither an administrator's unload nor a retiring node's:\n" + log
+        );
+        Check(
+            Unload(home) == 0
+                && registry.UnitOwner(home) is { Offline: false, Epoch: 1 }
+                && log.ToString()
+                    .Contains(
+                        $"unit {home} kept loaded (unload {homeAsked} withdrawn): a living body of a returning"
+                    ),
+            "the hold for a returning player withdraws the pending idle unload of the unit its body is aboard:\n"
+                + log
         );
     }
 }

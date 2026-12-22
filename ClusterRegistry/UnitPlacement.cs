@@ -10,7 +10,8 @@ namespace ClusterRegistry;
 /// - a simulated unit with no player within 1.5 x <c>unit.wakeMeters</c> for <c>unit.idleSeconds</c> is unloaded, a
 ///   logged-off player's body aboard with it;
 /// - SE-2969: that unload is withdrawn while it is pending once a player is within <c>unit.wakeMeters</c> again, so the
-///   unit stays loaded in front of a player who comes back;
+///   unit stays loaded in front of a player who comes back; SE-2970: also once the unit is pinned or summoned, or
+///   held for a returning player whose body is aboard;
 /// - SE-2899: a fast player (on foot or riding, at <c>unit.fastMps</c> or more) counts for none of these until it slows
 ///   down.
 ///
@@ -544,13 +545,16 @@ internal sealed partial class DirectGateway
             ? now - since
             : null;
         NoteBlocked(row.Unit, registry.UnitPlaceOf(row.Unit));
+        // Once the owner retires, the unit has to leave it: that unload is no longer withdrawn.
         bool idleUnload =
-            _unitIdleUnloads.TryGetValue(row.Unit, out long asked) && asked == row.Unload;
+            _unitIdleUnloads.TryGetValue(row.Unit, out long asked)
+            && asked == row.Unload
+            && !retiring.Contains(row.Owner.Node);
         if (!idleUnload)
             _unitIdleUnloads.Remove(row.Unit);
         string? pinned = PinOf(row.Unit, now, served, retiring);
         UnitDecision decision = pinned is { } pin
-            ? DecidePinned(row, pin, registry.UnitGrantAge(row.Unit), served)
+            ? DecidePinned(row, pin, registry.UnitGrantAge(row.Unit), served, idleUnload)
             : DecideUnit(
                 row,
                 registry.UnitPlaceOf(row.Unit),
@@ -573,6 +577,14 @@ internal sealed partial class DirectGateway
                 decision = new UnitDecision(
                     UnitMove.Load,
                     goingTo,
+                    "a living body of a returning player is aboard"
+                );
+            // SE-2970: the unit was asked to unload before the player came back. The body would unload with it and
+            // the join would wait for the park and a load.
+            else if (idleUnload)
+                decision = new UnitDecision(
+                    UnitMove.Keep,
+                    null,
                     "a living body of a returning player is aboard"
                 );
             else if (
@@ -815,19 +827,29 @@ internal sealed partial class DirectGateway
         );
     }
 
-    /// <summary>SE-2913: a pinned unit loads on or moves to its pin node and stays there, whoever is near.</summary>
+    /// <summary>SE-2913: a pinned unit loads on or moves to its pin node and stays there, whoever is near.
+    /// SE-2970: one whose idle unload is pending (<paramref name="idleUnload"/>) is kept loaded first, on the pin's
+    /// node too: a summons is a player's respawn or remote use, which would wait for the park and a load. The grant
+    /// to another pin node follows on a later pass.</summary>
     internal static UnitDecision DecidePinned(
         UnitRow row,
         string pin,
         TimeSpan? grantAge,
-        ISet<string> served
+        ISet<string> served,
+        bool idleUnload = false
     )
     {
         if (!served.Contains(pin))
             return default;
         if (row.Offline)
             return new UnitDecision(UnitMove.Load, pin, "pinned");
-        if (!served.Contains(row.Owner.Node) || row.Owner.Node == pin || row.Unload != 0)
+        if (!served.Contains(row.Owner.Node))
+            return default;
+        if (row.Unload != 0)
+            return idleUnload
+                ? new UnitDecision(UnitMove.Keep, null, $"pinned or summoned to {pin}")
+                : default;
+        if (row.Owner.Node == pin)
             return default;
         if (row.Grant is { } grant)
             return grant.Target.Node != pin && grantAge > UnitGrantPatience
