@@ -361,12 +361,14 @@ internal sealed class PluginServices
         // empty seats), so the node that has one holds it. Anything else (a voxel, a safe zone, a grid no unit
         // has yet) is on every node or not placed: unowned.
         VRage.Game.Entity.MyEntity holder = entity.GetTopMostParent() ?? entity;
-        long adopter = GhostGrids.AdoptedBy(top);
-        var (held, scope) = LooseResidence.Of(
+        LooseResidence.Kind kind =
             holder is Sandbox.Game.Entities.Character.MyCharacter ? LooseResidence.Kind.Body
-                : GhostGrids.IsLooseEntity(holder) ? LooseResidence.Kind.Loose
-                : LooseResidence.Kind.Other,
-            CharacterUnits.InTransit(top),
+            : GhostGrids.IsLooseEntity(holder) ? LooseResidence.Kind.Loose
+            : LooseResidence.Kind.Other;
+        long adopter = kind == LooseResidence.Kind.Other ? 0 : GhostGrids.AdoptedBy(top);
+        var (held, scope) = LooseResidence.Of(
+            kind,
+            kind == LooseResidence.Kind.Body && CharacterUnits.InTransit(top),
             adopter,
             adopter == 0 ? null : UnitService.StateOf(adopter).Role
         );

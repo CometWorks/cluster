@@ -330,10 +330,14 @@ internal static class JumpObstacleService
             foreach (MyEntity entity in found)
             {
                 // Voxels and safe zones are on every node, so the jumping node has them already
+                // SE-2995: grids only. A body on foot and a floating object are held here too, but they were no
+                // obstacle on a units-only cluster, and vanilla's jump ignores floating objects.
                 if (
-                    entity is MyVoxelBase
-                    || entity.MarkedForClose
-                    || !AdminMenuService.OwnedHere(entity.EntityId)
+                    entity.MarkedForClose
+                    || !LooseResidence.BlocksJump(
+                        entity is MyCubeGrid,
+                        AdminMenuService.OwnedHere(entity.EntityId)
+                    )
                 )
                     continue;
                 rows.Add(Row(entity.PositionComp.WorldAABB));
