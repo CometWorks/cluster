@@ -2017,7 +2017,9 @@ def case_itemspilot(run: Run) -> None:
     give_mark(bench, here)
     carried = marked(bench, here)
     character = body_row(bench)["Character"]
-    bench.cluster.node(target, "/unit-fault?resumeHoldMs=6000", "POST")
+    # The target starts at the end marker, which is held back; no query resolves the flip meanwhile.
+    bench.cluster.handover_config({"flip.queryMs": "60000", "flip.attempts": "1000"})
+    fault(bench, here, announce=0, end=1000000)
     sent = lambda: any(  # noqa: E731
         x["Client"] == CLIENT_ID
         for x in bench.cluster.node(here, "/character-units")["sent"]
@@ -2037,9 +2039,10 @@ def case_itemspilot(run: Run) -> None:
         run.check("itemspilot: all of it happened before the release", sent())
         bench.record("itemspilot-window", {"bodies": bodies, "moved": moved})
     finally:
-        bench.cluster.node(target, "/unit-fault?resumeHoldMs=0", "POST")
+        fault(bench, here, announce=0, end=0)
         bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node=")
     _poll(lambda: marked(bench, target) is not None, FOLLOW_SECONDS)
+    bench.cluster.handover_config({"flip.queryMs": None, "flip.attempts": None})
     body, store = marked(bench, target), held(bench, here, station)
     run.check(
         "itemspilot: the pilot's gold exists once",
