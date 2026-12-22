@@ -176,7 +176,10 @@ Where the code differs from the model:
   `RegGrant`, `RegWithdraw`, `RegUnload` and `RegKeep`, which the model lets happen at any time, so its rule needs
   no model of its own.
 - `RegUnload` is placement's and has no fairness, like `RegWithdraw`. A grant drops a pending unload, so the owner
-  never meets both; the model lets both exist and has the owner refuse to park in a flip.
+  never meets both; the model lets both exist and has the owner refuse to park in a flip. Placement grants a
+  unit with a pending unload in one case (SE-2981): a retiring node's unit that a player, a pin or a summons of
+  another node wants. That is `RegGrant` with `reg.pend # 0`; the model has no retiring node and lets it happen at
+  any time.
 - `RegKeep` has no fairness either. The model lets it withdraw any pending unload. Placement withdraws only the
   unload it asked for an idle unit, and only for a player within `unit.wakeMeters`, a pin or a summons, or the
   hold for a returning player whose body is aboard (SE-2970): the unload of a retiring node's unit and an
