@@ -376,7 +376,8 @@ internal static partial class SelfTest
     private static void TestCharacterSaves()
     {
         using var bed = new UnitBed();
-        bed.Pass(TimeSpan.FromSeconds(1));
+        bed.Beat("one", Built(bed));
+        bed.Pass(TimeSpan.FromSeconds(5));
         Report(bed, "one", Body(bed.NowMs) with { Body = "body-1" });
         UnitAssert(
             bed.Registry.CharacterSaveOf(CharacterClient)?.Body == "body-1",
@@ -671,6 +672,12 @@ internal static partial class SelfTest
             );
             UnitAssert(Holds(bed), "the join waits for the new owner to start the ship");
             bed.Beat(owner, UnitReportOf(UnitReport.Sim, bed.Row.Epoch));
+            bed.Pass(TimeSpan.FromSeconds(4));
+            UnitAssert(
+                Holds(bed) && bed.Registry.CharacterLoadsDue().Length == 0,
+                "an owner that is still building the ship may have the body in it"
+            );
+            bed.Beat(owner, Built(bed));
             UnitAssert(Holds(bed), "and for its report of the bodies");
             UnitAssert(bed.Registry.CharacterLoadsDue().Length == 0, "nothing is loaded yet");
             bed.Pass(TimeSpan.FromSeconds(4));
@@ -694,6 +701,47 @@ internal static partial class SelfTest
             );
             UnitAssert(bed.Registry.CharacterLoadsDue().Length == 0, "one body");
         }
+    }
+
+    private static UnitReport Built(UnitBed bed) =>
+        UnitReportOf(UnitReport.Sim, bed.Row.Epoch) with
+        {
+            Place = new UnitPlace(0, 0, 0, 20, true),
+        };
+
+    /// <summary>SE-2982: a player rejoins its unloaded ship and is online on the ship's node before the ship is built. The
+    /// node reports it without a body for a moment, which is no death: the row and the body's save stay. Without a
+    /// body once the ship is there, it is one.</summary>
+    private static void TestCharacterRejoinUnbuilt()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, "one", Body(bed.NowMs, carrier: TestUnit) with { Body = "boarding" });
+        bed.Pass(TimeSpan.FromSeconds(90));
+        CharacterUnitReport bodyless = Body(bed.NowMs) with { Character = 0, Dead = true };
+        Report(bed, "one", bodyless);
+        UnitAssert(
+            bed.Registry.CharacterUnitOf(CharacterClient)
+                is { Dead: false, Character: 41, Carrier: TestUnit },
+            "the ship isn't built: the row stays"
+        );
+        UnitAssert(
+            bed.Registry.CharacterSaveOf(CharacterClient) != null,
+            "and so does the body's save"
+        );
+        bed.Beat("one", Built(bed));
+        Report(bed, "one", bodyless with { At = bed.NowMs + 1 });
+        UnitAssert(
+            bed.Registry.CharacterUnitOf(CharacterClient) is { Dead: false },
+            "no sample of the bodies since it was built"
+        );
+        bed.Pass(TimeSpan.FromSeconds(5));
+        Report(bed, "one", bodyless with { At = bed.NowMs });
+        UnitAssert(
+            bed.Registry.CharacterUnitOf(CharacterClient) is { Dead: true }
+                && bed.Registry.CharacterSaveOf(CharacterClient) == null,
+            "the ship is there and has no body of the player"
+        );
     }
 
     /// <summary>A body that dies on the target before its first living report there: the row still names the source, which

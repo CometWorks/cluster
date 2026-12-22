@@ -326,7 +326,7 @@ dies in between, the unit goes on without the body.
 | --- | --- | --- |
 | `SaveOnBoarding` | the first report aboard a unit brings the body's own save, committed with the row | `CharacterUnits.Update`, `GatewayRegistry.ReportCharacters` |
 | `LoadMissing` | a join loads that save when the unit went on without the body | `ResolveCharacterRoute`, `LoadSavedBody` |
-| `WaitReport` | only once the unit's owner simulates it and every node reported its bodies since | `GatewayRegistry.NotAboard` |
+| `WaitReport` | only once the unit's owner has built it and every node reported its bodies since | `GatewayRegistry.NotAboard` |
 
 `BoardingSaved.cfg` has all three: the player joins, with one body and at least what it carried when it boarded.
 `BoardedLost.cfg` is the code before, where the player came up dead. With the last save of the body alone instead

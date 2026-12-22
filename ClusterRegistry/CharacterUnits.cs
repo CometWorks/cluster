@@ -97,6 +97,15 @@ internal sealed partial class GatewayRegistry
                     && report.At - row.At < CharacterDeadOverride.TotalMilliseconds
                 )
                     continue;
+                // SE-2982: a player can be online on its unit's node before the unit is built there with the body in it. The
+                // node has no body to report until then, which is no death.
+                if (
+                    report.Dead
+                    && report.Character == 0
+                    && row is { Dead: false, Transit: false }
+                    && BeingBuilt(row.Carrier, node, epoch)
+                )
+                    continue;
                 // A body aboard a unit is where the unit is simulated. A node that reports one aboard a unit it doesn't
                 // own, and not as sent away at T, holds a stale copy: a flip it hasn't heard of yet.
                 if (!report.Transit && !report.Dead && CarrierOwnedElsewhere(node, report))
@@ -699,10 +708,24 @@ internal sealed partial class GatewayRegistry
             ? $"unit {left.Unit} of {row.Node} has not resumed elsewhere"
             : null;
 
-    // When each unit's owner first reported to simulate it at its epoch (under _lock).
+    /// <summary>Under _lock: this node owns the unit and has had no time since it built it to report the bodies in it.
+    /// </summary>
+    private bool BeingBuilt(long unit, string node, long epoch) =>
+        _state.Units.TryGetValue(unit, out UnitRow? row)
+        && !row.Offline
+        && row.Owner.Node == node
+        && row.Owner.Epoch == epoch
+        && (
+            !_unitSimSince.TryGetValue(unit, out (long Epoch, long SinceMs) sim)
+            || sim.Epoch != row.Epoch
+            || NowMs <= sim.SinceMs + 2 * BodySampleMs
+        );
+
+    // When each unit's owner first reported a place of it at its epoch, which it has once the grids are built (under
+    // _lock). The role alone comes with the grant, before the unit is built.
     private readonly Dictionary<long, (long Epoch, long SinceMs)> _unitSimSince = [];
 
-    /// <summary>SE-2982: null once the row's body is known to be missing from its unit: the unit's owner simulates it, and
+    /// <summary>SE-2982: null once the row's body is known to be missing from its unit: the unit's owner has built it, and
     /// every serving node has sent a sample of its bodies since. One that has the body takes the row with that report.
     /// Else what is missing. Other units' flips don't restart the wait.</summary>
     private string? NotAboard(CharacterUnitRow row, string owner, long epoch)
@@ -713,7 +736,7 @@ internal sealed partial class GatewayRegistry
             !_unitSimSince.TryGetValue(row.Carrier, out (long Epoch, long SinceMs) sim)
             || sim.Epoch != _state.Units[row.Carrier].Epoch
         )
-            return $"{owner} has not started unit {row.Carrier}";
+            return $"{owner} has not built unit {row.Carrier}";
         return UnheardSince(sim.SinceMs);
     }
 

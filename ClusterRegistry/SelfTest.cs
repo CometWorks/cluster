@@ -546,6 +546,7 @@ internal static partial class SelfTest
         ("character-hop-once", TestCharacterHopOnce),
         ("character-dead-on-arrival", TestCharacterDeadOnArrival),
         ("character-boarded-lost", TestCharacterBoardedLost),
+        ("character-rejoin-unbuilt", TestCharacterRejoinUnbuilt),
         ("character-send-join-hold", TestCharacterSendJoinHold),
         ("character-save-registry-crash", TestCharacterSaveRegistryCrash),
         ("character-duplicates", TestCharacterDuplicates),

@@ -367,7 +367,13 @@ internal static class CharacterUnits
                 || !ReplicationServerPatch.HasClient(player.Id.SteamId)
             )
                 continue;
-            MyCharacter body = player.Character;
+            // SE-2982: right after a login the game has not given the player its body yet. A living one here is no death.
+            MyCharacter body =
+                player.Character
+                ?? Bodies()
+                    .FirstOrDefault(x =>
+                        !x.IsDead && x.GetPlayerIdentityId() == player.Identity.IdentityId
+                    );
             Add(
                 player.Id.SteamId,
                 player.Identity.IdentityId,
