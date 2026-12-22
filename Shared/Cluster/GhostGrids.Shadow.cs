@@ -443,6 +443,7 @@ internal static partial class GhostGrids
                 Log("unit action failed: " + exception);
             }
         long nowMs = Environment.TickCount64;
+        TickBuilds(nowMs);
         TickUnitSaves(nowMs);
         TickFlips(nowMs);
         if (Streams.IsEmpty)

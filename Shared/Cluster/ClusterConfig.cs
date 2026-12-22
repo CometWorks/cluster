@@ -94,6 +94,10 @@ public static class ClusterConfig
         // SE-2961: the trash keeps a unit's grids and loose entities this long after they start on a node, while their
         // rotor, piston and hinge links form again.
         ["unit.arrivalGraceSeconds"] = "60",
+        // SE-3016: a node builds the units it resumes (from a save or a copy it holds) for this many milliseconds per
+        // frame, at least one unit, and the rest in the next frames (UnitBuildQueue). 0: no limit, all of them in
+        // the frame they arrive in. The start of a flip's target at T is never held back.
+        ["unit.buildBudgetMs"] = "100",
         // SE-2852, the flip of a unit (Docs/GhostGrids.md "The flip"): the owner announces a release this far ahead of
         // the wall time T it stops at (at least the ack's round trip plus jitter), tries this many announcements before
         // it gives the grant back, and a node holding a unit frozen (stopped without "started", a shadow without states

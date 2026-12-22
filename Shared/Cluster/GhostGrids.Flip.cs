@@ -102,7 +102,8 @@ internal static partial class GhostGrids
         return true;
     }
 
-    /// <summary>Units this node is resuming (fetching the Registry's auto-save). Game thread.</summary>
+    /// <summary>Units this node is resuming: fetching the Registry's auto-save, or read and waiting for their build
+    /// (<see cref="Builds"/>, SE-3016). Game thread.</summary>
     private static readonly HashSet<long> Resuming = new();
     private static long m_nextResumeCheckMs;
 
@@ -832,7 +833,33 @@ internal static partial class GhostGrids
             // SE-2942 test fault: the load is held here, between the credit and the build.
             if (Volatile.Read(ref UnitFaults.ResumeHoldMs) is > 0 and int hold)
                 Thread.Sleep(hold);
+            // SE-3016: the build waits its turn in Builds, a frame builds only unit.buildBudgetMs of them. The unit
+            // stays in Resuming until then, which is what tells the rest of the node that it has no grids yet. A unit
+            // with a body aboard (a join may wait for it) or with a copy on this node (it was simulated here a moment
+            // ago: a flip given back, a parked state) goes ahead of the units nobody waits for.
+            int blocks = saved.Builders?.Sum(grid => grid.CubeBlocks.Count) ?? 0;
+            bool waited =
+                Math.Max(Math.Max(ownStamp, parkedStamp), shadowStamp) != 0
+                || BodiesIn(saved.Builders ?? [], saved.Loose).Any();
             Post(() =>
+                Builds.Add(
+                    unit,
+                    blocks,
+                    waited,
+                    () =>
+                    {
+                        try
+                        {
+                            BuildResumed();
+                        }
+                        catch (Exception exception)
+                        {
+                            Log("build of unit " + unit + " failed: " + exception);
+                        }
+                    }
+                )
+            );
+            void BuildResumed()
             {
                 Resuming.Remove(unit);
                 if (UnitService.StateOf(unit) != (UnitNodeState.Sim, epoch) || Live(unit))
@@ -928,8 +955,62 @@ internal static partial class GhostGrids
                         pluginStates
                     );
                 Interlocked.Increment(ref m_unitResumes);
-            });
+            }
         });
+    }
+
+    /// <summary>SE-3016: the resumed units read and not built yet.</summary>
+    private static readonly UnitBuildQueue Builds = new();
+    private static long m_buildsLoggedMs;
+    private static int m_buildsDeferred;
+    private static int m_buildFrames;
+    private static long m_buildsSinceMs;
+
+    /// <summary>Any thread: the resumed units waiting to be built, for the heartbeat: the Registry gives a node that
+    /// reports loads the long stall budget, which covers a single unit that takes longer than 45 s to build.</summary>
+    internal static int BuildsWaiting => Builds.Count;
+
+    /// <summary>Game thread, every frame from <see cref="TickShadows"/>: builds resumed units for
+    /// <c>unit.buildBudgetMs</c>, at least one, and leaves the rest to the next frames.</summary>
+    private static void TickBuilds(long nowMs)
+    {
+        if (Builds.Count == 0)
+            return;
+        int budget = ClusterConfig.GetInt("unit.buildBudgetMs");
+        int built = Builds.RunFrame(budget).Count;
+        int left = Builds.Count;
+        if (left == 0)
+        {
+            if (m_buildFrames > 0)
+                Log(
+                    "unit builds: the "
+                        + (m_buildsDeferred + built)
+                        + " units that waited are built, over "
+                        + (m_buildFrames + 1)
+                        + " frames and "
+                        + (Environment.TickCount64 - m_buildsSinceMs)
+                        + " ms"
+                );
+            m_buildFrames = m_buildsDeferred = 0;
+            return;
+        }
+        if (m_buildFrames++ == 0)
+            m_buildsSinceMs = nowMs;
+        m_buildsDeferred += built;
+        if (nowMs - m_buildsLoggedMs < 5000)
+            return;
+        m_buildsLoggedMs = nowMs;
+        Log(
+            "unit builds: "
+                + left
+                + " units ("
+                + Builds.Blocks
+                + " blocks) wait for the next frames, "
+                + built
+                + " built in this one (unit.buildBudgetMs "
+                + budget
+                + ")"
+        );
     }
 
     /// <summary>
@@ -1356,6 +1437,7 @@ internal static partial class GhostGrids
             abandons = Interlocked.Read(ref m_flipAbandons),
             starts = Interlocked.Read(ref m_flipStarts),
             resumes = Interlocked.Read(ref m_unitResumes),
+            buildsWaiting = Builds.Count,
             stoppedRequests = Interlocked.Read(ref m_stoppedRequests),
             deletesRefused = Interlocked.Read(ref m_deletesRefused),
             stopUs = Us(Interlocked.Read(ref m_stopTicks)),

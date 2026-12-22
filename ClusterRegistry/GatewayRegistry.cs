@@ -16,8 +16,8 @@ internal sealed partial class GatewayRegistry : IDisposable
     private static readonly TimeSpan SimulationStallKill = TimeSpan.FromSeconds(90);
 
     // The stall budget while a node reports loads in flight (RecoveryLoadsPending, the voxel journal
-    // applies since SE-2946) - a load can freeze its game thread legitimately. Kill is the hard cap that
-    // still reaps a genuinely hung loader.
+    // applies since SE-2946 and the resumed units waiting for their build since SE-3016) - a load can
+    // freeze its game thread legitimately. Kill is the hard cap that still reaps a genuinely hung loader.
     private static readonly TimeSpan SimulationStallRecoveryDrain = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan SimulationStallRecoveryKill = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan ExecutorSilence = TimeSpan.FromSeconds(60);

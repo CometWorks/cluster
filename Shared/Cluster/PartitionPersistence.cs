@@ -447,8 +447,10 @@ internal sealed partial class PartitionPersistence
                             : (double?)null,
                         SimulationFrame = MySession.Static?.GameplayFrameCounter ?? -1,
                         // SE-2013: a journal catch-up holds the game thread, so the registry gives it a long stall
-                        // budget while it runs.
-                        RecoveryLoadsPending = VoxelJournalService.Instance?.PendingApplies ?? 0,
+                        // budget while it runs. SE-3016: so can the build of one large unit; the others wait in
+                        // frames that go on.
+                        RecoveryLoadsPending = (VoxelJournalService.Instance?.PendingApplies ?? 0)
+                            + GhostGrids.BuildsWaiting,
                         // T-0059: registry Active is set at registration; placement must wait for Serving.
                         Serving = ClusterRuntime.IsServing,
                         // SE-2326: the region host's journal budget is split among its nodes that are behind.
