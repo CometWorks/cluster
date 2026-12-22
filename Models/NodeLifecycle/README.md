@@ -34,7 +34,7 @@ U-F2). See [Findings](#findings).
 - `ClusterRegistry/LiveProcessHold.cs`, `MultiHost.cs` (`LeaseHeld`, `LeaseGuarantee`)
 - `ClusterRegistry/StallShield.cs` (`ShieldLeasesAfterStall`) and `PlanRetention`, the long pass of F5
 - `Shared/Cluster/GhostGrids.Flip.cs` (`ReconcileUnit`, `Resume`, `TickFlips`, the HeldGuard),
-  `GhostGrids.Final.cs` (`FinalPass`, `FinalSavesWritten`), `UnitNodeState.cs`
+  `GhostGrids.Final.cs` (`FinalPass` with `TakeFinals`, `FinalSavesWritten`), `UnitNodeState.cs`
 - The node's registry loop: `RegistryLoop` (heartbeat, the drain's `nodes/empty`, the 409 fence),
   `NoteRegistryReachable`, `NoteRegistryFailure`, `SimulationHeld` and `FenceForRejection`. They were
   members of `Shared/Cluster/PartitionPersistence.cs` at `f8be0742`.
@@ -127,7 +127,7 @@ the TTL, or the rest of a network window that holds the node's lease), and holds
 | `StallKill` | The Registry declares a node Dead that still heartbeats, and reassigns its unit in the same pass. Only while it has seen no frame move: the game thread is stalled, or ran on with no heartbeat answered since (`recheck`), or the ownership heartbeat that carries the frame is silent | §4.4, §9.2 | `ExpireLeases` (`SimulationStallKill`), `ReconcileUnits` |
 | `CloseNode` | Active to Closed | §6.5 | `CloseNode`, `Heartbeat` |
 | `UnitResumed` | The resume completes and the node simulates the unit. Also in `Leaving`: the resume of a node that already reported Empty runs on | | `GhostGrids.Flip.Resume` |
-| `FinalSaveUnit` | A Closed node final-saves the unit whose grids are live and stops them | §6.5 | `GhostGrids.Final` `FinalPass` (waits for a unit in `Resuming`), `FinalSavesWritten` (a new pass for a unit that became live after the last one) |
+| `FinalSaveUnit` | A Closed node final-saves the unit whose grids are live and stops them | §6.5 | `GhostGrids.Final` `FinalPass` with `TakeFinals` (waits for a unit in `Resuming`; a close that throws still keeps the save, and a pass that throws runs again), `FinalSavesWritten` (a new pass for a unit that became live after the last one) |
 | `MarkEmpty` | A Closed node with no live unit reports Empty. Without `EmptyWaitsResume` a pending resume does not stop it and the Registry does not ask about units. With it the node waits for its resumes, and the Registry answers "not yet" (503, no fence) while the node owns the unit at the row's epoch and `held` is not that epoch. Accepted: `Leaving`; refused (409): `Exiting` | §6.5 | `RegistryLoop` (the drain), `GatewayRegistry.MarkEmpty`, `UnitsHoldingEmpty` (owned at the row's epoch with a newer save by another node or epoch, or a grant into the node) |
 | `Exit`, `Kill` | A fenced or Empty process exits by itself; the executor kills the process of a Dead or Empty incarnation | §4.5, §6.6 | `ArmExitWatchdog`, `PlanKillOfHungNode`, `NodeIncumbentAction.Kill` |
 | `Crash`, `Freeze`, `BeatStick`, `GameStall`, `RunOn` | The process dies; stops and later runs on; its ownership heartbeat loop hangs; its game thread hangs. `RunOn` after a game-thread stall sets `recheck` | §9.1, §9.2 | `LeaseSelfFence.Frame` |
