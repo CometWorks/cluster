@@ -24,6 +24,12 @@ refusal and wait timers in seconds:
               parks, goes offline and loads on node-2 only after that.
               This case needs the survival copy of the world, which the scenario then runs on: a creative world's
               offline profile is complete at once, so its owner parks a unit as soon as it is asked.
+  retiring    SE-2981: node-1 is recycled, as a rotation does, and placement asks its station to unload. The
+              respawn is requested while node-1 still prepares the park. That unload is never withdrawn, but the
+              summons gets the unit by a grant to node-2, which drops the unload: the player is alive within 20 s
+              and the unit never goes offline. Without the grant the summons waits for the park, the offer and a
+              load. Runs alone (--cases retiring): it needs node control with a hot spare, and node-1 leaves. It
+              needs the survival world like idle.
 
 Before the fix a unit's room wasn't in the World Authority's list at all: every case stayed pending for 5 minutes and
 the client's respawn screen hung.
@@ -45,6 +51,8 @@ from scenarios_core import _lines
 
 N1, N2, WA = "node-1", "node-2", "wa-1"
 CASES = ["offline", "elsewhere", "refused", "pinned", "idle"]
+# Runs alone, with a hot spare: node-1 is recycled in it.
+ROTATION_CASE = "retiring"
 CONFIG = {
     "offline.enabled": "false",
     "shadow.intervalMs": "500",
@@ -68,6 +76,14 @@ IDLE_CONFIG = {
     "respawns.unitWaitSeconds": "60",
 }
 IDLE_ALIVE_SECONDS = 35
+# The retiring case: node-1 profiles its station for 40 s before it parks it. The grant comes 10 s after the unload at
+# the earliest (placement's decision spacing), the flip and the respawn take a few seconds more.
+RETIRING_CONFIG = {
+    "offline.observeSeconds": "40",
+    "offline.unknownBlocks": "Mean",
+    "respawns.unitWaitSeconds": "150",
+}
+RETIRING_ALIVE_SECONDS = 20
 STEAM_BASE = int(os.environ.get("CLIENT_ID_BASE", "76561199500010300")) + 50
 
 
@@ -221,13 +237,17 @@ class Case:
     def player(self) -> dict:
         return node(self.bench, N2, f"/respawn-test-player?userId={self.steam}")
 
-    def alive_on_node2(self, started: float, within: float = ALIVE_SECONDS) -> None:
+    def alive_on_node2(
+        self, started: float, within: float = ALIVE_SECONDS, patience: float = 60
+    ) -> None:
         def alive():
             p = self.player()
             return p if p.get("character") and p.get("dead") is False else None
 
         try:
-            p = wait_until(alive, 60, f"{self.name}: the player is alive on node-2")
+            p = wait_until(
+                alive, patience, f"{self.name}: the player is alive on node-2"
+            )
         except Exception as exception:  # noqa: BLE001
             pending = node(
                 self.bench, N2, f"/unit-respawn-test-pending?steamId={self.steam}"
@@ -373,8 +393,50 @@ def case_idle(bench, case: Case) -> None:
         bench.cluster.handover_config({key: CONFIG.get(key) for key in IDLE_CONFIG})
 
 
+def case_retiring(bench, case: Case) -> None:
+    bench.cluster.handover_config(RETIRING_CONFIG)
+    bench.record(
+        "retiring-remove",
+        bench.cluster.nodes_stop(
+            "recycle", N1, reason="SE-2981: a respawn at a retiring node's station"
+        ),
+    )
+    asked = wait_until(
+        lambda: row(bench, case.grid)["Unload"],
+        60,
+        "retiring: placement asks the retiring node's unit to unload",
+        interval=0.2,
+    )
+    unloaded = _lines(
+        bench, "gateway", rf"unit {case.grid} unloaded \(unload {asked}\): .*retires"
+    )
+    case.check(
+        f"placement asked for unload {asked} because node-1 retires",
+        bool(unloaded),
+        json.dumps(unloaded[-1:]),
+    )
+    case.listed(f"unit:{case.grid}")
+    started = case.request()
+    case.alive_on_node2(started, RETIRING_ALIVE_SECONDS, patience=150)
+    now = row(bench, case.grid)
+    granted = _lines(bench, "gateway", rf"unit {case.grid} granted to {N2} .*pinned")
+    offline = _lines(bench, "gateway", rf"Unit {case.grid}: offline at epoch")
+    case.check(
+        "the summons got the unit by a grant while the unload was pending",
+        bool(granted) and now["Unloads"] == asked,
+        json.dumps({"granted": granted[-1:], "row": now})[:400],
+    )
+    case.check(
+        "the unit never went offline and was never kept on the retiring node",
+        not offline
+        and not _lines(bench, "gateway", rf"unit {case.grid} kept loaded")
+        and now["Owner"]["Node"] == N2,
+        json.dumps({"offline": offline[-1:], "row": now})[:400],
+    )
+
+
 def run(bench, selected: list[str]) -> None:
-    if "idle" in selected:
+    if "idle" in selected or ROTATION_CASE in selected:
         bench.cluster.config.world_template = bench_module.survival_template(bench)
     bench.start_cluster()
     bench.record("config", bench.cluster.handover_config(CONFIG))
@@ -399,9 +461,11 @@ def main() -> int:
     parser.add_argument("--cases", default=",".join(CASES))
     args = parser.parse_args()
     selected = [name for name in args.cases.split(",") if name]
-    unknown = [name for name in selected if name not in CASES]
+    unknown = [name for name in selected if name not in [*CASES, ROTATION_CASE]]
     if unknown:
         parser.error(f"unknown cases {unknown}")
+    if ROTATION_CASE in selected and len(selected) > 1:
+        parser.error(f"the case {ROTATION_CASE} runs alone")
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-unit-respawn")
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
@@ -410,6 +474,9 @@ def main() -> int:
         run(bench, selected)
 
     scenario.regular_nodes = 2
+    if ROTATION_CASE in selected:
+        scenario.node_control = True
+        scenario.spare_nodes = 1
     outcome = bench_module.run_scenario(
         scenario,
         "P2-UNIT-RESPAWN",

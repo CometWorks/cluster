@@ -12,6 +12,8 @@ namespace ClusterRegistry;
 /// - SE-2969: that unload is withdrawn while it is pending once a player is within <c>unit.wakeMeters</c> again, so the
 ///   unit stays loaded in front of a player who comes back; SE-2970: also once the unit is pinned or summoned, or
 ///   held for a returning player whose body is aboard;
+/// - SE-2981: the unload of a retiring node's unit stays pending, but a player, a pin or a summons of another node
+///   still gets the unit by a grant;
 /// - SE-2899: a fast player (on foot or riding, at <c>unit.fastMps</c> or more) counts for none of these until it slows
 ///   down.
 ///
@@ -553,7 +555,14 @@ internal sealed partial class DirectGateway
             _unitIdleUnloads.Remove(row.Unit);
         string? pinned = PinOf(row.Unit, now, served, retiring);
         UnitDecision decision = pinned is { } pin
-            ? DecidePinned(row, pin, registry.UnitGrantAge(row.Unit), served, idleUnload)
+            ? DecidePinned(
+                row,
+                pin,
+                registry.UnitGrantAge(row.Unit),
+                served,
+                idleUnload,
+                retiring.Contains(row.Owner.Node)
+            )
             : DecideUnit(
                 row,
                 registry.UnitPlaceOf(row.Unit),
@@ -700,10 +709,12 @@ internal sealed partial class DirectGateway
         // SE-2969: a player is back within wakeMeters while the owner still prepares the park (it profiles the unit
         // for offline.observeSeconds first): the unit would load again as soon as it went offline, so it stays
         // loaded. The unload was asked beyond 1.5 x wakeMeters, which keeps a player at the edge from flapping it.
-        if (row.Unload != 0)
+        // SE-2981: the unload of a retiring owner's unit is never withdrawn, but a player of another node within
+        // wakeMeters still gets the unit by a grant, which drops the unload (the rules below). The player would wait
+        // for the park, the offer and a load.
+        if (row.Unload != 0 && !ownerRetiring)
             return
                 idleUnload
-                && !ownerRetiring
                 && Soonest(players, at.X, at.Y, at.Z, at.Radius, _ => true, wake)
                     is ({ }, var backGap, _)
                 ? new UnitDecision(UnitMove.Keep, null, $"a player is back, {backGap:F0} m away")
@@ -734,16 +745,14 @@ internal sealed partial class DirectGateway
         if (ownerRetiring)
         {
             if (nearest is not { } near || nearestGap >= 1.5 * wake)
-                return new UnitDecision(
-                    UnitMove.Unload,
-                    null,
-                    $"its node {row.Owner.Node} retires"
-                );
+                return row.Unload != 0
+                    ? default
+                    : new UnitDecision(UnitMove.Unload, null, $"its node {row.Owner.Node} retires");
             // SE-2943: a player of the retiring node itself moves to the drain's receiver (the hot spare of a rotation):
             // a body aboard goes with the unit, a body alone is sent there (DrainBodiesAlone). Waiting for that player
             // to leave first held the unit, and a pilot aboard it, until the drain's patience ran out.
             if (near.Node == row.Owner.Node)
-                return drainTo != null && drainTo != row.Owner.Node
+                return row.Unload == 0 && drainTo != null && drainTo != row.Owner.Node
                     ? new UnitDecision(
                         UnitMove.Grant,
                         drainTo,
@@ -755,11 +764,12 @@ internal sealed partial class DirectGateway
                     ? across.Target(near.Node, at.LoadUs) ?? near.Node
                     : near.Node;
             return nearestGap < wake
-                ? new UnitDecision(
-                    UnitMove.Grant,
-                    heir,
-                    $"its node {row.Owner.Node} retires, its player is {nearestGap:F0} m away"
-                )
+                    ? new UnitDecision(
+                        UnitMove.Grant,
+                        heir,
+                        $"its node {row.Owner.Node} retires, its player is {nearestGap:F0} m away"
+                    )
+                : row.Unload != 0 ? default
                 : new UnitDecision(
                     UnitMove.Unload,
                     null,
@@ -835,7 +845,8 @@ internal sealed partial class DirectGateway
         string pin,
         TimeSpan? grantAge,
         ISet<string> served,
-        bool idleUnload = false
+        bool idleUnload = false,
+        bool ownerRetiring = false
     )
     {
         if (!served.Contains(pin))
@@ -844,7 +855,9 @@ internal sealed partial class DirectGateway
             return new UnitDecision(UnitMove.Load, pin, "pinned");
         if (!served.Contains(row.Owner.Node))
             return default;
-        if (row.Unload != 0)
+        // SE-2981: a retiring owner's unload stays, but the unit pinned or summoned to another node is granted there,
+        // which drops the unload.
+        if (row.Unload != 0 && !(ownerRetiring && row.Owner.Node != pin))
             return idleUnload
                 ? new UnitDecision(UnitMove.Keep, null, $"pinned or summoned to {pin}")
                 : default;

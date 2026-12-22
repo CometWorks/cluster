@@ -103,6 +103,8 @@ the medical room of a unit: offline, simulated on the other node, switched off, 
 first two check that the player is alive on its own node within 10 s; the last two that the node gives the request up
 and shows the respawn screen again. Its `idle` case (SE-2970) requests the respawn while the unit's idle unload is
 pending: the summons withdraws the unload, the owner never parks the unit and the player is alive within 35 s.
+`--cases retiring` (SE-2981) runs alone, with node control and a hot spare: it recycles the owner node first, so
+the pending unload is a retiring node's. The summons gets the unit by a grant and the player is alive within 20 s.
 `python Test/unit_services_scenario.py [--cases ...]` (P2-UNIT-SERVICES, SE-2941) checks that the cluster services
 see units: an offline unit's PCU, antenna, safe zone and jump obstacle box stay at the World Authority, a ghost or
 shadow adds nothing to its owner's PCU, contract offers live only on the simulating node and move with a flip, a ghost
