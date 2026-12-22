@@ -31,6 +31,30 @@ internal readonly record struct GhostPose(
         && LinearAcceleration.LengthSquared() < 1e-4f
         && AngularAcceleration.LengthSquared() < 1e-6f;
 
+    /// <summary>
+    /// SE-3004: the record of a grid that does not move, from its world matrix alone. <paramref name="comLocal"/> is the
+    /// center of mass in the grid's frame. The rigid body's own world position must not be used here: the game moves it
+    /// only while the body is in the Havok world, so a body out of it (physics off) reads as the identity, and the
+    /// record put the grid at the world's center.
+    /// </summary>
+    internal static GhostPose Resting(
+        long grid,
+        long wallTicks,
+        in MatrixD world,
+        Vector3 comLocal
+    ) =>
+        new(
+            grid,
+            wallTicks,
+            Vector3D.Transform((Vector3D)comLocal, world),
+            Quaternion.CreateFromRotationMatrix(world),
+            comLocal,
+            Vector3.Zero,
+            Vector3.Zero,
+            Vector3.Zero,
+            Vector3.Zero
+        );
+
     internal void Write(BinaryWriter writer)
     {
         writer.Write(Grid);

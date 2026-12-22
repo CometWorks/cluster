@@ -975,6 +975,9 @@ internal static partial class GhostGrids
             Rates.Remove(gone);
     }
 
+    /// <summary>SE-3004, game thread: the simulated grids <see cref="Measure"/> found out of the Havok world.</summary>
+    private static readonly HashSet<long> OutOfWorld = new();
+
     /// <summary>Game thread: the record of a fed grid now: its state, and the acceleration of its thrust and gravity.</summary>
     private static GhostPose? Measure(long grid, long now, long wall)
     {
@@ -984,34 +987,27 @@ internal static partial class GhostGrids
         MatrixD world = entity.WorldMatrix;
         Quaternion rotation = Quaternion.CreateFromRotationMatrix(world);
         if (physics == null || entity.IsStatic)
-        {
-            Vector3 local = entity.PositionComp.LocalAABB.Center;
-            return new GhostPose(
-                grid,
-                wall,
-                Vector3D.Transform((Vector3D)local, world),
-                rotation,
-                local,
-                Vector3.Zero,
-                Vector3.Zero,
-                Vector3.Zero,
-                Vector3.Zero
-            );
-        }
-        // Asleep in Havok: at rest, with no need for the group's mass or the gravity.
-        if (physics.RigidBody is { IsActive: false })
+            return GhostPose.Resting(grid, wall, world, entity.PositionComp.LocalAABB.Center);
+        // Asleep in Havok, or out of its world: at rest, with no need for the group's mass or the gravity. SE-3004: the
+        // place comes from the entity, as for a static grid. MyPhysicsBody.CenterOfMassWorld is the rigid body's
+        // position plus the offset of its Havok cluster, and both are kept only for a body in the Havok world.
+        if (physics.RigidBody is not { IsActive: true } || !physics.IsInWorld)
         {
             Rates.Remove(grid);
-            return new GhostPose(
+            // A grid this node simulates belongs in the Havok world: said once per grid, it cannot move like this.
+            if (!physics.IsInWorld && !IsGhostGrid(grid) && OutOfWorld.Add(grid))
+                Log(
+                    "fed grid "
+                        + grid
+                        + " is simulated here with its body out of the Havok world (physics "
+                        + (physics.Enabled ? "on" : "off")
+                        + ")"
+                );
+            return GhostPose.Resting(
                 grid,
                 wall,
-                physics.CenterOfMassWorld,
-                rotation,
-                physics.CenterOfMassLocal,
-                Vector3.Zero,
-                Vector3.Zero,
-                Vector3.Zero,
-                Vector3.Zero
+                world,
+                physics.RigidBody?.CenterOfMassLocal ?? entity.PositionComp.LocalAABB.Center
             );
         }
         Vector3 linear = physics.LinearVelocity;
