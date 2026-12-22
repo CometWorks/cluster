@@ -81,7 +81,8 @@ internal static class GhostHitTestHarness
 
     public static void Register()
     {
-        MyExplosions.OnExplosion += (ref MyExplosionInfo explosion) =>
+        // By reflection: the publicized assembly shows the event and its backing field under one name.
+        OnExplosionDel seen = (ref MyExplosionInfo explosion) =>
         {
             Vector3D center = explosion.ExplosionSphere.Center;
             lock (Explosions)
@@ -95,6 +96,7 @@ internal static class GhostHitTestHarness
                     }
                 );
         };
+        typeof(MyExplosions).GetEvent("OnExplosion")!.AddEventHandler(null, seen);
         // GET /ghost-hit-test-explosions[?reset=true] -> {explosions: [{at, radius, damage, flags}]}
         TestRoutes.Add(
             "GET",
