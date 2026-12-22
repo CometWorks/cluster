@@ -9,8 +9,10 @@ using System.Threading.Tasks;
 using Sandbox;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Definitions;
+using Sandbox.Engine.Multiplayer;
 using Sandbox.Engine.Physics;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.Weapons;
 using Sandbox.Game.World;
 using VRage;
@@ -28,15 +30,23 @@ namespace ClusterPlugin;
 /// would fly through it. A missile whose seeker target is a ghost, or whose course enters a ghost's box with nothing
 /// real in the way, is handed to the ghost's node (<see cref="HandOver"/>): that node builds the real missile and the
 /// game's own code flies it, hits, penetrates and explodes. The sender closes its copy without telling its clients,
-/// which keep flying the one they built at the launch, until the simulating node reports the end
-/// (<see cref="OnMissileEnd"/>). A refused or undelivered missile is put back where it was (<see cref="PutBack"/>).
+/// which keep flying the one they built at the launch, until the predicted impact or until the simulating node
+/// reports the end. A refused or undelivered missile is put back where it was (<see cref="PutBack"/>). Missiles,
+/// their ends and turns, and explosions travel in one batch per node and frame (GhostGrids.Weapons.cs).
 /// </summary>
 internal static partial class GhostGrids
 {
     private const int CourseEveryFrames = 10;
     private const int MaxHops = 6;
-    private const int MaxArrivalsPerSecond = 100;
+
+    /// <summary>Per sending node. No missile weapon fires more than 2.3 a second (the large flare launcher), so 400
+    /// weapons firing in the same second stay below it; the cap is against a peer gone wrong, and a missile over it
+    /// flies on where it was.</summary>
+    private const int MaxArrivalsPerSecond = 1000;
     private const int HoldFrames = 30;
+
+    /// <summary>The game's own threshold for a seeker's turn (MySeekerMissileComponent.SYNC_HEADING_MIN_COS): 1 degree.</summary>
+    private static readonly double TurnCos = Math.Cos(Math.PI / 180);
 
     /// <summary>What the cluster knows of a missile that crossed nodes, beyond the game's own state.</summary>
     private sealed class Flight
@@ -49,6 +59,12 @@ internal static partial class GhostGrids
         /// <summary>The other nodes whose clients fly a copy: they hear of its end.</summary>
         public string[] Shown = Array.Empty<string>();
         public int Hops;
+
+        /// <summary>The identity its damage counts for, 0 when unknown.</summary>
+        public long Attacker;
+
+        /// <summary>The nose direction the other nodes' clients know.</summary>
+        public Vector3D Reported;
 
         /// <summary>No handover before this frame (after a refusal).</summary>
         public long HoldUntil;
@@ -69,8 +85,12 @@ internal static partial class GhostGrids
     /// <summary>Handler threads: arrivals per source node in the current second.</summary>
     private static readonly Dictionary<string, (long Second, int Count)> ArrivalRate = new();
 
-    /// <summary>Handler threads: the missiles that arrived lately, so a repeated post is answered and not built twice.</summary>
-    private static readonly Dictionary<long, long> Arrived = new();
+    /// <summary>Game thread: missile handed over -> the frame its course reaches a block of the ghost. The clients of
+    /// this node drop their copy then, and don't see it fly through the hull until the end is reported.</summary>
+    private static readonly Dictionary<long, long> Impacts = new();
+
+    /// <summary>Game thread: the crossed missile whose explosion is being added (MyMissile.ExecuteExplosion).</summary>
+    private static Flight m_exploding;
 
     private static readonly List<MyPhysics.HitInfo> m_courseHits = new();
 
@@ -85,6 +105,7 @@ internal static partial class GhostGrids
     private static long m_missilesPutBack;
     private static long m_missileEndsSent;
     private static long m_missileEndsApplied;
+    private static long m_missileTurnsApplied;
     private static long m_missileLogMs;
     private static long m_missilesLogged;
     private static readonly List<object> RecentMissiles = new();
@@ -128,10 +149,65 @@ internal static partial class GhostGrids
             return;
         long id = missile.EntityId;
         Flying.Remove(id);
-        if (Leaving.Remove(id) || !Flights.Remove(id, out Flight flight))
-            return;
+        if (!Leaving.Remove(id) && Flights.Remove(id, out Flight flight))
+            ReportEnd(id, flight);
+    }
+
+    private static void ReportEnd(long id, Flight flight)
+    {
+        // This node's clients as well: the game tells them through the launcher, which may not be here.
+        if (flight.From != null)
+            EndOnClients(id);
         foreach (string node in flight.Shown)
-            SendEnd(node, id, flight.Launcher);
+        {
+            To(node).Ends.Add(id);
+            Interlocked.Increment(ref m_missileEndsSent);
+        }
+    }
+
+    /// <summary>Game thread (MyMissile.ExecuteExplosion prefix): the explosion added next is this missile's. One that
+    /// crossed nodes shows it to the nodes whose clients fly a copy, and its blast counts for the shooter.</summary>
+    internal static void MissileExploding(MyMissile missile)
+    {
+        if (!Flights.TryGetValue(missile.EntityId, out Flight flight))
+            return;
+        m_exploding = flight;
+        if (flight.Attacker != 0)
+            BlastAttackers[missile.PositionComp.GetPosition()] = (
+                flight.Attacker,
+                Environment.TickCount64
+            );
+    }
+
+    internal static void MissileExploded() => m_exploding = null;
+
+    /// <summary>Game thread: the nose of a crossed missile turned by a degree since the last report (a seeker's
+    /// turn, a ricochet). The game sends that to this node's clients; the nodes whose clients fly a copy hear of
+    /// it here. Read from the missile each frame, because the game's own send is too small a method to patch.</summary>
+    private static void ReportTurn(MyMissile missile, Flight flight)
+    {
+        Vector3D forward = missile.WorldMatrix.Forward;
+        bool first = flight.Reported == Vector3D.Zero;
+        if (!first && Vector3D.Dot(forward, flight.Reported) >= TurnCos)
+            return;
+        flight.Reported = forward;
+        if (first)
+            return;
+        Vector3 velocity = missile.m_linearVelocity;
+        Vector3D position = missile.PositionComp.GetPosition();
+        MyEntities.TryGetEntityById(missile.m_targetEntityId, out MyEntity target);
+        CourseMessage course = new CourseMessage
+        {
+            Id = missile.EntityId,
+            Velocity = Raw(velocity),
+            Position = Raw(position),
+            Forward = Raw(forward),
+            Anchor = (target?.GetTopMostParent() ?? target) is MyCubeGrid grid
+                ? AnchorOf(grid)
+                : null,
+        };
+        foreach (string node in flight.Shown)
+            To(node).Courses.Add(course);
     }
 
     /// <summary>Game thread, every frame: each missile's course every few frames, while the node shows a ghost.</summary>
@@ -143,15 +219,29 @@ internal static partial class GhostGrids
             foreach ((long id, MyMissile missile) in Flying.ToArray())
                 if (missile.Closed || !missile.InScene)
                     (gone ??= new List<long>()).Add(id);
-                else if (Any && (m_frame + id) % CourseEveryFrames == 0)
-                    Consider(missile);
+                else
+                {
+                    if (Flights.TryGetValue(id, out Flight shown) && shown.Shown.Length > 0)
+                        ReportTurn(missile, shown);
+                    if (Any && (m_frame + id) % CourseEveryFrames == 0)
+                        Consider(missile);
+                }
             foreach (long id in gone ?? Enumerable.Empty<long>())
             {
+                // Closed without MyMissiles.Return: its end is reported all the same.
                 Flying.Remove(id);
-                Flights.Remove(id);
-                Leaving.Remove(id);
+                if (!Leaving.Remove(id) && Flights.Remove(id, out Flight flight))
+                    ReportEnd(id, flight);
             }
         }
+        if (Impacts.Count > 0)
+            foreach ((long id, long frame) in Impacts.ToArray())
+                if (m_frame >= frame)
+                {
+                    Impacts.Remove(id);
+                    EndOnClients(id);
+                }
+        FlushWeapons();
         // A line every ten seconds while missiles cross, not one per missile.
         long now = Environment.TickCount64;
         long crossed =
@@ -300,11 +390,9 @@ internal static partial class GhostGrids
                 moving || ghost.PlacedTicks == 0 ? DateTime.UtcNow.Ticks : ghost.PlacedTicks,
             Hops = flight?.Hops ?? 0,
             Shown = (flight?.Shown ?? Array.Empty<string>()).Append(NodeId).Distinct().ToArray(),
+            Attacker = flight?.Attacker ?? Attacker(missile),
         };
         Leaving.Add(id);
-        // It may come back: a later arrival is no repeated post then.
-        lock (Arrived)
-            Arrived.Remove(id);
         Flights.Remove(id);
         if (!m_addingMissile)
             MyMissiles.Static.Return(missile);
@@ -321,65 +409,79 @@ internal static partial class GhostGrids
             });
         }
         Interlocked.Increment(ref m_missilesSent);
-        string node = ghost.Source;
-        string body = JsonSerializer.Serialize(message);
-        Task.Run(() =>
+        To(ghost.Source).Missiles.Add(message);
+        if (Impact(missile, ghost) is { } frames)
+            Impacts[id] = m_frame + frames;
+    }
+
+    /// <summary>The identity a missile's damage counts for: its owner, as the game takes it, or the launcher's.</summary>
+    private static long Attacker(MyMissile missile) =>
+        MySession.Static.Players.TryGetIdentity(missile.m_owner) != null
+            ? missile.m_owner
+            : MySlimBlock.GetAttackerIdentityId(missile.m_launcherId);
+
+    /// <summary>The frames until the missile's course reaches a block of the ghost, null when it passes the blocks.</summary>
+    private static int? Impact(MyMissile missile, Ghost ghost)
+    {
+        Vector3 moving = Vector3.Zero;
+        if (ghost.Motion is { Moving: true } motion)
+            motion.Predict(out moving, out _);
+        Vector3D position = missile.PositionComp.GetPosition();
+        Vector3D relative = (Vector3D)missile.m_linearVelocity - moving;
+        double closing = relative.Length();
+        if (closing < 1)
+            return null;
+        Vector3D end = position + relative / closing * missile.m_maxTrajectory;
+        return BlockHit(ghost.Entity, position, end) is { } hit
+            ? (int)Math.Ceiling(Vector3D.Distance(position, hit) / closing * 60)
+            : null;
+    }
+
+    /// <summary>Pool thread: the answer to the batch the missiles left in, or none (<paramref name="failure"/>). The
+    /// ones the node did not take fly on here, two frames on: the copy closed for the handover holds the entity id
+    /// until its frame ends.</summary>
+    private static void MissilesAnswered(
+        string node,
+        MissileMessage[] missiles,
+        WeaponAnswer answer,
+        string failure
+    )
+    {
+        Dictionary<long, string> refused = (
+            answer?.Refused ?? Array.Empty<MissileRefusal>()
+        ).ToDictionary(refusal => refusal.Id, refusal => refusal.Reason ?? "refused");
+        List<MissileMessage> back = new List<MissileMessage>();
+        string why = failure;
+        foreach (MissileMessage message in missiles)
         {
-            string refusal = PostMissile(node, body);
-            if (refusal == null)
+            string reason = null;
+            if (answer != null && !refused.TryGetValue(message.Id, out reason))
             {
                 Interlocked.Increment(ref m_missilesAccepted);
                 RememberMissile(
                     new
                     {
-                        id,
+                        id = message.Id,
                         to = node,
                         ammo = message.Magazine,
                     }
                 );
-                return;
+                continue;
             }
-            Log("missile " + id + " not taken by " + node + ", flies on here: " + refusal);
-            // Two frames on: the copy closed for the handover holds the entity id until its frame ends.
-            MySandboxGame.Static?.Invoke(
-                () => PutBack(message),
-                "ClusterMissilePutBack",
-                (MySession.Static?.GameplayFrameCounter ?? 0) + 2
+            Interlocked.Increment(
+                ref answer == null ? ref m_missilesFailed : ref m_missilesRefused
             );
-        });
-    }
-
-    /// <summary>Any thread: posts the missile, once more after a failure; null when the node took it.</summary>
-    private static string PostMissile(string node, string body)
-    {
-        string failure = null;
-        for (int attempt = 0; attempt < 2; attempt++)
-            try
-            {
-                UnitFaults.LinkDelay();
-                string control = SpawnDirectorService.ResolveNodeControl(node).Control;
-                using CancellationTokenSource timeout = new CancellationTokenSource(1000);
-                using HttpResponseMessage response = Http.PostAsync(
-                        control.TrimEnd('/') + "/cluster/ghost-missile",
-                        new StringContent(body, Encoding.UTF8, "application/json"),
-                        timeout.Token
-                    )
-                    .GetAwaiter()
-                    .GetResult();
-                string text = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-                response.EnsureSuccessStatusCode();
-                MissileAnswer answer = JsonSerializer.Deserialize<MissileAnswer>(text);
-                if (answer.Accepted)
-                    return null;
-                Interlocked.Increment(ref m_missilesRefused);
-                return answer.Reason ?? "refused";
-            }
-            catch (Exception exception)
-            {
-                failure = exception.Message;
-            }
-        Interlocked.Increment(ref m_missilesFailed);
-        return failure;
+            why = reason ?? why;
+            back.Add(message);
+        }
+        if (back.Count == 0)
+            return;
+        Log(back.Count + " missile(s) not taken by " + node + ", they fly on here: " + why);
+        MySandboxGame.Static?.Invoke(
+            () => back.ForEach(PutBack),
+            "ClusterMissilePutBack",
+            (MySession.Static?.GameplayFrameCounter ?? 0) + 2
+        );
     }
 
     /// <summary>Game thread: the missile nobody took flies on here from the state it left in. The clients of this
@@ -394,9 +496,11 @@ internal static partial class GhostGrids
             return;
         }
         Interlocked.Increment(ref m_missilesPutBack);
+        Impacts.Remove(message.Id);
         Flights[message.Id] = new Flight
         {
             Launcher = message.Launcher,
+            Attacker = message.Attacker,
             Shown = message.Shown.Where(node => node != NodeId).ToArray(),
             Hops = message.Hops,
             HoldUntil = m_frame + HoldFrames,
@@ -433,39 +537,6 @@ internal static partial class GhostGrids
 
     // ================================================================== receiver
 
-    /// <summary>Handler thread: POST /cluster/ghost-missile from the node that flew the missile so far.</summary>
-    internal static MissileAnswer OnMissileHandover(string body)
-    {
-        MissileMessage message = JsonSerializer.Deserialize<MissileMessage>(body);
-        string refusal = Admit(message);
-        if (refusal == null)
-            try
-            {
-                refusal = MySandboxGameInvoke(() => Arrive(message));
-            }
-            catch (Exception exception)
-            {
-                // Refused, so the sender puts it back; a repeated post must not be answered as built.
-                refusal = "failed here: " + exception.Message;
-            }
-        if (refusal == null)
-            return new MissileAnswer { Accepted = true };
-        if (refusal == "duplicate")
-            return new MissileAnswer { Accepted = true, Reason = refusal };
-        Interlocked.Increment(ref m_missilesTurnedAway);
-        RememberMissile(
-            new
-            {
-                id = message.Id,
-                from = message.Source,
-                refused = refusal,
-            }
-        );
-        lock (Arrived)
-            Arrived.Remove(message.Id);
-        return new MissileAnswer { Reason = refusal };
-    }
-
     /// <summary>Handler thread: the checks that need no game state. A node trusts its peers, but a bug in one must
     /// not flood another with missiles.</summary>
     private static string Admit(MissileMessage message)
@@ -498,18 +569,6 @@ internal static partial class GhostGrids
                     + " missiles a second from "
                     + message.Source;
             ArrivalRate[message.Source] = (second, rate.Count + 1);
-        }
-        lock (Arrived)
-        {
-            foreach (
-                long old in Arrived
-                    .Where(pair => pair.Value < second - 60)
-                    .Select(pair => pair.Key)
-                    .ToArray()
-            )
-                Arrived.Remove(old);
-            if (!Arrived.TryAdd(message.Id, second))
-                return "duplicate";
         }
         return null;
     }
@@ -572,24 +631,22 @@ internal static partial class GhostGrids
 
         // The launcher is a block of this node's ghost of the shooter's grid, with the same id: its event builds the
         // missile here and on this node's clients. Clients that fly it already get no second one.
-        bool show =
-            !message.Shown.Contains(NodeId)
-            && MyEntities.GetEntityById(message.Launcher) is IMyMissileGunObject;
+        IMyMissileGunObject launcher = message.Shown.Contains(NodeId) ? null : Launcher(message);
+        bool show = launcher != null;
         Flights[message.Id] = new Flight
         {
             Launcher = message.Launcher,
             From = message.Source,
             Shown = message.Shown.Where(node => node != NodeId).ToArray(),
             Hops = message.Hops + 1,
+            Attacker = message.Attacker,
             Restore = message,
         };
         MyObjectBuilder_Missile builder = Builder(message);
         try
         {
             if (show)
-                ((IMyMissileGunObject)MyEntities.GetEntityById(message.Launcher)).ShootMissile(
-                    builder
-                );
+                launcher.ShootMissile(builder);
             else
                 MyMissiles.Static.Add(builder);
         }
@@ -615,52 +672,25 @@ internal static partial class GhostGrids
         return null;
     }
 
-    // ================================================================== end
-
-    private static void SendEnd(string node, long id, long launcher)
+    /// <summary>The block whose shoot event shows the missile to this node's clients: the launcher on this node's
+    /// ghost of the shooter's grid, else any missile weapon of that ghost. A shell ghost has only the blocks of the
+    /// hull's outside, and the clients take the missile's place and course from the event, not from the block.</summary>
+    private static IMyMissileGunObject Launcher(MissileMessage message)
     {
-        Interlocked.Increment(ref m_missileEndsSent);
-        Task.Run(() =>
-        {
-            try
-            {
-                UnitFaults.LinkDelay();
-                string control = SpawnDirectorService.ResolveNodeControl(node).Control;
-                using HttpResponseMessage response = Http.PostAsync(
-                        control.TrimEnd('/')
-                            + "/cluster/ghost-missile-end?id="
-                            + id
-                            + "&launcher="
-                            + launcher,
-                        new ByteArrayContent(Array.Empty<byte>())
-                    )
-                    .GetAwaiter()
-                    .GetResult();
-                response.EnsureSuccessStatusCode();
-            }
-            catch (Exception exception)
-            {
-                // Its clients drop their copy at the end of its range.
-                Log(
-                    "end of missile " + id + " not delivered to " + node + ": " + exception.Message
-                );
-            }
-        });
+        if (MyEntities.GetEntityById(message.Launcher) is IMyMissileGunObject launcher)
+            return launcher;
+        MyEntities.TryGetEntityById(message.OriginEntity, out MyEntity origin);
+        return (origin?.GetTopMostParent() ?? origin) is MyCubeGrid grid
+            ? grid.GetFatBlocks().OfType<IMyMissileGunObject>().FirstOrDefault()
+            : null;
     }
 
-    /// <summary>Handler thread: POST /cluster/ghost-missile-end. The missile ended on the node that simulated it: the
-    /// clients of this node drop the copy they fly, by the event the launcher raises for a missile that ends here.</summary>
-    internal static object OnMissileEnd(long id, long launcher) =>
-        MySandboxGameInvoke(() =>
-        {
-            bool removed = MyEntities.GetEntityById(launcher) is IMyMissileGunObject;
-            if (removed)
-            {
-                ((IMyMissileGunObject)MyEntities.GetEntityById(launcher)).RemoveMissile(id);
-                Interlocked.Increment(ref m_missileEndsApplied);
-            }
-            return new { removed };
-        });
+    // ================================================================== end
+
+    /// <summary>Game thread: this node's clients drop the copy they fly. The hand launcher's static event does it
+    /// for any missile, also when its launcher is gone.</summary>
+    private static void EndOnClients(long id) =>
+        MyMultiplayer.RaiseStaticEvent(_ => MyAutomaticRifleGun.OnRemoveMissile, id);
 
     // ================================================================== status
 
@@ -686,6 +716,11 @@ internal static partial class GhostGrids
             turnedAway = Interlocked.Read(ref m_missilesTurnedAway),
             endsSent = Interlocked.Read(ref m_missileEndsSent),
             endsApplied = Interlocked.Read(ref m_missileEndsApplied),
+            turnsApplied = Interlocked.Read(ref m_missileTurnsApplied),
+            explosionsSent = Interlocked.Read(ref m_explosionsSent),
+            explosionsLost = Interlocked.Read(ref m_explosionsLost),
+            explosionsApplied = Interlocked.Read(ref m_explosionsApplied),
+            explosionsRefused = Interlocked.Read(ref m_explosionsRefused),
         };
 
     /// <summary>GET /cluster/ghost-missiles: the counters of both sides, the missiles in the scene here and the last 50
@@ -698,6 +733,7 @@ internal static partial class GhostGrids
             status = new
             {
                 enabled = MissileHandover,
+                explosions = ExplosionRelay,
                 flying,
                 crossed,
                 counters = MissileCounters(),
@@ -714,6 +750,11 @@ internal static partial class GhostGrids
         Interlocked.Exchange(ref m_missilesTurnedAway, 0);
         Interlocked.Exchange(ref m_missileEndsSent, 0);
         Interlocked.Exchange(ref m_missileEndsApplied, 0);
+        Interlocked.Exchange(ref m_missileTurnsApplied, 0);
+        Interlocked.Exchange(ref m_explosionsSent, 0);
+        Interlocked.Exchange(ref m_explosionsLost, 0);
+        Interlocked.Exchange(ref m_explosionsApplied, 0);
+        Interlocked.Exchange(ref m_explosionsRefused, 0);
         lock (RecentMissiles)
             RecentMissiles.Clear();
         return status;
@@ -751,11 +792,8 @@ internal static partial class GhostGrids
 
         /// <summary>The nodes whose clients fly a copy of the missile.</summary>
         public string[] Shown { get; set; }
-    }
 
-    internal sealed class MissileAnswer
-    {
-        public bool Accepted { get; set; }
-        public string Reason { get; set; }
+        /// <summary>The identity its damage counts for, 0 when unknown.</summary>
+        public long Attacker { get; set; }
     }
 }

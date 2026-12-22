@@ -113,7 +113,8 @@ internal static class GhostHitTestHarness
                 TestRoutes.Json(context, 200, new { explosions = seen });
             }
         );
-        // POST /ghost-hit-test-shoot?grid=: one shot from every gun of the grid, capacitors charged first.
+        // POST /ghost-hit-test-shoot?grid=: one shot from every gun of the grid, capacitors charged first, and every
+        // warhead of it detonated.
         TestRoutes.Add(
             "POST",
             "/ghost-hit-test-shoot",
@@ -121,6 +122,22 @@ internal static class GhostHitTestHarness
             {
                 long gridId = TestRoutes.Long(context, "grid");
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => ShootOnce(gridId)));
+            }
+        );
+        // POST /ghost-hit-test-lock?grid=&target=: every gun of the grid launches its guided missiles at a block of the
+        // target grid (a ghost's as well), as with a pilot's lock on it.
+        TestRoutes.Add(
+            "POST",
+            "/ghost-hit-test-lock",
+            context =>
+            {
+                long gridId = TestRoutes.Long(context, "grid");
+                long targetId = TestRoutes.Long(context, "target");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Lock(gridId, targetId))
+                );
             }
         );
         // POST /ghost-hit-test-wall?x=&y=&z=&owner=&static=true|false&depth=1 -> {grid}: a wall facing +Z, centered on
@@ -143,7 +160,8 @@ internal static class GhostHitTestHarness
                 )
         );
         // POST /ghost-hit-test-gun?x=&y=&z=&owner=&kind=fixed|turret|rocket|reload|artillery|assault|railgun|
-        // smallrailgun|torpedo -> {grid}: the missile kinds are one fixed weapon firing along world -Z.
+        // smallrailgun|torpedo|warhead -> {grid}: the missile kinds are one fixed weapon firing along world -Z; the
+        // warhead is one large warhead on an armor block, which /ghost-hit-test-shoot detonates.
         TestRoutes.Add(
             "POST",
             "/ghost-hit-test-gun",
@@ -154,9 +172,10 @@ internal static class GhostHitTestHarness
                     context,
                     200,
                     TestRoutes.OnGameThread(() =>
-                        MissileGuns.ContainsKey(kind)
+                        kind == "warhead" ? Warhead(At(context), Owner(context))
+                        : MissileGuns.ContainsKey(kind)
                             ? MissileGun(At(context), Owner(context), kind)
-                            : Gun(At(context), Owner(context), kind == "turret")
+                        : Gun(At(context), Owner(context), kind == "turret")
                     )
                 );
             }
@@ -362,6 +381,19 @@ internal static class GhostHitTestHarness
         return new { grid = grid.EntityId, blocks = grid.BlocksCount };
     }
 
+    private static object Warhead(Vector3D at, long owner)
+    {
+        MyObjectBuilder_CubeGrid builder = Grid(at, MyCubeSize.Large, "ghost-hit-warhead");
+        builder.CubeBlocks.Add(Block<MyObjectBuilder_Warhead>("LargeWarhead", 0, 0, 0, owner));
+        builder.CubeBlocks.Add(
+            Block<MyObjectBuilder_CubeBlock>("LargeBlockArmorBlock", 0, -1, 0, owner)
+        );
+        MyCubeGrid grid =
+            MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false) as MyCubeGrid
+            ?? throw new InvalidOperationException("Could not spawn the warhead");
+        return new { grid = grid.EntityId, blocks = grid.BlocksCount };
+    }
+
     private static object MissileGun(Vector3D at, long owner, string kind)
     {
         (MyCubeSize size, string type, string subtype, string magazine) = MissileGuns[kind];
@@ -377,6 +409,9 @@ internal static class GhostHitTestHarness
         gun.ShareMode = MyOwnershipShareModeEnum.Faction;
         ((MyObjectBuilder_TerminalBlock)gun).CustomName = "ghost-hit-gun";
         ((MyObjectBuilder_FunctionalBlock)gun).Enabled = true;
+        // A torpedo launcher holds fire without a lock; /ghost-hit-test-lock gives it a target.
+        if (gun is MyObjectBuilder_SmallMissileLauncher launcher)
+            launcher.RequireTargetLock = false;
         builder.CubeBlocks.Add(gun);
         // Below the gun's first cell: every gun grows from it along +X, +Y and +Z, and fires along -Z.
         var battery = Block<MyObjectBuilder_BatteryBlock>(
@@ -413,7 +448,31 @@ internal static class GhostHitTestHarness
                 capacitor.SetStoredPower(capacitor.Capacity);
             ((Sandbox.ModAPI.Ingame.IMyUserControllableGun)weapon).ShootOnce();
         }
+        foreach (MyWarhead warhead in grid.GetFatBlocks<MyWarhead>().ToArray())
+            warhead.Detonate();
         return Fire(gridId, false);
+    }
+
+    private static object Lock(long gridId, long targetId)
+    {
+        if (MyEntities.GetEntityById(gridId) is not MyCubeGrid grid)
+            throw new KeyNotFoundException("No grid " + gridId);
+        MyCubeGrid target =
+            MyEntities.GetEntityById(targetId) as MyCubeGrid
+            ?? GhostGrids.GhostOf(targetId)
+            ?? throw new KeyNotFoundException("No grid or ghost " + targetId);
+        long block =
+            target.GetFatBlocks().FirstOrDefault()?.EntityId
+            ?? throw new InvalidOperationException("The target has no block to home on");
+        foreach (MyUserControllableGun weapon in grid.GetFatBlocks<MyUserControllableGun>())
+            weapon.SetSeekTargetResolver(
+                (bool _, bool resolveBlock, out MySeekTargetStatus status) =>
+                {
+                    status = MySeekTargetStatus.Ready;
+                    return resolveBlock ? block : 0;
+                }
+            );
+        return new { grid = gridId, block };
     }
 
     private static object Fire(long gridId, bool on)

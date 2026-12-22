@@ -1610,42 +1610,21 @@ internal sealed partial class ClusterControlServer
                 );
                 return;
             }
-            // SE-2860: missiles crossing nodes. ghost-missile and ghost-missile-end are peer routes (N12); ghost-missiles is the
-            // operator's.
+            // SE-2860: missiles crossing nodes and explosions. ghost-weapons is a peer route (N12); ghost-missiles is
+            // the operator's.
             if (
-                path.EndsWith("/ghost-missile", StringComparison.OrdinalIgnoreCase)
+                path.EndsWith("/ghost-weapons", StringComparison.OrdinalIgnoreCase)
                 && context.Request.HttpMethod == "POST"
             )
             {
-                string missileBody = Encoding.UTF8.GetString(
+                string weapons = Encoding.UTF8.GetString(
                     ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
                 );
                 Write(
                     context,
                     200,
                     "application/json",
-                    Encoding.UTF8.GetBytes(
-                        JsonSerializer.Serialize(GhostGrids.OnMissileHandover(missileBody))
-                    )
-                );
-                return;
-            }
-            if (
-                path.EndsWith("/ghost-missile-end", StringComparison.OrdinalIgnoreCase)
-                && context.Request.HttpMethod == "POST"
-            )
-            {
-                long.TryParse(context.Request.QueryString["id"], out long endedMissile);
-                long.TryParse(context.Request.QueryString["launcher"], out long endedLauncher);
-                Write(
-                    context,
-                    200,
-                    "application/json",
-                    Encoding.UTF8.GetBytes(
-                        JsonSerializer.Serialize(
-                            GhostGrids.OnMissileEnd(endedMissile, endedLauncher)
-                        )
-                    )
+                    Encoding.UTF8.GetBytes(JsonSerializer.Serialize(GhostGrids.OnWeapons(weapons)))
                 );
                 return;
             }

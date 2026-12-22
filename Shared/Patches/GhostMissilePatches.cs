@@ -32,3 +32,19 @@ internal static class GhostMissileReturnPatch
             GhostGrids.MissileReturned(missile);
     }
 }
+
+/// <summary>
+/// SE-2860: the explosion a missile adds is its own (<see cref="GhostGrids.MissileExploding"/>): the blast of one
+/// that crossed nodes counts for the shooter and is shown to the nodes whose clients fly a copy.
+/// </summary>
+[HarmonyPatch(typeof(MyMissile), "ExecuteExplosion")]
+internal static class GhostMissileExplosionPatch
+{
+    private static void Prefix(MyMissile __instance)
+    {
+        if (Sync.IsServer)
+            GhostGrids.MissileExploding(__instance);
+    }
+
+    private static void Finalizer() => GhostGrids.MissileExploded();
+}

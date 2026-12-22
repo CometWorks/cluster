@@ -83,6 +83,10 @@ public static class ClusterConfig
         // through ghosts. The course counts when it passes a ghost's box within the margin plus the blast radius.
         ["missile.handover"] = "true",
         ["missile.courseMarginMeters"] = "10",
+        // SE-2860: an explosion is copied to every node with a ghost within relayMeters of it (GhostGrids.Weapons.cs):
+        // that node damages what it simulates and shows it to its clients. false leaves an explosion on its node.
+        ["explosion.relay"] = "true",
+        ["explosion.relayMeters"] = "3000",
         // SE-2851, unit shadows (GhostGrids.Shadow.cs): the owner of a granted unit sends the grant's target a state of
         // the unit every intervalMs (the headers and changed blocks of its grids). SE-2893: the owner of a unit looks at it
         // once per unit.saveSeconds or sooner on passenger changes (0 disables both) and writes its auto-save to the

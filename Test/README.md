@@ -134,11 +134,12 @@ starts it again: the start is Warm and the grid is back on one node, in its unit
 (P2-GHOST-HITS, SE-2853) shoots at a ghost: node-2 shows node-1's armor wall as a ghost and fires a fixed gatling gun and
 a gatling turret at it, then fires again after node-1 moved the wall out of the line while node-2's pose feed was held
 back. It checks that node-1 applies the hits, that the block damage is equal on both nodes, and that the shots beyond
-`ghost.hitToleranceCm` are rejected. `python Test/ghost_missiles_scenario.py [--kinds rocket,railgun]`
+`ghost.hitToleranceCm` are rejected. `python Test/ghost_missiles_scenario.py [--kinds rocket,railgun,warhead]`
 (P2-GHOST-MISSILES, SE-2860) fires a rocket launcher, artillery, an assault cannon, a railgun and a torpedo launcher
 once each at a ghost wall and once at the same wall with the gun on the wall's node, and checks that the missile
-crossed, that both walls lost the same blocks and the same integrity within 2 %, and that `missile.handover` off
-leaves the wall untouched. `python Test/near_field_bench.py [--parts area,flip,course,combat] [--quick]`
+crossed, that both walls lost the same blocks and the same integrity within 2 %, and that the shooter's node got the
+explosion for its clients. It detonates a warhead 15 m from the ghost wall with the same comparison, fires a torpedo
+with a lock from the side, and checks that `missile.handover` and `explosion.relay` off leave the wall untouched. `python Test/near_field_bench.py [--parts area,flip,course,combat] [--quick]`
 (P2-NEAR-FIELD, SE-2854) is a benchmark, run alone: one area of ships on one node against the same area split over two
 nodes with mutual ghosts, flips of a drifting ship at three link delays, a ship closing on the other node's station at
 several speeds and trigger distances, and a turret shooting at a moving ghost. It prints a table per part and the
