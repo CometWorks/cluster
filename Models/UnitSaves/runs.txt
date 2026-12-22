@@ -18,3 +18,5 @@ ParkControlledTRUE.cfg ParkCopy.tla violates:NewestSurvives ci
 StopBody.cfg StopBody.tla pass ci
 FinalWithoutControlled.cfg StopBody.tla violates:InOneSave ci
 ClosedUnheard.cfg StopBody.tla violates:InOneSave ci
+ParkEmptyTRUE.cfg    ParkEmpty.tla pass                             ci
+ParkEmptyFALSE.cfg   ParkEmpty.tla violates:DrainLosesNothing       ci

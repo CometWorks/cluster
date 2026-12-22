@@ -537,7 +537,8 @@ What makes the rows as durable as partition saves were:
   reports Empty. It waits while a regroup is on its way, so a merge or split the Registry took is
   in the units' final state, and starts no unit pass once the final saves began. A unit still
   resuming, or one that became live after the pass (a reassignment, a flip that completed since),
-  gets its own pass once its grids are there. The Registry answers Empty with 503 ("not yet") while
+  gets its own pass once its grids are there. A unit it was parking when it closed holds its Empty
+  report until the parked state is saved (Models/UnitSaves `ParkEmpty.tla`). The Registry answers Empty with 503 ("not yet") while
   the node owns a unit at the row's epoch that it has not saved there, or a flip into it is
   pending (`UnitsHoldingEmpty`, NodeLifecycle U-F1); the drain asks again. A grant out of the node whose target is
   lost gives the unit back at a new epoch; the node sends the state it took again at that epoch, as no node simulated

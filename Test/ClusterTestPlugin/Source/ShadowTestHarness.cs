@@ -42,7 +42,7 @@ public void Main(string argument, UpdateType updateSource) {
 
     public static void Register()
     {
-        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1][&antenna=1][&contract=1][&terminal=1][&safezone=1][&gravity=1][&name=] (name: the grid, and its room as name-medbay)
+        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1][&antenna=1][&contract=1][&terminal=1][&safezone=1][&gravity=1][&job=1][&name=] (name: the grid, and its room as name-medbay)
         //   -> {grid, blocks, pcu, medbay, antenna, contract, terminal}
         TestRoutes.Add(
             "POST",
@@ -64,7 +64,8 @@ public void Main(string argument, UpdateType updateSource) {
                     TestRoutes.Query(context, "contract", "0") == "1",
                     TestRoutes.Query(context, "terminal", "0") == "1",
                     TestRoutes.Query(context, "safezone", "0") == "1",
-                    TestRoutes.Query(context, "gravity", "0") == "1"
+                    TestRoutes.Query(context, "gravity", "0") == "1",
+                    TestRoutes.Query(context, "job", "0") == "1"
                 );
                 TestRoutes.Json(
                     context,
@@ -81,6 +82,29 @@ public void Main(string argument, UpdateType updateSource) {
                             TestRoutes.Query(context, "name", "shadow-station")
                         )
                     )
+                );
+            }
+        );
+        // POST /shadow-test-job?grid=&data= (SE-2944): writes the station's projector's custom data, where a shipyard
+        // plugin keeps its running build.
+        TestRoutes.Add(
+            "POST",
+            "/shadow-test-job",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                string data = TestRoutes.Query(context, "data", "");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        MyProjectorBase projector = ((MyCubeGrid)MyEntities.GetEntityById(id))
+                            .GetFatBlocks<MyProjectorBase>()
+                            .First();
+                        projector.CustomData = data;
+                        return new { data = projector.CustomData };
+                    })
                 );
             }
         );
@@ -440,7 +464,8 @@ public void Main(string argument, UpdateType updateSource) {
         bool Contract,
         bool Terminal,
         bool SafeZone = false,
-        bool Gravity = false
+        bool Gravity = false,
+        bool Job = false
     );
 
     /// <summary>SE-2880: rotor=1 adds a rotor with its top, so the station is a unit of two grids. SE-2893: pb=0 leaves
@@ -589,6 +614,28 @@ public void Main(string argument, UpdateType updateSource) {
             gravity.GravityAcceleration = 9.81f;
             builder.CubeBlocks.Add(gravity);
         }
+        if (extras.Job)
+        {
+            // SE-2944: a projection of three armor blocks, as a shipyard's running build has one.
+            var plan = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
+            plan.GridSizeEnum = MyCubeSize.Large;
+            plan.PositionAndOrientation = MyPositionAndOrientation.Default;
+            plan.DisplayName = "shadow-job";
+            for (int x = 0; x < 3; x++)
+                plan.CubeBlocks.Add(
+                    Block<MyObjectBuilder_CubeBlock>("LargeBlockArmorBlock", x, 0, owner)
+                );
+            var projector = Block<MyObjectBuilder_Projector>(
+                "LargeProjector",
+                13,
+                1,
+                owner,
+                "shadow-projector"
+            );
+            projector.ProjectedGrids = [plan];
+            projector.ProjectionOffset = new SerializableVector3I(0, 5, 0);
+            builder.CubeBlocks.Add(projector);
+        }
         MyCubeGrid grid =
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false) as MyCubeGrid
             ?? throw new InvalidOperationException("Could not spawn the shadow station");
@@ -649,11 +696,21 @@ public void Main(string argument, UpdateType updateSource) {
         if (MyEntities.GetEntityById(gridId) is not MyCubeGrid grid || grid.MarkedForClose)
             return new { present = false };
         MyProgrammableBlock pb = grid.GetFatBlocks<MyProgrammableBlock>().FirstOrDefault();
+        MyProjectorBase projector = grid.GetFatBlocks<MyProjectorBase>().FirstOrDefault();
         return new
         {
             present = true,
             ghost = GhostGrids.IsGhost(grid),
             groupGrids = MyCubeGridGroups.Static.Physical.GetGroupNodes(grid).Count,
+            job = projector == null
+                ? null
+                : new
+                {
+                    data = projector.CustomData,
+                    projected = (
+                        (MyObjectBuilder_ProjectorBase)projector.GetObjectBuilderCubeBlock(true)
+                    ).ProjectedGrids?.Sum(plan => plan.CubeBlocks.Count),
+                },
             blocks = grid.BlocksCount,
             closed = grid.MarkedForClose,
             runs = ((Sandbox.ModAPI.Ingame.IMyProgrammableBlock)pb)?.CustomData,

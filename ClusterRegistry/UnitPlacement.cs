@@ -52,7 +52,7 @@ internal sealed partial class DirectGateway
         {
             _unitBlocked[unit] = by;
             Console.WriteLine(
-                $"Unit placement: unit {unit} stays on its node, blocked by {by}: no idle unload, spread or region move"
+                $"Unit placement: unit {unit} stays loaded, blocked by {by}: no idle unload, spread or region move"
             );
         }
         return true;
