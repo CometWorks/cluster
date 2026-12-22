@@ -94,10 +94,15 @@ turns placement on with no player connected and checks that the Gateway unloads 
 `sim`, that one simulated copy is left, that the run count never falls below the newest surviving state, and that the station runs again.
 With `--credentials` (SE-2891) the nodes run the way Quasar runs them, control on the host's LAN address with a join
 and an admin token, and the rig also checks that no node refused a ghost call for a missing credential.
+`python Test/unit_keep_scenario.py [--cases preparing,parked]` (P2-UNIT-KEEP, SE-2969) has a client leave a station
+until placement asks for its unload, and come back: while the owner still prepares the park (the unload is withdrawn,
+the station is never parked and the client sees it in every sample) and once the owner has parked it (the offer is
+refused and the owner thaws it).
 `python Test/unit_respawn_scenario.py [--cases ...]` (P2-UNIT-RESPAWN, SE-2911) has a player with no client respawn at
 the medical room of a unit: offline, simulated on the other node, switched off, and pinned to the other node. The
 first two check that the player is alive on its own node within 10 s; the last two that the node gives the request up
-and shows the respawn screen again.
+and shows the respawn screen again. Its `idle` case (SE-2970) requests the respawn while the unit's idle unload is
+pending: the summons withdraws the unload, the owner never parks the unit and the player is alive within 35 s.
 `python Test/unit_services_scenario.py [--cases ...]` (P2-UNIT-SERVICES, SE-2941) checks that the cluster services
 see units: an offline unit's PCU, antenna, safe zone and jump obstacle box stay at the World Authority, a ghost or
 shadow adds nothing to its owner's PCU, contract offers live only on the simulating node and move with a flip, a ghost

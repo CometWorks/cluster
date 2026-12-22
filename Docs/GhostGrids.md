@@ -483,6 +483,19 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   10%) of that. The owner flips it as soon as the shadow holds a state, the way `flip.auto` does. A grant not flipped
   within 60 s is withdrawn.
 - A simulated unit with no player within 1.5 x `unit.wakeMeters` for `unit.idleSeconds` is unloaded.
+- That unload is withdrawn when a player comes within `unit.wakeMeters` again while it is pending (SE-2969). The
+  owner profiles a unit for `offline.observeSeconds` before it parks it, three minutes by default, and until then
+  the unit is still simulated in front of the player. The Registry stops repeating the unload, so the owner stops
+  profiling and the unit runs on. An owner that has parked the unit already offers it; the Registry refuses the
+  offer and the owner thaws the unit from its parked state. Only the unload placement asked for an idle unit is
+  withdrawn: a retiring node's unit and an administrator's unload (`POST /registry/units/unload`) still leave.
+  Between `unit.wakeMeters` and 1.5 times that, a pending unload goes on, so a player at the edge causes no flapping.
+  Placement remembers which unloads it asked for in memory; after a Gateway restart a pending unload completes.
+  Self-test `unit-keep`, rig `Test/unit_keep_scenario.py`.
+- A pin, a summons and the hold for a returning player withdraw that unload as well (SE-2970), so a player who
+  respawns at an idle station does not wait for the park and a load. This holds for a summons to the owner's own
+  node too. A unit pinned or summoned to another node is kept first and granted there on a later pass.
+  Rig: `Test/unit_respawn_scenario.py --cases idle`.
 - A unit with a player seated in it is granted like any other, and the player goes with it. One with only a
   logged-off player's body aboard unloads, the body with it.
 - A unit a player comes back to is held (SE-2943, `unit.joinHoldSeconds`): its row names the player's living body
@@ -571,7 +584,7 @@ nearest to a point (a GPS of the target). Placement then loads or grants the uni
 unloads it, so a player can shoot at a ghost of a grid another node simulates. An empty `node=` unpins it. Pins live in
 the Gateway's memory only and are gone after its restart. Rig: `Test/flip_scenario.py --cases placement-pin`.
 
-Each decision is a placement action of the GhostFlip model (RegLoad, RegGrant, RegWithdraw, RegUnload), which the
+Each decision is a placement action of the GhostFlip model (RegLoad, RegGrant, RegWithdraw, RegUnload, RegKeep), which the
 model lets placement take at any time; the Registry's guards keep the unit safe whatever placement decides. The rule
 itself is `DirectGateway.DecideUnit`, checked by the Registry self-test section `unit-placement`.
 
