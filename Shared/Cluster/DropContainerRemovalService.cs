@@ -30,6 +30,14 @@ internal static class DropContainerRemovalService
     /// <summary>New deadlines per sweep: a world full of old drops expires over minutes, not in one tick.</summary>
     private const int MaxRegistrationsPerSweep = 32;
     internal static readonly IPluginGridHandover Handover = new RemovalHandover();
+
+    /// <summary>
+    /// The least time a drop stays after it arrives. A unit's new owner saves it for the first time 5 s after it starts
+    /// the unit (GhostGrids.FirstSaveDelayMs), and the Registry refuses the end of a unit its owner never saved (the end
+    /// guard, SE-2943): a drop that arrived past its deadline and was removed a second later went back offline from its
+    /// old save, at every load. The removal waits for that first save, with room for a deferred one.
+    /// </summary>
+    private const int MinSecondsAfterArrival = 30;
     private static IDisposable s_registration;
     private static double s_nextSweep;
 
@@ -76,7 +84,7 @@ internal static class DropContainerRemovalService
 
         public void Stayed(long gridId) { }
 
-        /// <summary>A deadline already past still gets one second: vanilla would have removed the drop by now.</summary>
+        /// <summary>A deadline already past, or about to pass, still gets <see cref="MinSecondsAfterArrival"/>.</summary>
         public void Arrived(long gridId, byte[] state)
         {
             if (state?.Length != sizeof(long))
@@ -89,7 +97,7 @@ internal static class DropContainerRemovalService
                 return;
             int seconds = (int)
                 Math.Max(
-                    1,
+                    MinSecondsAfterArrival,
                     Math.Ceiling(
                         (new DateTime(ticks, DateTimeKind.Utc) - DateTime.UtcNow).TotalSeconds
                     )

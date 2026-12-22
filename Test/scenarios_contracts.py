@@ -46,7 +46,7 @@ import time
 from cluster import wait_until
 from scenarios import _all_partitions, _force_handover
 from scenarios_blocks import _identity
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _move_unit, _lines, _nodes, _partitions
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _move_unit, _lines, _put_client_on, _nodes, _partitions
 from scenarios_ext import _wait_arrival, _wait_partition
 from scenarios_recovery import RECOVERY_TIMEOUT
 from scenarios_saves import capture_units, wait_served
@@ -815,24 +815,19 @@ def p3_con_clients(bench) -> None:
     ledger = _Ledger(bench)
     bench.start_client(CLIENT_ID)
     bench.wait_spawned(CLIENT_ID)
-    api_b = bench.start_client(CLIENT2_ID, remote_port=CLIENT2_PORT, render=False)
+    bench.start_client(CLIENT2_ID, remote_port=CLIENT2_PORT, render=False)
     bench.wait_spawned(CLIENT2_ID)
-    # B far from A, so the two ride partitions of their own once the automatic loop has split them; then
-    # everything stays where the scenario puts it.
-    position = (api_b.get_character() or {}).get("position") or {}
-    x, y, z = (position.get(axis, 0.0) for axis in ("x", "y", "z")) if isinstance(position, dict) else position
-    api_b.character_teleport(x + 20000, y, z)
-    where = _poll(lambda: (lambda a, b: {"a": a, "b": b} if a and b and a[1] != b[1] else None)(
-        _client_partition(bench, CLIENT_ID), _client_partition(bench, CLIENT2_ID)), HANDOVER_TIMEOUT, interval=3)
-    _require(bench, "A and B ride partitions of their own", where is not None,
-             json.dumps({"a": _client_partition(bench, CLIENT_ID), "b": _client_partition(bench, CLIENT2_ID)}))
+    # A character on foot is a body alone: it rides no unit that could be handed over. _put_client_on gives a
+    # body a carrier unit of its own (a one-block station far out) and moves it with that; then everything stays
+    # where the scenario puts it.
+    node_a = _poll(lambda: _client_node(bench, CLIENT_ID), HANDOVER_TIMEOUT)
+    _require(bench, "a node owns A's body", node_a is not None)
     bench.cluster.post("/automatic/pause")
     contract = 0
     try:
         _disable_contract_fixture_trash(ledger)
-        node_a = where["a"][0]
         node_b = _other(node_a)
-        _hand_over(bench, where["b"][1], node_b, client=CLIENT2_ID)
+        where = {"b": _put_client_on(bench, CLIENT2_ID, node_b)}
         _require(bench, "A and B are attached to different nodes", _poll(lambda: _client_node(bench, CLIENT_ID) == node_a
                  and _client_node(bench, CLIENT2_ID) == node_b or None, HANDOVER_TIMEOUT) is not None,
                  json.dumps({"a": _client_node(bench, CLIENT_ID), "b": _client_node(bench, CLIENT2_ID)}))
@@ -863,10 +858,10 @@ def p3_con_clients(bench) -> None:
         ledger.wait_listed(f"accept: {node_b}'s contract screen lists A's contract before A gets there", contract, a, True)
         ledger.wait_callbacks(f"accept: {node_a}, where the contract was posted, got OnContractAcquired once", node_a, contract, [a], 0, 0)
 
-        # The delivery block goes to B's node, and A follows with its partition, the package in its inventory.
+        # The delivery block goes to B's node, and A follows with its carrier unit, the package in its inventory.
         for partition in {start_partition, end_partition}:
             _hand_over(bench, partition, node_b)
-        _hand_over(bench, where["a"][1], node_b, client=CLIENT_ID)
+        where["a"] = _put_client_on(bench, CLIENT_ID, node_b)
         _require(bench, f"A is attached to {node_b}", _poll(lambda: _client_node(bench, CLIENT_ID) == node_b or None, HANDOVER_TIMEOUT) is not None)
 
         def delivered():

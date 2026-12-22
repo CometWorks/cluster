@@ -2005,7 +2005,9 @@ def p2_drop_cap(bench) -> None:
     bench.check("offline: past its deadline the offline drop no longer counts and a new drop replaced it",
                 bool(set(after["last"]["online"]) - before), json.dumps(after["last"]))
     bench.check("offline: never more than 3 drops active (lane and WA)", after["max"] <= 3 and after["waMax"] <= 3, f"lane {after['max']}, WA {after['waMax']}")
-    bench.record("config-offline-off", bench.cluster.handover_config({"offline.enabled": "false"}))
+    # The idle unload goes back to its default: a loaded drop stays at least 30 s (its unit's first save, SE-2947),
+    # and with the 5 s above the unit was unloaded again before that.
+    bench.record("config-offline-off", bench.cluster.handover_config({"offline.enabled": "false", "unit.idleSeconds": "120"}))
     partition = next(
         (unit for unit, ids in _offline_grids(bench).items() if parked in ids), None
     )
@@ -2014,10 +2016,16 @@ def p2_drop_cap(bench) -> None:
         "load-parked",
         bench.cluster.post(f"/registry/units/load?unit={partition}&node=node-1"),
     )
-    gone = _poll(lambda: _lines(bench, "node-1", rf"drop_container removal registered grid={parked} .*reason=census-deadline")
-                 and parked not in _held_drops(bench), 180, interval=3)
-    bench.check("offline: loaded again, the expired drop got its census deadline and left the world", bool(gone),
-                json.dumps(_lines(bench, "node-1", rf"drop_container removal registered grid={parked}")[-3:]))
+    # The unit's save carries the drop's removal deadline (SE-2949), so the node logs no census deadline for it. The
+    # drop must leave the world and its unit must end: removed before node-1's first save of the unit, the Registry
+    # refused the end and took the unit offline from its old save again, at every load (the end guard, SE-2943).
+    gone = _poll(lambda: parked not in _held_drops(bench)
+                 and _lines(bench, "gateway", rf"Unit {partition}: ended by node-1"), 180, interval=3)
+    rows = _lines(bench, "gateway", rf"Unit {partition}: ")[-3:]
+    bench.check("offline: loaded again, the expired drop left the world and its unit ended", bool(gone), json.dumps(rows))
+    bench.check("offline: the Registry did not take the expired drop's unit offline again",
+                not _lines(bench, "gateway", rf"Unit {partition}: offline .* never saved it")
+                and not any(parked in ids for ids in _offline_grids(bench).values()), json.dumps(rows))
 
     # 5. Cap 0 = no cap: the drops pile up past 3 (the lane's counter sees an excess when there is one).
     bench.record("config-cap0", bench.cluster.handover_config({"drops.maxActive": "0"}))

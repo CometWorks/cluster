@@ -1873,24 +1873,47 @@ internal static class Tool
         static List<string> SaveStores(string split, string[] dataRoots)
         {
             var stores = new List<string> { Path.Combine(Path.GetFullPath(split), "saves") };
-            stores.AddRange(dataRoots.Select(root => ResolveSaveStore(Path.GetFullPath(root))));
+            stores.AddRange(
+                ResolveSaveStores(dataRoots.Select(Path.GetFullPath).ToArray()).Select(x => x.Store)
+            );
             return stores.Where(Directory.Exists).Distinct().ToList();
         }
 
-        static string ResolveSaveStore(string full) =>
-            new[]
+        // SE-2993: a node's data root holds save files only once the node has copied a global save; unit saves are
+        // in the Registry. A root without any is skipped with a note. A root that is no folder, or roots that have
+        // no save between them, are a wrong path and fail.
+        static List<(string Root, string Store)> ResolveSaveStores(string[] roots)
+        {
+            var stores = new List<(string Root, string Store)>();
+            foreach (string root in roots)
             {
-                Path.Combine(full, "cluster", "saves"),
-                Path.Combine(full, "saves"),
-                full,
-            }.FirstOrDefault(x =>
-                Directory.Exists(x)
-                && (
-                    Directory.EnumerateDirectories(x, "P-*").Any()
-                    || Directory.Exists(Path.Combine(x, "GLOBAL"))
-                )
-            )
-            ?? throw new DirectoryNotFoundException("No cluster save store under " + full);
+                if (!Directory.Exists(root))
+                    throw new DirectoryNotFoundException("No data root folder " + root);
+                string store = new[]
+                {
+                    Path.Combine(root, "cluster", "saves"),
+                    Path.Combine(root, "saves"),
+                    root,
+                }.FirstOrDefault(x =>
+                    Directory.Exists(x)
+                    && (
+                        Directory.EnumerateDirectories(x, "P-*").Any()
+                        || Directory.Exists(Path.Combine(x, "GLOBAL"))
+                    )
+                );
+                if (store == null)
+                    Console.WriteLine($"no cluster saves under {root}; nothing read from it");
+                else
+                    stores.Add((root, store));
+            }
+            if (roots.Length > 0 && stores.Count == 0)
+                throw new DirectoryNotFoundException(
+                    "No cluster save store (GLOBAL or P-* under [cluster/]saves) under any of the data roots: "
+                        + string.Join(", ", roots)
+                        + ". Pass the data roots of the World Authority and the nodes."
+                );
+            return stores;
+        }
 
         // Reads a partition save and demands its envelope matches the g<gen>-s<seq>.mps path it
         // was found under; a mismatch means a misplaced or tampered file, never a valid catalog entry.
@@ -1994,7 +2017,6 @@ internal static class Tool
             // cataloguing it would duplicate every entity on recovery, so it is excluded and reported.
             bool preferNewest = mappings.Contains("--prefer-newest");
             mappings = mappings.Where(x => x != "--prefer-newest").ToArray();
-            var stores = new List<(string Node, string Store)>();
             var roots = new List<(string Node, string Root)>();
             foreach (string mapping in mappings)
             {
@@ -2003,10 +2025,13 @@ internal static class Tool
                     throw new ArgumentException(
                         "Catalog scan roots take the form NODE=DATA_ROOT: " + mapping
                     );
-                string full = Path.GetFullPath(mapping[(separator + 1)..]);
-                stores.Add((mapping[..separator], ResolveSaveStore(full)));
-                roots.Add((mapping[..separator], full));
+                roots.Add((mapping[..separator], Path.GetFullPath(mapping[(separator + 1)..])));
             }
+            List<(string Node, string Store)> stores = ResolveSaveStores(
+                    roots.Select(x => x.Root).ToArray()
+                )
+                .Select(x => (roots.First(root => root.Root == x.Root).Node, x.Store))
+                .ToList();
             var files = new List<(string Node, string Path, PartitionSaveFile.Parsed Parsed)>();
             var skipped = new List<object>();
             foreach ((string node, string store) in stores)

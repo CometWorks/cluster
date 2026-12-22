@@ -10,8 +10,8 @@ WA + node-1 + node-2, offline partitions off until the offline leg.
 * ``P2-ADMIN-MENU`` - the node self-test section ``admin-menu`` (paging, merge, PCU list, chat lines); an NPC probe grid
   on node-2 is in node-1's Grids list tagged ``[node-2]``, with its position for the camera; the PCU tab on node-1 lists
   it for its owner and its PCU counts in the totals; Stop and Remove from node-1 run on node-2 and the grid is gone there,
-  while a node-1 grid in the same Remove stays with vanilla; an offline grid is listed ``[offline]`` and its Remove is
-  skipped with a note; then the cost with many grids: ``ADMIN_MENU_COUNTS`` (default 1000,4000) probes on node-2 listed
+  while a node-1 grid in the same Remove stays with vanilla; an offline grid is listed ``[offline]`` and its Remove
+  loads its unit on the admin's node, where the next Remove finds it (SE-2945); then the cost with many grids: ``ADMIN_MENU_COUNTS`` (default 1000,4000) probes on node-2 listed
   from node-1, recording time, pages, bus bytes and the size of the client event.
 """
 
@@ -259,9 +259,42 @@ def p2_admin_menu(bench) -> None:
     )
     bench.record("action-offline", skipped)
     bench.check(
-        "Remove on an offline grid is skipped with a note",
-        "1 in an offline area, skipped." in (skipped["text"] or ""),
+        "Remove on an offline grid loads its unit on the admin's node and asks for another try",
+        "1 parked offline, loading on this server: try again in a few seconds."
+        in (skipped["text"] or ""),
         json.dumps(skipped),
+    )
+    try:
+        wait_until(
+            lambda: _residence(bench, sleeper_grid)[0] == admin or None,
+            120,
+            f"the offline grid loaded on {admin}",
+        )
+        loaded = True
+    except ClusterError:
+        loaded = False
+    bench.check(f"the offline grid's unit loaded on {admin}", loaded)
+    retried = {}
+
+    def found_here():
+        # The admin's table of known grids follows the load within a list refresh.
+        _list(bench, admin, "cluster-npc-probe")
+        retried.update(
+            bench.cluster.node(
+                admin, f"/admin-menu-action?ids={sleeper_grid}&action=Remove", "POST"
+            )
+        )
+        return retried["local"] == [sleeper_grid] or None
+
+    try:
+        wait_until(found_here, 60, "the next Remove to find the grid here")
+    except ClusterError:
+        pass
+    bench.record("action-offline-retry", retried)
+    bench.check(
+        "the second Remove finds the grid on the admin's node and leaves it to vanilla",
+        retried.get("local") == [sleeper_grid] and not retried.get("remote"),
+        json.dumps(retried),
     )
 
     # Cost with many rows
@@ -494,7 +527,8 @@ def p2_admin_cycle(bench) -> None:
     bench.check(
         "after: the offline grid is in the walk, tagged offline, with its block count, before the 90-block probe",
         hit is not None
-        and hit["node"] == "offline"
+        and hit["node"].startswith("unit:")
+        and hit["chat"].startswith(f"Cycle Objects: {hit['name']} [offline]")
         and hit["value"] > pick["value"]
         and big_id in ids
         and ids.index(sleeper_id) < ids.index(big_id),
