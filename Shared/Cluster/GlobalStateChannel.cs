@@ -208,6 +208,14 @@ public static class GlobalStateChannel
         throw new InvalidOperationException("Global-state node link is disconnected");
     }
 
+    /// <summary>World Authority: a publish waits for the link, and the next one takes its place and its sequence. A
+    /// subsystem that publishes changes has to publish its whole state then, as no node will notice the lost ones.</summary>
+    internal static bool PublishWaits(string subsystem)
+    {
+        lock (Sync)
+            return States.TryGetValue(subsystem, out SubsystemState state) && state.Pending != null;
+    }
+
     /// <summary>Subsystems whose publish has been queued on a disconnected link since the last successful send: one log line per outage, not one per tick.</summary>
     private static readonly HashSet<string> m_disconnectedPublishLogged = new HashSet<string>(
         StringComparer.Ordinal

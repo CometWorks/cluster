@@ -412,9 +412,11 @@ internal static partial class GhostGrids
     /// Game thread: the builders of a unit's grids. <paramref name="save"/> false is a shadow state: the programmable
     /// blocks' Save() is not run (<see cref="ShadowCapture"/>), as vanilla runs it only when the world is saved.
     /// </summary>
-    internal static MyObjectBuilder_CubeGrid[] CaptureUnit(long unit, bool save)
+    internal static MyObjectBuilder_CubeGrid[] CaptureUnit(long unit, bool save) =>
+        CaptureGrids(UnitGrids(unit), save);
+
+    private static MyObjectBuilder_CubeGrid[] CaptureGrids(List<MyCubeGrid> grids, bool save)
     {
-        List<MyCubeGrid> grids = UnitGrids(unit);
         MyObjectBuilder_CubeGrid[] builders = new MyObjectBuilder_CubeGrid[grids.Count];
         ShadowCapture.Active = !save;
         try
