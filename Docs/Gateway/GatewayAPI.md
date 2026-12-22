@@ -81,8 +81,8 @@ State: `GET /registry/status` (lifecycle phase, nodes, node plan, executors).
   When the World Authority loads a version 1 `voxel/reset/ledger.json`, it queues previously reset cubes for one
   more pass under the same age and proximity rules. Version 2 keeps any unfinished work in `edits` across restarts.
 - **NPC census** (#1354): `GET /registry/npc-census` answers `{ageSeconds, online, offline, grids, backupAt, encounters}`.
-  It merged the NPC grids of the partition reports and offline partitions; those are gone (SE-2946), so it now
-  answers 0, 0, no grids and `encounters` null until the unit reports feed it. Every node polls it every 5 s and
+  It is built from the units' rows (SE-2941, `ClusterRegistry/UnitNpcCensus.cs`): the unit ledger each owner reports
+  carries its NPC grids, and a parked unit keeps its last ledger as offline rows. Every node polls it every 5 s and
   publishes `Count(x, y, z, radius)` in-process for the mod-mes plugin (`Shared/Cluster/NpcCensusService.cs`).
   A row has `{id, x, y, z, u}` (`u` = seconds online with no player within `npc.visitRadius`), `k`, the node's cleanup
   kind (#1379), `o: true` for an offline row, and for a static NPC grid `c` (SE-2487).

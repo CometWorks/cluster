@@ -143,7 +143,8 @@ internal static partial class SelfTest
         bed.Pass(TimeSpan.FromSeconds(1));
         string owner = bed.Row.Owner.Node;
         UnitAssert(
-            !bed.Row.Offline && (bed.Row.Owner.Node != "one" || bed.Row.Owner.Epoch != killed.Epoch),
+            !bed.Row.Offline
+                && (bed.Row.Owner.Node != "one" || bed.Row.Owner.Epoch != killed.Epoch),
             $"the killed node's unit has a new owner: {bed.Row.Owner.Node} {bed.Row.Owner.Epoch} offline={bed.Row.Offline} grant={bed.Row.Grant} killed={killed.Epoch}"
         );
         UnitAssert(RouteNode(bed) == owner, "the join goes to the unit's new owner");
