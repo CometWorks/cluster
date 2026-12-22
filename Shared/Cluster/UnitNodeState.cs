@@ -260,6 +260,22 @@ internal sealed class UnitNodeState
         return true;
     }
 
+    /// <summary>
+    /// Unpark (SE-3005): the owner took the unload <paramref name="unload"/> and found no grid of the unit to park (the
+    /// game closed them after the park was let through, or the unit's resume has not built them yet). It simulates on
+    /// with nothing saved and nothing offered. The unit pass ends a unit whose grids are gone; a unit that was still
+    /// loading parks for the Registry's next unload, as after a refusal (this one is not acted on again). True when it
+    /// unparked.
+    /// </summary>
+    public bool Unpark(long unload)
+    {
+        if (Role != Parked || Unload != unload || OfferStamp != 0)
+            return false;
+        Role = Sim;
+        Unload = 0;
+        return true;
+    }
+
     /// <summary>ParkSave (SE-2880): the parked final state with <paramref name="stamp"/> is saved; Offer starts.</summary>
     public bool OnParkSaved(long unload, long stamp)
     {

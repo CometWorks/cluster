@@ -87,6 +87,7 @@ variant constants keep the other readings checkable. The code follows the decide
 | `RegUnload`, `OnUnload` | Placement unloads the unit; the owner parks it unless it is in a flip or has started its final pass (see UnitSaves, LatePark) | SE-2880 |
 | `RegKeep` | Placement keeps the unit loaded because a player is back near it: the Registry withdraws the pending unload. An unload already on the wire may still park the owner; `RegOnOffer` refuses its offer | SE-2969 |
 | `ParkSave`, `Offer` | The parked owner saves its final state, then offers the unit with the saved version | SE-2880 |
+| `Unpark` | The owner that took the unload has no grid of the unit to park (the game closed them, or its resume has not built them): it simulates on with nothing saved or offered, and the unload is not acted on again. Only before `ParkSave`. The model has no grids, so the step is free to happen at any park whose final state is unsaved; the unit's end is UnitLifecycle's | SE-3005 |
 | `RegOnOffer`, `OnRefuse` | The Registry takes the unit offline from its owner with no grant pending and a save at least as new, else refuses; a refused owner simulates on | SE-2880 |
 | `RegLoad` | Demand loads an offline unit on a node at a new epoch; it resumes from the save | SE-2880 |
 
@@ -143,6 +144,7 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `offer` message | `UnitReport.Offer` (`UnitOffer`: the unload and the saved stamp), on every heartbeat while parked and saved |
 | `RegOnOffer` | `GatewayRegistry.OnOffer`, from `OnUnitReport` |
 | `OnUnload`, `OnRefuse`, `ParkSave` | `UnitNodeState.Park`, `OnRefuse`, `OnParkSaved`; `GhostGrids.ParkUnit`, `ThawUnit`, `SaveParked` (`Shared/Cluster/GhostGrids.Offline.cs`) |
+| `Unpark` | `UnitNodeState.Unpark`, from `GhostGrids.ParkUnit` when the unit has no live grid; `TickPreparing` holds the park back before that while it has none |
 | Plugin state at park and regroup | `ParkUnit` captures the same hints as a flip. `DropParked` confirms departure and `ThawUnit` cancels it. Regroup saves and periodic saves carry built-in timers without notifying external handlers. |
 | `MayDrop` while parked | `GhostGrids.ParkedSaved` |
 
