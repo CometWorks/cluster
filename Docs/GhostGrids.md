@@ -341,6 +341,9 @@ The services that learned about grids from partitions and offline partitions see
   A retiring node is no load or grant target either: placement sends a unit it would load or grant there (a player of
   that node is near) to the node's drain receiver, and a join loads the parked unit its body is aboard, or its saved
   body, on that receiver or another node that stays. Self-test `retiring-summon`.
+  A hot spare is no summons target either (SE-2967): the unit pass leaves spares out, so a summons to one counted as
+  none, the unit never came, and it replaced a serving node's summons of the same unit. A join loads a parked unit or
+  a saved body on a spare only when no other node can take it. Self-test `spare-respawn`.
 ### Save durability
 
 A unit's auto-save is committed to `registry.db` before the owner's post is answered, every host keeps copies of every unit's save
@@ -385,7 +388,9 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   node holds a stale copy). A dead report of a node without the body doesn't override a living body another node
   reported in the last 5 s: that is a session that hasn't followed its body yet.
 - A join goes to the carrier's owner for a body aboard a unit, else to the row's node, else (dead) to the node the
-  player died on. It waits while the body moves with its carrier, until a report newer than the client's last log-off
+  player died on. A dead player's join leaves that node out when it is the hot spare now and another node serves
+  (SE-2967): each rotation restarts the retired slot as the spare under the same name, no unit comes to a spare, and
+  the respawn waited there until the next rotation. It waits while the body moves with its carrier, until a report newer than the client's last log-off
   has come in (10 s at most), and while the body's node is lost (`character.lostNodeSeconds`, 120 s). A body aboard
   a unit whose owner doesn't serve waits for the unit's next owner however long that takes: the Registry reassigns a
   lost owner's units or takes them offline. A body aboard an offline unit loads the unit for the join, on the node it
