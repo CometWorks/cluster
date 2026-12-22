@@ -15,19 +15,21 @@ namespace Shared.Patches;
 /// SE-2906: the placement check of a block whose definition sets UseModelIntersection queries Havok with its model's
 /// collision shapes (MyCubeGrid.TestBlockPlacementArea -> MyPhysics.GetPenetrationsShape). When one of those shapes
 /// is a convex hull without vertices, Havok reads the hull's first vertex through a null pointer: SIGSEGV on the game
-/// thread. A node of the ghost grids test cluster died that way while OmniArc welders filled a shipyard's projection
-/// (ToolCore -> Octahedron ShipyardOrders.TryUnblock -> Fits -> MyCubeGrid.TestPlacementAreaCube). Nothing else
-/// queries with a model's shapes, and a grid's body builds a block's hull from its cube topology, so the hull did no
-/// harm until then.
+/// thread.
+///
+/// No known crash came this way. The crashes of SE-2906 were first read as this branch, but their blocks are plain
+/// armor without UseModelIntersection, whose hull the check builds from the cube topology: EmptyPlacementHullPatch
+/// covers that. No model with an empty hull has been found either, so this patch is a guard for the model branch
+/// only, and its log line has never been seen.
 ///
 /// Before each such check this prefix leaves the hulls without vertices out of the model's shapes, once per model, and
 /// logs the model. A model left without shapes falls back to the block's box, as the game does for a model without
-/// collision data. CLUSTER_EMPTY_HULL_FIX=0 turns the check off.
+/// collision data. CLUSTER_EMPTY_HULL_FIX=0 turns the check off, and EmptyPlacementHullPatch with it.
 /// </summary>
 [HarmonyPatch]
 public static class EmptyModelHullPatch
 {
-    private static readonly bool Enabled =
+    internal static readonly bool Enabled =
         Environment.GetEnvironmentVariable("CLUSTER_EMPTY_HULL_FIX") != "0";
 
     /// <summary>The shape arrays already checked, by reference: a model that loads again gets a new one.</summary>
@@ -68,8 +70,8 @@ public static class EmptyModelHullPatch
                 Checked.Add(kept);
     }
 
-    /// <summary>A convex hull without vertices, or with a bounding box that is not a box (the crashed node's hull had
-    /// -inf half extents).</summary>
+    /// <summary>A convex hull without vertices, or with a bounding box that is not a box (the crashed nodes' hulls
+    /// had -inf half extents).</summary>
     internal static bool IsEmptyHull(HkShape shape)
     {
         if (!shape.IsValid || shape.ShapeType != HkShapeType.ConvexVertices)

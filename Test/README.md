@@ -59,6 +59,13 @@ records them on 16 threads through `EntityEventRegistryPatch.Recording` while th
 and closes listeners of its own, replays them on the game thread, and prints PASS when nothing threw,
 no worker wrote the registry and every listener is registered. About a second, no game process.
 
+The empty placement hull fix (SE-2906) has a small one:
+`dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/EmptyPlacementHull/EmptyPlacementHullChecks.csproj`
+applies `EmptyPlacementHullPatch` to the game's `MyCubeBlockCollector` and checks that only the static
+`AddConvexShape` (placement checks) is patched, not the instance overload that builds grid bodies,
+and the fix's log gate. It runs no Havok: the replacement of an empty hull is tested in a node, by the
+`shadow-storm` case of `flip_scenario.py`.
+
 Entity GPS bindings (SE-2387) have one too:
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/GpsBinding/GpsBindingChecks.csproj`
 runs a node's GPS table re-add 200 times for 50 identities on a real `MyEntity`, with the production
