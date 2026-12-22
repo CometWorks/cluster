@@ -59,6 +59,9 @@ internal static partial class GhostGrids
         public string PluginStates;
         public int Saved;
         public int Started;
+
+        /// <summary>Game thread: <see cref="IgcDeliveryService"/> was told that the unit runs again.</summary>
+        public bool Released;
         public int EndAnswered;
         public int Sending;
         public long NextEndMs;
@@ -85,6 +88,43 @@ internal static partial class GhostGrids
     internal static bool StoppedSaved(long unit) =>
         StoppedUnits.TryGetValue(unit, out StoppedUnit stopped)
         && Volatile.Read(ref stopped.Saved) == 1;
+
+    private static StoppedUnit StoppedOf(long grid) =>
+        StoppedUnits.IsEmpty
+            ? null
+            : StoppedUnits.Values.FirstOrDefault(stopped =>
+                stopped.Builders.Any(builder => builder.EntityId == grid)
+            );
+
+    internal static bool AnyStopped => !StoppedUnits.IsEmpty;
+
+    /// <summary>
+    /// Any thread: this node stopped the grid's unit for a flip and still holds its final state. No node simulates the
+    /// unit until the target starts it or the flip is given back, and the copy here is the final state's leftover:
+    /// what a client request changed on it would be lost with it (SE-2964).
+    /// </summary>
+    internal static bool StoppedHere(long grid) => StoppedOf(grid) != null;
+
+    /// <summary>
+    /// A ghost whose unit another node answers for. The node that stopped a unit answers for it until the target
+    /// started it: other nodes still find its antennas and programmable block addresses here, and what they send
+    /// waits for the unit (SE-2963, <see cref="IgcDeliveryService"/>).
+    /// </summary>
+    internal static bool OwnedElsewhere(MyEntity entity) =>
+        IsGhost(entity)
+        && !(
+            StoppedOf((entity.GetTopMostParent() ?? entity).EntityId) is { } stopped
+            && Volatile.Read(ref stopped.Started) == 0
+        );
+
+    private static long m_stoppedRequests;
+
+    /// <summary>Game thread: a client request on a grid of a stopped unit was refused (SE-2964).</summary>
+    internal static void RequestRefused(long grid, string request)
+    {
+        Interlocked.Increment(ref m_stoppedRequests);
+        Log("request on grid " + grid + " refused, its unit is stopped for a flip: " + request);
+    }
 
     /// <summary>Game thread: POST /cluster/unit-flip?unit= - flip the unit to its grant's target as soon as the shadow
     /// holds a state (placement's call; tests and operators make it by hand).</summary>
@@ -223,6 +263,11 @@ internal static partial class GhostGrids
         }
         foreach (StoppedUnit stopped in StoppedUnits.Values)
         {
+            if (Volatile.Read(ref stopped.Started) == 1 && !stopped.Released)
+            {
+                stopped.Released = true;
+                IgcDeliveryService.UnitReleased(stopped.Unit, stopped.Target);
+            }
             if (Volatile.Read(ref stopped.Saved) == 0 && !Saving.ContainsKey(stopped.Unit))
             {
                 Saving.TryAdd(stopped.Unit, true);
@@ -374,6 +419,7 @@ internal static partial class GhostGrids
             PluginHandoverService.Leaving(PluginHandoverService.Grids(grids)) ?? "{}";
         // SE-2861: the bodies aboard go with the final state, and their clients follow once the target started.
         CharacterUnits.AtStop(flip.Unit, flip.Target, flip.Grant, grids);
+        IgcDeliveryService.UnitStopped(flip.Unit, grids);
         // A block's safe zone is a separate entity. Closing the block removes it at the source.
         if (
             KeepEntity
@@ -521,6 +567,9 @@ internal static partial class GhostGrids
     {
         if (!StoppedUnits.TryRemove(unit, out StoppedUnit stopped))
             return;
+        // Not started by the flip's target: the endpoint directory names the node the Registry gave the unit to.
+        if (!stopped.Released)
+            IgcDeliveryService.UnitReleased(unit, null);
         PluginHandoverService.Left(stopped.Builders.Select(grid => grid.EntityId));
         UnitService.SetUnitGrids(unit, Array.Empty<long>());
         Log("unit " + unit + ": the final state is dropped, " + why);
@@ -589,6 +638,13 @@ internal static partial class GhostGrids
                 steady
             );
         PluginHandoverService.Arrived(builders.Select(grid => grid.EntityId), shadow.PluginStates);
+        IgcDeliveryService.UnitArriving(
+            shadow.Unit,
+            builders
+                .SelectMany(grid => grid.CubeBlocks)
+                .OfType<Sandbox.Common.ObjectBuilders.MyObjectBuilder_MyProgrammableBlock>()
+                .Select(block => block.EntityId)
+        );
         Interlocked.Increment(ref m_flipStarts);
     }
 
@@ -761,7 +817,9 @@ internal static partial class GhostGrids
                     );
                     return;
                 }
-                StoppedUnits.TryRemove(unit, out StoppedUnit returning);
+                // The flip is given back: what waited for the unit's programmable blocks is delivered here.
+                if (StoppedUnits.TryRemove(unit, out StoppedUnit returning))
+                    IgcDeliveryService.UnitReleased(unit, null);
                 // SE-2939: the clean-ups of a partition recovery, for a copy that may be older than the node's world.
                 if (copy && LifecycleOn)
                     builders = CleanResume(unit, builders);
@@ -1205,6 +1263,7 @@ internal static partial class GhostGrids
             abandons = Interlocked.Read(ref m_flipAbandons),
             starts = Interlocked.Read(ref m_flipStarts),
             resumes = Interlocked.Read(ref m_unitResumes),
+            stoppedRequests = Interlocked.Read(ref m_stoppedRequests),
             stopUs = Us(Interlocked.Read(ref m_stopTicks)),
             stopMaxUs = Us(Interlocked.Read(ref m_stopMaxTicks)),
             startUs = Us(Interlocked.Read(ref m_startTicks)),
@@ -1218,6 +1277,7 @@ internal static partial class GhostGrids
             Interlocked.Exchange(ref m_flipAbandons, 0);
             Interlocked.Exchange(ref m_flipStarts, 0);
             Interlocked.Exchange(ref m_unitResumes, 0);
+            Interlocked.Exchange(ref m_stoppedRequests, 0);
             Interlocked.Exchange(ref m_stopTicks, 0);
             Interlocked.Exchange(ref m_stopMaxTicks, 0);
             Interlocked.Exchange(ref m_startTicks, 0);

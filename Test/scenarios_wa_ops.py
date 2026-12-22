@@ -742,6 +742,144 @@ def p2_wa_04_flip(bench) -> None:
     bench.exercised(grid=grid, block=block, unit=unit)
 
 
+def p2_wa_04_back(bench) -> None:
+    """Client requests on a station whose flip is given back.
+
+    The owner stops the unit at T; with the end marker dropped the target never starts, the Registry's query binds it
+    to that and the owner resumes its final state. While the station is stopped, a remote-control take and a terminal
+    change (the block's name) must leave it as it was: the take refused, the change dropped. After the resume both
+    work again. Regression for SE-2964."""
+    api, identity, _, grid, block, unit = _rc_ready(bench)
+    nodes = ("node-1", "node-2")
+    place = (2, 0, 0)  # the remote control's cell on the rc-test station
+
+    def status() -> dict:
+        return _try(bench.cluster.node, "node-1", f"/rc-test-status?block={block}")
+
+    def refused() -> int:
+        return bench.cluster.node("node-1", "/unit-flips").get("stoppedRequests") or 0
+
+    # Beside the station, so the client has it streamed on its own account and its requests are plain ones.
+    x, y, z = status()["position"]
+    bench.cluster.node(
+        "node-1", f"/teleport?client={CLIENT_ID}&x={x}&y={y + 60}&z={z}", "POST"
+    )
+    _require(
+        bench,
+        "the client has the station streamed",
+        _poll(
+            lambda: _try(api.get_remote_control, block).get("found"), HANDOVER_TIMEOUT
+        ),
+    )
+    name = status().get("name")
+    counted = refused()
+
+    bench.cluster.handover_config({"flip.queryMs": "120000"})
+    bench.cluster.node("node-1", "/unit-fault?end=1000000", "POST")
+    try:
+        bench.cluster.post(f"/registry/units/pin?unit={unit}&node=node-2")
+        _require(
+            bench,
+            "the station's unit stopped at T",
+            _poll(
+                lambda: _lines(
+                    bench, "node-1", rf"unit {unit} stopped at T for node-2 "
+                ),
+                HANDOVER_TIMEOUT,
+                interval=0.1,
+            ),
+        )
+        # Placement must not grant the unit to node-2 again once it is back.
+        _unpin(bench, unit)
+        taken = _try(api.take_remote_control, grid, block, timeout=5)
+        renamed = _try(api.set_custom_name, grid, place, "renamed-in-flight")
+        time.sleep(1)
+        held = status()
+        roles = {n: bench.node_units(n).get(unit, {}).get("role") for n in nodes}
+        dropped = refused() - counted
+        bench.record(
+            "rc-back-stopped",
+            {
+                "take": taken,
+                "rename": renamed,
+                "station": held,
+                "roles": roles,
+                "refused": dropped,
+            },
+        )
+        _require(
+            bench,
+            "no node simulated the station during the requests",
+            "sim" not in roles.values(),
+            json.dumps(roles),
+        )
+        bench.check(
+            "a take gained no control while the station was stopped",
+            taken.get("found")
+            and taken.get("controlledByMe") is False
+            and held.get("controlled") is False,
+            json.dumps([taken, held])[:600],
+        )
+        bench.check(
+            "a terminal change did not reach the stopped station",
+            bool(name) and held.get("name") == name,
+            json.dumps([name, held.get("name"), renamed]),
+        )
+        bench.check(
+            "node-1 refused both requests",
+            dropped >= 2,
+            f"{dropped} refused",
+        )
+        # The target never starts: the query resolves the flip for the owner.
+        bench.cluster.handover_config({"flip.queryMs": "1000"})
+        back = _poll(
+            lambda: _owned_by(bench, unit, "node-1")
+            and not next(r for r in _owners(bench) if r["Unit"] == unit)["Grant"]
+            and bench.node_units("node-1").get(unit, {}).get("role") == "sim",
+            HANDOVER_TIMEOUT,
+        )
+    finally:
+        bench.cluster.node("node-1", "/unit-fault?end=0", "POST")
+    _require(
+        bench,
+        "the flip was given back: node-1 simulates the station again",
+        back,
+        json.dumps({n: bench.node_units(n).get(unit) for n in nodes})[:600],
+    )
+    bench.check(
+        "the station came back without a controller, under its old name",
+        status().get("controlled") is False and status().get("name") == name,
+        json.dumps(status()),
+    )
+
+    def rename() -> bool:
+        _try(api.set_custom_name, grid, place, "renamed-after")
+        time.sleep(1)
+        return status().get("name") == "renamed-after"
+
+    bench.check(
+        "a terminal change reaches the station again",
+        _poll(rename, 60),
+        json.dumps(status()),
+    )
+    bench.check(
+        "a take gets the station under control again",
+        _poll(
+            lambda: _try(api.take_remote_control, grid, block, timeout=10).get(
+                "controlledByMe"
+            )
+            and status().get("controllingIdentity") == identity,
+            90,
+        ),
+        json.dumps(status()),
+    )
+    bench.check(
+        "the client never disconnected",
+        not _lines(bench, "gateway", rf"Client {CLIENT_ID} disconnected"),
+    )
+    bench.exercised(grid=grid, block=block, unit=unit, refused=dropped)
+
+
 def _pod_world(bench):
     """Respawn ships are survival-only (the medical screen skips AddSpaceRespawnShips in Creative), so
     this scenario's world declares Survival to get the vanilla Space Pod row."""
@@ -2164,6 +2302,7 @@ def p2_store_settle_restart(bench) -> None:
 
 SCENARIOS_WA_OPS = {
     "P2-WA-04-FLIP": (p2_wa_04_flip, "no remote-control take while the station's unit is in flight, a normal one after", "3"),
+    "P2-WA-04-BACK": (p2_wa_04_back, "SE-2964: a take and a terminal change on a stopped station are refused, and work after the flip is given back", "3"),
     "P2-WA-04": (p2_wa_04, "antenna relay chain, remote terminal, on-demand pull", "3"),
     "P2-WA-RC-HOME": (p2_wa_rc_home, "DIS-0205: a remote-controlling client stays with its body", "3"),
     "P2-WA-06b": (p2_wa_06b, "cross-node pod respawn with least-loaded placement", "3"),

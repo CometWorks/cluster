@@ -1,0 +1,64 @@
+using ClusterPlugin;
+using HarmonyLib;
+using Sandbox.Game.Entities;
+using VRage;
+using VRage.Network;
+using VRageMath;
+
+namespace Shared.Patches;
+
+/// <summary>
+/// SE-2964: a client request aimed at a grid whose unit this node stopped for a flip is dropped instead of invoked.
+/// No node simulates the unit until the flip's target starts it or the flip is given back, and what a request
+/// changes on the stopped copy (a terminal action, a placed block, a seat taken) is lost with the copy. The client
+/// is not reported as a cheater. A remote control use request passes: <see cref="MyRemoteControlPatch"/> answers it
+/// with the game's own refusal, so the client's take ends at once.
+/// <para>
+/// The request's target is walked up to its root replicable, so a block, its state groups and a body seated in the
+/// grid count as the grid. An event with no target object (a static event, like an inventory transfer) is not seen
+/// here.
+/// </para>
+/// <para>
+/// A prefix runs before the game's own checks of the client and the server flag, so on a stopped unit a packet those
+/// checks would have refused is dropped here instead. Either way it is not invoked.
+/// </para>
+/// </summary>
+[HarmonyPatch(
+    typeof(MyReplicationServer),
+    "OnEvent",
+    typeof(MyPacketDataBitStreamBase),
+    typeof(CallSite),
+    typeof(object),
+    typeof(IMyNetObject),
+    typeof(Vector3D?),
+    typeof(EndpointId)
+)]
+public static class MyReplicationServerPatch
+{
+    [HarmonyPrefix]
+    private static bool OnEventPrefix(
+        MyPacketDataBitStreamBase data,
+        CallSite site,
+        IMyNetObject sendAs,
+        EndpointId source
+    )
+    {
+        if (!GhostGrids.AnyStopped)
+            return true;
+        IMyReplicable current = sendAs as IMyReplicable ?? (sendAs as IMyStateGroup)?.Owner;
+        if (current == null)
+            return true;
+        while (current.GetParent() != null)
+            current = current.GetParent();
+        long root = (current as IMyEntityReplicable)?.EntityId ?? 0;
+        if (
+            !GhostGrids.StoppedHere(root)
+            || site.MethodInfo?.DeclaringType == typeof(MyRemoteControl)
+                && site.MethodInfo.Name == "RequestUseMessage"
+        )
+            return true;
+        data.Return();
+        GhostGrids.RequestRefused(root, site + " of client " + source.Value + ", dropped");
+        return false;
+    }
+}
