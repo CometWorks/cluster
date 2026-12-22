@@ -68,6 +68,18 @@ records them on 16 threads through `EntityEventRegistryPatch.Recording` while th
 and closes listeners of its own, replays them on the game thread, and prints PASS when nothing threw,
 no worker wrote the registry and every listener is registered. About a second, no game process.
 
+The empty placement hull fix (SE-2906) has a small one:
+`dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/EmptyPlacementHull/EmptyPlacementHullChecks.csproj`
+applies `EmptyPlacementHullPatch` to the game's `MyCubeBlockCollector` and checks that only the static
+`AddConvexShape` (placement checks) is patched, not the instance overload that builds grid bodies,
+and the fix's log gate. It runs no Havok. In a real cluster, `P2-PLACEMENT-HULL` swaps an armor block's
+hull for an empty one in placement checks on an axis-aligned and a tilted station (test routes
+`/placement-hull-spawn`, `/placement-hull-test`, `/placement-hull-answers`): the fix catches each one,
+the check answers as it does without the empty hull, and the node logs `SE-2906: placement hull`.
+Run it once more with `CLUSTER_EMPTY_HULL_FIX=0` in the bench's environment for the crash the fix
+prevents: the first check on the tilted station kills the node at `Havok.dll+0x50a7c4`, the address of
+the live cores, and the scenario passes when the node's crash report shows it.
+
 Entity GPS bindings (SE-2387) have one too:
 `dotnet run -c Release -p:RunPostBuildEvent=Never --project Test/GpsBinding/GpsBindingChecks.csproj`
 runs a node's GPS table re-add 200 times for 50 identities on a real `MyEntity`, with the production
@@ -169,6 +181,7 @@ Nothing here names a host, a user or a path outside the repository: everything h
 | `scenarios_partition_planet.py` | SE-2580: with `physics.partitionWorlds`, a 3 km/s ride from a crowd at a station 140 km from the Earth planet's center (inside its storage cube, after an edit on the far side) is isolated within 1 s of `fast_member enter`, and the crowd keeps its Havok world; the terrain gate still refuses a box at the surface and one around freshly filled voxels, also in the same frame as the fill (P2-PW-PLANET, WA + one node, no client; red on a build with the sticky `ContentChanged` gate: the station box is refused and the ride is isolated only once it leaves the cube) |
 | `scenarios_voxel_regions.py` | SE-2534: a client running OctahedronMod's `VoxelRegions` (as a Pulsar client mod) gets the Earth planet without content and only the edited 16^3 regions within `voxelRegions.range` (200 m here). A vanilla client gets the full planet; the mod client fetches the regions of node-1's pit and of a later cut, fetches nothing again after a handover to node-2, restores the regions to the generated terrain 1.5 km up, and after a reconnect takes them all from its disk cache with 0 fetched |
 | `scenarios_dock_handover.py` | SE-2432: on a planet pit floor, a ship docked by connector, grids held by a landing gear and a magnetic plate, an unlocked ship resting on the base slab and a gear locked to the rock. P2-HND-DOCKED hands the partition node-1 -> node-2 and back with a seated client; P2-OFF-DOCKED takes it offline and wakes it in a staged recovery of one group per frame. Every lock holds at every sample, relative poses stay put, nothing moves or spins, and the client shows the true connector link. On a build without `recovery.freeze` the wake drops the rock gear's lock and the resting ship falls |
+| `scenarios_placement_hull.py` | SE-2906 / SE-3027: placement checks of an armor block with its hull swapped for an empty one, on an axis-aligned and a tilted station, beside the grid, in a built block's cell and in a safe zone sphere: caught, built again or boxed, same answer, reference counts, log line; with `CLUSTER_EMPTY_HULL_FIX=0` the node's crash at `Havok.dll+0x50a7c4` on the tilted station (P2-PLACEMENT-HULL) |
 | `scenarios_voxel_octant.py` | SE-1950: node-1 writes 32^3 cubes of uniform content into a WA-dispatched asteroid, all inside its storage; node-1 holds what it wrote and the WA holds what node-1 holds, voxel by voxel, with every journal entry recorded against both (P2-VOX-OCTANT). Before SE-1950 a 16^3 leaf left uniform at a value between 0 and 255 read back changed (114 as 121) and the WA's copy changed once more (124) |
 | `scenarios_voxel_reset.py` | P2-VOX-RESET compares complete 64 m cubes with their original content and materials after a cut and a stone fill over ore. The headless client's `VoxelResetProbe` hashes both the planet cube and the asteroid before and after the reset. On a second asteroid the client and servers check each corner reset while a third cube stays edited. The servers check all seven cubes after a partition reload and handover. P2-VOX-RESET-MEMBERLESS checks the occupancy rule when a grid disappears. |
 | `scenarios_voxel_compact.py` | SE-1893: the WA's scheduled voxel journal compaction (`voxel.compactEverySeconds`) waits for a fresh node that replays the journal, then cuts it, the node ends identical to the WA, and a later fresh node starts from the base with no replay (P2-VOX-COMPACT, with entries, bytes, save time and WA frames before and after); a voxel reset turns the entries it overwrote into stubs and a fresh node replays to the reset asteroid (P2-VOX-RESET-SUPERSEDE) |

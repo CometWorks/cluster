@@ -55,6 +55,7 @@ Every variable read by the node plugins, the Gateway, and the cluster CLI.
 | `CLUSTER_MPS_PATHS` | extra partition-save search paths |
 | `CLUSTER_MAX_ROLLBACK_SECONDS` | ceiling on the per-partition periodic-save interval: the adaptive backoff may stretch saves up to this and never past it (default 60) — the maximum-rollback bound of `Docs/StateDurability.md` |
 | `CLUSTER_MOD_PLACEMENT` | T-0242: the admin's per-mod placement file (`<mod id> <verdict>` per line; default `<data>/Mods/cluster-mod-placement.txt`); Docs/ModCompat.md |
+| `CLUSTER_EMPTY_HULL_FIX` | SE-2906: `0` = block placement checks query Havok with whatever convex hulls they have. Default on: when a check builds a block's hull from its cube topology (armor) and the hull has no vertices or bounds that are not finite, it is built again, or replaced by a box of the block's cell when the second one is empty too (`EmptyPlacementHullPatch`, logs `SE-2906: placement hull`). Live nodes crashed in Havok with such a hull in the query; a rig reproduces the crash with an injected empty hull on a tilted grid. Read once at start |
 | `CLUSTER_GLOBAL_JOURNAL` | #1318, World Authority: `0` = answer banking, faction, identity, player-binding and time-of-day commands at once without journaling them in the registry, and replay nothing after a restore (before #1318); default on (Docs/Gateway/StateDurability.md) |
 | `CLUSTER_ADMIN_TOKEN` | bearer token; mandatory for non-loopback control binds |
 | `CLUSTER_INTERNAL_NETWORKS` | CIDRs treated as cluster-internal |
