@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Sandbox.Engine.Multiplayer;
+using Sandbox.Engine.Physics;
 using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
@@ -23,8 +24,8 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-2860: what weapons send between nodes, and explosions. Each frame a node posts one batch to each node it has
 /// something for (<c>POST /cluster/ghost-weapons</c>): the missiles handed over (GhostGrids.Missiles.cs), the ends and
-/// turns of missiles whose copies the other node's clients fly, and the explosions the other node has to apply or
-/// show.
+/// turns of missiles whose copies the other node's clients fly, the explosions the other node has to apply or
+/// show, and the damage its ghosts have to show (GhostGrids.Damage.cs).
 ///
 /// An explosion happens on one node (<see cref="ExplosionAdded"/>, the game's own sync point). That node damages
 /// what it simulates; ghosts are indestructible. Every node with a ghost here within <c>explosion.relayMeters</c>
@@ -45,6 +46,7 @@ internal static partial class GhostGrids
         public readonly List<ExplosionMessage> Explosions = new();
         public readonly List<CourseMessage> Courses = new();
         public readonly List<long> Ends = new();
+        public readonly List<DamageMessage> Damage = new();
     }
 
     private static readonly Dictionary<string, Outbox> Outgoing = new();
@@ -74,6 +76,9 @@ internal static partial class GhostGrids
 
     private static bool ExplosionRelay => ClusterConfig.GetBool("explosion.relay");
 
+    /// <summary>explosion.ghostShield, read once a second: the blast's rays ask for it block by block.</summary>
+    private static bool m_ghostShield = true;
+
     // ================================================================== sender
 
     private static Outbox To(string node)
@@ -86,6 +91,8 @@ internal static partial class GhostGrids
     /// <summary>Game thread, every frame: posts what waits, one batch per node.</summary>
     private static void FlushWeapons()
     {
+        if (m_frame % 60 == 0)
+            m_ghostShield = ClusterConfig.GetBool("explosion.ghostShield");
         if (BlastAttackers.Count > 0 && m_frame % 600 == 0)
             foreach ((Vector3D center, (long _, long ms)) in BlastAttackers)
                 if (Environment.TickCount64 - ms > 10_000)
@@ -102,6 +109,7 @@ internal static partial class GhostGrids
                 Explosions = box.Explosions.ToArray(),
                 Courses = box.Courses.ToArray(),
                 Ends = box.Ends.ToArray(),
+                Damage = box.Damage.ToArray(),
             };
             Task.Run(() => PostBatch(node, batch));
         }
@@ -140,6 +148,7 @@ internal static partial class GhostGrids
             MissilesAnswered(node, batch.Missiles, answer, failure);
         if (answer != null)
             return;
+        DamageUndelivered(batch.Damage);
         // Missiles fly on here. An explosion can't be repeated later: the clients drop their copies of a missile at
         // the end of its range, and the other node's grids miss this blast.
         Interlocked.Add(ref m_explosionsLost, batch.Explosions.Length);
@@ -258,6 +267,53 @@ internal static partial class GhostGrids
     internal static long BlastAttacker(Vector3D center) =>
         BlastAttackers.TryGetValue(center, out (long Attacker, long Ms) told) ? told.Attacker : 0;
 
+    /// <summary>Game thread (MyGridExplosion.CastPhysicsRay prefix): the ray from a block towards the blast, where it
+    /// leaves the block's grid. The game asks Havok what is in between: another grid takes its share of the damage
+    /// block by block. A ghost has no body there, so without this what stands behind another node's hull takes
+    /// the open blast. When a ghost's block is the first thing on the ray, the walk goes on through the ghost as it
+    /// would through the grid it pictures. False leaves the ray to the game.</summary>
+    internal static bool BlastShield(
+        MyGridExplosion explosion,
+        Vector3D from,
+        ref MyGridExplosion.MyRaycastDamageInfo result
+    )
+    {
+        if (!Any || !m_ghostShield)
+            return false;
+        Vector3D center = explosion.m_explosion.Center;
+        LineD line = new LineD(from, center);
+        MySlimBlock first = null;
+        double nearest = double.MaxValue;
+        foreach (Ghost ghost in ByEntity.Values)
+        {
+            if (
+                ghost.Entity is not { MarkedForClose: false } grid
+                || !grid.PositionComp.WorldAABB.Intersects(ref line)
+                || grid.RayCastBlocks(from, center) is not { } cell
+                || grid.GetCubeBlock(cell) is not { } block
+            )
+                continue;
+            double distance = Vector3D.DistanceSquared(from, grid.GridIntegerToWorld(cell));
+            if (distance >= nearest)
+                continue;
+            nearest = distance;
+            first = block;
+        }
+        if (first == null)
+            return false;
+        // Something with a body before the ghost: the game's ray takes that first and comes back here behind it.
+        if (
+            MyPhysics.CastRay(from, center, 29) is { } hit
+            && Vector3D.DistanceSquared(from, hit.Position) < nearest
+        )
+            return false;
+        // As the game does for a grid its ray hits.
+        result = explosion.m_castBlocks.Contains(first)
+            ? new MyGridExplosion.MyRaycastDamageInfo(0f, (float)line.Length)
+            : explosion.CastDDA(first);
+        return true;
+    }
+
     // ================================================================== receiver
 
     /// <summary>Handler thread: POST /cluster/ghost-weapons from a peer.</summary>
@@ -374,6 +430,27 @@ internal static partial class GhostGrids
             EndOnClients(id);
             Interlocked.Increment(ref m_missileEndsApplied);
         }
+        foreach (DamageMessage damage in batch.Damage ?? Array.Empty<DamageMessage>())
+        {
+            string reason;
+            try
+            {
+                reason = ShowDamage(batch.Source, damage);
+            }
+            catch (Exception exception)
+            {
+                reason = "failed here: " + exception.Message;
+            }
+            if (reason != null && Interlocked.Increment(ref m_damageRefused) % 100 == 1)
+                Log(
+                    "damage of grid "
+                        + damage.Grid
+                        + " from "
+                        + batch.Source
+                        + " not shown: "
+                        + reason
+                );
+        }
         return applied;
     }
 
@@ -418,7 +495,8 @@ internal static partial class GhostGrids
             || message.Velocity is not { Length: 3 }
             || message.Direction is not (null or { Length: 3 })
             || message.Normal is not (null or { Length: 3 })
-            || !(message.Radius > 0 && message.Radius <= MaxExplosionRadius)
+            // Zero is the small railgun slug's: no blast, only the hit effect.
+            || !(message.Radius >= 0 && message.Radius <= MaxExplosionRadius)
             || !(message.Damage >= 0 && message.Damage < 1e9f)
             || !(message.PlayerDamage >= 0 && message.PlayerDamage < 1e9f)
         )
@@ -541,6 +619,10 @@ internal static partial class GhostGrids
 
         /// <summary>Missiles that ended on the sending node: the receiver's clients drop their copies.</summary>
         public long[] Ends { get; set; }
+
+        /// <summary>Blocks of grids the sending node simulates that took damage or are gone, for the receiver's
+        /// ghosts (GhostGrids.Damage.cs).</summary>
+        public DamageMessage[] Damage { get; set; }
     }
 
     internal sealed class WeaponAnswer

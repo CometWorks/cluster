@@ -263,6 +263,7 @@ internal static partial class GhostGrids
             Interlocked.Add(ref m_sourceTicks, Stopwatch.GetTimestamp() - started);
         }
         TickShadows();
+        TickDamage();
         TickMissiles();
         FetchNearby(Environment.TickCount64);
     }

@@ -41,3 +41,19 @@ internal static class GhostExplosionAttackerPatch
             );
     }
 }
+
+/// <summary>
+/// SE-2860: a blast's damage to a block is what is left after the blocks between it and the center took theirs. In
+/// its own grid the game walks the cells; between grids it asks Havok, where a ghost has no body. This lets the walk
+/// go on through a ghost's blocks (<see cref="GhostGrids.BlastShield"/>), so another node's hull shields what is
+/// behind it as it does on its own node.
+/// </summary>
+[HarmonyPatch(typeof(MyGridExplosion), "CastPhysicsRay")]
+internal static class GhostBlastShieldPatch
+{
+    private static bool Prefix(
+        MyGridExplosion __instance,
+        VRageMath.Vector3D fromWorldPos,
+        ref MyGridExplosion.MyRaycastDamageInfo __result
+    ) => !GhostGrids.BlastShield(__instance, fromWorldPos, ref __result);
+}

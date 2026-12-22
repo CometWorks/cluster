@@ -18,10 +18,14 @@ blocks around a destroyed one does), that node-1 saw as many explosions at the w
 that node-2 got those explosions for its clients, and that the gun's grid on node-2 took no damage.
 
 "warhead" detonates a large warhead 15 m in front of the wall, on node-2 and for the reference on node-1: the blast
-reaches the wall on node-1 through the explosion relay, with the same damage. "lock" fires a torpedo with a lock on the
+reaches the wall on node-1 through the explosion relay, with the same damage. "shield" detonates one 8 m in front of
+the wall with a plate of the warhead's node behind the wall: the ghost wall shields node-2's plate as the wall
+shields the plate on one node. After every shot node-2's ghost of the wall has to show the wall's blocks and
+integrities. "lock" fires a torpedo with a lock on the
 wall from 600 m and 150 m to the side, so only a homing torpedo hits: it homes on node-1, and node-2 gets its turns
-for its clients. The last phases switch missile.handover and explosion.relay off: the rocket stays on node-2, the
-warhead's blast stays there too, and the wall is untouched, as before SE-2860.
+for its clients. The last phases switch missile.handover, explosion.relay and ghost.damageFeed off: the rocket stays on node-2,
+the warhead's blast stays there too and the wall is untouched, as before SE-2860; without the feed the ghost stays as
+it was built.
 
 The plain torpedo is fired without a lock, so it flies straight: the harness switches the launcher's "require target
 lock" off, with which a launcher loaded with seeking ammunition holds fire. A gun that can't fire fails the shoot call
@@ -40,9 +44,26 @@ import bench as bench_module
 from cluster import wait_until
 from ghost_hits_scenario import SHOOTER, TARGET, node, state, total, unit
 
-KINDS = ("rocket", "artillery", "assault", "railgun", "torpedo", "warhead", "lock")
+KINDS = (
+    "rocket",
+    "artillery",
+    "assault",
+    "railgun",
+    "torpedo",
+    "warhead",
+    "shield",
+    "lock",
+)
 # What the harness builds for a kind, how far from the wall and how far to the side.
-SETUP = {"warhead": ("warhead", 15, 0), "lock": ("torpedo", 600, 150)}
+SETUP = {
+    "warhead": ("warhead", 15, 0),
+    "shield": ("warhead", 8, 0),
+    "lock": ("torpedo", 600, 150),
+}
+# The kinds that detonate a warhead: no missile, no gun.
+BLASTS = ("warhead", "shield")
+# Behind the wall and its battery, inside the blast of a warhead 8 m in front of the wall.
+WITNESS_Z = -13
 WALL_Z = 40000
 DISTANCE = 300
 DEPTH = 4
@@ -56,6 +77,8 @@ CONFIG = {
     "unit.placement": "false",
     "missile.handover": "true",
     "explosion.relay": "true",
+    "explosion.ghostShield": "true",
+    "ghost.damageFeed": "true",
 }
 
 
@@ -90,7 +113,17 @@ def pair(bench, kind: str, index: int, gun_node: str, y: float, owners: dict) ->
         "POST",
     )["grid"]
     unit(bench, gun_node, gun, f"the {kind}")
-    return {"wall": wall, "gun": gun, "at": (x, y, WALL_Z)}
+    made = {"wall": wall, "gun": gun, "at": (x, y, WALL_Z)}
+    if kind == "shield":
+        # A plate of the warhead's node behind the wall: the wall is between it and the blast.
+        made["witness"] = node(
+            bench,
+            gun_node,
+            f"/ghost-hit-test-wall?x={x}&y={y}&z={WALL_Z + WITNESS_Z}&depth=1&owner={owners[gun_node]}",
+            "POST",
+        )["grid"]
+        unit(bench, gun_node, made["witness"], "the plate behind the wall")
+    return made
 
 
 def across(bench, kind: str, index: int, owners: dict) -> dict:
@@ -128,7 +161,7 @@ def quiet(bench, kind: str) -> None:
     leaves the barrel some time after the trigger (2 s for the large railgun). The reference gun was triggered first
     and has the same delay, so it has fired by then too.
     """
-    left = "explosionsSent" if kind == "warhead" else "sent"
+    left = "explosionsSent" if kind in BLASTS else "sent"
     wait_until(
         lambda: missiles(bench, SHOOTER)["counters"][left] >= 1,
         15,
@@ -151,6 +184,29 @@ def quiet(bench, kind: str) -> None:
 
 def lost(before: dict, after: dict) -> set[str]:
     return set(before["blocks"]) - set(after["blocks"])
+
+
+def pictured(bench, wall: int, seconds: float = 10) -> str | None:
+    """Waits until node-2's ghost of the wall has the blocks and integrities of the wall on node-1. Returns what
+    differs when it never gets there.
+    """
+    deadline = time.time() + seconds
+    while True:
+        real = state(bench, TARGET, wall)["blocks"]
+        ghost = state(bench, SHOOTER, wall).get("blocks", {})
+        off = sorted(
+            cell
+            for cell in set(real) | set(ghost)
+            if abs(real.get(cell, -1) - ghost.get(cell, -1)) > 1
+        )
+        if not off:
+            return None
+        if time.time() > deadline:
+            return (
+                f"{len(off)} of {len(real)} cells differ, first {off[0]}: "
+                f"node-1 {real.get(off[0])}, ghost {ghost.get(off[0])}"
+            )
+        time.sleep(0.5)
 
 
 def weapon(bench, kind: str, index: int, owners: dict) -> None:
@@ -177,8 +233,11 @@ def weapon(bench, kind: str, index: int, owners: dict) -> None:
         "reference": state(bench, TARGET, reference["wall"]),
         "across": state(bench, TARGET, shot["wall"]),
     }
-    if kind != "warhead":
+    if kind not in BLASTS:
         before["gun"] = state(bench, SHOOTER, shot["gun"])
+    if kind == "shield":
+        before["plate"] = state(bench, TARGET, reference["witness"])
+        before["plate across"] = state(bench, SHOOTER, shot["witness"])
     walls = {"reference": reference, "across": shot}
     fired = {
         "reference": shoot(bench, TARGET, reference["gun"]),
@@ -186,8 +245,11 @@ def weapon(bench, kind: str, index: int, owners: dict) -> None:
     }
     quiet(bench, kind)
     after = {name: state(bench, TARGET, made["wall"]) for name, made in walls.items()}
-    if kind != "warhead":
+    if kind not in BLASTS:
         after["gun"] = state(bench, SHOOTER, shot["gun"])
+    if kind == "shield":
+        after["plate"] = state(bench, TARGET, reference["witness"])
+        after["plate across"] = state(bench, SHOOTER, shot["witness"])
     sender, receiver = missiles(bench, SHOOTER), missiles(bench, TARGET)
     bench.record(
         f"{kind}",
@@ -202,9 +264,9 @@ def weapon(bench, kind: str, index: int, owners: dict) -> None:
         "node-2": explosions_near(bench, SHOOTER, shot["at"]),
     }
     bench.record(f"{kind}-explosions", blasts)
-    if kind == "warhead":
+    if kind in BLASTS:
         bench.check(
-            "warhead: node-2 sent its explosion and node-1 applied it",
+            f"{kind}: node-2 sent its explosion and node-1 applied it",
             sent["explosionsSent"] >= 1
             and got["explosionsApplied"] >= 1
             and sent["explosionsLost"] + got["explosionsRefused"] == 0,
@@ -239,6 +301,36 @@ def weapon(bench, kind: str, index: int, owners: dict) -> None:
         len(blasts["across"]) == len(blasts["reference"]),
         f"reference {len(blasts['reference'])}, across {len(blasts['across'])}",
     )
+    difference = pictured(bench, shot["wall"])
+    fed, shown = (missiles(bench, name)["counters"] for name in (TARGET, SHOOTER))
+    bench.check(
+        f"{kind}: node-2's ghost of the wall shows the damage",
+        difference is None
+        and shown["damageCellsApplied"] > 0
+        and shown["damageRefused"] + fed["damageRefused"] == 0,
+        difference
+        or f"cells sent {fed['damageCellsSent']}, applied {shown['damageCellsApplied']}",
+    )
+    if kind == "shield":
+        plates = {
+            name: lost(before[name], after[name]) for name in ("plate", "plate across")
+        }
+        bench.check(
+            "shield: on one node the wall shields the plate behind it (else the setup proves nothing)",
+            len(plates["plate"]) < before["plate"]["count"],
+            f"lost {len(plates['plate'])} of {before['plate']['count']} blocks",
+        )
+        bench.check(
+            "shield: node-2's plate behind the ghost wall lost the same blocks",
+            plates["plate across"] == plates["plate"],
+            f"one node {sorted(plates['plate'])}, behind the ghost {sorted(plates['plate across'])}",
+        )
+        bench.check(
+            "shield: and the same integrity within 2 % of the plate's",
+            abs(damage["plate across"] - damage["plate"])
+            <= TOLERANCE * total(before["plate"]),
+            f"one node {damage['plate']:.0f}, behind the ghost {damage['plate across']:.0f}",
+        )
     if kind == "lock":
         # A homing torpedo's hit point depends on where its turn ends: the walls are compared loosely.
         bench.check(
@@ -316,7 +408,24 @@ def switched_off(bench, index: int, owners: dict) -> None:
         and total(after) == total(before),
         json.dumps(sent["counters"]),
     )
-    bench.cluster.handover_config({"explosion.relay": "true"})
+    bench.cluster.handover_config(
+        {"explosion.relay": "true", "ghost.damageFeed": "false"}
+    )
+    plain = across(bench, "rocket", index + 2, owners)
+    time.sleep(2.0)
+    missiles(bench, SHOOTER, reset=True)
+    before = state(bench, TARGET, plain["wall"])
+    ghost = state(bench, SHOOTER, plain["wall"])
+    shoot(bench, SHOOTER, plain["gun"])
+    quiet(bench, "rocket")
+    time.sleep(2.0)
+    bench.check(
+        "ghost.damageFeed off: the rocket damages the wall and node-2's ghost stays as it was",
+        total(state(bench, TARGET, plain["wall"])) < total(before)
+        and state(bench, SHOOTER, plain["wall"])["blocks"] == ghost["blocks"],
+        json.dumps(missiles(bench, SHOOTER)["counters"]),
+    )
+    bench.cluster.handover_config({"ghost.damageFeed": "true"})
 
 
 def run(bench) -> None:

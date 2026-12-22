@@ -138,8 +138,10 @@ back. It checks that node-1 applies the hits, that the block damage is equal on 
 (P2-GHOST-MISSILES, SE-2860) fires a rocket launcher, artillery, an assault cannon, a railgun and a torpedo launcher
 once each at a ghost wall and once at the same wall with the gun on the wall's node, and checks that the missile
 crossed, that both walls lost the same blocks and the same integrity within 2 %, and that the shooter's node got the
-explosion for its clients. It detonates a warhead 15 m from the ghost wall with the same comparison, fires a torpedo
-with a lock from the side, and checks that `missile.handover` and `explosion.relay` off leave the wall untouched. `python Test/near_field_bench.py [--parts area,flip,course,combat] [--quick]`
+explosion for its clients and that its ghost of the wall shows the damage. It detonates a warhead 15 m from the ghost
+wall with the same comparison, and one with a plate behind the wall, which the ghost wall has to shield as the wall
+does on one node. It fires a torpedo with a lock from the side, and checks that `missile.handover` and
+`explosion.relay` off leave the wall untouched and `ghost.damageFeed` off leaves the ghost as built. `python Test/near_field_bench.py [--parts area,flip,course,combat] [--quick]`
 (P2-NEAR-FIELD, SE-2854) is a benchmark, run alone: one area of ships on one node against the same area split over two
 nodes with mutual ghosts, flips of a drifting ship at three link delays, a ship closing on the other node's station at
 several speeds and trigger distances, and a turret shooting at a moving ghost. It prints a table per part and the

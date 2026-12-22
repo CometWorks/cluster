@@ -376,24 +376,66 @@ Voxels are cut on the first node only and reach the others by the voxel journal:
 alone, and its clients get the same flags as the first node's clients. The copy names the attacker by identity, as
 missiles do. `explosion.relay` switches the relay off.
 
-Not covered: a hull simulated on another node does not shield what is behind it from the blast; a character or a
-floating object alone near another node's explosion, with no grid of its node within `explosion.relayMeters`, is not
-reached; an explosion in a batch that could not be delivered is lost for that node (the log has a line).
+**Shielding.** A blast's damage to a block is what is left after the blocks between it and the center took
+theirs. Inside the block's own grid the game walks the cells; between grids it asks Havok, where a ghost has no body.
+So a node's own hull shields its own blocks on every node, and the gap is only across nodes: X's blocks behind Y's
+ghost, and Y's blocks behind X's ghost. `GhostBlastShieldPatch` closes it: when a ghost's block is the first thing on
+the ray, the walk goes on through the ghost's blocks as through the grid it pictures, with the integrities the damage
+feed keeps current (see "Damage on a ghost"). `explosion.ghostShield=false` switches that off; then a block behind
+another node's hull takes the open blast. In numbers: a large light armor block takes 2,500 off the ray, so a few
+layers stop a large warhead (15,000 damage, radius 22.4 m) on one node, and without the shield every block of the
+other node behind them and inside the sphere is removed, since a warhead removes each block its rays reach with damage
+left. A missile's blast only damages: up to 500 for a rocket (radius 4 m), 3,000 for a torpedo (10 m) and 8,000 for a
+heavy torpedo (15 m), less with distance. The case needs ships of two nodes within one blast radius of each other.
+Characters are not part of it: the game shields no character from a blast, on one node either.
+
+Not covered: a shell ghost has only the hull's outer blocks, so it shields with the hull and not with what is inside
+the ship; a character or a floating object alone near another node's explosion, with no grid of its node within
+`explosion.relayMeters`, is not reached; an explosion in a batch that could not be delivered is lost for that node
+(the log has a line).
+
+### Damage on a ghost
+
+A ghost is built from a snapshot and would show the ship as it was then. The node that simulates a grid notes every
+block of it that takes damage or leaves the grid while another node ghosts it: by the damage system's after-damage
+event and the grid's block-removed event, which covers destroyed blocks, blocks ground off and blocks that moved to
+the other grid of a split (`Shared/Cluster/GhostGrids.Damage.cs`). Every 6 frames it reads those cells as they are
+then and sends them to the nodes that ghost the grid, in the weapon batch: build integrity and integrity of the
+blocks that are left, and the cells that are gone. The receiver sets the integrities on its ghost and removes the
+gone blocks, a destroyed one with the game's destruction message, so its clients see the debris and hear it as on one
+node. A ghost is never tested for a split, as nothing of it is updated: the cells of a part that broke off come as
+removed, and the part comes as a ghost of its own.
+
+A batch that could not be delivered puts its cells back, and they are sent again as they are then. At most 5,000
+cells go per grid and flush; the rest follows 0.1 s later. `ghost.damageFeed=false` switches it off.
+
+Not carried: the bending of armor, and blocks that are added or welded. A ghost gets those when it is built again.
+
+**What a hit looks like on the shooter's side.** On one node a client draws three things: its own copy of the missile
+with its trail, until the server tells it the missile ended; the hit effect and sound, which are the explosion the
+server sends at the missile's end (a railgun slug has one too, with no damage and a radius of 1 m or none); and the
+blocks that go, with the destruction effect. Clients' missiles have no body and hit nothing themselves. With the
+target on another node the shooter's client gets the same three: the copy flies to the hull and is dropped there,
+the explosion comes from the target's node placed on the ghost, and the blocks go through the damage feed. What
+differs is the timing: the effect comes one link delay after the copy ends, the blocks up to 0.1 s after that, and
+the copy ends at the first block where on one node it ends at the last one it pierced (15 m further for a slug
+through six layers, under a frame of flight). Bent armor is not shown.
 
 ### The batch
 
 What weapons send between nodes travels in one request per node and frame, `POST /cluster/ghost-weapons`: the
-missiles handed over, the ends and turns of missiles, and the explosions. A fleet fight makes hundreds of these a
+missiles handed over, the ends and turns of missiles, the explosions, and the damage for the ghosts. A fleet fight makes hundreds of these a
 second, and a request each would tie up a thread each for the link delay. The answer lists the refused missiles. A
 batch has a sequence number, and the receiver keeps its last 1024 answers: a repeated batch gets the first answer and
 applies nothing twice.
 
 Not covered yet: a rocket from a hand launcher has no launcher on the other node, so the target's clients don't see
 it come in (they see its explosion); a missile whose course passes no ghost stays invisible to the other nodes'
-clients; a ghost shows the damage only after it is rebuilt; a player's lock on a ghost for a guided torpedo is not
+clients; a player's lock on a ghost for a guided torpedo is not
 tested with a client (the launch with a lock is: the "lock" phase of the test).
 `Test/ghost_missiles_scenario.py` (P2-GHOST-MISSILES) fires each weapon once at a ghost and once on one node and
-compares the damage, detonates a warhead next to a ghost and fires a torpedo with a lock.
+compares the damage, detonates a warhead next to a ghost, checks the shielding by a ghost and that the ghost shows
+the damage, and fires a torpedo with a lock.
 
 **WeaponCore.** WeaponCore runs its own projectiles and hit tests (its own ray casts against Havok and its own grid
 cell walk) and applies damage itself, so none of the vanilla hooks above see its shots. It would need: its target
@@ -1286,6 +1328,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `missile.courseMarginMeters` | 10 | a course counts when it passes a ghost's box grown by this much and the ammunition's blast radius |
 | `explosion.relay` | true | an explosion is copied to the nodes that simulate something near it (see "Explosions"); `false`: an explosion damages and shows only on its own node |
 | `explosion.relayMeters` | 3000 | a node gets the copy when one of its grids, shown here as a ghost, is within this distance of the explosion |
+| `explosion.ghostShield` | true | a ghost's blocks shield what is behind them from a blast (see "Explosions"); `false`: a blast passes through ghosts |
+| `ghost.damageFeed` | true | a node tells the nodes that ghost its grids which blocks took damage or are gone (see "Damage on a ghost"); `false`: a ghost stays as it was built |
 
 ## Routes
 
@@ -1306,8 +1350,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant |
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
-| `POST /cluster/ghost-weapons` | peer | one frame's batch from another node (JSON: source, sequence number, `Missiles` handed over, `Explosions` to apply, `Courses` of missiles that turned, `Ends` of missiles this node's clients fly): `{Refused: [{Id, Reason}], Explosions}` |
-| `GET /cluster/ghost-missiles[?reset=true]` | both, operator | `enabled`, `explosions` (the two switches), the missiles in the scene here (`flying`) and the crossed ones among them (`crossed`), `counters` (`sent`, `accepted`, `refused`, `failed`, `putBack`, `endsApplied`, `turnsApplied` on the sending side, `arrived`, `turnedAway`, `endsSent` on the receiving side, `explosionsSent`, `explosionsLost`, `explosionsApplied`, `explosionsRefused`) and the last 50 handovers with the placement (`as seen` or `true pose`, `errorMeters`, `shiftMeters`, `shown`); the node logs the counters every 10 s while missiles cross |
+| `POST /cluster/ghost-weapons` | peer | one frame's batch from another node (JSON: source, sequence number, `Missiles` handed over, `Explosions` to apply, `Courses` of missiles that turned, `Ends` of missiles this node's clients fly, `Damage` of grids for this node's ghosts): `{Refused: [{Id, Reason}], Explosions}` |
+| `GET /cluster/ghost-missiles[?reset=true]` | both, operator | `enabled`, `explosions`, `damage` (the three switches), the missiles in the scene here (`flying`) and the crossed ones among them (`crossed`), `counters` (`sent`, `accepted`, `refused`, `failed`, `putBack`, `endsApplied`, `turnsApplied` on the sending side, `arrived`, `turnedAway`, `endsSent` on the receiving side, `explosionsSent`, `explosionsLost`, `explosionsApplied`, `explosionsRefused`, `damageCellsSent`, `damageCellsApplied`, `damageRefused`) and the last 50 handovers with the placement (`as seen` or `true pose`, `errorMeters`, `shiftMeters`, `shown`); the node logs the counters every 10 s while missiles cross |
 | `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=`, `/load?unit=&node=`, `/restore?unit=` (SE-2994: an ended unit back from the save kept at its end) | Registry | the unit rows, for placement and tests |
 | `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
 | `GET /registry/character-units` | Registry | the character rows, placement's players, the follows in progress and their counters (`done`, `resumed`, `failed`) and the last ones (`character_follow` in the log) |
@@ -1375,8 +1419,9 @@ The last three have no option yet: they belong to the placement that asks for fl
   (5 m at 100 m/s with the defaults), which matters for whatever touches it on the node, not for the clients.
 - A ghost can't be docked to, boarded or ground, and grids pass through it. Projectiles hit it and missiles cross to
   its node, and a blast next to it damages the real grid there (see "Hits on ghosts").
-- Block changes on the source after the snapshot don't reach a plain ghost until a detail switch rebuilds it; only a
-  shadow follows them.
+- Damage and removed blocks on the source reach a ghost within a few frames (see "Damage on a ghost"). Other block
+  changes after the snapshot (blocks added or welded, bent armor, settings) don't reach a plain ghost until a detail
+  switch rebuilds it; only a shadow follows them.
 - A shadow's state is applied on the game thread in one piece: 1.8 ms for the 22-block test station (P2-GHOST-SHADOW).
   Large units will need the apply spread over frames.
 - A logged-off body alone is not in the world of a node that restarts: it comes back from its save when its player
