@@ -3524,7 +3524,13 @@ def p2_mod_02_back(bench) -> None:
             n: bench.node_units(n).get(unit, {}).get("role")
             for n in ("node-1", "node-2")
         }
-        held = _node(bench, "node-1", "/igc-status")
+        # The broadcast crosses to node-1 on the sender's outbox, after the send returned.
+        held = {}
+        _poll(
+            lambda: held.update(_node(bench, "node-1", "/igc-status"))
+            or held.get("held") == sum(s.get("sent") is True for s in sends) + 1,
+            5,
+        )
         bench.record(
             "igc-back-sends",
             {
@@ -3669,7 +3675,13 @@ def p2_mod_02_local(bench) -> None:
             n: bench.node_units(n).get(unit, {}).get("role")
             for n in ("node-1", "node-2")
         }
-        held = _node(bench, "node-2", "/igc-status")
+        # The game dispatches a sent message in its next frame.
+        held = {}
+        _poll(
+            lambda: held.update(_node(bench, "node-2", "/igc-status"))
+            or held.get("held") == sum(s.get("sent") is True for s in sends) + 1,
+            5,
+        )
     finally:
         _post(bench, "node-2", "/unit-fault?end=0")
     bench.record(
