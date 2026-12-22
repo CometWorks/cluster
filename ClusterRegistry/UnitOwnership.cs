@@ -754,6 +754,26 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>
+    /// RegKeep (SE-2969): placement keeps the unit loaded, as a player is back near it, and withdraws the pending unload
+    /// <paramref name="unload"/>. The owner no longer hears it, so it stops preparing the park and simulates on. An
+    /// owner that has parked by then offers an unload that is not pending, which <see cref="OnOffer"/> refuses, and
+    /// thaws. False when that unload is not the pending one.
+    /// </summary>
+    internal bool KeepUnit(long unit, long unload)
+    {
+        lock (_lock)
+        {
+            UnitRow row = UnitRowOf(unit);
+            if (unload == 0 || row.Unload != unload)
+                return false;
+            row.Unload = 0;
+            TouchUnit(row);
+            PersistOwnership();
+            return true;
+        }
+    }
+
+    /// <summary>
     /// RegLoad (SE-2880): demand loads an offline unit on <paramref name="node"/> at a new epoch; the node resumes it from
     /// its auto-save and credits the offline interval.
     /// </summary>

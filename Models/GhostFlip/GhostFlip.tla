@@ -355,10 +355,12 @@ RegReprobe ==
     /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
                    losses, crashes, unlSeen>>
 
-\* The target's answer binds it: started, or a promise never to start at this grant.
+\* The target's answer binds it: started, or a promise never to start at this grant. An owner
+\* that started at the grant and has parked since still answers started (SE-2969): a refused
+\* offer thaws it at that epoch.
 OnProbe(m) ==
     LET t == m.to
-        started == role[t] = "sim" /\ uep[t] = m.g
+        started == role[t] \in {"sim", "parked"} /\ uep[t] = m.g
         \* v = 1: the target holds a shadow of this grant.
         shadow == IF role[t] = "shadow" /\ uep[t] = m.g THEN 1 ELSE 0
         a == Msg("answer", t, Reg, m.g, shadow, 0, NoNode, started)
@@ -507,6 +509,15 @@ RegUnload ==
     /\ UNCHANGED <<alive, role, ver, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
                    losses, crashes, unlSeen>>
 
+\* A player is back near the group (SE-2969): placement keeps it loaded and the Registry withdraws
+\* the pending unload. It only stops asking. An unload still on the wire may park the owner later;
+\* its offer is then for an unload that is no longer pending, which RegOnOffer refuses.
+RegKeep ==
+    /\ OfflineUnits /\ reg.pend # 0
+    /\ reg' = [reg EXCEPT !.pend = 0]
+    /\ UNCHANGED <<alive, role, ver, uep, seen, refused, flip, msgs, save, hi, ticks, grantsUsed,
+                   losses, crashes, unlSeen>>
+
 \* The owner parks the group: it stops simulating and holds the final state until the Registry
 \* takes the group offline or refuses. An owner in a flip ignores the request.
 OnUnload(m) ==
@@ -607,6 +618,7 @@ Next ==
                         \/ Crash(n) \/ RegLost(n)
                         \/ ParkSave(n) \/ Offer(n) \/ RegLoad(n)
     \/ RegResend \/ RegResendGrant \/ RegReprobe \/ RegReassign \/ RegWithdraw \/ RegUnload
+    \/ RegKeep
 
 Spec == Init /\ [][Next]_vars
 
@@ -659,6 +671,10 @@ NoLostUpdate == \A n \in Nodes : Simulating(n) => ver[n] >= hi
 
 \* S5. An offline group is simulated by no node (SE-2880).
 OfflineNone == reg.owner = Offline => ~\E n \in Nodes : Simulating(n)
+
+\* S6. The group goes offline only for an unload that is still pending: one that placement
+\* withdrew (RegKeep) or dropped for a grant never takes it offline (SE-2969).
+OfflineAsked == [][reg.owner # Offline /\ reg'.owner = Offline => reg.pend # 0]_vars
 
 \* L1. The group is simulated again and again, unless it is offline: no lost group, no group frozen
 \* for good.
