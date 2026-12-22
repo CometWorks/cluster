@@ -1,50 +1,60 @@
 --------------------------- MODULE BodylessDrain ---------------------------
 EXTENDS TLC
 
-CONSTANT Adopt
-VARIABLES phase, body, player
-vars == <<phase, body, player>>
+CONSTANTS Adopt,
+          HoldClose  \* TRUE: the source closes only once it let the player go. The switch runs off the
+                     \* unit control thread, so nothing else orders the two.
+VARIABLES phase, body, player, source
+vars == <<phase, body, player, source>>
 
 Init == /\ phase \in {"countdown", "retiring"}
         /\ body = "none"
         /\ player = "source"
+        /\ source = "open"
 
 \* The local player may have respawned before its dead row was updated.
-RespawnAtSource == /\ phase = "retiring"
+RespawnAtSource == /\ phase = "retiring" /\ source = "open"
                    /\ body' = "source"
                    /\ phase' = "live"
-                   /\ UNCHANGED player
+                   /\ UNCHANGED <<player, source>>
 
-FinishDeath == /\ phase = "countdown"
+FinishDeath == /\ phase = "countdown" /\ source = "open"
                /\ phase' = "retiring"
-               /\ UNCHANGED <<body, player>>
+               /\ UNCHANGED <<body, player, source>>
 
-Detach == /\ phase = "retiring" /\ body = "none"
+Detach == /\ phase = "retiring" /\ body = "none" /\ source = "open"
           /\ phase' = "detached"
           /\ player' = "none"
-          /\ UNCHANGED body
+          /\ UNCHANGED <<body, source>>
 
 Switch == /\ phase = "detached"
           /\ phase' = "routed"
-          /\ UNCHANGED <<body, player>>
+          /\ UNCHANGED <<body, player, source>>
 
 AdoptReady == /\ phase = "routed"
               /\ player' = IF Adopt THEN "target" ELSE "none"
-              /\ phase' = "closed"
-              /\ UNCHANGED body
+              /\ phase' = "adopted"
+              /\ UNCHANGED <<body, source>>
 
-Respawn == /\ phase = "closed" /\ player = "target"
+Respawn == /\ phase = "adopted" /\ player = "target"
            /\ body' = "target"
            /\ phase' = "live"
-           /\ UNCHANGED player
+           /\ UNCHANGED <<player, source>>
+
+\* The process ends soon after: no call to it is answered.
+CloseSource == /\ source = "open" /\ body # "source"
+               /\ HoldClose => phase \in {"routed", "adopted", "live"}
+               /\ source' = "closed"
+               /\ UNCHANGED <<phase, body, player>>
 
 Drain == FinishDeath \/ Detach \/ Switch \/ AdoptReady
-Next == Drain \/ RespawnAtSource \/ Respawn
+Next == Drain \/ RespawnAtSource \/ Respawn \/ CloseSource
 FairSpec == Init /\ [][Next]_vars /\ WF_vars(Drain)
 
-TypeOK == /\ phase \in {"countdown", "retiring", "detached", "routed", "closed", "live"}
+TypeOK == /\ phase \in {"countdown", "retiring", "detached", "routed", "adopted", "live"}
           /\ body \in {"none", "source", "target"}
           /\ player \in {"none", "source", "target"}
+          /\ source \in {"open", "closed"}
 OwnPlayer == body # "none" => player = body
-CanRespawn == <>(phase = "live" \/ (phase = "closed" /\ player = "target"))
+CanRespawn == <>(phase = "live" \/ (phase = "adopted" /\ player = "target"))
 =============================================================================

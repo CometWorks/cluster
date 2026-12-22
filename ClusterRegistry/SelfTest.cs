@@ -88,6 +88,8 @@ internal static partial class SelfTest
         ("capacity-warning-units", TestCapacityWarningUnits),
         ("regions-units", TestRegionsUnits),
         ("retiring-session-holds", TestRetiringSessionHolds), // SE-2943
+        ("retiring-bodyless", TestRetiringBodyless),
+        ("retiring-offline-body", TestRetiringOfflineBody),
         ("retiring-summon", TestRetiringSummon), // SE-2943
         ("spare-respawn", TestSpareRespawn), // SE-2967
         ("units-held-aboard", TestHeldAboard), // SE-2943
@@ -237,6 +239,8 @@ internal static partial class SelfTest
         ("unit-rest-pair", TestUnitRestPair),
         ("character-units", TestCharacterUnits),
         ("character-saves", TestCharacterSaves),
+        ("character-lost-body", TestCharacterLostBody),
+        ("character-closed-reports", TestCharacterClosedReports),
         ("character-load-region", TestCharacterLoadRegion),
         ("character-places", TestCharacterPlaces),
         ("body-send-loading", TestBodySendLoading),

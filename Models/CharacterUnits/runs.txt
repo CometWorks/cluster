@@ -18,5 +18,14 @@ SettledFollow.cfg        FollowCleanup.tla pass                  ci
 MissingPilot.cfg         FollowCleanup.tla violates:RouteSettles ci
 SettledMissingPilot.cfg  FollowCleanup.tla pass                  ci
 LateTransit.cfg          FollowCleanup.tla violates:RouteSettles ci
+LiveRelease.cfg          ReleaseState.tla pass                    ci
+SnapshotRelease.cfg      ReleaseState.tla violates:ItemsConserved ci
+GhostTransfer.cfg        ReleaseState.tla violates:ItemsConserved ci
+DeathOnSource.cfg        ReleaseState.tla violates:ItemsConserved ci
+ForgottenDeath.cfg       ReleaseState.tla violates:DeadStaysDead  ci
+OfflineSend.cfg          OfflineSend.tla  pass                    ci
+SaveFirst.cfg            OfflineSend.tla  violates:NoRollback     ci
+SaveOfDead.cfg           OfflineSend.tla  violates:DeadStaysDead  ci
+UnheardSave.cfg          OfflineSend.tla  violates:OneBody        ci
 SpareJoin.cfg            SpareRespawn.tla violates:Respawns ci
 SpareAvoided.cfg         SpareRespawn.tla pass              ci

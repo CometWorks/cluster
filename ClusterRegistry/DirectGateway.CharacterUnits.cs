@@ -310,6 +310,17 @@ internal sealed partial class DirectGateway
             && s.ValueKind == JsonValueKind.String
                 ? s.GetString()
                 : null;
+        // SE-2966: the body took a lethal hit on the source after T. It dies on the target, which must know before the
+        // body or its session arrives.
+        if (
+            released.TryGetProperty("death", out JsonElement death)
+            && death.ValueKind == JsonValueKind.String
+        )
+            await PostNode(
+                target,
+                $"character-die?client={follow.Client}&{death.GetString()}",
+                null
+            );
         if (
             released.TryGetProperty("body", out JsonElement body)
             && body.ValueKind == JsonValueKind.String
@@ -443,7 +454,7 @@ internal sealed partial class DirectGateway
 
     /// <summary>
     /// SE-2943: a session leaves a closing node with its body, never without it. Since SE-2940 no player is a partition
-    /// member, so every client went through the switch of the unpartitioned ones (<see cref="SwitchUnpartitionedOff"/>),
+    /// member, so every client went through the switch of the unpartitioned ones (<see cref="SwitchClientsOff"/>),
     /// which put the session on the drain's target and left the body aboard its station on the closing node: the row
     /// stayed on the Closed epoch, the target never connected the player, and the client was force-reconnected to the
     /// main menu (smoke deploy 2026-12-20, rotation of local-node-0). Now a body aboard a unit the node simulates goes
@@ -542,7 +553,7 @@ internal sealed partial class DirectGateway
     /// and the follow's next call to it was refused: the client was force-reconnected (SE-2946's rotate run on nas).</item>
     /// </list>
     /// A session without a living body (the respawn screen) does not hold the node: the close switches it to the
-    /// receiver (SwitchUnpartitionedOff).
+    /// receiver (SwitchClientsOff).
     /// </summary>
     private string? RetiringNodeHolds(GatewayRegistry registry, string node)
     {

@@ -86,4 +86,182 @@ internal static partial class SelfTest
         Pass();
         Check(State() == NodeState.Closed, $"after the patience two closes, not {State()}");
     }
+
+    /// <summary>A scale-in pass doesn't wait for the switch of a dead player's session off the node it closes: the pass
+    /// runs on the unit control thread, and the switch calls both nodes (up to the HTTP timeout each). The close waits
+    /// for the switch, so the node still answers for the session's view (Models/BodylessDrain HoldClose).</summary>
+    private static void TestRetiringBodyless()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("retiring-bodyless: " + what);
+        }
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        using var release = new ManualResetEventSlim();
+        using var bed = new UnitsOnlyGatewayBed();
+        int views = 0;
+        bed.Answer = route =>
+        {
+            if (!route.StartsWith("two/character-bodyless"))
+                return null;
+            Interlocked.Increment(ref views);
+            release.Wait(TimeSpan.FromSeconds(20));
+            return (409, "no player");
+        };
+        GatewayRegistry registry = bed.Registry;
+        NodeRegistration two = registry.Nodes().Single(x => x.Node == "two");
+        object session = ((System.Collections.IDictionary)bed.Field("_clients")!)[501UL]!;
+        Type type = session.GetType();
+        type.GetField("WorldReady")!.SetValue(session, true);
+        type.GetField("WorldReadyAt")!
+            .SetValue(session, DateTimeOffset.UtcNow - TimeSpan.FromMinutes(1));
+        FieldInfo ready = type.GetField("PlayerReady")!;
+        ready.SetValue(
+            session,
+            System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(ready.FieldType)
+        );
+        registry.ReportCharacters(
+            two.Node,
+            two.Epoch,
+            [new CharacterUnitReport(501, 1, 0, 0, true, true, false, 2, 0, 0, 0, 0, false)]
+        );
+        Check(registry.CharacterUnitOf(501) is { Dead: true }, "the player is dead");
+        bed.OneRegion();
+        registry.BeginRetiring(["two"], "rotation");
+        MethodInfo pass = typeof(DirectGateway).GetMethod("ScaleInPass", flags)!;
+        Array reports = bed.Served("one");
+        NodeState State() => registry.Nodes().Single(x => x.Node == "two").State;
+        double Pass()
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            pass.Invoke(bed.Gateway, [reports]);
+            return watch.Elapsed.TotalSeconds;
+        }
+        double seconds = Pass();
+        Check(
+            SpinWait.SpinUntil(() => Volatile.Read(ref views) == 1, 5000),
+            "the pass starts the switch of the dead player's session"
+        );
+        Check(seconds < 5, $"the pass doesn't wait for the node's answer, it took {seconds:f1} s");
+        Pass();
+        Check(State() == NodeState.Active, $"two stays open meanwhile, not {State()}");
+        Check(Volatile.Read(ref views) == 1, "one switch per session");
+        release.Set();
+        Check(
+            SpinWait.SpinUntil(
+                () =>
+                {
+                    Pass();
+                    return State() == NodeState.Closed;
+                },
+                5000
+            ),
+            "once the switch ended, two closes"
+        );
+    }
+
+    /// <summary>An offline player's body alone leaves a retiring node as the node's live body. The Registry's save, up to
+    /// unit.saveMaxSeconds old, is loaded elsewhere only when no node holds the body (Models/CharacterUnits OfflineSend).
+    /// Neither starts while a maintenance pause holds, and a body that died offline stays dead.</summary>
+    private static void TestRetiringOfflineBody()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("retiring-offline-body: " + what);
+        }
+        using var bed = new UnitsOnlyGatewayBed();
+        var asked = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        bed.Answer = route =>
+        {
+            if (!route.Contains("client=502"))
+                return null;
+            asked.Enqueue(route.Split('?')[0]);
+            return route.StartsWith("two/character-send")
+                ? (409, "no living body of this client here")
+                : (200, "{}");
+        };
+        GatewayRegistry registry = bed.Registry;
+        NodeRegistration two = registry.Nodes().Single(x => x.Node == "two");
+        void Report(long at, bool dead, string? body) =>
+            registry.ReportCharacters(
+                two.Node,
+                two.Epoch,
+                [
+                    new CharacterUnitReport(
+                        502,
+                        2,
+                        5002,
+                        0,
+                        false,
+                        dead,
+                        false,
+                        at,
+                        0,
+                        0,
+                        0,
+                        0,
+                        false
+                    )
+                    {
+                        Body = body,
+                    },
+                ]
+            );
+        Report(1, false, "saved-body");
+        Check(registry.CharacterSaveOf(502)?.Body == "saved-body", "the Registry holds a save");
+        bed.OneRegion();
+        registry.BeginRetiring(["two"], "rotation");
+        MethodInfo drain = typeof(DirectGateway).GetMethod(
+            "DrainBodiesAlone",
+            BindingFlags.NonPublic | BindingFlags.Instance
+        )!;
+        Array reports = bed.Served("one");
+        var follows = (System.Collections.ICollection)bed.Field("_characterFollows")!;
+        void Drain()
+        {
+            // Without the pace of one try per body every 10 s.
+            ((System.Collections.IDictionary)bed.Field("_bodySendAsked")!).Clear();
+            drain.Invoke(bed.Gateway, [registry, reports, new HashSet<string> { "two" }]);
+            Check(SpinWait.SpinUntil(() => follows.Count == 0, 5000), "the move ends");
+        }
+        string Asked() => string.Join(",", asked);
+
+        registry.SetMaintenance("pause");
+        Drain();
+        Thread.Sleep(200);
+        Check(asked.IsEmpty, "no body move starts while a maintenance pause holds: " + Asked());
+        registry.SetMaintenance(null);
+
+        Drain();
+        Check(
+            Asked() == "two/character-send",
+            "the node is asked for its live body first, the save stays: " + Asked()
+        );
+        Drain();
+        Check(
+            Asked() == "two/character-send",
+            "nothing more before every node was heard from: " + Asked()
+        );
+        // A heartbeat of every node after the answer: no node holds the body.
+        DateTime until = DateTime.UtcNow.AddSeconds(10);
+        while (!asked.Contains("one/character-arrive") && DateTime.UtcNow < until)
+        {
+            Thread.Sleep(250);
+            foreach (NodeRegistration row in registry.Nodes())
+                registry.Heartbeat(row.Node, row.Epoch, serving: true);
+            Drain();
+        }
+        Check(
+            Asked() == "two/character-send,two/character-send,one/character-arrive",
+            "then the save loads on the receiver: " + Asked()
+        );
+
+        asked.Clear();
+        Report(2, true, null);
+        Check(registry.CharacterUnitOf(502) is { Dead: true }, "the offline death is on the row");
+        Drain();
+        Check(asked.IsEmpty, "a body that died offline does not come back: " + Asked());
+    }
 }

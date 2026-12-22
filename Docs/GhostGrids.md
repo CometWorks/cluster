@@ -85,7 +85,9 @@ Periodic saves (SE-2893) are paced so that hundreds of owned units don't flood t
 
 - The owner checks each unit every `unit.saveSeconds`. Boarding, leaving or changing seats brings the affected
   ships to the front of the queue on the next character sample, normally within a second. These saves still
-  respect the new owner's initial delay and the node's write budget. Changes can roll back until the save commits.
+  respect the new owner's initial delay and the node's write budget, and a unit gets at most one per
+  `unit.passengerSaveSeconds`: a body hopping seats or drifting along the edge of the unit's box would otherwise save
+  the whole unit once a second. Changes can roll back until the save commits.
   A failed passenger save retries after a second if the owner still holds the same epoch.
 - It saves the unit only when it changed since its last save at this epoch, or that save is `unit.saveMaxSeconds` old.
   A change is a grid that came or went, a changed block count or integrity (damage, building), a move of more than
@@ -140,9 +142,17 @@ grown by 3 m) is serialized and closed with the grids. For each body it posts a 
 (`POST /registry/character-units/follow`) and keeps the client's session, reporting the body as in transit. Once the
 Registry names the target as the unit's owner, the Gateway takes the client's view from the source
 (`/cluster/character-release`), creates a standing body on the target (`/cluster/character-arrive`), switches the
-session and has the target adopt the client, and lets the source drop what it kept (`/cluster/character-drop`). A
-logged-off player's body moves the same way, without the switch. If the source resumes the unit instead, the follow
-ends and the source keeps the body. The CharacterUnits model checks these rules (`Models/CharacterUnits`).
+session and has the target adopt the client, and lets the source drop what it kept (`/cluster/character-drop`). An
+online player's standing body stays live on the source until the release. The source holds it at the place it had at T
+(nothing stands on a ghost's floor), and hands over the live body at that place, with the velocity it had at T: what
+its player did with its inventory, helmet and gas meanwhile counts. Transfers from and to a ghost's inventories are
+refused (`GhostGridPatches.cs`), since the ghost only shows what the target holds. A lethal hit between T and the
+release doesn't kill the body on the source, seated or standing: the hit goes along (`/cluster/character-die`) and the
+body dies on the target once its player controls it there, or on the source if the unit resumes. After the release the
+source's copy takes no more hits. A body alone (a hop or a send) dies where it is until its release, which is then
+refused. A logged-off player's body moves the same way, taken at T and without the switch. If the source resumes the
+unit instead, the follow ends and the source keeps the body. The CharacterUnits model checks these rules
+(`Models/CharacterUnits`).
 
 ### Keeping the entity
 
@@ -263,7 +273,10 @@ Placement unloads it (`POST /registry/units/unload?unit=`) and loads it again on
 
 1. The unload is repeated to the owner in its heartbeat answers. The owner parks the unit unless it is in a flip: it
    captures the unit's final state and its offline profiles (the Concealment compensation's, scope = the unit id), and
-   closes the grids.
+   closes the grids. A body a player controls stays live on the node, alone from then on, and is not in the parked
+   state: a copy in there would be older than the live body and could replace it after the unit loads elsewhere. Its
+   first save as a body alone goes out with the next heartbeat; a node killed before that, a second or two after the
+   park, loses the body.
 2. It writes that state as the unit's auto-save, with the profiles and the unit's bounding sphere, and then offers
    the unit in its heartbeat report: the unload's number and the saved stamp.
 3. The Registry takes the unit offline only from its owner at the row's epoch, with no grant pending and an auto-save
@@ -399,6 +412,16 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   units first. An offline unit a joining player is aboard loads the same way when its last node is gone. The load waits until no unit is in a flip, none is left on the lost node, and every serving node has
   sent a heartbeat since the unit owners last changed: the body may have been aboard one of those units after all.
   Without a save the join goes to the default backend and the player gets a fresh body.
+- A body alone on a retiring node goes to the drain's receiver as it is on the node (`/cluster/character-send`), also
+  when its player is offline: the Registry's save can be `unit.saveSeconds` old. The save goes only when the node
+  answers that it holds no living body of the player, no unit is in a flip and every serving node has sent a heartbeat
+  after that answer (`GatewayRegistry.LostBodySave`). A node reports the body of an offline player that died there, so
+  the row says dead and no save brings it back. Both ways wait while a maintenance pause holds.
+- A clean stop closes the nodes as soon as the last player left, before that player's logoff save is sent. The
+  Registry takes the reports of a Closed node's living bodies while their rows name the node, and the node goes Empty
+  only after the Registry answered a report sampled after the final unit saves, with a new save of every body alone
+  (`CharacterUnits.FinalReported`, 15 s at most). A body aboard, also one its player controls, is in the unit's final
+  save.
 - A unit that parks, a retiring node's final save and the close of a unit owned elsewhere close the bodies seated in
   its grids before the grids (`GhostGrids.CloseWithPilots`). A server's cockpit that closes with its pilot ejects the
   pilot into the world: on the 0.3.108 test cluster a logged-off pilot's unit unloaded, its save kept the body seated,
@@ -842,6 +865,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `ghost.sampleGrid` | 0 | tests: record the true (source) and ghost (viewer) position of this source grid every frame |
 | `shadow.intervalMs` | 1000 | the owner of a granted unit sends the target a state this often |
 | `unit.saveSeconds` | 120 | the owner looks at each unit this often and saves it when it changed (see above); 0 = no periodic saves |
+| `unit.passengerSaveSeconds` | 5 | boarding, leaving and changing seats save a unit at most this often |
 | `unit.saveMaxSeconds` | 600 | an unchanged unit is saved anyway once its last save is this old |
 | `unit.saveMoveMeters` | 10 | a move of more than this counts as a change |
 | `unit.savesPerSecond` | 4 | periodic saves per second per node |
@@ -903,7 +927,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
 | `GET /registry/character-units` | Registry | the character rows, placement's players, the follows in progress and their counters (`done`, `resumed`, `failed`) and the last ones (`character_follow` in the log) |
 | `POST /registry/character-units/follow?client=&source=&target=&unit=&grant=` | Registry, peer | a body went with a unit at T: the Gateway moves its session once the target started |
-| `GET /cluster/character-units`, `POST /cluster/character-release?client=&online=`, `/character-arrive`, `/character-drop?client=` | node, peer | the bodies sent away at T and the follow's steps on the source and the target |
+| `GET /cluster/character-units`, `POST /cluster/character-release?client=&online=`, `/character-die?client=&character=&cause=&attacker=`, `/character-arrive`, `/character-drop?client=` | node, peer | the bodies sent away at T and the follow's steps on the source and the target |
 | `GET /registry/units/offline/grids[?owner=]`, `POST /registry/units/offline/grids`, `GET /registry/units/offline/grids/missing?after=&limit=` | Registry | SE-2945: the offline units' grids for the Entity List, the PCU tab, cycling and `!grids list` (`{unknown, grids: [{unit, offlineAt, grid}]}`, see GatewayAPI.md); a node's rows of one save (`{unit, stamp, grids}`); the offline units without rows, for the nodes' backfill |
 | `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room, or a remote use or pull (its reason in the body, for the log): placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}`, `until` null when the node retires or isn't Active |
 | `POST /registry/unit-ledgers?node=`, `GET /registry/unit-ledgers` | Registry | the owner's ledger of a unit (`{Unit, Usage, SafeZones, Antennas, Spheres}`), and the offline units' ledgers for the World Authority |

@@ -723,13 +723,14 @@ internal static partial class GhostGrids
             .Where(entity => entity != null && !entity.MarkedForClose && KeepsLoose(entity))
             .ToList();
 
-    /// <summary>Game thread: the builders of the loose entities <paramref name="unit"/> adopted, for its save.</summary>
-    internal static MyObjectBuilder_EntityBase[] CaptureLoose(long unit)
+    /// <summary>Game thread: the builders of the loose entities <paramref name="unit"/> adopted, for its save. A park
+    /// leaves out the bodies a session controls (<paramref name="controlled"/> false): they stay live here.</summary>
+    internal static MyObjectBuilder_EntityBase[] CaptureLoose(long unit, bool controlled = true)
     {
         if (!LifecycleOn)
             return Array.Empty<MyObjectBuilder_EntityBase>();
         List<MyObjectBuilder_EntityBase> builders = new List<MyObjectBuilder_EntityBase>();
-        foreach (MyEntity entity in LooseOf(unit))
+        foreach (MyEntity entity in LooseOf(unit).Where(x => controlled || !IsControlledBody(x)))
             try
             {
                 if (entity.GetObjectBuilder() is { } builder)
@@ -750,8 +751,7 @@ internal static partial class GhostGrids
     }
 
     /// <summary>Game thread: a parked unit takes its loose entities with it, but not a body a player's session controls:
-    /// that stays live here (alone now) and its copy in the save gives way to it when the unit loads again (the
-    /// Registry's duplicate guard closes the copy on another node).</summary>
+    /// that stays live here (alone now, with a Registry save of its own), and the parked state is without it.</summary>
     private static void CloseLoose(long unit)
     {
         List<MyEntity> loose = LooseOf(unit).Where(entity => !IsControlledBody(entity)).ToList();

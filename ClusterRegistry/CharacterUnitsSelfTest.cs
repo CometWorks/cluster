@@ -408,7 +408,7 @@ internal static partial class SelfTest
             bed.Registry.CharacterLoadsDue().Length == 0,
             "nothing is loaded before the heartbeats"
         );
-        bed.Pass(TimeSpan.FromSeconds(1));
+        bed.Pass(TimeSpan.FromSeconds(3));
         string reason = HoldReason(bed);
         UnitAssert(reason.Contains("loading its saved body"), "then loads the save: " + reason);
         CharacterLoad[] due = bed.Registry.CharacterLoadsDue();
@@ -428,6 +428,102 @@ internal static partial class SelfTest
         UnitAssert(!bed.Registry.ForgetCharacter(CharacterClient), "a second forget finds nothing");
     }
 
+    /// <summary>A body the row's node says it doesn't hold: the save takes its place once every node sent a heartbeat
+    /// after the answer, no unit is in a flip and the row still says the same (Models/CharacterUnits OfflineSend). An
+    /// offline player's death counts for the body the row names, not for the corpse of an older life.</summary>
+    private static void TestCharacterLostBody()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, "one", Body(bed.NowMs, online: false) with { Body = "body-1" });
+        long answered = bed.NowMs;
+        CharacterSave? Lost() => bed.Registry.LostBodySave(CharacterClient, "one", answered);
+        UnitAssert(Lost() == null, "no save right after the node's answer");
+        bed.Pass(TimeSpan.FromSeconds(1));
+        UnitAssert(Lost() == null, "nor from a heartbeat sampled before it");
+        bed.Pass(TimeSpan.FromSeconds(3));
+        UnitAssert(Lost()?.Body == "body-1", "the save once every node was heard from");
+        UnitAssert(
+            bed.Registry.LostBodySave(CharacterClient, "two", answered) == null,
+            "not for a node the row does not name"
+        );
+        // The body reports again, on another node: it lives there.
+        Report(bed, "two", Body(bed.NowMs, online: false));
+        UnitAssert(Lost() == null, "not once another node holds the body");
+
+        CharacterUnitReport Corpse(long character) =>
+            Body(bed.NowMs + 1, dead: true, online: false) with
+            {
+                Character = character,
+            };
+        Report(bed, "two", Corpse(40));
+        UnitAssert(
+            bed.Registry.CharacterUnitOf(CharacterClient) is { Dead: false },
+            "an older life's corpse does not kill the body"
+        );
+        Report(bed, "one", Corpse(41));
+        UnitAssert(
+            bed.Registry.CharacterUnitOf(CharacterClient) is { Dead: false },
+            "nor does a corpse on a node the row does not name"
+        );
+        Report(bed, "two", Corpse(41));
+        UnitAssert(
+            bed.Registry.CharacterUnitOf(CharacterClient) is { Dead: true },
+            "the death of the row's body does"
+        );
+        UnitAssert(
+            bed.Registry.CharacterSaveOf(CharacterClient) == null,
+            "and no save brings it back"
+        );
+
+        // A flip: the body may be aboard the unit on its way.
+        using var flip = new UnitBed();
+        flip.Pass(TimeSpan.FromSeconds(1));
+        Report(flip, "one", Body(flip.NowMs, online: false) with { Body = "body-1" });
+        flip.Registry.GrantUnit(TestUnit, "two");
+        for (int i = 0; i < 3; i++)
+        {
+            UnitAssert(
+                flip.Registry.LostBodySave(CharacterClient, "one", 0) == null,
+                "not while a unit is in a flip"
+            );
+            flip.Pass(TimeSpan.FromSeconds(3));
+        }
+    }
+
+    /// <summary>A stop closes the nodes right after the last player left: a Closed node's living bodies still count, so
+    /// the save of a body alone and a boarding since the last heartbeat are not lost (Models/UnitSaves StopBody).</summary>
+    private static void TestCharacterClosedReports()
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, "one", Body(bed.NowMs) with { Body = "body-1" });
+        NodeRegistration one = bed.Nodes["one"];
+        bed.Registry.CloseNode(one.Node, one.Epoch, TimeSpan.FromSeconds(60));
+        Report(bed, "one", Body(bed.NowMs + 1, online: false) with { Body = "body-2" });
+        UnitAssert(
+            bed.Registry.CharacterSaveOf(CharacterClient)?.Body == "body-2",
+            "a Closed node's save of a body alone is taken"
+        );
+        Report(bed, "one", Body(bed.NowMs + 2, dead: true));
+        UnitAssert(
+            bed.Registry.CharacterUnitOf(CharacterClient) is { Dead: false, Character: 41 },
+            "a player without a body on a Closed node is not a death"
+        );
+        Report(bed, "one", Body(bed.NowMs + 3, carrier: TestUnit, online: false));
+        UnitAssert(
+            bed.Registry.CharacterUnitOf(CharacterClient)?.Carrier == TestUnit,
+            "a body aboard a unit of the Closed node is on its row"
+        );
+        Report(bed, "two", Body(bed.NowMs + 4) with { Body = "body-3" });
+        Report(bed, "one", Body(bed.NowMs + 5, online: false) with { Body = "body-4" });
+        UnitAssert(
+            bed.Registry.CharacterUnitOf(CharacterClient)?.Node == "two"
+                && bed.Registry.CharacterSaveOf(CharacterClient)?.Body == "body-3",
+            "a Closed node takes no row back from another node"
+        );
+    }
+
     /// <summary>SE-2943: a saved body alone of a lost node loads on a serving node in its player's region, else on any
     /// serving node. It loaded on the node with the fewest units, wherever that was.</summary>
     private static void TestCharacterLoadRegion()
@@ -442,7 +538,7 @@ internal static partial class SelfTest
         bed.Registry.NodeRegion = node => node == home ? "us" : "eu";
         bed.Registry.ClientRegion = _ => "us";
         HoldReason(bed);
-        bed.Pass(TimeSpan.FromSeconds(1));
+        bed.Pass(TimeSpan.FromSeconds(3));
         HoldReason(bed);
         CharacterLoad[] due = bed.Registry.CharacterLoadsDue();
         UnitAssert(
@@ -457,7 +553,7 @@ internal static partial class SelfTest
         bed.Lose(home);
         bed.Pass(GatewayRegistry.CharacterLostNodeHold);
         HoldReason(bed);
-        bed.Pass(TimeSpan.FromSeconds(1));
+        bed.Pass(TimeSpan.FromSeconds(3));
         HoldReason(bed);
         due = bed.Registry.CharacterLoadsDue();
         UnitAssert(

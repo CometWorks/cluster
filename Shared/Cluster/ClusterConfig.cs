@@ -83,9 +83,10 @@ public static class ClusterConfig
         // once per unit.saveSeconds or sooner on passenger changes (0 disables both) and writes its auto-save to the
         // Registry when it changed (blocks, integrity, a move of unit.saveMoveMeters, cargo mass, 5 % of stored energy)
         // or its last save is unit.saveMaxSeconds old, at most unit.savesPerSecond saves and unit.saveBytesPerSecond
-        // bytes per second per node.
+        // bytes per second per node. Passenger changes save a unit at most every unit.passengerSaveSeconds.
         ["shadow.intervalMs"] = "1000",
         ["unit.saveSeconds"] = "120",
+        ["unit.passengerSaveSeconds"] = "5",
         ["unit.saveMaxSeconds"] = "600",
         ["unit.saveMoveMeters"] = "10",
         ["unit.savesPerSecond"] = "4",

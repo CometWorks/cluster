@@ -1,4 +1,7 @@
+using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
+using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Replication.History;
 using Sandbox.Game.Replication.StateGroups;
@@ -78,4 +81,42 @@ internal static class GhostDirtyPatch
 internal static class ShadowCaptureStoragePatch
 {
     private static bool Prefix() => !ShadowCapture.Active;
+}
+
+/// <summary>
+/// SE-2940: a player's transfer from or to a ghost's inventory is refused. The ghost only shows what the simulating node
+/// holds, so items taken from it would exist twice and items put into it would be lost. It includes the seconds after a
+/// flip's T, when a body still here stands beside its unit's ghost.
+/// </summary>
+[HarmonyPatch]
+internal static class GhostInventoryTransferPatch
+{
+    private static IEnumerable<MethodBase> TargetMethods()
+    {
+        yield return AccessTools.Method(
+            typeof(MyInventory),
+            "InventoryTransferItem_Implementation"
+        );
+        yield return AccessTools.Method(
+            typeof(MyInventory),
+            "InventoryTransferItemPlanner_Implementation"
+        );
+    }
+
+    private static bool Prefix(MyInventory __instance, long destinationOwnerId) =>
+        !GhostGrids.IsGhost(__instance.Owner)
+        && !GhostGrids.IsGhost(MyEntities.GetEntityById(destinationOwnerId));
+}
+
+/// <summary>SE-2940: nor is anything dropped out of a ghost's inventory.</summary>
+[HarmonyPatch]
+internal static class GhostInventoryDropPatch
+{
+    private static IEnumerable<MethodBase> TargetMethods()
+    {
+        yield return AccessTools.Method(typeof(MyInventory), "DropItem_Implementation");
+        yield return AccessTools.Method(typeof(MyInventory), "RemoveItemsAt_Request");
+    }
+
+    private static bool Prefix(MyInventory __instance) => !GhostGrids.IsGhost(__instance.Owner);
 }

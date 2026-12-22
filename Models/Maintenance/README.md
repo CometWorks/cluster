@@ -40,7 +40,9 @@ replaced. It omits network timing and storage errors, and models a stalled threa
 acknowledging.
 Flips into an idle slot are left out: the unit control loop places, drains and moves nothing while the marker is
 set, and a held slot starts none. The Gateway's own body moves (`DirectGateway.BeginBodyMove`, `ReadyToResume`) are
-left out too: none starts while the marker is set, and the barrier waits for those under way.
+left out too: none starts while the marker is set, and the barrier waits for those under way. A body alone that leaves
+a retiring node, live or as the Registry's save of it, is one of them (`SendBodyAlone`, `MoveBodyAlone`; self-test
+`retiring-offline-body`).
 `NoMoveBehindBarrier` says no unit changes owner while the marker is set, so the swap hands over, and a backup
 takes, the rows the held slots simulate. `ReassignDuringPause` (`SweepHolds` FALSE) expects TLC to violate it: the
 sweep gave a lost owner's unit to a slot that had acknowledged, which the `Claim` gate alone allows.

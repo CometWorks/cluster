@@ -54,12 +54,33 @@ on disk. Losing the node before commit can still roll back the latest change.
 | `PeriodicOnly.cfg` | `Covered` fails on boarding without scheduling a save |
 | `LostRetry.cfg` | `Covered` fails if a failed write clears the request |
 
+## Bodies aboard
+
+`ParkCopy.tla` checks a park under a player who stands on the unit. The body stays live on the node and changes on.
+After the player's logoff the unit loads on another node, and the Registry's duplicate guard keeps one of two living
+copies: the one aboard the unit. `StopBody.tla` checks one body at a clean stop, aboard a unit or alone, whose player
+moves items and steps on or off up to the last moment. After the stop it must be in exactly one save, in the one its
+character row names, and as it was at the stop.
+
+| Configuration | Expected result |
+| --- | --- |
+| `ParkControlledFALSE.cfg` | the newest state of the body survives |
+| `ParkControlledTRUE.cfg` | `NewestSurvives` fails: the copy in the parked state replaces the live body |
+| `StopBody.cfg` | `InOneSave` holds |
+| `FinalWithoutControlled.cfg` | `InOneSave` fails: a final state that leaves out the bodies players control drops them, since nothing else saves them |
+| `ClosedUnheard.cfg` | `InOneSave` fails: a Registry that ignores a Closed node's reports misses the last save of a body alone and a boarding since the last heartbeat |
+
 ## Code
 
 | Model | Code |
 | --- | --- |
 | `CarrierSave.Sample` | `CharacterUnits.Update` compares the carrier, character and seat per client. `GhostGrids.CarrierChanged` schedules the affected units. |
-| `CarrierSave.Capture`, `Commit`, `Fail` | `GhostGrids.TickUnitSaves` clears the request only after capture. The `SaveUnitNow` callback requeues a failed passenger save in the same epoch. |
+| `CarrierSave.Capture`, `Commit`, `Fail` | `GhostGrids.TickUnitSaves` clears the request only after capture. The `SaveUnitNow` callback requeues a failed passenger save in the same epoch. A save requested within `unit.passengerSaveSeconds` of the last one waits for the rest of it, still requested. |
+| `ParkCopy.Park` | `GhostGrids.ParkUnit` in `GhostGrids.Offline.cs` with `CaptureLoose(unit, controlled: false)`; `CloseLoose` leaves the controlled bodies live. |
+| `ParkCopy.Guard` | `GatewayRegistry.DuplicateIgnored` and `AuthoritativeCopy`, `CharacterUnits.CloseCopy` |
+| `StopBody.Final` | `GhostGrids.FinalPass` with `CaptureLoose(unit)`, controlled bodies included; `CharacterUnits.AtFinal` keeps reporting them aboard after the grids closed |
+| `StopBody.Report` | `CharacterUnits.Update`; `GatewayRegistry.ReportCharacters` takes a Closed node's living bodies while their rows name it; self-test `character-closed-reports` |
+| `StopBody.Empty` | `CharacterUnits.FinalReported`: the Registry answered a sample taken after the final saves, with a new save of every body alone |
 | Plugin state in `Send` | `SaveUnitNow` snapshots only the built-in timers. `FinalPass` captures the plugin states once before close. `SendFinal` reuses them on retries and `GhostGrids.Resume` restores them after materialization. |
 | `Send` | `GhostGrids.TickUnitSaves` (periodic), `GhostGrids.FinalPass` and `SendFinal` in `Shared/Cluster/GhostGrids.Final.cs` (final, retried every second); one request per unit at a time (`Saving`, `FinalSave.Writing`) |
 | `LatePark` | `UnitNodeState.Apply` rejects unloads once the final pass starts. The heartbeat checks under the same lock that `UnitService.Owned` takes for the final pass. An earlier park leaves the simulated set before the pass takes its snapshot. `LatePark.cfg` reproduces an empty park overwriting the final save. |

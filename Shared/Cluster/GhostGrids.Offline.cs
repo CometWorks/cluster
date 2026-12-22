@@ -165,7 +165,7 @@ internal static partial class GhostGrids
             Unit = unit,
             Unload = number,
             Builders = builders,
-            Loose = CaptureLoose(unit),
+            Loose = CaptureLoose(unit, controlled: false),
             Profiles = profiles,
             PluginStates = PluginHandoverService.Leaving(PluginHandoverService.Grids(grids)),
             Sphere = sphere,

@@ -517,10 +517,10 @@ internal static partial class GhostGrids
     private static int m_ownedUnits;
 
     /// <summary>Game thread: SE-2893 periodic auto-saves. Each owned unit is looked at once per <c>unit.saveSeconds</c>
-    /// or sooner when its passengers change. It is saved when it changed (<see cref="Changed"/>) since its last save at this
-    /// epoch, or that save is <c>unit.saveMaxSeconds</c> old, within the node's budget of
-    /// <c>unit.savesPerSecond</c> and <c>unit.saveBytesPerSecond</c>, a few at a time. A unit the budget defers is
-    /// looked at again on the next pass.</summary>
+    /// or sooner when its passengers change, at most every <c>unit.passengerSaveSeconds</c> then. It is saved when it
+    /// changed (<see cref="Changed"/>) since its last save at this epoch, or that save is <c>unit.saveMaxSeconds</c>
+    /// old, within the node's budget of <c>unit.savesPerSecond</c> and <c>unit.saveBytesPerSecond</c>, a few at a time.
+    /// A unit the budget defers is looked at again on the next pass.</summary>
     // SE-2893: the delay of a new owner's first periodic save of a unit.
     private const long FirstSaveDelayMs = 5000;
 
@@ -593,7 +593,10 @@ internal static partial class GhostGrids
             }
             if (SaveUnitNow(unit, snapshot, state) == 0)
                 continue;
-            ChangedCarriers.Remove(unit);
+            // A body hopping seats or drifting along the edge of a unit's box would save it once a second.
+            if (ChangedCarriers.Remove(unit))
+                state.EarliestMs =
+                    nowMs + ClusterConfig.GetInt("unit.passengerSaveSeconds") * 1000L;
             m_saveTokens -= 1;
             state.DueMs = nowMs + seconds * 1000L;
         }
