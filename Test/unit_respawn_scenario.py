@@ -17,6 +17,13 @@ refusal and wait timers in seconds:
               gives the request up and shows the respawn screen again (the log line "respawn pending refused")
   pinned      the unit is pinned to node-1, so it never comes: after respawns.unitWaitSeconds the node gives up the
               same way
+  idle        SE-2970: placement asked the idle unit to unload and node-1 still prepares the park (it profiles the
+              unit for offline.observeSeconds, 40 s here) when the respawn is requested. The summons withdraws the
+              unload, node-1 never parks the unit, placement moves it to node-2 and the player is alive there within
+              35 s (each placement decision for a unit comes 10 s after the last). Without the Keep the unit
+              parks, goes offline and loads on node-2 only after that.
+              This case needs the survival copy of the world, which the scenario then runs on: a creative world's
+              offline profile is complete at once, so its owner parks a unit as soon as it is asked.
 
 Before the fix a unit's room wasn't in the World Authority's list at all: every case stayed pending for 5 minutes and
 the client's respawn screen hung.
@@ -34,9 +41,10 @@ from datetime import datetime, timezone
 
 import bench as bench_module
 from cluster import wait_until
+from scenarios_core import _lines
 
 N1, N2, WA = "node-1", "node-2", "wa-1"
-CASES = ["offline", "elsewhere", "refused", "pinned"]
+CASES = ["offline", "elsewhere", "refused", "pinned", "idle"]
 CONFIG = {
     "offline.enabled": "false",
     "shadow.intervalMs": "500",
@@ -52,6 +60,15 @@ CONFIG = {
     "respawns.unitWaitSeconds": "20",
 }
 ALIVE_SECONDS = 10
+# The idle case: the unit is idle after 3 s and its owner profiles it for 40 s before it parks. The unload is withdrawn
+# 10 s after it was asked at the earliest and the grant comes 10 s after that (placement's decision spacing).
+IDLE_CONFIG = {
+    "unit.idleSeconds": "3",
+    "offline.observeSeconds": "40",
+    "offline.unknownBlocks": "Mean",
+    "respawns.unitWaitSeconds": "60",
+}
+IDLE_ALIVE_SECONDS = 35
 STEAM_BASE = int(os.environ.get("CLIENT_ID_BASE", "76561199500010300")) + 50
 
 
@@ -211,7 +228,7 @@ class Case:
     def player(self) -> dict:
         return node(self.bench, N2, f"/respawn-test-player?userId={self.steam}")
 
-    def alive_on_node2(self, started: float) -> None:
+    def alive_on_node2(self, started: float, within: float = ALIVE_SECONDS) -> None:
         def alive():
             p = self.player()
             return p if p.get("character") and p.get("dead") is False else None
@@ -231,8 +248,8 @@ class Case:
         seconds = time.monotonic() - started
         self.bench.record(f"{self.name}-respawn", {"seconds": seconds, "player": p})
         self.check(
-            f"alive on node-2 within {ALIVE_SECONDS} s",
-            seconds <= ALIVE_SECONDS,
+            f"alive on node-2 within {within:.0f} s",
+            seconds <= within,
             f"{seconds:.1f} s",
         )
         u = units(self.bench, N2, self.grid)
@@ -322,7 +339,50 @@ def case_pinned(bench, case: Case) -> None:
         bench.cluster.post(f"/registry/units/pin?unit={case.grid}&node=")
 
 
+def case_idle(bench, case: Case) -> None:
+    parks = node(bench, N1, "/unit-flips")["offline"]["parks"]
+    bench.cluster.handover_config(IDLE_CONFIG)
+    try:
+        asked = wait_until(
+            lambda: row(bench, case.grid)["Unload"],
+            60,
+            "idle: placement asks the idle unit to unload",
+            interval=0.2,
+        )
+        case.listed(f"unit:{case.grid}")
+        started = case.request()
+        kept = rf"unit {case.grid} kept loaded \(unload {asked} withdrawn\): pinned or summoned to {N2}"
+        try:
+            wait_until(
+                lambda: _lines(bench, "gateway", kept),
+                20,
+                "idle: the summons withdraws the unload",
+            )
+        except Exception:  # noqa: BLE001 - the check below reports it
+            pass
+        case.check(
+            f"the summons withdrew the pending idle unload {asked}",
+            bool(_lines(bench, "gateway", kept)),
+            json.dumps(row(bench, case.grid))[:300],
+        )
+        case.alive_on_node2(started, IDLE_ALIVE_SECONDS)
+        now = row(bench, case.grid)
+        case.check(
+            "node-1 never parked the unit and it never went offline",
+            node(bench, N1, "/unit-flips")["offline"]["parks"] == parks
+            and now["Unloads"] == asked
+            and not now["Offline"],
+            json.dumps(
+                {"parks": node(bench, N1, "/unit-flips")["offline"], "row": now}
+            )[:400],
+        )
+    finally:
+        bench.cluster.handover_config({key: CONFIG.get(key) for key in IDLE_CONFIG})
+
+
 def run(bench, selected: list[str]) -> None:
+    if "idle" in selected:
+        bench.cluster.config.world_template = bench_module.survival_template(bench)
     bench.start_cluster()
     bench.record("config", bench.cluster.handover_config(CONFIG))
     for index, name in enumerate(selected, start=1):

@@ -389,6 +389,9 @@ internal static class UnitService
                 );
                 Record(state, role, epoch);
             }
+            GhostGrids.StopPreparing(
+                messages.Where(m => m.Type == "unload").Select(m => m.Unit).ToHashSet()
+            );
             // A unit the Registry sent nothing for ends its repeated probe answer.
             foreach (UnitNodeState state in States.Values)
                 if (!heard.Contains(state.Unit))

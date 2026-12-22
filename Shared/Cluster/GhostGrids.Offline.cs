@@ -51,6 +51,22 @@ internal static partial class GhostGrids
         return state.Ready;
     }
 
+    /// <summary>Any thread (heartbeat), SE-2969: the Registry repeats a pending unload in every answer, and
+    /// <paramref name="asked"/> are the units of this one. A unit that waits to park and is no longer asked for stays
+    /// loaded: a player came back and placement keeps it, or a grant dropped the unload. Its profiling ends here and it
+    /// simulates on; a later unload starts over.</summary>
+    internal static void StopPreparing(ICollection<long> asked)
+    {
+        foreach (long unit in Preparing.Keys)
+            if (!asked.Contains(unit) && Preparing.TryRemove(unit, out PrepareState state))
+                Log(
+                    "unit "
+                        + unit
+                        + " stays loaded: the Registry no longer asks for unload "
+                        + state.Unload
+                );
+    }
+
     /// <summary>Game thread, once a second: one profiling step of each unit waiting to park.</summary>
     private static void TickPreparing(long nowMs)
     {
