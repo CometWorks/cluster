@@ -58,6 +58,14 @@ internal sealed class UnitNodeState
     /// the unit. The owner (sim), a stopped source and a parked owner keep them.</summary>
     public static bool ClosesGrids(string role) => role is not (Sim or Stopped or Parked);
 
+    /// <summary>SE-2965: whether a node in <paramref name="role"/> closes the live root grid of
+    /// <paramref name="unit"/>, the grid with the unit's id: only while it counts that grid in the unit or in none
+    /// (<paramref name="countedIn"/>, 0 for none). Counted in another unit, the grid was merged into it (a ship docked
+    /// to a station): the unit ended, the node forgot it, which reads as a ghost, and the grid belongs to the unit
+    /// that took it.</summary>
+    public static bool ClosesGrids(string role, long unit, long countedIn) =>
+        ClosesGrids(role) && (countedIn == 0 || countedIn == unit);
+
     /// <summary>SE-2939 (gap 12): the node simulates, shadows, holds stopped or parked, or was granted this unit, so
     /// it runs at full rate, never dormant. Only a plain ghost lets it sleep.</summary>
     public bool KeepsNodeAwake => Role != Ghost || FlipGrant > 0;

@@ -712,6 +712,10 @@ Rules the model found:
   yet, and ending it would lose the saved grids.
 - A node never resumes a unit it already holds at this epoch. Otherwise a unit whose root grid was closed came back
   from its auto-save before the pass ended it.
+- A node that doesn't own a unit closes the unit's root grid only while it counts that grid in the unit or in none
+  (SE-2965). After a merge the ended unit's root grid is still simulated, as a grid of the unit that took it. A
+  reconcile queued for the ended unit before the merge ran after it, found no state, which reads as a ghost, and
+  closed the docked ship.
 - Splitting a unit and saving the new unit later loses a grid, or duplicates it, if the node crashes in between.
   That's why the saves travel with the regroup.
 

@@ -39,14 +39,19 @@ CONSTANTS
     RestGroups,     \* TRUE: grids resting on each other (no lock) are one unit. FALSE: only docks.
     Hysteresis,     \* TRUE: grids of one unit within the leave gap stay together once they no
                     \* longer rest on each other. FALSE: they split as soon as the contact ends.
-    EndGuard        \* SE-2943: TRUE: the Registry refuses an end (no merge) of a unit the node never saved at
+    EndGuard,       \* SE-2943: TRUE: the Registry refuses an end (no merge) of a unit the node never saved at
                     \* its epoch while a save exists, and takes the unit offline from that save. FALSE: it
                     \* ends the row whatever the node saved.
+    MaxReconciles,  \* SE-2965: reconciles queued (the game thread runs each one later)
+    ReconcileGuard  \* SE-2965: TRUE: the reconcile of a unit the node does not own closes the unit's root
+                    \* grid only while the node counts that grid in the unit or in none. FALSE: whenever
+                    \* the root grid is simulated here, also as a grid of the unit it was merged into.
 
 ASSUME /\ Grids \subseteq Nat /\ 0 \notin Grids
-       /\ {MaxOps, MaxCloses, MaxCrashes, MaxFlips, MaxDrops} \subseteq Nat
+       /\ {MaxOps, MaxCloses, MaxCrashes, MaxFlips, MaxDrops, MaxReconciles} \subseteq Nat
        /\ AtomicRegroup \in BOOLEAN /\ HeldGuard \in BOOLEAN /\ HoldToEnd \in BOOLEAN
        /\ RestGroups \in BOOLEAN /\ Hysteresis \in BOOLEAN /\ EndGuard \in BOOLEAN
+       /\ ReconcileGuard \in BOOLEAN
 
 None == "none"
 
@@ -67,10 +72,12 @@ VARIABLES
     dead,       \* grids closed and not rolled back by a crash
     saved,      \* grids that were in an auto-save at some time
     wrote,      \* unit -> <<node, epoch>> that wrote its newest save (UnitSave.Node, .Epoch), <<None, 0>> without
-    ops, closes, crashes, flips, drops     \* budgets used
+    ops, closes, crashes, flips, drops,    \* budgets used
+    queued,     \* SE-2965: node -> the units with a reconcile queued for the game thread
+    recs        \* reconciles queued so far (budget)
 
 vars == <<alive, world, rest, close, label, view, held, owner, ep, next, save, granted, built, dead, saved,
-          wrote, ops, closes, crashes, flips, drops>>
+          wrote, ops, closes, crashes, flips, drops, queued, recs>>
 
 NoWrite == <<None, 0>>
 
@@ -124,6 +131,8 @@ Init ==
     /\ saved = {}
     /\ wrote = [u \in Grids |-> NoWrite]
     /\ ops = 0 /\ closes = 0 /\ crashes = 0 /\ flips = 0 /\ drops = 0
+    /\ queued = [n \in Nodes |-> {}]
+    /\ recs = 0
 
 -----------------------------------------------------------------------------
 (* What happens to the grids on a node (the game) *)
@@ -422,13 +431,61 @@ RegReassign(u, m) ==
     /\ UNCHANGED <<alive, world, rest, close, label, held, save, granted, built, dead, saved, ops, closes,
                    crashes, flips, drops, wrote>>
 
-Next ==
+-----------------------------------------------------------------------------
+(* The reconcile (SE-2965) *)
+
+\* Every heartbeat answer queues a reconcile for each unit the node has a state of. The game
+\* thread runs it later and reads the node's role then, not the role it had when it was queued
+\* (SE-2943).
+QueueReconcile(n, u) ==
+    /\ alive[n]
+    /\ recs < MaxReconciles
+    /\ view[n][u] # 0
+    /\ u \notin queued[n]
+    /\ queued' = [queued EXCEPT ![n] = @ \cup {u}]
+    /\ recs' = recs + 1
+    /\ UNCHANGED <<alive, world, rest, close, label, view, held, owner, ep, next, save, granted, built, dead,
+                   saved, wrote, ops, closes, crashes, flips, drops>>
+
+\* The queued reconcile runs. The owner keeps the unit's grids (its resume is Resume). A node
+\* that does not own the unit is a ghost of it: another node owns it, or its row ended and the node
+\* forgot it, which reads the same. Finding the unit's root grid simulated here, it closes that grid
+\* and the grids it counts in the unit ("owned elsewhere"). The close is no Close: nobody removed
+\* the grid, so it is not dead. After a merge the root grid of the ended unit is still here, as a
+\* grid of the unit that took it: ReconcileGuard keeps it.
+RunReconcile(n, u) ==
+    LET s == {u} \cup GridsOf(n, u)
+        closing == /\ view[n][u] = 0
+                   /\ u \in Sim(n)
+                   /\ ReconcileGuard => label[n][u] \in {0, u}
+    IN
+    /\ alive[n]
+    /\ u \in queued[n]
+    /\ queued' = [queued EXCEPT ![n] = @ \ {u}]
+    /\ IF closing
+       THEN /\ world' = [world EXCEPT ![n] = {C \ s : C \in @} \ {{}}]
+            /\ rest' = [rest EXCEPT ![n] = {p \in @ : p \cap s = {}}]
+            /\ close' = [close EXCEPT ![n] = {p \in @ : p \cap s = {}}]
+            /\ label' = [label EXCEPT ![n] = [g \in Grids |-> IF g \in s THEN 0 ELSE @[g]]]
+       ELSE UNCHANGED <<world, rest, close, label>>
+    /\ UNCHANGED <<alive, view, held, owner, ep, next, save, granted, built, dead, saved, wrote, ops,
+                   closes, crashes, flips, drops, recs>>
+
+\* Everything but the reconciles.
+Step ==
     \/ \E n \in Nodes, g \in Grids : Build(n, g) \/ Close(n, g)
     \/ \E n \in Nodes : Link(n) \/ Unlink(n) \/ Land(n) \/ Lift(n) \/ Depart(n) \/ Regroup(n)
                         \/ Crash(n) \/ Restart(n) \/ EndRefused(n)
     \/ \E n \in Nodes, u \in Grids : AutoSave(n, u) \/ Resume(n, u) \/ Grant(u, n)
                                      \/ RegReassign(u, n) \/ Drop(n, u)
     \/ \E u \in Grids : Flip(u) \/ GiveBack(u)
+
+\* No other step touches the queue, but a crash loses the node's.
+Next ==
+    \/ /\ Step
+       /\ queued' = [n \in Nodes |-> IF alive'[n] THEN queued[n] ELSE {}]
+       /\ UNCHANGED recs
+    \/ \E n \in Nodes, u \in Grids : QueueReconcile(n, u) \/ RunReconcile(n, u)
 
 Spec == Init /\ [][Next]_vars
 
@@ -443,6 +500,7 @@ TypeOK ==
     /\ \A u \in Grids : owner[u] \in Nodes \cup {None} /\ save[u] \subseteq Grids
     /\ \A u \in Grids : granted[u] \in Nodes \cup {None}
     /\ \A u \in Grids : wrote[u][1] \in Nodes \cup {None}
+    /\ \A n \in Nodes : queued[n] \subseteq Grids
 
 \* U1: no grid is simulated by two live nodes.
 OneSim ==

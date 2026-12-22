@@ -242,6 +242,64 @@ foreach (
             && !UnitNodeState.ClosesGrids(UnitNodeState.Parked)
     );
 
+    // SE-2965: ship 7 docks to station 3. A reconcile of the ship's unit is queued, then the unit pass merges the two:
+    // unit 7 ends, the node forgets it and counts grid 7 in unit 3. The queued reconcile finds no state of unit 7,
+    // which reads as a ghost, and grid 7 still here. The grid is the station unit's now and stays.
+    var states = new Dictionary<long, UnitNodeState> { [3] = new(3), [7] = new(7) };
+    var countedIn = new Dictionary<long, long> { [3] = 3, [7] = 7 };
+    foreach (UnitNodeState state in states.Values)
+        state.OnDecision(1, "one", "one", true);
+    var closed = new List<long>();
+    Action Queue(long id) =>
+        UnitNodeState.ReconcileLater(
+            id,
+            x =>
+                states.TryGetValue(x, out UnitNodeState state)
+                    ? (state.Role, state.Epoch)
+                    : (UnitNodeState.Ghost, 0),
+            (x, role, _) =>
+            {
+                if (UnitNodeState.ClosesGrids(role, x, countedIn.GetValueOrDefault(x)))
+                    closed.Add(x);
+            }
+        );
+    Action early = Queue(7);
+    UnitRegroupPlanner.Plan merge = UnitRegroupPlanner.Make(
+        [
+            [3, 7],
+        ],
+        countedIn,
+        new HashSet<long> { 3, 7 }
+    );
+    Check(
+        "merge: the pass ends the ship's unit",
+        merge is { Ended: [7] } && merge.Units[3] is [3, 7]
+    );
+    foreach (long grid in merge.Units[3])
+        countedIn[grid] = 3;
+    states.Remove(7);
+    early();
+    Check(
+        "merge: the reconcile queued before it keeps the ship, a grid of the station's unit",
+        closed.Count == 0,
+        string.Join(",", closed)
+    );
+    // The same reconcile still closes a unit another node took: its root grid counts in that unit, or in none.
+    states[3].OnDecision(2, "two", "one", true);
+    Queue(3)();
+    Check(
+        "merge: a unit that went to another node closes here",
+        closed is [3],
+        string.Join(",", closed)
+    );
+    Check(
+        "a ghost closes a root grid counted in its unit or in none, the owner closes none",
+        UnitNodeState.ClosesGrids(UnitNodeState.Ghost, 7, 7)
+            && UnitNodeState.ClosesGrids(UnitNodeState.Shadow, 7, 0)
+            && !UnitNodeState.ClosesGrids(UnitNodeState.Ghost, 7, 3)
+            && !UnitNodeState.ClosesGrids(UnitNodeState.Sim, 7, 7)
+    );
+
     // Abandon: the grant is given back and the source keeps the unit.
     var source = new UnitNodeState(7);
     source.OnDecision(1, "one", "one", true);
