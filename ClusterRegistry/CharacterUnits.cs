@@ -655,12 +655,16 @@ internal sealed partial class GatewayRegistry
             // when no other node serves. No unit comes to a spare for a respawn (placement runs over the serving
             // nodes), and each rotation restarts the retired slot as the spare under the name the row holds.
             route = RoutableNode(client, row.Node);
-            if (
-                route != null
-                && IsSpare(row.Node)
-                && _state.Nodes.Keys.Any(node => !IsSpare(node) && RoutableNode(0, node) != null)
-            )
-                route = null;
+            if (route != null && IsSpare(row.Node))
+            {
+                if (_state.Nodes.Keys.Any(node => !IsSpare(node) && RoutableNode(0, node) != null))
+                    route = null;
+                // SE-3008: at a start the spare may be the first node to serve.
+                else if (StartWaitHolds())
+                    throw new RegistryBusyException(
+                        $"Client {client} character: waiting for a regular node to serve after the start"
+                    );
+            }
             return true;
         }
         if (row.Transit)
@@ -1055,7 +1059,7 @@ internal sealed partial class GatewayRegistry
     /// fewest units, so a player of one region could wake up in another), else any serving node; the fewest units
     /// first. SE-2943: never a retiring node; a body of one loads on its drain's receiver when that one serves.
     /// SE-2967: a hot spare only when no other node can take the load: placement loads nothing else around a player
-    /// on a spare.</summary>
+    /// on a spare. SE-3008: and never during the start wait (<see cref="StartWaitHolds"/>).</summary>
     private string CharacterLoadNode(string preferred, ulong client)
     {
         bool Loadable(string node, bool spare = false) =>
@@ -1068,8 +1072,10 @@ internal sealed partial class GatewayRegistry
         if (PreferredDrainReceiver(preferred) is { } receiver && Loadable(receiver))
             return receiver;
         string? region = ClientRegion?.Invoke(client);
+        // SE-3008: at a start the spare may be the first node to serve; the join waits for a regular one.
+        bool spares = !StartWaitHolds();
         return _state
-                .Nodes.Values.Where(x => Loadable(x.Node, spare: true))
+                .Nodes.Values.Where(x => Loadable(x.Node, spare: spares))
                 .OrderBy(x => x.Spare ? 1 : 0)
                 .ThenBy(x => region != null && UnitNodeRegion(x.Node) == region ? 0 : 1)
                 .ThenBy(x => _state.Units.Values.Count(u => u.Owner.Node == x.Node))

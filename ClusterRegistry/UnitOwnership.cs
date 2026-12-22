@@ -1062,7 +1062,8 @@ internal sealed partial class GatewayRegistry
     /// no node takes one (SE-2943, Models/Maintenance <c>Reassign</c>): the unit rows stay as the held nodes simulate
     /// them, so the swap hands over, and a backup takes, rows that match the world. A node the pause does not wait for
     /// could also start simulating behind the barrier, or hold the pause for its world load. The unit waits for the
-    /// first sweep after the pause, as placement does (UnitControlPass). Caller holds _lock.
+    /// first sweep after the pause, as placement does (UnitControlPass). SE-3008: at a start the unit waits for a
+    /// regular node of its region (<see cref="StartWaitHolds"/>). Caller holds _lock.
     /// </summary>
     private UnitNode? ReassignTarget(UnitRow row)
     {
@@ -1074,6 +1075,7 @@ internal sealed partial class GatewayRegistry
         )
             return row.Previous;
         string? region = UnitNodeRegion(row.Owner.Node);
+        bool waits = !_registeredHere.Contains(row.Owner) && StartWaitHolds();
         UnitSave? save = _state.UnitSaves.GetValueOrDefault(row.Unit);
         string? ownerHost = HostOfNode(row.Owner.Node);
         var counts = _state
@@ -1105,8 +1107,36 @@ internal sealed partial class GatewayRegistry
             .ThenBy(x => counts.GetValueOrDefault(x.Node))
             .ThenBy(x => x.Node, StringComparer.Ordinal)
             .Select(x => new UnitNode(x.Node, x.Epoch))
-            .FirstOrDefault();
+            .FirstOrDefault(x =>
+                !waits || !_state.SpareNodes.Contains(x.Node) && UnitNodeRegion(x.Node) == region
+            );
     }
+
+    /// <summary>SE-3008: the regular node epochs registered with this Registry process, and when the first one did.
+    /// Not persisted: a unit whose owner is not among them was loaded when the cluster stopped, or its node kept
+    /// running through a Gateway restart.</summary>
+    private readonly HashSet<UnitNode> _registeredHere = [];
+    private DateTimeOffset? _firstRegisteredHere;
+
+    private void NoteRegisteredHere(NodeRegistration registration)
+    {
+        if (registration.Role != NodeRole.Regular)
+            return;
+        _registeredHere.Add(new UnitNode(registration.Node, registration.Epoch));
+        _firstRegisteredHere ??= registration.Registered;
+    }
+
+    /// <summary>
+    /// SE-3008: the start wait. A restart's nodes register one after the other, and the units that were loaded at the
+    /// stop went to whichever registered first: the hot spare on a test cluster, where placement brought nothing else
+    /// to the player who joined aboard one of them until the next rotation; by the same rule a node of another region.
+    /// For <c>unit.startWaitSeconds</c> (60) after the first node registered with this process (after the load when
+    /// none has yet), neither such a unit nor a join that has to load something goes to a hot spare, and such a unit
+    /// goes to no node of another region. After that the old order decides, spares last. Caller holds _lock.
+    /// </summary>
+    private bool StartWaitHolds() =>
+        (_clock() - (_firstRegisteredHere ?? _loadedAt)).TotalMilliseconds
+        < HoldMs("unit.startWaitSeconds", TimeSpan.FromSeconds(60));
 
     /// <summary>SE-2943: a node's region for the unit rules: the Gateway's (<see cref="NodeRegion"/>), else its host when
     /// that is a region host, else the home region (null). Caller holds _lock.</summary>

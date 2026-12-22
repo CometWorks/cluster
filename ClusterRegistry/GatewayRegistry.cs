@@ -849,6 +849,7 @@ internal sealed partial class GatewayRegistry : IDisposable
                     : old?.DeadEpoch ?? 0,
             };
             registration.Activated = registration.Spare ? null : now;
+            NoteRegisteredHere(registration);
             if (controlled != null)
             {
                 controlled.StartedAt = now;

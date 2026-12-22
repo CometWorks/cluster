@@ -995,6 +995,13 @@ is passed over (NodeLifecycle U-F2). Otherwise the Registry picks an Active regu
 the lost owner, neither spare nor retiring, its host holds a copy of the unit's current save (`UnitCopies`), same host
 as the lost owner, fewest units, name. A region whose last node is gone hands its units to another region.
 
+At a start the nodes register one after the other, and the units that were loaded at the stop would all go to the first
+one, which may be a hot spare or a node of another region (SE-3008). Such a unit, one whose owner did not register with
+this Registry process, goes only to a regular node of its region for `unit.startWaitSeconds` after the first
+registration. After that the order above decides, so it can start on its region's spare or in another region. During
+the same time a join loads nothing on a hot spare and a dead player is not routed to one: the join is held. A unit that
+starts on a spare after the deadline stays there until a rotation promotes the spare; nothing moves it off earlier.
+
 While a region's link is down its nodes keep their leases for the hold window (`LinkLossHeld`), and `ReconcileUnits`
 leaves their units alone. The Registry refuses grants into or out of a held node and loads onto one, and placement
 leaves its units be. Once the window runs out the node is Dead, and its units are reassigned from their saves as above.
@@ -1041,6 +1048,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.placement` | true | the Gateway places units (see "Placement"); the owners flip what it grants; `false` for tests that place units by hand |
 | `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
+| `unit.startWaitSeconds` | 60 | after the first node registered at a start, a unit that was loaded at the stop waits this long for a regular node of its region before it falls back to a hot spare or another region, and a join loads nothing on a hot spare (SE-3008) |
 | `unit.joinHoldSeconds` | 300 | placement holds a unit with the living body of a joining or reconnecting player aboard at most this long after the body's last report |
 | `character.buildWaitSeconds` | 900 | a join waits at most this long for the owner of the unit its body is aboard to build that unit, and the owner's reports of the player without a body are no death until then |
 | `character.followRetrySeconds` | 15 | a node asks the Gateway again for a body it sent with a flip and still holds after this long (see "Players aboard") |
