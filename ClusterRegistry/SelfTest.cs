@@ -222,6 +222,7 @@ internal static partial class SelfTest
         ("unit-regroup-far-riders", TestUnitRegroupFarRiders),
         ("unit-offline", TestUnitOffline),
         ("unit-offline-empty", TestUnitOfflineEmpty), // SE-3005
+        ("unit-start-cleanup", TestUnitStartCleanup), // SE-3005
         ("unit-respawns", TestUnitRespawns),
         ("unit-voxel-reset", TestUnitVoxelReset),
         ("unit-ledgers", TestUnitLedgers),

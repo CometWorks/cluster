@@ -338,21 +338,25 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>Caller holds _lock. The warm-start check's unit part: every unit's save is the one the manifest names.
-    /// A marker from before SE-2942 names no units and says nothing about them.</summary>
+    /// A marker from before SE-2942 names no units and says nothing about them. SE-3005: a named unit that has ended
+    /// since (no row, recorded in UnitsEnded) has no save left to compare and nothing to load: it does not make the
+    /// stop dirty. Only the start's own cleanup ends a unit while the cluster is down; a registry in which a build
+    /// ran that cleanup before this check starts warm again by this rule.</summary>
     private bool UnitsMatchManifest(ShutdownMarker marker)
     {
         if (marker.Units == null)
             return true;
-        if (marker.Units.Length != _state.Units.Count)
-            return false;
+        int ended = 0;
         foreach (UnitRef named in marker.Units)
-            if (
+            if (!_state.Units.ContainsKey(named.Unit) && _state.UnitsEnded.ContainsKey(named.Unit))
+                ended++;
+            else if (
                 !_state.Units.ContainsKey(named.Unit)
                 || !_state.UnitSaves.TryGetValue(named.Unit, out UnitSave? save)
                 || save.Stamp != named.Stamp
             )
                 return false;
-        return true;
+        return marker.Units.Length - ended == _state.Units.Count;
     }
 
     /// <summary>Caller holds _lock. An online snapshot's units: every unit's newest save; "unit:N" for one without.</summary>
