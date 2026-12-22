@@ -1274,18 +1274,44 @@ def _fly_leg(api, point, reach: float, timeout: float) -> dict:
         return {"requestFailed": str(error)}
 
 
-def _fly_route(api, start, end, center) -> dict:
+def _surface_radius(bench, storage: str, center, direction) -> float:
+    """How far the planet's surface is from its center along a direction."""
+    x, y, z = direction
+    site = _node(bench, "node-1", f"/voxel-fence-test-site?storage={urllib.parse.quote(storage, safe='')}"
+                                  f"&depth=0&size=2&dx={x}&dy={y}&dz={z}")
+    return _norm(_sub(site["surface"], center))
+
+
+def _fly_route(bench, api, client_id: int, start, end, center, storage: str) -> dict:
     """Lift radially to the cruise radius, cruise level to above the destination, land - terrain never blocks it.
     Leg budgets sized for a loaded box: movement input hangs off the client's render loop, and a leg that
     lands 300 m short of a 2 km lift at 120 s is slow, not lost. The property is arrival, not pace."""
-    # Climb to one cruise radius above BOTH sites, fly level, descend. A single chord 180 m over each end went
-    # into terrain on the 15 km arc: the sites sit at radii 2.6 km apart and the chord also dips chord^2 / 8R
-    # below the sphere (runs 20261002-130805Z / -134305Z: ~100 m/s for 28 s, then wedged until the timeout).
+    # Climb to one cruise radius above the sites AND the terrain between them, fly level, descend. A single chord
+    # 180 m over each end went into terrain on the 15 km arc: the sites sit at radii 2.6 km apart and the chord
+    # also dips chord^2 / 8R below the sphere (runs 20261002-130805Z / -134305Z: ~100 m/s for 28 s, then wedged
+    # until the timeout). A cruise radius taken from the two sites alone did the same once site 1 sat on a
+    # mountain side: the ridge 3.6 km on was 670 m above the cruise (SE-2947, run 20261222-094546Z: wedged 2.1 km
+    # into the cruise). So the surface is sampled every 150 m or so along the arc.
     chord = _norm(_sub(end, start))
-    radius = max(_norm(_sub(start, center)), _norm(_sub(end, center))) + 180 + chord ** 2 / (8 * _norm(_sub(start, center)))
-    lift = _add(center, _scale(_unit(_sub(start, center)), radius))
-    cruise = _add(center, _scale(_unit(_sub(end, center)), radius))
-    return {"lift": _fly_leg(api, lift, 25, 480), "cruise": _fly_leg(api, cruise, 25, 1200),
+    u, v = _unit(_sub(start, center)), _unit(_sub(end, center))
+    angle = math.acos(max(-1.0, min(1.0, sum(a * b for a, b in zip(u, v)))))
+    steps = max(2, math.ceil(chord / 150))
+    arc = [[(math.sin((1 - k / steps) * angle) * a + math.sin(k / steps * angle) * b) / math.sin(angle)
+            for a, b in zip(u, v)] for k in range(steps + 1)] if angle > 1e-6 else [u]
+    terrain = max(_surface_radius(bench, storage, center, direction) for direction in arc)
+    radius = (max(_norm(_sub(start, center)), _norm(_sub(end, center)), terrain) + 180
+              + chord ** 2 / (8 * _norm(_sub(start, center))))
+    lift = _add(center, _scale(u, radius))
+    cruise = _add(center, _scale(v, radius))
+    # A driller ends at the bottom of its own cut, and on a steep site that is under an overhang: the lift then
+    # pushed into the roof for its whole budget (SE-2947, run 20261222-095543Z: 0.45 m of voxel overhead, 0 m in
+    # 280 s). The flight is the property here, not the climb out, so the body starts 15 m above its stance.
+    x, y, z = _add(start, _scale(u, 15))
+    out = _try(lambda: _node(bench, _client_node(bench, client_id), f"/teleport?client={client_id}&x={x}&y={y}&z={z}",
+                             "POST"))
+    time.sleep(3)
+    return {"terrainRadius": terrain, "cruiseRadius": radius, "out": out,
+            "lift": _fly_leg(api, lift, 25, 480), "cruise": _fly_leg(api, cruise, 25, 1200),
             "land": _fly_leg(api, end, 6, 600)}
 
 
@@ -1567,7 +1593,7 @@ def p2_vox_01(bench) -> None:
         _try(lambda: api.character_primary_action(False))
     # SEQUENCED: client 1 flies first while client 2 holds its site, then client 2 flies to site 1. Each body
     # must still have its node after the flight.
-    flight1 = _fly_route(api1, s1, s2, center)
+    flight1 = _fly_route(bench, api1, CLIENT_ID, s1, s2, center, storage)
     bench.record("p2-vox-travel-client1", flight1)
     _require(bench, "client 1 flew to the opposite drill site", flight1["land"].get("reached") is True, json.dumps(flight1))
     routes = {}
@@ -1582,7 +1608,7 @@ def p2_vox_01(bench) -> None:
         "character": _try(api2.get_character), "screens": _try(api2.list_screens),
         "server": _try(lambda: _node(bench, _client_node(bench, CLIENT2_ID) or "node-1",
                                      f"/voxel-test-player-state?client={CLIENT2_ID}"))})
-    flight2 = _fly_route(api2, s2, s1, center)
+    flight2 = _fly_route(bench, api2, CLIENT2_ID, s2, s1, center, storage)
     bench.record("p2-vox-travel-client2", flight2)
     _require(bench, "client 2 flew to the opposite drill site", flight2["land"].get("reached") is True, json.dumps(flight2))
 
