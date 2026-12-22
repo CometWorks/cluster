@@ -15,3 +15,5 @@ FinalEndNewGrid.cfg FinalEnd.tla violates:SplitKept ci
 CarrierSave.cfg CarrierSave.tla pass ci
 PeriodicOnly.cfg CarrierSave.tla violates:Covered ci
 LostRetry.cfg CarrierSave.tla violates:Covered ci
+ParkEmptyTRUE.cfg    ParkEmpty.tla pass                             ci
+ParkEmptyFALSE.cfg   ParkEmpty.tla violates:DrainLosesNothing       ci

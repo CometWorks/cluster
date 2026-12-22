@@ -49,13 +49,18 @@ internal static partial class GhostGrids
     private const long NewGridsPatienceMs = 30_000;
 
     /// <summary>Any thread (the Closed node's registry loop): true once every unit this node simulated when it closed is
-    /// saved with its final state, or the patience ran out. The first call starts the final saves.</summary>
+    /// saved with its final state and every unit it parks with its parked state, or the patience ran out. The first call
+    /// starts the final saves.</summary>
     internal static bool FinalSavesWritten()
     {
+        // SE-2944 (UnitSaves, ParkEmpty): a park can still wait for the accounting clock or its save. Read before Owned
+        // below, which counts a parked unit once a refused offer has it simulated again.
+        List<long> parking = UnitService.UnsavedParks();
         if (
             Volatile.Read(ref m_finalPass) == 0
             && UnitService.Owned().Count == 0
             && UnitService.NewGrids().Length == 0
+            && parking.Count == 0
         )
             return true;
         if (Interlocked.CompareExchange(ref m_finalPass, 1, 0) == 0)
@@ -66,6 +71,7 @@ internal static partial class GhostGrids
         }
         bool done =
             Volatile.Read(ref m_finalPass) == 2
+            && parking.Count == 0
             && FinalSaves.Values.All(x => Volatile.Read(ref x.Done) != 0);
         // SE-2943 (NodeLifecycle U-F1): a unit that became live here after the pass (a resume that started later, a
         // flip into this node that completed since) gets a pass of its own; the Registry refuses Empty until its
@@ -98,6 +104,7 @@ internal static partial class GhostGrids
                         FinalSaves
                             .Where(x => Volatile.Read(ref x.Value.Done) == 0)
                             .Select(x => x.Key)
+                            .Concat(parking)
                     )
             );
             return true;
