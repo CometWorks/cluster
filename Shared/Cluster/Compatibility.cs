@@ -44,7 +44,8 @@ internal static class Compatibility
         // handover-capture.
         new("partition-delta", 1, 1, 1),
         // Global state envelope and the payloads of the cluster's own subsystems, commands included.
-        new("global-state", 1, 1, 1),
+        // 2: the safe zone reports carry only what changed (SE-2947).
+        new("global-state", 2, 2, 2),
         // Optional gateway compression, only for nodes advertising a reader.
         new("global-brotli", 0, 1, 1),
         // Global command journal entries held by the Gateway.

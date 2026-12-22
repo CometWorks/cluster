@@ -15,6 +15,8 @@ ValidatedOfflineLive.cfg      GhostFlip.tla pass                    ci
 ValidatedOfflineLiveCrash.cfg GhostFlip.tla pass                    manual
 ValidatedOfflineFull.cfg      GhostFlip.tla pass                    manual
 ValidatedOfflineTwoUnloads.cfg GhostFlip.tla pass                   manual
+ValidatedOfflineKeep.cfg      GhostFlip.tla pass                    ci
+ValidatedOfflineKeepLive.cfg  GhostFlip.tla pass                    ci
 UnitsValidated.cfg            UnitLifecycle.tla pass                ci
 UnitsSaveLater.cfg            UnitLifecycle.tla violates:NoLostGrid ci
 UnitsSaveLaterHome.cfg        UnitLifecycle.tla violates:OneHome    ci

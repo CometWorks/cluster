@@ -106,6 +106,7 @@ internal static class TestRoutes
         ContractTestRoutes.Register(); // SE1-0232 contract offers across handover and restart
         GridDeleteFaultRoutes.Register(); // #1295 a grid whose BeforeDelete throws in a cluster close
         CollisionFilterFaultRoutes.Register(); // SE-1491 a stale collision filter refresh left by a drain's close
+        GlobalBytesRoutes.Register(); // SE-2947 bytes of global state sent, per subsystem
         CommandResponseDropRoutes.Register(); // #1271 World Authority answers lost on the way back
         SettleTransitionHoldRoutes.Register(); // SE-2209 a slow transition after an async settlement was queued
         EarlyMirrorPassHarness.Register(); // SE-732 a member message sent before the world request

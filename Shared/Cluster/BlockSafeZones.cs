@@ -200,7 +200,14 @@ internal static partial class BlockSafeZones
                     m.SetUpkeepCountdown_Client,
                 state.PendingCreditMilliseconds / 60000
             );
-            manager.UpdateSafeZoneEnabled(pending, activate: true);
+            // This zone was on before the block came here, so it is not checked against the zones in its way, as a
+            // world load checks none. Vanilla's UpdateSafeZoneEnabled would leave it off beside a copy of another
+            // node's zone (BlockZoneReplicas). A zone switched on by a player still goes through that check.
+            var enabled = (MyObjectBuilder_SafeZone)pending.GetObjectBuilder();
+            enabled.Enabled = true;
+            BlockZoneReplicas.Apply(pending, enabled);
+            manager.SaveSafeZoneSettings();
+            block.OnSafeZoneChanged();
             block.CubeGrid.GridSystems.ResourceDistributor.ResourceStateByType(
                 MyResourceDistributorComponent.ElectricityId,
                 withRecompute: true,

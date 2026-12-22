@@ -78,8 +78,9 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
         {
             var from = new UnitNode(node, nodeEpoch);
-            // Closed owners can still account for a last grid deleted before the final pass.
-            if (LiveUnitNode(node, allowClosed: bodies.Length == 0) != from)
+            // A Closed owner still accounts for what changed right before its final pass: a last grid deleted, or a grid
+            // pasted or split off that has no unit yet (SE-2968). An Empty node doesn't.
+            if (LiveUnitNode(node, allowClosed: true) != from)
                 throw new RegistryConflictException(
                     $"node {node} at epoch {nodeEpoch} is not live"
                 );
@@ -748,6 +749,26 @@ internal sealed partial class GatewayRegistry
             TouchUnit(row);
             PersistOwnership();
             return row.Unload;
+        }
+    }
+
+    /// <summary>
+    /// RegKeep (SE-2969): placement keeps the unit loaded, as a player is back near it, and withdraws the pending unload
+    /// <paramref name="unload"/>. The owner no longer hears it, so it stops preparing the park and simulates on. An
+    /// owner that has parked by then offers an unload that is not pending, which <see cref="OnOffer"/> refuses, and
+    /// thaws. False when that unload is not the pending one.
+    /// </summary>
+    internal bool KeepUnit(long unit, long unload)
+    {
+        lock (_lock)
+        {
+            UnitRow row = UnitRowOf(unit);
+            if (unload == 0 || row.Unload != unload)
+                return false;
+            row.Unload = 0;
+            TouchUnit(row);
+            PersistOwnership();
+            return true;
         }
     }
 

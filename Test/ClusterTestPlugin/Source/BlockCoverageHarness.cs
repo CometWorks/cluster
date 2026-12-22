@@ -148,6 +148,8 @@ internal static class BlockCoverageHarness
         //   GET  /block-test-safezone-state?block=     - the live settings, the faction match, the kept settings entry
         //   POST /block-test-safezone-recreate?block=  - vanilla's remove and create, beside a zone it collides with
         //   POST /block-test-safezone-tamper?block=    - a settings change no client asked for
+        //   POST /block-test-safezone-overlap?block=   - SE-2947: on beside a zone it overlaps, as if neither node saw the other
+        //   POST /block-test-safezone-players?block=   - SE-2947: 600 players in the list, about 20 kB of settings
         //   POST /faction-test-replace                 - what a World Authority faction snapshot does to this node
         foreach (
             var (verb, route, action) in new (string, string, Func<long, object>)[]
@@ -158,6 +160,8 @@ internal static class BlockCoverageHarness
                 ("POST", "/block-test-safezone-off", SafeZoneOff),
                 ("POST", "/block-test-safezone-enable", SafeZoneEnable),
                 ("POST", "/block-test-safezone-tamper", SafeZoneTamper),
+                ("POST", "/block-test-safezone-overlap", SafeZoneOverlap),
+                ("POST", "/block-test-safezone-players", SafeZonePlayers),
             }
         )
             TestRoutes.Add(
@@ -1224,6 +1228,20 @@ internal static class BlockCoverageHarness
         return SafeZoneState(blockId);
     }
 
+    /// <summary>SE-2947: two zones that overlap and are both on, as two nodes made them before each saw the other's.</summary>
+    private static object SafeZoneOverlap(long blockId)
+    {
+        var (_, component, zone) = SafeZoneOf(blockId);
+        if (zone == null)
+            throw new InvalidOperationException("The block has no safe zone");
+        var settings = (MyObjectBuilder_SafeZone)zone.GetObjectBuilder();
+        settings.Radius = 25;
+        settings.Enabled = true;
+        zone.InitInternal(settings);
+        component.SaveSafeZoneSettings();
+        return SafeZoneState(blockId);
+    }
+
     private static object SafeZoneOff(long blockId)
     {
         var (block, component, _) = SafeZoneOf(blockId);
@@ -1268,6 +1286,17 @@ internal static class BlockCoverageHarness
         settings.AllowedActions ^= MySafeZoneAction.Shooting;
         MySessionComponentSafeZones.UpdateSafeZone(settings, sync: true);
         return SafeZoneState(blockId);
+    }
+
+    private static object SafeZonePlayers(long blockId)
+    {
+        var (_, _, zone) = SafeZoneOf(blockId);
+        if (zone == null)
+            throw new InvalidOperationException("The block has no safe zone");
+        var settings = (MyObjectBuilder_SafeZone)zone.GetObjectBuilder();
+        settings.Players = Enumerable.Range(0, 600).Select(i => 144115188075855872L + i).ToArray();
+        MySessionComponentSafeZones.UpdateSafeZone(settings, sync: true);
+        return new { players = zone.Players.Count };
     }
 
     private static object ReplaceFactions()

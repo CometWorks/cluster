@@ -2,7 +2,7 @@
 
     python Test/unit_final_scenario.py   (Test/'s virtualenv, host.env done)
 
-WA + node-1 + node-2, no client, unit.lifecycle on. The cases run on node-1, then the cluster stops cleanly
+WA + node-1 + node-2, no client, unit.lifecycle on. Five cases run on node-1, then the cluster stops cleanly
 and starts again:
 
   loose    a station unit adopts a floating object and a bag. Only the unit's save carries them, so the stop's final
@@ -16,14 +16,25 @@ and starts again:
   moving   an unpowered grid coasts when the stop begins (T-0361). The final state is taken from a live body, so the
            grid comes back with its speed and direction, and flies on.
   delete   the last grid of a third unit disappears during the pending merge. Shutdown must end its row before restart.
+  root     the root grid of a fourth unit, a rotor's base, disappears the same way while the rotor's top stays. The final
+           pass has to save the top: before SE-2947 it saved nothing, the stop hung and the old save brought the base
+           back.
 
-The start after the stop must be Warm. Prints a line per check and PASS or FAIL.
+Then two cases with the unit pass held off (unit.lifecycleMs), and a second stop and start (SE-2968):
+
+  park     the base of a rotor goes and the unit is unloaded before the next unit pass. The parked state has to hold the
+           rotor's top, which is there after the load; the base is not.
+  split    a bar loses its middle block right before the stop, so the part split off is in no unit. The final pass has
+           to give it one: after the restart both parts are there, each once and with their blocks.
+
+The start after each stop must be Warm. Prints a line per check and PASS or FAIL.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import re
 import sys
 import time
 import urllib.parse
@@ -158,6 +169,21 @@ def run(bench) -> None:
     query = urllib.parse.urlencode(
         {"entityId": wreck, "name": state(bench, [wreck])[wreck]["name"]}
     )
+    root_case = Case(bench, "root", 4)
+    token = node(
+        bench, N1, f"/lifecycle-test-build?{root_case.point()}&static=true", "POST"
+    )["token"]
+    (root,) = result(bench, token)
+    root_case.units_of([root])
+    welded = node(bench, N1, f"/lifecycle-test-weld?grid={root}", "POST")
+    survivor = welded["top"] or next(iter(welded["added"]))
+    joined = root_case.units_of([root, survivor])
+    root_case.check(
+        "the rotor's base and top are one unit, the base its root",
+        joined == {root: root, survivor: root},
+        json.dumps(joined),
+    )
+
     bench.cluster.handover_config({"unit.regroupHoldMs": str(HOLD_MS)})
     time.sleep(3)
     keeper, other = min(station, ship), max(station, ship)
@@ -188,6 +214,15 @@ def run(bench) -> None:
         deleted.get("deleted") is True and wreck_unit in rows(bench),
         json.dumps(deleted),
     )
+    closed = node(bench, N1, f"/lifecycle-test-close?grid={root}", "POST")
+    left = state(bench, [root, survivor])
+    root_case.check(
+        "the root is gone, the other grid is still here under the root's unit",
+        not left[root]["exists"]
+        and left[survivor]["exists"]
+        and left[survivor]["unit"] == root,
+        json.dumps({"closed": closed, "left": left}),
+    )
     bench.cluster.handover_config({"unit.regroupHoldMs": "0"})
     node(bench, N1, push, "POST")
     time.sleep(1)
@@ -203,10 +238,12 @@ def run(bench) -> None:
         json.dumps([first, before])[:500],
     )
     began = time.time()
+    stopped = bench.cluster.stop(grace=240)
+    took = time.time() - began
     bench.check(
-        "the cluster stops cleanly",
-        bench.cluster.stop(grace=240),
-        f"graceful stop in {time.time() - began:.0f} s",
+        "the cluster stops cleanly, long before its 240 s limit",
+        stopped and took < 120,
+        f"graceful stop in {took:.0f} s",
     )
     bench.cluster.start()
     bench.cluster.wait_ready(serving=True)
@@ -249,6 +286,38 @@ def run(bench) -> None:
         "the deleted unit and grid stay gone after restart",
         wreck_unit not in rows(bench) and not present(bench, wreck),
         str(wreck_unit),
+    )
+
+    # The unit pass gives the survivor a unit of its own after the load, and the deleted root's row ends.
+    def rerooted():
+        table = rows(bench)
+        return (
+            len(present(bench, survivor)) == 1
+            and survivor in table
+            and root not in table
+        ) or None
+
+    try:
+        wait_until(rerooted, 180, "the survivor is a unit")
+    except ClusterError:
+        pass
+    where = {"root": present(bench, root), "survivor": present(bench, survivor)}
+    root_case.check(
+        "after the restart the survivor is simulated once and the deleted root stays gone",
+        len(where["survivor"]) == 1 and not where["root"],
+        json.dumps(where),
+    )
+    table = rows(bench)
+    root_case.check(
+        "the survivor has a unit of its own and the root's row is gone",
+        survivor in table and root not in table,
+    )
+    finals = {
+        re.sub(r"^.*?(final state)", r"\1", line)
+        for line in _lines(bench, N1, rf"final state of unit {root} taken")
+    }
+    root_case.check(
+        "its final state was taken once", len(finals) == 1, json.dumps(sorted(finals))
     )
 
     def loose_back() -> dict[str, list[int]]:
@@ -344,6 +413,112 @@ def run(bench) -> None:
     )
 
 
+def run_unplaced(bench) -> None:
+    """The cases park and split: what changed since the last unit pass is saved all the same."""
+    park_case = Case(bench, "park", 5)
+    token = node(
+        bench, N1, f"/lifecycle-test-build?{park_case.point()}&static=true", "POST"
+    )["token"]
+    (root,) = result(bench, token)
+    park_case.units_of([root])
+    welded = node(bench, N1, f"/lifecycle-test-weld?grid={root}", "POST")
+    top = welded["top"] or next(iter(welded["added"]))
+    park_case.units_of([root, top])
+    split_case = Case(bench, "split", 6)
+    bar = node(bench, N1, f"/lifecycle-test-bar?{split_case.point()}", "POST")
+    split_case.units_of([bar["grid"]])
+    bench.cluster.handover_config({"unit.lifecycleMs": "600000"})
+    time.sleep(3)
+
+    node(bench, N1, f"/lifecycle-test-close?grid={root}", "POST")
+    left = state(bench, [root, top])
+    park_case.check(
+        "the root is gone and the top still counts in its unit",
+        not left[root]["exists"] and left[top]["exists"] and left[top]["unit"] == root,
+        json.dumps(left),
+    )
+    bench.cluster.post(f"/registry/units/unload?unit={root}")
+    wait_until(lambda: rows(bench)[root]["Offline"], 120, "park: the unit is offline")
+    park_case.check("no node has the top", not present(bench, top))
+    bench.cluster.post(f"/registry/units/load?unit={root}&node={N1}")
+    try:
+        wait_until(lambda: present(bench, top) or None, 60, "park: the top is back")
+    except ClusterError:
+        pass
+    where = {"root": present(bench, root), "top": present(bench, top)}
+    park_case.check(
+        "after the load the top is there once, the deleted root is not",
+        len(where["top"]) == 1 and not where["root"],
+        json.dumps(where),
+    )
+
+    def blocks(grid: int) -> int:
+        return sum(
+            node(bench, name, f"/shadow-test-state?grid={grid}")["blocks"]
+            for name in present(bench, grid)
+        )
+
+    known = {e["id"] for e in near(bench, split_case.at, 100)}
+    node(bench, N1, f"/test-remove-block?entity={bar['middle']}", "POST")
+    (new,) = wait_until(
+        lambda: [
+            e["id"]
+            for e in near(bench, split_case.at, 100)
+            if e["type"] == "MyCubeGrid" and e["id"] not in known
+        ],
+        30,
+        "split: the split-off grid appears",
+    )
+    parts = {grid: blocks(grid) for grid in (bar["grid"], new)}
+    split_case.check(
+        "the split-off part is in no unit when the stop begins",
+        state(bench, [new])[new]["unit"] == 0 and new not in rows(bench),
+        json.dumps(parts),
+    )
+    began = time.time()
+    stopped = bench.cluster.stop(grace=240)
+    took = time.time() - began
+    bench.check(
+        "the second stop is clean, long before its 240 s limit",
+        stopped and took < 120,
+        f"graceful stop in {took:.0f} s",
+    )
+    bench.cluster.start()
+    bench.cluster.wait_ready(serving=True)
+    bench.cluster.handover_config({"unit.lifecycleMs": CONFIG["unit.lifecycleMs"]})
+    lifecycle = bench.cluster.get("/registry/status").get("lifecycle") or {}
+    bench.check(
+        "the start after the second stop is Warm",
+        lifecycle.get("Startup") == 0,
+        f"Startup {lifecycle.get('Startup')}",
+    )
+    grids = (bar["grid"], new, top)
+    try:
+        wait_until(
+            lambda: all(present(bench, grid) for grid in grids) or None,
+            180,
+            "the grids are back",
+        )
+    except ClusterError:
+        pass
+    where = {grid: present(bench, grid) for grid in grids}
+    after = {grid: blocks(grid) for grid in parts}
+    split_case.check(
+        "after the restart both parts are there, once each",
+        len(where[bar["grid"]]) == 1 and len(where[new]) == 1,
+        json.dumps(where),
+    )
+    split_case.check(
+        "with the blocks they had", after == parts, json.dumps([parts, after])
+    )
+    split_case.check("the split-off part has a unit", new in rows(bench))
+    park_case.check(
+        "the top is still there after the restart, the root is not",
+        len(where[top]) == 1 and not present(bench, root),
+        json.dumps(where),
+    )
+
+
 def main() -> int:
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-unit-final")
     results = bench_module.HOST.results / label
@@ -351,6 +526,7 @@ def main() -> int:
 
     def scenario(bench):
         run(bench)
+        run_unplaced(bench)
 
     scenario.regular_nodes = 2
     outcome = bench_module.run_scenario(
