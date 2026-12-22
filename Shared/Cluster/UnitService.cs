@@ -427,7 +427,13 @@ internal static class UnitService
         // when the game thread runs the reconcile, not when it is queued. A flip target queued one as the shadow, its
         // end marker started the unit before the game thread got to it, and the stale "shadow" closed the grids it
         // had just started: the unit pass reported the ship ended at its new epoch and the Registry ended it.
-        GhostGrids.Post(UnitNodeState.ReconcileLater(unit, StateOf, GhostGrids.ReconcileUnit));
+        Action reconcile = UnitNodeState.ReconcileLater(unit, StateOf, GhostGrids.ReconcileUnit);
+        // Tests (SE-2965): the game thread gets the reconcile late, after a unit pass that ended the unit meanwhile.
+        int delay = System.Threading.Volatile.Read(ref UnitFaults.ReconcileDelayMs);
+        if (delay > 0)
+            System.Threading.Tasks.Task.Delay(delay).ContinueWith(_ => GhostGrids.Post(reconcile));
+        else
+            GhostGrids.Post(reconcile);
     }
 
     internal static object Status()
