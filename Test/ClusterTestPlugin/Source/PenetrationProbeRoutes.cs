@@ -249,6 +249,8 @@ internal static class PenetrationProbeRoutes
                         Enabled = true,
                         Radius = zoneRadius,
                         Shape = MySafeZoneShape.Sphere,
+                        // Building stays allowed, or the check ends before it builds the hull
+                        AllowedActions = VRage.Game.ObjectBuilders.Components.MySafeZoneAction.All,
                         PersistentFlags = VRage.ObjectBuilders.MyPersistentEntityFlags2.InScene,
                         PositionAndOrientation = new MyPositionAndOrientation(
                             MatrixD.CreateTranslation(grid.PositionComp.WorldAABB.Center)
