@@ -155,10 +155,12 @@ internal sealed class UnitNodeState
         return true;
     }
 
-    /// <summary>OnProbe: the answer binds this node. Not started is a promise never to start at that grant.</summary>
+    /// <summary>OnProbe: the answer binds this node. Not started is a promise never to start at that grant. An owner
+    /// that started at the grant and has parked since still answers started (SE-2969): a refused offer thaws it at that
+    /// epoch.</summary>
     public (long Grant, bool Started, bool Shadow) OnProbe(long grant)
     {
-        bool started = Role == Sim && Epoch == grant;
+        bool started = (Role == Sim || Role == Parked) && Epoch == grant;
         bool shadow = Role == Shadow && Epoch == grant;
         if (!started)
             Refused = Math.Max(Refused, grant);
