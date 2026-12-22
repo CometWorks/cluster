@@ -366,14 +366,20 @@ internal sealed partial class DirectGateway
             LoadingSilenceLimit
         );
 
-    /// <summary>SE-3010: the voluntary placement moves that wait for a loading client aboard: a grant (to a nearer
-    /// player's node, a spread, a pin or a summons) and an unload. A retiring owner's unit still leaves it: the drain
-    /// has a deadline, and the node would close with the unit.</summary>
+    /// <summary>SE-3010: the placement moves that wait for a loading client aboard: a grant (to a nearer player's
+    /// node, a spread, a pin or a summons, a drain's receiver) and an unload. A retiring owner's unit waits too, until
+    /// the drain's patience for its units is over (<paramref name="drainOverdue"/>): from then on the node may close
+    /// with the unit, so it leaves.</summary>
     internal static bool LoadingKeeps(
         UnitDecision decision,
-        bool ownerRetiring,
+        bool drainOverdue,
         bool loadingAboard
-    ) => loadingAboard && !ownerRetiring && decision.Move is UnitMove.Grant or UnitMove.Unload;
+    ) => loadingAboard && !drainOverdue && decision.Move is UnitMove.Grant or UnitMove.Unload;
+
+    /// <summary>SE-3010: a retiring node has held units or bodies for longer than the drain waits for them
+    /// (<see cref="UnitDrainPatience"/>, counted by <see cref="ScaleInPass"/>).</summary>
+    internal static bool DrainOverdue(bool retiring, TimeSpan? holdingFor, TimeSpan patience) =>
+        retiring && holdingFor > patience;
 
     /// <summary>
     /// SE-2943: moves the body alone of <paramref name="client"/> from <paramref name="source"/> to

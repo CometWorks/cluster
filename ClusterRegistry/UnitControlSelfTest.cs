@@ -437,7 +437,18 @@ internal static partial class SelfTest
                 && !DirectGateway.LoadingHolds(false, false, TimeSpan.Zero, bound),
             "a client holds its unit while connected and loading, for the loading silence limit at most"
         );
-        // Placement: a grant or an unload waits for a loading client aboard, but not on a retiring node.
+        // Placement: a grant or an unload waits for a loading client aboard; on a retiring node until the drain's
+        // patience for its units is over.
+        TimeSpan patience = TimeSpan.FromMinutes(5);
+        UnitControlAssert(
+            !DirectGateway.DrainOverdue(false, null, patience)
+                && !DirectGateway.DrainOverdue(false, TimeSpan.FromMinutes(6), patience)
+                && !DirectGateway.DrainOverdue(true, null, patience)
+                && !DirectGateway.DrainOverdue(true, TimeSpan.FromSeconds(299), patience)
+                && !DirectGateway.DrainOverdue(true, patience, patience)
+                && DirectGateway.DrainOverdue(true, TimeSpan.FromSeconds(301), patience),
+            "a drain is overdue once the retiring node held units for longer than the patience"
+        );
         var grant = new DirectGateway.UnitDecision(DirectGateway.UnitMove.Grant, "us-a");
         var unload = new DirectGateway.UnitDecision(DirectGateway.UnitMove.Unload);
         UnitControlAssert(
@@ -456,7 +467,7 @@ internal static partial class SelfTest
                     false,
                     true
                 ),
-            "placement keeps a unit for a loading client aboard, except on a retiring node"
+            "placement keeps a unit for a loading client aboard, except once a drain is overdue"
         );
 
         // The groups: a dead player, a body on its way and a carrier in a flip take no part.
