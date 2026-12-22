@@ -218,6 +218,15 @@ the simulated grid, and the simulated grid closed at T for a new ghost. A burst 
 - **Shadow to sim.** The shadow's entity goes back into the Havok world at the final state's pose and velocities and
   into the update lists. Its scripts are compiled and made again from their storage, as a build does, and resting
   grids are kept asleep as for a build (`unit.keepAsleep`).
+- **Another owner (SE-3007).** A node that only shows a unit learns of its flip from the view of nearby grids, which
+  names the new owner. With `ghost.keepOnOwnerChange` on (the default) the ghost keeps its entity and follows the new
+  owner's feed at once (`GhostViewPlanner.OnView`); before, it was dropped and discovered again, and a client saw the
+  grid gone for seconds. The node then fetches the new owner's snapshot and compares (`GhostGrids.Recheck`). A full
+  ghost takes the differences the shadow appliers cover in place. A shell stays when the same cells hold the same
+  block types at the same integrity and build level; settings and colors are not compared. Any other difference, a
+  ghost with no remembered builder (after a hit on it) or a failed applier builds the ghost again from that snapshot.
+  While the new owner can't give a snapshot yet the ghost stays as it is and the fetch is retried every 3 s. `kept` in
+  `GET /cluster/ghosts` counts `ownerChanges` (entity kept) and `rebuiltOwnerChanges`.
 - **Detail.** A ghost of a unit keeps the source's ids when a detail switch builds it again. A switch from the full grid
   to the shell is held back while a player on the node is within sync range of the ghost.
 
@@ -308,7 +317,7 @@ Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record 
    `ghost.maxExtrapolationMs` is held where it ends. A ghost at rest is placed once and left alone.
 6. **Detail.** With `detail=auto` (the default) the viewer builds the shell, and the full grid once an online player on
    this node comes within `ghost.weaponRangeMeters` (10 % hysteresis going back). The switch rebuilds the ghost from a
-   new snapshot without a gap. The switch back to the shell waits while a player is within sync range (SE-2916).
+   new snapshot without a gap on the node. A client in sync range still sees a removal and a new grid (SE-3007). The switch back to the shell waits while a player is within sync range (SE-2916).
 
 The ghost routes travel the peer channel `N12` (`ClusterNet.ChannelOf`), on the same node control endpoints
 cross-node IGC uses.
@@ -1018,6 +1027,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `ghost.childrenEvery` | 6 | a moving ghost's blocks that keep their own world matrix are moved every Nth pose move (each move when it comes to rest) |
 | `ghost.weaponRangeMeters` | 2000 | `auto` detail builds the full grid within this range of a player |
 | `ghost.keepEntity` | true | a unit's grid keeps its entity through ghost, shadow, sim and stop, and a full ghost within a player's sync range stays full (see "Keeping the entity") |
+| `ghost.keepOnOwnerChange` | true | a discovered ghost keeps its entity when another node becomes the grid's owner (see "Keeping the entity"); needs `ghost.keepEntity` |
 | `ghost.testDelayMs`, `ghost.testJitterMs` | 0 | tests: hold each received feed batch back this long, normally distributed |
 | `ghost.testViewerAt` | (empty) | tests: `x,y,z` counts as a player at that point on every node, for the detail switches |
 | `ghost.sampleGrid` | 0 | tests: record the true (source) and ghost (viewer) position of this source grid every frame |
@@ -1071,7 +1081,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | --- | --- | --- |
 | `POST /cluster/ghost-watch?source=node&grid=id[&detail=auto\|full\|shell]` | viewer, operator | ghost a grid of another node: `{grid, ghost, detail, blocks, snapshotBytes}` |
 | `DELETE /cluster/ghost-watch[?grid=id]` | viewer, operator | drop one ghost, or all of them |
-| `GET /cluster/ghosts[?reset=true][&samples=true]` | both | the ghosts, the subscribers, the shadow streams and shadows (`shadow`: `captureUs` and `encodeUs` of the owner, `bytesOut`/`bytesIn`, `applyUs`, `patched`, `rebuilt` with `rebuildCauses`, `unitSaves`), and counters since the last reset: `receiverUs`, `sourceUs` (game-thread time of each side), feed bytes, posts and records in and out, snapshot bytes, placements, rebuilds, and `kept` (SE-2916: `stops`, `upgrades` and `starts` that kept the entity, `heldShells`, `rebuiltStarts` by cause); `samples` adds `ghostSamples`/`truthSamples` of `ghost.sampleGrid` |
+| `GET /cluster/ghosts[?reset=true][&samples=true]` | both | the ghosts, the subscribers, the shadow streams and shadows (`shadow`: `captureUs` and `encodeUs` of the owner, `bytesOut`/`bytesIn`, `applyUs`, `patched`, `rebuilt` with `rebuildCauses`, `unitSaves`), and counters since the last reset: `receiverUs`, `sourceUs` (game-thread time of each side), feed bytes, posts and records in and out, snapshot bytes, placements, rebuilds, and `kept` (SE-2916: `stops`, `upgrades` and `starts` that kept the entity, `heldShells`, `rebuiltStarts` by cause; SE-3007: `ownerChanges`, `rebuiltOwnerChanges`); `samples` adds `ghostSamples`/`truthSamples` of `ghost.sampleGrid` |
 | `GET /cluster/ghost-snapshot?grid=&detail=` | source, peer | the grid's gzip'd builder |
 | `POST /cluster/ghost-subscribe?node=` | source, peer | body: comma-separated grid ids this node ghosts |
 | `POST /cluster/ghost-feed?source=` | viewer, peer | a batch of movement records |

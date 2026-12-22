@@ -44,6 +44,13 @@ internal static partial class GhostGrids
     /// <summary><c>ghost.keepEntity</c>: off, every switch builds the grid again (the behavior before SE-2916).</summary>
     private static bool KeepEntity => ClusterConfig.GetBool("ghost.keepEntity");
 
+    /// <summary><c>ghost.keepOnOwnerChange</c> (SE-3007): a discovered ghost keeps its entity when another node
+    /// becomes the grid's owner. Off, or with <c>ghost.keepEntity</c> off, the ghost is dropped and discovered again.</summary>
+    private static bool KeepOnOwnerChange =>
+        KeepEntity && ClusterConfig.GetBool("ghost.keepOnOwnerChange");
+
+    private static long m_keptOwnerChanges;
+    private static long m_rebuiltOwnerChanges;
     private static long m_keptStops;
     private static long m_keptUpgrades;
     private static long m_keptStarts;
@@ -65,6 +72,8 @@ internal static partial class GhostGrids
             upgrades = Interlocked.Read(ref m_keptUpgrades),
             starts = Interlocked.Read(ref m_keptStarts),
             heldShells = Interlocked.Read(ref m_heldShells),
+            ownerChanges = Interlocked.Read(ref m_keptOwnerChanges),
+            rebuiltOwnerChanges = Interlocked.Read(ref m_rebuiltOwnerChanges),
             rebuiltStarts = causes,
         };
         if (reset)
@@ -73,6 +82,8 @@ internal static partial class GhostGrids
             Interlocked.Exchange(ref m_keptUpgrades, 0);
             Interlocked.Exchange(ref m_keptStarts, 0);
             Interlocked.Exchange(ref m_heldShells, 0);
+            Interlocked.Exchange(ref m_keptOwnerChanges, 0);
+            Interlocked.Exchange(ref m_rebuiltOwnerChanges, 0);
         }
         return result;
     }

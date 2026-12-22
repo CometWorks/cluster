@@ -1540,10 +1540,16 @@ internal static partial class GhostGrids
         GridState next,
         bool headerChanged,
         List<(long Key, byte[] Bytes)> changed,
-        List<long> removed
+        List<long> removed,
+        bool plain = false
     )
     {
-        if (!Ghosts.TryGetValue(grid, out Ghost ghost) || ghost.Entity == null || ghost.Unit == 0)
+        // SE-3007: a plain ghost that kept the source's ids takes the same appliers after an owner change.
+        if (
+            !Ghosts.TryGetValue(grid, out Ghost ghost)
+            || ghost.Entity == null
+            || ghost.Unit == 0 && !plain
+        )
             return "no shadow";
         if (removed.Count > 0)
             return "block removed";

@@ -897,5 +897,66 @@ foreach (
     );
 }
 
+// SE-3007: a discovered ghost whose grid another node owns now keeps its entity; it was dropped and discovered again,
+// which a client saw as the grid gone for seconds.
+{
+    GhostViewPlanner.Step View(
+        string viewSource,
+        bool discovered = true,
+        long idleMs = 0,
+        bool keep = true,
+        bool alive = true
+    ) => GhostViewPlanner.OnView("a", viewSource, discovered, idleMs, 10000, keep, alive);
+    Check("owner change: the ghost stays", View("b") == GhostViewPlanner.Step.Repoint);
+    Check(
+        "owner change: also for the old owner's ghost no view named before",
+        View("b", discovered: false) == GhostViewPlanner.Step.Repoint
+    );
+    Check(
+        "owner change: dropped with the key off",
+        View("b", keep: false) == GhostViewPlanner.Step.Drop
+    );
+    Check(
+        "owner change: dropped when the entity is closing",
+        View("b", alive: false) == GhostViewPlanner.Step.Drop
+    );
+    Check("same owner: nothing changes", View("a") == GhostViewPlanner.Step.Keep);
+    Check(
+        "out of view: kept for the lease, then dropped",
+        View(null, idleMs: 9999) == GhostViewPlanner.Step.Keep
+            && View(null, idleMs: 10000) == GhostViewPlanner.Step.Drop
+    );
+    Check(
+        "out of view: a ghost no view named has no lease",
+        View(null, discovered: false, idleMs: 60000) == GhostViewPlanner.Step.Keep
+    );
+
+    GhostViewPlanner.ShellBlock Block(long key, string type = "armor", float integrity = 1) =>
+        new(key, type, integrity, 1);
+    var shown = new[] { Block(1), Block(2), Block(3, "thruster") }.ToDictionary(b => b.Key);
+    string Shell(params GhostViewPlanner.ShellBlock[] snapshot) =>
+        GhostViewPlanner.ShellCause(shown, snapshot);
+    Check(
+        "shell: the same blocks keep the entity",
+        Shell(Block(3, "thruster"), Block(1), Block(2)) == null
+    );
+    Check(
+        "shell: a block ground away before the change builds it again",
+        Shell(Block(1), Block(2)) == "block count"
+    );
+    Check(
+        "shell: a block somewhere else builds it again",
+        Shell(Block(1), Block(2), Block(4, "thruster")) == "block added"
+    );
+    Check(
+        "shell: another block in the same cell builds it again",
+        Shell(Block(1), Block(2), Block(3, "gyro")) == "block type"
+    );
+    Check(
+        "shell: damage builds it again",
+        Shell(Block(1), Block(2, integrity: 0.5f), Block(3, "thruster")) == "integrity"
+    );
+}
+
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");
 return failed == 0 ? 0 : 1;

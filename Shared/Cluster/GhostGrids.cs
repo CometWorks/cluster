@@ -68,6 +68,10 @@ internal static partial class GhostGrids
         public float MaxSpeed;
         public bool Placed;
         public bool Rebuilding;
+
+        /// <summary>SE-3007: the ghost kept its entity when its source changed, and what it shows was not compared
+        /// with the new source's snapshot yet.</summary>
+        public bool Recheck;
         public int Phase;
         public int Moves;
 
@@ -588,12 +592,15 @@ internal static partial class GhostGrids
             grid,
             auto,
             detail,
-            PartitionSaveFile.DeserializeEntities(Unzip(snapshot), 1)[0] as MyObjectBuilder_CubeGrid
-                ?? throw new InvalidDataException("The snapshot of " + grid + " holds no grid"),
+            ReadSnapshot(grid, snapshot),
             snapshot.Length,
             0,
             keepIds
         );
+
+    private static MyObjectBuilder_CubeGrid ReadSnapshot(long grid, byte[] snapshot) =>
+        PartitionSaveFile.DeserializeEntities(Unzip(snapshot), 1)[0] as MyObjectBuilder_CubeGrid
+        ?? throw new InvalidDataException("The snapshot of " + grid + " holds no grid");
 
     /// <summary>Game thread: build the ghost from <paramref name="builder"/> and replace the one it had, if any. A
     /// <paramref name="unit"/> other than 0 builds a shadow: the source's entity ids and names stay. So do they for
@@ -621,6 +628,7 @@ internal static partial class GhostGrids
         ghost.Source = source;
         ghost.Auto = auto;
         ghost.Rebuilding = false;
+        ghost.Recheck = false;
         MyCubeGrid old = ghost.Entity;
         bool keep = unit != 0 || keepIds || ghost.KeepIds;
         // SE-2916: a full ghost of a unit remembers what it shows, for its upgrade to a shadow in place.

@@ -69,6 +69,9 @@ public static class ClusterConfig
         // SE-2916: a unit's grid keeps its entity through ghost, shadow, sim and stop on a node (GhostGrids.Keep.cs), and a
         // full ghost a player is within sync range of is not switched to the shell. False builds it again at each switch.
         ["ghost.keepEntity"] = "true",
+        // SE-3007: a discovered ghost keeps its entity when another node becomes the grid's owner, and is built again
+        // only when the new owner's snapshot differs from what it shows. False drops and discovers it again.
+        ["ghost.keepOnOwnerChange"] = "true",
         ["ghost.testDelayMs"] = "0",
         ["ghost.testJitterMs"] = "0",
         ["ghost.sampleGrid"] = "0",
