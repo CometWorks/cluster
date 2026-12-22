@@ -139,7 +139,7 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `role` = `sim` | The unit's grids are simulated entities on the node (`GhostGrids.Materialize`, or SE-2916 `StartInPlace` from the shadow's entities); every other role closes them or, at T, turns them into ghosts that are not simulated (`ToGhosts`) |
 | `reg.owner` = `Offline`, `reg.unl` | `UnitRow.Offline` (`Owner` is `GatewayRegistry.OfflineOwner`), `Unload` (pending, 0 without) and `Unloads` |
 | `RegUnload`, `RegLoad` | `GatewayRegistry.UnloadUnit`, `LoadUnit` (`POST /registry/units/unload`, `/load`) |
-| `RegKeep` | `GatewayRegistry.KeepUnit`, taken by placement's `UnitMove.Keep`: a player within `unit.wakeMeters` of a unit whose idle unload is pending (`DirectGateway.DecideUnit`), a pin or a summons of it (`DecidePinned`), or its hold for a returning player (`PlaceUnit`, SE-2970). Self-test `unit-keep`. On the node, `GhostGrids.StopPreparing` ends the profiling for an unload the Registry no longer repeats |
+| `RegKeep` | `GatewayRegistry.KeepUnit`, taken by placement's `UnitMove.Keep`: a player within `unit.wakeMeters` of a unit whose idle unload is pending (`DirectGateway.DecideUnit`), a pin or a summons of it (`DecidePinned`), its hold for a returning player (`PlaceUnit`, SE-2970), or a connected player's body aboard (`DecideSessionAboard`, SE-3019: an idle unload, or a retiring node's unload while the client loads or the drain has no receiver). Self-tests `unit-keep`, `unload-session-aboard`. On the node, `GhostGrids.StopPreparing` ends the profiling for an unload the Registry no longer repeats |
 | `unload`, `refuse` messages | `UnitMessage` `unload` (repeated while pending) and `refuse`, with the unload's `Number` |
 | `offer` message | `UnitReport.Offer` (`UnitOffer`: the unload and the saved stamp), on every heartbeat while parked and saved |
 | `RegOnOffer` | `GatewayRegistry.OnOffer`, from `OnUnitReport` |
@@ -181,12 +181,14 @@ Where the code differs from the model:
 - `RegUnload` is placement's and has no fairness, like `RegWithdraw`. A grant drops a pending unload, so the owner
   never meets both; the model lets both exist and has the owner refuse to park in a flip. Placement grants a
   unit with a pending unload in one case (SE-2981): a retiring node's unit that a player, a pin or a summons of
-  another node wants. That is `RegGrant` with `reg.pend # 0`; the model has no retiring node and lets it happen at
-  any time.
+  another node wants, or that has a player of the retiring node near or a connected player aboard (SE-3019: to
+  the drain's receiver). That is `RegGrant` with `reg.pend # 0`; the model has no retiring node and lets it happen
+  at any time.
 - `RegKeep` has no fairness either. The model lets it withdraw any pending unload. Placement withdraws only the
   unload it asked for an idle unit, and only for a player within `unit.wakeMeters`, a pin or a summons, or the
   hold for a returning player whose body is aboard (SE-2970): the unload of a retiring node's unit and an
-  administrator's unload stay pending. The model has no pins, summonses or holds; they are reasons for placement's
+  administrator's unload stay pending. SE-3019 adds one more: with a connected player's body aboard, an idle
+  unload is withdrawn, and so is a retiring node's unload while that client loads or the drain has no receiver. The model has no pins, summonses or holds; they are reasons for placement's
   actions, which the model lets happen at any time. The node has no message for it. The Registry repeats
   `unload` in every heartbeat answer while it is pending, so an owner that still profiles the unit
   (`offline.observeSeconds`, between `OnUnload`'s request and its park) stops when the answer no longer names
