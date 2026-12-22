@@ -697,7 +697,15 @@ def t0266_hvk_01(bench) -> None:
     from scenarios_core import _move_unit
 
     _move_unit(bench, START_BEACON, "node-1")
-    answer = bench.cluster.node("node-1", f"/test-havok-release?entity={START_BEACON}", method="POST")
+    deadline = time.monotonic() + 60
+    while True:  # node-1 reports the unit as simulated a moment before the grid is in its scene
+        try:
+            answer = bench.cluster.node("node-1", f"/test-havok-release?entity={START_BEACON}", method="POST")
+            break
+        except ClusterError as error:
+            if "Unknown entity" not in str(error) or time.monotonic() > deadline:
+                raise
+            time.sleep(1)
     bench.record("havok-release", answer)
     bench.check("the route dropped the body's native references", (answer or {}).get("refsDropped", 0) >= 1,
                 json.dumps(answer)[:200])
@@ -743,7 +751,7 @@ def t0266_hvk_02(bench) -> None:
     # 2026-09-28 14:47). The fixture's Start Beacon is a plain grid.
     probe_grid = START_BEACON
     deadline = time.monotonic() + 60
-    while True:  # "Game ready" comes before node-1 has imported its partitions (a probe 0.2 s after it, 14:56)
+    while True:  # node-1 reports the unit as simulated a moment before the grid is in its scene
         try:
             release = node(f"/test-havok-release?entity={probe_grid}&close=0")
             break
