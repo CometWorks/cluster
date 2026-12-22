@@ -793,7 +793,8 @@ def p2_wa_04_back(bench) -> None:
         _unpin(bench, unit)
         taken = _try(api.take_remote_control, grid, block, timeout=5)
         renamed = _try(api.set_custom_name, grid, place, "renamed-in-flight")
-        time.sleep(1)
+        # The rename is a client request on its way: wait for node-1 to answer both, then read the station.
+        _poll(lambda: refused() - counted >= 2, 5, interval=0.2)
         held = status()
         roles = {n: bench.node_units(n).get(unit, {}).get("role") for n in nodes}
         dropped = refused() - counted
