@@ -12,10 +12,14 @@ namespace ClusterRegistry;
 /// - SE-2969: that unload is withdrawn while it is pending once a player is within <c>unit.wakeMeters</c> again, so the
 ///   unit stays loaded in front of a player who comes back; SE-2970: also once the unit is pinned or summoned, or
 ///   held for a returning player whose body is aboard;
-/// - SE-2981: the unload of a retiring node's unit stays pending, but a player, a pin or a summons of another node
-///   still gets the unit by a grant;
+/// - SE-2981: the unload of a retiring node's unit stays pending, but a player (SE-3019: of the retiring node too), a
+///   pin or a summons of another node still gets the unit by a grant;
 /// - SE-3010: no grant and no unload while a connected client aboard the unit is still loading the world; on a
 ///   retiring node until the drain's patience for its units is over (<see cref="LoadingKeeps"/>);
+/// - SE-3019: no unload while the living body of a connected player (a session admitted, loading or world-ready) is
+///   aboard, wherever the players' places put that player; a pending idle unload is withdrawn. On a retiring node
+///   such a unit is granted to the drain's receiver, which drops a pending unload, or that unload is withdrawn while
+///   the client still loads (<see cref="DecideSessionAboard"/>);
 /// - SE-2899: a fast player (on foot or riding, at <c>unit.fastMps</c> or more) counts for none of these until it slows
 ///   down.
 ///
@@ -229,18 +233,30 @@ internal sealed partial class DirectGateway
                 .Select(x => x.Value.Carrier),
         ];
         _unitLoadingNoted.IntersectWith(loadingAboard);
+        // SE-3019: the units with a connected player's living body aboard, by the players' rows. A node reports the
+        // place of such a player only once the client controls its body, seconds after it is world-ready.
+        HashSet<long> sessionAboard =
+        [
+            .. registry
+                .CharacterUnits()
+                .Where(x =>
+                    x.Value is { Carrier: not 0, Character: not 0, Dead: false }
+                    && _clients.ContainsKey(x.Key)
+                )
+                .Select(x => x.Value.Carrier),
+        ];
+        bool DrainIsOverdue(string node) =>
+            DrainOverdue(
+                retiring.Contains(node),
+                _retiringUnitsSince.TryGetValue(node, out DateTime since) ? now - since : null,
+                UnitDrainPatience
+            );
         bool LoadingKeepsUnit(UnitRow row, UnitDecision decision)
         {
             if (
                 !LoadingKeeps(
                     decision,
-                    DrainOverdue(
-                        retiring.Contains(row.Owner.Node),
-                        _retiringUnitsSince.TryGetValue(row.Owner.Node, out DateTime since)
-                            ? now - since
-                            : null,
-                        UnitDrainPatience
-                    ),
+                    DrainIsOverdue(row.Owner.Node),
                     loadingAboard.Contains(row.Unit)
                 )
             )
@@ -397,7 +413,9 @@ internal sealed partial class DirectGateway
                         spread,
                         DrainTo,
                         Load,
-                        aboard
+                        aboard,
+                        sessionAboard.Contains(row.Unit),
+                        loadingAboard.Contains(row.Unit) && !DrainIsOverdue(row.Owner.Node)
                     ) is
                     { } decision
                 )
@@ -587,7 +605,9 @@ internal sealed partial class DirectGateway
         UnitSpread? spread,
         Func<string, string?> drainTo,
         Func<UnitRow, string, string> load,
-        IReadOnlyDictionary<long, string> aboard
+        IReadOnlyDictionary<long, string> aboard,
+        bool sessionAboard = false,
+        bool loadingWaits = false
     )
     {
         TimeSpan? idleFor = _unitIdleSince.TryGetValue(row.Unit, out DateTime since)
@@ -649,6 +669,15 @@ internal sealed partial class DirectGateway
             )
                 decision = default;
         }
+        if (pinned == null && sessionAboard)
+            decision = DecideSessionAboard(
+                row,
+                decision,
+                retiring.Contains(row.Owner.Node),
+                retiring.Contains(row.Owner.Node) ? drainTo(row.Owner.Node) : null,
+                idleUnload,
+                loadingWaits
+            );
         // SE-2943: a retiring node is never a load or grant target. Its players move to its drain's receiver, so the unit
         // goes there instead; without a receiver it stays where it is (the pacer refused such a move and the unit
         // waited, offline or on its node, while its player was drained away).
@@ -714,6 +743,53 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>
+    /// SE-3019: placement's rule for a unit with the living body of a connected player aboard (a session admitted,
+    /// loading or world-ready), applied to <paramref name="decision"/>, the answer of <see cref="DecideUnit"/> and of
+    /// the hold for a returning player. The players' places do not show such a player until its client controls the
+    /// body, so a retiring node's ship was unloaded in the second its pilot became world-ready, and an unload ordered
+    /// before the join ran to its end under the pilot. The unit is in use:
+    ///
+    /// - it is never unloaded and never counted as idle, and its pending idle unload is withdrawn;
+    /// - on a retiring node it is granted to the drain's receiver, which drops a pending unload; while the client
+    ///   still loads and the drain's patience lasts (<paramref name="loadingWaits"/>, SE-3010), or with no receiver,
+    ///   it stays and the pending unload is withdrawn instead.
+    ///
+    /// A grant, a withdrawal or a keep already decided stands, and so does an administrator's unload of a unit on a
+    /// node that stays.
+    /// </summary>
+    internal static UnitDecision DecideSessionAboard(
+        UnitRow row,
+        UnitDecision decision,
+        bool ownerRetiring,
+        string? drainTo,
+        bool idleUnload,
+        bool loadingWaits
+    )
+    {
+        if (
+            row.Offline
+            || row.Grant != null
+            || decision.Move is not (UnitMove.None or UnitMove.Idle or UnitMove.Unload)
+        )
+            return decision;
+        UnitDecision keep =
+            row.Unload != 0 && (idleUnload || ownerRetiring)
+                ? new UnitDecision(UnitMove.Keep, null, "a connected player is aboard")
+                : default;
+        // SE-3010 holds and logs the unload or the idle time of a unit whose client loads; only a pending unload has
+        // to go here, as the owner would park the unit under that client.
+        if (loadingWaits)
+            return keep.Move == UnitMove.Keep ? keep : decision;
+        return ownerRetiring && drainTo != null && drainTo != row.Owner.Node
+            ? new UnitDecision(
+                UnitMove.Grant,
+                drainTo,
+                $"its node {row.Owner.Node} retires, a connected player is aboard; to the drain's receiver"
+            )
+            : keep;
+    }
+
+    /// <summary>
     /// Placement's rule for one unit, without side effects. <paramref name="idleFor"/> is how long the unit has had no
     /// player near (null: it had one at the last pass); the caller keeps that time from the <see cref="UnitMove.Idle"/>
     /// answers. <paramref name="idleUnload"/>: the row's pending unload is one placement asked for idleness.
@@ -757,9 +833,9 @@ internal sealed partial class DirectGateway
         // SE-2969: a player is back within wakeMeters while the owner still prepares the park (it profiles the unit
         // for offline.observeSeconds first): the unit would load again as soon as it went offline, so it stays
         // loaded. The unload was asked beyond 1.5 x wakeMeters, which keeps a player at the edge from flapping it.
-        // SE-2981: the unload of a retiring owner's unit is never withdrawn, but a player of another node within
-        // wakeMeters still gets the unit by a grant, which drops the unload (the rules below). The player would wait
-        // for the park, the offer and a load.
+        // SE-2981: the unload of a retiring owner's unit is not withdrawn here, but a player within wakeMeters still
+        // gets the unit by a grant, which drops the unload (the rules below). The player would wait for the park, the
+        // offer and a load. SE-3019: DecideSessionAboard withdraws it for a connected player aboard who can't move yet.
         if (row.Unload != 0 && !ownerRetiring)
             return
                 idleUnload
@@ -799,8 +875,10 @@ internal sealed partial class DirectGateway
             // SE-2943: a player of the retiring node itself moves to the drain's receiver (the hot spare of a rotation):
             // a body aboard goes with the unit, a body alone is sent there (DrainBodiesAlone). Waiting for that player
             // to leave first held the unit, and a pilot aboard it, until the drain's patience ran out.
+            // SE-3019: also with an unload pending, which the grant drops, as for a player of another node (SE-2981).
+            // The unload used to run to its end in front of that player, and the unit loaded again on the receiver.
             if (near.Node == row.Owner.Node)
-                return row.Unload == 0 && drainTo != null && drainTo != row.Owner.Node
+                return drainTo != null && drainTo != row.Owner.Node
                     ? new UnitDecision(
                         UnitMove.Grant,
                         drainTo,

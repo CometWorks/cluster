@@ -27,6 +27,14 @@ ends on the receiver too.
 station's node is SIGKILLed instead of recycled (``station_kill``). Checks: the station is not unloaded, it is back on
 a live node no later than the node's other units, both clients join again alive on it, and the forced reconnects
 (counted in the check's label) are at most two a client.
+
+``--player rejoin-loading`` and ``--player rejoin-early`` (SE-3019): the client logs off seated in the ship and joins
+again aboard it. ``rejoin-loading`` recycles the ship's node once the Gateway has bound the joining client to it and
+before the client is world-ready. ``rejoin-early`` recycles it first, waits for placement's unload of the ship ("its
+node retires") and then starts the client. On 0.3.148 the ship was unloaded with the connected player aboard: in the
+first case the node closed before the park ended and the client lost its link, in the second the ship parked under
+the player and loaded again on another node. Checks: the client becomes world-ready and is never force-reconnected,
+the ship never goes offline, it reaches another node by a grant with the player seated in it, and the node closes.
 """
 
 from __future__ import annotations
@@ -742,6 +750,140 @@ def scenario_offline(bench, player: str = "offline") -> None:
     )
 
 
+def scenario_rejoin(bench, player: str) -> None:
+    """SE-3019: the client rejoins aboard its ship while the ship's node retires (see the module's text)."""
+    api, unit = setup(bench)
+    if not api or not unit:
+        return
+    node = owner(bench, unit)
+    character = row(bench).get("Character")
+    bench.kill_client(CLIENT_ID)
+    _poll(lambda: not session(bench), 60)
+    time.sleep(8)  # the save at the logoff
+    bench.check(
+        f"rejoin: the ship stays loaded on {node} with the logged-off body aboard",
+        owner(bench, unit) == node and row(bench).get("Carrier") == unit,
+        json.dumps(row(bench))[:300],
+    )
+    unloads = rf"unit {unit} unloaded \(unload \d+\): its node {node} retires"
+    offline = rf"Unit {unit}: offline at epoch"
+
+    def recycle():
+        bench.record(
+            "recycle",
+            bench.cluster.nodes_stop(
+                "recycle", node, reason="SE-3019: a rotation under a rejoining player"
+            ),
+        )
+
+    if player == "rejoin-early":
+        recycle()
+        asked = _poll(
+            lambda: _try(bench.cluster.actualize_step) is not None
+            and _lines(bench, "gateway", unloads),
+            60,
+            1,
+        )
+        bench.check(
+            "rejoin: with nobody connected, the retiring node's ship is asked to unload",
+            bool(asked),
+        )
+        bench.launch_client(CLIENT_ID)
+    else:
+        bench.launch_client(CLIENT_ID)
+        bound = _poll(
+            lambda: (s := session(bench)).get("backend")
+            and not s.get("worldReady")
+            and s,
+            420,
+            0.5,
+        )
+        bench.check(
+            f"rejoin: the client is bound to {node} and still loads the world",
+            bool(bound) and node_at(bench, (bound or {}).get("backend")) == node,
+            json.dumps(bound or {})[:300],
+        )
+        recycle()
+    asked_at = time.time()
+
+    def settled():
+        _try(bench.cluster.actualize_step)
+        return (
+            session(bench).get("worldReady")
+            and owner(bench, unit) not in (None, node)
+            and row(bench).get("Node") == owner(bench, unit)
+        )
+
+    done = _poll(settled, 600, 1)
+    snapshot(bench, "settled", unit)
+    forced = _lines(bench, "gateway", FORCED)
+    grants = _lines(bench, "gateway", rf"unit {unit} granted to ")
+    bench.record(
+        "rejoin",
+        {
+            "seconds": round(time.time() - asked_at, 1),
+            "grants": grants,
+            "unloads": _lines(bench, "gateway", unloads),
+            "kept": _lines(bench, "gateway", rf"unit {unit} kept loaded"),
+            "waited": _lines(bench, "gateway", rf"unit {unit} stays on {node} while"),
+            "forced": forced,
+        },
+    )
+    bench.check(
+        "rejoin: the client is world-ready and its ship is on another node",
+        bool(done),
+        json.dumps({"session": session(bench), "owner": owner(bench, unit)})[:400],
+    )
+    bench.check(
+        "rejoin: the client was never force-reconnected",
+        not forced,
+        json.dumps(forced)[:400],
+    )
+    bench.check(
+        "rejoin: the ship never went offline",
+        not _lines(bench, "gateway", offline),
+        json.dumps(_lines(bench, "gateway", offline))[:400],
+    )
+    bench.check(
+        "rejoin: the ship left by a grant",
+        bool(grants),
+        json.dumps(grants)[:400],
+    )
+    if player == "rejoin-loading":
+        bench.check(
+            "rejoin: no unload was asked of the ship with its client connected",
+            not _lines(bench, "gateway", unloads),
+            json.dumps(_lines(bench, "gateway", unloads))[:400],
+        )
+    now = row(bench)
+    bench.check(
+        "rejoin: the same body is aboard the ship on its new node, alive",
+        now.get("Character") == character
+        and now.get("Carrier") == unit
+        and not now.get("Dead"),
+        json.dumps(now)[:300],
+    )
+    closed = _poll(
+        lambda: _try(bench.cluster.actualize_step) is not None
+        and state_of(bench, node) not in ("Active", "0", None)
+        and state_of(bench, node),
+        420,
+        1,
+    )
+    bench.check(
+        f"rejoin: {node} closed", bool(closed), f"state {state_of(bench, node)}"
+    )
+    _try(bench.attach_api, CLIENT_ID)
+    bench.check(
+        "rejoin: the client has its living character",
+        isinstance(_try(bench.wait_spawned, CLIENT_ID), dict)
+        and bench.living_character(CLIENT_ID) is not None,
+    )
+    bench.exercised(
+        route=f"{player} aboard on {node} -> recycle -> {owner(bench, unit)}"
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -750,7 +892,14 @@ def main() -> int:
     # offline (SE-2947): an offline player's body alone on the recycled node.
     parser.add_argument(
         "--player",
-        choices=("standing", "offline", "offline-gone", "offline-dead"),
+        choices=(
+            "standing",
+            "offline",
+            "offline-gone",
+            "offline-dead",
+            "rejoin-loading",
+            "rejoin-early",
+        ),
         default="standing",
     )
     args = parser.parse_args()
@@ -761,7 +910,9 @@ def main() -> int:
     results.mkdir(parents=True, exist_ok=True)
 
     def run(bench):
-        if args.player.startswith("offline"):
+        if args.player.startswith("rejoin"):
+            scenario_rejoin(bench, args.player)
+        elif args.player.startswith("offline"):
             scenario_offline(bench, args.player)
         else:
             scenario(bench, args.case)

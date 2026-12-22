@@ -610,7 +610,8 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   the unit is still simulated in front of the player. The Registry stops repeating the unload, so the owner stops
   profiling and the unit runs on. An owner that has parked the unit already offers it; the Registry refuses the
   offer and the owner thaws the unit from its parked state. Only the unload placement asked for an idle unit is
-  withdrawn: a retiring node's unit and an administrator's unload (`POST /registry/units/unload`) still leave.
+  withdrawn: a retiring node's unit and an administrator's unload (`POST /registry/units/unload`) still leave,
+  except with a connected player aboard (SE-3019, below).
   Between `unit.wakeMeters` and 1.5 times that, a pending unload goes on, so a player at the edge causes no flapping.
   Placement remembers which unloads it asked for in memory; after a Gateway restart a pending unload completes.
   Self-test `unit-keep`, rig `Test/unit_keep_scenario.py`.
@@ -618,11 +619,24 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   respawns at an idle station does not wait for the park and a load. This holds for a summons to the owner's own
   node too. A unit pinned or summoned to another node is kept first and granted there on a later pass.
   Rig: `Test/unit_respawn_scenario.py --cases idle`.
-- The unload of a retiring node's unit is never withdrawn: the unit has to leave that node. A player of another
-  node within `unit.wakeMeters`, or a pin or a summons to another node, still gets the unit by a grant, which drops
-  the pending unload (SE-2981), so a respawn at such a unit does not wait for the park, the offer and a load. A
-  unit nobody wants unloads as before, so the drain does not stall.
+- The unload of a retiring node's unit is not withdrawn for a player who is only near it: the unit has to leave
+  that node. A player within `unit.wakeMeters`, or a pin or a summons to another node, still gets the unit by a
+  grant, which drops the pending unload (SE-2981), so a respawn at such a unit does not wait for the park, the offer
+  and a load. For a player of the retiring node itself the grant goes to the drain's receiver (SE-3019). A unit
+  nobody wants unloads as before, so the drain does not stall.
   Rig: `Test/unit_respawn_scenario.py --cases retiring`.
+- A unit with the living body of a connected player aboard is in use, whatever the players' places say (SE-3019).
+  Connected means a session at the Gateway, loading or world-ready; the body's row names the unit as its carrier. A
+  node reports a player's place only once the client controls the body, seconds after it is world-ready, so a pilot
+  who rejoined aboard was near nothing for placement until then. Such a unit is not unloaded and does not count as
+  idle, and its pending idle unload is withdrawn. On a retiring node it is granted to the drain's receiver, pending
+  unload or not. While its client still loads (next rule) or the drain has no receiver, it stays, and a pending
+  unload is withdrawn instead, so the owner does not park it under the client. An administrator's unload on a node
+  that stays is left alone. Seen twice on a two-region test cluster: a ship was ordered to unload in the second its
+  pilot was world-ready on a retiring node, and the node closed with the session before the park ended; and an
+  unload ordered just before the pilot rejoined ran to its end 2.5 minutes after the join.
+  Self-test `unload-session-aboard`, rig `Test/rotation_aboard_scenario.py --player rejoin-loading` and
+  `--player rejoin-early`.
 - A unit with a player seated in it is granted like any other, and the player goes with it. One with only a
   logged-off player's body aboard unloads, the body with it.
 - A unit a player comes back to is held (SE-2943, `unit.joinHoldSeconds`): its row names the player's living body
@@ -676,8 +690,8 @@ Placement is paced (SE-2913). Each node has at most `unit.maxPendingMoves` grant
 per pass, the units nearest to a player first. Granting all 214 units around a player in one pass once starved both
 nodes with shadow streams and flips; the old node missed its lease and the world froze for the player. No unit goes to
 a retiring node. A retiring node's unit goes to the node of a player within `unit.wakeMeters` and unloads otherwise;
-one near a player of the retiring node itself goes to the node's drain receiver (see "Drains"), with the player in
-it. The node closes once its units are gone, or after 5 minutes; units left on it then count as lost and the
+one near a player of the retiring node itself, or with a connected player aboard (SE-3019), goes to the node's drain
+receiver (see "Drains"), with the player in it, also when its unload is already pending. The node closes once its units are gone, or after 5 minutes; units left on it then count as lost and the
 Registry reassigns them. It also waits for the bodies on it, the body moves off it, and the sessions on it of clients
 whose bodies live (`RetiringNodeHolds`, self-test `retiring-session-holds`).
 
@@ -955,7 +969,8 @@ as a new grid.
 
 Rotation and scale-in drain a node to its drain receiver: the rotation's hot spare, or the node that replaces it, or
 else the served node of the same region with the fewest units. A unit with a player of the retiring node aboard or
-near is granted there, and the player flips with it. A body alone (a character row with no carrier) has no unit to
+near is granted there, and the player flips with it. The grant drops an unload ordered before the player was back
+(SE-3019); an owner that has already parked the unit gets its offer refused, thaws it and then takes the grant. A body alone (a character row with no carrier) has no unit to
 ride, so the Gateway sends it: the node releases the body (`character-send`), the receiver builds it, the session
 moves, and the source drops its copy. At most 4 sends run at once, and a client is retried after 10 s at the earliest.
 A send that fails before the body arrives keeps the body on the source (`character-keep`); a source that hears nothing
