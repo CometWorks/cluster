@@ -67,6 +67,20 @@ internal static partial class GhostGrids
         (long Attacker, long Ms)
     > BlastAttackers = new();
 
+    /// <summary>Game thread: explosion center -> what a ray that reaches the center of a relayed explosion starts
+    /// with, when the sender had a block there (<see cref="CoreOf"/>).</summary>
+    private static readonly Dictionary<
+        Vector3D,
+        (MyGridExplosion.MyRaycastDamageInfo Start, long Ms)
+    > BlastCores = new();
+
+    /// <summary>Game thread: the damage feed's messages that wait until the relayed explosions added before them
+    /// did their damage: their rays have to find the ghosts' blocks as the sender's rays found the real ones.</summary>
+    private static readonly List<(string Source, DamageMessage Message)> HeldDamage = new();
+
+    /// <summary>The frame after which every relayed explosion added so far has done its damage.</summary>
+    private static long m_blastsDone;
+
     /// <summary>Game thread: a relayed explosion is being added, which is not relayed again.</summary>
     private static bool m_applyingRelayed;
     private static long m_explosionsSent;
@@ -97,6 +111,16 @@ internal static partial class GhostGrids
             foreach ((Vector3D center, (long _, long ms)) in BlastAttackers)
                 if (Environment.TickCount64 - ms > 10_000)
                     BlastAttackers.TryRemove(center, out _);
+        if (BlastCores.Count > 0 && m_frame % 600 == 0)
+            foreach (Vector3D center in BlastCores.Keys.ToArray())
+                if (Environment.TickCount64 - BlastCores[center].Ms > 10_000)
+                    BlastCores.Remove(center);
+        if (HeldDamage.Count > 0 && m_frame > m_blastsDone)
+        {
+            foreach ((string source, DamageMessage message) in HeldDamage)
+                Show(source, message);
+            HeldDamage.Clear();
+        }
         if (Outgoing.Count == 0)
             return;
         foreach ((string node, Outbox box) in Outgoing)
@@ -255,11 +279,32 @@ internal static partial class GhostGrids
                         Hit = info.HitEntity?.EntityId ?? 0,
                         Excluded = info.ExcludedEntity?.EntityId ?? 0,
                         Attacker = attacker,
+                        Core = CoreOf(ref info),
                         Anchor = anchor is { MarkedForClose: false } ? AnchorOf(anchor) : null,
                     }
                 );
             Interlocked.Increment(ref m_explosionsSent);
         }
+    }
+
+    /// <summary>What a ray that reaches the center starts with on this node, as [damage, distance]; null when the
+    /// center is in the open. A warhead explodes while it is still in its grid: the game's ray from another grid ends
+    /// in the warhead's block, and from there (MyGridExplosion.CastDDA) the damage falls off from the center of
+    /// that cell. In the open it falls off only from where the ray left the damaged grid, which is far more damage
+    /// (a wall 15 m from a large warhead lost 39 blocks next to the warhead and 72 without it). A node that has no
+    /// body at the center, or no ghost of the warhead any more, needs to be told. Other exploding blocks (a gas
+    /// tank, ammunition) are out of their grid by the time their explosion does its damage.</summary>
+    private static float[] CoreOf(ref MyExplosionInfo info)
+    {
+        if (info.HitEntity is not MyWarhead { MarkedForClose: false, CubeGrid: { } grid })
+            return null;
+        // Warheads next to each other explode as one, around the middle of them.
+        Vector3D center = info.ExplosionSphere.Center;
+        Vector3I cell = grid.WorldToGridInteger(center);
+        if (grid.GetCubeBlock(cell)?.FatBlock is not MyWarhead)
+            return null;
+        Vector3D cellCenter = Vector3D.Transform(cell * grid.GridSize, grid.WorldMatrix);
+        return new[] { info.Damage, (float)(cellCenter - center).Length() };
     }
 
     /// <summary>The damage pass of an explosion (MyExplosion.ApplyVolumetricDamageToGrid prefix): the identity told
@@ -271,20 +316,22 @@ internal static partial class GhostGrids
     /// leaves the block's grid. The game asks Havok what is in between: another grid takes its share of the damage
     /// block by block. A ghost has no body there, so without this what stands behind another node's hull takes
     /// the open blast. When a ghost's block is the first thing on the ray, the walk goes on through the ghost as it
-    /// would through the grid it pictures. False leaves the ray to the game.</summary>
+    /// would through the grid it pictures. A ray with nothing on it, of an explosion that had a block at its
+    /// center on the sender's node, starts as it did there (<see cref="CoreOf"/>). False leaves the ray to the
+    /// game.</summary>
     internal static bool BlastShield(
         MyGridExplosion explosion,
         Vector3D from,
         ref MyGridExplosion.MyRaycastDamageInfo result
     )
     {
-        if (!Any || !m_ghostShield)
+        if (!m_ghostShield || (!Any && BlastCores.Count == 0))
             return false;
         Vector3D center = explosion.m_explosion.Center;
         LineD line = new LineD(from, center);
         MySlimBlock first = null;
         double nearest = double.MaxValue;
-        foreach (Ghost ghost in ByEntity.Values)
+        foreach (Ghost ghost in Any ? ByEntity.Values : Array.Empty<Ghost>())
         {
             if (
                 ghost.Entity is not { MarkedForClose: false } grid
@@ -300,7 +347,18 @@ internal static partial class GhostGrids
             first = block;
         }
         if (first == null)
-            return false;
+        {
+            if (
+                !BlastCores.TryGetValue(
+                    center,
+                    out (MyGridExplosion.MyRaycastDamageInfo Start, long Ms) core
+                )
+                || MyPhysics.CastRay(from, center, 29) != null
+            )
+                return false;
+            result = core.Start;
+            return true;
+        }
         // Something with a body before the ghost: the game's ray takes that first and comes back here behind it.
         if (
             MyPhysics.CastRay(from, center, 29) is { } hit
@@ -431,27 +489,26 @@ internal static partial class GhostGrids
             Interlocked.Increment(ref m_missileEndsApplied);
         }
         foreach (DamageMessage damage in batch.Damage ?? Array.Empty<DamageMessage>())
-        {
-            string reason;
-            try
-            {
-                reason = ShowDamage(batch.Source, damage);
-            }
-            catch (Exception exception)
-            {
-                reason = "failed here: " + exception.Message;
-            }
-            if (reason != null && Interlocked.Increment(ref m_damageRefused) % 100 == 1)
-                Log(
-                    "damage of grid "
-                        + damage.Grid
-                        + " from "
-                        + batch.Source
-                        + " not shown: "
-                        + reason
-                );
-        }
+            if (m_frame > m_blastsDone)
+                Show(batch.Source, damage);
+            else
+                HeldDamage.Add((batch.Source, damage));
         return applied;
+    }
+
+    private static void Show(string source, DamageMessage damage)
+    {
+        string reason;
+        try
+        {
+            reason = ShowDamage(source, damage);
+        }
+        catch (Exception exception)
+        {
+            reason = "failed here: " + exception.Message;
+        }
+        if (reason != null && Interlocked.Increment(ref m_damageRefused) % 100 == 1)
+            Log("damage of grid " + damage.Grid + " from " + source + " not shown: " + reason);
     }
 
     /// <summary>The transform from where the sender had the anchor grid to where this node has it now. A grid
@@ -546,6 +603,22 @@ internal static partial class GhostGrids
         };
         if (message.Attacker != 0)
             BlastAttackers[center] = (message.Attacker, Environment.TickCount64);
+        if (
+            message.Core is { Length: 2 } core
+            && core[0] >= 0
+            && core[0] <= message.Damage
+            && core[1] >= 0
+            && core[1] <= message.Radius
+        )
+            BlastCores[center] = (
+                new MyGridExplosion.MyRaycastDamageInfo(core[0], core[1]),
+                Environment.TickCount64
+            );
+        // The game takes the delay in 16 ms steps, from the frame after this one.
+        m_blastsDone = Math.Max(
+            m_blastsDone,
+            m_frame + Math.Clamp(message.RemoveDelayMs, 0, 1000) / 16 + 3
+        );
         m_applyingRelayed = true;
         try
         {
@@ -577,6 +650,11 @@ internal static partial class GhostGrids
         );
         return null;
     }
+
+    /// <summary>True for a ghost grid or a block of one while <c>ghost.inertBlocks</c> is on: it does not explode,
+    /// takes no damage as an entity and is not removed as destroyed on this node, whatever explodes here.</summary>
+    internal static bool Inert(MyEntity entity) =>
+        IsGhost(entity) && ClusterConfig.GetBool("ghost.inertBlocks");
 
     private static MyEntity Here(long id, bool ghosts) =>
         id != 0
@@ -689,6 +767,10 @@ internal static partial class GhostGrids
 
         /// <summary>The identity the damage counts for, 0 when unknown.</summary>
         public long Attacker { get; set; }
+
+        /// <summary>[damage, distance] a ray starts with that reaches the center, where the sender has the
+        /// exploding block; null when the center is in the open.</summary>
+        public float[] Core { get; set; }
 
         /// <summary>The grid the explosion is placed relative to: the receiver's grid inside the blast, else the
         /// grid that was hit.</summary>

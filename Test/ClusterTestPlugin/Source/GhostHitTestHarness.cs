@@ -94,11 +94,16 @@ internal static class GhostHitTestHarness
                         radius = explosion.ExplosionSphere.Radius,
                         damage = explosion.Damage,
                         flags = explosion.ExplosionFlags.ToString(),
+                        // The effect of a destroyed block (MySlimBlock.OnDestroyVisual): no damage, the block's
+                        // grid as owner and hit entity. The game adds it without sync, so it is never relayed.
+                        blockEffect = explosion.Damage == 0
+                            && explosion.OwnerEntity is MyCubeGrid
+                            && explosion.HitEntity == explosion.OwnerEntity,
                     }
                 );
         };
         typeof(MyExplosions).GetEvent("OnExplosion")!.AddEventHandler(null, seen);
-        // GET /ghost-hit-test-explosions[?reset=true] -> {explosions: [{at, radius, damage, flags}]}
+        // GET /ghost-hit-test-explosions[?reset=true] -> {explosions: [{at, radius, damage, flags, blockEffect}]}
         TestRoutes.Add(
             "GET",
             "/ghost-hit-test-explosions",
@@ -162,7 +167,7 @@ internal static class GhostHitTestHarness
         );
         // POST /ghost-hit-test-gun?x=&y=&z=&owner=&kind=fixed|turret|rocket|reload|artillery|assault|railgun|
         // smallrailgun|torpedo|warhead -> {grid}: the missile kinds are one fixed weapon firing along world -Z; the
-        // warhead is one large warhead on an armor block, which /ghost-hit-test-shoot detonates.
+        // warhead is one armed large warhead on an armor block, which /ghost-hit-test-shoot detonates.
         TestRoutes.Add(
             "POST",
             "/ghost-hit-test-gun",
@@ -385,7 +390,10 @@ internal static class GhostHitTestHarness
     private static object Warhead(Vector3D at, long owner)
     {
         MyObjectBuilder_CubeGrid builder = Grid(at, MyCubeSize.Large, "ghost-hit-warhead");
-        builder.CubeBlocks.Add(Block<MyObjectBuilder_Warhead>("LargeWarhead", 0, 0, 0, owner));
+        // Armed, as a warhead someone means to use: only an armed one answers a blast with its own explosion.
+        var warhead = Block<MyObjectBuilder_Warhead>("LargeWarhead", 0, 0, 0, owner);
+        warhead.IsArmed = true;
+        builder.CubeBlocks.Add(warhead);
         builder.CubeBlocks.Add(
             Block<MyObjectBuilder_CubeBlock>("LargeBlockArmorBlock", 0, -1, 0, owner)
         );

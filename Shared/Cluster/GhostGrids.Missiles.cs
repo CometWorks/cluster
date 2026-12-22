@@ -150,7 +150,22 @@ internal static partial class GhostGrids
         long id = missile.EntityId;
         Flying.Remove(id);
         if (!Leaving.Remove(id) && Flights.Remove(id, out Flight flight))
+        {
+            // Where the real missile ended, to compare with where a client's copy was last seen.
+            RememberMissile(
+                new
+                {
+                    id,
+                    ended = true,
+                    flownMeters = Math.Round(
+                        Vector3D.Distance(missile.PositionComp.GetPosition(), missile.m_origin)
+                    ),
+                    exploded = missile.m_shouldExplode,
+                    healthPool = missile.m_healthPool,
+                }
+            );
             ReportEnd(id, flight);
+        }
     }
 
     private static void ReportEnd(long id, Flight flight)
