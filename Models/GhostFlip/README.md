@@ -334,6 +334,8 @@ merge), else to a new unit named after its lowest grid.
 | `wrote` | `UnitSave.Node` and `UnitSave.Epoch` of the unit's newest save |
 | `EndBlocked`, `EndRefused`, the `EndGuard` switch | The end guard in `UnitOwnership.RegroupUnits`: an end with no `from` naming the unit, while the newest save is another node's or an older epoch's, refuses the request (409) and takes the unit offline from that save (`OfflineFromSave`); a later load resumes it |
 | `Drop` | A defect, bounded by `MaxDrops`: the node loses a unit's grids without a close before its first save of it (dd0ecf0c's stale reconcile role, `UnitNodeState.ReconcileLater`) |
+| `queued`, `QueueReconcile` | `UnitService.Reconcile`, after every heartbeat answer: `UnitNodeState.ReconcileLater` posted to the game thread for each unit the node has a state of |
+| `RunReconcile` and the `ReconcileGuard` switch | `GhostGrids.ReconcileUnit` for a node that doesn't own the unit: `UnitService.StateOf` answers ghost for a unit the node forgot (`UnitService.Forget`, from `GhostGrids.ApplyRegroup`), and `UnitNodeState.ClosesGrids(role, unit, countedIn)` closes the live root grid only while `UnitService.UnitOf` counts it in that unit or in none |
 | `Grant`, `Flip`, `GiveBack`, `Crash`, `Restart`, `RegReassign` | `GhostFlip.tla` has them in full |
 
 ### Properties
@@ -351,8 +353,11 @@ merge), else to a new unit named after its lowest grid.
 ### Runs
 
 Constants in the order nodes, grids, ops (build, link, unlink, land, lift, depart), closes, crashes, flips, drops;
-`RestGroups`, `Hysteresis` and `EndGuard` on unless named. On msi (Linux, 20 cores) on 2026-12-20 with 4 workers
-and a 4 GB heap (`UnitsValidated` 3 workers), after the end guard was added (SE-2943).
+`RestGroups`, `Hysteresis`, `EndGuard` and `ReconcileGuard` on and no reconcile queued (`MaxReconciles = 0`) unless
+named. On msi (Linux, 20 cores) on 2026-12-20 with 4 workers and a 4 GB heap (`UnitsValidated` 3 workers), after the
+end guard was added (SE-2943). The two reconcile runs (SE-2965) are from sdx0 (Linux, 8 vCPUs) on 2026-12-22 with 8
+workers and an 8 GB heap; with `MaxReconciles = 0` the queue stays empty, so the other runs explore the states they
+did before.
 
 | Configuration | Constants | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
@@ -362,6 +367,8 @@ and a 4 GB heap (`UnitsValidated` 3 workers), after the end guard was added (SE-
 | `UnitsResumeClosed` | same; `HeldGuard = FALSE` | U4 violated | 831, 424 | 1 s |
 | `UnitsEndUnheld` | same; `HoldToEnd = FALSE`, `EndGuard = FALSE` (the guard alone also refuses that end) | U3 violated | 2,968, 1,363 | 1 s |
 | `UnitsEndUnsaved` | as `UnitsValidated`; `EndGuard = FALSE` | U3 violated | 7,246, 2,954 | 2 s |
+| `UnitsReconcile` | 2, 3, 2, 1, 1, 1, 0; `MaxReconciles = 1` | U1 to U7 hold | 18,174,951, 4,360,352 | 235 s |
+| `UnitsStaleReconcile` | same; `ReconcileGuard = FALSE` | U3 violated | 86,289, 28,607 | 2 s |
 | `UnitsRestIgnored` | 2, 3, 2, 1, 1, 1, 0; `RestGroups = FALSE` | U6 violated | 280, 159 | 1 s |
 | `UnitsNoHysteresis` | same; `Hysteresis = FALSE` | U7 violated | 2,858, 1,296 | 1 s |
 | `UnitsValidatedThreeNodes` (manual) | 3, 3, 2, 1, 2, 2, 0 | U1 to U7 hold | THREE | |
@@ -393,3 +400,11 @@ and a 4 GB heap (`UnitsValidated` 3 workers), after the end guard was added (SE-
    unit's newest save is another node's or an older epoch's, and takes the unit offline from that save
    (`EndGuard`). A grid really closed in that window (after the flip or load, before the new owner's first save)
    comes back with the unit, as after a crash, so `NoResurrect` allows it.
+6. **A late reconcile closes a docked ship (U3, `UnitsStaleReconcile`, SE-2965).** Every heartbeat answer queues a
+   reconcile per unit, and the game thread reads the node's role when it runs it. A ship docks to a station and the
+   unit pass merges the two: the ship's unit ends and the node forgets it. A reconcile queued for the ship's unit
+   before that runs next. No state reads as a ghost, the grid with the unit's id is still simulated here, so the
+   node closed it as "owned elsewhere", and the station unit's next save no longer held the ship. Seen once in
+   `Test/unit_final_scenario.py`. A node that owned the ship's unit before a flip keeps a ghost state of it, so the
+   same close waits for the ship when it comes back inside the station's unit. Rule: a node that doesn't own a unit
+   closes the unit's root grid only while it counts that grid in the unit or in none (`ReconcileGuard`).
