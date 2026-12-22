@@ -8,7 +8,10 @@ moved, while its old partition's save still holds the grid as it was. Then runs 
 
 1. without --units: the export works and has grid 0 from the partition save ("Bulk 0");
 2. with --units: the export has grid 0 once, as the unit's copy, and reports both partition copies as stale;
-3. with a torn unit save: the partition copy stands in, the run reports the skipped file and exits 5.
+3. with a torn unit save: the partition copy stands in, the run reports the skipped file and exits 5;
+4. SE-2993, with data roots: a node's root that has no save files (the node copied no global save, its units are in
+   the Registry) is skipped with a note beside a root that has saves; given alone, or as a path that is no folder, the
+   run fails and names the root. catalog-scan skips such a root the same way.
 
 Needs SPACE_ENGINEERS_BIN64 (DedicatedServer64) and SPACE_ENGINEERS_ROOT (a folder with Content/Data), as the tool
 does; both default to the Steam install. Prints one PASS/FAIL line per check and exits 1 on any failure.
@@ -154,6 +157,55 @@ def main() -> int:
             and f"with {SEED_ENTITIES + GRIDS} entities" in output
             and "skipping unreadable unit save" in output,
             f"exit {code} (want 5), grid 0 as {[x[1] for x in copies]} (want the partition copy)",
+            output,
+        )
+
+        # SE-2993: the split's own saves stand in for what the World Authority's root holds.
+        bare, holder = work / "node-1-data", work / "wa-1-data"
+        for path in (bare, holder):
+            shutil.rmtree(path, ignore_errors=True)
+        (bare / "cluster" / "saves").mkdir(parents=True)
+        shutil.copytree(split / "saves", holder / "cluster" / "saves")
+        code, output, found = export("roots", str(bare), str(holder))
+        check(
+            "data root without saves skipped",
+            code == 0
+            and f"with {SEED_ENTITIES + GRIDS} entities" in output
+            and f"no cluster saves under {bare}; nothing read from it" in output,
+            f"exit {code}, {len(found)} grid(s)",
+            output,
+        )
+        code, output, _ = export("bare", str(bare))
+        check(
+            "data roots without any save refused",
+            code not in (0, 5)
+            and f"under any of the data roots: {bare}" in output
+            and not (work / "export-bare").exists(),
+            f"exit {code}",
+            output,
+        )
+        code, output, _ = export("missing", str(work / "node-9-data"), str(holder))
+        check(
+            "missing data root refused",
+            code not in (0, 5)
+            and f"No data root folder {work / 'node-9-data'}" in output,
+            f"exit {code}",
+            output,
+        )
+        # The Registry rebuild's scan takes the same roots.
+        code, output = run(
+            tool,
+            [
+                "catalog-scan",
+                str(work / "scan.json"),
+                f"node-1={bare}",
+                f"wa-1={holder}",
+            ],
+        )
+        check(
+            "catalog-scan skips the data root without saves",
+            code == 0 and "and 1 global save(s)" in output,
+            f"exit {code}",
             output,
         )
     finally:
