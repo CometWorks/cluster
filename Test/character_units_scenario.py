@@ -1857,8 +1857,11 @@ def case_parkitems(run: Run) -> None:
     give_mark(bench, here)
     carried = marked(bench, here)
     character = body_row(bench)["Character"]
-    # No placement: it would load the ship again next to the player.
-    bench.cluster.handover_config({"unit.placement": "false"})
+    # No placement and no hop: one would load the ship again next to the player, the other takes the body to the node of
+    # a unit nearby.
+    bench.cluster.handover_config(
+        {"unit.placement": "false", "character.hopSeconds": "600"}
+    )
     try:
         _poll(lambda: not unit_row(bench, run.grid).get("Grant"), 30)
         bench.cluster.post(f"/registry/units/unload?unit={run.grid}")
@@ -1899,7 +1902,9 @@ def case_parkitems(run: Run) -> None:
             json.dumps(left)[:400],
         )
     finally:
-        bench.cluster.handover_config({"unit.placement": "true"})
+        bench.cluster.handover_config(
+            {"unit.placement": "true", "character.hopSeconds": None}
+        )
     run.api = bench.start_client(CLIENT_ID)
     bench.wait_spawned(CLIENT_ID)
     _poll(lambda: marked(bench, node_of(bench)) is not None, 30)
