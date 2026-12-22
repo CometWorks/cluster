@@ -644,7 +644,7 @@ internal sealed partial class GatewayRegistry
             }
         }
         if (
-            report.Role == UnitReport.Sim
+            report.Place != null
             && row.Owner == from
             && row.Epoch == report.Epoch
             && _unitSimSince.GetValueOrDefault(row.Unit).Epoch != row.Epoch

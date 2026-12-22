@@ -462,7 +462,8 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   Without a save the join goes to the default backend and the player gets a fresh body.
 - The first report of a body aboard a unit brings its save as well (SE-2982), since the unit's next save, the first
   with the body in it, comes later. When the node is lost in between, the unit goes on without the body. A join waits
-  until the unit's owner simulates it and every serving node has reported its bodies since. If none has this one, its own
+  until the unit's owner has built it and every serving node has reported its bodies since. A player who is online on
+  that node before the unit is built has no body there yet: the node's report of that is not taken for a death. If none has this one, its own
   save is loaded on the unit's owner. The player stands next to the seat it was in, with what it carried when it boarded.
 - A body alone on a retiring node goes to the drain's receiver as it is on the node (`/cluster/character-send`), also
   when its player is offline: the Registry's save can be `unit.saveSeconds` old. The save goes only when the node
