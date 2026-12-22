@@ -13,6 +13,8 @@ namespace ClusterRegistry;
 /// SE-2970: a pin or a summons (a respawn at the unit's medical room, a remote use) and the hold for a returning
 /// player whose body is aboard keep such a unit loaded too, on the owner's node as well: the player's respawn would
 /// wait for the park and a load.
+/// SE-2981: the unload of a retiring node's unit is never withdrawn, but a player, a pin or a summons of another node
+/// gets the unit by a grant, which drops the unload. A unit nobody wants unloads as before.
 /// </summary>
 internal static partial class SelfTest
 {
@@ -63,26 +65,31 @@ internal static partial class SelfTest
         var here = new UnitPlace(0, 0, 0, 50, false);
         UnitRow pending = PlacedRow();
         pending.Unload = 1;
+        DirectGateway.UnitDecision Decision(
+            double playerAt,
+            bool idleUnload = true,
+            bool ownerRetiring = false,
+            UnitPlace? place = null,
+            string playerOn = "two"
+        ) =>
+            DirectGateway.DecideUnit(
+                pending,
+                place ?? here,
+                null,
+                [Player(playerOn, playerAt)],
+                served,
+                5000,
+                null,
+                TimeSpan.FromSeconds(120),
+                ownerRetiring,
+                idleUnload: idleUnload
+            );
         DirectGateway.UnitMove Decide(
             double playerAt,
             bool idleUnload = true,
             bool ownerRetiring = false,
             UnitPlace? place = null
-        ) =>
-            DirectGateway
-                .DecideUnit(
-                    pending,
-                    place ?? here,
-                    null,
-                    [Player("two", playerAt)],
-                    served,
-                    5000,
-                    null,
-                    TimeSpan.FromSeconds(120),
-                    ownerRetiring,
-                    idleUnload: idleUnload
-                )
-                .Move;
+        ) => Decision(playerAt, idleUnload, ownerRetiring, place).Move;
         Check(
             Decide(3000) == DirectGateway.UnitMove.Keep,
             "a player back within wakeMeters keeps it"
@@ -96,9 +103,27 @@ internal static partial class SelfTest
             Decide(3000, idleUnload: false) == DirectGateway.UnitMove.None,
             "an unload placement did not ask for idleness stays (an administrator's)"
         );
+        // SE-2981: a retiring node's unit is never kept there. A player of another node within wakeMeters gets it by a
+        // grant; nobody near, or only a player of the retiring node itself, and the unload goes on.
         Check(
-            Decide(3000, ownerRetiring: true) == DirectGateway.UnitMove.None,
-            "a retiring node's unit still leaves it"
+            Decision(3000, idleUnload: false, ownerRetiring: true)
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "a retiring node's unit with a pending unload is granted to the node of a player within wakeMeters"
+        );
+        Check(
+            Decide(6000, idleUnload: false, ownerRetiring: true) == DirectGateway.UnitMove.None
+                && Decide(9000, idleUnload: false, ownerRetiring: true)
+                    == DirectGateway.UnitMove.None,
+            "with no player within wakeMeters a retiring node's unload goes on, with no second unload"
+        );
+        Check(
+            Decision(
+                3000,
+                idleUnload: false,
+                ownerRetiring: true,
+                playerOn: pending.Owner.Node
+            ).Move == DirectGateway.UnitMove.None,
+            "a player of the retiring node itself does not hold the unit back"
         );
         // SE-2970: a pin or a summons keeps it too, whichever node it names; the move to another node comes later.
         DirectGateway.UnitMove Pinned(string pin, bool idleUnload = true) =>
@@ -111,6 +136,18 @@ internal static partial class SelfTest
         Check(
             Pinned("two", idleUnload: false) == DirectGateway.UnitMove.None,
             "a summons does not withdraw an unload placement did not ask for idleness"
+        );
+        // SE-2981: a retiring owner's unit summoned to another node goes there, the unload with it.
+        Check(
+            DirectGateway.DecidePinned(pending, "two", null, served, false, ownerRetiring: true)
+                is { Move: DirectGateway.UnitMove.Grant, Node: "two" },
+            "a retiring node's unit with a pending unload is granted to the node it is summoned to"
+        );
+        Check(
+            DirectGateway
+                .DecidePinned(pending, pending.Owner.Node, null, served, false, ownerRetiring: true)
+                .Move == DirectGateway.UnitMove.None,
+            "a pin to the retiring node itself keeps nothing"
         );
 
         // The placement pass: an idle unload, then the player comes back before the owner parks.
@@ -128,7 +165,8 @@ internal static partial class SelfTest
         const long idle = 9801,
             byHand = 9802,
             leaving = 9803,
-            home = 9804;
+            home = 9804,
+            summoned = 9805;
         const ulong player = 981,
             sleeper = 982;
         var at = new Dictionary<long, (string Node, double X)>
@@ -138,6 +176,8 @@ internal static partial class SelfTest
             [leaving] = ("three", 200),
             // Far from every place the player goes, with the body of a logged-off player aboard.
             [home] = ("one", 40000),
+            // On the retiring node too, far from every player: only a summons wants it.
+            [summoned] = ("three", 80000),
         };
         void Report()
         {
@@ -274,7 +314,10 @@ internal static partial class SelfTest
         // The player is between the wake and the unload range: the unload stays.
         PlayerAt(4000);
         Pass();
-        Check(Unload(idle) == asked, "a player beyond wakeMeters withdraws nothing:\n" + log);
+        Check(
+            Unload(idle) == asked && registry.UnitOwner(leaving) is { Unload: not 0, Grant: null },
+            "a player beyond wakeMeters withdraws nothing and gets no unit:\n" + log
+        );
 
         // The player is back next to them, the owners have not parked yet.
         PlayerAt(500);
@@ -291,9 +334,17 @@ internal static partial class SelfTest
             Unload(byHand) == byHandUnload,
             "an administrator's unload is not withdrawn:\n" + log
         );
+        // SE-2981: the retiring node's unit goes to the player's node instead of offline and back.
         Check(
-            Unload(leaving) != 0,
-            "the unload of a retiring node's unit is not withdrawn:\n" + log
+            registry.UnitOwner(leaving) is { Unload: 0, Offline: false, Grant.Target.Node: "one" }
+                && log.ToString().Contains($"unit {leaving} granted to one")
+                && !log.ToString().Contains($"unit {leaving} kept loaded"),
+            "the retiring node's unit with a pending unload is granted to the node of the player who is back:\n"
+                + log
+        );
+        Check(
+            registry.UnitOwner(summoned) is { Unload: not 0, Grant: null },
+            "a retiring node's unit nobody wants still unloads:\n" + log
         );
         Pass();
         Pass();
@@ -321,7 +372,7 @@ internal static partial class SelfTest
         Check(
             gateway.SummonUnit(idle, "one") != null
                 && gateway.SummonUnit(byHand, "one") != null
-                && gateway.SummonUnit(leaving, "two") != null,
+                && gateway.SummonUnit(summoned, "two") != null,
             "the units are summoned"
         );
         // The logged-off player comes back: placement holds the unit its body is aboard (units-held-aboard).
@@ -336,8 +387,15 @@ internal static partial class SelfTest
             "a summons to the unit's own node withdraws its pending idle unload:\n" + log
         );
         Check(
-            Unload(byHand) == byHandUnload && Unload(leaving) != 0,
-            "a summons withdraws neither an administrator's unload nor a retiring node's:\n" + log
+            Unload(byHand) == byHandUnload,
+            "a summons does not withdraw an administrator's unload:\n" + log
+        );
+        // SE-2981: the summons takes the retiring node's unit to the summoning node.
+        Check(
+            registry.UnitOwner(summoned) is { Unload: 0, Offline: false, Grant.Target.Node: "two" }
+                && !log.ToString().Contains($"unit {summoned} kept loaded"),
+            "a retiring node's unit with a pending unload is granted to the node that summons it:\n"
+                + log
         );
         Check(
             Unload(home) == 0
