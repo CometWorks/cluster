@@ -116,7 +116,7 @@ the pending unload is a retiring node's. The summons gets the unit by a grant an
 ship is the test station spawned as a dynamic grid and pushed at a set velocity. A ship of node-2 flies at a station
 of node-1 at 90 m/s, and two ships of two nodes fly at each other at 50 m/s each: the Gateway grants one unit on a
 contact course and one node simulates both while the gap between their spheres is still open. A ship that passes the
-station 400 m to the side stays on its node.
+station 600 m to the side, beyond a pilot's reach at that speed, stays on its node.
 `python Test/unit_services_scenario.py [--cases ...]` (P2-UNIT-SERVICES, SE-2941) checks that the cluster services
 see units: an offline unit's PCU, antenna, safe zone and jump obstacle box stay at the World Authority, a ghost or
 shadow adds nothing to its owner's PCU, contract offers live only on the simulating node and move with a flip, a ghost

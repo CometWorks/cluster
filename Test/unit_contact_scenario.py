@@ -10,7 +10,7 @@ only the contact course rule moves a unit:
            node-1 on a contact course, and node-1 simulates it while the gap between the two spheres is still open
   headon   a ship on each node, 2 km apart, flying at each other at 50 m/s each: one is granted to the other's node,
            and both run on one node while the gap is still open
-  flyby    a ship on node-2 passes the station of node-1 at 90 m/s, 400 m to the side: no grant, node-2 keeps it
+  flyby    a ship on node-2 passes the station of node-1 at 90 m/s, 600 m to the side: no grant, node-2 keeps it
 
 A ship is stopped as soon as its case has its answer. Prints a line per check and PASS or FAIL.
 """
@@ -153,7 +153,7 @@ def case_headon(bench, x: float) -> None:
 
 def case_flyby(bench, x: float) -> None:
     station = Craft(bench, N1, (x, 0, 0), static=True)
-    ship = Craft(bench, N2, (x + 1500, 400, 0), static=False)
+    ship = Craft(bench, N2, (x + 1500, 600, 0), static=False)
     ship.push(N2, -SPEED)
     started = time.monotonic()
     try:

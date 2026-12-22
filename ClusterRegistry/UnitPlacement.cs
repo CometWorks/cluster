@@ -405,10 +405,15 @@ internal sealed partial class DirectGateway
                             if (LoadingKeepsUnit(row, decision))
                                 return false;
                             // SE-3026: a unit the contact rule brought to its partner is not granted away by another
-                            // rule. A drain and a pin still move it.
+                            // rule, and none is granted to the node of a unit it touches before the takeover is
+                            // over (SE-3029). A drain and a pin still move it.
                             if (
                                 decision.Move == UnitMove.Grant
-                                && contactHeld.Contains(row.Unit)
+                                && (
+                                    contactHeld.Contains(row.Unit)
+                                    || decision.Node != null
+                                        && _unitLate.Contains((row.Unit, decision.Node))
+                                )
                                 && !retiring.Contains(row.Owner.Node)
                                 && PinOf(row.Unit, now, served, retiring) == null
                             )
@@ -574,6 +579,8 @@ internal sealed partial class DirectGateway
         foreach (
             UnitRestPlacement.Pair pair in UnitRestPlacement.Moves(
                 pairs
+                    // SE-3029: no pair brings a unit to the node of one it touches before the takeover is over.
+                    .Where(pair => !_unitLate.Contains((pair.Mover.Unit, pair.Keeper.Node)))
                     .Where(pair => !(Pinned(pair.Mover.Unit) && Pinned(pair.Keeper.Unit)))
                     .Select(pair =>
                         Pinned(pair.Mover.Unit)
@@ -653,6 +660,11 @@ internal sealed partial class DirectGateway
     /// to move such a unit at once.</summary>
     private readonly Dictionary<(long, long), (long Mover, DateTime OnCourse)> _unitContacts = [];
 
+    /// <summary>SE-3029: the units no rule grants to the given node in this pass: a unit of that node is on a contact
+    /// course with it and they touch before a takeover would be over (<see cref="UnitRestPlacement.Pair.Late"/>).
+    /// Kept from pass to pass so the log names a pair once.</summary>
+    private HashSet<(long Unit, string Node)> _unitLate = [];
+
     /// <summary>SE-3026: a contact course asks again this soon after the last decision on its mover.
     /// <see cref="UnitDecisionSpacing"/> is longer than the whole horizon.</summary>
     private static readonly TimeSpan UnitContactSpacing = TimeSpan.FromSeconds(2);
@@ -662,7 +674,7 @@ internal sealed partial class DirectGateway
     /// <summary>
     /// SE-3026: the pairs of loaded units on a contact course (<see cref="UnitContactCourse"/>) whose two nodes differ,
     /// the soonest contact first, for <see cref="PlaceRestPairs"/> to grant the mover to the keeper's node. The units
-    /// are not merged. <c>unit.contactSeconds</c> is the horizon (6 s; 0 turns the rule off), <c>unit.contactMeters</c>
+    /// are not merged. <c>unit.contactSeconds</c> is the horizon (7 s; 0 turns the rule off), <c>unit.contactMeters</c>
     /// the contact range (50 m), <c>unit.contactSteerMps2</c> the sideways acceleration a pilot may turn in with
     /// (10 m/s2). The closing speed is the pair's own and counts up to twice <c>lookahead.maxSpeed</c>, the world's top
     /// speed, where a deployment sets it. A unit moves when its owner reports <c>unit.restSpeedCms</c> or more; a
@@ -673,7 +685,11 @@ internal sealed partial class DirectGateway
     /// The horizon covers the time from the units crossing its distance to the mover running on the keeper's node.
     /// The owner measures a place once a second, its heartbeat carries it once a second and this pass runs once a
     /// second, so the grant comes up to 3 s after the crossing, 1.5 s on average. From the grant to the unit running
-    /// on the new node took 0.8 to 2.1 s in the test flights of SE-3026.
+    /// on the new node took 0.8 to 2.3 s in the test flights of SE-3026 and SE-3029;
+    /// <c>unit.contactTakeoverSeconds</c> (2.5 s) is what a takeover may take. A pair that touches sooner than that,
+    /// counted from places as old as they may be, is not ordered at all (SE-3029): the takeover would end with the
+    /// units inside each other. The first pass that sees a pair sees it up to 2 s inside the horizon and needs up to
+    /// 4.5 s to contact, which is why the horizon is 7 s.
     ///
     /// No unit goes back and forth. A unit this rule moved stays with that partner while their course lasts, so a
     /// ship between two stations of two nodes moves once. The other rules grant neither unit of such a pair away until
@@ -688,11 +704,12 @@ internal sealed partial class DirectGateway
         Func<long, bool> pinned
     )
     {
-        double seconds = HandoverSetting("unit.contactSeconds", 6);
+        double seconds = HandoverSetting("unit.contactSeconds", 7);
         if (seconds <= 0)
         {
             _unitHeadings.Clear();
             _unitContacts.Clear();
+            _unitLate = [];
             return [];
         }
         double restMps = HandoverSetting("unit.restSpeedCms", 50) / 100;
@@ -733,7 +750,9 @@ internal sealed partial class DirectGateway
                             ? [x * place.Speed, y * place.Speed, z * place.Speed]
                         : null,
                     moving,
-                    RegionOfNode(row.Owner.Node)
+                    RegionOfNode(row.Owner.Node),
+                    // The owner measured the place up to 1 s before the heartbeat that carried it.
+                    registry.UnitPlaceAge(row.Unit) + 1
                 )
             );
         }
@@ -745,8 +764,29 @@ internal sealed partial class DirectGateway
             HandoverSetting("unit.contactMeters", 50),
             seconds,
             HandoverSetting("unit.contactSteerMps2", 10),
-            topSpeed > 0 ? 2 * topSpeed : double.MaxValue
+            topSpeed > 0 ? 2 * topSpeed : double.MaxValue,
+            HandoverSetting("unit.contactTakeoverSeconds", 2.5)
         );
+        // SE-3029: a takeover that ends while the two units are inside each other tears both apart. A pair that
+        // touches sooner than a takeover may take is not ordered, by this rule or another one, until the units
+        // have passed or stopped; passing through each other as ghosts harms neither.
+        HashSet<(long Unit, string Node)> late = [];
+        foreach (UnitRestPlacement.Pair pair in courses.Where(pair => pair.Split && pair.Late))
+        {
+            late.Add((pair.Mover.Unit, pair.Keeper.Node));
+            late.Add((pair.Keeper.Unit, pair.Mover.Node));
+            if (
+                !_unitLate.Contains((pair.Mover.Unit, pair.Keeper.Node))
+                && pair.Course is var (closing, _, contact, takeover)
+            )
+                Console.WriteLine(
+                    $"Unit placement: unit {pair.Mover.Unit} not granted to {pair.Keeper.Node}: on a contact course "
+                        + $"with unit {pair.Keeper.Unit} (gap {pair.Gap:F0} m, closing {closing:F0} m/s), contact in "
+                        + $"{contact:F1} s is sooner than a takeover within {takeover:F1} s; "
+                        + "they stay on two nodes until they have passed or stopped"
+                );
+        }
+        _unitLate = late;
         foreach (UnitRestPlacement.Pair pair in courses)
         {
             (long, long) key = ContactKey(pair.Mover.Unit, pair.Keeper.Unit);

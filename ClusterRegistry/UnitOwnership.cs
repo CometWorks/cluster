@@ -1267,6 +1267,12 @@ internal sealed partial class GatewayRegistry
                 : null;
     }
 
+    /// <summary>SE-3026: the seconds since the report that carried the unit's place; 0 without one.</summary>
+    internal double UnitPlaceAge(long unit) =>
+        _unitPlaces.TryGetValue(unit, out var place)
+            ? (DateTime.UtcNow - place.At).TotalSeconds
+            : 0;
+
     /// <summary>SE-2881: how long the unit's pending grant has been pending (since this Gateway process granted it).</summary>
     internal TimeSpan? UnitGrantAge(long unit)
     {
