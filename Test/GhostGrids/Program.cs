@@ -115,6 +115,33 @@ foreach (
     Check("origin swings", Vector3D.Distance(m.Translation, new Vector3D(100, 200, 300)) > 9.99);
 }
 
+// SE-3004: the record of a grid at rest comes from its world matrix, and the viewer puts the grid back where it is.
+// With the position of a rigid body that is out of the Havok world (the identity: its center of mass in its own frame)
+// the same grid lands within twice that offset of the world's center.
+{
+    Vector3D origin = new Vector3D(112070, -120, -83896);
+    MatrixD world = MatrixD.CreateFromYawPitchRoll(1.1, -0.4, 2.3);
+    world.Translation = origin;
+    Vector3 comLocal = new Vector3(0.6f, -1.2f, 3.5f);
+    GhostPose pose = GhostPose.Resting(7, 1000, world, comLocal);
+    MatrixD shown = pose.Predict(30, 100, out Vector3 v, out Vector3 w);
+    double off = Vector3D.Distance(shown.Translation, origin);
+    Check("resting grid shown where it is", off < 0.01, $"{off:F4} m off");
+    Check(
+        "resting grid keeps its orientation",
+        GhostPose.Difference(shown, world).Radians < 2e-3,
+        $"{GhostPose.Difference(shown, world).Radians * 1000:F2} mrad"
+    );
+    Check("resting record is at rest", pose.AtRest && v == Vector3.Zero && w == Vector3.Zero);
+    GhostPose outOfWorld = pose with { Com = (Vector3D)comLocal };
+    double wrong = outOfWorld.Predict(30, 100, out _, out _).Translation.Length();
+    Check(
+        "the body's own position puts it at the world's center",
+        wrong < 2 * comLocal.Length() + 0.01,
+        $"{wrong:F2} m from the center"
+    );
+}
+
 // Shell
 {
     List<(Vector3I, Vector3I)> cells = new();
