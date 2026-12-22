@@ -1660,6 +1660,13 @@ def case_pilotkill(run: Run) -> None:
 def case_boardkill(run: Run, delay: float = 1.5, label: str = "boardkill") -> None:
     bench = run.bench
     here = board(run)
+    # Where it can reach the seat from, relative to the ship (its first block is the cockpit).
+    seat = run.api.find_nearby_blocks(block_type="Cockpit", max_distance=10, limit=1)[
+        0
+    ]["worldPosition"]
+    spot = dict(
+        zip("xyz", (a - b for a, b in zip(_character(run.api)["position"], seat)))
+    )
 
     def stamp():
         units = bench.cluster.get("/admin/v1/units")["data"]
@@ -1683,7 +1690,7 @@ def case_boardkill(run: Run, delay: float = 1.5, label: str = "boardkill") -> No
     carried = (marked(bench, here) or 0) + MARK[2]
     give_mark(bench, here)
     time.sleep(3)
-    place(run, here, y=3)
+    place(run, here, **spot)
     wait_until(
         lambda: run.api.find_nearby_blocks(
             block_type="Cockpit", max_distance=8, limit=1
@@ -1691,7 +1698,7 @@ def case_boardkill(run: Run, delay: float = 1.5, label: str = "boardkill") -> No
         30,
         "the client is back at the ship",
     )
-    time.sleep(1)
+    time.sleep(2)
     run.cockpit = _enter_nearest_cockpit(bench, run.api)
     time.sleep(delay)
     killed = body_row(bench)
