@@ -839,23 +839,65 @@ internal static partial class SelfTest
         );
     }
 
-    /// <summary>SE-2982: an owner without any copy of the ship never builds it. The join waits
-    /// character.lostNodeSeconds for it, then goes to the owner, and the player respawns there.</summary>
+    /// <summary>SE-2982: an owner that found no copy of the ship never builds it. The join waits
+    /// character.lostNodeSeconds for it, then goes to the owner, and the player respawns there. An owner that says
+    /// nothing gets character.buildWaitSeconds.</summary>
     private static void TestCharacterBoardedHeld()
+    {
+        BoardedHeld(true, GatewayRegistry.CharacterLostNodeHold);
+        BoardedHeld(false, TimeSpan.FromSeconds(900));
+    }
+
+    /// <summary>SE-2982: the ship's owner needs 300 s to build it, and the ship brings the body. A join that gave up after
+    /// 120 s made the player dead and left the body aboard as an orphan with a copy of its items.</summary>
+    private static void TestCharacterBoardedSlowBuild()
     {
         using var bed = new UnitBed();
         bed.Pass(TimeSpan.FromSeconds(1));
         Report(bed, "one", Body(bed.NowMs, carrier: TestUnit) with { Body = "boarding" });
         string owner = Killed(bed);
-        bed.Beat(owner, UnitReportOf(UnitReport.Sim, bed.Row.Epoch));
+        for (int second = 0; second < 300; second += 5)
+        {
+            bed.Beat(owner, UnitReportOf(UnitReport.Sim, bed.Row.Epoch));
+            Report(bed, owner, Body(bed.NowMs) with { Character = 0, Dead = true });
+            UnitAssert(
+                Holds(bed)
+                    && bed.Registry.CharacterLoadsDue().Length == 0
+                    && bed.Registry.CharacterUnitOf(CharacterClient)
+                        is { Dead: false, Character: 41 },
+                $"the owner is still building the ship after {second} s"
+            );
+            bed.Pass(TimeSpan.FromSeconds(5));
+        }
+        bed.Beat(owner, Built(bed));
+        Report(bed, owner, Body(bed.NowMs) with { Character = 0, Dead = true });
+        UnitAssert(Holds(bed), "built, and no sample of the bodies since");
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, owner, Body(bed.NowMs, carrier: TestUnit, online: false));
+        UnitAssert(
+            RouteNode(bed) == owner
+                && bed.Registry.CharacterLoadsDue().Length == 0
+                && bed.Registry.CharacterUnitOf(CharacterClient)
+                    is { Dead: false, Character: 41, Carrier: TestUnit },
+            "the join gets the body that came with the ship"
+        );
+    }
+
+    private static void BoardedHeld(bool noCopy, TimeSpan hold)
+    {
+        using var bed = new UnitBed();
+        bed.Pass(TimeSpan.FromSeconds(1));
+        Report(bed, "one", Body(bed.NowMs, carrier: TestUnit) with { Body = "boarding" });
+        string owner = Killed(bed);
+        bed.Beat(owner, UnitReportOf(UnitReport.Sim, bed.Row.Epoch) with { NoCopy = noCopy });
         CharacterUnitReport Bodyless() => Body(bed.NowMs) with { Character = 0, Dead = true };
-        UnitAssert(Holds(bed), "the owner may still build it");
+        UnitAssert(Holds(bed), "the join waits for the ship");
         Report(bed, owner, Bodyless());
-        bed.Pass(GatewayRegistry.CharacterLostNodeHold - TimeSpan.FromSeconds(1));
+        bed.Pass(hold - TimeSpan.FromSeconds(1));
         Report(bed, owner, Bodyless());
         UnitAssert(
             Holds(bed) && bed.Registry.CharacterUnitOf(CharacterClient) is { Dead: false },
-            "all of character.lostNodeSeconds"
+            $"all of {hold.TotalSeconds} s"
         );
         bed.Pass(TimeSpan.FromSeconds(1));
         UnitAssert(

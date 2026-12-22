@@ -383,6 +383,7 @@ internal sealed partial class GatewayRegistry
         _state.UnitRiders.Remove(row.Unit);
         _unitPlaces.TryRemove(row.Unit, out _);
         _unitSimSince.Remove(row.Unit);
+        _unitNoCopy.Remove(row.Unit);
         _unitGrantedAt.TryRemove(row.Unit, out _);
         Console.WriteLine($"Unit {row.Unit}: {why} at epoch {row.Epoch}");
     }
@@ -647,6 +648,8 @@ internal sealed partial class GatewayRegistry
                 changed = true;
             }
         }
+        if (report.NoCopy && row.Owner == from && row.Epoch == report.Epoch)
+            _unitNoCopy[row.Unit] = row.Epoch;
         if (
             report.Place != null
             && row.Owner == from
@@ -1275,7 +1278,8 @@ internal sealed class UnitRow
 /// <see cref="Shadow"/> or <see cref="Stopped"/>, at unit epoch <paramref name="Epoch"/>. <paramref name="Handled"/> is the
 /// newest decision epoch it has acted on or ignored as outdated; <paramref name="Query"/> asks who owns the unit (a
 /// stopped source or a shadow without an end marker); <paramref name="Abandoned"/> gives a grant back;
-/// <paramref name="Answer"/> answers the probe.
+/// <paramref name="Answer"/> answers the probe. <paramref name="NoCopy"/>: an owner that found no copy of the unit and will
+/// not build it at this epoch.
 /// </summary>
 internal sealed record UnitReport(
     long Unit,
@@ -1286,7 +1290,8 @@ internal sealed record UnitReport(
     long Abandoned = 0,
     UnitAnswer? Answer = null,
     UnitOffer? Offer = null,
-    UnitPlace? Place = null
+    UnitPlace? Place = null,
+    bool NoCopy = false
 )
 {
     public const string Sim = "sim";

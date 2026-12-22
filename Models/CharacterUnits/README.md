@@ -335,4 +335,5 @@ bodies), the player respawns, as before SE-2982.
 `BoardedLost.cfg` is the code before, where the player came up dead. With the last save of the body alone instead
 (`BoardedOldSave.cfg`) it loses what it picked up since, and loading at once (`BoardedEarlyLoad.cfg`) can make a second
 body. Keeping the own save for as long as the player is aboard (`BoardedStale.cfg`) brings back what the player stowed
-aboard since. The model leaves out the end of the wait after `character.lostNodeSeconds`.
+aboard since. The model leaves out the ends of the wait (`character.buildWaitSeconds`,
+`character.lostNodeSeconds`).

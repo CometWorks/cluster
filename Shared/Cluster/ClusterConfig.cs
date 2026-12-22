@@ -166,6 +166,8 @@ public static class ClusterConfig
         ["unit.joinHoldSeconds"] = "300",
         // SE-2940: how long a join waits for a body alone whose node stopped reporting before it loads the body's save.
         ["character.lostNodeSeconds"] = "120",
+        // SE-2982: a join waits at most this long for the unit's owner to build the unit its body is aboard.
+        ["character.buildWaitSeconds"] = "900",
         // SE-2940: an online body alone within this many meters of a unit another node simulates moves to that node,
         // when placement doesn't bring the unit to it within character.hopSeconds.
         ["character.hopMeters"] = "50",
