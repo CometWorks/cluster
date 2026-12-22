@@ -157,7 +157,9 @@ owner's stopped copy only looks like the grid (SE-2963, SE-2964).
   to its own blocks once their scripts are made again. A block holds at most 256 messages; past that a
   cross-node delivery is refused and shows in the sender's journal, and a local one is dropped as a full listener
   drops it. The holds are in memory. `GET /cluster/igc-status` counts them (`holds`, `held`). The FlipMail model
-  checks the order (`Models/GhostFlip`, README "FlipMail").
+  checks the order (`Models/GhostFlip`, README "FlipMail"). For about a second after the start, until the endpoint
+  directory names the new owner, a send to the blocks can be refused. The sending script sees that, as it does for
+  an address that is out of reach.
 - Client requests. A request a client sends to an entity of the stopped unit is dropped
   (`MyReplicationServerPatch`): a terminal change, a block placement, a use. It would change a copy that the final
   state no longer reads. A remote control take is answered with "access denied" (`MyRemoteControlPatch`), so the
