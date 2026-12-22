@@ -25,5 +25,6 @@ UnitsReconcile.cfg            UnitLifecycle.tla pass                ci
 UnitsStaleReconcile.cfg       UnitLifecycle.tla violates:NoLostGrid ci
 UnitsValidatedFour.cfg        UnitLifecycle.tla pass                manual
 UnitsValidatedThreeNodes.cfg  UnitLifecycle.tla pass                manual
+UnitsReconcileCrash.cfg       UnitLifecycle.tla pass                manual
 UnitsRestIgnored.cfg          UnitLifecycle.tla violates:RestTogether ci
 UnitsNoHysteresis.cfg         UnitLifecycle.tla violates:NoFlap     ci

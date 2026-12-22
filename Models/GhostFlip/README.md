@@ -355,9 +355,9 @@ merge), else to a new unit named after its lowest grid.
 Constants in the order nodes, grids, ops (build, link, unlink, land, lift, depart), closes, crashes, flips, drops;
 `RestGroups`, `Hysteresis`, `EndGuard` and `ReconcileGuard` on and no reconcile queued (`MaxReconciles = 0`) unless
 named. On msi (Linux, 20 cores) on 2026-12-20 with 4 workers and a 4 GB heap (`UnitsValidated` 3 workers), after the
-end guard was added (SE-2943). The two reconcile runs (SE-2965) are from sdx0 (Linux, 8 vCPUs) on 2026-12-22 with 8
-workers and an 8 GB heap; with `MaxReconciles = 0` the queue stays empty, so the other runs explore the states they
-did before.
+end guard was added (SE-2943). The reconcile runs (SE-2965) are from sdx0 (Linux, 8 vCPUs) on 2026-12-22 with 4
+workers and a 6 GB heap (`UnitsReconcileCrash` 8 workers and 8 GB); with `MaxReconciles = 0` the queue stays empty,
+so the other runs explore the states they did before.
 
 | Configuration | Constants | Expectation | States (generated, distinct) | Time |
 | --- | --- | --- | --- | --- |
@@ -367,10 +367,11 @@ did before.
 | `UnitsResumeClosed` | same; `HeldGuard = FALSE` | U4 violated | 831, 424 | 1 s |
 | `UnitsEndUnheld` | same; `HoldToEnd = FALSE`, `EndGuard = FALSE` (the guard alone also refuses that end) | U3 violated | 2,968, 1,363 | 1 s |
 | `UnitsEndUnsaved` | as `UnitsValidated`; `EndGuard = FALSE` | U3 violated | 7,246, 2,954 | 2 s |
-| `UnitsReconcile` | 2, 3, 2, 1, 1, 1, 0; `MaxReconciles = 1` | U1 to U7 hold | 18,174,951, 4,360,352 | 235 s |
-| `UnitsStaleReconcile` | same; `ReconcileGuard = FALSE` | U3 violated | 86,289, 28,607 | 2 s |
+| `UnitsReconcile` | 2, 3, 2, 1, 0, 1, 0; `MaxReconciles = 1` | U1 to U7 hold | 863,020, 206,729 | 25 s |
+| `UnitsStaleReconcile` | same; `ReconcileGuard = FALSE` | U3 violated | 36,367, 10,622 | 1 s |
 | `UnitsRestIgnored` | 2, 3, 2, 1, 1, 1, 0; `RestGroups = FALSE` | U6 violated | 280, 159 | 1 s |
 | `UnitsNoHysteresis` | same; `Hysteresis = FALSE` | U7 violated | 2,858, 1,296 | 1 s |
+| `UnitsReconcileCrash` (manual) | 2, 3, 2, 1, 1, 1, 0; `MaxReconciles = 1` | U1 to U7 hold | 18,174,951, 4,360,352 | 235 s |
 | `UnitsValidatedThreeNodes` (manual) | 3, 3, 2, 1, 2, 2, 0 | U1 to U7 hold | THREE | |
 | `UnitsValidatedFour` (manual) | 2, 4, 3, 2, 1, 1, 0 | U1 to U7 hold | FOUR | |
 
