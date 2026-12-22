@@ -14,7 +14,7 @@ node link to node-1 drops in the cut and comes back, the rehearsal's frozen cros
 - afterwards clients 2 and 3 are in the game and move again, and the counts stay right: 1 client on the main relay,
   2 on the region relay, one session per player (SE-2310).
 
-Then a 60 s cut 0.3 s into a handover of client 3's partition to node-2: within 90 s of the return each region client
+Then a 60 s cut 0.3 s into a move of client 3's carrier unit to node-2: within 90 s of the return each region client
 moves again or is out of the game (a clean disconnect), never in the world with nothing arriving; one that was
 disconnected rejoins. Client 1 on the main relay, in the same partition, moves again; no node is declared dead or replaced; the frozen
 source thaws within 45 s of the return instead of the 180 s cap; every character is in exactly one partition.
@@ -36,7 +36,7 @@ import time
 
 from cluster import wait_until
 from scenarios_bodyless import _suicide
-from scenarios_core import _move_unit, _lines
+from scenarios_core import _character_rows, _move_unit, _lines, _put_client_on
 from scenarios_region_link_loss import in_game
 
 import netem
@@ -122,15 +122,10 @@ def p2_region_link_hold(bench) -> None:
 
     # Client 2 plays on the region host, client 3 across the link on node-1.
     bench.cluster.post("/automatic/pause")
+    # A character on foot is a body alone and rides no unit. _put_client_on gives a body that has to move a
+    # carrier unit of its own (a one-block station far out).
     for client_id, node in ((2, "node-2"), (3, "node-1")):
-        where = wait_until(lambda: character_place(client_id), 120, f"client {client_id}'s character owner")
-        if where[0] != node:
-            _move_unit(bench, where[1], node, timeout=300)
-            wait_until(
-                lambda: (character_place(client_id) or ("",))[0] == node or None,
-                300,
-                f"client {client_id}'s character on {node}",
-            )
+        _put_client_on(bench, client_id, node, timeout=300)
     bench.quiesce(timeout=120)
     bench.record("characters", {c: character_place(c) for c in (1, *REGION_CLIENTS)})
 
@@ -220,19 +215,28 @@ def p2_region_link_hold(bench) -> None:
             detail,
         )
         time.sleep(20)
-    # 3. A 60 s cut 0.3 s into a handover of client 3's partition from node-1 to the region host (the rehearsal's
+    # 3. A 60 s cut 0.3 s into a move of client 3's carrier unit from node-1 to the region host (the rehearsal's
     # client mid-handover). Within the stated time after the return every region client is either playing (it moves)
     # or cleanly disconnected (out of the game); none sits in the world with nothing arriving.
     label = "60 s cut during a handover"
     removed0 = len(_lines(bench, "gateway", REMOVED))
     dead0 = len(_lines(bench, "gateway", DECLARED_DEAD))
     nodes_before = sorted(r.get("Node") for r in _quietly(lambda: bench.cluster.get("/registry/nodes")) or [])
+    # Client 3 goes to node-2 and back first, so it has a carrier unit on node-1 whichever body the legs before
+    # left it with.
+    _quietly(lambda: wait_until(lambda: in_game(bench, 3) or None, 120, "client 3 in the game"))
+    _quietly(lambda: bench.wait_spawned(3))
+    for node in ("node-2", "node-1"):
+        _put_client_on(bench, 3, node, timeout=300)
     where = character_place(3)
-    answers: dict = {}
+    carrier = (_character_rows(bench).get(3) or {}).get("Carrier") or 0
+    bench.check(f"{label}: client 3 rides a carrier unit on node-1", bool(carrier) and (where or ("",))[0] == "node-1",
+                json.dumps({"where": where, "carrier": carrier}))
+    answers: dict = {"carrier": carrier}
 
     def hand():
         try:
-            answers["ok"] = _move_unit(bench, where[1], "node-2", timeout=300)
+            answers["ok"] = _move_unit(bench, carrier, "node-2", timeout=300)
         except Exception as error:  # noqa: BLE001 - the cut may fail it; recorded
             answers["error"] = str(error)[:300]
 
@@ -315,10 +319,7 @@ def p2_region_link_hold(bench) -> None:
     label = "60 s cut just after a death"
     _quietly(lambda: wait_until(lambda: in_game(bench, 3) or None, 120, "client 3 in the game"))
     _quietly(lambda: bench.wait_spawned(3))
-    where = wait_until(lambda: character_place(3), 120, "client 3's character owner")
-    if where[0] != "node-1":
-        _move_unit(bench, where[1], "node-1", timeout=300)
-        wait_until(lambda: (character_place(3) or ("",))[0] == "node-1" or None, 300, "client 3's character on node-1")
+    _put_client_on(bench, 3, "node-1", timeout=300)
     reshown0 = len(_lines(bench, "node-1", RESHOWN))
     ended0 = len(_lines(bench, "gateway", ENDED))
     # A client that joined a second ago ignores the suicide key for a while; _suicide gives up after 12 s.
