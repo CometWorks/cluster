@@ -10245,7 +10245,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
     /// <summary>Switches each attached client of <paramref name="unpartitioned"/> (connected to <paramref name="source"/>, in no partition
     /// it reports) off the closing node: to the node owning its registry partition, else its character home, else the target.
     /// The switches of dead players call both nodes, so they run off this thread; the task answered ends with them, and the
-    /// caller closes the node after it (Models/BodylessDrain HoldClose). Each session is tried once per node.</summary>
+    /// caller closes the node after it (Models/BodylessDrain HoldClose). A session that stays is tried again after
+    /// <see cref="BodylessSwitchRetry"/>.</summary>
     private Task SwitchUnpartitionedOff(
         NodeRegistration source,
         IReadOnlyList<ClientSession> unpartitioned,
@@ -10272,9 +10273,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 && (tried.Node, tried.Epoch) == (source.Node, source.Epoch)
             )
             {
-                if (DateTime.UtcNow - tried.Since < BodylessSwitchPatience)
+                TimeSpan since = DateTime.UtcNow - tried.Since;
+                if (!tried.Task.IsCompleted && since < BodylessSwitchPatience)
                     switches.Add(tried.Task);
-                continue;
+                // Still here after its switch: refused because it had respawned, or failed.
+                if (!tried.Task.IsCompleted || since < BodylessSwitchRetry)
+                    continue;
             }
             // SE-2943: never away from a living body on the node; its unit's drain or the body send moves the session.
             if (StaysWithBody(session, source, targetNode))
@@ -10345,7 +10349,12 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                 {
                     NodeRegistration rescue = ControlNode(registry, rescueNode);
                     Task moving = Task.Run(() => SwitchBodyless(session, source, rescue));
-                    session.BodylessSwitch = (source.Node, source.Epoch, DateTime.UtcNow, moving);
+                    session.BodylessSwitch = new(
+                        source.Node,
+                        source.Epoch,
+                        DateTime.UtcNow,
+                        moving
+                    );
                     switches.Add(moving);
                 }
                 else
@@ -10363,6 +10372,9 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
 
     /// <summary>How long a node's close waits for the switch of a dead player's session off it.</summary>
     private static readonly TimeSpan BodylessSwitchPatience = TimeSpan.FromSeconds(30);
+    internal static TimeSpan BodylessSwitchRetry = TimeSpan.FromSeconds(5);
+
+    private sealed record BodylessTry(string Node, long Epoch, DateTime Since, Task Task);
 
     private async Task SwitchBodyless(
         ClientSession session,
@@ -16105,7 +16117,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         public readonly SemaphoreSlim SwitchLock = new(1, 1);
 
         /// <summary>The switch of this dead player's session off a closing node (SwitchUnpartitionedOff).</summary>
-        public (string Node, long Epoch, DateTime Since, Task Task)? BodylessSwitch;
+        public volatile BodylessTry? BodylessSwitch;
         public readonly ManualResetEventSlim AttachCompleted = new(false);
         public readonly ManualResetEventSlim DetachCompleted = new(false);
 

@@ -86,7 +86,8 @@ internal static class ShadowCaptureStoragePatch
 /// <summary>
 /// SE-2940: a player's transfer from or to a ghost's inventory is refused. The ghost only shows what the simulating node
 /// holds, so items taken from it would exist twice and items put into it would be lost. It includes the seconds after a
-/// flip's T, when a body still here stands beside its unit's ghost.
+/// flip's T, when a body still here stands beside its unit's ghost. So is one from or to a pilot that left its seat
+/// since T, and to a body already released (<see cref="CharacterUnits.InventoryFrozen"/>).
 /// </summary>
 [HarmonyPatch]
 internal static class GhostInventoryTransferPatch
@@ -104,8 +105,14 @@ internal static class GhostInventoryTransferPatch
     }
 
     private static bool Prefix(MyInventory __instance, long destinationOwnerId) =>
-        !GhostGrids.IsGhost(__instance.Owner)
-        && !GhostGrids.IsGhost(MyEntities.GetEntityById(destinationOwnerId));
+        !GhostInventory.Refuses(__instance.Owner)
+        && !GhostInventory.Refuses(MyEntities.GetEntityById(destinationOwnerId));
+}
+
+internal static class GhostInventory
+{
+    internal static bool Refuses(MyEntity owner) =>
+        GhostGrids.IsGhost(owner) || CharacterUnits.InventoryFrozen(owner);
 }
 
 /// <summary>SE-2940: nor is anything dropped out of a ghost's inventory.</summary>
@@ -118,5 +125,5 @@ internal static class GhostInventoryDropPatch
         yield return AccessTools.Method(typeof(MyInventory), "RemoveItemsAt_Request");
     }
 
-    private static bool Prefix(MyInventory __instance) => !GhostGrids.IsGhost(__instance.Owner);
+    private static bool Prefix(MyInventory __instance) => !GhostInventory.Refuses(__instance.Owner);
 }

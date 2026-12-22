@@ -18,6 +18,11 @@ SettledFollow.cfg        FollowCleanup.tla pass                  ci
 MissingPilot.cfg         FollowCleanup.tla violates:RouteSettles ci
 SettledMissingPilot.cfg  FollowCleanup.tla pass                  ci
 LateTransit.cfg          FollowCleanup.tla violates:RouteSettles ci
+SentAskedAgain.cfg       SentSettles.tla  pass                    ci
+SentForgotten.cfg        SentSettles.tla  violates:SourceLetsGo   ci
+DeadOnArrival.cfg        SentSettles.tla  violates:RouteSettles   ci
+SentAlternates.cfg       SentSettles.tla  violates:NoAlternation  ci
+SilentTransit.cfg        SentSettles.tla  violates:RouteSettles   ci
 LiveRelease.cfg          ReleaseState.tla pass                    ci
 SnapshotRelease.cfg      ReleaseState.tla violates:ItemsConserved ci
 GhostTransfer.cfg        ReleaseState.tla violates:ItemsConserved ci

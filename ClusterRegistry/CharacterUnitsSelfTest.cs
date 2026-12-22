@@ -647,6 +647,81 @@ internal static partial class SelfTest
         UnitAssert(Due() == 1, "a hop that failed is due again");
     }
 
+    /// <summary>A body that dies on the target before its first living report there: the row still names the source, which
+    /// reported it as sent or no more at all. The death takes the row. Without a report from either side the row lets go
+    /// after character.lostNodeSeconds.</summary>
+    private static void TestCharacterDeadOnArrival()
+    {
+        CharacterUnitReport Sent(long at, long since) =>
+            Body(at, carrier: TestUnit, transit: true, online: false) with
+            {
+                SentAt = since,
+            };
+        CharacterUnitReport Corpse(long at) =>
+            Body(at, dead: true, online: false) with
+            {
+                Character = 41,
+            };
+        UnitBed Flipped(out long sent)
+        {
+            var bed = new UnitBed();
+            bed.Pass(TimeSpan.FromSeconds(1));
+            Report(bed, "one", Body(bed.NowMs, carrier: TestUnit, online: false));
+            long grant = bed.Registry.GrantUnit(TestUnit, "two");
+            sent = bed.NowMs + 1;
+            Report(bed, "one", Sent(sent, sent));
+            bed.Beat("two", UnitReportOf(UnitReport.Sim, grant));
+            bed.Pass(TimeSpan.FromSeconds(1));
+            return bed;
+        }
+
+        using (UnitBed bed = Flipped(out long sent))
+        {
+            Report(bed, "two", Corpse(bed.NowMs));
+            UnitAssert(
+                bed.Registry.CharacterUnitOf(CharacterClient) is { Dead: true, Node: "two" },
+                "the death on the target takes the row in transit"
+            );
+            Report(bed, "one", Sent(bed.NowMs + 1, sent));
+            UnitAssert(
+                bed.Registry.CharacterUnitOf(CharacterClient) is { Dead: true },
+                "the source's copy does not take it back"
+            );
+            UnitAssert(RouteNode(bed) == "two", "the join gets the respawn screen");
+        }
+
+        // The source's report of the body as sent never came: the row names it as the living body's node.
+        using (var bed = new UnitBed())
+        {
+            bed.Pass(TimeSpan.FromSeconds(1));
+            Report(bed, "one", Body(bed.NowMs, online: false));
+            bed.Pass(TimeSpan.FromSeconds(1));
+            Report(bed, "two", Corpse(bed.NowMs) with { Character = 40 });
+            bed.Pass(GatewayRegistry.CharacterDeadOverride);
+            Report(bed, "two", Corpse(bed.NowMs) with { Character = 40 });
+            UnitAssert(
+                bed.Registry.CharacterUnitOf(CharacterClient) is { Dead: false },
+                "an older life's corpse is not the body's death"
+            );
+            Report(bed, "two", Corpse(bed.NowMs));
+            UnitAssert(
+                bed.Registry.CharacterUnitOf(CharacterClient) is { Dead: true, Node: "two" },
+                "the corpse of the row's body is, once its node no longer reports it"
+            );
+        }
+
+        // Dropped by the source, never reported by the target.
+        using (UnitBed bed = Flipped(out _))
+        {
+            bed.Registry.SweepLostCharacterRows();
+            UnitAssert(Holds(bed), "a join waits for the body");
+            bed.Pass(GatewayRegistry.CharacterLostNodeHold);
+            bed.Pass(TimeSpan.FromSeconds(1));
+            bed.Registry.SweepLostCharacterRows();
+            UnitAssert(RouteNode(bed) == "two", "then it goes to the unit's node");
+        }
+    }
+
     /// <summary>A body save is on disk before the heartbeat's answer (SE-2942's group commit): a Registry that crashes
     /// right after the answer still has it, and so does one that crashes after a death dropped it. A crash before the
     /// answer leaves the node without an acknowledgment, so it sends the save again and the new Registry takes it.</summary>

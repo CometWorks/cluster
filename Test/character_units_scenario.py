@@ -18,6 +18,8 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
                 In all of these the client gets one medical screen within 30 s, never
                 reconnects, and respawns in a body that takes its input
   lostpilot     run alone. Remove the target pilot before a failed adoption.
+  diesstranded  run alone. As diesinflight, but the target fails every character-arrive for a while: the follow fails, and
+                the source asks for it again.
   failedfollow  run alone. Hold adoption on the return flip and verify the source stops reporting transit.
   standing  the client stands up in the ship; the ship flips back to node-1 and the session follows again
   alone     the client stands 500 m away from the ship; the ship flips to node-2 and the session stays on node-1
@@ -33,6 +35,8 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
             target's start of the ship is held 6 s: the client stands on the source in the meantime, puts its gold into
             a station there and changes its health, gas and helmet. The body that arrives has all of that, the gold
             exists once, and the ship's ghost takes nothing
+  itemspilot run alone. As items, but the client sits in the cockpit at T, leaves the ghost's seat before the release and
+            tries to put its gold into the station: the pilot arrives as it was at T, so that is refused
   parkitems as items. The ship is unloaded under the standing client, which puts its gold into the station and logs off.
             The ship loads on the other node without a copy of the body, and the gold exists once
   saveburst run alone. The client boards and leaves the ship every 1.5 s: unit.passengerSaveSeconds bounds its saves
@@ -92,9 +96,11 @@ ALONE = (
     "diesflip",
     "diesrollback",
     "diesinflight",
+    "diesstranded",
     "diesseated",
     "diesresume",
     "items",
+    "itemspilot",
     "parkitems",
     "saveburst",
     "cleanstop",
@@ -1002,6 +1008,7 @@ def die_in_flip(
     commits: bool = True,
     sent: bool = False,
     seated: bool = False,
+    stranded: bool = False,
 ) -> None:
     """The player aboard its ship dies around T of the ship's flip. The flip is held before T (no announcement) or, for
     a body already sent, after T (no end marker), so that the death lands on the side the case names.
@@ -1055,10 +1062,24 @@ def die_in_flip(
                 f"{label}: the ship was still in flight after the suicide",
                 not len(_lines(bench, target, rf"unit {run.grid} started")) > starts,
             )
+            if stranded:
+                bench.cluster.handover_config({"character.followRetrySeconds": "3"})
+                bench.cluster.node(target, "/debug/hold-arrive?on=true", "POST")
             if commits:
                 fault(bench, source, end=0)
             else:
                 bench.cluster.handover_config({"flip.queryMs": "3000"})
+            if stranded:
+                failed = _poll(
+                    lambda: _lines(
+                        bench,
+                        "gateway",
+                        rf"Character follow of client {CLIENT_ID} .*hold-arrive",
+                    ),
+                    FOLLOW_SECONDS,
+                )
+                run.check(f"{label}: the follow failed", bool(failed), str(failed))
+                bench.cluster.node(target, "/debug/hold-arrive?on=false", "POST")
         else:
             wait_until(
                 lambda: bench.node_units(target).get(run.grid, {}).get("role")
@@ -1079,14 +1100,15 @@ def die_in_flip(
                 killed.get("killed") is True and stopped() and took < 5,
                 f"{took:.1f} s, {json.dumps(killed)}",
             )
+        limit = 150 if stranded else 30  # stranded: the client reconnects first
         shown = _poll(
             lambda: medical_screens(bench) > 0,
-            max(1.0, 30 - (time.monotonic() - died)),
+            max(1.0, limit - (time.monotonic() - died)),
             interval=0.2,
         )
         took = time.monotonic() - died
         run.check(
-            f"{label}: the medical screen opened within 30 s of the death",
+            f"{label}: the medical screen opened within {limit} s of the death",
             shown,
             f"{took:.1f} s",
         )
@@ -1105,6 +1127,20 @@ def die_in_flip(
         fault(bench, source, announce=0, end=0)
         bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node=")
         bench.cluster.handover_config({"flip.attempts": None, "flip.queryMs": None})
+        if stranded:
+            bench.cluster.node(target, "/debug/hold-arrive?on=false", "POST")
+            bench.cluster.handover_config({"character.followRetrySeconds": None})
+    if stranded:
+        run.check(
+            f"{label}: the source let go of the body",
+            _poll(
+                lambda: not any(
+                    x["Client"] == CLIENT_ID
+                    for x in bench.cluster.node(source, "/character-units")["sent"]
+                ),
+                30,
+            ),
+        )
     time.sleep(3)  # a second screen would come with a late follow
     run.snapshot(label)
     run.check(
@@ -1137,6 +1173,8 @@ def die_in_flip(
         len(applied) == 4,
         str(applied),
     )
+    if stranded:
+        return
     run.check(
         f"{label}: the client never reconnected",
         connected_at(bench) == before
@@ -1155,6 +1193,10 @@ def case_diesrollback(run: Run) -> None:
 
 def case_diesinflight(run: Run) -> None:
     die_in_flip(run, "diesinflight", sent=True)
+
+
+def case_diesstranded(run: Run) -> None:
+    die_in_flip(run, "diesstranded", sent=True, stranded=True)
 
 
 def case_diesseated(run: Run) -> None:
@@ -1894,6 +1936,44 @@ def case_items(run: Run) -> None:
         connected_at(bench) == before and _character(run.api) is not None,
     )
     suit(bench, target, health=100, hydrogen=1, helmet=str(helmet).lower())
+
+
+def case_itemspilot(run: Run) -> None:
+    """A pilot is built by the target as its seat held it at T, also when it left the ghost's seat since."""
+    bench, api = run.bench, run.api
+    run.cockpit = _enter_nearest_cockpit(bench, api)
+    run.grid = run.cockpit["gridId"]
+    here = node_of(bench)
+    target = N1 if here == N2 else N2
+    make_unit(bench, run.grid, here)
+    station = container(run, here, "itemspilot")
+    give_mark(bench, here)
+    carried = marked(bench, here)
+    character = body_row(bench)["Character"]
+    bench.cluster.node(target, "/unit-fault?resumeHoldMs=6000", "POST")
+    sent = lambda: any(  # noqa: E731
+        x["Client"] == CLIENT_ID
+        for x in bench.cluster.node(here, "/character-units")["sent"]
+    )
+    try:
+        bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node={target}")
+        wait_until(sent, 60, f"{here} stops the ship at T", interval=0.1)
+        api.character_use()
+        time.sleep(1.5)
+        bodies = living(bench, character)[here]
+        moved = move(bench, here, station)
+        run.check("itemspilot: all of it happened before the release", sent())
+        bench.record("itemspilot-window", {"bodies": bodies, "moved": moved})
+    finally:
+        bench.cluster.node(target, "/unit-fault?resumeHoldMs=0", "POST")
+        bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node=")
+    _poll(lambda: marked(bench, target) is not None, FOLLOW_SECONDS)
+    body, store = marked(bench, target), held(bench, here, station)
+    run.check(
+        "itemspilot: the pilot's gold exists once",
+        body == carried and store == 0,
+        f"before {carried} in the body, after {body} in the body and {store} in the station; {json.dumps(bodies)}",
+    )
 
 
 def case_parkitems(run: Run) -> None:

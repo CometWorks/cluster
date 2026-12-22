@@ -296,3 +296,23 @@ that node even if it has no pilot left to report.
 A final transit sample can reach the Registry after cleanup (`LateReport`). Even when the row
 already names the target, `SettleCarrierFollow` advances the report timestamp so the source's
 older sample cannot replace it. `LateTransit.cfg` reproduces the stale route without that check.
+
+### A sent body nobody took
+
+`SentSettles.tla` covers a flip that committed while the follow of its standing body failed: the Gateway gave up, or the
+source's request never reached it. The source's copy stands still and takes no damage as long as it is marked as sent,
+and a hit on it is deferred to the target.
+
+| Constant | Rule | Code |
+| --- | --- | --- |
+| `Retry` | the source asks again after `character.followRetrySeconds` | `CharacterUnits.KeepOrForget`, `DirectGateway.RetryFollow`, `GatewayRegistry.PlaceOfSent` |
+| `DeathTakes` | a death on the target takes a row that still names the source | the dead filters of `GatewayRegistry.ReportCharacters` |
+| `FenceSent` | the target's report since the send beats the source's transit report | `CharacterUnitReport.SentAt` |
+| `SilentRow` | a row in transit that no node reports lets go | `GatewayRegistry.SweepLostCharacterRows` |
+
+`SentAskedAgain.cfg` has all four: the source lets go of its copy, a deferred death is kept, and the row settles.
+Without `Retry` the copy stays frozen (`SentForgotten.cfg`). `DeadOnArrival.cfg` and `SilentTransit.cfg` leave the row
+in transit for good, where a join waits. In `SentAlternates.cfg` the source and the target take turns in the row.
+
+On 2026-12-22 (Linux), TLC 2.19, 4 workers: `SentAskedAgain` passes with 168 states generated, 51 distinct; the other
+four are violated as expected, each within 1 s.

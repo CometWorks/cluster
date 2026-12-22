@@ -170,6 +170,185 @@ internal static partial class SelfTest
         );
     }
 
+    /// <summary>A dead player whose switch off the retiring node was refused, because it had respawned there, is switched
+    /// when it dies there again.</summary>
+    private static void TestRetiringBodylessAgain()
+    {
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        using var bed = new UnitsOnlyGatewayBed();
+        int views = 0;
+        bed.Answer = route =>
+        {
+            if (!route.StartsWith("two/character-bodyless"))
+                return null;
+            Interlocked.Increment(ref views);
+            return (409, "the player has a living character");
+        };
+        GatewayRegistry registry = bed.Registry;
+        NodeRegistration two = registry.Nodes().Single(x => x.Node == "two");
+        object session = ((System.Collections.IDictionary)bed.Field("_clients")!)[501UL]!;
+        Type type = session.GetType();
+        type.GetField("WorldReady")!.SetValue(session, true);
+        type.GetField("WorldReadyAt")!
+            .SetValue(session, DateTimeOffset.UtcNow - TimeSpan.FromMinutes(1));
+        FieldInfo ready = type.GetField("PlayerReady")!;
+        ready.SetValue(
+            session,
+            System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(ready.FieldType)
+        );
+        void Report(long at, bool dead) =>
+            registry.ReportCharacters(
+                two.Node,
+                two.Epoch,
+                [
+                    new CharacterUnitReport(
+                        501,
+                        1,
+                        dead ? 0 : 5000 + at,
+                        0,
+                        true,
+                        dead,
+                        false,
+                        at,
+                        0,
+                        0,
+                        0,
+                        0,
+                        false
+                    ),
+                ]
+            );
+        var source = (System.Collections.IList)Array.CreateInstance(type, 1);
+        source[0] = session;
+        void Switch() =>
+            (
+                (Task)
+                    bed.Call(
+                        "SwitchUnpartitionedOff",
+                        two,
+                        source,
+                        "one",
+                        IPEndPoint.Parse(two.Endpoint)
+                    )!
+            ).Wait(5000);
+        TimeSpan retry = DirectGateway.BodylessSwitchRetry;
+        try
+        {
+            Report(2, dead: true);
+            Switch();
+            Switch();
+            if (views != 1)
+                throw new InvalidOperationException(
+                    $"retiring-bodyless-again: a refused switch is not repeated at once: {views}"
+                );
+            Report(3, dead: false);
+            Report(4, dead: true);
+            DirectGateway.BodylessSwitchRetry = TimeSpan.Zero;
+            Switch();
+            if (views != 2)
+                throw new InvalidOperationException(
+                    $"retiring-bodyless-again: the second death is switched too: {views}"
+                );
+        }
+        finally
+        {
+            DirectGateway.BodylessSwitchRetry = retry;
+        }
+    }
+
+    /// <summary>A flip's follow failed and the source still marks the body as sent (Models/CharacterUnits SentSettles):
+    /// a body no node reported since goes to the unit's owner, with its death. A copy of a body another node has is
+    /// dropped, after its death went there. Nothing happens while the flip is open.</summary>
+    private static void TestCharacterFollowRetry()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("character-follow-retry: " + what);
+        }
+        using var bed = new UnitsOnlyGatewayBed();
+        var asked = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        bed.Answer = route =>
+        {
+            asked.Enqueue(route.Split('?')[0]);
+            return route.StartsWith("two/character-release")
+                ? (
+                    200,
+                    "{\"state\":null,\"body\":\"Ym9keQ==\",\"death\":\"character=5002&cause=Suicide&attacker=0\"}"
+                )
+                : (200, "{}");
+        };
+        GatewayRegistry registry = bed.Registry;
+        NodeRegistration one = registry.Nodes().Single(x => x.Node == "one");
+        NodeRegistration two = registry.Nodes().Single(x => x.Node == "two");
+        void Report(NodeRegistration node, long at, bool transit) =>
+            registry.ReportCharacters(
+                node.Node,
+                node.Epoch,
+                [
+                    new CharacterUnitReport(
+                        502,
+                        2,
+                        5002,
+                        7,
+                        false,
+                        false,
+                        transit,
+                        at,
+                        0,
+                        0,
+                        0,
+                        0,
+                        false,
+                        SentAt: transit ? 10 : 0
+                    ),
+                ]
+            );
+        var follows = (System.Collections.ICollection)bed.Field("_characterFollows")!;
+        string Retry(bool seated = false)
+        {
+            asked.Clear();
+            object follow = Activator.CreateInstance(
+                typeof(DirectGateway).GetNestedType("CharacterFollow", BindingFlags.NonPublic)!,
+                502UL,
+                "two",
+                "one",
+                7L,
+                2L,
+                DateTime.UtcNow,
+                false
+            )!;
+            bed.Call("RetryFollow", follow, 10L, seated);
+            Check(SpinWait.SpinUntil(() => follows.Count == 0, 5000), "the retry ends");
+            return string.Join(",", asked);
+        }
+        Report(two, 5, false);
+        Report(two, 11, true);
+        registry.CreateUnit(7, "two");
+        Check(Retry() == "", "the source has the unit: nothing to do");
+        long grant = registry.GrantUnit(7, "one");
+        Check(Retry() == "", "the flip is open: nothing to do");
+        registry.Heartbeat(one.Node, one.Epoch, [], serving: true);
+        registry.UnitHeartbeat(one.Node, one.Epoch, [new UnitReport(7, UnitReport.Sim, grant)]);
+        string all = Retry();
+        Check(
+            all
+                == "two/character-release,one/character-die,one/character-arrive,two/character-drop",
+            "the body goes to the unit's owner: " + all
+        );
+        Report(one, 20, false);
+        Report(two, 21, true);
+        Check(
+            registry.CharacterUnitOf(502) is { Node: "one", Transit: false },
+            "the source's copy no longer takes the row"
+        );
+        all = Retry();
+        Check(
+            all == "two/character-release,one/character-die,two/character-drop",
+            "another node has the body, only the death goes there: " + all
+        );
+    }
+
     /// <summary>An offline player's body alone leaves a retiring node as the node's live body. The Registry's save, up to
     /// unit.saveMaxSeconds old, is loaded elsewhere only when no node holds the body (Models/CharacterUnits OfflineSend).
     /// Neither starts while a maintenance pause holds, and a body that died offline stays dead.</summary>
@@ -297,7 +476,8 @@ internal static partial class SelfTest
                 "two",
                 7L,
                 -1L,
-                DateTime.UtcNow
+                DateTime.UtcNow,
+                false
             )!;
             ((Task)bed.Call("FollowBody", hop)!).Wait(10_000);
             bool connected = ((System.Collections.IDictionary)bed.Field("_clients")!).Contains(
