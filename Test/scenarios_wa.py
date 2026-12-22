@@ -3446,6 +3446,34 @@ def p2_mod_02_flip(bench) -> None:
     bench.exercised(unit=unit, accepted=len(accepted), drained=len(drained))
 
 
+def _collect_both(
+    bench, node_id: str, address: int, unicast_tag: str, broadcast_tag: str, count: int
+) -> tuple:
+    """Like _collect, for a unicast stream and a broadcast read in one loop: igc-test-received drains both kinds, so
+    a loop that waits for one of them must keep the other. Reads on for 2 s, where a duplicate would land.
+    """
+    drained, broadcast = [], []
+
+    def more():
+        batch = _received(bench, node_id, address)
+        drained.extend(
+            m.get("data")
+            for m in batch.get("unicast") or []
+            if m.get("tag") == unicast_tag
+        )
+        broadcast.extend(
+            m.get("data")
+            for m in batch.get("broadcast") or []
+            if m.get("tag") == broadcast_tag
+        )
+        return len(drained) >= count and broadcast
+
+    _poll(more, 30)
+    time.sleep(2)
+    more()
+    return drained, broadcast
+
+
 def p2_mod_02_back(bench) -> None:
     """WA-4: messages sent to a unit whose flip is given back. The owner stops the unit at T; with the end marker
     dropped the target never starts, the Registry's query binds it to that and the owner resumes its final state. What
@@ -3566,20 +3594,10 @@ def p2_mod_02_back(bench) -> None:
     )
     # The listener is runtime state a script registers again when it is made again.
     _post(bench, "node-1", f"/igc-test-listen?address={pb1}&tag={tag}")
-    drained = _collect(
-        bench, "node-1", pb1, "unicast", "cluster-back", lambda data: len(data) >= 8, 30
+    accepted = [s["data"] for s in sends if s.get("sent") is True]
+    drained, broadcast = _collect_both(
+        bench, "node-1", pb1, "cluster-back", tag, len(accepted)
     )
-    broadcast = _collect(bench, "node-1", pb1, "broadcast", tag, bool, 15)
-    time.sleep(2)  # a duplicate would land inside this window
-    more = _received(bench, "node-1", pb1)
-    drained += [
-        m.get("data")
-        for m in more.get("unicast") or []
-        if m.get("tag") == "cluster-back"
-    ]
-    broadcast += [
-        m.get("data") for m in more.get("broadcast") or [] if m.get("tag") == tag
-    ]
     bench.record(
         "igc-back",
         {
@@ -3588,7 +3606,6 @@ def p2_mod_02_back(bench) -> None:
             "status": {n: _node(bench, n, "/igc-status") for n in ("node-1", "node-2")},
         },
     )
-    accepted = [s["data"] for s in sends if s.get("sent") is True]
     bench.check(
         "the stopped owner held what was sent to the unit",
         held.get("held") == len(accepted) + 1,
@@ -3700,30 +3717,17 @@ def p2_mod_02_local(bench) -> None:
         json.dumps(roles),
     )
     _move_unit(bench, unit, "node-1")
-    # Sent right after the start, from the old owner's node: it must not overtake the held ones.
-    sends.append(unicast("local-9"))
+    # Sent after the start, from the old owner's node: it must not overtake the held ones. Until the endpoint
+    # directory names node-1 the send is refused, which the script sees.
+    late = {}
+    _poll(lambda: late.update(unicast("local-9")) or late.get("sent") is True, 15)
+    sends.append(late)
     # The listener is runtime state a script registers again when it is made again.
     _post(bench, "node-1", f"/igc-test-listen?address={pb1}&tag={tag}")
-    drained = _collect(
-        bench,
-        "node-1",
-        pb1,
-        "unicast",
-        "cluster-local",
-        lambda data: len(data) >= 9,
-        30,
+    accepted = [s["data"] for s in sends if s.get("sent") is True]
+    drained, broadcast = _collect_both(
+        bench, "node-1", pb1, "cluster-local", tag, len(accepted)
     )
-    broadcast = _collect(bench, "node-1", pb1, "broadcast", tag, bool, 15)
-    time.sleep(2)  # a duplicate would land inside this window
-    more = _received(bench, "node-1", pb1)
-    drained += [
-        m.get("data")
-        for m in more.get("unicast") or []
-        if m.get("tag") == "cluster-local"
-    ]
-    broadcast += [
-        m.get("data") for m in more.get("broadcast") or [] if m.get("tag") == tag
-    ]
     bench.record(
         "igc-local",
         {
@@ -3732,7 +3736,6 @@ def p2_mod_02_local(bench) -> None:
             "status": {n: _node(bench, n, "/igc-status") for n in ("node-1", "node-2")},
         },
     )
-    accepted = [s["data"] for s in sends if s.get("sent") is True]
     stopped = [s for s in sends[:8] if s.get("sent") is True]
     bench.check(
         "the stopped owner held what its own block sent to the unit",
