@@ -27,7 +27,15 @@ internal static class UnitRestPlacement
     /// <summary>Two units at rest whose boxes are within the join gap: <see cref="Mover"/> goes to
     /// <see cref="Keeper"/>'s node.</summary>
     /// <see cref="Meet"/>: a pair of <see cref="MeetPairs"/>, which rests on nothing.
-    internal readonly record struct Pair(Body Mover, Body Keeper, double Gap, bool Meet = false)
+    /// <see cref="Course"/>: a pair of <see cref="UnitContactCourse.Pairs"/> (SE-3026), with its closing speed in m/s
+    /// and the horizon it was found with.
+    internal readonly record struct Pair(
+        Body Mover,
+        Body Keeper,
+        double Gap,
+        bool Meet = false,
+        (double Closing, double Seconds)? Course = null
+    )
     {
         internal bool Split => Mover.Node != Keeper.Node;
     }
@@ -198,8 +206,12 @@ internal static class UnitRestPlacement
         IReadOnlySet<string> held
     )
     {
-        string why = pair.Meet
-            ? $"its player meets the player aboard unit {pair.Keeper.Unit} on {pair.Keeper.Node} ({pair.Gap:F0} m)"
+        string why =
+            pair.Course is var (closing, seconds)
+                ? $"on a contact course with unit {pair.Keeper.Unit} on {pair.Keeper.Node} (gap {pair.Gap:F0} m, "
+                    + $"closing {closing:F0} m/s, horizon {seconds:0.#} s)"
+            : pair.Meet
+                ? $"its player meets the player aboard unit {pair.Keeper.Unit} on {pair.Keeper.Node} ({pair.Gap:F0} m)"
             : $"rests on unit {pair.Keeper.Unit} on {pair.Keeper.Node} ({pair.Gap:F1} m)";
         if (busy(pair.Mover.Unit) || busy(pair.Keeper.Unit))
             return new DirectGateway.UnitDecision(

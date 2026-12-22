@@ -758,6 +758,66 @@ How it orders with the other rules:
 Units only join; nothing here parts them. A player who walks in and out of the range moves a unit once. Two piloted
 ships in flight stay as they are while either is fast.
 
+Units on a contact course come onto one node before they touch (SE-3026, `ClusterRegistry/UnitContactCourse.cs`).
+Two units of different nodes are ghosts to each other: they pass through each other and can't dock, grind or weld,
+and a player standing on one is not shown on the other. Two loaded units on different nodes of one region, neither
+fast, are a pair when at least one of them moves (its owner reports `unit.restSpeedCms` or more) and either
+
+- the gap between their spheres is at most `unit.contactMeters` (50 m), whatever their headings, or
+- they close in, the gap is at most their closing speed times `unit.contactSeconds` (6 s, 0 turns the rule off), and
+  their spheres come within `unit.contactMeters` at the closest point of approach.
+
+The closing speed is the relative velocity along the line between the two centers. The owners report a speed and no
+heading, so placement takes a unit's heading from its last two reported places and scales it with the reported
+speed, which changes no report. A unit seen for the first time has no heading for one pass and pairs inside the
+contact range only. A ship flying past stays where it is when its closest approach is beyond the contact range. Two
+parked units are never a pair here, with or without players aboard: the rest rule, the players' meeting and the
+nearest-player rule place those.
+
+| Closing speed | The pair forms at a gap of |
+|---|---|
+| under 8.3 m/s | 50 m |
+| 10 m/s | 60 m |
+| 20 m/s (two ships at 10 m/s head-on) | 120 m |
+| 50 m/s | 300 m |
+| 100 m/s | 600 m |
+| 200 m/s | 1,200 m |
+| 258.6 m/s (one ship at the live world's speed cap) | 1,552 m |
+| 517.2 m/s (two ships at that cap, head-on) | 3,103 m |
+
+The mover is granted to the keeper's node and the units are not merged. The keeper is chosen as for a resting pair.
+A moving unit reports no grid boxes, so its union box counts as its volume.
+
+The horizon covers the time from the units crossing that gap to the mover running on the keeper's node. The owner
+measures a unit's place once a second, its heartbeat carries the place once a second and placement runs once a
+second, so the grant comes up to 3 s after the crossing, 1.5 s on average. From the grant to the unit running on the
+new node took 0.8 to 2.1 s in the test flights of SE-3026. The worst case is 5.1 s, which the 4 s of the near-field
+benchmark did not cover, so the default is 6 s. Two ships head-on at the speed cap are 3.1 km apart at the
+horizon and close 2.6 km in the worst 5.1 s. A unit that the node counts as fast (SE-2899, about 1,000 m/s) is left
+out. A ship that starts from rest inside the contact range and reaches its target sooner than those seconds is still
+a ghost to it on contact.
+
+How it orders with the other rules:
+
+- It comes after the resting pairs and the players' meeting in the same pass, the soonest contact first, and each
+  unit moves at most once per pass.
+- A node over its load budget (`unit.nodeLoadUs`) still takes the mover, and the grant's log line says so. Two
+  ships passing through each other are worse than a slow node.
+- Grants are paced as for every rule (`unit.maxPendingMoves` in flight per node). The 10 s between two decisions on
+  a unit are 2 s for this rule: 10 s is longer than the horizon.
+- A pinned or summoned unit never moves for a contact course. A unit that is free still comes to it, but a station
+  does not come to a pinned ship.
+- The pair waits while a grant, unload or probe of either unit is under way, while the keeper's node retires, while
+  either node is cut off in a link-loss window and while a client aboard the mover still loads the world.
+- Only inside a region. Units of two regions on a contact course stay ghosts to each other, and the region tier
+  still moves a unit of a pair to another region.
+- A unit this rule moved stays with that partner while their course lasts. A ship between two stations of two nodes
+  moves once, to the station on another node it reaches first, and the other station stays a ghost to it.
+- No other rule grants a unit of such a pair away until `unit.contactQuietSeconds` (40 s) after their course ended.
+  The nearest-player rule and spread wait; a drain, a pin and a new contact course still move the unit, and an idle
+  unit still unloads. A fly-by inside the contact range therefore moves a unit once. The Gateway keeps these pairs
+  in memory, so after its restart the other rules are free at once.
+
 An offline unit keeps its boxes and rest flags from its parked save (`Box`, `GridBoxes`, `AtRest`, `Static` on the
 unit row; the grid boxes travel after the save's profiles, so a unit of many grids fits). When placement loads an
 offline unit, it loads the offline units it rests on directly onto the same node first, and the offline units resting
@@ -1167,6 +1227,9 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.restLeaveMeters` | 5 | grids of one unit stay one unit until their boxes are this far apart |
 | `unit.restSpeedCms` | 50 | a grid moving slower than this (cm/s, and nearly no spin) counts as at rest |
 | `unit.playersMeetMeters` | 50 | two units of different nodes of one region, each with a living player aboard and neither fast, come onto one node when their spheres are this near; 0: off (see "Placement") |
+| `unit.contactSeconds` | 6 | the contact course's horizon: two units of different nodes of one region come onto one node when they close in and the gap between their spheres is at most their closing speed times this; 0: the rule is off (Registry, see "Placement") |
+| `unit.contactMeters` | 50 | the contact range: such a pair forms at this gap whatever its closing speed, and a closest approach beyond it is no contact course (Registry) |
+| `unit.contactQuietSeconds` | 40 | no other rule grants a unit of such a pair away until this long after their course ended (Registry) |
 | `unit.restPullMax` | 10 | an offline unit loads with at most this many offline units resting on it or under it, the nearest (see "Placement") |
 | `unit.looseMeters` | 1000 | a floating object rides the nearest unit only this far outside its sphere; bags further out ride it as far riders |
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
@@ -1250,7 +1313,11 @@ inside a region. The defaults:
 | pre-sync trigger distance | 900 m | contact range + two ships at full speed (2 x 104.4 m/s) over the horizon |
 | quiet time | 40 s | ten horizons |
 
-The last three have no option yet: they belong to the placement that asks for flips, which is a later ticket.
+The last three are placement's contact course rule (SE-3026, see "Placement"). The horizon is `unit.contactSeconds`,
+with a default of 6 s: the grant comes up to 3 s after the units cross the trigger distance, which the benchmark's
+handover time does not count. The trigger distance is the pair's closing speed times the horizon, at least
+`unit.contactMeters` (50 m), so 1,253 m for two ships at 104.4 m/s head-on. The quiet time is
+`unit.contactQuietSeconds`.
 
 ## Limits of the prototype
 
@@ -1258,7 +1325,8 @@ The last three have no option yet: they belong to the placement that asks for fl
 - Between moves the ghost entity on its node lags the predicted pose by up to `ghost.poseFrames` frames of motion
   (5 m at 100 m/s with the defaults), which matters for whatever touches it on the node, not for the clients.
 - A ghost can't be docked to, boarded or ground, and grids pass through it. Projectiles hit it; missiles don't
-  yet (see "Hits on ghosts").
+  yet (see "Hits on ghosts"). Placement puts two units on a contact course on one node first (see "Placement"); a
+  pair of two regions is not covered.
 - Block changes on the source after the snapshot don't reach a plain ghost until a detail switch rebuilds it; only a
   shadow follows them.
 - A shadow's state is applied on the game thread in one piece: 1.8 ms for the 22-block test station (P2-GHOST-SHADOW).

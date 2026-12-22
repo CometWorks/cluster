@@ -1,0 +1,381 @@
+using System.Net;
+using System.Reflection;
+
+namespace ClusterRegistry;
+
+/// <summary>
+/// SE-3026: two units of different nodes on a contact course come onto one node before they touch
+/// (<see cref="UnitContactCourse"/>, <c>DirectGateway.ContactPairs</c>).
+/// </summary>
+internal static partial class SelfTest
+{
+    private static void TestContactCourse()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("contact-course: " + what);
+        }
+
+        // The rule alone: spheres of 10 m radius, a contact range of 50 m and a horizon of 6 s.
+        static UnitContactCourse.Craft Craft(
+            long unit,
+            string node,
+            double x,
+            double y = 0,
+            double vx = 0,
+            double vy = 0,
+            bool isStatic = false,
+            double size = 0,
+            string region = "eu",
+            bool heading = true
+        )
+        {
+            bool moving = Math.Sqrt(vx * vx + vy * vy) >= 0.5;
+            return new(
+                new(
+                    unit,
+                    node,
+                    [],
+                    size > 0
+                        ?
+                        [
+                            [0, 0, 0, size, size, size],
+                        ]
+                        : [],
+                    !moving,
+                    isStatic
+                ),
+                [x, y, 0, 10],
+                moving && !heading ? null : [vx, vy, 0],
+                moving,
+                region
+            );
+        }
+        static string Moves(params UnitContactCourse.Craft[] crafts) =>
+            string.Join(
+                " ",
+                UnitContactCourse
+                    .Pairs(crafts, 50, 6)
+                    .Where(pair => pair.Split)
+                    .Select(pair => $"{pair.Mover.Unit}>{pair.Keeper.Unit}")
+            );
+
+        // Head-on, each at half the closing speed: a pair once the gap is the closing speed times the horizon, at
+        // least the contact range. 517 m/s is two ships at the world's speed cap.
+        foreach (double closing in new[] { 5.0, 20, 100, 200, 517 })
+        {
+            double at = Math.Max(50, closing * 6);
+            string Gap(double gap) =>
+                Moves(
+                    Craft(1, "one", 0, vx: closing / 2),
+                    Craft(2, "two", gap + 20, vx: -closing / 2)
+                );
+            Check(Gap(at - 1) == "2>1", $"head-on at {closing} m/s: a pair {at - 1} m apart");
+            Check(Gap(at + 1) == "", $"head-on at {closing} m/s: no pair {at + 1} m apart");
+        }
+        Check(
+            Moves(Craft(1, "one", 0), Craft(2, "two", 50)) == ""
+                && Moves(Craft(1, "one", 0), Craft(2, "two", 80)) == "",
+            "two units at rest are no pair, 30 m or 60 m apart"
+        );
+        Check(
+            Moves(Craft(9, "one", 0, isStatic: true), Craft(2, "two", 300, vx: -90)) == "2>9",
+            "the ship comes to the station"
+        );
+        Check(
+            Moves(Craft(1, "one", 0), Craft(2, "two", 300, 130, vx: -100)) == "",
+            "a ship that flies past 110 m away is no pair"
+        );
+        Check(
+            Moves(Craft(1, "one", 0), Craft(2, "two", 300, 60, vx: -100)) == "2>1",
+            "a ship that flies past 40 m away is a pair"
+        );
+        Check(
+            Moves(Craft(1, "one", 0, vx: 105), Craft(2, "two", 72, vx: 100)) == ""
+                && Moves(Craft(1, "one", 0, vx: 105), Craft(2, "two", 69, vx: 100)) == "2>1",
+            "overtaking at 5 m/s: a pair at the contact range only"
+        );
+        Check(
+            Moves(Craft(1, "one", 0), Craft(2, "two", 100, vx: 50)) == "",
+            "a ship flying away 80 m apart is no pair"
+        );
+        Check(
+            Moves(Craft(1, "one", 0), Craft(2, "two", 60, vx: 50)) == "2>1",
+            "inside the contact range a moving ship is a pair whatever its heading"
+        );
+        Check(
+            Moves(Craft(1, "one", 0), Craft(2, "two", 300, vx: -90, region: "us")) == "",
+            "two regions: no pair"
+        );
+        Check(
+            Moves(Craft(1, "one", 0), Craft(2, "two", 300, vx: -90, heading: false)) == ""
+                && Moves(Craft(1, "one", 0), Craft(2, "two", 60, vx: -90, heading: false)) == "2>1",
+            "without a heading a moving ship is a pair inside the contact range only"
+        );
+        Check(
+            Moves(Craft(1, "one", 0, size: 10), Craft(2, "two", 300, vx: -90, size: 20)) == "1>2",
+            "the smaller one comes to the bigger one"
+        );
+        Check(
+            Moves(Craft(1, "one", 0), Craft(2, "one", 300, vx: -90)) == ""
+                && UnitContactCourse
+                    .Pairs([Craft(1, "one", 0), Craft(2, "one", 300, vx: -90)], 50, 6)
+                    .Count == 1,
+            "a pair on one node is a pair with nothing to move"
+        );
+        UnitRestPlacement.Pair course = UnitContactCourse
+            .Pairs([Craft(1, "one", 0), Craft(2, "two", 300, vx: -90)], 50, 6)
+            .Single();
+        Check(
+            UnitRestPlacement.Decide(
+                course,
+                _ => false,
+                new HashSet<string>(),
+                new HashSet<string>()
+            )
+                is {
+                    Move: DirectGateway.UnitMove.Grant,
+                    Node: "one",
+                    Why: "on a contact course with unit 1 on one (gap 280 m, closing 90 m/s, horizon 6 s)"
+                },
+            "the grant names both units, the gap, the closing speed and the horizon"
+        );
+        Check(
+            UnitRestPlacement
+                .Decide(course, unit => unit == 2, new HashSet<string>(), new HashSet<string>())
+                .Move == DirectGateway.UnitMove.None,
+            "a unit with a grant, unload or probe under way waits"
+        );
+        Check(
+            UnitContactCourse.Heading(null, [0, 0, 0]) == null
+                && UnitContactCourse.Heading(([0, 0, 0], null), [3, 4, 0]) is [0.6, 0.8, 0]
+                && UnitContactCourse.Heading(([3, 4, 0], [0.6, 0.8, 0]), [3, 4, 0])
+                    is [0.6, 0.8, 0],
+            "the heading comes from two places, and a place read twice keeps it"
+        );
+
+        // Through placement. Four stations of "one", 10 km apart, each with a ship of "two" flying at it at 90 m/s.
+        using var bed = new UnitBed();
+        GatewayRegistry registry = bed.Registry;
+        bed.Pass(TimeSpan.FromSeconds(10));
+        registry.SetHandoverConfig(
+            new Dictionary<string, string?>
+            {
+                ["unit.placement"] = "true",
+                ["unit.contactSeconds"] = "0",
+            }
+        );
+        const long station = 9941,
+            ship = 9942,
+            pad = 9943,
+            fastStation = 9951,
+            fastShip = 9952,
+            pinnedStation = 9961,
+            pinnedShip = 9962,
+            busyStation = 9971,
+            lateShip = 9972;
+        const ulong host = 9941,
+            guest = 9942;
+        UnitPlace Station(double x) => new(x, 0, 0, 50, false, AtRest: true, Static: true);
+        var places = new Dictionary<long, (string Node, UnitPlace Place)>
+        {
+            [station] = ("one", Station(0)),
+            // A landing pad of "two" beside the station.
+            [pad] = ("two", new UnitPlace(170, 0, 0, 10, false, AtRest: true, Static: true)),
+            [fastStation] = ("one", Station(10000)),
+            [pinnedStation] = ("one", Station(20000)),
+            [busyStation] = ("one", Station(30000)),
+            [lateShip] = ("two", new UnitPlace(30700, 0, 0, 10, true, AtRest: true)),
+        };
+        void Fly(double x, double speed = 90)
+        {
+            places[ship] = (places.GetValueOrDefault(ship).Node ?? "two", Ship(x, speed));
+            places[fastShip] = ("two", Ship(10000 + x, speed) with { Fast = true });
+            places[pinnedShip] = ("two", Ship(20000 + x, speed));
+        }
+        static UnitPlace Ship(double x, double speed) =>
+            new(x, 0, 0, 10, true, Speed: speed, AtRest: speed < 0.5);
+        Fly(700);
+        foreach ((long unit, (string node, _)) in places)
+            registry.CreateUnit(unit, node);
+        // A player on the station and one beside the place the ship parks at later, each on a node of its own.
+        (ulong Client, string Node, double X)[] bodies = [(host, "one", 0), (guest, "two", 400)];
+        void Report()
+        {
+            foreach ((long unit, (string node, UnitPlace place)) in places)
+                if (registry.UnitOwner(unit) is { Offline: false, Epoch: var epoch })
+                    bed.Beat(node, new UnitReport(unit, UnitReport.Sim, epoch, Place: place));
+            bed.Pass(TimeSpan.FromSeconds(1));
+            foreach ((ulong client, string node, double x) in bodies)
+                registry.ReportCharacters(
+                    node,
+                    bed.Nodes[node].Epoch,
+                    [
+                        new CharacterUnitReport(
+                            client,
+                            (long)client,
+                            (long)client + 50000,
+                            0,
+                            true,
+                            false,
+                            false,
+                            bed.NowMs,
+                            x,
+                            0,
+                            0,
+                            0,
+                            false
+                        ),
+                    ]
+                );
+        }
+
+        var options = new GatewayOptions(
+            new(IPAddress.Loopback, FreeUdpPort()),
+            new(IPAddress.Loopback, FreeUdpPort()),
+            new(IPAddress.Loopback, FreeTcpPort()),
+            false,
+            null,
+            null,
+            null,
+            null,
+            TimeSpan.FromMinutes(10),
+            Admission,
+            null,
+            []
+        );
+        using var gateway = new DirectGateway(options);
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        typeof(DirectGateway).GetField("_registry", flags)!.SetValue(gateway, registry);
+        gateway.PinUnit(pinnedShip, "two");
+        Type served = typeof(DirectGateway).GetNestedType("ServedNode", BindingFlags.NonPublic)!;
+        Type pairType = typeof(ValueTuple<,>).MakeGenericType(served, typeof(PartitionReport));
+        string[] nodes = ["one", "two"];
+        Array Reports(double loadOfOne)
+        {
+            Array reports = Array.CreateInstance(pairType, nodes.Length);
+            for (int i = 0; i < nodes.Length; i++)
+                reports.SetValue(
+                    Activator.CreateInstance(
+                        pairType,
+                        Activator.CreateInstance(
+                            served,
+                            nodes[i],
+                            bed.Nodes[nodes[i]].Epoch,
+                            "",
+                            null
+                        ),
+                        new PartitionReport(3000, 1000, 0, UnitsLoadUs: i == 0 ? loadOfOne : 0)
+                    ),
+                    i
+                );
+            return reports;
+        }
+        Array reports = Reports(0);
+        MethodInfo placeUnits = typeof(DirectGateway).GetMethod("PlaceUnits", flags)!;
+        var unitAsked =
+            (Dictionary<long, DateTime>)
+                typeof(DirectGateway).GetField("_unitAsked", flags)!.GetValue(gateway)!;
+        var log = new StringWriter();
+        void Pass()
+        {
+            Report();
+            unitAsked.Clear(); // the passes of this test are seconds apart on the bed's clock only
+            Console.SetOut(log);
+            try
+            {
+                placeUnits.Invoke(gateway, [reports]);
+            }
+            finally
+            {
+                Console.SetOut(TextWriter.Null);
+            }
+        }
+        bool Granted(long unit, string text = "") =>
+            log.ToString()
+                .Split('\n')
+                .Any(line => line.Contains($"unit {unit} granted to ") && line.Contains(text));
+
+        Pass();
+        Fly(610);
+        Pass();
+        Fly(520);
+        Pass();
+        Check(
+            !log.ToString().Contains("granted"),
+            "with unit.contactSeconds 0 no unit moves:\n" + log
+        );
+
+        registry.SetHandoverConfig(
+            new Dictionary<string, string?> { ["unit.contactSeconds"] = null }
+        );
+        Fly(500);
+        Pass();
+        Check(
+            !log.ToString().Contains("granted"),
+            "a ship seen for the first time has no heading and waits a pass:\n" + log
+        );
+        Fly(410);
+        Pass();
+        long grant = registry.UnitOwner(ship)!.Grant?.Epoch ?? 0;
+        Check(
+            registry.UnitOwner(ship)!.Grant?.Target.Node == "one"
+                && log.ToString()
+                    .Contains(
+                        $"unit {ship} granted to one at {grant}: on a contact course with unit {station} on one "
+                            + "(gap 350 m, closing 90 m/s, horizon 6 s)\n"
+                    ),
+            "the ship flying at the station is granted to the station's node 350 m out:\n" + log
+        );
+        Check(!Granted(station) && !Granted(pad), "the station and the pad stay:\n" + log);
+        Check(!Granted(fastShip) && !Granted(fastStation), "a fast ship is left alone:\n" + log);
+        Check(
+            !Granted(pinnedShip) && !Granted(pinnedStation),
+            "a pinned ship stays, and the station does not come to it:\n" + log
+        );
+
+        // The flip, then the ship creeps between the station and the pad of "two", inside the contact range of both.
+        bed.Beat("one", new UnitReport(ship, UnitReport.Sim, grant));
+        Check(
+            registry.UnitOwner(ship) is { Owner.Node: "one", Grant: null },
+            "the ship runs on the station's node"
+        );
+        places[ship] = ("one", Ship(107, 2));
+        Pass();
+        Fly(105, 2);
+        Pass();
+        Check(
+            !Granted(ship, "two"),
+            "between the station and a pad of another node the ship stays with the station:\n" + log
+        );
+
+        // Parked 340 m out, beside the player of "two": the nearest-player rule wants it back there.
+        Fly(400, 0);
+        Pass();
+        Pass();
+        Check(
+            !Granted(ship, "two"),
+            "no rule takes the ship away in the quiet time after the course:\n" + log
+        );
+        registry.SetHandoverConfig(
+            new Dictionary<string, string?> { ["unit.contactQuietSeconds"] = "0.001" }
+        );
+        Thread.Sleep(20);
+        Pass();
+        Check(
+            Granted(ship, "to two") && !Granted(ship, $"contact course with unit {pad}"),
+            "after the quiet time the ship follows its player again:\n" + log
+        );
+
+        // A node over its load budget still takes a unit on a contact course, and the log says so.
+        reports = Reports(700000);
+        places[lateShip] = ("two", Ship(30520, 90));
+        Pass();
+        Check(
+            Granted(lateShip, $"on a contact course with unit {busyStation} on one (gap 460 m, ")
+                && Granted(lateShip, "one is over its load budget"),
+            "a ship is granted to an overloaded node on a contact course:\n" + log
+        );
+    }
+}
