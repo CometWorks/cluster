@@ -1610,6 +1610,65 @@ internal sealed partial class ClusterControlServer
                 );
                 return;
             }
+            // SE-2860: missiles crossing nodes. ghost-missile and ghost-missile-end are peer routes (N12); ghost-missiles is the
+            // operator's.
+            if (
+                path.EndsWith("/ghost-missile", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                string missileBody = Encoding.UTF8.GetString(
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(
+                        JsonSerializer.Serialize(GhostGrids.OnMissileHandover(missileBody))
+                    )
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/ghost-missile-end", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                long.TryParse(context.Request.QueryString["id"], out long endedMissile);
+                long.TryParse(context.Request.QueryString["launcher"], out long endedLauncher);
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(
+                        JsonSerializer.Serialize(
+                            GhostGrids.OnMissileEnd(endedMissile, endedLauncher)
+                        )
+                    )
+                );
+                return;
+            }
+            if (
+                path.EndsWith("/ghost-missiles", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                bool resetMissiles = string.Equals(
+                    context.Request.QueryString["reset"],
+                    "true",
+                    StringComparison.OrdinalIgnoreCase
+                );
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(
+                        JsonSerializer.Serialize(GhostGrids.MissileStatus(resetMissiles))
+                    )
+                );
+                return;
+            }
             // SE-2852: the flip. ghost-announce is a peer route (N12); unit-flip and unit-flips are the operator's.
             if (
                 path.EndsWith("/ghost-announce", StringComparison.OrdinalIgnoreCase)
@@ -1673,7 +1732,9 @@ internal sealed partial class ClusterControlServer
                             context.Request.QueryString["grid"],
                             CultureInfo.InvariantCulture
                         ),
-                        context.Request.QueryString["detail"]
+                        context.Request.QueryString["detail"],
+                        // Tests: the source's entity ids, as a unit's discovered ghost has them.
+                        context.Request.QueryString["keepIds"] == "true"
                     ),
                     "DELETE" => GhostGrids.Unwatch(
                         context.Request.QueryString["grid"] is string unwatched

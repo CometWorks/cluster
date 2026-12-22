@@ -78,6 +78,11 @@ public static class ClusterConfig
         // truth at the hit point; the simulating node keeps this much pose history for the rewind.
         ["ghost.hitToleranceCm"] = "300",
         ["ghost.hitHistoryMs"] = "2000",
+        // SE-2860: a missile (rocket, shell, railgun slug, torpedo) on course for a ghost is handed to the node that
+        // simulates it (GhostGrids.Missiles.cs); false leaves every missile on the node that fired it, where it flies
+        // through ghosts. The course counts when it passes a ghost's box within the margin plus the blast radius.
+        ["missile.handover"] = "true",
+        ["missile.courseMarginMeters"] = "10",
         // SE-2851, unit shadows (GhostGrids.Shadow.cs): the owner of a granted unit sends the grant's target a state of
         // the unit every intervalMs (the headers and changed blocks of its grids). SE-2893: the owner of a unit looks at it
         // once per unit.saveSeconds or sooner on passenger changes (0 disables both) and writes its auto-save to the

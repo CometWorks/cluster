@@ -278,12 +278,70 @@ Turrets target ghosts: the grid's target scan and the turrets' target checks rea
 visibility ray passes through the ghost, so it sees nothing in the way. P2-GHOST-HITS tests turrets on a ghost at rest
 only.
 
-**What is not covered yet.** Missiles (rockets, artillery, assault cannons) collide by Havok contact, not by a ray, and
-explode through the explosion system. They pass through a ghost, and a blast next to a ghost damages only the
-shooter's own grids. Ammunition with an explosion on impact explodes on the shooter's node without hurting the ghost.
-The bullet's armor deformation of the hit block and the hit impulse are not carried over. A ghost still not handed over at contact range doesn't get
-a kinematic body yet, so grids pass through each other ([SE-2859](https://tasks.cometworks.se/tasks/SE-2859)). Missiles
-and explosions are [SE-2860](https://tasks.cometworks.se/tasks/SE-2860).
+**What is not covered yet.** A blast next to a ghost damages only the grids of the node it happens on: a warhead, an
+explosive barrel, or a missile's explosion that reaches the other node's grids
+([SE-2860](https://tasks.cometworks.se/tasks/SE-2860), the explosion relay). Bullet ammunition with an explosion on
+impact explodes on the shooter's node without hurting the ghost. The bullet's armor deformation of the hit block and
+the hit impulse are not carried over. A ghost still not handed over at contact range doesn't get a kinematic body yet,
+so grids pass through each other ([SE-2859](https://tasks.cometworks.se/tasks/SE-2859)).
+
+### Missiles
+
+Rockets, artillery and assault cannon shells, railgun slugs, torpedoes and flares are all the game's `MyMissile`. A
+missile hits by Havok contact, not by a ray, and a ghost has no body, so on the shooter's node it would fly through.
+A relay like the bullets' would have to repeat what the missile does on impact: the walk through the cells with its
+health pool, the ricochet, the blast at the tip of the penetration. So the missile itself crosses to the node that
+simulates what it flies at, and the game's own code does the rest there (SE-2860,
+`Shared/Cluster/GhostGrids.Missiles.cs`, `Shared/Patches/GhostMissilePatches.cs`). The ships stay on their nodes.
+
+1. **Course.** A node tests each missile it simulates when the missile enters the scene and every 10 frames after. A
+   missile whose seeker target is a ghost goes to that ghost's node. Any other missile goes when its course enters a
+   ghost's box within its remaining range and lifetime, and a physics ray from the missile to that point hits nothing
+   with a body. The box is the ghost's bounding box grown by `missile.courseMarginMeters` and the blast radius, and
+   the course is taken in the ghost's moving frame, so a shot that leads a moving ghost counts. A missile that starts
+   inside the box (fired from next to the grid) goes only when the cell walk says it hits a block.
+2. **Handover.** The node captures the missile (ammunition and weapon, position, nose, velocity, owner, launcher,
+   seeker target, health pool, integrity, where it started and how long it has flown, and the pose it shows the ghost
+   at), takes its body out of the Havok world and posts it to the ghost's node (`POST /cluster/ghost-missile`). It
+   closes its own copy without telling its clients. The decision is taken from the course at launch, so no lead
+   distance is involved: a railgun slug (2000 m/s) fired at a ghost 200 m away leaves in the frame it is launched in.
+3. **Arrival.** The receiving node checks the message (see below) and places the missile relative to the real grid as
+   it was relative to the pose the sender showed, by the rule of the bullets: as the sender saw it while that pose was
+   within `ghost.hitToleranceCm` of the true pose then, else by the true past pose. The link delay shifts the whole
+   encounter by that much; it does not make the shot miss. From there the missile is an ordinary one of that node: it
+   hits, penetrates, ricochets, explodes and homes by vanilla code, with that node's safe zones, and that node's
+   turrets can shoot it down.
+4. **Clients.** The game never sends clients a missile entity. A client builds its copy from the launcher block's
+   shoot event, flies it itself and drops it at the launcher's remove event. A unit's ghost has the source's entity
+   ids, so the receiving node raises the shoot event on its ghost of the launcher: its own clients see the missile
+   leave the launcher. The clients of the sending node keep the copy they built at launch. When the missile ends, the
+   simulating node tells every node whose clients fly a copy (`POST /cluster/ghost-missile-end`), and each raises the
+   remove event on its launcher.
+5. **Refusal.** A missile the other node refused, or that could not be delivered (1 s timeout, one retry; the
+   receiver answers a repeated post without building a second missile), is put back on the sending node two frames
+   later from the captured state, and flies on there as it did before SE-2860. It is tested again after half a second.
+6. **More than two nodes.** The same rule runs on every node, so a missile that misses and heads for a third node's
+   ghost crosses again, at most 6 times. It goes back to the node it came from only when it would hit a block of a
+   ghost there. In empty space it stays where it is until its range or lifetime ends it.
+
+The receiving node refuses a missile when the switch is off, the message is malformed, the ammunition is unknown or
+not a missile's, an entity with its id exists, the grid it is said to fly at is not simulated there, the position is
+out of the ammunition's range of its start or of that grid, the speed is above the ammunition's, it crossed 6 times,
+or the sending node has sent more than 100 in that second.
+
+`missile.handover` switches all of it off: with `false` no missile leaves its node and arriving ones are refused.
+
+Penetration damage names the launcher as the attacker; on the receiving node that is the ghost's launcher block,
+whose owner gives the identity for reputation and kill credit. Ammunition, reload and recoil stay with the launcher.
+
+Not covered yet: the explosion of a missile is seen only by the clients of the node it explodes on (the explosion
+relay will show it to the others); the blast's attacker is the owner's character, which is not on the receiving node,
+so blast damage of a missile that crossed counts for nobody's reputation; a seeker's direction changes reach only the
+clients of the node that simulates it, so the shooter sees a homing torpedo fly straight after the handover; a missile
+from a hand launcher has no launcher entity on the other node, so its clients don't see it; a missile whose course
+passes no ghost stays invisible to the other nodes' clients; a ghost shows the damage only after it is rebuilt.
+`Test/ghost_missiles_scenario.py` (P2-GHOST-MISSILES) fires each weapon once at a ghost and once on one node and
+compares the damage.
 
 **WeaponCore.** WeaponCore runs its own projectiles and hit tests (its own ray casts against Havok and its own grid
 cell walk) and applies damage itself, so none of the vanilla hooks above see its shots. It would need: its target
@@ -1172,12 +1230,14 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.keepAsleep` | true | a loading unit's grids at rest, and its resting neighbors, are put back to sleep |
 | `ghost.hitToleranceCm` | 300 | a hit on a ghost counts as the shooter saw it while the displayed pose was this close to the truth at the hit point |
 | `ghost.hitHistoryMs` | 2000 | the simulating node keeps its ghosted grids' poses this long for the rewind |
+| `missile.handover` | true | a missile on course for a ghost crosses to the node that simulates it (see "Missiles"); `false`: every missile stays on the node that fired it and flies through ghosts |
+| `missile.courseMarginMeters` | 10 | a course counts when it passes a ghost's box grown by this much and the ammunition's blast radius |
 
 ## Routes
 
 | Route | Side | |
 | --- | --- | --- |
-| `POST /cluster/ghost-watch?source=node&grid=id[&detail=auto\|full\|shell]` | viewer, operator | ghost a grid of another node: `{grid, ghost, detail, blocks, snapshotBytes}` |
+| `POST /cluster/ghost-watch?source=node&grid=id[&detail=auto\|full\|shell][&keepIds=true]` | viewer, operator | ghost a grid of another node: `{grid, ghost, detail, blocks, snapshotBytes}`. `keepIds=true` gives the ghost the source's entity ids, as a unit's discovered ghost has them (the missile tests need the launcher block by its id) |
 | `DELETE /cluster/ghost-watch[?grid=id]` | viewer, operator | drop one ghost, or all of them |
 | `GET /cluster/ghosts[?reset=true][&samples=true]` | both | the ghosts, the subscribers, the shadow streams and shadows (`shadow`: `captureUs` and `encodeUs` of the owner, `bytesOut`/`bytesIn`, `applyUs`, `patched`, `rebuilt` with `rebuildCauses`, `unitSaves`), and counters since the last reset: `receiverUs`, `sourceUs` (game-thread time of each side), feed bytes, posts and records in and out, snapshot bytes, placements, rebuilds, and `kept` (SE-2916: `stops`, `upgrades` and `starts` that kept the entity, `heldShells`, `rebuiltStarts` by cause); `samples` adds `ghostSamples`/`truthSamples` of `ghost.sampleGrid` |
 | `GET /cluster/ghost-snapshot?grid=&detail=` | source, peer | the grid's gzip'd builder |
@@ -1192,6 +1252,9 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant |
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
+| `POST /cluster/ghost-missile` | target's node, peer | a missile on course for a grid simulated here (JSON: id, ammunition and weapon, position, nose, velocity, owner, origin entity, launcher, seeker target, health pool, integrity, start and flight time, the grid and the pose the sender shows it at, hops, the nodes whose clients fly a copy): `{accepted, reason}` |
+| `POST /cluster/ghost-missile-end?id=&launcher=` | peer | the missile ended on the node that simulated it: this node's clients drop their copy: `{removed}` |
+| `GET /cluster/ghost-missiles[?reset=true]` | both, operator | `enabled`, the missiles in the scene here (`flying`) and the crossed ones among them (`crossed`), `counters` (`sent`, `accepted`, `refused`, `failed`, `putBack`, `endsApplied` on the sending side, `arrived`, `turnedAway`, `endsSent` on the receiving side) and the last 50 handovers with the placement (`as seen` or `true pose`, `errorMeters`, `shiftMeters`, `shown`); the node logs the counters every 10 s while missiles cross |
 | `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=`, `/load?unit=&node=`, `/restore?unit=` (SE-2994: an ended unit back from the save kept at its end) | Registry | the unit rows, for placement and tests |
 | `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
 | `GET /registry/character-units` | Registry | the character rows, placement's players, the follows in progress and their counters (`done`, `resumed`, `failed`) and the last ones (`character_follow` in the log) |
@@ -1257,8 +1320,8 @@ The last three have no option yet: they belong to the placement that asks for fl
 - Nothing decides which grids to ghost; the bench and operators ask for each one.
 - Between moves the ghost entity on its node lags the predicted pose by up to `ghost.poseFrames` frames of motion
   (5 m at 100 m/s with the defaults), which matters for whatever touches it on the node, not for the clients.
-- A ghost can't be docked to, boarded or ground, and grids pass through it. Projectiles hit it; missiles don't
-  yet (see "Hits on ghosts").
+- A ghost can't be docked to, boarded or ground, and grids pass through it. Projectiles hit it and missiles cross to
+  its node; a blast next to it doesn't reach it yet (see "Hits on ghosts").
 - Block changes on the source after the snapshot don't reach a plain ghost until a detail switch rebuilds it; only a
   shadow follows them.
 - A shadow's state is applied on the game thread in one piece: 1.8 ms for the 22-block test station (P2-GHOST-SHADOW).

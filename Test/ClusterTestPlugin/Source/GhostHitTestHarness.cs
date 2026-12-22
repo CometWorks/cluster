@@ -19,16 +19,110 @@ namespace ClusterTestPlugin;
 /// <summary>
 /// SE-2853 test seam (ghost_hits_scenario.py): a 5 x 5 armor wall to shoot at, and the guns that shoot it: a small grid
 /// with a fixed gatling gun firing along world -Z and a station with a gatling turret. Both grids are static and loaded
-/// with ammunition; the guns hold fire until /ghost-hit-test-fire.
+/// with ammunition; the guns hold fire until /ghost-hit-test-fire. SE-2860 (ghost_missiles_scenario.py) adds the
+/// missile weapons (<see cref="MissileGuns"/>), a wall several blocks deep, single shots and the explosions a node saw.
 /// </summary>
 internal static class GhostHitTestHarness
 {
     private const string Ammo = "NATO_25x184mm";
 
+    /// <summary>kind -> grid size, block type and subtype, magazine. Each fires a MyMissile.</summary>
+    private static readonly Dictionary<
+        string,
+        (MyCubeSize Size, string Type, string Subtype, string Magazine)
+    > MissileGuns = new()
+    {
+        ["rocket"] = (
+            MyCubeSize.Large,
+            "SmallMissileLauncher",
+            "LargeMissileLauncher",
+            "Missile200mm"
+        ),
+        ["reload"] = (
+            MyCubeSize.Small,
+            "SmallMissileLauncherReload",
+            "SmallRocketLauncherReload",
+            "Missile200mm"
+        ),
+        ["artillery"] = (
+            MyCubeSize.Large,
+            "SmallMissileLauncher",
+            "LargeBlockLargeCalibreGun",
+            "LargeCalibreAmmo"
+        ),
+        ["assault"] = (
+            MyCubeSize.Small,
+            "SmallMissileLauncherReload",
+            "SmallBlockMediumCalibreGun",
+            "MediumCalibreAmmo"
+        ),
+        ["railgun"] = (
+            MyCubeSize.Large,
+            "SmallMissileLauncherReload",
+            "LargeRailgun",
+            "LargeRailgunAmmo"
+        ),
+        ["smallrailgun"] = (
+            MyCubeSize.Small,
+            "SmallMissileLauncherReload",
+            "SmallRailgun",
+            "SmallRailgunAmmo"
+        ),
+        ["torpedo"] = (
+            MyCubeSize.Large,
+            "SmallMissileLauncher",
+            "LargeBlockTorpedoLauncher",
+            "Torpedo"
+        ),
+    };
+
+    /// <summary>The explosions this node started since the last reset (MyExplosions.OnExplosion).</summary>
+    private static readonly List<object> Explosions = new();
+
     public static void Register()
     {
-        // POST /ghost-hit-test-wall?x=&y=&z=&owner=&static=true|false -> {grid}: a wall facing +Z, centered on the
-        // point; static=false makes it a ship that drifts (no thrusters, no gyros).
+        MyExplosions.OnExplosion += (ref MyExplosionInfo explosion) =>
+        {
+            Vector3D center = explosion.ExplosionSphere.Center;
+            lock (Explosions)
+                Explosions.Add(
+                    new
+                    {
+                        at = new[] { center.X, center.Y, center.Z },
+                        radius = explosion.ExplosionSphere.Radius,
+                        damage = explosion.Damage,
+                        flags = explosion.ExplosionFlags.ToString(),
+                    }
+                );
+        };
+        // GET /ghost-hit-test-explosions[?reset=true] -> {explosions: [{at, radius, damage, flags}]}
+        TestRoutes.Add(
+            "GET",
+            "/ghost-hit-test-explosions",
+            context =>
+            {
+                object[] seen;
+                lock (Explosions)
+                {
+                    seen = Explosions.ToArray();
+                    if (TestRoutes.Query(context, "reset", "false") == "true")
+                        Explosions.Clear();
+                }
+                TestRoutes.Json(context, 200, new { explosions = seen });
+            }
+        );
+        // POST /ghost-hit-test-shoot?grid=: one shot from every gun of the grid, capacitors charged first.
+        TestRoutes.Add(
+            "POST",
+            "/ghost-hit-test-shoot",
+            context =>
+            {
+                long gridId = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => ShootOnce(gridId)));
+            }
+        );
+        // POST /ghost-hit-test-wall?x=&y=&z=&owner=&static=true|false&depth=1 -> {grid}: a wall facing +Z, centered on
+        // the point, depth blocks thick; static=false makes it a ship that drifts (no thrusters, no gyros).
         TestRoutes.Add(
             "POST",
             "/ghost-hit-test-wall",
@@ -40,12 +134,14 @@ internal static class GhostHitTestHarness
                         Wall(
                             At(context),
                             Owner(context),
-                            TestRoutes.Query(context, "static", "true") == "true"
+                            TestRoutes.Query(context, "static", "true") == "true",
+                            int.Parse(TestRoutes.Query(context, "depth", "1"))
                         )
                     )
                 )
         );
-        // POST /ghost-hit-test-gun?x=&y=&z=&owner=&kind=fixed|turret -> {grid}
+        // POST /ghost-hit-test-gun?x=&y=&z=&owner=&kind=fixed|turret|rocket|reload|artillery|assault|railgun|
+        // smallrailgun|torpedo -> {grid}: the missile kinds are one fixed weapon firing along world -Z.
         TestRoutes.Add(
             "POST",
             "/ghost-hit-test-gun",
@@ -56,7 +152,9 @@ internal static class GhostHitTestHarness
                     context,
                     200,
                     TestRoutes.OnGameThread(() =>
-                        Gun(At(context), Owner(context), kind == "turret")
+                        MissileGuns.ContainsKey(kind)
+                            ? MissileGun(At(context), Owner(context), kind)
+                            : Gun(At(context), Owner(context), kind == "turret")
                     )
                 );
             }
@@ -172,14 +270,15 @@ internal static class GhostHitTestHarness
         return block;
     }
 
-    private static object Wall(Vector3D at, long owner, bool isStatic)
+    private static object Wall(Vector3D at, long owner, bool isStatic, int depth)
     {
         MyObjectBuilder_CubeGrid builder = Grid(at, MyCubeSize.Large, "ghost-hit-wall");
         builder.IsStatic = isStatic;
         for (int x = -2; x <= 2; x++)
         for (int y = -2; y <= 2; y++)
+        for (int z = 0; z > -depth; z--)
             builder.CubeBlocks.Add(
-                Block<MyObjectBuilder_CubeBlock>("LargeBlockArmorBlock", x, y, 0, owner)
+                Block<MyObjectBuilder_CubeBlock>("LargeBlockArmorBlock", x, y, z, owner)
             );
         // Behind the wall (grid +Z faces the guns), off its center: a battery, so the turrets find a power system to aim
         // at, out of the fixed gun's line.
@@ -187,7 +286,7 @@ internal static class GhostHitTestHarness
             "LargeBlockBatteryBlock",
             1,
             1,
-            -1,
+            -depth,
             owner,
             "ghost-hit-battery"
         );
@@ -259,6 +358,60 @@ internal static class GhostHitTestHarness
             }
         }
         return new { grid = grid.EntityId, blocks = grid.BlocksCount };
+    }
+
+    private static object MissileGun(Vector3D at, long owner, string kind)
+    {
+        (MyCubeSize size, string type, string subtype, string magazine) = MissileGuns[kind];
+        MyObjectBuilder_CubeGrid builder = Grid(at, size, "ghost-hit-" + kind);
+        var gun = (MyObjectBuilder_CubeBlock)
+            MyObjectBuilderSerializerKeen.CreateNewObject(
+                MyObjectBuilderType.Parse("MyObjectBuilder_" + type),
+                subtype
+            );
+        gun.Min = new SerializableVector3I(0, 0, 0);
+        gun.Owner = owner;
+        gun.BuiltBy = owner;
+        gun.ShareMode = MyOwnershipShareModeEnum.Faction;
+        ((MyObjectBuilder_TerminalBlock)gun).CustomName = "ghost-hit-gun";
+        ((MyObjectBuilder_FunctionalBlock)gun).Enabled = true;
+        builder.CubeBlocks.Add(gun);
+        // Below the gun's first cell: every gun grows from it along +X, +Y and +Z, and fires along -Z.
+        var battery = Block<MyObjectBuilder_BatteryBlock>(
+            size == MyCubeSize.Large ? "LargeBlockBatteryBlock" : "SmallBlockSmallBatteryBlock",
+            0,
+            -1,
+            0,
+            owner
+        );
+        battery.CurrentStoredPower = size == MyCubeSize.Large ? 3f : 0.01f;
+        builder.CubeBlocks.Add(battery);
+        MyCubeGrid grid =
+            MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false) as MyCubeGrid
+            ?? throw new InvalidOperationException("Could not spawn the " + kind);
+        // One magazine: several torpedoes or shells don't fit, and each test fires once.
+        foreach (MyUserControllableGun weapon in grid.GetFatBlocks<MyUserControllableGun>())
+            if (
+                !weapon
+                    .GetInventory(0)
+                    .AddItems(1, new MyObjectBuilder_AmmoMagazine { SubtypeName = magazine })
+            )
+                throw new InvalidOperationException(magazine + " does not fit the " + kind);
+        return new { grid = grid.EntityId, blocks = grid.BlocksCount };
+    }
+
+    private static object ShootOnce(long gridId)
+    {
+        if (MyEntities.GetEntityById(gridId) is not MyCubeGrid grid)
+            throw new KeyNotFoundException("No grid " + gridId);
+        foreach (MyUserControllableGun weapon in grid.GetFatBlocks<MyUserControllableGun>())
+        {
+            // A railgun charges for a while off a battery: the test does not wait for it.
+            if (weapon is MySmallMissileLauncher { CapacitorComponent: { } capacitor })
+                capacitor.SetStoredPower(capacitor.Capacity);
+            ((Sandbox.ModAPI.Ingame.IMyUserControllableGun)weapon).ShootOnce();
+        }
+        return Fire(gridId, false);
     }
 
     private static object Fire(long gridId, bool on)
