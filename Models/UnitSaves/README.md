@@ -109,6 +109,26 @@ Models/check.sh UnitSaves --all      # with ValidatedLarge
 `Validated.cfg` reaches 63,425 distinct states, `ValidatedLarge.cfg` 1,840,694 (6 s), `GrantLost.cfg`
 9,793 (fewer than with the fence alone since SE-2943: one save per unit at a time).
 
-### Last grid removed just before shutdown
+### Grids removed just before shutdown
 
-`FinalEnd.tla` models a single unit with a save at its current epoch. `Delete` removes its last held grid before `Close` stops the regular unit pass. `FinalPass` waits for `Resume`, takes and closes a live grid in `Capture`, or submits an end-only regroup in `End`. The Registry accepts that end from the Closed owner at its current epoch. The row then no longer blocks `Empty`. The old behavior (`AllowEnd = FALSE`) leaves a saved row that can neither end nor receive a final save. The GhostFlip model covers the regroup's ownership checks.
+`FinalEnd.tla` models one unit with two grids, its root and another one, and a save at its current epoch. `Delete`
+removes a grid, before `Close` stops the regular unit pass or after it. `FinalPass` waits for `Resume`, takes and closes
+the live grids in `Capture`, or submits an end-only regroup in `End` when none is left. The Registry accepts that end
+from the Closed owner at its current epoch, and the row then no longer blocks `Empty`. A save without the root is loaded
+as it is, and the first unit pass after the load gives its grids a unit of their own (`GridsOf` and `Regroup` in
+`UnitLifecycle.tla`).
+
+| Config | Result | What it shows |
+| --- | --- | --- |
+| `FinalEndTRUE.cfg` | pass | The code: the stop completes, and the next start loads the grids that were alive, no deleted one |
+| `FinalEndFALSE.cfg` | violates `StopCompletes` | A Closed owner that may not end a unit: the row of a unit without grids can neither end nor get a final save |
+| `FinalEndRootGone.cfg` | violates `StopCompletes` | A final pass that reads the unit through its root grid only (before SE-2947): with the root gone the other grid is never saved, and the stop waits for it |
+
+| Model | Code |
+| --- | --- |
+| `live` | `UnitService.GridIdsOf(unit)` that `GhostGrids.LiveGrid` finds |
+| `Capture` | `GhostGrids.FinalPass`: `UnitGrids`, or the live grids of the unit when the root is gone, through `CaptureGrids` |
+| `End` | `FinalPass` with `ended`, `GatewayRegistry.RegroupUnits` with ends only |
+| `Empty` | `GhostGrids.FinalSavesWritten`, `UnitsHoldingEmpty` |
+
+The rig `Test/unit_final_scenario.py` runs both cases (`delete` and `root`).

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using Sandbox.Common.ObjectBuilders;
@@ -192,25 +193,109 @@ internal static partial class ClusterSelfTest
             throw new InvalidOperationException("The stale unlink changed the newer pair");
     }
 
+    /// <summary>SE-2947: the reports of 512 zones over a node and a World Authority restart, a lost report and an edit.
+    /// Each case ends with the receiver holding the sender's zones, and an unchanged second costs no zone settings.</summary>
     private static void CheckBlockZoneReport()
     {
         const int count = 512;
         var rows = new SafeZoneLedgerService.Zone[count];
-        var copies = new BlockZoneReplicas.Image[count];
+        var images = new BlockZoneReplicas.Image[count];
         string xml = AdminSafeZones.ToXml(
             new MyObjectBuilder_SafeZone { Enabled = true, Radius = 50 }
         );
         for (int i = 0; i < count; i++)
         {
             rows[i] = new SafeZoneLedgerService.Zone(i + 1, 21, 22);
-            copies[i] = new BlockZoneReplicas.Image(i + 1, 1, i, 0, 0, 50, xml);
+            images[i] = new BlockZoneReplicas.Image(i + 1, 1, i, 0, 0, 50, xml);
         }
-        var report = new SafeZoneLedgerService.NodeZones("node-1", rows) { Copies = copies };
-        string payload = JsonSerializer.Serialize(report);
-        var read = SafeZoneLedgerService.Read(payload);
-        if (read.Copies?.Length != count || read.Copies[count - 1] != copies[count - 1])
-            throw new InvalidOperationException("The block safe zone report lost a zone");
-        Console.WriteLine($"Block safe zones: {count} copies, {payload.Length} characters");
+        void Check(bool condition, string message)
+        {
+            if (!condition)
+                throw new InvalidOperationException("block-zone-report: " + message);
+        }
+        var source = new SafeZoneLedgerService.ReportSource();
+        var receiver = new SafeZoneLedgerService.OriginState();
+        int largest = 0;
+        // Sends until nothing is left out, and returns the characters sent.
+        int Send(bool full = false, bool lost = false)
+        {
+            int total = 0;
+            bool more;
+            do
+            {
+                string payload = JsonSerializer.Serialize(
+                    source.Next("node-1", rows, images, full, out more)
+                );
+                total += payload.Length;
+                largest = Math.Max(largest, payload.Length);
+                full = false;
+                var report = SafeZoneLedgerService.Read(payload);
+                if (!lost)
+                    Check(receiver.Apply(report), "a report on top of the one before is refused");
+            } while (more);
+            return total;
+        }
+        bool Same() =>
+            receiver.Zones.SequenceEqual(rows)
+            && receiver.Copies.Count == images.Length
+            && images.All(image =>
+                receiver.Copies.TryGetValue(image.Block, out var copy) && copy == image
+            );
+
+        int first = Send(full: true);
+        Check(Same(), "the full report lost a zone");
+        int idle = Send();
+        Check(Same() && idle < 200, $"an unchanged second costs {idle} characters");
+
+        images[7] = images[7] with { Xml = xml + " " };
+        int edit = Send();
+        Check(Same() && edit < first / 5, $"one edited zone costs {edit} of {first} characters");
+
+        images = images.Skip(1).ToArray();
+        rows = rows.Skip(1).ToArray();
+        Send();
+        Check(Same(), "a zone switched off stays at the receiver");
+
+        // A lost report: the next one, also an idle one, is refused until a full report comes.
+        images[9] = images[9] with
+        {
+            Xml = xml + "  ",
+        };
+        Send(lost: true);
+        var next = source.Next("node-1", rows, images, false, out _);
+        Check(next.Zones == null && !receiver.Apply(next), "a lost report goes unnoticed");
+        Send(full: true);
+        Check(Same(), "the full report after a lost one is wrong");
+
+        // A new World Authority knows nothing; its snapshot brings a node that missed it up to date.
+        receiver = new SafeZoneLedgerService.OriginState();
+        Check(
+            !receiver.Apply(source.Next("node-1", rows, images, false, out _)),
+            "a new World Authority accepts a report without its base"
+        );
+        Send(full: true);
+        var replica = new SafeZoneLedgerService.OriginState();
+        Check(
+            replica.Apply(receiver.Full("node-1"))
+                && replica.Copies.Count == images.Length
+                && replica.Apply(source.Next("node-1", rows, images, false, out _)),
+            "a snapshot does not continue with the node's next report"
+        );
+
+        // A restarted node starts over.
+        source = new SafeZoneLedgerService.ReportSource();
+        images = images.Take(3).ToArray();
+        rows = rows.Take(3).ToArray();
+        Send(full: true);
+        Check(Same(), "a restarted node's zones are wrong");
+        Check(
+            largest <= SafeZoneLedgerService.MaxReportLength / 2,
+            $"a report of {largest} characters"
+        );
+        Console.WriteLine(
+            $"Block safe zones: {count} zones, full {first} characters, largest report {largest}, "
+                + $"idle {idle}, one edit {edit}"
+        );
     }
 
     /// <summary>

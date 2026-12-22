@@ -152,18 +152,18 @@ internal static partial class GhostGrids
                 continue;
             }
             List<MyCubeGrid> grids = UnitGrids(unit);
-            MyObjectBuilder_CubeGrid[] builders = CaptureUnit(unit, save: true);
+            bool held = LifecycleOn && Held.TryGetValue(unit, out long at) && at == epoch;
+            // The root grid is gone and the unit pass, which would give the other grids a new unit, no longer runs. They
+            // are saved under this unit, and the pass gives them their own after the next load.
+            if (grids.Count == 0 && held)
+                foreach (long id in UnitService.GridIdsOf(unit))
+                    if (LiveGrid(id) is { } grid)
+                        grids.Add(grid);
+            MyObjectBuilder_CubeGrid[] builders = CaptureGrids(grids, save: true);
             Saving.TryRemove(unit, out _);
             if (builders.Length == 0)
             {
-                // A missing root alone does not mean the last member was deleted.
-                if (
-                    LifecycleOn
-                    && Held.TryGetValue(unit, out long held)
-                    && held == epoch
-                    && UnitService.GridIdsOf(unit) is { Length: > 0 } ids
-                    && ids.All(id => LiveGrid(id) == null)
-                )
+                if (held && UnitService.GridIdsOf(unit).Length > 0)
                     ended.Add(unit);
                 continue;
             }

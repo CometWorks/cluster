@@ -2,7 +2,7 @@
 
     python Test/unit_final_scenario.py   (Test/'s virtualenv, host.env done)
 
-WA + node-1 + node-2, no client, unit.lifecycle on. Three cases run on node-1, then the cluster stops cleanly
+WA + node-1 + node-2, no client, unit.lifecycle on. Four cases run on node-1, then the cluster stops cleanly
 and starts again:
 
   loose    a station unit adopts a floating object and a bag. Only the unit's save carries them, so the stop's final
@@ -14,6 +14,9 @@ and starts again:
            the station's unit resumes with both grids, and each grid is simulated once.
 
   delete   the last grid of a third unit disappears during the pending merge. Shutdown must end its row before restart.
+  root     the root grid of a fourth unit, a rotor's base, disappears the same way while the rotor's top stays. The final
+           pass has to save the top: before SE-2947 it saved nothing, the stop hung and the old save brought the base
+           back.
 
 The start after the stop must be Warm. Prints a line per check and PASS or FAIL.
 """
@@ -21,6 +24,7 @@ The start after the stop must be Warm. Prints a line per check and PASS or FAIL.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 import urllib.parse
@@ -121,6 +125,21 @@ def run(bench) -> None:
     query = urllib.parse.urlencode(
         {"entityId": wreck, "name": state(bench, [wreck])[wreck]["name"]}
     )
+    root_case = Case(bench, "root", 4)
+    token = node(
+        bench, N1, f"/lifecycle-test-build?{root_case.point()}&static=true", "POST"
+    )["token"]
+    (root,) = result(bench, token)
+    root_case.units_of([root])
+    welded = node(bench, N1, f"/lifecycle-test-weld?grid={root}", "POST")
+    survivor = welded["top"] or next(iter(welded["added"]))
+    joined = root_case.units_of([root, survivor])
+    root_case.check(
+        "the rotor's base and top are one unit, the base its root",
+        joined == {root: root, survivor: root},
+        json.dumps(joined),
+    )
+
     bench.cluster.handover_config({"unit.regroupHoldMs": str(HOLD_MS)})
     time.sleep(3)
     keeper, other = min(station, ship), max(station, ship)
@@ -151,12 +170,23 @@ def run(bench) -> None:
         deleted.get("deleted") is True and wreck_unit in rows(bench),
         json.dumps(deleted),
     )
+    closed = node(bench, N1, f"/lifecycle-test-close?grid={root}", "POST")
+    left = state(bench, [root, survivor])
+    root_case.check(
+        "the root is gone, the other grid is still here under the root's unit",
+        not left[root]["exists"]
+        and left[survivor]["exists"]
+        and left[survivor]["unit"] == root,
+        json.dumps({"closed": closed, "left": left}),
+    )
     bench.cluster.handover_config({"unit.regroupHoldMs": "0"})
     began = time.time()
+    stopped = bench.cluster.stop(grace=240)
+    took = time.time() - began
     bench.check(
-        "the cluster stops cleanly",
-        bench.cluster.stop(grace=240),
-        f"graceful stop in {time.time() - began:.0f} s",
+        "the cluster stops cleanly, long before its 240 s limit",
+        stopped and took < 120,
+        f"graceful stop in {took:.0f} s",
     )
     bench.cluster.start()
     bench.cluster.wait_ready(serving=True)
@@ -173,6 +203,38 @@ def run(bench) -> None:
         "the deleted unit and grid stay gone after restart",
         wreck_unit not in rows(bench) and not present(bench, wreck),
         str(wreck_unit),
+    )
+
+    # The unit pass gives the survivor a unit of its own after the load, and the deleted root's row ends.
+    def rerooted():
+        table = rows(bench)
+        return (
+            len(present(bench, survivor)) == 1
+            and survivor in table
+            and root not in table
+        ) or None
+
+    try:
+        wait_until(rerooted, 180, "the survivor is a unit")
+    except ClusterError:
+        pass
+    where = {"root": present(bench, root), "survivor": present(bench, survivor)}
+    root_case.check(
+        "after the restart the survivor is simulated once and the deleted root stays gone",
+        len(where["survivor"]) == 1 and not where["root"],
+        json.dumps(where),
+    )
+    table = rows(bench)
+    root_case.check(
+        "the survivor has a unit of its own and the root's row is gone",
+        survivor in table and root not in table,
+    )
+    finals = {
+        re.sub(r"^.*?(final state)", r"\1", line)
+        for line in _lines(bench, N1, rf"final state of unit {root} taken")
+    }
+    root_case.check(
+        "its final state was taken once", len(finals) == 1, json.dumps(sorted(finals))
     )
 
     def loose_back() -> dict[str, list[int]]:
