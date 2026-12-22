@@ -95,6 +95,7 @@ internal static partial class SelfTest
         ("character-follow-retry", TestCharacterFollowRetry),
         ("retiring-summon", TestRetiringSummon), // SE-2943
         ("spare-respawn", TestSpareRespawn), // SE-2967
+        ("respawn-neighbors", TestRespawnNeighbors), // SE-3020
         ("start-wait", TestStartWait), // SE-3008
         ("units-held-aboard", TestHeldAboard), // SE-2943
         ("spare-promotion-units", TestSparePromotionUnits),

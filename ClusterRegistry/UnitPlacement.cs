@@ -960,7 +960,113 @@ internal sealed partial class DirectGateway
         Console.WriteLine(
             $"Unit placement: unit {unit} summoned to {node} for {SummonReason(reason)}"
         );
+        // A remote use or pull names itself and brings one unit. A respawn and its spawn point preview name nothing:
+        // they put a new body beside the unit.
+        if (string.IsNullOrWhiteSpace(reason))
+            SummonRespawnNeighbors(unit, node, until);
         return until;
+    }
+
+    /// <summary>SE-3020: a respawn's summons takes at most this many neighbors along, the nearest.</summary>
+    internal const int RespawnNeighborMax = 16;
+
+    /// <summary>
+    /// SE-3020: a respawn's summons of <paramref name="unit"/> also summons the loaded units of other nodes within
+    /// <c>unit.respawnNeighborMeters</c> (50 m, 0: none) of it, to the same node and until the same time. A body
+    /// alone beside the summoned unit hops after it only when no unit of its own node is within
+    /// <c>character.hopMeters</c> (<see cref="GatewayRegistry.CharacterHopsDue"/>); a neighbor left behind kept such
+    /// a body on the old node, a few meters from the respawned player and invisible to it. The gap is between the
+    /// units' places, the bounding spheres the hop rule measures against.
+    /// Left where they are: a unit with a living body aboard (its player would change nodes for someone else's
+    /// respawn), a fast one, one with a grant, an unload or a probe under way, a pinned one and one summoned to
+    /// another node. Only direct neighbors of the summoned unit come, never theirs, and at most
+    /// <see cref="RespawnNeighborMax"/>.
+    /// </summary>
+    private void SummonRespawnNeighbors(long unit, string node, DateTime until)
+    {
+        double meters = HandoverSetting("unit.respawnNeighborMeters", 50);
+        if (meters <= 0 || _registry is not { } registry)
+            return;
+        UnitRow[] rows = registry.Units();
+        double[]? at = registry.UnitPlaceOf(unit) is { } place
+            ? [place.X, place.Y, place.Z, place.Radius]
+            : rows.FirstOrDefault(row => row.Unit == unit)?.Sphere;
+        if (at == null)
+            return;
+        DateTime now = DateTime.UtcNow;
+        HashSet<long> carriers =
+        [
+            .. registry
+                .CharacterUnits()
+                .Values.Where(body => body is { Carrier: not 0, Dead: false })
+                .Select(body => body.Carrier),
+        ];
+        (long[] taken, int dropped) = RespawnNeighbors(
+            at,
+            rows.Where(row =>
+                    row.Unit != unit
+                    && row is { Offline: false, Grant: null, Unload: 0, Probing: false }
+                    && row.Owner.Node != node
+                    && !carriers.Contains(row.Unit)
+                    && !_unitPins.ContainsKey(row.Unit)
+                    && LobbyPinOf(row.Unit) == null
+                    && !(
+                        _unitSummons.TryGetValue(row.Unit, out var other)
+                        && other.Node != node
+                        && other.Until > now
+                    )
+                )
+                .Select(row => (row.Unit, Place: registry.UnitPlaceOf(row.Unit)))
+                .Where(x => x.Place is { Aboard: false, Fast: false })
+                .Select(x => (x.Unit, x.Place!)),
+            meters,
+            RespawnNeighborMax
+        );
+        foreach (long neighbor in taken)
+            _unitSummons[neighbor] = (node, until);
+        if (taken.Length > 0)
+            Console.WriteLine(
+                $"Unit placement: unit {unit}'s respawn summons takes its neighbors within {meters:F0} m to {node}: "
+                    + string.Join(",", taken)
+                    + (
+                        dropped > 0
+                            ? $"; {dropped} more stay, over the cap of {RespawnNeighborMax}"
+                            : ""
+                    )
+            );
+    }
+
+    /// <summary>SE-3020: the units of <paramref name="loaded"/> whose sphere is within <paramref name="meters"/> of the
+    /// sphere <paramref name="at"/> ([x, y, z, r]), the nearest first, at most <paramref name="max"/>; <c>Dropped</c>
+    /// counts the rest.</summary>
+    internal static (long[] Taken, int Dropped) RespawnNeighbors(
+        double[] at,
+        IEnumerable<(long Unit, UnitPlace Place)> loaded,
+        double meters,
+        int max
+    )
+    {
+        long[] near =
+        [
+            .. loaded
+                .Select(x =>
+                    (
+                        x.Unit,
+                        Gap: Math.Sqrt(
+                            (x.Place.X - at[0]) * (x.Place.X - at[0])
+                                + (x.Place.Y - at[1]) * (x.Place.Y - at[1])
+                                + (x.Place.Z - at[2]) * (x.Place.Z - at[2])
+                        )
+                            - at[3]
+                            - x.Place.Radius
+                    )
+                )
+                .Where(x => x.Gap <= meters)
+                .OrderBy(x => x.Gap)
+                .ThenBy(x => x.Unit)
+                .Select(x => x.Unit),
+        ];
+        return ([.. near.Take(max)], Math.Max(0, near.Length - max));
     }
 
     /// <summary>A node's summons reason as the log shows it: a respawn without one, else its first line, at most 40

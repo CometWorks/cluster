@@ -488,6 +488,15 @@ The medical rooms and survival kits of units are listed through the Registry (SE
   Otherwise the node summons it (`POST /registry/units/summon?unit=&node=`): placement holds the unit on that node
   like a pin for `unit.summonSeconds`, loading it there if it is offline or granting it there if another node has it.
   The request stays pending and is retried every second until the unit is simulated here.
+- A respawn's summons takes the unit's neighbors along (SE-3020): the loaded units of other nodes whose place is
+  within `unit.respawnNeighborMeters` (50 m, 0 turns it off) of the summoned unit's, sphere to sphere, are summoned to
+  the same node until the same time. A body alone beside the unit hops after it only when no unit of its own node is
+  within `character.hopMeters`; a neighbor left behind kept such a body on the old node, a few meters from the
+  respawned player, and neither saw the other. Only direct neighbors of the summoned unit come, the nearest
+  16 at most, and the Gateway's log names them and counts the rest. A neighbor stays where it is when a living body
+  is aboard (its player would change nodes for someone else's respawn), when it is fast, when a grant, an unload or
+  a probe of it is under way, when it is pinned, or when it is summoned to another node. A body alone near such a
+  neighbor stays with it. A remote use or pull summons its one unit only.
 - A pending respawn ends with the respawn screen shown again and a chat line, so the player can pick another point,
   when the unit hasn't come for `respawns.unitWaitSeconds`, or when the World Authority has refused it ("Respawn point
   is unavailable", "is not working", "has no oxygen", "access denied") for `respawns.refusalGraceSeconds`. A manual
@@ -579,7 +588,8 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   spheres their owners report for placement), the Gateway asks the source to keep the session as sent
   (`/cluster/character-hop`), then moves the body and the session exactly as for a flip (release,
   arrive, bind, switch, drop). A unit simulated on the body's own node within the same distance keeps the body there,
-  so it doesn't hop back and forth between two near units. Once aboard, the body rides the unit's flips. A hop gives
+  so it doesn't hop back and forth between two near units. A respawn's summons takes the neighbors of its unit along
+  for this reason (see "Respawning in a unit"). Once aboard, the body rides the unit's flips. A hop gives
   way when its body sits down (the flip takes it), dies, or the target is lost: the source keeps the body. The next
   hop waits for the target's first report of the body, and a hop the source refuses leaves the session alone
   ([SE-2974](https://tasks.cometworks.se/tasks/SE-2974)).
@@ -1091,6 +1101,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.moveHorizonSeconds` | 120 | a unit moves only when its load over this many seconds pays for the move |
 | `unit.moveCostOtherHost` | 4 | the move cost's factor to another host of the region |
 | `unit.summonSeconds` | 90 | a unit summoned for a respawn stays on the player's node this long, like a pin (Registry) |
+| `unit.respawnNeighborMeters` | 50 | a respawn's summons takes the loaded units this near the summoned unit along, at most 16; 0: none (Registry) |
 | `respawns.unitWaitSeconds` | 60 | a respawn waiting for its unit to come to the node is given up after this |
 | `respawns.refusalGraceSeconds` | 20 | a respawn the World Authority keeps refusing is given up after this |
 | `unit.lifecycle` | true | every grid is a unit (see "Every grid a unit") |
