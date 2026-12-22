@@ -97,7 +97,7 @@ Where the documents and the code differ, the model follows the code:
 | `proc[n]` | The node process as it sees itself: Down, Starting (not registered), Up, Closed (told so by a heartbeat answer), Exiting (fenced, exit requested), Leaving (reported Empty, exit requested, not fenced) | §3.2 | process, `m_closed`, `m_fenced`, `m_exitRequested` |
 | `epoch[n]` | The epoch the process registered at | §4.1 | `ClusterRuntime.RegistryNodeEpoch` |
 | `live[n]` | Unit epoch of the grids the node simulates, 0 if none | | `UnitNodeState` (`Role` sim), the unit's live grids |
-| `resuming[n]` | Unit epoch of a resume in progress, 0 if none | | `GhostGrids.Resume`, `Resuming` |
+| `resuming[n]` | Unit epoch of a resume in progress, 0 if none: the copy is being read, or its build waits in the node's build queue (SE-3016) | | `GhostGrids.Resume`, `Resuming`, `Builds` (`UnitBuildQueue`) |
 | `held[n]` | Unit epoch at which the node last held the unit's grids, 0 if none | | the HeldGuard in `GhostGrids.Flip` |
 | `hold[n]` | The registry hold: the game thread makes no registry request | §9.5 | `ClusterRuntime.RegistryUnreachable`, `NoteRegistryReachable` |
 | `quiet[n]` | Ticks since the node's ownership heartbeat was last answered | §4.3 | `m_heartbeatAnsweredMilliseconds` |
@@ -126,7 +126,7 @@ the TTL, or the rest of a network window that holds the node's lease), and holds
 | `Sweep` | Every node with a lapsed lease is Dead; at the end of the same pass a lost owner's unit (Dead, Empty, gone or at another epoch) goes to a candidate at the next unit epoch | §4.4, §4.5 | `ExpireLeases`, `ReconcileUnits`, `ReassignTarget`, `UnitNodeLost` |
 | `StallKill` | The Registry declares a node Dead that still heartbeats, and reassigns its unit in the same pass. Only while it has seen no frame move: the game thread is stalled, or ran on with no heartbeat answered since (`recheck`), or the ownership heartbeat that carries the frame is silent | §4.4, §9.2 | `ExpireLeases` (`SimulationStallKill`), `ReconcileUnits` |
 | `CloseNode` | Active to Closed | §6.5 | `CloseNode`, `Heartbeat` |
-| `UnitResumed` | The resume completes and the node simulates the unit. Also in `Leaving`: the resume of a node that already reported Empty runs on | | `GhostGrids.Flip.Resume` |
+| `UnitResumed` | The resume completes and the node simulates the unit. Also in `Leaving`: the resume of a node that already reported Empty runs on | | `GhostGrids.Flip.Resume` (`BuildResumed`, run by `TickBuilds`) |
 | `FinalSaveUnit` | A Closed node final-saves the unit whose grids are live and stops them | §6.5 | `GhostGrids.Final` `FinalPass` with `TakeFinals` (waits for a unit in `Resuming`; a close that throws still keeps the save, and a pass that throws runs again), `FinalSavesWritten` (a new pass for a unit that became live after the last one) |
 | `MarkEmpty` | A Closed node with no live unit reports Empty. Without `EmptyWaitsResume` a pending resume does not stop it and the Registry does not ask about units. With it the node waits for its resumes, and the Registry answers "not yet" (503, no fence) while the node owns the unit at the row's epoch and `held` is not that epoch. Accepted: `Leaving`; refused (409): `Exiting` | §6.5 | `RegistryLoop` (the drain), `GatewayRegistry.MarkEmpty`, `UnitsHoldingEmpty` (owned at the row's epoch with a newer save by another node or epoch, or a grant into the node) |
 | `Exit`, `Kill` | A fenced or Empty process exits by itself; the executor kills the process of a Dead or Empty incarnation | §4.5, §6.6 | `ArmExitWatchdog`, `PlanKillOfHungNode`, `NodeIncumbentAction.Kill` |
@@ -230,6 +230,7 @@ bounded by their constants.
 | Change | What it does | In the model |
 | --- | --- | --- |
 | SE-2946 | The partition code is gone; the cluster runs on units only | The `Units` switch, the partition lease, `Claim`, `SaveRefused`, `DrainRelease`, S1 and the partition configurations are gone; `rpart` is `urow`, its generation the unit epoch (`MaxGen` is `MaxUnitEpoch`), `claim` is `resuming`, `Load` is `UnitResumed`, and the action `Resume` of a frozen or stalled process is `RunOn`. `HandoverLease.tla` and its two runs are gone with the partition handover |
+| SE-3016 | A node builds the units it resumes over several frames (`unit.buildBudgetMs`); a unit waiting for its build stays in `Resuming` | No transition changes: `resuming[n]` already lasts any number of steps before `UnitResumed` |
 | SE-2943 | Unit mode: the unit row lives on its owner node's lease, `ReconcileUnits` in the sweep, the final pass and the Empty report of a drain | U-F1 and U-F2, the three switches |
 | [SE-2727](https://tasks.cometworks.se/tasks/SE-2727) | A managed bundle's ready deadline is the start budget plus the node's catch-up maximum | No transition changes: the deadline makes `Failed` happen only after the node's own bounded wait, and Serving is not a model state |
 | PR 324, SE-2104 | Gateway swap: the Gateway exits on purpose and another build takes over the registry within seconds | `GatewayCrash` then `GatewayStart`. The new process holds lease expiry for one TTL like any restarted Gateway |

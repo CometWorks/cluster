@@ -141,6 +141,21 @@ auto-save, by their stamps (decision 3), once it serves: a restarted node's star
 before that. A unit whose grids were deleted after this node held them is not brought back. A node that loses a unit
 closes the grids it simulates.
 
+A node given many units at once (a cluster start, the units of a dead node) builds them over several frames (SE-3016,
+`Shared/Cluster/UnitBuildQueue.cs`). Each resume reads its copy off the game thread and then queues its build. A frame
+builds queued units until `unit.buildBudgetMs` has passed, at least one, and leaves the rest to the next frames. A
+unit is never split over frames, so one that takes longer than the budget builds alone in its frame. Of the waiting
+units the next is one with a static grid before one without, then the one with the most blocks, then the one that
+arrived first: the Gateway's rule for supports, "static and bigger first" (`UnitRestPlacement.Neighbors`, SE-2943), so
+a pad is built before the ship resting on it. The order the Gateway decided the loads in does not reach the queue,
+because every save is read on its own thread. The cost: a joining player's small ship is built late in a large batch,
+at most the time the queue takes to drain (about a minute for 170,000 blocks). Known limit: a ship whose save arrives
+while its pad's save is still being read can be built first; it is asleep when it loads alone (`unit.keepAsleep`). A queued unit stays "resuming": the node reports no grids and no place for it, so
+the Registry and the join gate treat it as not built yet (`character.buildWaitSeconds`). The queue does not extend the
+Gateway's stall limits (45 and 90 s without a new frame): frames go on while units wait, so a node that stops making
+frames with builds queued is hung and is replaced as fast as any other. The start of a flip's target at T and the thaw of a refused
+park are built at once and are no part of the queue.
+
 **Players aboard.** At T the owner takes the players aboard along (SE-2861, SE-2940, `Shared/Cluster/CharacterUnits.cs`
 `AtStop`): a seated pilot rides in its seat's builder, and a body standing on one of the unit's grids (inside its box
 grown by 3 m) is serialized and closed with the grids. For each body it posts a follow to the Gateway
@@ -1052,6 +1067,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.savesPerSecond` | 4 | periodic saves per second per node |
 | `unit.saveBytesPerSecond` | 2097152 | periodic save bytes per second per node |
 | `unit.arrivalGraceSeconds` | 60 | the trash and the cleaners keep a unit's grids and loose entities this long after a flip, load or resume starts them on a node, while their mechanical links form again (SE-2961) |
+| `unit.buildBudgetMs` | 100 | a node builds the units it resumes for this many milliseconds per frame, at least one unit, and the rest in the next frames; 0 = no limit, all in the frame they arrive in (SE-3016) |
 | `flip.leadMs` | 500 | the owner announces T this far ahead; at least the ack's round trip with jitter (see "Near-field bench") |
 | `flip.attempts` | 3 | announcements before the owner gives the grant back |
 | `flip.queryMs` | 5000 | a frozen unit's nodes ask the Registry after this long |
@@ -1104,7 +1120,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
 | `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken, query) with their role changes and wall times |
 | `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
-| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes, and the client requests refused on stopped units (`stoppedRequests`) and the deletes dropped on grids the node doesn't act on (`deletesRefused`); `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
+| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes, the resumed units waiting for their build (`buildsWaiting`, SE-3016), and the client requests refused on stopped units (`stoppedRequests`) and the deletes dropped on grids the node doesn't act on (`deletesRefused`); `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
 | `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant |
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
@@ -1158,6 +1174,7 @@ inside a region. The defaults:
 
 | Value | Default | From |
 |---|---|---|
+| `unit.buildBudgetMs` | 100 | a node builds the units it resumes for this many milliseconds per frame, at least one unit, and the rest in the next frames; 0 = no limit, all in the frame they arrive in (SE-3016) |
 | `flip.leadMs` | 500 | twice (one-way delay + 3 jitter) + 2 frames, cross-region, rounded up |
 | `flip.attempts` | 3 | every flip took one announcement |
 | `ghost.hitToleranceCm` | 300 | 1.5 times the p95 pose error of a jinking target in a region (0.5 m), at least 3 m |
