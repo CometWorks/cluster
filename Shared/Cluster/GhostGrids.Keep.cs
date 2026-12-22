@@ -254,6 +254,7 @@ internal static partial class GhostGrids
         KeepAsleep(unit, builders, entities, neighbors, steady);
         UnitService.SetUnitGrids(unit, builders.Select(builder => builder.EntityId));
         Held[unit] = UnitService.StateOf(unit).Epoch;
+        ForgetCloses(unit, builders.Select(builder => builder.EntityId), builders.Length);
         SeenStamp(shadow.Stamp);
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
         Interlocked.Add(ref m_keptStarts, ghosts.Count);

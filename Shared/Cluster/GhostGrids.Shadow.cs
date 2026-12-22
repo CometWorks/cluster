@@ -1151,6 +1151,7 @@ internal static partial class GhostGrids
                 if (!response.IsSuccessStatusCode)
                     throw new InvalidOperationException((int)response.StatusCode + " " + answer);
                 kept = true;
+                LostUnseen.TryRemove(unit, out _);
                 LastSavedMs[unit] = Environment.TickCount64;
                 Interlocked.Increment(ref m_unitSaves);
                 Interlocked.Add(ref m_unitSaveBytes, body.Length);
