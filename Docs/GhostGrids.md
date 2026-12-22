@@ -843,9 +843,30 @@ checks the rules below (README, "UnitLifecycle").
    or a load and never saved it, so it never held a confirmed state of it. The whole request is refused, and the
    unit goes offline from that save, at its last reported place; the node hears that nobody owns it and plans
    again without it. In the rig a flip target's stale reconcile role closed a ship it had just started, and its
-   pass reported the ship ended while the source's final save was the only copy. The cost: a ship whose last grid
-   really is closed in that window (after the flip or load, before the new owner's first auto-save) comes back
-   from the save.
+   pass reported the ship ended while the source's final save was the only copy.
+
+   A real end in that window (after the flip or load, before the new owner's first auto-save, about 5 s) has to go
+   through, or the ship comes back from the save: a ship stored into the Hangar right after it loaded existed twice
+   (SE-2994). So the node tells the two apart. It records every close of a unit's grid that the cluster did not
+   make itself: the cluster's own closes (park, flip, reconcile, a ghost replaced) run inside `ClusterCloseScope`,
+   any other close is the game's or a plugin's (a grinder, a delete, trash removal, a merge block, a Hangar store,
+   a ship destroyed). When the game closed every grid the node counted in an ended unit, the pass sends that end
+   with `closed: true` and the guard takes it. An end without it is refused as before, also when only some of the
+   unit's grids were closed by the game. A grid added with the same id (a restore) clears its record.
+
+   The other failure is a ship lost for good, so three things keep `closed` narrow. A unit that lost a counted grid
+   with no close by the game (the cluster closed it, or its builder made no grid at a load) is marked on the node
+   (`LostUnseen`) and never sends `closed` at that epoch, also after the heartbeat's reconcile rewrote its labels
+   without that grid; a save of the unit that the Registry took clears the mark. A ghost or shadow closing is not
+   recorded, and a ghost dropped by its lease closes inside `ClusterCloseScope`. A load clears the records of the
+   ids it builds.
+
+   The game also closes a grid it throws out of the physics world (`HavokWorld_EntityLeftWorld`), which a bad pose
+   right after a load can cause, and the node cannot tell that from a delete. So when a `closed` end passes the
+   guard, the Registry keeps the unit's last save aside for `unit.endedSaveKeepHours` (24) and logs the unit, the
+   node, the grid ids and the save's stamp. `POST /registry/units/restore?unit=` puts the unit back as an offline
+   row from that save, and placement loads it near the next player. That is for an operator who knows the ship
+   was lost: a ship its owner deleted or stored into the Hangar would exist twice.
 
 Rules the model found:
 
@@ -1015,6 +1036,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `character.buildWaitSeconds` | 900 | a join waits at most this long for the owner of the unit its body is aboard to build that unit, and the owner's reports of the player without a body are no death until then |
 | `character.followRetrySeconds` | 15 | a node asks the Gateway again for a body it sent with a flip and still holds after this long (see "Players aboard") |
 | `unit.maxPendingMoves` | 8 | placement's grants in flight to one node, and loads on one node per pass, at most |
+| `unit.endedSaveKeepHours` | 24 | the Registry keeps the last save of a unit that ended as closed by the game before its owner saved it, for `POST /registry/units/restore?unit=`; 0 keeps none |
 | `unit.spread` | true | send units beyond a player's near range away from an overloaded player's node (SE-2917) |
 | `unit.nearMeters` | 500 | the smallest near range of a player |
 | `unit.nearSeconds` | 10 | the near range grows to the player's speed times this |
@@ -1058,7 +1080,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant |
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
-| `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=`, `/load?unit=&node=` | Registry | the unit rows, for placement and tests |
+| `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=`, `/load?unit=&node=`, `/restore?unit=` (SE-2994: an ended unit back from the save kept at its end) | Registry | the unit rows, for placement and tests |
 | `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
 | `GET /registry/character-units` | Registry | the character rows, placement's players, the follows in progress and their counters (`done`, `resumed`, `failed`) and the last ones (`character_follow` in the log) |
 | `POST /registry/character-units/follow?client=&source=&target=&unit=&grant=` | Registry, peer | a body went with a unit at T: the Gateway moves its session once the target started |

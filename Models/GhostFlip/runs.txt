@@ -23,6 +23,8 @@ UnitsSaveLaterHome.cfg        UnitLifecycle.tla violates:OneHome    ci
 UnitsResumeClosed.cfg         UnitLifecycle.tla violates:NoResurrect ci
 UnitsEndUnheld.cfg            UnitLifecycle.tla violates:NoLostGrid ci
 UnitsEndUnsaved.cfg           UnitLifecycle.tla violates:NoLostGrid ci
+UnitsCloseEnds.cfg            UnitLifecycle.tla pass                ci
+UnitsCloseRefused.cfg         UnitLifecycle.tla violates:NoEndRefused ci
 UnitsReconcile.cfg            UnitLifecycle.tla pass                ci
 UnitsStaleReconcile.cfg       UnitLifecycle.tla violates:NoLostGrid ci
 UnitsValidatedFour.cfg        UnitLifecycle.tla pass                manual

@@ -289,6 +289,50 @@ internal static partial class SelfTest
             Regroup(bed, "two", [], [new UnitRegroupEnd(9002, 1)]).Ended.Single() == 9002,
             "the end of a unit two saved at its epoch goes through"
         );
+        // SE-2994: two never saved the unit, but it saw the game close every grid of it (a delete, a grinder, a
+        // store into the hangar right after the flip): the end is real, and nothing is left to load.
+        Regroup(bed, "one", [RegroupPart(9004, 0, 100, 1)]);
+        Flip(9004);
+        long closed = bed.Registry.UnitOwner(9004)!.Epoch;
+        UnitAssert(
+            Regroup(bed, "two", [], [new UnitRegroupEnd(9004, closed, Closed: true)]).Ended.Single()
+                == 9004,
+            "the end of a unit two never saved goes through when the game closed its grids"
+        );
+        UnitAssert(
+            bed.Registry.UnitEnded(9004)
+                && bed.Registry.UnitOwner(9004) == null
+                && bed.Registry.UnitSaveOf(9004) == null,
+            "the unit ended: no row and no save a load could bring back"
+        );
+        // A node that doesn't say so (an end found without the closes seen) is refused as before.
+        UnitRegroup? plain = System.Text.Json.JsonSerializer.Deserialize<UnitRegroup>(
+            "{\"ends\":[{\"unit\":1,\"epoch\":2}]}",
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)
+        );
+        UnitAssert(
+            plain?.Ends is [{ Unit: 1, Epoch: 2, Closed: false }],
+            "an end without the closed field reads as not closed"
+        );
+        // The save the guard would have gone back to is kept aside, survives a Gateway restart and restores the unit
+        // offline above its old epochs; a second restore finds nothing.
+        bed.Reopen();
+        UnitAssert(
+            UnitRefused(() => bed.Registry.RestoreEndedUnit(9003)),
+            "an end the guard took keeps no save aside"
+        );
+        UnitRow back = bed.Registry.RestoreEndedUnit(9004);
+        UnitAssert(
+            back.Offline
+                && back.Epoch > closed
+                && !bed.Registry.UnitEnded(9004)
+                && bed.Registry.UnitSaveOf(9004)?.Node == "one",
+            "the kept save restores the unit offline"
+        );
+        UnitAssert(
+            UnitRefused(() => bed.Registry.RestoreEndedUnit(9004)),
+            "a restored unit is not restored twice"
+        );
     }
 
     /// <summary>Review finding 2: a save newer than the regroup (the final save of the old grouping at a clean stop)

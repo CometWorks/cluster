@@ -60,7 +60,9 @@ internal sealed partial class GatewayRegistry
     /// unit it lost its grids of by a defect is not deleted with the state its owner before the flip saved. The whole
     /// request is refused, as for any other refused part, and the unit goes offline from that save
     /// (<see cref="OfflineFromSave"/>); the node forgets it, plans again without it, and placement loads it where a
-    /// player needs it.
+    /// player needs it. SE-2994: an end the node marks <see cref="UnitRegroupEnd.Closed"/> is taken: it saw the game
+    /// close every grid of the unit (a delete, a grinder, a Hangar store right after a load), so nothing was lost by a
+    /// defect, and refusing it brought the removed ship back from the old save.
     /// </summary>
     internal UnitRegroupResult RegroupUnits(string node, long nodeEpoch, UnitRegroup regroup)
     {
@@ -198,7 +200,8 @@ internal sealed partial class GatewayRegistry
                 }
                 RequireRegroupable(row, end.Unit, end.Epoch, from);
                 if (
-                    !sourceStamps.ContainsKey(end.Unit)
+                    !end.Closed
+                    && !sourceStamps.ContainsKey(end.Unit)
                     && _state.UnitSaves.TryGetValue(end.Unit, out UnitSave? last)
                     && (last.Node != node || last.Epoch != row.Epoch)
                 )
@@ -209,6 +212,8 @@ internal sealed partial class GatewayRegistry
                 todo.Add(() =>
                 {
                     AddLineage(end.Unit, regroupStamp, regroupWall, null, sourceStamps, true);
+                    if (end.Closed && !sourceStamps.ContainsKey(end.Unit))
+                        KeepEndedSave(row, node);
                     EndUnit(row, $"ended by {node} ({regroup.Why ?? "regroup"})");
                     ended.Add(end.Unit);
                 });
@@ -385,6 +390,94 @@ internal sealed partial class GatewayRegistry
         _unitNoCopy.Remove(row.Unit);
         _unitGrantedAt.TryRemove(row.Unit, out _);
         Console.WriteLine($"Unit {row.Unit}: {why} at epoch {row.Epoch}");
+    }
+
+    /// <summary>
+    /// SE-2994: a unit ends whose owner never saved it at its epoch, so the end guard was passed on the node's word
+    /// that the game closed every grid. That word is also given for a grid the game threw out after a bad load (out of
+    /// the physics world), so the save the guard would have taken the unit offline from is kept aside for
+    /// <c>unit.endedSaveKeepHours</c> (24; 0 keeps none). <see cref="RestoreEndedUnit"/> brings the unit back from it.
+    /// Under the lock, before <see cref="EndUnit"/>; the caller persists.
+    /// </summary>
+    private void KeepEndedSave(UnitRow row, string node)
+    {
+        double hours =
+            HandoverConfig().Values.TryGetValue("unit.endedSaveKeepHours", out string? text)
+            && double.TryParse(
+                text,
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out double parsed
+            )
+                ? parsed
+                : 24;
+        long now = DateTime.UtcNow.Ticks;
+        foreach (
+            long old in _state
+                .UnitSavesKept.Where(kept =>
+                    now - kept.Value.EndedTicks > TimeSpan.FromHours(hours).Ticks
+                )
+                .Select(kept => kept.Key)
+                .ToArray()
+        )
+            _state.UnitSavesKept.Remove(old);
+        if (
+            hours <= 0
+            || !_state.UnitSaves.TryGetValue(row.Unit, out UnitSave? last)
+            || last.Node == node && last.Epoch == row.Epoch
+        )
+            return;
+        long[] grids = _unitPlaces.TryGetValue(row.Unit, out var seen)
+            ? seen.Place.ViewGrids ?? []
+            : [];
+        _state.UnitSavesKept[row.Unit] = new UnitSaveKept
+        {
+            Save = last,
+            EndedTicks = now,
+            Node = node,
+            Epoch = row.Epoch,
+        };
+        Console.WriteLine(
+            $"Unit {row.Unit}: ended by {node} at epoch {row.Epoch} as closed by the game without a save of its own "
+                + $"(grids {string.Join(",", grids)}); its save stamp {last.Stamp} from {last.Node} at epoch "
+                + $"{last.Epoch} ({last.Grids} grids) is kept {hours:0.#} h: "
+                + $"POST /registry/units/restore?unit={row.Unit} brings it back offline"
+        );
+    }
+
+    /// <summary>
+    /// SE-2994, for an operator: the unit that ended as closed by the game comes back from the save kept at its end
+    /// (<see cref="KeepEndedSave"/>), as an offline row above its old epochs, so placement loads it where a player is
+    /// near. Refused when the id has a row again or no save is kept. Only for a ship that was lost: a ship a player
+    /// deleted or stored would exist twice.
+    /// </summary>
+    internal UnitRow RestoreEndedUnit(long unit)
+    {
+        lock (_lock)
+        {
+            if (_state.Units.ContainsKey(unit))
+                throw new RegistryConflictException($"unit {unit} has an owner row");
+            if (!_state.UnitSavesKept.TryGetValue(unit, out UnitSaveKept? kept))
+                throw new RegistryConflictException($"no save of an ended unit {unit} is kept");
+            UnitSave save = kept.Save;
+            UnitRow row = NewUnitRow(unit, OfflineOwner);
+            row.Offline = true;
+            row.Sphere = save.Sphere;
+            row.Box = save.Box;
+            row.GridBoxes = save.GridBoxes;
+            row.AtRest = save.AtRest;
+            row.Static = save.Static;
+            _state.UnitsEnded.Remove(unit);
+            _state.Units[unit] = row;
+            _state.UnitSaves[unit] = save;
+            _state.UnitSavesKept.Remove(unit);
+            TouchUnit(row);
+            PersistOwnership();
+            Console.WriteLine(
+                $"Unit {unit}: restored offline at epoch {row.Epoch} from the save stamp {save.Stamp} kept at its end by {kept.Node}"
+            );
+            return row.Copy();
+        }
     }
 
     /// <summary>SE-2939: the unit's row ended (merged into another unit, or its last grid gone).</summary>
@@ -1124,8 +1217,10 @@ internal sealed class UnitLineage
     public bool Ended { get; set; }
 }
 
-/// <summary>SE-2939: a unit a regroup ends, at the epoch the node owns it at.</summary>
-internal sealed record UnitRegroupEnd(long Unit, long Epoch);
+/// <summary>SE-2939: a unit a regroup ends, at the epoch the node owns it at. <paramref name="Closed"/> (SE-2994):
+/// the node saw the game close every grid it counted in the unit (ground down, deleted, stored, merged away), so
+/// the end is real and the end guard takes it. Without it the node only found the unit's grids gone.</summary>
+internal sealed record UnitRegroupEnd(long Unit, long Epoch, bool Closed = false);
 
 /// <summary>SE-2939: the body of <c>POST /registry/units/regroup</c>; <paramref name="Why"/> is for the log.</summary>
 internal sealed record UnitRegroup(
@@ -1148,6 +1243,16 @@ internal sealed record UnitNode(string Node, long Epoch);
 
 /// <summary>SE-2851: a unit's auto-save: its grids' builders (a partition-save entity body, gzip) with the stamp of the
 /// state, so a node the Registry names can resume from the newest of its own copy, its shadow and this.</summary>
+/// <summary>SE-2994: the save of a unit that ended as closed by the game before its owner saved it, with who ended it
+/// and when (GatewayRegistry.KeepEndedSave).</summary>
+internal sealed class UnitSaveKept
+{
+    public UnitSave Save { get; set; } = new();
+    public long EndedTicks { get; set; }
+    public string Node { get; set; } = "";
+    public long Epoch { get; set; }
+}
+
 internal sealed class UnitSave
 {
     public long Unit { get; set; }

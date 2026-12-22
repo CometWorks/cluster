@@ -25,6 +25,9 @@ in that unit on node-1.
                 reconcileDelayMs), so one queued for the unit that ends runs after the merge: both grids stay, and the
                 unit's next save holds both
   delete        an admin grid delete of a unit's last grid ends the row; a later save is answered 410
+  delete-loaded SE-2994: a parked unit is loaded and its only grid is deleted before the new owner's first save
+                (unit.saveSeconds is 30 for this case): the row ends at once, and a later load brings nothing back
+  delete-flipped SE-2994: the same right after a flip to node-2
   resting       a small ship resting unlocked on a static pad in a gravity generator's field: one unit with the pad;
                 unloaded and loaded, the ship is back where it rested and stays at rest; moved 40 m away, it splits
                 into its own unit
@@ -72,6 +75,8 @@ CASES = [
     "merge",
     "reconcile",
     "delete",
+    "delete-loaded",
+    "delete-flipped",
     "resting",
     "loose",
 ]
@@ -676,6 +681,132 @@ def case_delete(bench, case: Case) -> None:
     )
 
 
+def delete_before_first_save(bench, case: Case, flip: bool) -> None:
+    """SE-2994: the unit's new owner (a load of the parked unit, or a flip) loses the unit's only grid to a delete
+    before it saved the unit at its epoch. The Registry's end guard has to take that end.
+    """
+    on = N2 if flip else N1
+    token = node(
+        bench, N1, f"/lifecycle-test-build?{case.point()}&static=true", "POST"
+    )["token"]
+    (grid,) = result(bench, token)
+    unit = case.units_of([grid])[grid]
+    name = state(bench, [grid])[grid]["name"]
+    # The next periodic save is far away: only the delay of a new owner's first save could pass, and the delete is
+    # sooner than that.
+    # The node's delete route waits gridDelete.linkSettleSeconds (60) after an arrival; a client's delete, a grinder
+    # or a plugin's close doesn't, and this delete stands for those.
+    bench.cluster.handover_config(
+        {"unit.saveSeconds": "30", "gridDelete.linkSettleSeconds": "0"}
+    )
+    try:
+        if flip:
+            grant = bench.cluster.post(
+                f"/registry/units/grant?unit={unit}&target={N2}"
+            )["grant"]
+            wait_until(
+                lambda: any(
+                    u["unit"] == unit and u["role"] == "shadow" and u["epoch"] == grant
+                    for u in node(bench, N2, "/units")
+                ),
+                30,
+                f"{case.name}: node-2 holds the shadow",
+            )
+            time.sleep(1.0)
+            node(bench, N1, f"/unit-flip?unit={unit}", "POST")
+        else:
+            bench.cluster.post(f"/registry/units/unload?unit={unit}")
+            wait_until(
+                lambda: rows(bench)[unit].get("Offline")
+                and not state(bench, [grid])[grid]["exists"],
+                90,
+                f"{case.name}: the unit is parked",
+            )
+            bench.cluster.post(f"/registry/units/load?unit={unit}&node={N1}")
+        epoch = rows(bench)[unit]["Epoch"]
+        query = urllib.parse.urlencode({"entityId": grid, "name": name})
+        started = time.monotonic()
+
+        def delete():
+            owned = any(
+                u["unit"] == unit and u["role"] == "sim"
+                for u in node(bench, on, "/units")
+            )
+            answer = owned and node(bench, on, f"/grid-delete?{query}", "POST")
+            return answer if answer and answer.get("deleted") else None
+
+        deleted = wait_until(
+            delete, 60, f"{case.name}: {on} runs the unit and deletes its grid", 0.05
+        )
+        took = time.monotonic() - started
+        case.record("delete", {"answer": deleted, "seconds": took, "epoch": epoch})
+        case.check(
+            f"the grid is deleted on {on} within 4 s, before the first save",
+            took < 4.0,
+            f"{took:.2f} s",
+        )
+        try:
+            wait_until(
+                lambda: unit not in rows(bench), 30, f"{case.name}: the unit's row ends"
+            )
+        except ClusterError:
+            pass
+        row = rows(bench).get(unit)
+        case.record("row", row)
+        case.check(
+            "the unit's row ended (the end guard took the delete)",
+            row is None,
+            json.dumps(row)[:300],
+        )
+        if row is not None and row.get("Offline"):
+            # What a player would see: the deleted grid is back with the next load.
+            bench.cluster.post(f"/registry/units/load?unit={unit}&node={N1}")
+            try:
+                wait_until(
+                    lambda: state(bench, [grid])[grid]["exists"],
+                    60,
+                    f"{case.name}: the deleted grid comes back",
+                )
+            except ClusterError:
+                pass
+        else:
+            # A load or summons still pending for the unit finds nothing to load: no row, no save.
+            try:
+                bench.cluster.post(f"/registry/units/load?unit={unit}&node={N1}")
+                refused = False
+            except ClusterError as error:
+                refused = True
+                case.record("load-after-end", str(error))
+            case.check("a load of the ended unit is refused", refused)
+            time.sleep(3)
+        # A ghost of the grid (drawn, not simulated, in no save) on the node that owned the unit is not counted.
+        seen = {n: node(bench, n, f"/shadow-test-state?grid={grid}") for n in (N1, N2)}
+        case.record(
+            "afterwards",
+            {n: {k: s.get(k) for k in ("present", "ghost")} for n, s in seen.items()},
+        )
+        case.check(
+            "the deleted grid is simulated on no node afterwards",
+            not any(s["present"] and not s["ghost"] for s in seen.values()),
+            json.dumps({n: [s["present"], s.get("ghost")] for n, s in seen.items()}),
+        )
+    finally:
+        bench.cluster.handover_config(
+            {
+                "unit.saveSeconds": CONFIG["unit.saveSeconds"],
+                "gridDelete.linkSettleSeconds": None,
+            }
+        )
+
+
+def case_delete_loaded(bench, case: Case) -> None:
+    delete_before_first_save(bench, case, flip=False)
+
+
+def case_delete_flipped(bench, case: Case) -> None:
+    delete_before_first_save(bench, case, flip=True)
+
+
 def case_resting(bench, case: Case) -> None:
     made = node(bench, N1, f"/lifecycle-test-rest?{case.point()}", "POST")
     case.record("made", made)
@@ -1144,7 +1275,7 @@ def run(bench, selected: list[str]) -> None:
         print(f"--- case {name}", flush=True)
         case = Case(bench, name, index)
         try:
-            globals()["case_" + name](bench, case)
+            globals()["case_" + name.replace("-", "_")](bench, case)
         except (
             Exception
         ) as exception:  # noqa: BLE001 - one case failing must not hide the others
