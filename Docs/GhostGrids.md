@@ -118,7 +118,8 @@ the way the GhostFlip model validated it (`Models/GhostFlip`, README "Findings")
    once its shadow holds a state). The owner waits until the target has acknowledged a state. Players aboard go with
    the unit (see "Players aboard" below).
 2. The owner announces "I release at wall time T", `flip.leadMs` ahead, and simulates on. The target's shadow acks
-   that T (`POST /cluster/ghost-announce`).
+   that T (`POST /cluster/ghost-announce`), unless the unit will be inside a grid it simulates then (see "No start
+   inside another grid" below).
 3. At T the owner stops only with the ack for that T. It takes the final state (the scripts' `Save()` runs), turns its
    grids into ghosts of the target (see "Keeping the entity" below), sends the final state with the end marker on the shadow stream, and writes it as the unit's auto-save. The
    final state is a delta on the last state the target acknowledged, or a snapshot while a state is still on its way
@@ -135,6 +136,41 @@ marker for that long (after an acked T, or since its last state), ask the Regist
 pending the Registry probes the target, and the answer binds it. "Started" commits the grant. "Not started" is a promise
 never to start at that grant, after which the owner resumes at a new epoch and a late end marker is dropped. A node that
 can't reach the Registry keeps the unit frozen.
+
+**No start inside another grid.** A unit that becomes physical while its blocks are inside a grid the node already
+simulates is torn apart with it. Seen with a ship flying at another node's ship at 30 m/s: the takeover ended with the
+two fully inside each other, six pieces split off within 0.1 s, and the pilot lost the session (SE-3029). The target
+of a flip checks for that twice (`GhostGrids.StartOverlap`, the test in `Shared/Cluster/UnitOverlap.cs`).
+
+- At the announcement it predicts where the unit's grids will be at T from their movement records, and one and two
+  frames later. While they would be inside a grid simulated here, it answers 409 `overlap` instead of the ack. The
+  owner simulates on and announces again; after `flip.attempts` it gives the grant back, and placement grants again
+  if it still wants the move (its decisions about one unit are 10 s apart). Meanwhile the unit passes through the
+  other grid as a ghost, which is the lesser fault. The session of a player aboard stays with the owner all the time
+  and moves with the unit in the flip that goes through.
+- At the end marker it checks the final state's pose, since the prediction can miss a ship that turned or braked.
+  A unit that is inside a grid is not started. The target answers 409 `overlap`, the owner asks the Registry at
+  once, and the frozen unit goes back to it as under "Frozen units": the probe binds the target, the owner resumes
+  at a new epoch, and the players sent at T stay with it. The unit stands still for two or three heartbeats.
+
+The owner can't be asked to wait at the end of a flip: it has stopped at T, and nobody simulates the unit until the
+target starts.
+
+What counts as inside: a block's cell of one grid reaching into an occupied cell of the other by more than
+`flip.overlapToleranceCm` on every axis. Only grids whose world boxes meet are compared, and of their blocks only those
+within the other grid's cell range, so a ship in the hollow of a station ring is clear. Touching is clear: a landing
+gear on a pad, connectors facing each other, a hull lying on a hull, a ship parked in a hangar with a few centimeters
+to spare. For a pair at rest relative to each other (under `unit.restSpeedCms`: docked, landed, parked, or riding the
+same carrier) only a full armor cube inside a full armor cube counts. Cells are cubes and most blocks are not, so a
+rover on a ramp or a ship beside a thin wall shares a cell with a block it doesn't touch, and holding those would
+stop rest join and the players' meeting rule from bringing them onto one node. A moving unit is held for any block's
+cell. Each hold and each refusal logs one line with both units, the grids, the depth, the number of cells and the
+relative speed; `GET /cluster/unit-flips` counts them (`overlapHolds`, `overlapRefusals`). `flip.overlapGuard` = false
+turns both checks off.
+
+Not covered: a unit loaded or resumed from a save inside another grid, two units that arrive inside each other in the
+same frame (neither is simulated yet when the first one starts; the second one's end marker is refused), and voxels.
+The rig cases are `Test/flip_scenario.py --cases overlap-held,overlap-refused,touching-taken`.
 
 **Resume.** A node the Registry names owner starts from the newest of its stopped copy, its shadow and the Registry's
 auto-save, by their stamps (decision 3), once it serves: a restarted node's startup clean-up would drop grids built
@@ -1413,6 +1449,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.attempts` | 3 | announcements before the owner gives the grant back |
 | `flip.queryMs` | 5000 | a frozen unit's nodes ask the Registry after this long |
 | `flip.auto` | false | flip every granted unit once its shadow holds a state (benches) |
+| `flip.overlapGuard` | true | a flip's target holds the ack back while the unit will be inside a grid it simulates at T, and does not start a final state that is inside one (SE-3029, see "The flip"); `false` = every takeover starts where it lands |
+| `flip.overlapToleranceCm` | 25 | blocks that reach into each other by no more than this are not an overlap |
 | `unit.placement` | true | the Gateway places units (see "Placement"); the owners flip what it grants; `false` for tests that place units by hand |
 | `unit.wakeMeters` | 3000 | placement loads an offline unit, and moves a simulated one, for a player this near |
 | `unit.idleSeconds` | 120 | placement unloads a unit with no player within 1.5 x `unit.wakeMeters` for this long |
@@ -1478,8 +1516,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
 | `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken, query) with their role changes and wall times |
 | `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
-| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes, the resumed units waiting for their build (`buildsWaiting`, SE-3016), and the client requests refused on stopped units (`stoppedRequests`) and the deletes dropped on grids the node doesn't act on (`deletesRefused`); `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
-| `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant |
+| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes, the resumed units waiting for their build (`buildsWaiting`, SE-3016), the announcements held and end markers refused for a unit inside a grid (`overlapHolds`, `overlapRefusals`, SE-3029), and the client requests refused on stopped units (`stoppedRequests`) and the deletes dropped on grids the node doesn't act on (`deletesRefused`); `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
+| `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant, or with `overlap` while the unit would be inside a grid simulated there at T (SE-3029) |
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
 | `POST /cluster/ghost-weapons` | peer | one frame's batch from another node (JSON: source, sequence number, `Missiles` handed over, `Explosions` to apply, `Courses` of missiles that turned, `Ends` of missiles this node's clients fly, `Damage` of grids for this node's ghosts): `{Refused: [{Id, Reason}], Explosions}` |

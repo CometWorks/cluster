@@ -123,6 +123,11 @@ public static class ClusterConfig
         ["flip.attempts"] = "3",
         ["flip.queryMs"] = "5000",
         ["flip.auto"] = "false",
+        // SE-3029: a flip's target makes no unit physical inside a grid it simulates (blocks interpenetrating by more than
+        // flip.overlapToleranceCm, GhostGrids.StartOverlap): it holds the ack back while the unit will be inside one at
+        // T, and refuses an end marker whose final state is inside one. false: every takeover starts where it lands.
+        ["flip.overlapGuard"] = "true",
+        ["flip.overlapToleranceCm"] = "25",
         // SE-2881: the Gateway places units (load near players, follow the nearest player's node, unload when nobody
         // is near; unit.wakeMeters, unit.idleSeconds); the owners flip what it grants. SE-2946: on by default, since
         // with the partitions gone nothing else places a unit; "false" stops the placement (tests, emergencies).

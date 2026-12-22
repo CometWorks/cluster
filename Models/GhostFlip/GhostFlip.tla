@@ -39,7 +39,10 @@ CONSTANTS
                     \* and drops its copy only once that is written. FALSE: it drops the copy as
                     \* soon as it hears that the target started.
     OfflineUnits,   \* TRUE: placement may unload the group (SE-2880): park, save, offer, offline
-    MaxUnloads      \* unloads placement may ask for
+    MaxUnloads,     \* unloads placement may ask for
+    Overlap         \* TRUE: the target may find the group inside a grid it simulates (SE-3029): it
+                    \* then answers an announcement without the ack, or the end marker without
+                    \* starting
 
 ASSUME /\ First \in Nodes
        /\ Withdraw \in BOOLEAN
@@ -47,6 +50,7 @@ ASSUME /\ First \in Nodes
        /\ Arbiter \in {"grantee", "row", "probe"}
        /\ ResumeNewest \in BOOLEAN /\ SaveAtStop \in BOOLEAN /\ PreferPrevious \in BOOLEAN
        /\ OfflineUnits \in BOOLEAN /\ MaxUnloads \in Nat
+       /\ Overlap \in BOOLEAN
 
 VARIABLES
     reg,        \* the Registry, durable: owner row (Offline when unloaded) and its epoch, pending
@@ -198,15 +202,32 @@ Announce(n) ==
     /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, save, hi, ticks, grantsUsed,
                    losses, crashes, unlSeen>>
 
+\* The target's answers to one announcement: the ack, or "held" (SE-3029). It gives one of them.
+Ack(m) == Msg("ack", m.to, m.from, m.g, 0, m.att, NoNode, FALSE)
+Held(m) == Msg("held", m.to, m.from, m.g, 0, m.att, NoNode, FALSE)
+
 OnAnnounce(m) ==
-    LET t == m.to
-        ack == Msg("ack", t, m.from, m.g, 0, m.att, NoNode, FALSE)
-    IN  /\ m.type = "announce"
-        /\ alive[t] /\ role[t] = "shadow" /\ uep[t] = m.g /\ refused[t] < m.g
-        /\ ack \notin msgs
-        /\ Send(ack)
-        /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks,
-                       grantsUsed, losses, crashes, unlSeen>>
+    LET t == m.to IN
+    /\ m.type = "announce"
+    /\ alive[t] /\ role[t] = "shadow" /\ uep[t] = m.g /\ refused[t] < m.g
+    /\ Ack(m) \notin msgs /\ Held(m) \notin msgs
+    /\ Send(Ack(m))
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks,
+                   grantsUsed, losses, crashes, unlSeen>>
+
+\* SE-3029: where the group will be at T it is inside a grid the target simulates. Started there,
+\* the two would tear each other apart. The shadow answers this announcement without the ack, so the
+\* source keeps the group at T (AtT) and announces again, or gives the grant back when it is out of
+\* attempts (Abandon). The source needs no handler for the answer: it only counts acks.
+HoldAnnounce(m) ==
+    LET t == m.to IN
+    /\ Overlap
+    /\ m.type = "announce"
+    /\ alive[t] /\ role[t] = "shadow" /\ uep[t] = m.g /\ refused[t] < m.g
+    /\ Ack(m) \notin msgs /\ Held(m) \notin msgs
+    /\ Send(Held(m))
+    /\ UNCHANGED <<reg, alive, role, ver, uep, seen, refused, flip, save, hi, ticks,
+                   grantsUsed, losses, crashes, unlSeen>>
 
 \* Only the ack of this T counts.
 OnAck(m) ==
@@ -253,6 +274,26 @@ RegOnAbandon(m) ==
     /\ UNCHANGED <<alive, role, ver, uep, seen, refused, flip, msgs, save, hi, ticks,
                    grantsUsed, losses, crashes, unlSeen>>
 
+\* The target's answer to an end marker it does not start on (SE-3029).
+NoStart(m) == Msg("overlap", m.to, m.from, m.g, 0, 0, NoNode, FALSE)
+
+\* SE-3029: the final state puts the group inside a grid the target simulates (the hold at the
+\* announcement looked ahead and missed it). The shadow takes the final state and does not start.
+\* It makes no promise: the stopped source asks the Registry (Query), whose probe binds the target
+\* as for any frozen group, and the source resumes. Once this answer is lost the model lets a
+\* repeated end marker start the target (the grid in the way may have left). The code allows less:
+\* a repeated final state has the stamp the shadow holds and is refused.
+RefuseEnd(m) ==
+    LET t == m.to IN
+    /\ Overlap
+    /\ m.type = "end"
+    /\ alive[t] /\ role[t] = "shadow" /\ uep[t] = m.g /\ refused[t] < m.g /\ seen[t] < m.g
+    /\ NoStart(m) \notin msgs
+    /\ ver' = [ver EXCEPT ![t] = m.v]
+    /\ Send(NoStart(m))
+    /\ UNCHANGED <<reg, alive, role, uep, seen, refused, flip, save, hi, ticks, grantsUsed,
+                   losses, crashes, unlSeen>>
+
 \* The target starts simulating only when the end marker arrives, and tells the source (which may
 \* then drop its copy) and the Registry (which moves its row). The final version includes
 \* the resting pose. Restoring Havok sleep on arrival is local to the target, before its
@@ -261,6 +302,7 @@ OnEnd(m) ==
     LET t == m.to IN
     /\ m.type = "end"
     /\ alive[t] /\ role[t] = "shadow" /\ uep[t] = m.g /\ refused[t] < m.g /\ seen[t] < m.g
+    /\ NoStart(m) \notin msgs
     /\ role' = [role EXCEPT ![t] = "sim"]
     /\ ver' = [ver EXCEPT ![t] = m.v]
     /\ seen' = [seen EXCEPT ![t] = m.g]
@@ -617,6 +659,7 @@ Init ==
 
 Deliver(m) ==
     \/ OnGrant(m) \/ OnDelta(m) \/ OnAnnounce(m) \/ OnAck(m) \/ OnEnd(m) \/ OnStarted(m)
+    \/ HoldAnnounce(m) \/ RefuseEnd(m)
     \/ OnProbe(m) \/ OnDecision(m)
     \/ RegOnStarted(m) \/ RegOnQuery(m) \/ RegOnAnswer(m) \/ RegOnAbandon(m)
     \/ OnUnload(m) \/ OnRefuse(m) \/ RegOnOffer(m)

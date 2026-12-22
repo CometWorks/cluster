@@ -76,6 +76,8 @@ variant constants keep the other readings checkable. The code follows the decide
 | `AtT` | At T the source stops if it holds the ack and sends the final state with the end marker; otherwise it keeps the group | steps 3, 4 |
 | `Abandon`, `RegOnAbandon` | Out of attempts, the source keeps the group and gives the grant back | Decision 4 |
 | `OnEnd` | The target starts on the end marker and tells the source and the Registry | step 5 |
+| `HoldAnnounce` | The target answers an announcement without the ack, because the unit would be inside a grid it simulates at T. The source gets no ack, as with a lost one (`Overlap` switch) | SE-3029 |
+| `RefuseEnd` | The target takes the final state of an end marker and does not start, because the unit is inside a grid it simulates. It promises nothing; the stopped source's query and the probe decide (`Overlap` switch) | SE-3029 |
 | `StopSave` | The stopped source writes its final state as the group's auto-save | Decision 2 |
 | `OnStarted` | The source drops its copy once the target started and the final state is saved | Decision 2 |
 | `Report`, `RegOnStarted` | The target repeats its start (heartbeat unit report); the Registry commits the grant | Decision 4 |
@@ -125,12 +127,14 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `ver` | The state's stamp: wall-time ticks, raised above every stamp the node has seen (`GhostGrids.NextStamp`, `SeenStamp`) |
 | `Announce` | `GhostGrids.TickFlips` and `SendAnnounce` (SE-2852, `Shared/Cluster/GhostGrids.Flip.cs`): T is `flip.leadMs` ahead in wall time |
 | `OnAnnounce` | `GhostGrids.OnAnnounce` (`POST /cluster/ghost-announce`), guarded by `UnitNodeState.MayAck` |
+| `HoldAnnounce` | `GhostGrids.OnAnnounce` answers 409 `overlap` when `OverlapAtT` finds the unit inside a grid simulated there at T (`StartOverlap`, `Shared/Cluster/UnitOverlap.cs`; `flip.overlapGuard`). The source reads any answer but the ack as none |
 | `OnAck` | The announcement's answer, kept only for its own attempt (`FlipState.Acked`) |
 | `AtT` | `TickFlips` at T: `StopUnit` with the ack (`UnitNodeState.Stop`), else the next attempt |
 | Plugin callbacks at `AtT`, `OnEnd`, `OnStarted` and recovery | `StopUnitNow` captures `PluginHandoverService.Leaving` once after Stop. `SendEnd` and the stopped save carry the same hints. `StartFromShadow` delivers `Arrived` after promotion or rebuild. `DropStopped` calls `Left`, while `Resume` calls `Stayed` for the returning source. The callbacks have no separate ownership transitions. `IgcDeliveryService.UnitStopped`, `UnitReleased` and `UnitArriving` are called at the same points; [FlipMail](#flipmail) models them. |
 | `Abandon` | `TickFlips` after `flip.attempts` announcements: `UnitNodeState.Abandon` |
 | `end` message | `SendEnd`: the final state on the shadow stream with the end marker, repeated until the target answers |
 | `OnEnd` | `GhostGrids.ApplyShadow` with the end marker: `UnitNodeState.OnEnd`, then `StartFromShadow`. The target keeps the resting pose during physics activation (`KeepAsleep`). `Test/unit_rest_pair_scenario.py` checks the effect of gravity outside the model. |
+| `RefuseEnd` | `GhostGrids.ApplyShadow` with the end marker, before `UnitNodeState.OnEnd`: `OverlapAtEnd` finds the final state inside a grid simulated there, and the answer is 409 `overlap`. The source then queries at once (`StoppedUnit.Refused` in `TickFlips`) instead of after `flip.queryMs`; the model's `Query` has no timer, so that is the same step. A repeated end marker has the stamp the shadow holds and is refused (`UnitNodeState.OnDelta`), where the model may start on it |
 | `StopSave`, `MayDrop` | `StopUnit` writes the final state as the auto-save; `GhostGrids.StoppedSaved` is the `mayDrop` of `OnDecision` |
 | `OnStarted` | The end marker's answer (`started`), then `UnitNodeState.OnStarted` in `TickFlips` |
 | `Query` | `UnitService.SetQuery`: a stopped owner without "started", a shadow without a state or end marker, after `flip.queryMs` |
@@ -216,6 +220,9 @@ Where the code differs from the model:
   not change who simulates.
 - A grant is revoked by the source (`Abandon`), by a recovery, or by placement (`RegWithdraw`), which
   goes through the same probe as a recovery.
+- The model has no grids and no positions. With `Overlap` on, the target is free to hold any
+  announcement and to refuse any end marker, each once per message, which covers every way the
+  check in the code can come out (SE-3029).
 
 ## Properties
 
@@ -236,7 +243,8 @@ Where the code differs from the model:
 
 Three nodes in every run. Constants in the order ticks, grants, attempts, losses, crashes; the
 switches are `probe`, `ResumeNewest`, `SaveAtStop`, `PreferPrevious` and `Withdraw` on unless named
-(`Withdraw` is off in the five plan configurations that are expected to fail). On sirius
+(`Withdraw` is off in the five plan configurations that are expected to fail; `Overlap` is off unless
+named). On sirius
 (Linux, 2026-12-19), `check.sh GhostFlip --all` with 8 workers and a 16 GB heap. The manual `OfflineUnits` rows
 ran on other Linux hosts the same day, `ValidatedOfflineFull` with 14 workers; they are from before `RegKeep` and
 finding 7 (SE-2969) and were not run again. The CI `OfflineUnits` rows, the two `Keep` rows included, ran with
@@ -259,6 +267,8 @@ finding 7 (SE-2969) and were not run again. The CI `OfflineUnits` rows, the two 
 | `ValidatedOfflineLive` | 0, 1, 1, 0, 0; `OfflineUnits`, 1 unload | L1 to L4 hold | 762,975, 223,468 | 104 s |
 | `ValidatedOfflineKeep` | 1, 0, 1, 1, 1; `OfflineUnits`, 2 unloads | S1 to S6 hold | 18,709,387, 4,153,736 | 76 s |
 | `ValidatedOfflineKeepLive` | 0, 0, 1, 0, 0; `OfflineUnits`, 2 unloads | L1 to L4 hold | 39,855, 12,140 | 6 s |
+| `ValidatedOverlap` | 2, 1, 2, 1, 1; `Overlap` | S1 to S4 hold | not run yet | |
+| `ValidatedOverlapLive` | 0, 1, 1, 1, 1; `Overlap` | L1 to L3 hold | not run yet | |
 | `ValidatedOfflineFull` (manual) | 1, 1, 1, 1, 1; `OfflineUnits`, 1 unload | S1 to S5 hold | 819,690,075, 172,635,472 | 1249 s |
 | `ValidatedOfflineLiveCrash` (manual) | 0, 1, 1, 0, 1; `OfflineUnits`, 1 unload | L1 to L4 hold | 12,103,091, 3,612,056 | 1029 s (8 workers) |
 | `ValidatedOfflineTwoUnloads` (manual) | 2, 1, 1, 1, 1; `OfflineUnits`, 2 unloads | not finished: over 326M distinct states after 42 min on 8 workers | | |
@@ -274,6 +284,10 @@ with 2 unloads after 101 million distinct states (depth 28) and 1, 1, 1, 0, 0 wi
 
 `PlanGrantee` and `PlanRow` check only S1, the others only S4, so each shows the property its
 switch carries.
+
+`Overlap` (SE-3029) is off in every configuration but the two named after it, so the other rows'
+state counts are from before the switch existed and should not change. The two `Overlap` rows
+have not been checked with TLC; the module only went through the SANY parser.
 
 ## Findings
 
