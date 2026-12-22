@@ -51,8 +51,8 @@ fork: `NoFork`)? And does the session, and the Registry's row, end up where the 
 | `Summon` | `RemotePullService` (a spawn point preview) and `RespawnRegistryService.CompleteUnitRespawn` summon a unit's room to the player's node (SE-2936; the preview switch that moved the session to the room's node is gone since SE-2946) |
 | `Report`, `RegOnReport`, `LoseReport` | `CharacterUnits.Update` → heartbeat `Characters` → `ClusterRegistry/CharacterUnits.cs` `ReportCharacters`; a report of a body alone carries its save now and then (`Body`, every `unit.saveSeconds` and at once when it steps off a unit or its player logs off or on); the answer waits for the group commit of a save (`CommitUnitSave`), and the node resends a save until an answer acknowledges it (`CharacterUnits.Acknowledge`): the model's `saved` is the committed save, and a Registry crash is `UnitSaves`' to model |
 | `Hear` | a node's heartbeat lists every body it holds; `NodeRegistration.Heard` is its time |
-| `JoinFromSave` | `ResolveCharacterRoute` → `LoadSavedBody` once `character.lostNodeSeconds` passed; the Gateway posts the save to `/cluster/character-arrive` (`DirectGateway.CharacterUnits.cs` `LoadSavedBody`) |
-| `Route`, `Join` | `GatewayRegistry.ResolveClientRoute` → `ResolveCharacterRoute`: the row's node at the row's epoch, the carrier's owner at its epoch (SE-2943: a node recycled under the same name is a new process without the body, a lost node to the join). A body aboard a unit whose owner doesn't serve has no join until the unit's next owner, as in the model: the code used to fall back to the default backend after `character.lostNodeSeconds` |
+| `JoinFromSave` | `ResolveCharacterRoute` → `LoadSavedBody` once `character.lostNodeSeconds` passed; the Gateway posts the save to `/cluster/character-arrive` (`DirectGateway.CharacterUnits.cs` `LoadSavedBody`). `CharacterLoadNode` picks the node for this load and for `JoinLoads`: a hot spare only when no other node can take it |
+| `Route`, `Join` | `GatewayRegistry.ResolveClientRoute` → `ResolveCharacterRoute`: the row's node at the row's epoch, the carrier's owner at its epoch (SE-2943: a node recycled under the same name is a new process without the body, a lost node to the join). A body aboard a unit whose owner doesn't serve has no join until the unit's next owner, as in the model: the code used to fall back to the default backend after `character.lostNodeSeconds`. A dead row has no epoch. Its node is left out while it is the hot spare and another node serves, and the join goes to the default backend (`SpareRespawn.tla`, [the hot spare](#a-dead-players-node-becomes-the-hot-spare)) |
 | `Logoff` | `DirectGateway.RemoveSession` → `CharacterSessionEnded` |
 | `Switch` | `FollowBody` → `MoveSessionToBody`; `ReconnectSessionsAwayFromCharacter` for a session left behind (`CharacterSessionNode`: not while a follow, a send or the carrier's flip is under way, nor on a Closed node; a node gone at the row's epoch reconnects the session to the join's lost node path). SE-2943: a closing node's switch of its sessions (`SwitchUnpartitionedOff`) moves none away from a living body there (`CloseSwitchOf`): a body aboard goes with its unit's drain, a body alone by `SendBodyAlone`, and the session follows as in `Switch`; the code's switch to a node without the body has no action in the model |
 | `Bodyless` | vanilla's respawn screen on a node without the player's body. [BodylessDrain](../BodylessDrain/README.md) covers retirement during that interval. |
@@ -173,6 +173,45 @@ same distinct state counts (`Validated` 148,765,131 generated in 231 s, `Validat
   Registry holds the client's join while its body is being sent and, after the send, until the target reports it
   (`CharacterMoveStarted`, `CharacterMoveEnded`; self-test `character-send-join-hold`). An online player's session
   stays on the source until `CarryBody` moves it, so only a join (a reconnect or a logged-off player) hits this.
+
+### A dead player's node becomes the hot spare
+
+`SpareRespawn.tla` ([SE-2967](https://tasks.cometworks.se/tasks/SE-2967)) has one dead player, the offline unit of
+the medical room it asks for, and rotations. The main model has no hot spare and no node that comes back, so it
+can't show this case. A rotation promotes the spare, drains the retiring node into it and restarts that node's slot
+as the new spare under the same name. The row of a dead player who is logged off keeps that name, and a dead row
+has no epoch to tell the recycled slot by.
+
+| Action | Code |
+| --- | --- |
+| `Rotate(n)` | `ClusterRegistry/ManagedRotation.cs`: the spare is promoted and `n`'s slot registers again as the spare. The receiver adopts a connected dead player ([BodylessDrain](../BodylessDrain/README.md)) and takes `n`'s units |
+| `Join`, `Routes` | `ResolveCharacterRoute`, the dead row: the row's node. With `AvoidSpare` a hot spare is left out while another node serves: the join gets no route, and `DirectGateway.UnroutedBackend` picks a serving node |
+| `Logoff` | `DirectGateway.RemoveSession` |
+| `Summon` | `UnitRespawns.Summon` → `DirectGateway.SummonUnit`, every 5 s while the respawn is pending. A summons to a hot spare is refused |
+| `Place` | `DirectGateway.PlaceUnits` with `PinOf` and `DecidePinned`. The unit pass runs over `ServedNodes`, which leaves the spare out, so a summons to it counts as none |
+| `Respawn` | `RespawnRegistryService.CompleteUnitRespawn` |
+
+`AvoidSpare` FALSE is the code before the fix. `Respawns` says that a dead player who stays connected gets the
+medical room it asked for. The node's retry and the Gateway's unit pass are fair; a rotation is a timer minutes
+apart and has no fairness. `SpareJoin.cfg` expects the violation, in two steps: a rotation recycles the row's node,
+the player joins it, and nothing can happen until the next rotation. On the two-region test cluster (0.3.135) the
+player waited 5 minutes on the respawn screen. `SpareAvoided.cfg` passes `Respawns` and `NotOnSpare` (a dead player
+is never on the hot spare) with three rotations.
+
+On 2026-12-22, msi (Linux), TLC 2.19, 4 workers, 4 GB heap:
+
+| Configuration | Bounds | Result | States (generated, distinct) | Time |
+| --- | --- | --- | --- | --- |
+| `SpareJoin` | 3 nodes, 2 rotations, `AvoidSpare` off | `Respawns` violated | 726, 318 | 1 s |
+| `SpareAvoided` | 3 nodes, 3 rotations | pass | 1,464, 504 | 1 s |
+
+The Registry's self-test `spare-respawn` covers what this model leaves out:
+
+- A join that loads an offline carrier or a saved body (`CharacterLoadNode`) used to load it on the row's node, also
+  when that was the hot spare. Placement sees no player on a spare, so nothing else loaded around the player.
+- A summons to a spare replaced a serving node's summons of the same unit (`_unitSummons` holds one per unit), so a
+  second player's respawn at that unit waited too.
+- When the hot spare is the only node that serves, the join still goes to it.
 
 ### Failed adoption after a flip
 

@@ -814,19 +814,23 @@ internal sealed partial class DirectGateway
     /// SE-2943: a retiring node or one that is not Active is never a summons target: the call answers null and
     /// placement leaves the unit to its other rules (a retiring node's unit goes to the drain's receiver with the
     /// players aboard it).
+    /// SE-2967: nor is a hot spare, which the unit pass leaves out (<see cref="PinOf"/> counts a summons to one as
+    /// none). Taken, it replaced a serving node's summons of the same unit, and that node's respawn waited too.
     internal DateTime? SummonUnit(long unit, string node, string? reason = null)
     {
         if (
             _registry is { } registry
             && (
                 registry.IsRetiring(node)
-                || !registry.Nodes().Any(row => row.Node == node && row.State == NodeState.Active)
+                || !registry
+                    .Nodes()
+                    .Any(row => row.Node == node && row.State == NodeState.Active && !row.Spare)
             )
         )
         {
             Console.WriteLine(
                 $"Unit placement: unit {unit} stays where placement puts it, the summons to {node} for "
-                    + $"{SummonReason(reason)} refused: that node retires or is not active"
+                    + $"{SummonReason(reason)} refused: that node retires, is not active or is a hot spare"
             );
             return null;
         }
