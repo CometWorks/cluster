@@ -39,11 +39,11 @@ fork: `NoFork`)? And does the session, and the Registry's row, end up where the 
 
 | Action | Code |
 | --- | --- |
-| `Grant`, `Withdraw`, `Unload`, `Load`, `Crash` | `ClusterRegistry/UnitOwnership.cs` (GhostFlip covers them). A seated body goes into the unit's save at `Unload` and leaves no body on the node: `GhostGrids.CloseWithPilots` closes the pilots before the grids at the park, the retire's final save and the close of a unit owned elsewhere (a server's cockpit that closes with its pilot ejects it into the world). `Crash`'s resume of the carrier with the body aboard needs every body aboard in the unit's save: `GhostGrids.KeepsLoose`/`AdoptLoose` save a standing body aboard, an online player's too, since SE-2947 (until then only logged-off ones, and a node kill lost an online player's standing body). The live body wins over the copy: a park leaves a controlled body live, an arriving body replaces an uncontrolled copy of itself (`CharacterUnits.Arrive`), and the Registry's duplicate guard closes a copy on another node |
+| `Grant`, `Withdraw`, `Unload`, `Load`, `Crash` | `ClusterRegistry/UnitOwnership.cs` (GhostFlip covers them). A seated body goes into the unit's save at `Unload` and leaves no body on the node: `GhostGrids.CloseWithPilots` closes the pilots before the grids at the park, the retire's final save and the close of a unit owned elsewhere (a server's cockpit that closes with its pilot ejects it into the world). `Crash`'s resume of the carrier with the body aboard needs every body aboard in the unit's save: `GhostGrids.KeepsLoose`/`AdoptLoose` save a standing body aboard, an online player's too, since SE-2947 (until then only logged-off ones, and a node kill lost an online player's standing body). The live body wins over a copy from such a save: a park leaves a controlled body live and out of the parked state ([UnitSaves](../UnitSaves/README.md#bodies-aboard)), an arriving body replaces an uncontrolled copy of itself (`CharacterUnits.Arrive`), and the Registry's duplicate guard closes a copy on another node. After a `Crash`, `GatewayRegistry.SweepLostCharacterRows` settles the rows nobody reports again (below) |
 | `ParkReport` | `Shared/Cluster/CharacterUnits.cs` uses the live grids of both simulating and parking units in `CarrierOf`. The heartbeat can change the role before the game thread closes the grids. Reporting the pilot or a standing body as alone in that interval overwrites the route and creates a second save. `LostCarrierReport.cfg` reproduces the fork when the old node then dies and a join loads the lone save. |
-| `Stop` (T, the body goes with the final state) | `Shared/Cluster/GhostGrids.Flip.cs` `StopUnitNow` → `Shared/Cluster/CharacterUnits.cs` `AtStop`. An online player's standing body stays live on the source until the release but is handed over as serialized at T (`SentBody.AtStop`): live, it fell through the ghost's floor in gravity (SE-2947) |
+| `Stop` (T, the body goes with the final state) | `Shared/Cluster/GhostGrids.Flip.cs` `StopUnitNow` → `Shared/Cluster/CharacterUnits.cs` `AtStop`. An online player's standing body stays live on the source until the release, held at its place at T (`SentBody.Pose`, `HoldSent`): left alone it fell through the ghost's floor in gravity (SE-2947). `ReleaseState.tla` checks what the release hands over |
 | `Start`, `Resume` | the flip's start and resume (GhostFlip); `ClusterRegistry/DirectGateway.CharacterUnits.cs` `FollowBody` waits for one of them |
-| `HopStart` | `ReportCharacters` marks a body alone within `character.hopMeters` of another node's unit (`NearUnit`, by the units' places); `GatewayRegistry.CharacterHopsDue` after `character.hopSeconds`; `FollowBody` with grant -1 posts `/cluster/character-hop`, a `SentBody` with unit 0 reported in transit |
+| `HopStart` | `ReportCharacters` marks a body alone within `character.hopMeters` of another node's unit (`NearUnit`, by the units' places); `GatewayRegistry.CharacterHopsDue` after `character.hopSeconds`, not before the target of the body's last move reported it ([repeated hops](#a-second-hop-from-an-old-row)); `FollowBody` with grant -1 posts `/cluster/character-hop`, a `SentBody` with unit 0 reported in transit |
 | `HopDone` | `FollowBody` and `CarryBody`: `character-release?alone=true`, `character-arrive`, `character-bind`, `MoveSessionToBody`, `character-drop` |
 | `HopFail` | `character-release` refuses a hop whose body sat down, died or rides a flip (`AtStop` replaces a hop's entry); `FollowBody` posts `character-hop?cancel=true` when the target never got the body |
 | `Board`, `LeaveCarrier` | `CharacterUnits.CarrierOf`: the seat's grid, or the unit grid whose box (3 m grown) holds the body. The separate [carrier save model](../UnitSaves/README.md#carrier-saves) checks when `Update` requests a new snapshot. |
@@ -52,11 +52,11 @@ fork: `NoFork`)? And does the session, and the Registry's row, end up where the 
 | `Report`, `RegOnReport`, `LoseReport` | `CharacterUnits.Update` → heartbeat `Characters` → `ClusterRegistry/CharacterUnits.cs` `ReportCharacters`; a report of a body alone carries its save now and then (`Body`, every `unit.saveSeconds` and at once when it steps off a unit or its player logs off or on); the answer waits for the group commit of a save (`CommitUnitSave`), and the node resends a save until an answer acknowledges it (`CharacterUnits.Acknowledge`): the model's `saved` is the committed save, and a Registry crash is `UnitSaves`' to model |
 | `Hear` | a node's heartbeat lists every body it holds; `NodeRegistration.Heard` is its time |
 | `JoinFromSave` | `ResolveCharacterRoute` → `LoadSavedBody` once `character.lostNodeSeconds` passed; the Gateway posts the save to `/cluster/character-arrive` (`DirectGateway.CharacterUnits.cs` `LoadSavedBody`). `CharacterLoadNode` picks the node for this load and for `JoinLoads`: a hot spare only when no other node can take it |
-| `Route`, `Join` | `GatewayRegistry.ResolveClientRoute` → `ResolveCharacterRoute`: the row's node at the row's epoch, the carrier's owner at its epoch (SE-2943: a node recycled under the same name is a new process without the body, a lost node to the join). A body aboard a unit whose owner doesn't serve has no join until the unit's next owner, as in the model: the code used to fall back to the default backend after `character.lostNodeSeconds`. A dead row has no epoch. Its node is left out while it is the hot spare and another node serves, and the join goes to the default backend (`SpareRespawn.tla`, [the hot spare](#a-dead-players-node-becomes-the-hot-spare)) |
+| `Route`, `Join` | `GatewayRegistry.ResolveClientRoute` → `ResolveCharacterRoute`: the row's node at the row's epoch, the carrier's owner at its epoch (SE-2943: a node recycled under the same name is a new process without the body, a lost node to the join). A body aboard a unit whose owner doesn't serve has no join until the unit's next owner, as in the model: the code used to fall back to the default backend after `character.lostNodeSeconds`. A dead row has no epoch. Its node is left out while it is the hot spare and another node serves, and the join goes to the default backend (`SpareRespawn.tla`, [the hot spare](#a-dead-players-node-becomes-the-hot-spare)). `GatewayRegistry.ResetCharacterRow` (the admin reset) drops a row as a last resort, and the next join goes by no row |
 | `Logoff` | `DirectGateway.RemoveSession` → `CharacterSessionEnded` |
 | `Switch` | `FollowBody` → `MoveSessionToBody`; `ReconnectSessionsAwayFromCharacter` for a session left behind (`CharacterSessionNode`: not while a follow, a send or the carrier's flip is under way, nor on a Closed node; a node gone at the row's epoch reconnects the session to the join's lost node path). SE-2943: a closing node's switch of its sessions (`SwitchUnpartitionedOff`) moves none away from a living body there (`CloseSwitchOf`): a body aboard goes with its unit's drain, a body alone by `SendBodyAlone`, and the session follows as in `Switch`; the code's switch to a node without the body has no action in the model |
 | `Bodyless` | vanilla's respawn screen on a node without the player's body. [BodylessDrain](../BodylessDrain/README.md) covers retirement during that interval. |
-| `SendAlone(t)` (SE-2943) | `DirectGateway.UnitControl.cs` `SendBodyAlone` (a drain, a region move) → node `/cluster/character-send` → `CharacterUnits.SendAlone`: the body is marked sent; an offline player's is serialized and closed at once. SE-2947: a drain moves an offline player's body alone that the Registry holds a save of as that save (`DirectGateway.MoveSavedBody`: the source closes its copy without a save, `character-close?reason=retire`, and the target loads the save), and a node that answers it holds no such body gets no more sends for it. Not while the client is connected but not world-ready (`BodySendWaits`): the model's `online` is one flag, and in the code a loading client is online at the Gateway and offline on the node |
+| `SendAlone(t)` (SE-2943) | `DirectGateway.UnitControl.cs` `SendBodyAlone` (a drain, a region move) → node `/cluster/character-send` → `CharacterUnits.SendAlone`: the body is marked sent; an offline player's is serialized and closed at once. When the node answers it holds no living body of an offline player, `MoveBodyAlone` loads the Registry's save on the target instead, once no other node can hold the body (`TakeLostBody`, `GatewayRegistry.LostBodySave`); until then it gets no more sends for it (`OfflineSend.tla`). Not while the client is connected but not world-ready (`BodySendWaits`): the model's `online` is one flag, and in the code a loading client is online at the Gateway and offline on the node |
 | `Arrive`, `KeepBody` | `MoveBodyAlone` → `CarryBody` (release with `alone=true`, arrive, bind, switch, drop); on a failure before the body arrived, `/cluster/character-keep`, also when the release failed and `CarryBody` answered "kept" (`character-keep?alone=true`, which leaves a body a flip took meanwhile alone); a release refused because the body sat down, died or rides a flip leaves it on the source. One move of a body alone at a time: `_characterFollows` holds a send or a hop per client, so `SendAlone` needs no hop under way |
 | Waiting before `Arrive` | `DirectGateway.WaitForDetach` allows a busy relay to drain the source channel. The switch still needs its detach acknowledgment. The model omits elapsed time and relay buffers. |
 
@@ -98,6 +98,74 @@ The constants switch off a rule the code has, to show it is needed:
 The model has no maintenance pause. SE-2943: while one holds, the Gateway starts no send, hop or load from a save,
 and a follow's carry waits for the end of the pause (`BeginBodyMove`); the pause waits for the moves under way
 (Models/Maintenance).
+
+### What a release hands over
+
+`ReleaseState.tla` covers a standing body between its carrier's T and `character-release`, with its player still in
+control on the source. Items move between the body, a container that stays on the source and the carrier's container,
+whose source copy is a ghost by then. A lethal hit can land before or after the release, and a death puts the body's
+items into a backpack where it happens.
+
+| Action | Code |
+| --- | --- |
+| `Stop` | `CharacterUnits.AtStop`: `SentBody.Pose` and `Velocity` |
+| `Move` | vanilla's inventory transfers; `GhostInventoryTransferPatch` and `GhostInventoryDropPatch` refuse those that touch a ghost |
+| `Hit` | `MyCharacterPatch.KillPrefix` → `CharacterUnits.DefersDeath`: a sent body doesn't die on the source ([SE-2966](https://tasks.cometworks.se/tasks/SE-2966)). `SentBody.Death` keeps the first lethal hit; one after the release is lost with the copy. The model has no body alone: one that isn't released yet dies on the source, and its release is refused |
+| `Release` | `character-release`: `CharacterUnits.Serialize(body, sent)`, the live body at the pose of T. The hit goes along in `death`; `CarryBody` posts it to the target's `character-die` ahead of the body, and `ApplyDeaths` kills the body once its player controls it there |
+| `Resume` | `CharacterUnits.KeepOrForget`, `Keep` → `Stays`: the hit kills the body on the source |
+
+| Configuration | Rule left out | Result |
+| --- | --- | --- |
+| `LiveRelease` | none | pass |
+| `SnapshotRelease` | `LiveState`: the body as serialized at T goes | `ItemsConserved` violated |
+| `GhostTransfer` | `GuardGhost` | `ItemsConserved` violated |
+| `DeathOnSource` | `DeferDeath` | `ItemsConserved` violated |
+| `ForgottenDeath` | `CarryDeath` | `DeadStaysDead` violated |
+
+A seated pilot goes with its seat's builder as of T, and its items can't move: both ends of a transfer in the ghost
+seat are refused. Damage it takes there is lost unless it kills; a lethal hit goes along like a standing body's. A
+helmet or jetpack switched in the seat between T and the release goes back to its state at T.
+
+### A second hop from an old row
+
+`CharacterUnits.tla` starts a hop from where the body is. The Gateway starts it from the Registry's row, which names
+the source of a finished hop until the target's next heartbeat. `HopReport.tla` has the row, the reports on their way
+and a unit that flips ([SE-2974](https://tasks.cometworks.se/tasks/SE-2974)).
+
+| Action | Code |
+| --- | --- |
+| `Due`, `Hop` | `GatewayRegistry.CharacterHopsDue`; `Awaited` is `AwaitsMoveReport`, which the join's wait uses too |
+| `HoldOver` | the wait ends after `CharacterLeftHold` without a report of the target |
+| `Refuse` | `character-hop` answers 409, and `FollowBody` ends as `refused` without touching the session |
+
+| Configuration | Rule left out | Result |
+| --- | --- | --- |
+| `HopOnce` | none, the report comes in time | pass, no refused hop, with `Settles` |
+| `RefusedHop` | none, the wait can run out | pass, with `Settles` |
+| `RepeatedHop` | both | `NoReconnect` violated |
+| `LateHopReport` | `KeepRefused`, the wait can run out | `NoReconnect` violated |
+
+### An offline player's body on a retiring node
+
+`OfflineSend.tla` covers the row of one body alone. The body is on the node as the row says, aboard a unit that left
+(its new node has not reported it yet), or on no node.
+
+| Action | Code |
+| --- | --- |
+| `SendLive`, `Refused` | `DrainBodiesAlone` → `SendBodyAlone` → `character-send`; the refusal's time is in `_bodyNotOn` |
+| `HeardAll` | `GatewayRegistry.BodyUnheard`: no unit in a flip, and a heartbeat of every serving node sampled after the refusal |
+| `LoadSave` | `TakeLostBody`, then `character-arrive` with the save |
+| `Die`, `ReportSource` | `CharacterUnits.Update` reports an offline player's dead body with its entity id; `ReportCharacters` takes it for the body the row names only |
+
+| Configuration | Rule left out | Result |
+| --- | --- | --- |
+| `OfflineSend` | none | pass, with `LostBodyMoves` |
+| `SaveFirst` | the live body first | `NoRollback` violated |
+| `SaveOfDead` | `ReportDeaths` | `DeadStaysDead` violated |
+| `UnheardSave` | `WaitHeard` | `OneBody` violated |
+
+The Gateway's send of either kind takes part in the maintenance pause like every body move (`SendBodyAlone`,
+`BeginBodyMove`; self-test `retiring-offline-body`).
 
 ## Runs
 
@@ -228,3 +296,44 @@ that node even if it has no pilot left to report.
 A final transit sample can reach the Registry after cleanup (`LateReport`). Even when the row
 already names the target, `SettleCarrierFollow` advances the report timestamp so the source's
 older sample cannot replace it. `LateTransit.cfg` reproduces the stale route without that check.
+
+### A sent body nobody took
+
+`SentSettles.tla` covers a flip that committed while the follow of its standing body failed: the Gateway gave up, or the
+source's request never reached it. The source's copy stands still and takes no damage as long as it is marked as sent,
+and a hit on it is deferred to the target.
+
+| Constant | Rule | Code |
+| --- | --- | --- |
+| `Retry` | the source asks again after `character.followRetrySeconds` | `CharacterUnits.KeepOrForget`, `DirectGateway.RetryFollow`, `GatewayRegistry.PlaceOfSent` |
+| `DeathTakes` | a death on the target takes a row that still names the source | the dead filters of `GatewayRegistry.ReportCharacters` |
+| `FenceSent` | the target's report since the send beats the source's transit report | `CharacterUnitReport.SentAt` |
+| `SilentRow` | a row in transit that no node reports lets go | `GatewayRegistry.SweepLostCharacterRows` |
+
+`SentAskedAgain.cfg` has all four: the source lets go of its copy, a deferred death is kept, and the row settles.
+Without `Retry` the copy stays frozen (`SentForgotten.cfg`). `DeadOnArrival.cfg` and `SilentTransit.cfg` leave the row
+in transit for good, where a join waits. In `SentAlternates.cfg` the source and the target take turns in the row.
+
+On 2026-12-22 (Linux), TLC 2.19, 4 workers: `SentAskedAgain` passes with 168 states generated, 51 distinct; the other
+four are violated as expected, each within 1 s.
+
+### A node lost right after a boarding
+
+`BoardedSave.tla` (SE-2982): the Registry's row says aboard before the unit has a save with the body in it. When the node
+dies in between, the unit goes on without the body.
+
+| Constant | Rule | Code |
+| --- | --- | --- |
+| `SaveOnBoarding` | the first report aboard a unit brings the body's own save, committed with the row | `CharacterUnits.Update`, `GatewayRegistry.ReportCharacters` |
+| `LoadMissing` | a join loads that save when the unit went on without the body | `ResolveCharacterRoute`, `LoadSavedBody` |
+| `WaitReport` | only once the unit's owner has built it and every node sampled its bodies since | `GatewayRegistry.NotAboard`, `BodiesAsOf` |
+| `DropOwn` | a unit save with the body in it replaces the body's own save, whichever reaches the Registry first | `GatewayRegistry.DropSavesIn`, `ReportCharacters` |
+
+`BoardingSaved.cfg` has all four: the player joins, with one body and at least what it carried when it boarded. When the
+unit comes back from a state without the body although its save had it (a flip's final state or shadow has no standing
+bodies), the player respawns, as before SE-2982.
+`BoardedLost.cfg` is the code before, where the player came up dead. With the last save of the body alone instead
+(`BoardedOldSave.cfg`) it loses what it picked up since, and loading at once (`BoardedEarlyLoad.cfg`) can make a second
+body. Keeping the own save for as long as the player is aboard (`BoardedStale.cfg`) brings back what the player stowed
+aboard since. The model leaves out the ends of the wait (`character.buildWaitSeconds`,
+`character.lostNodeSeconds`).

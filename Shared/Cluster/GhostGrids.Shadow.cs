@@ -519,10 +519,10 @@ internal static partial class GhostGrids
     private static int m_ownedUnits;
 
     /// <summary>Game thread: SE-2893 periodic auto-saves. Each owned unit is looked at once per <c>unit.saveSeconds</c>
-    /// or sooner when its passengers change. It is saved when it changed (<see cref="Changed"/>) since its last save at this
-    /// epoch, or that save is <c>unit.saveMaxSeconds</c> old, within the node's budget of
-    /// <c>unit.savesPerSecond</c> and <c>unit.saveBytesPerSecond</c>, a few at a time. A unit the budget defers is
-    /// looked at again on the next pass.</summary>
+    /// or sooner when its passengers change, at most every <c>unit.passengerSaveSeconds</c> then. It is saved when it
+    /// changed (<see cref="Changed"/>) since its last save at this epoch, or that save is <c>unit.saveMaxSeconds</c>
+    /// old, within the node's budget of <c>unit.savesPerSecond</c> and <c>unit.saveBytesPerSecond</c>, a few at a time.
+    /// A unit the budget defers is looked at again on the next pass.</summary>
     // SE-2893: the delay of a new owner's first periodic save of a unit.
     private const long FirstSaveDelayMs = 5000;
 
@@ -595,7 +595,10 @@ internal static partial class GhostGrids
             }
             if (SaveUnitNow(unit, snapshot, state) == 0)
                 continue;
-            ChangedCarriers.Remove(unit);
+            // A body hopping seats or drifting along the edge of a unit's box would save it once a second.
+            if (ChangedCarriers.Remove(unit))
+                state.EarliestMs =
+                    nowMs + ClusterConfig.GetInt("unit.passengerSaveSeconds") * 1000L;
             m_saveTokens -= 1;
             state.DueMs = nowMs + seconds * 1000L;
         }
@@ -922,6 +925,19 @@ internal static partial class GhostGrids
         return stamp;
     }
 
+    /// <summary>SE-2982: the entity ids of the characters in a save, seated or loose.</summary>
+    private static IEnumerable<long> BodiesIn(
+        MyObjectBuilder_CubeGrid[] builders,
+        MyObjectBuilder_EntityBase[] loose
+    ) =>
+        builders
+            .SelectMany(grid => grid.CubeBlocks)
+            .OfType<Sandbox.Common.ObjectBuilders.MyObjectBuilder_Cockpit>()
+            .Select(seat => (MyObjectBuilder_EntityBase)seat.Pilot)
+            .Concat(loose ?? [])
+            .OfType<MyObjectBuilder_Character>()
+            .Select(body => body.EntityId);
+
     /// <summary>Any thread: writes <paramref name="builders"/> as the unit's auto-save off the game thread. The caller
     /// holds the unit's <see cref="Saving"/> entry, released when the write ends. SE-2880: a parked unit's save also
     /// carries its offline profiles (appended to the body, their length in <c>profiles</c>) and its bounding sphere, for
@@ -1022,6 +1038,8 @@ internal static partial class GhostGrids
                             + wall.ToString(CultureInfo.InvariantCulture)
                             + "&grids="
                             + entities.ToString(CultureInfo.InvariantCulture)
+                            + "&bodies="
+                            + string.Join(",", BodiesIn(builders, loose))
                             + (periodic ? "&durable=0" : "")
                             + offline,
                         new ByteArrayContent(body)

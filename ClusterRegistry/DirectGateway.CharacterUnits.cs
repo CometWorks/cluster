@@ -34,7 +34,8 @@ internal sealed partial class DirectGateway
         string Target,
         long Unit,
         long Grant,
-        DateTime Since
+        DateTime Since,
+        bool Retry = false
     );
 
     private readonly ConcurrentDictionary<ulong, CharacterFollow> _characterFollows = new();
@@ -87,9 +88,15 @@ internal sealed partial class DirectGateway
                     long.Parse(Required(context, "grant"), CultureInfo.InvariantCulture),
                     DateTime.UtcNow
                 );
-                bool started = _characterFollows.TryAdd(follow.Client, follow);
-                if (started)
-                    _ = Task.Run(() => FollowBody(follow));
+                // The source asks again for a body it still marks as sent: when it was sent, and whether seated.
+                bool started = long.TryParse(
+                    context.Request.QueryString["sent"],
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture,
+                    out long sentAt
+                )
+                    ? RetryFollow(follow, sentAt, context.Request.QueryString["seated"] == "true")
+                    : StartFollow(follow, FollowBody);
                 WriteJson(context, 202, new { started });
                 return;
             }
@@ -132,6 +139,108 @@ internal sealed partial class DirectGateway
 
     private void EndBodyMove() => Interlocked.Decrement(ref _bodyMoves);
 
+    private bool StartFollow(CharacterFollow follow, Func<CharacterFollow, Task> steps)
+    {
+        if (!_characterFollows.TryAdd(follow.Client, follow))
+            return false;
+        _ = Task.Run(() => steps(follow));
+        return true;
+    }
+
+    /// <summary>The flip is long over and its source still marks the body as sent: the follow failed or never started.
+    /// The body goes to the unit's owner, or the source lets go of a copy another node has
+    /// (<see cref="GatewayRegistry.PlaceOfSent"/>, Models/CharacterUnits SentSettles). False when there is nothing to do
+    /// yet; the source asks again.</summary>
+    private bool RetryFollow(CharacterFollow follow, long sentAt, bool seated)
+    {
+        if (
+            _registry!.PlaceOfSent(follow.Client, follow.Source, follow.Unit, follow.Grant, sentAt)
+            is not { } place
+        )
+            return false;
+        // The final state brought a pilot to the target, but its session is still on the source: the follow moves it.
+        bool switches =
+            place.Elsewhere
+            && seated
+            && place.Node == follow.Target
+            && SessionOn(follow.Client, follow.Source);
+        follow = follow with
+        {
+            Target = place.Node ?? "",
+            Grant = place.Epoch == 0 ? follow.Grant : place.Epoch,
+            Retry = true,
+        };
+        if (place.Node != null && (!place.Elsewhere || switches))
+            return StartFollow(follow, FollowBody);
+        // Neither side of an offline unit holds a standing body but the source. A pilot is in the unit's save.
+        return StartFollow(follow, x => SettleSent(x, keep: place.Node == null && !seated));
+    }
+
+    private bool SessionOn(ulong client, string name) =>
+        _clients.TryGetValue(client, out ClientSession? session)
+        && _registry!.Nodes().FirstOrDefault(x => x.Node == name) is { } node
+        && session.BackendEndpoint.Equals(BackendOf(node));
+
+    /// <summary>Ends the source's mark of a body no follow will take: the source keeps the body, or closes its copy after
+    /// the lethal hit it took went to the node that has the body.</summary>
+    private async Task SettleSent(CharacterFollow follow, bool keep)
+    {
+        string outcome = "failed";
+        bool moving = false;
+        try
+        {
+            await BeginBodyMove();
+            moving = true;
+            NodeRegistration source = ControlNode(_registry!, follow.Source, closed: true);
+            if (!keep && follow.Target != "")
+            {
+                JsonElement released = await PostNode(
+                    source,
+                    $"character-release?client={follow.Client}&online=false&settle=true",
+                    null
+                );
+                await CarryDeath(
+                    follow.Client,
+                    released,
+                    ControlNode(_registry!, follow.Target, closed: true)
+                );
+            }
+            outcome = keep ? "keep" : "drop";
+            await PostNode(source, $"character-{outcome}?client={follow.Client}", null);
+        }
+        catch (Exception failure)
+        {
+            // The source asks again.
+            outcome += ": " + failure.Message;
+        }
+        finally
+        {
+            if (moving)
+                EndBodyMove();
+            _characterFollows.TryRemove(follow.Client, out _);
+            Console.WriteLine(
+                $"Character of client {follow.Client}: still sent from {follow.Source} with unit {follow.Unit}, the body is "
+                    + (
+                        keep ? "on no other node"
+                        : follow.Target == "" ? "in the unit's save"
+                        : "on " + follow.Target
+                    )
+                    + $"; {outcome}"
+            );
+        }
+    }
+
+    /// <summary>SE-2966: the body took a lethal hit on the source after T. It dies on the target, which must know before
+    /// the body or its session arrives.</summary>
+    private async Task CarryDeath(ulong client, JsonElement released, NodeRegistration target)
+    {
+        if (
+            released.TryGetProperty("death", out JsonElement death)
+            && death.ValueKind == JsonValueKind.String
+        )
+            await PostNode(target, $"character-die?client={client}&{death.GetString()}", null);
+    }
+
     private async Task FollowBody(CharacterFollow follow)
     {
         GatewayRegistry registry = _registry!;
@@ -142,6 +251,9 @@ internal sealed partial class DirectGateway
         // A hop the target never got a body of: the source keeps the body if the hop fails.
         bool hopKept = follow.Grant < 0;
         var arrived = new StrongBox<bool>();
+        // SE-2985: a session already on the target has nothing to follow, so a failure leaves it alone. Asked before the
+        // move: a switch that fails halfway may name the target as well.
+        bool there = SessionOn(follow.Client, follow.Target);
         bool moving = false;
         // The wait for the target's start leaves out a maintenance pause: no unit starts while it holds.
         var waiting = new Stopwatch();
@@ -155,11 +267,23 @@ internal sealed partial class DirectGateway
             {
                 await BeginBodyMove();
                 moving = true;
-                await PostNode(
-                    ControlNode(registry, follow.Source),
-                    $"character-hop?client={follow.Client}&target={follow.Target}",
-                    null
-                );
+                try
+                {
+                    await PostNode(
+                        ControlNode(registry, follow.Source),
+                        $"character-hop?client={follow.Client}&target={follow.Target}",
+                        null
+                    );
+                }
+                // SE-2974: the body sat down, died or left before the hop, and nothing changed. The session is with it,
+                // or ReconnectSessionsAwayFromCharacter finds it elsewhere.
+                catch (InvalidOperationException refusal)
+                    when (refusal.Message.Contains("answered 409", StringComparison.Ordinal))
+                {
+                    outcome = "refused";
+                    _hopRefused[follow.Client] = DateTime.UtcNow;
+                    return;
+                }
             }
             // Start: the target reports the unit in role sim at the grant's epoch, which commits the grant.
             while (follow.Grant >= 0)
@@ -189,6 +313,7 @@ internal sealed partial class DirectGateway
                     );
                 await Task.Delay(50);
             }
+            _hopRefused.TryRemove(follow.Client, out _);
             startedMs = watch.ElapsedMilliseconds;
             if (!moving)
             {
@@ -237,7 +362,11 @@ internal sealed partial class DirectGateway
                 $"Character follow of client {follow.Client} with unit {follow.Unit} {follow.Source} -> {follow.Target} failed: {failure.Message}"
             );
             // The client's route is its row, which the node holding the body reports: a reconnect lands there.
-            if (_clients.TryGetValue(follow.Client, out ClientSession? stranded))
+            if (
+                !there
+                && (!follow.Retry || SessionOn(follow.Client, follow.Source))
+                && _clients.TryGetValue(follow.Client, out ClientSession? stranded)
+            )
                 ForceReconnect(
                     stranded,
                     $"its body followed unit {follow.Unit} to {follow.Target}"
@@ -310,6 +439,7 @@ internal sealed partial class DirectGateway
             && s.ValueKind == JsonValueKind.String
                 ? s.GetString()
                 : null;
+        await CarryDeath(follow.Client, released, target);
         if (
             released.TryGetProperty("body", out JsonElement body)
             && body.ValueKind == JsonValueKind.String
@@ -619,6 +749,11 @@ internal sealed partial class DirectGateway
                 ) in _registry.CharacterHopsDue()
             )
             {
+                if (
+                    _hopRefused.TryGetValue(client, out DateTime refused)
+                    && DateTime.UtcNow - refused < HopRetry
+                )
+                    continue;
                 // A hop is a follow without a flip: grant -1.
                 var hop = new CharacterFollow(client, source, target, unit, -1, DateTime.UtcNow);
                 if (_characterFollows.TryAdd(client, hop))
@@ -632,7 +767,13 @@ internal sealed partial class DirectGateway
                 continue;
             if (_characterFollows.ContainsKey(session.ClientId))
             {
-                _characterAwaySince.TryRemove(session.ClientId, out _);
+                // A node that keeps refusing the hop does not hold back the reconnect. A refusal counts until the next
+                // hop has had its time.
+                if (
+                    !_hopRefused.TryGetValue(session.ClientId, out DateTime refused)
+                    || DateTime.UtcNow - refused > 2 * HopRetry
+                )
+                    _characterAwaySince.TryRemove(session.ClientId, out _);
                 continue;
             }
             string? bodyNode = _registry.CharacterSessionNode(session.ClientId);
@@ -657,6 +798,10 @@ internal sealed partial class DirectGateway
     }
 
     private readonly ConcurrentDictionary<ulong, DateTimeOffset> _characterAwaySince = new();
+
+    /// <summary>When a source last refused the client's hop: the next one waits <see cref="HopRetry"/>.</summary>
+    private readonly ConcurrentDictionary<ulong, DateTime> _hopRefused = new();
+    private static readonly TimeSpan HopRetry = TimeSpan.FromSeconds(5);
 
     /// <summary>Has a node close its second living copy of a body, without saving it (GatewayRegistry.DuplicateIgnored).</summary>
     private async Task CloseDuplicate(CharacterDuplicate duplicate)

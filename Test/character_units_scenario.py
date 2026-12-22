@@ -9,7 +9,20 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
             node-2 without a reconnect, still seated (SE-2861: the flip used to wait for the pilot to leave, and the
             seated player stayed in partition 0, invisible to placement)
   pilotkill     run alone. Board after the first save, then lose the node before the next periodic save.
+  boardkill     run alone. The player takes the ship's seat and the node is killed 1.5 s later, before the ship was saved
+                with it (its saves are off meanwhile). It comes back alive with its items, not in the seat
+  boardkill3    run alone. The same 3 s later
+  diesflip      run alone. The pilot dies and its ship flips within the 5 s before the game tells the client it is dead (SE-2250)
+  diesrollback  run alone. The same, but the target never gets the end marker: the ship freezes at T and resumes on the source
+  diesinflight  run alone. The player stands aboard and kills itself (Backspace, Yes) after T, its body already sent with
+                the ship and the target not started yet (SE-2199 D2); what it carried is there once.
+  diesseated    run alone. The same for a pilot in its seat, killed by the server
+  diesresume    run alone. As diesinflight, but the ship resumes on the source.
+                In all of these the client gets one medical screen within 30 s, never
+                reconnects, and respawns in a body that takes its input
   lostpilot     run alone. Remove the target pilot before a failed adoption.
+  diesstranded  run alone. As diesinflight, but the target fails every character-arrive for a while: the follow fails, and
+                the source asks for it again.
   failedfollow  run alone. Hold adoption on the return flip and verify the source stops reporting transit.
   standing  the client stands up in the ship; the ship flips back to node-1 and the session follows again
   alone     the client stands 500 m away from the ship; the ship flips to node-2 and the session stays on node-1
@@ -21,6 +34,17 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
             no registered owner"). Neither node runs the partition era's remote execution or preview switch
             (SE-2946 gap 8): the summons is the only way
   respawnoffline  the same with the station's unit offline (unloaded) when the client picks its room
+  items     run with parkitems at most (a Survival world: a Creative one refills the gas of a body it loads). The
+            target's start of the ship is held 6 s: the client stands on the source in the meantime, puts its gold into
+            a station there and changes its health, gas and helmet. The body that arrives has all of that, the gold
+            exists once, and the ship's ghost takes nothing
+  itemspilot run alone. As items, but the client sits in the cockpit at T, leaves the ghost's seat before the release and
+            tries to put its gold into the station: the pilot arrives as it was at T, so that is refused
+  parkitems as items. The ship is unloaded under the standing client, which puts its gold into the station and logs off.
+            The ship loads on the other node without a copy of the body, and the gold exists once
+  saveburst run alone. The client boards and leaves the ship every 1.5 s: unit.passengerSaveSeconds bounds its saves
+  cleanstop run alone. The cluster stops cleanly right after an online player's body changed, alone in space and then
+            aboard the ship: the body is back with the change after each start
 
 Prints a line per check and PASS or FAIL; the Registry's character rows go to the evidence folder at each step.
 """
@@ -29,6 +53,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import signal
 import time
@@ -46,6 +71,7 @@ from scenarios_core import (
     _lines,
     _nodes,
 )
+from scenarios_corpse import GOLD, _carry_gold, _gold
 from scenarios_wa import _session as _session_of
 from scenarios_wa_ops import _medical_click, _poll, _points, _try
 
@@ -66,6 +92,27 @@ CASES = [
     "nodekillaboard",
     "nodeloss",
 ]
+# Cases that end their node or cluster, or need a configuration of their own: one per run.
+ALONE = (
+    "failedfollow",
+    "lostpilot",
+    "pilotkill",
+    "boardkill",
+    "boardkill3",
+    "diesflip",
+    "diesrollback",
+    "diesinflight",
+    "diesstranded",
+    "diesseated",
+    "diesresume",
+    "items",
+    "itemspilot",
+    "parkitems",
+    "saveburst",
+    "cleanstop",
+    "hops",
+)
+HOPS = 12
 CONFIG = {
     "shadow.intervalMs": "500",
     "ghost.leaseSeconds": "5",
@@ -111,6 +158,28 @@ def unit_owner(bench, grid: int) -> str | None:
 
 
 TOAST = r"traversal (join|leave) toast suppressed client=" + str(CLIENT_ID)
+
+
+def make_unit(bench, grid: int, node: str) -> None:
+    """Makes the grid a unit of NODE. A fresh world's grids are units from the start (SE-2946) and the nodes' unit
+    pass makes a new grid one within a second, so a grid that has a row is pinned to NODE until NODE owns it.
+    """
+    units = _try(bench.cluster.get, "/registry/units")
+    if not any(
+        isinstance(r, dict) and r.get("Unit") == grid
+        for r in (units if isinstance(units, list) else [])
+    ):
+        bench.cluster.post(f"/registry/units/create?unit={grid}&node={node}")
+        return
+    if unit_owner(bench, grid) == node:
+        return
+    bench.cluster.post(f"/registry/units/pin?unit={grid}&node={node}")
+    try:
+        wait_until(
+            lambda: unit_owner(bench, grid) == node, 60, f"unit {grid} moves to {node}"
+        )
+    finally:
+        bench.cluster.post(f"/registry/units/pin?unit={grid}&node=")
 
 
 def toasts(bench) -> dict:
@@ -882,6 +951,278 @@ def case_respawnoffline(run: Run) -> None:
     case_respawn(run, offline=True)
 
 
+def medical_screens(bench) -> int:
+    screens = _try(bench.apis[CLIENT_ID].list_screens)
+    return (
+        sum(s.get("type") == "MyGuiScreenMedicals" for s in screens)
+        if isinstance(screens, list)
+        else 0
+    )
+
+
+def fault(bench, node: str, **values) -> None:
+    query = "&".join(f"{key}={value}" for key, value in values.items())
+    bench.cluster.node(node, f"/unit-fault?{query}", "POST")
+
+
+def commit_suicide(api) -> None:
+    """Backspace, then Yes, as a player does it: the request travels the client's own link."""
+    for _ in range(3):
+        api.set_input_state(keys=["Back"], mode="enqueue")
+        box = _poll(
+            lambda: next(
+                (b for b in api.list_screens() if "MessageBox" in str(b.get("type"))),
+                None,
+            ),
+            4,
+            interval=0.2,
+        )
+        if box:
+            api.control_click(text="Yes", screen=box["index"])
+            return
+    raise ClusterError("no suicide confirmation")
+
+
+def gold_around(bench, at: list) -> dict:
+    """The gold on the client's living body and in the backpacks around the place, over both nodes."""
+    body = (bench.living_character(CLIENT_ID) or {}).get("entityId")
+    found = {}
+    for name in (N1, N2):
+        if body and (carried := _gold(bench, name, body)):
+            found[str(body)] = carried
+        near = "/bag-test-near?x={}&y={}&z={}&radius=50".format(*at)
+        for bag in bench.cluster.node(name, near)["bags"]:
+            for item in bag.get("items") or []:
+                if item.get("subtype") == "Gold":
+                    found[f"{bag['entityId']} on {name}"] = item["amount"]
+    return found
+
+
+def input_reaches_body(bench) -> list:
+    """The client holds W, S, A, D in turn; the keys whose input the server applied to the client's body."""
+    applied = []
+    for key in "WSAD":
+        bench.apis[CLIENT_ID].set_input_state(keys=[key], mode="override")
+        time.sleep(0.8)
+        body = body_row(bench)
+        rows = (_try(bench.cluster.node, body.get("Node"), "/characters") or {}).get(
+            "characters"
+        ) or []
+        bench.apis[CLIENT_ID].clear_input_state()
+        if any(
+            r.get("entityId") == body.get("Character") and any(r["moveIndicator"] or [])
+            for r in rows
+        ):
+            applied.append(key)
+        time.sleep(0.3)
+    return applied
+
+
+def die_in_flip(
+    run: Run,
+    label: str,
+    commits: bool = True,
+    sent: bool = False,
+    seated: bool = False,
+    stranded: bool = False,
+) -> None:
+    """The player aboard its ship dies around T of the ship's flip. The flip is held before T (no announcement) or, for
+    a body already sent, after T (no end marker), so that the death lands on the side the case names.
+    """
+    bench, api = run.bench, run.api
+    run.cockpit = _enter_nearest_cockpit(bench, api)
+    run.grid = run.cockpit["gridId"]
+    source = node_of(bench)
+    target = N1 if source == N2 else N2
+    if sent and not seated:
+        # Backspace does nothing in a cockpit: this player stands beside its seat, aboard all the same.
+        run.api.character_use()
+        time.sleep(2)
+    if sent:
+        _carry_gold(bench, source, bench.living_character(CLIENT_ID)["entityId"])
+        place = _character(api)["position"]
+    make_unit(bench, run.grid, source)
+    aboard = _poll(
+        lambda: (r := body_row(bench)).get("Carrier") == run.grid
+        and r.get("Node") == source
+        and not r.get("Transit")
+        and r,
+        30,
+    )
+    if not run.check(f"{label}: setup: the player is aboard on {source}", aboard):
+        return
+    before = connected_at(bench)
+    stop_line = rf"unit {run.grid} stopped at T for {target} "
+    stops = len(_lines(bench, source, stop_line))
+    starts = len(_lines(bench, target, rf"unit {run.grid} started"))
+    # Attempts to spare: the announcements dropped while the shadow syncs must not use the grant up.
+    bench.cluster.handover_config({"flip.attempts": "1000", "flip.queryMs": "3000"})
+    drop_end = 1000000 if sent or not commits else 0
+    fault(bench, source, announce=0 if sent else 1000000, end=drop_end)
+    stopped = lambda: len(_lines(bench, source, stop_line)) > stops  # noqa: E731
+    try:
+        bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node={target}")
+        if sent:
+            # Frozen until the end marker goes out: no query may resolve the flip meanwhile.
+            bench.cluster.handover_config({"flip.queryMs": "60000"})
+            wait_until(stopped, 60, f"{label}: the ship stops at T", interval=0.1)
+            died = time.monotonic()
+            if seated:
+                bench.cluster.node(
+                    source, f"/respawn-test-kill?userId={CLIENT_ID}", "POST"
+                )
+            else:
+                commit_suicide(api)
+            time.sleep(1)
+            run.check(
+                f"{label}: the ship was still in flight after the suicide",
+                not len(_lines(bench, target, rf"unit {run.grid} started")) > starts,
+            )
+            if stranded:
+                bench.cluster.handover_config({"character.followRetrySeconds": "3"})
+                bench.cluster.node(target, "/debug/hold-arrive?on=true", "POST")
+            if commits:
+                fault(bench, source, end=0)
+            else:
+                bench.cluster.handover_config({"flip.queryMs": "3000"})
+            if stranded:
+                failed = _poll(
+                    lambda: _lines(
+                        bench,
+                        "gateway",
+                        rf"Character follow of client {CLIENT_ID} .*hold-arrive",
+                    ),
+                    FOLLOW_SECONDS,
+                )
+                run.check(f"{label}: the follow failed", bool(failed), str(failed))
+                bench.cluster.node(target, "/debug/hold-arrive?on=false", "POST")
+        else:
+            wait_until(
+                lambda: bench.node_units(target).get(run.grid, {}).get("role")
+                == "shadow",
+                60,
+                f"{label}: {target} shadows the ship",
+            )
+            time.sleep(1.5)  # the stream's first acknowledged state
+            died = time.monotonic()
+            killed = bench.cluster.node(
+                source, f"/respawn-test-kill?userId={CLIENT_ID}", "POST"
+            )
+            fault(bench, source, announce=0)
+            _poll(stopped, 10, interval=0.1)
+            took = time.monotonic() - died
+            run.check(
+                f"{label}: the ship reached T inside the dead body's 5 s countdown",
+                killed.get("killed") is True and stopped() and took < 5,
+                f"{took:.1f} s, {json.dumps(killed)}",
+            )
+        limit = 150 if stranded else 30  # stranded: the client reconnects first
+        shown = _poll(
+            lambda: medical_screens(bench) > 0,
+            max(1.0, limit - (time.monotonic() - died)),
+            interval=0.2,
+        )
+        took = time.monotonic() - died
+        run.check(
+            f"{label}: the medical screen opened within {limit} s of the death",
+            shown,
+            f"{took:.1f} s",
+        )
+        ends_on = target if commits else source
+
+        def settled():
+            unit = bench.node_units(ends_on).get(run.grid, {})
+            return unit.get("role") == "sim" and unit_owner(bench, run.grid) == ends_on
+
+        run.check(
+            f"{label}: the ship ends on {ends_on}, simulated",
+            _poll(settled, 60),
+            f"owner {unit_owner(bench, run.grid)}",
+        )
+    finally:
+        fault(bench, source, announce=0, end=0)
+        bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node=")
+        bench.cluster.handover_config({"flip.attempts": None, "flip.queryMs": None})
+        if stranded:
+            bench.cluster.node(target, "/debug/hold-arrive?on=false", "POST")
+            bench.cluster.handover_config({"character.followRetrySeconds": None})
+    if stranded:
+        run.check(
+            f"{label}: the source let go of the body",
+            _poll(
+                lambda: not any(
+                    x["Client"] == CLIENT_ID
+                    for x in bench.cluster.node(source, "/character-units")["sent"]
+                ),
+                30,
+            ),
+        )
+    time.sleep(3)  # a second screen would come with a late follow
+    run.snapshot(label)
+    run.check(
+        f"{label}: one medical screen, not two",
+        medical_screens(bench) == 1,
+        str(medical_screens(bench)),
+    )
+    if sent:
+        gold = gold_around(bench, place)
+        run.check(
+            f"{label}: the death neither copied nor lost what the player carried",
+            sum(gold.values()) == GOLD,
+            json.dumps(gold),
+        )
+    run.check(
+        f"{label}: the Registry knows the player is dead",
+        body_row(bench).get("Dead") is True,
+        json.dumps(body_row(bench)),
+    )
+    respawned = _try(bench.wait_spawned, CLIENT_ID)
+    run.check(
+        f"{label}: the client respawns",
+        isinstance(respawned, dict) and bench.living_character(CLIENT_ID) is not None,
+        json.dumps(respawned)[:300],
+    )
+    _poll(lambda: body_row(bench).get("Dead") is False, 30)
+    applied = input_reaches_body(bench)
+    run.check(
+        f"{label}: the new body takes the client's input",
+        len(applied) == 4,
+        str(applied),
+    )
+    if stranded:
+        return
+    run.check(
+        f"{label}: the client never reconnected",
+        connected_at(bench) == before
+        and not _lines(bench, "gateway", rf"Force reconnect client {CLIENT_ID}:"),
+        json.dumps([before, connected_at(bench)]),
+    )
+
+
+def case_diesflip(run: Run) -> None:
+    die_in_flip(run, "diesflip")
+
+
+def case_diesrollback(run: Run) -> None:
+    die_in_flip(run, "diesrollback", commits=False)
+
+
+def case_diesinflight(run: Run) -> None:
+    die_in_flip(run, "diesinflight", sent=True)
+
+
+def case_diesstranded(run: Run) -> None:
+    die_in_flip(run, "diesstranded", sent=True, stranded=True)
+
+
+def case_diesseated(run: Run) -> None:
+    die_in_flip(run, "diesseated", sent=True, seated=True)
+
+
+def case_diesresume(run: Run) -> None:
+    die_in_flip(run, "diesresume", commits=False, sent=True)
+
+
 def body_save(bench) -> dict:
     saves = character_units(bench).get("saves") or []
     return next((x for x in saves if x.get("Client") == CLIENT_ID), {})
@@ -1071,6 +1412,85 @@ def case_hop(run: Run) -> None:
         run.bench.cluster.post(f"/registry/units/pin?unit={station}&node=")
 
 
+def case_hops(run: Run) -> None:
+    """SE-2974: hops in a row between a unit pinned to each node. The Registry's row names the old node until the new
+    one's first report; the Gateway started a second hop from it, was refused and reconnected the player.
+    """
+    bench = run.bench
+    if (_character(run.api) or {}).get("state") == "sitting":
+        run.api.character_use()
+        time.sleep(2)
+    home = _character(run.api)["position"]
+    # Away from the ship: a unit of the body's own node near it keeps it there.
+    places = {
+        node: [home[0] + x, home[1] + 600, home[2]]
+        for node, x in ((N1, -150), (N2, 150))
+    }
+    stations = {}
+    for node, at in places.items():
+        stations[node] = bench.cluster.node(
+            node,
+            f"/shadow-test-spawn?x={at[0]}&y={at[1]}&z={at[2]}&owner=0",
+            "POST",
+        )["grid"]
+        make_unit(bench, stations[node], node)
+        bench.cluster.post(f"/registry/units/pin?unit={stations[node]}&node={node}")
+    character = body_row(bench)["Character"]
+    before = connected_at(bench)
+
+    def fly(node: str, to: list) -> None:
+        """In steps of 150 m; ends early when the body hops on the way."""
+        while node_of(bench) == node:
+            gap = [b - a for a, b in zip(_character(run.api)["position"], to)]
+            length = sum(g * g for g in gap) ** 0.5
+            if length < 5:
+                return
+            x, y, z = (g * min(1, 150 / length) for g in gap)
+            _try(
+                bench.cluster.node,
+                node,
+                f"/test-position?entity={character}&relativeTo={character}&x={x}&y={y}&z={z}",
+                "POST",
+            )
+            time.sleep(0.5)
+
+    done = 0
+    try:
+        for _ in range(HOPS):
+            here = node_of(bench)
+            other = N1 if here == N2 else N2
+            x, y, z = places[other]
+            fly(here, [x, y + 30, z])
+            if not _poll(lambda: node_of(bench) == other, 30, interval=0.2):
+                break
+            done += 1
+            # A repeated hop comes within the next passes of the Gateway's loop.
+            time.sleep(3)
+            if connected_at(bench) != before:
+                break
+    finally:
+        for station in stations.values():
+            _try(bench.cluster.post, f"/registry/units/pin?unit={station}&node=")
+    recent = [
+        r
+        for r in character_units(bench).get("recent") or []
+        if str(r.get("Client", r.get("client"))) == str(CLIENT_ID)
+    ]
+    bench.record("hops-follows", recent)
+    outcomes = [r.get("outcome") for r in recent]
+    run.check(f"hops: {HOPS} hops in a row", done == HOPS, f"{done} hops")
+    run.check(
+        "hops: the client never reconnected",
+        connected_at(bench) == before,
+        f"after {done} hops",
+    )
+    run.check(
+        "hops: each hop ran once",
+        outcomes.count("switched") == done and len(outcomes) == done,
+        json.dumps(outcomes),
+    )
+
+
 def case_nodeloss(run: Run) -> None:
     """A body alone whose node dies comes back from its save on the other node, the same body (SE-2940)."""
     here = node_of(run.bench)
@@ -1248,19 +1668,107 @@ def case_pilotkill(run: Run) -> None:
         recover_aboard(run, N1, body_row(bench), carried, seated=True)
 
 
+def case_boardkill(run: Run, delay: float = 1.5, label: str = "boardkill") -> None:
+    bench = run.bench
+    here = board(run)
+
+    def stamp():
+        units = bench.cluster.get("/admin/v1/units")["data"]
+        return next(
+            (
+                (u.get("save") or {}).get("stamp", 0)
+                for u in units
+                if u["unit"] == run.grid
+            ),
+            0,
+        )
+
+    wait_until(stamp, 30, "the ship's first save")
+    before = stamp()
+    place(run, here, x=20, y=20)
+    wait_until(lambda: body_row(bench).get("Carrier") == 0, 15, "the player is off")
+    wait_until(lambda: stamp() > before, 30, "a save of the ship without the player")
+    time.sleep(2)
+    bench.cluster.handover_config({"unit.saveSeconds": "0"})
+    empty = stamp()
+    carried = (marked(bench, here) or 0) + MARK[2]
+    give_mark(bench, here)
+    time.sleep(3)
+    # Beside the seat, then look and use: a walk to it can fly past.
+    seat = run.cockpit["worldPosition"]
+
+    def sit(offset: dict) -> bool:
+        place(run, here, **offset)
+        wait_until(
+            lambda: math.dist(_character(run.api)["position"], seat) < 5,
+            30,
+            "the client is back at the ship",
+        )
+        time.sleep(0.5)
+        run.api.character_look_at(*seat)
+        run.api.character_use()
+        return _poll(
+            lambda: (_character(run.api) or {}).get("state") == "sitting",
+            3,
+            interval=0.2,
+        )
+
+    seated = any(
+        sit(offset)
+        for offset in [{"y": 2}, {"x": 2}, {"z": 2}, {"x": -2}, {"z": -2}] * 3
+    )
+    run.check(f"{label}: the player sits", bool(seated))
+    time.sleep(delay)
+    killed = body_row(bench)
+    run.check(
+        f"{label}: the ship has no save with the player aboard",
+        stamp() == empty and killed.get("Carrier") == run.grid,
+        json.dumps({"stamps": [empty, stamp()], "row": killed}),
+    )
+    recover_aboard(run, here, killed, carried, seated=None, label=label)
+    run.check(
+        f"{label}: nobody has a second copy of the body",
+        sum(map(len, living(bench, killed["Character"]).values())) == 1,
+        json.dumps(living(bench, killed["Character"])),
+    )
+
+
+def case_boardkill3(run: Run) -> None:
+    case_boardkill(run, 3, "boardkill3")
+
+
 def recover_aboard(
-    run: Run, here: str, killed: dict, carried: float, seated: bool
+    run: Run,
+    here: str,
+    killed: dict,
+    carried: float,
+    seated: bool | None,
+    label: str = "",
 ) -> None:
-    label = "pilotkill" if seated else "nodekillaboard"
+    label = label or ("pilotkill" if seated else "nodekillaboard")
     pid = node_pid(run.bench, here)
     run.check(f"{label}: {here} has a process", pid is not None)
     if pid is None:
         return
+    own = [
+        x["At"]
+        for x in run.bench.cluster.get("/registry/character-units")["saves"]
+        if x["Client"] == CLIENT_ID
+    ]
+    run.check(
+        f"{label}: the body has a save of its own only while the ship has none with it",
+        len(own) == (1 if seated is None else 0),
+        json.dumps(own),
+    )
     # The away check's reconnects (the kill's own node-link-lost is expected). On live a world loads in 80-100 s, past
     # the 30 s grace; run with CLUSTER_SESSION_AWAY_GRACE_SECONDS below this bench's load time to see the loop here.
     reconnects = r"Force reconnect client " + str(CLIENT_ID) + r": session on"
     before = len(_lines(run.bench, "gateway", reconnects))
     os.kill(pid, signal.SIGKILL)
+    if seated is None:
+        run.bench.cluster.handover_config(
+            {"unit.saveSeconds": CONFIG["unit.saveSeconds"]}
+        )
     run.bench.kill_client(CLIENT_ID)
     run.bench.cluster.restart_node(here)
 
@@ -1304,15 +1812,21 @@ def recover_aboard(
         row.get("Character") == killed.get("Character") and not row.get("Dead"),
         json.dumps({"killed": killed.get("Character"), "row": row})[:400],
     )
-    run.check(
-        f"{label}: the body returns to its position aboard",
-        row.get("Carrier") == run.grid
-        and (_character(run.api) or {}).get("state") is not None
-        and ((_character(run.api) or {}).get("state") == "sitting") == seated,
-        json.dumps({"row": row, "state": (_character(run.api) or {}).get("state")})[
-            :400
-        ],
-    )
+    if seated is None:
+        # The ship's save has no pilot: the player stands by the ship.
+        run.bench.record(
+            f"{label}-place", {"row": row, "character": _character(run.api)}
+        )
+    else:
+        run.check(
+            f"{label}: the body returns to its position aboard",
+            row.get("Carrier") == run.grid
+            and (_character(run.api) or {}).get("state") is not None
+            and ((_character(run.api) or {}).get("state") == "sitting") == seated,
+            json.dumps({"row": row, "state": (_character(run.api) or {}).get("state")})[
+                :400
+            ],
+        )
     back = marked(run.bench, node_of(run.bench))
     run.check(
         f"{label}: the body's inventory is as saved",
@@ -1361,6 +1875,384 @@ def marked(bench, node: str | None) -> float | None:
     )
 
 
+def held(bench, node: str, entity: int) -> float:
+    """The gold in the first inventory of a grid (or in an entity) on NODE."""
+    state = bench.cluster.node(
+        node, f"/inv-dupe-test-state?entity={entity}&client={CLIENT_ID}"
+    )
+    return sum(i["amount"] for i in state["items"] if i["subtype"] == MARK[1])
+
+
+def living(bench, character: int) -> dict:
+    """The copies of the body on each node, closing ones left out."""
+    return {
+        node: [
+            b
+            for b in (_try(bench.cluster.node, node, "/character-units") or {}).get(
+                "bodies"
+            )
+            or []
+            if b.get("entity") == character and not b.get("closing")
+        ]
+        for node in (N1, N2)
+    }
+
+
+def board(run: Run) -> str:
+    """The client stands on the ship, a unit of its node; answers that node."""
+    if not run.grid:
+        run.cockpit = run.api.find_nearby_blocks(
+            block_type="Cockpit", max_distance=10, limit=1
+        )[0]
+        run.grid = run.cockpit["gridId"]
+        make_unit(run.bench, run.grid, node_of(run.bench))
+    if (_character(run.api) or {}).get("state") == "sitting":
+        run.api.character_use()
+        wait_until(
+            lambda: (_character(run.api) or {}).get("state") not in (None, "sitting"),
+            15,
+            "the character stands up",
+        )
+    here = node_of(run.bench)
+    if unit_owner(run.bench, run.grid) != here:
+        run.flip("board", here)
+    if body_row(run.bench).get("Carrier") != run.grid:
+        place(run, here, y=3)
+    wait_until(
+        lambda: body_row(run.bench).get("Carrier") == run.grid,
+        30,
+        "the client stands on the ship",
+    )
+    return here
+
+
+def place(run: Run, node: str, **offset) -> None:
+    """Puts the client's body at OFFSET from the ship's position."""
+    run.bench.cluster.node(
+        node,
+        f"/test-position?entity={body_row(run.bench)['Character']}&relativeTo={run.grid}"
+        + "".join(f"&{axis}={value}" for axis, value in offset.items()),
+        "POST",
+    )
+
+
+def container(run: Run, node: str, label: str, up: int = 400) -> int:
+    """A station with a cargo container, a unit of NODE, away from everything else."""
+    x, y, z = _character(run.api)["position"]
+    grid = run.bench.cluster.node(
+        node,
+        f"/shadow-test-spawn?x={x}&y={y + up}&z={z}&owner=0&pb=0&name={label}-station",
+        "POST",
+    )["grid"]
+    run.bench.cluster.post(f"/registry/units/create?unit={grid}&node={node}")
+    wait_until(
+        lambda: unit_owner(run.bench, grid) == node, 30, f"the station is on {node}"
+    )
+    return grid
+
+
+def move(bench, node: str, to: int, subtype: str = MARK[1], entity: int = 0) -> dict:
+    """The client's body puts its stack of SUBTYPE into TO, as the player's drag does."""
+    return bench.cluster.node(
+        node,
+        f"/inv-dupe-test-move?entity={entity}&client={CLIENT_ID}&to={to}&subtype={subtype}",
+        "POST",
+    )
+
+
+def suit(bench, node: str, **changes) -> dict:
+    query = "".join(f"&{name}={value}" for name, value in changes.items())
+    return bench.cluster.node(
+        node, f"/body-test?client={CLIENT_ID}{query}", "POST" if changes else "GET"
+    )
+
+
+def case_items(run: Run) -> None:
+    """The body a flip hands over is the live one of the release, at its place at T."""
+    bench = run.bench
+    here = board(run)
+    target = N1 if here == N2 else N2
+    station = container(run, here, "items")
+
+    def silver(state: dict) -> float:
+        return sum(i["amount"] for i in state["items"] if i["subtype"] == "Silver")
+
+    give_mark(bench, here)
+    bench.cluster.node(
+        here,
+        f"/inv-dupe-test-add?entity={body_row(bench)['Character']}&client={CLIENT_ID}&type=Ingot&subtype=Silver&amount=5",
+        "POST",
+    )
+    carried = marked(bench, here)
+    helmet = suit(bench, here)["helmet"]
+    before = connected_at(bench)
+    offset = _character(run.api)["position"]
+    bench.cluster.node(target, "/unit-fault?resumeHoldMs=6000", "POST")
+    try:
+        bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node={target}")
+        wait_until(
+            lambda: any(
+                x["Client"] == CLIENT_ID
+                for x in bench.cluster.node(here, "/character-units")["sent"]
+            ),
+            60,
+            f"{here} stops the ship at T",
+            interval=0.1,
+        )
+        ghosted = move(bench, here, run.grid, "Silver")
+        moved = move(bench, here, station)
+        changed = suit(
+            bench, here, health=60, hydrogen=0.4, helmet=str(not helmet).lower()
+        )
+        released = not any(
+            x["Client"] == CLIENT_ID
+            for x in bench.cluster.node(here, "/character-units")["sent"]
+        )
+        bench.record(
+            "items-window",
+            {"ghost": ghosted, "moved": moved, "suit": changed, "released": released},
+        )
+        run.check("items: all of it happened before the release", not released)
+        _poll(lambda: node_of(bench) == target, FOLLOW_SECONDS, interval=0.2)
+    finally:
+        bench.cluster.node(target, "/unit-fault?resumeHoldMs=0", "POST")
+        bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node=")
+    run.check(
+        "items: the ship's ghost took nothing from the player",
+        silver(ghosted["from"]) == 5 and silver(ghosted["to"]) == 0,
+        f"{silver(ghosted['from'])} of 5 silver left in the body, {silver(ghosted['to'])} in the ghost",
+    )
+    _poll(lambda: marked(bench, target) is not None, 15)
+    arrived = suit(bench, target)
+    body, store = marked(bench, target), held(bench, here, station)
+    run.check(
+        "items: the gold moved after T exists once",
+        body == 0 and store == carried,
+        f"before {carried} in the body and 0 in the station, after {body} and {store}",
+    )
+    run.check(
+        "items: health, gas and helmet are as they were at the release",
+        # The open helmet costs some health in the vacuum; the body at T had 100.
+        40 < arrived["health"] <= changed["health"] + 1
+        and abs(arrived["hydrogen"] - changed["hydrogen"]) < 0.05
+        and arrived["helmet"] == changed["helmet"],
+        json.dumps({"release": changed, "arrived": arrived}),
+    )
+    after = _character(run.api)["position"]
+    gap = sum((a - b) ** 2 for a, b in zip(offset, after)) ** 0.5
+    run.check("items: the body stands where it stood at T", gap < 0.5, f"{gap} m")
+    run.check(
+        "items: the client never reconnected and is alive",
+        connected_at(bench) == before and _character(run.api) is not None,
+    )
+    suit(bench, target, health=100, hydrogen=1, helmet=str(helmet).lower())
+
+
+def case_itemspilot(run: Run) -> None:
+    """A pilot is built by the target as its seat held it at T, also when it left the ghost's seat since."""
+    bench, api = run.bench, run.api
+    run.cockpit = _enter_nearest_cockpit(bench, api)
+    run.grid = run.cockpit["gridId"]
+    here = node_of(bench)
+    target = N1 if here == N2 else N2
+    make_unit(bench, run.grid, here)
+    station = container(run, here, "itemspilot")
+    give_mark(bench, here)
+    carried = marked(bench, here)
+    character = body_row(bench)["Character"]
+    # The target starts at the end marker, which is held back; no query resolves the flip meanwhile.
+    bench.cluster.handover_config({"flip.queryMs": "60000", "flip.attempts": "1000"})
+    fault(bench, here, announce=0, end=1000000)
+    sent = lambda: any(  # noqa: E731
+        x["Client"] == CLIENT_ID
+        for x in bench.cluster.node(here, "/character-units")["sent"]
+    )
+    try:
+        bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node={target}")
+        wait_until(sent, 60, f"{here} stops the ship at T", interval=0.1)
+        api.character_use()
+        left = _poll(
+            lambda: (_character(api) or {}).get("state") not in (None, "sitting"),
+            3,
+            interval=0.2,
+        )
+        bodies = living(bench, character)[here]
+        moved = move(bench, here, station, entity=character)
+        bodies.append({"client left the seat": bool(left)})
+        run.check("itemspilot: all of it happened before the release", sent())
+        bench.record("itemspilot-window", {"bodies": bodies, "moved": moved})
+    finally:
+        fault(bench, here, announce=0, end=0)
+        bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node=")
+    wait_until(
+        lambda: (row := body_row(bench)).get("Node") == target
+        and row.get("Character") == character
+        and not row.get("Transit"),
+        FOLLOW_SECONDS,
+        f"{target} reports the pilot",
+    )
+    bench.cluster.handover_config({"flip.queryMs": None, "flip.attempts": None})
+    body, store = marked(bench, target), held(bench, here, station)
+    run.check(
+        "itemspilot: the pilot's gold exists once",
+        body == carried and store == 0,
+        f"before {carried} in the body, after {body} in the body and {store} in the station; {json.dumps(bodies)}",
+    )
+
+
+def case_parkitems(run: Run) -> None:
+    """A park leaves the body its player controls out of the unit's state: it stays live, with a save of its own."""
+    bench = run.bench
+    here = board(run)
+    other = N1 if here == N2 else N2
+    station = container(run, here, "parkitems", up=-400)
+    give_mark(bench, here)
+    carried = marked(bench, here)
+    character = body_row(bench)["Character"]
+    # No placement and no hop: one would load the ship again next to the player, the other takes the body to the node of
+    # a unit nearby.
+    bench.cluster.handover_config(
+        {"unit.placement": "false", "character.hopSeconds": "600"}
+    )
+    try:
+        _poll(lambda: not unit_row(bench, run.grid).get("Grant"), 30)
+        bench.cluster.post(f"/registry/units/unload?unit={run.grid}")
+        wait_until(
+            lambda: unit_row(bench, run.grid).get("Offline") is True,
+            60,
+            "the ship is offline",
+        )
+        bench.record("parkitems-moved", move(bench, here, station))
+        _poll(lambda: body_row(bench).get("Carrier") == 0, 15)
+        moved_ms = time.time() * 1000
+        _poll(lambda: body_save(bench).get("At", 0) > moved_ms, 15)
+        bench.kill_client(CLIENT_ID)
+        wait_until(
+            lambda: _session_of(bench, CLIENT_ID) is None, 60, "the session ends"
+        )
+        bench.cluster.post(f"/registry/units/load?unit={run.grid}&node={other}")
+        copies: list = []
+
+        def loaded():
+            copies.extend(living(bench, character)[other])
+            return (
+                unit_owner(bench, run.grid) == other
+                and unit_row(bench, run.grid).get("Offline") is False
+            )
+
+        run.check(f"parkitems: the ship loads on {other}", bool(_poll(loaded, 90)))
+        _poll(lambda: loaded() and False, 15, interval=0.3)
+        run.check(
+            "parkitems: the ship's state has no copy of the body",
+            not copies,
+            json.dumps(copies[:2])[:300],
+        )
+        left = living(bench, character)
+        run.check(
+            f"parkitems: the one living body is the live one, on {here}",
+            len(left[here]) == 1 and not left[other],
+            json.dumps(left)[:400],
+        )
+    finally:
+        bench.cluster.handover_config(
+            {"unit.placement": "true", "character.hopSeconds": None}
+        )
+    run.api = bench.start_client(CLIENT_ID)
+    bench.wait_spawned(CLIENT_ID)
+    _poll(lambda: marked(bench, node_of(bench)) is not None, 30)
+    body = marked(bench, node_of(bench))
+    wait_until(lambda: unit_owner(bench, station), 60, "the station is loaded")
+    store = held(bench, unit_owner(bench, station), station)
+    run.check(
+        "parkitems: the client is back in the same body and the gold exists once",
+        body_row(bench).get("Character") == character
+        and body == 0
+        and store == carried,
+        f"before {carried} in the body and 0 in the station, after {body} and {store}",
+    )
+
+
+def case_saveburst(run: Run) -> None:
+    bench = run.bench
+    here = board(run)
+
+    def stamp():
+        for unit in bench.cluster.get("/admin/v1/units")["data"]:
+            if unit["unit"] == run.grid:
+                return (unit.get("save") or {}).get("stamp", 0)
+        return 0
+
+    wait_until(stamp, 30, "initial ship save")
+    time.sleep(6)
+    stamps, changes, aboard = {stamp()}, 0, True
+    started = time.monotonic()
+    while (now := time.monotonic() - started) < 30:
+        if now >= changes * 1.5:
+            changes += 1
+            aboard = not aboard
+            place(run, here, **({"y": 3} if aboard else {"x": 150}))
+        stamps.add(stamp())
+        time.sleep(0.2)
+    saves = len(stamps) - 1
+    run.check(
+        "saveburst: a passenger who comes and goes saves the ship at most every 5 s",
+        2 <= saves <= 7,
+        f"{saves} saves for {changes} changes in {now:.0f} s",
+    )
+
+
+def case_cleanstop(run: Run) -> None:
+    """Every body ends up in exactly one save of a clean stop, as it was at the stop."""
+    bench = run.bench
+    here = board(run)
+    for where, offset in (("alone", {"x": 500}), ("aboard", {"y": 3})):
+        label = f"cleanstop {where}"
+        if where == "alone":
+            place(run, here, **offset)
+            wait_until(
+                lambda: body_row(bench).get("Carrier") == 0, 30, "the body is alone"
+            )
+        else:
+            place(run, here, x=500)
+        time.sleep(6)  # a save of the body as it is now
+        bench.cluster.handover_config(
+            {"unit.saveSeconds": "120", "unit.saveMaxSeconds": "600"}
+        )
+        time.sleep(3)
+        if where == "aboard":
+            # Boarded since the last heartbeat, too.
+            place(run, here, **offset)
+        give_mark(bench, here)
+        carried = marked(bench, here)
+        character = body_row(bench)["Character"]
+        stopped = bench.cluster.stop(grace=240)
+        bench.kill_client(CLIENT_ID)
+        run.check(f"{label}: the cluster stops cleanly", bool(stopped))
+        bench.cluster.start()
+        bench.cluster.wait_ready(serving=True)
+        bench.cluster.handover_config(CONFIG)
+        run.api = bench.start_client(CLIENT_ID)
+        bench.wait_spawned(CLIENT_ID, timeout=420)
+        here = node_of(bench)
+        _poll(lambda: marked(bench, here) is not None, 30)
+        time.sleep(5)
+        row, body = body_row(bench), marked(bench, here)
+        copies = living(bench, character)
+        run.snapshot(label.replace(" ", "-"))
+        run.check(
+            f"{label}: the same body is back with what it held at the stop",
+            row.get("Character") == character and body == carried,
+            f"{carried} at the stop, {body} after the start, row {json.dumps(row)[:200]}",
+        )
+        run.check(
+            f"{label}: it exists once"
+            + (" and stands on the ship" if where == "aboard" else ""),
+            sum(map(len, copies.values())) == 1
+            and row.get("Carrier") == (run.grid if where == "aboard" else 0),
+            json.dumps({"copies": copies, "carrier": row.get("Carrier")})[:300],
+        )
+
+
 def node_pid(bench, name: str) -> int | None:
     marker = str(bench.run_root / f"{name}-magnetar")
     for proc in os.listdir("/proc"):
@@ -1378,9 +2270,11 @@ def node_pid(bench, name: str) -> int | None:
 
 def run(bench, selected: list[str]) -> None:
     state = Run(bench)
+    if {"items", "parkitems"} & set(selected):
+        bench.cluster.config.world_template = bench_module.survival_template(bench)
     state.api = _join(bench)
     config = CONFIG.copy()
-    if "pilotkill" in selected:
+    if {"pilotkill", "saveburst"} & set(selected):
         config.update({"unit.saveSeconds": "120", "unit.saveMaxSeconds": "600"})
     bench.record("config", bench.cluster.handover_config(config))
     _poll(lambda: body_row(bench).get("Node") == N1, 30)
@@ -1412,11 +2306,7 @@ def main() -> int:
     parser.add_argument("--cases", default=",".join(CASES))
     args = parser.parse_args()
     selected = [name for name in args.cases.split(",") if name]
-    unknown = [
-        name
-        for name in selected
-        if name not in CASES and name not in ("failedfollow", "lostpilot", "pilotkill")
-    ]
+    unknown = [name for name in selected if name not in CASES and name not in ALONE]
     if unknown:
         parser.error(f"unknown cases {unknown}")
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-character-units")

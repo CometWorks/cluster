@@ -36,6 +36,12 @@ public static class ClusterSeams
     public static volatile Func<bool> HoldAdoptReady;
 
     /// <summary>
+    /// SE-2940 test seam: while true, character-arrive fails, so a test can fail a follow after the release.
+    /// Null or false in production.
+    /// </summary>
+    public static volatile Func<bool> HoldArrive;
+
+    /// <summary>
     /// SE-2199 test seam: while true, tee-status is never answered, as by a frozen source, so a test can freeze a
     /// handover's source after the target adopted its clients and before its tee is durable (P2-REGION-DEAD-HANDOVER).
     /// Null or false in production.

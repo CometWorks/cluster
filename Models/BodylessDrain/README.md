@@ -7,13 +7,16 @@
 | FinishDeath | FinishPendingDeath ends a pending death countdown on the source while the client is still attached. A relog starts past that countdown. |
 | RespawnAtSource | A living character disqualifies the client from a bodyless move even if its Registry row still says dead. |
 | Detach | CharacterUnits checks the player on the game thread and exports the replication view with no character. |
-| Switch | The Gateway switches the backend in MoveSessionToBody. |
+| Switch | The Gateway switches the backend in MoveSessionToBody. A scale-in or a close starts it for each dead player's session with SwitchUnpartitionedOff, which runs SwitchBodyless off the unit control thread. |
+| CloseSource | ScaleInPass closes the node in the first pass that finds no such switch running, CloseNode waits for them, both 30 s at most (BodylessSwitchPatience). |
 | AdoptReady | The destination runs adopt-ready. ReplicationServerPatch.CreateBodylessPlayer uses the binding to restore the player. |
 | Respawn | The client can respawn with its existing player. |
 
-The phase tracks the Gateway switch. The body is a living character, and the player is the node's player record. Only the drain is fair. The user can stay on the medical screen indefinitely.
+The phase tracks the Gateway switch. The body is a living character, and the player is the node's player record. The source says whether the retiring node still answers. Only the drain is fair. The user can stay on the medical screen indefinitely.
 
 - S1 `OwnPlayer` requires a living body and its player to be on the same node.
 - L1 `CanRespawn` requires either a living character or a player on the destination who can request a respawn.
 
 `Adopt = FALSE` reproduces the transport-only switch from [SE-2947](https://tasks.cometworks.se/tasks/SE-2947). It leaves no player at the destination and violates L1.
+
+`HoldClose = FALSE` (`EarlyClose.cfg`) closes the source while the switch still needs its answer. The player has no node to respawn on, which violates L1.

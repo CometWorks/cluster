@@ -5010,7 +5010,10 @@ internal sealed partial class PartitionPersistence
                     lock (m_drainSaves)
                         empty &= m_drainSaves.Count == 0;
                     // SE-2942: and every unit this node simulates is saved with its final state.
-                    if (empty && !GhostGrids.FinalSavesWritten())
+                    // Then every body: aboard one of them, or alone with a save of its own.
+                    if (
+                        empty && !(GhostGrids.FinalSavesWritten() && CharacterUnits.FinalReported())
+                    )
                         empty = false;
                     if (empty)
                     {

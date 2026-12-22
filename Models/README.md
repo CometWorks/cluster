@@ -25,7 +25,7 @@ The models are documentation and tests. Nothing here changes how the cluster or 
 | [GhostDiscovery](GhostDiscovery/README.md) | A delayed view of a nearby grid cannot replace a local simulation or a shadow. |
 | [UnitSaves](UnitSaves/README.md) | SE-2942 (`UnitSaveDurability.cs`, `UnitOwnership.cs` `SaveUnit`, `GhostGrids.Final.cs`): a unit's saves on the Registry, the group commit before the answer, takeover after a node or link loss, a Registry crash, and the final saves of a clean stop with its marker |
 | [CharacterUnits](CharacterUnits/README.md) | SE-2940 (`ClusterRegistry/CharacterUnits.cs`, `DirectGateway.CharacterUnits.cs`, `Shared/Cluster/CharacterUnits.cs`): a player's character as a unit of its own, the Registry's row by the nodes' body reports, the join's route, the client following its body through a carrier's flip, log-off, death and respawn, and a dead player's rejoin once a rotation made its node the hot spare |
-| [BodylessDrain](BodylessDrain/README.md) | Adoption of a dead player during node retirement |
+| [BodylessDrain](BodylessDrain/README.md) | Adoption of a dead player during node retirement (`SwitchUnpartitionedOff`, `SwitchBodyless`, `ScaleInPass`) |
 
 ## Running
 

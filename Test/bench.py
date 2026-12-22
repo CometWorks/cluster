@@ -251,6 +251,14 @@ class Bench:
         self.apis[client_id] = api
         return api
 
+    def node_units(self, node_id: str) -> dict[int, dict]:
+        """Unit id -> the node's state of it (role sim, shadow, stopped, parked), from GET /cluster/units; empty when
+        the node does not answer."""
+        try:
+            return {row["unit"]: row for row in self.cluster.node(node_id, "/units", timeout=10) or []}
+        except (ClusterError, OSError):
+            return {}
+
     def living_character(self, client_id: int) -> dict | None:
         try:
             character = self.apis[client_id].get_character()

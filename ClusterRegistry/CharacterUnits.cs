@@ -24,6 +24,9 @@ internal sealed partial class GatewayRegistry
     /// <summary>How long a join waits for the lost node of a body alone to be replaced before it gives up on the body.</summary>
     internal static TimeSpan CharacterLostNodeHold = TimeSpan.FromSeconds(120);
 
+    /// <summary>SE-2982: how long a join waits for the owner of the body's unit to build it.</summary>
+    private static readonly TimeSpan CharacterBuildWait = TimeSpan.FromSeconds(900);
+
     /// <summary>How long a living body's row holds against a dead report from another node.</summary>
     internal static TimeSpan CharacterDeadOverride = TimeSpan.FromSeconds(5);
 
@@ -35,15 +38,16 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>Applies the character reports of a node's heartbeat. Answers the number of rows that changed. A body save
     /// or the drop of one is on disk when this returns (SE-2942's group commit, <see cref="CommitUnitSave"/>): the
-    /// heartbeat's answer acknowledges it, and the node sends the save again until it gets one.</summary>
+    /// heartbeat's answer acknowledges it, and the node sends the save again until it gets one. A Closed node's living
+    /// bodies count while their rows name it: aboard a unit it simulates, or alone with a save (Models/UnitSaves
+    /// StopBody). A stop closes the nodes right after the last player left.</summary>
     internal int ReportCharacters(
         string node,
         long epoch,
-        IReadOnlyList<CharacterUnitReport>? reports
+        IReadOnlyList<CharacterUnitReport>? reports,
+        long? asOf = null
     )
     {
-        if (reports == null || reports.Count == 0)
-            return 0;
         long commit = 0;
         int answer;
         lock (_lock)
@@ -51,9 +55,14 @@ internal sealed partial class GatewayRegistry
             if (
                 !_state.Nodes.TryGetValue(node, out NodeRegistration? registration)
                 || registration.Epoch != epoch
-                || registration.State != NodeState.Active
+                || registration.State is not (NodeState.Active or NodeState.Closed)
             )
                 return 0;
+            if (asOf is { } sampled)
+                _bodiesAsOf[node] = (epoch, sampled);
+            if (reports == null || reports.Count == 0)
+                return 0;
+            bool closed = registration.State == NodeState.Closed;
             int changed = 0;
             DateTime now = DateTime.UtcNow;
             foreach (CharacterUnitReport report in reports)
@@ -64,24 +73,65 @@ internal sealed partial class GatewayRegistry
                 // The newer report wins: a heartbeat still on its way can't take the row back.
                 if (row != null && report.At < row.At)
                     continue;
+                if (
+                    closed
+                    && (
+                        report.Dead
+                        || report.Transit
+                        || row != null && row.Node != node
+                        || report.Carrier == 0 && report.Body == null
+                    )
+                )
+                    continue;
+                // An offline player's death names the body: it counts for the one of the row, not for the corpse of an
+                // older life. The row may still name the node the body left, when it died before its first living report.
+                if (
+                    report.Dead
+                    && report.Character != 0
+                    && (row == null || row.Character != report.Character)
+                )
+                    continue;
                 // A node reports a player dead when it serves the client but holds no body. While another node still
-                // reports the living body, that is a session that hasn't followed its body yet, not a death.
+                // reports the living body, that is a session that hasn't followed its body yet, not a death. A body the
+                // other node sent away and this one names is not such a session.
                 if (
                     report.Dead
                     && row != null
                     && !row.Dead
                     && row.Node != node
+                    && !(row.Transit && report.Character != 0)
                     && report.At - row.At < CharacterDeadOverride.TotalMilliseconds
+                )
+                    continue;
+                // SE-2982: a player can be online on its unit's node before the unit is built there with the body in it. The
+                // node has no body to report until then, which is no death.
+                if (
+                    report.Dead
+                    && report.Character == 0
+                    && row is { Dead: false, Transit: false }
+                    && BeingBuilt(report.Client, row.Carrier, registration)
                 )
                     continue;
                 // A body aboard a unit is where the unit is simulated. A node that reports one aboard a unit it doesn't
                 // own, and not as sent away at T, holds a stale copy: a flip it hasn't heard of yet.
                 if (!report.Transit && !report.Dead && CarrierOwnedElsewhere(node, report))
                     continue;
-                if (DuplicateIgnored(node, report, _clock().UtcDateTime))
+                if (!closed && DuplicateIgnored(node, report, _clock().UtcDateTime))
                     continue;
+                // The source reports the body as sent until the Gateway drops it there. Another node that reported the
+                // body since it was sent has it.
+                if (
+                    report.Transit
+                    && report.SentAt != 0
+                    && row is { Transit: false }
+                    && row.Node != node
+                    && row.At > report.SentAt
+                )
+                    continue;
+                if (report.Transit)
+                    _transitHeard[report.Client] = _clock().ToUnixTimeMilliseconds();
                 // A body in a flip's final state has no place until the target reports it.
-                if (report.Online && !report.Dead && !report.Transit)
+                if (!closed && report.Online && !report.Dead && !report.Transit)
                     _characterPlaces[report.Client] = (
                         new CharacterPlace(
                             report.Client,
@@ -114,7 +164,11 @@ internal sealed partial class GatewayRegistry
                 )
                     _characterLoads.TryRemove(report.Client, out _);
                 long near =
-                    report.Online && !report.Dead && !report.Transit && report.Carrier == 0
+                    !closed
+                    && report.Online
+                    && !report.Dead
+                    && !report.Transit
+                    && report.Carrier == 0
                         ? NearUnit(node, report.X, report.Y, report.Z)
                         : 0;
                 if (near == 0)
@@ -123,10 +177,23 @@ internal sealed partial class GatewayRegistry
                     _characterNear[report.Client] = (near, node, report.At);
                 bool durable = row == null || !row.SameBody(updated);
                 _state.CharacterUnits[report.Client] = updated;
-                // A body alone comes with its save now and then; a death drops the save of the body that died.
+                // A body alone comes with its save now and then, one that boards a unit once; a death drops the save of the
+                // body that died, and a unit save that holds the body replaces it.
                 if (
                     report.Body != null
-                    && report.Carrier == 0
+                    && report.Carrier != 0
+                    && _state.UnitSaves.TryGetValue(report.Carrier, out UnitSave? unitSave)
+                    && Holds(unitSave, report.Character, report.At)
+                )
+                {
+                    if (_state.CharacterSaves.Remove(report.Client))
+                    {
+                        changed++;
+                        commit = -1;
+                    }
+                }
+                else if (
+                    report.Body != null
                     && !report.Dead
                     && !report.Transit
                     && report.Character != 0
@@ -177,6 +244,27 @@ internal sealed partial class GatewayRegistry
         if (commit != 0)
             CommitUnitSave(commit);
         return answer;
+    }
+
+    /// <summary>SE-2982: the unit's save has the body as it was at <paramref name="at"/> or later.</summary>
+    private static bool Holds(UnitSave unit, long character, long at) =>
+        unit.Bodies?.Contains(character) == true
+        && new DateTimeOffset(unit.WallTicks, TimeSpan.Zero).ToUnixTimeMilliseconds() >= at;
+
+    /// <summary>SE-2982, under _lock: a body aboard has a save of its own only until the unit has one with the body in it.
+    /// From then on its items are the unit's: the older save would bring back what the player stowed aboard since.
+    /// Models/CharacterUnits BoardedSave, DropOwn.</summary>
+    private void DropSavesIn(UnitSave unit)
+    {
+        if (unit.Bodies is not { Length: > 0 })
+            return;
+        foreach ((ulong client, CharacterSave save) in _state.CharacterSaves.ToArray())
+            if (
+                Holds(unit, save.Character, save.At)
+                && _state.CharacterUnits.TryGetValue(client, out CharacterUnitRow? row)
+                && row.Carrier == unit.Unit
+            )
+                _state.CharacterSaves.Remove(client);
     }
 
     // The last living report of each client's body that is not in transit, per node (under _lock).
@@ -258,6 +346,43 @@ internal sealed partial class GatewayRegistry
             return close == node;
         }
         return false;
+    }
+
+    // When the last transit report of each client's body came (under _lock).
+    private readonly Dictionary<ulong, long> _transitHeard = [];
+
+    /// <summary>
+    /// Where a body belongs that <paramref name="source"/> still marks as sent with a unit's flip long after it: the
+    /// Gateway's follow failed, or never started (Models/CharacterUnits SentSettles). Null while the flip is open or the
+    /// source has the unit. Elsewhere: that node reported the body since it was sent. Else the unit's owner, which the
+    /// body has not reached; no node when the unit is offline or gone.
+    /// </summary>
+    internal SentBodyPlace? PlaceOfSent(
+        ulong client,
+        string source,
+        long unit,
+        long grant,
+        long sentAt
+    )
+    {
+        lock (_lock)
+        {
+            if (
+                _state.CharacterUnits.TryGetValue(client, out CharacterUnitRow? row)
+                && row.Node != source
+                && row.At > sentAt
+            )
+                return new SentBodyPlace(row.Node, 0, Elsewhere: true);
+            if (!_state.Units.TryGetValue(unit, out UnitRow? carrier))
+                return new SentBodyPlace(null, 0, Elsewhere: false);
+            if (carrier.Grant != null || carrier.Epoch < grant)
+                return null;
+            if (carrier.Offline)
+                return new SentBodyPlace(null, 0, Elsewhere: false);
+            return carrier.Owner.Node == source
+                ? null
+                : new SentBodyPlace(carrier.Owner.Node, carrier.Epoch, Elsewhere: false);
+        }
     }
 
     private bool CarrierOwnedElsewhere(string node, CharacterUnitReport report) =>
@@ -400,6 +525,17 @@ internal sealed partial class GatewayRegistry
         (string? Target, long SinceMs)
     > _characterMoves = new();
 
+    /// <summary>The body arrived on the move's target, and <paramref name="row"/> is still from before the target's
+    /// report of it. At most <see cref="CharacterLeftHold"/>.</summary>
+    private static bool AwaitsMoveReport(
+        CharacterUnitRow row,
+        (string? Target, long SinceMs) move,
+        long nowMs
+    ) =>
+        move.Target != null
+        && (row.Node != move.Target || row.At < move.SinceMs)
+        && nowMs - move.SinceMs < CharacterLeftHold.TotalMilliseconds;
+
     internal CharacterUnitRow? CharacterUnitOf(ulong client)
     {
         lock (_lock)
@@ -486,10 +622,7 @@ internal sealed partial class GatewayRegistry
                 throw new RegistryBusyException(
                     $"Client {client} character: its body is being moved alone"
                 );
-            if (
-                (row.Node != move.Target || row.At < move.SinceMs)
-                && nowMs - move.SinceMs < CharacterLeftHold.TotalMilliseconds
-            )
+            if (AwaitsMoveReport(row, move, nowMs))
                 throw new RegistryBusyException(
                     $"Client {client} character: waiting for {move.Target}'s report of the body it was sent"
                 );
@@ -532,7 +665,21 @@ internal sealed partial class GatewayRegistry
         }
         route = RoutableNode(client, node, epoch);
         if (route != null)
+        {
+            // SE-2982: the unit went on from a save or a ghost, which may be from before the body boarded.
+            if (
+                row.Carrier != 0
+                && (row.Node, row.NodeEpoch) != (node, epoch)
+                && EpochGone(row.Node, row.NodeEpoch)
+                && _state.CharacterSaves.TryGetValue(client, out CharacterSave? boarded)
+                && boarded.Character == row.Character
+                && _state.Units.GetValueOrDefault(row.Carrier) is { } unit
+                && NotAboard(row, node) is var busy
+                && (busy == null || StillAwaited(client, unit))
+            )
+                LoadSavedBody(client, row, boarded, busy, node);
             return true;
+        }
         // SE-2943: a body aboard a unit whose owner is lost waits for the unit's next owner: the Registry gives a lost
         // owner's units to a live node, or takes them offline, which loads them for the join. Falling back after
         // character.lostNodeSeconds put the client on a node that held only the ghost of its ship, before the ship was
@@ -551,7 +698,13 @@ internal sealed partial class GatewayRegistry
             && _state.CharacterSaves.TryGetValue(client, out CharacterSave? save)
             && save.Character == row.Character
         )
-            LoadSavedBody(client, row, save, nowMs);
+            LoadSavedBody(
+                client,
+                row,
+                save,
+                BodyUnheard(client, UnresumedUnit(row), nowMs),
+                CharacterLoadNode(row.Node, client)
+            );
         Console.WriteLine(
             $"Client {client} character on {node} was not reported for {lostHoldMs / 1000:F0} s and its node is gone; the join falls back to the default backend"
         );
@@ -563,55 +716,181 @@ internal sealed partial class GatewayRegistry
     /// then reports it, and the join goes there. The model's JoinFromSave with WaitResumed: the body may have been
     /// aboard a unit of the lost node after all (stepped on it after its last report), so this waits until no unit
     /// is in a flip, none is left on the lost node, and every serving node has sent a heartbeat (the list of all the
-    /// bodies it holds) since the units last changed owner. Throws busy until the node reports the body.
+    /// bodies it holds) since the units last changed owner (<paramref name="busy"/> says what is missing). Throws busy
+    /// until the node reports the body.
     /// </summary>
-    private void LoadSavedBody(ulong client, CharacterUnitRow row, CharacterSave save, long nowMs)
+    private void LoadSavedBody(
+        ulong client,
+        CharacterUnitRow row,
+        CharacterSave save,
+        string? busy,
+        string load
+    )
     {
-        if (_characterLoads.TryGetValue(client, out CharacterLoad? pending))
+        if (
+            _characterLoads.TryGetValue(client, out CharacterLoad? pending)
+            && !EpochGone(pending.Node, pending.Epoch)
+        )
             throw new RegistryBusyException(
                 $"Client {client} character: loading its saved body on {pending.Node}"
             );
-        string busy =
-            _state.Units.Values.FirstOrDefault(x => x.Grant != null) is UnitRow moving
-                ? $"unit {moving.Unit} is in a flip"
-            : _state.Units.Values.FirstOrDefault(x =>
-                !x.Offline
-                && x.Owner.Node == row.Node
-                && (row.NodeEpoch == 0 || x.Owner.Epoch == row.NodeEpoch)
-            )
-                is UnitRow left
-                ? $"unit {left.Unit} of {row.Node} has not resumed elsewhere"
-            : "";
-        long owners = 17;
-        foreach (UnitRow unit in _state.Units.Values.OrderBy(x => x.Unit))
-            owners = HashCode.Combine(owners, unit.Unit, unit.Owner.Node, unit.Epoch);
-        (long Owners, long Since) mark = _characterLoadMarks.GetValueOrDefault(client);
-        if (busy.Length > 0 || mark.Since == 0 || mark.Owners != owners)
-        {
-            _characterLoadMarks[client] = (owners, nowMs);
+        if (busy != null)
             throw new RegistryBusyException(
-                $"Client {client} character on lost node {row.Node}: "
-                    + (busy.Length > 0 ? busy : "waiting for the heartbeats of every node")
+                $"Client {client} character on lost node {row.Node}: {busy}"
             );
-        }
-        if (
-            _state.Nodes.Values.FirstOrDefault(x =>
-                RoutableNode(0, x.Node) != null && x.Heard.ToUnixTimeMilliseconds() <= mark.Since
-            )
-            is NodeRegistration silent
-        )
-            throw new RegistryBusyException(
-                $"Client {client} character on lost node {row.Node}: waiting for a heartbeat of {silent.Node}"
-            );
-        string load = CharacterLoadNode(row.Node, client);
-        _characterLoads[client] = new CharacterLoad(client, load, save.Character, save.Body);
+        _characterLoads[client] = new CharacterLoad(
+            client,
+            load,
+            _state.Nodes[load].Epoch,
+            save.Character,
+            save.Body
+        );
         _characterLoadMarks.Remove(client);
         Console.WriteLine(
-            $"Client {client} character {save.Character} was alone on lost node {row.Node}: loading its save of {DateTimeOffset.FromUnixTimeMilliseconds(save.At):u} on {load}"
+            $"Client {client} character {save.Character} was {(row.Carrier == 0 ? "alone" : $"aboard unit {row.Carrier}, which went on without it,")} on lost node {row.Node}: loading its save of {DateTimeOffset.FromUnixTimeMilliseconds(save.At):u} on {load}"
         );
         throw new RegistryBusyException(
             $"Client {client} character: loading its saved body on {load}"
         );
+    }
+
+    /// <summary>A unit the row's lost node still owns, or null: the body may have been aboard it.</summary>
+    private string? UnresumedUnit(CharacterUnitRow row) =>
+        _state.Units.Values.FirstOrDefault(x =>
+            !x.Offline
+            && x.Owner.Node == row.Node
+            && (row.NodeEpoch == 0 || x.Owner.Epoch == row.NodeEpoch)
+        )
+            is UnitRow left
+            ? $"unit {left.Unit} of {row.Node} has not resumed elsewhere"
+            : null;
+
+    /// <summary>Under _lock: this node owns the unit and has not sampled its bodies since it built it.</summary>
+    private bool BeingBuilt(ulong client, long unit, NodeRegistration node) =>
+        _state.Units.TryGetValue(unit, out UnitRow? row)
+        && !row.Offline
+        && row.Owner == new UnitNode(node.Node, node.Epoch)
+        && (
+            !_unitSimSince.TryGetValue(unit, out (long Epoch, long SinceMs) sim)
+            || sim.Epoch != row.Epoch
+            || BodiesAsOf(node) <= sim.SinceMs
+        )
+        && StillAwaited(client, row);
+
+    /// <summary>Under _lock: false once the client has waited too long for the unit's owner at this epoch: for one that may
+    /// still be building the unit <c>character.buildWaitSeconds</c> (a node builds hundreds of units after a start, and
+    /// the body can come with this one), for the rest <c>character.lostNodeSeconds</c>: an owner that is gone or found no
+    /// copy of the unit, and the samples of the bodies once the unit is built.</summary>
+    private bool StillAwaited(ulong client, UnitRow unit)
+    {
+        (long, long) awaited = (unit.Unit, unit.Epoch);
+        if (!_characterAwaits.TryGetValue(client, out var wait) || wait.Unit != awaited)
+            _characterAwaits[client] = wait = (awaited, NowMs);
+        if (
+            _unitSimSince.TryGetValue(unit.Unit, out (long Epoch, long SinceMs) built)
+            && built.Epoch == unit.Epoch
+        )
+            return NowMs - Math.Max(wait.SinceMs, built.SinceMs) < LostNodeHoldMs();
+        bool building =
+            !EpochGone(unit.Owner.Node, unit.Owner.Epoch)
+            && _unitNoCopy.GetValueOrDefault(unit.Unit, -1) != unit.Epoch;
+        return NowMs - wait.SinceMs
+            < (
+                building
+                    ? HoldMs("character.buildWaitSeconds", CharacterBuildWait)
+                    : LostNodeHoldMs()
+            );
+    }
+
+    // The epoch at which each unit's owner said it has no copy of it (under _lock).
+    private readonly Dictionary<long, long> _unitNoCopy = [];
+
+    private readonly Dictionary<ulong, ((long, long) Unit, long SinceMs)> _characterAwaits = [];
+
+    // When each unit's owner first reported a place of it at its epoch, which it has once the grids are built (under
+    // _lock). The role alone comes with the grant, before the unit is built.
+    private readonly Dictionary<long, (long Epoch, long SinceMs)> _unitSimSince = [];
+
+    /// <summary>SE-2982: null once the row's body is known to be missing from its unit: the unit's owner has built it, and
+    /// every serving node has sent a sample of its bodies since. One that has the body takes the row with that report.
+    /// Else what is missing. Other units' flips don't restart the wait.</summary>
+    private string? NotAboard(CharacterUnitRow row, string owner)
+    {
+        if (UnresumedUnit(row) is { } left)
+            return left;
+        if (
+            !_unitSimSince.TryGetValue(row.Carrier, out (long Epoch, long SinceMs) sim)
+            || sim.Epoch != _state.Units[row.Carrier].Epoch
+        )
+            return $"{owner} has not built unit {row.Carrier}";
+        return UnheardSince(sim.SinceMs);
+    }
+
+    internal long NowMs => _clock().ToUnixTimeMilliseconds();
+
+    /// <summary>A node samples its bodies once a second and sends the last sample.</summary>
+    private const long BodySampleMs = 2000;
+
+    /// <summary>Under _lock: the Registry's time the node's last sample of its bodies was taken after. Its heartbeats go
+    /// on with an old sample while its game thread is busy. A node that doesn't say gets the usual age.</summary>
+    private long BodiesAsOf(NodeRegistration node) =>
+        _bodiesAsOf.TryGetValue(node.Node, out (long Epoch, long AsOf) last)
+        && last.Epoch == node.Epoch
+            ? last.AsOf
+            : node.Heard.ToUnixTimeMilliseconds() - BodySampleMs;
+
+    private readonly Dictionary<string, (long Epoch, long AsOf)> _bodiesAsOf = [];
+
+    /// <summary>Whether a node may still hold a body its row's node does not: null once no unit is in a flip and every
+    /// serving node sent a heartbeat since the units last changed owner (or since <paramref name="busy"/> last held),
+    /// else what is missing. Under <c>_lock</c>.</summary>
+    private string? BodyUnheard(ulong client, string? busy, long nowMs, long sinceMs = 0)
+    {
+        if (_state.Units.Values.FirstOrDefault(x => x.Grant != null) is UnitRow moving)
+            busy = $"unit {moving.Unit} is in a flip";
+        long owners = 17;
+        foreach (UnitRow unit in _state.Units.Values.OrderBy(x => x.Unit))
+            owners = HashCode.Combine(owners, unit.Unit, unit.Owner.Node, unit.Epoch);
+        (long Owners, long Since) mark = _characterLoadMarks.GetValueOrDefault(client);
+        if (busy != null || mark.Since <= sinceMs || mark.Owners != owners)
+        {
+            _characterLoadMarks[client] = (owners, nowMs);
+            return busy ?? "waiting for the heartbeats of every node";
+        }
+        // Nothing else ends this wait when a node's game thread hangs.
+        return nowMs - mark.Since < LostNodeHoldMs() ? UnheardSince(mark.Since) : null;
+    }
+
+    private string? UnheardSince(long sinceMs) =>
+        _state.Nodes.Values.FirstOrDefault(x =>
+            RoutableNode(0, x.Node) != null && BodiesAsOf(x) <= sinceMs
+        )
+            is NodeRegistration silent
+            ? $"waiting for a sample of the bodies on {silent.Node}"
+            : null;
+
+    /// <summary>
+    /// The save of the client's body alone when the row's node does not hold the body, which it answered at
+    /// <paramref name="answeredMs"/>, and no other node does (<see cref="BodyUnheard"/>). Null while one may, or when the
+    /// row or the save says otherwise. Models/CharacterUnits OfflineSend.
+    /// </summary>
+    internal CharacterSave? LostBodySave(ulong client, string node, long answeredMs)
+    {
+        lock (_lock)
+        {
+            if (
+                !_state.CharacterUnits.TryGetValue(client, out CharacterUnitRow? row)
+                || row.Node != node
+                || row.Dead
+                || row.Transit
+                || row.Carrier != 0
+                || !_state.CharacterSaves.TryGetValue(client, out CharacterSave? save)
+                || save.Character != row.Character
+                || BodyUnheard(client, null, NowMs, answeredMs) != null
+            )
+                return null;
+            return save;
+        }
     }
 
     private readonly Dictionary<ulong, (long Owners, long Since)> _characterLoadMarks = [];
@@ -623,8 +902,8 @@ internal sealed partial class GatewayRegistry
     /// <summary>
     /// The online bodies alone to move to another node: near a unit (<c>NearUnit</c>) that node simulates
     /// for <c>character.hopSeconds</c>, with no flip of it under way. Placement brings a unit to its nearest player's
-    /// node, so the body moves only when the unit stays where it is (pinned, or other players nearer). The model's
-    /// <c>Hop</c>.
+    /// node, so the body moves only when the unit stays where it is (pinned, or other players nearer). SE-2974: not
+    /// from a row older than the body's last move, which still names the node it left. The model's <c>Hop</c>.
     /// </summary>
     /// <summary>The nearest unit another node simulates within <c>character.hopMeters</c> of the point (by the units'
     /// places, as their owners measure them), or 0. A unit <paramref name="node"/> simulates within that distance keeps
@@ -677,6 +956,7 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
         {
             double hopMs = HandoverNumber("character.hopSeconds", 3) * 1000;
+            long nowMs = _clock().ToUnixTimeMilliseconds();
             List<(ulong, string, string, long)> due = [];
             foreach ((ulong client, (long unit, string node, long since)) in _characterNear)
             {
@@ -687,6 +967,8 @@ internal sealed partial class GatewayRegistry
                     || row.Carrier != 0
                     || row.Node != node
                     || row.At - since < hopMs
+                    || _characterMoves.TryGetValue(client, out var move)
+                        && AwaitsMoveReport(row, move, nowMs)
                     || !_state.Units.TryGetValue(unit, out UnitRow? owner)
                     || owner.Offline
                     || owner.Grant != null
@@ -778,9 +1060,11 @@ internal sealed partial class GatewayRegistry
             ?? throw new RegistryBusyException("no serving node to load the unit on");
     }
 
-    private double LostNodeHoldMs() =>
+    private double LostNodeHoldMs() => HoldMs("character.lostNodeSeconds", CharacterLostNodeHold);
+
+    private double HoldMs(string key, TimeSpan fallback) =>
         (
-            HandoverConfig().Values.TryGetValue("character.lostNodeSeconds", out string? held)
+            HandoverConfig().Values.TryGetValue(key, out string? held)
             && double.TryParse(
                 held,
                 System.Globalization.NumberStyles.Float,
@@ -788,7 +1072,7 @@ internal sealed partial class GatewayRegistry
                 out double seconds
             )
                 ? seconds
-                : CharacterLostNodeHold.TotalSeconds
+                : fallback.TotalSeconds
         ) * 1000;
 
     /// <summary>The node no longer runs at that epoch: missing, Empty, Dead, or registered again under the same name.</summary>
@@ -807,9 +1091,11 @@ internal sealed partial class GatewayRegistry
     /// - a body aboard a unit goes back to the unit: the row names the unit's owner once it serves the unit and no flip
     ///   of it runs (an offline unit loads at the join; the owner's report, or its report of a player without a body,
     ///   takes the row on from there);
-    /// - a body alone with a save of it stays for the join to load the save (<see cref="LoadSavedBody"/>);
+    /// - a body with a save of its own, alone or aboard, stays for the join, which waits for a node's report of the body
+    ///   and else loads the save (<see cref="LoadSavedBody"/>, SE-2982);
     /// - a body alone without one is gone with its node: past <c>character.lostNodeSeconds</c> the row says dead and the
     ///   player respawns.
+    /// The same goes for a row in transit that neither its source nor any other node has reported for that long.
     /// Answers the number of rows changed.
     /// </summary>
     internal int SweepLostCharacterRows()
@@ -821,22 +1107,45 @@ internal sealed partial class GatewayRegistry
             int changed = 0;
             foreach ((ulong client, CharacterUnitRow row) in _state.CharacterUnits.ToArray())
             {
+                // Sent, then no word from either side: the source dropped it and it never lived on the target.
+                bool silent = false;
+                if (row.Transit)
+                {
+                    _transitHeard.TryAdd(client, nowMs);
+                    silent = nowMs - _transitHeard[client] > lostHoldMs;
+                }
                 if (
                     row.Dead
                     || row.NodeEpoch == 0
-                    || !EpochGone(row.Node, row.NodeEpoch)
+                    || !silent && !EpochGone(row.Node, row.NodeEpoch)
                     || _characterMoves.ContainsKey(client)
                     || _characterLoads.ContainsKey(client)
                 )
                     continue;
                 CharacterUnitRow updated;
                 string why;
-                if (row.Carrier != 0 && _state.Units.TryGetValue(row.Carrier, out UnitRow? carrier))
+                bool saved =
+                    _state.CharacterSaves.TryGetValue(client, out CharacterSave? save)
+                    && save.Character == row.Character;
+                if (saved && !silent)
+                    continue;
+                if (saved)
+                {
+                    // No epoch of a node: the join takes the lost node path, which loads the save when it must.
+                    updated = row.Copy();
+                    (updated.NodeEpoch, updated.Transit) = (-1, false);
+                    why = "a join finds the body or loads its save";
+                }
+                else if (
+                    row.Carrier != 0
+                    && _state.Units.TryGetValue(row.Carrier, out UnitRow? carrier)
+                )
                 {
                     if (
-                        carrier.Offline
+                        carrier.Offline && !silent
                         || carrier.Grant != null
-                        || RoutableNode(client, carrier.Owner.Node, carrier.Owner.Epoch) == null
+                        || !carrier.Offline
+                            && RoutableNode(client, carrier.Owner.Node, carrier.Owner.Epoch) == null
                     )
                         continue;
                     updated = row.Copy();
@@ -850,11 +1159,7 @@ internal sealed partial class GatewayRegistry
                 }
                 else
                 {
-                    if (
-                        nowMs - row.At < lostHoldMs
-                        || _state.CharacterSaves.TryGetValue(client, out CharacterSave? save)
-                            && save.Character == row.Character
-                    )
+                    if (nowMs - row.At < lostHoldMs)
                         continue;
                     updated = row.Copy();
                     (updated.Character, updated.Carrier, updated.Dead, updated.Transit) = (
@@ -868,7 +1173,13 @@ internal sealed partial class GatewayRegistry
                 _state.CharacterUnits[client] = updated;
                 changed++;
                 Console.WriteLine(
-                    $"Character unit of client {client}: its node {row.Node} epoch {row.NodeEpoch} is gone; {why}"
+                    $"Character unit of client {client}: "
+                        + (
+                            silent
+                                ? $"sent from {row.Node}, and no node reported it for {lostHoldMs / 1000:F0} s"
+                                : $"its node {row.Node} epoch {row.NodeEpoch} is gone"
+                        )
+                        + $"; {why}"
                 );
             }
             if (changed > 0)
@@ -892,6 +1203,7 @@ internal sealed partial class GatewayRegistry
             _characterMoves.TryRemove(client, out _);
             _characterLoads.TryRemove(client, out _);
             _characterLoadMarks.Remove(client);
+            _characterAwaits.Remove(client);
             _characterDuplicates.TryRemove(client, out _);
             _characterReporters.Remove(client);
             _characterNear.TryRemove(client, out _);
@@ -961,8 +1273,13 @@ internal sealed record CharacterUnitReport(
     double Speed,
     bool Fast,
     // A body alone: base64 of its MyObjectBuilder_Character XML, now and then (CharacterSave); else null.
-    string? Body = null
+    string? Body = null,
+    // Transit: when the body was sent, by the node's wall time, ms.
+    long SentAt = 0
 );
+
+/// <summary>Where a body marked as sent belongs (<see cref="GatewayRegistry.PlaceOfSent"/>).</summary>
+internal sealed record SentBodyPlace(string? Node, long Epoch, bool Elsewhere);
 
 /// <summary>SE-2940: a client's character unit, durable (a Gateway restart still routes joins by it).</summary>
 internal sealed class CharacterUnitRow
@@ -1016,7 +1333,13 @@ internal sealed record CharacterDuplicate(
     public DateTime? Closed;
 }
 
-internal sealed record CharacterLoad(ulong Client, string Node, long Character, string Body)
+internal sealed record CharacterLoad(
+    ulong Client,
+    string Node,
+    long Epoch,
+    long Character,
+    string Body
+)
 {
     public int Posted;
 }

@@ -275,6 +275,8 @@ internal static class UnitService
                             report.Handled,
                             report.Query,
                             report.Abandoned,
+                            NoCopy = report.Role == UnitNodeState.Sim
+                                && GhostGrids.NoCopy(state.Unit, report.Epoch),
                             Answer = report.Answer is { } answer
                                 ? new
                                 {
