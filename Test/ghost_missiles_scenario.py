@@ -17,13 +17,19 @@ differs by at most TOLERANCE (the blast and the penetration have no randomness a
 blocks around a destroyed one does), that node-1 saw as many explosions at the wall across as at the reference wall,
 that node-2 got those explosions for its clients, and that the gun's grid on node-2 took no damage.
 
-"warhead" detonates a large warhead 15 m in front of the wall, on node-2 and for the reference on node-1: the blast
-reaches the wall on node-1 through the explosion relay, with the same damage. "shield" detonates one 8 m in front of
+"warhead" detonates an armed large warhead 15 m in front of the wall, on node-2 and for the reference on node-1: the
+blast reaches the wall on node-1 through the explosion relay, with the same damage; "close" does it with 5 m between
+the faces. node-1 shows node-2's warhead as a ghost, inside the blast: that ghost must stay silent (an armed warhead
+that a blast can't remove answers it with its own explosion up to half a second later), so node-1 has one explosion
+at the wall, as at the reference, and neither node's game loop throws. "shield" detonates one 8 m in front of
 the wall with a plate of the warhead's node behind the wall: the ghost wall shields node-2's plate as the wall
 shields the plate on one node. After every shot node-2's ghost of the wall has to show the wall's blocks and
 integrities. "lock" fires a torpedo with a lock on the
 wall from 600 m and 150 m to the side, so only a homing torpedo hits: it homes on node-1, and node-2 gets its turns
-for its clients. The last phases switch missile.handover, explosion.relay and ghost.damageFeed off: the rocket stays on node-2,
+for its clients. "silent" has an armed warhead of each node 10 m apart, with explosion.relay off so node-2's survives:
+node-1's goes off next to its ghost of node-2's, and that ghost neither explodes nor changes; then, with the relay on
+again, node-2's real warhead is detonated and explodes once, on node-2 and by the relay on node-1. The last phases
+switch missile.handover, explosion.relay and ghost.damageFeed off: the rocket stays on node-2,
 the warhead's blast stays there too and the wall is untouched, as before SE-2860; without the feed the ghost stays as
 it was built.
 
@@ -51,17 +57,21 @@ KINDS = (
     "railgun",
     "torpedo",
     "warhead",
+    "close",
     "shield",
     "lock",
+    "silent",
 )
 # What the harness builds for a kind, how far from the wall and how far to the side.
 SETUP = {
     "warhead": ("warhead", 15, 0),
+    # 5 m between the faces of the warhead and the wall.
+    "close": ("warhead", 7.5, 0),
     "shield": ("warhead", 8, 0),
     "lock": ("torpedo", 600, 150),
 }
 # The kinds that detonate a warhead: no missile, no gun.
-BLASTS = ("warhead", "shield")
+BLASTS = ("warhead", "close", "shield")
 # Behind the wall and its battery, inside the blast of a warhead 8 m in front of the wall.
 WITNESS_Z = -13
 WALL_Z = 40000
@@ -87,12 +97,29 @@ def missiles(bench, name: str, reset: bool = False) -> dict:
 
 
 def explosions_near(bench, name: str, at: tuple[float, float, float]) -> list[dict]:
+    """The explosions the node had near the point, without the effects of destroyed blocks: the game adds those
+    on the node that destroys the block only."""
     seen = node(bench, name, "/ghost-hit-test-explosions")["explosions"]
     return [
         item
         for item in seen
-        if sum((a - b) ** 2 for a, b in zip(item["at"], at)) ** 0.5 <= NEAR_M
+        if not item["blockEffect"]
+        and sum((a - b) ** 2 for a, b in zip(item["at"], at)) ** 0.5 <= NEAR_M
     ]
+
+
+def thrown(bench) -> list[str]:
+    """The exceptions that stopped a node's game loop."""
+    found = []
+    for name in (TARGET, SHOOTER):
+        log = bench.run_root / f"{name}.log"
+        if log.exists():
+            found += [
+                f"{name}: {line.strip()[:300]}"
+                for line in log.read_text(errors="replace").splitlines()
+                if "game loop exception" in line
+            ]
+    return found
 
 
 def pair(bench, kind: str, index: int, gun_node: str, y: float, owners: dict) -> dict:
@@ -272,6 +299,17 @@ def weapon(bench, kind: str, index: int, owners: dict) -> None:
             and sent["explosionsLost"] + got["explosionsRefused"] == 0,
             json.dumps({"node-2": sent, "node-1": got}),
         )
+        bench.check(
+            f"{kind}: node-1 had one explosion at the wall across, as at the reference: its ghost of the warhead "
+            "stayed silent",
+            len(blasts["across"]) == len(blasts["reference"]) == 1,
+            f"reference {len(blasts['reference'])}, across {len(blasts['across'])}",
+        )
+        bench.check(
+            f"{kind}: no game loop exception on either node",
+            not thrown(bench),
+            "; ".join(thrown(bench)),
+        )
     else:
         handed_over(bench, kind, sent, got, receiver)
         bench.check(
@@ -349,6 +387,74 @@ def weapon(bench, kind: str, index: int, owners: dict) -> None:
         f"{kind}: the damage is equal within {TOLERANCE:.0%} (a double would be twice)",
         spread <= TOLERANCE,
         f"reference {damage['reference']:.0f}, across {damage['across']:.0f}, off by {spread:.1%}",
+    )
+
+
+def silent(bench, index: int, owners: dict) -> None:
+    """An explosion of node-1 next to node-1's ghost of an armed warhead of node-2, then that warhead itself."""
+    bench.cluster.handover_config({"explosion.relay": "false"})
+    made = across(bench, "warhead", index, owners)
+    theirs, at = made["gun"], made["at"]
+    # 10 m behind node-2's warhead, seen from the wall: inside each other's blast (23 m).
+    mine = node(
+        bench,
+        TARGET,
+        f"/ghost-hit-test-gun?x={at[0]}&y={at[1]}&z={at[2] + 25}&kind=warhead&owner={owners[TARGET]}",
+        "POST",
+    )["grid"]
+    unit(bench, TARGET, mine, "node-1's warhead")
+    time.sleep(2.0)
+    for name in (TARGET, SHOOTER):
+        missiles(bench, name, reset=True)
+        node(bench, name, "/ghost-hit-test-explosions?reset=true")
+    ghost = state(bench, TARGET, theirs)
+    shoot(bench, TARGET, mine)
+    # An armed warhead that answers a blast goes off within half a second, and does its damage 40 ms later.
+    time.sleep(2.0)
+    blasts = explosions_near(bench, TARGET, at)
+    bench.record("silent-explosions", blasts)
+    after = state(bench, TARGET, theirs)
+    bench.check(
+        "silent: node-1 had its own warhead's explosion and no other",
+        len(blasts) == 1,
+        json.dumps(blasts),
+    )
+    bench.check(
+        "silent: node-1's ghost of node-2's warhead is as it was",
+        ghost.get("ghost") is True
+        and after.get("ghost") is True
+        and after["blocks"] == ghost["blocks"],
+        json.dumps({"before": ghost.get("blocks"), "after": after.get("blocks")}),
+    )
+    real = state(bench, SHOOTER, theirs)
+    bench.check(
+        "silent: node-2's warhead is untouched (explosion.relay is off)",
+        real["present"] and real.get("count") == 2 and real.get("damaged") == 0,
+        json.dumps({key: real.get(key) for key in ("present", "count", "damaged")}),
+    )
+    bench.cluster.handover_config({"explosion.relay": "true"})
+    for name in (TARGET, SHOOTER):
+        missiles(bench, name, reset=True)
+        node(bench, name, "/ghost-hit-test-explosions?reset=true")
+    shoot(bench, SHOOTER, theirs)
+    quiet(bench, "warhead")
+    sent, got = (missiles(bench, name)["counters"] for name in (SHOOTER, TARGET))
+    blasts = {name: explosions_near(bench, name, at) for name in (SHOOTER, TARGET)}
+    bench.record("silent-detonated", {"node-2": sent, "node-1": got, "blasts": blasts})
+    bench.check(
+        "silent: node-2's real warhead explodes once when detonated, there and by the relay on node-1",
+        sent["explosionsSent"] == 1
+        and got["explosionsApplied"] == 1
+        and got["explosionsSent"] == 0
+        and len(blasts[SHOOTER]) == 1
+        and len(blasts[TARGET]) == 1
+        and not state(bench, SHOOTER, theirs)["present"],
+        json.dumps({"node-2": sent, "node-1": got}),
+    )
+    bench.check(
+        "silent: no game loop exception on either node",
+        not thrown(bench),
+        "; ".join(thrown(bench)),
     )
 
 
@@ -440,7 +546,10 @@ def run(bench) -> None:
         )["identityId"],
     }
     for index, kind in enumerate(run.kinds):
-        weapon(bench, kind, index, owners)
+        if kind == "silent":
+            silent(bench, index, owners)
+        else:
+            weapon(bench, kind, index, owners)
     switched_off(bench, len(run.kinds), owners)
 
 

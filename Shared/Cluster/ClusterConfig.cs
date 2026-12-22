@@ -93,6 +93,10 @@ public static class ClusterConfig
         // SE-2860: a node tells the nodes that ghost one of its grids which blocks took damage or are gone, and
         // their ghosts show it (GhostGrids.Damage.cs); false leaves a ghost as it was built.
         ["ghost.damageFeed"] = "true",
+        // SE-2860: a ghost's blocks never explode, take no damage as entities and are not removed as destroyed on the
+        // node that only shows them (GhostExplosionPatches.cs); false lets an armed ghost warhead inside any blast
+        // on that node explode there as well.
+        ["ghost.inertBlocks"] = "true",
         // SE-2851, unit shadows (GhostGrids.Shadow.cs): the owner of a granted unit sends the grant's target a state of
         // the unit every intervalMs (the headers and changed blocks of its grids). SE-2893: the owner of a unit looks at it
         // once per unit.saveSeconds or sooner on passenger changes (0 disables both) and writes its auto-save to the

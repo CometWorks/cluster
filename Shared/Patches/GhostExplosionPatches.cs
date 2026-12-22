@@ -1,6 +1,11 @@
+using System;
+using System.Reflection;
 using HarmonyLib;
 using Sandbox.Game;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.Multiplayer;
+using VRage.Game.ModAPI.Interfaces;
 
 namespace ClusterPlugin;
 
@@ -56,4 +61,81 @@ internal static class GhostBlastShieldPatch
         VRageMath.Vector3D fromWorldPos,
         ref MyGridExplosion.MyRaycastDamageInfo __result
     ) => !GhostGrids.BlastShield(__instance, fromWorldPos, ref __result);
+}
+
+/// <summary>
+/// SE-2860: a ghost's warhead never explodes on the node that only shows it. The real one explodes on its node and
+/// the blast comes here by the relay; a second explosion here would double the damage. This stops a detonation, a
+/// countdown that ran out (a ghost built or kept while its source counts down counts down too) and whatever else
+/// ends in <c>Explode</c>.
+/// </summary>
+[HarmonyPatch(typeof(MyWarhead), nameof(MyWarhead.Explode))]
+internal static class GhostWarheadExplodePatch
+{
+    private static bool Prefix(MyWarhead __instance) => !GhostGrids.Inert(__instance);
+}
+
+/// <summary>
+/// SE-2860: an explosion damages every warhead in its sphere as an entity of its own, whatever its grid, and an armed
+/// one answers with its own explosion up to half a second later (<c>OnDestroy</c>, <c>ExplodeDelayed</c>). On its
+/// own grid the blast removes that warhead in the same frame, so it never goes off; a ghost is indestructible, so its
+/// warhead stayed and exploded. A ghost's warhead takes no damage: no countdown starts, no damage event is raised
+/// for it and its clients hear nothing of it.
+/// </summary>
+[HarmonyPatch]
+internal static class GhostWarheadDamagePatch
+{
+    private static MethodBase TargetMethod()
+    {
+        InterfaceMapping map = typeof(MyWarhead).GetInterfaceMap(typeof(IMyDestroyableObject));
+        int index = Array.FindIndex(
+            map.InterfaceMethods,
+            method => method.Name == nameof(IMyDestroyableObject.DoDamage)
+        );
+        if (index < 0)
+            throw new InvalidOperationException(
+                "MyWarhead: IMyDestroyableObject.DoDamage not found"
+            );
+        return map.TargetMethods[index];
+    }
+
+    private static bool Prefix(MyWarhead __instance, ref bool __result)
+    {
+        if (!GhostGrids.Inert(__instance))
+            return true;
+        __result = false;
+        return false;
+    }
+}
+
+/// <summary>
+/// SE-2860: a block that is removed as destroyed runs its <c>OnDestroy</c> first, and there a tank with gas in it, a
+/// block with ammunition in its inventory and an armed warhead start an explosion. A ghost's blocks are never
+/// destroyed here: they leave when the node that simulates the grid says so (<see cref="GhostGrids.ShowDamage"/>,
+/// which removes them without that step), and the explosions of the real blocks come by the relay.
+/// </summary>
+[HarmonyPatch(typeof(MyCubeGrid), nameof(MyCubeGrid.RemoveDestroyedBlock))]
+internal static class GhostBlockDestroyedPatch
+{
+    private static bool Prefix(MyCubeGrid __instance) => !GhostGrids.Inert(__instance);
+}
+
+/// <summary>
+/// SE-2860: for an explosion whose hit entity is a warhead on an indestructible grid, the game removes that warhead
+/// and marks its neighbors dirty through the grid's physics without checking that it still has one. A grid that was
+/// closed in the 40 ms between the explosion's start and this step stopped the server with a NullReferenceException
+/// (a ghost dropped because its unit ended). The explosion goes on without a hit entity when that warhead's grid is
+/// gone or is a ghost.
+/// </summary>
+[HarmonyPatch(typeof(MyExplosion), nameof(MyExplosion.ApplyVolumetricExplosion))]
+internal static class GhostExplosionHitWarheadPatch
+{
+    private static void Prefix(ref MyExplosionInfo __0)
+    {
+        if (__0.HitEntity is not MyWarhead warhead)
+            return;
+        MyCubeGrid grid = warhead.SlimBlock?.CubeGrid;
+        if (grid?.Physics == null || grid.MarkedForClose || GhostGrids.Inert(grid))
+            __0.HitEntity = null;
+    }
 }
