@@ -31,7 +31,13 @@ internal static class LooseResidence
     /// <paramref name="inTransit"/>: the body went with a unit at T or the Gateway released it (CharacterUnits).
     /// <paramref name="unit"/> adopted the entity at the last unit pass (0: none) and has <paramref name="role"/> here.
     /// The scope is that unit while this node simulates it or holds its final state, so its owner fence covers the
-    /// entity; 0 otherwise.
+    /// entity; 0 for an entity no unit adopted.
+    /// <para>
+    /// An entity whose adopter is a ghost or shadow here is a leftover: the unit was decided to another node (a flip
+    /// that kept it, or a reassignment after this node was taken for lost), which built its own copy from the unit's
+    /// save. It is Unowned, a copy, in the unit's scope: not Frozen, which says "owned here, on its way". That lasts
+    /// until the next unit pass drops the adoption.
+    /// </para>
     /// </summary>
     internal static (Held Residence, long Scope) Of(
         Kind kind,
@@ -42,13 +48,20 @@ internal static class LooseResidence
     {
         if (kind == Kind.Other)
             return (Held.Unowned, 0);
-        bool simulated = unit != 0 && role == UnitNodeState.Sim;
-        // A stopped or parked unit's final state holds its floating objects and bags; a body a session controls
-        // stays live when its unit parks, and one aboard a stopped unit is in transit.
-        bool final =
-            kind == Kind.Loose
-            && unit != 0
-            && role is UnitNodeState.Stopped or UnitNodeState.Parked;
-        return (inTransit || final ? Held.Frozen : Held.Local, simulated || final ? unit : 0);
+        if (unit == 0)
+            return (inTransit ? Held.Frozen : Held.Local, 0);
+        if (role == UnitNodeState.Sim)
+            return (inTransit ? Held.Frozen : Held.Local, unit);
+        // The final state of a stopped unit holds everything aboard; a parked unit's holds its floating objects and
+        // bags, while a body a session controls stays live here, alone now.
+        if (role == UnitNodeState.Stopped || role == UnitNodeState.Parked && kind == Kind.Loose)
+            return (Held.Frozen, unit);
+        if (role == UnitNodeState.Parked)
+            return (inTransit ? Held.Frozen : Held.Local, 0);
+        return (Held.Unowned, unit);
     }
+
+    /// <summary>SE-2995: what a node reports to a jumping node as an obstacle: the grids it holds, as before a body or
+    /// a floating object could be Local. Vanilla's jump ignores floating objects too.</summary>
+    internal static bool BlocksJump(bool grid, bool heldHere) => grid && heldHere;
 }

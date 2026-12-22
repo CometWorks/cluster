@@ -383,8 +383,9 @@ The cluster services see units (SE-2941):
   | Entity | Residence | Partition |
   |---|---|---|
   | a grid of a unit, or anything seated in or attached to it | Local while the node simulates the unit, Frozen while it holds the unit stopped or parked, Unowned for a ghost or shadow | the unit |
-  | a character outside a seat (standing, floating or dead; online, logged off or an NPC) | Local; Frozen once it went with a unit at T or the Gateway released it, until the node drops it | the unit that carries it while simulated here, else 0 |
+  | a character outside a seat (standing, floating or dead; online, logged off or an NPC) | Local; Frozen once it went with a unit at T or the Gateway released it, until the node drops it, and while the unit it stands on is stopped | the unit that carries it while simulated or stopped here, else 0 |
   | a floating object, inventory bag, meteor or missile | Local; Frozen while the unit that adopted it is stopped or parked | the unit that adopted it, else 0 |
+  | a body or loose entity whose adopting unit is a ghost or shadow here now (the unit was decided to another node, which built its own copy from the save) | Unowned, until the next unit pass drops the adoption | the unit |
   | a voxel, a safe zone, a grid no unit has yet, anything else | Unowned | 0 |
   | not on the node | Absent | 0 |
 
@@ -412,7 +413,10 @@ The cluster services see units (SE-2941):
   node that has such an entity holds it, with or without a session: a logged-off body is Local on the node that
   simulates its carrier, or where it stood alone. The one time two nodes have the same body is a move between them,
   from the release to the drop: the source answers Frozen, the target Local. A plugin changes, removes or pays out
-  only what is Local. The rule is `LooseResidence.Of` (checked in `Test/GhostGrids`); `SUITE-SDK-03` reads it on a
+  only what is Local. Jump obstacles stay grids only (`LooseResidence.BlocksJump`): a body or a floating object held
+  on another node does not block a jump. Not covered: after a reassignment from a node taken for lost that is still
+  alive, that node keeps the unit's floating objects, bags and bodies without a client; from its next unit pass on
+  they are Local there as well as on the new owner. The rule is `LooseResidence.Of` (checked in `Test/GhostGrids`); `SUITE-SDK-03` reads it on a
   bench cluster. The partition is the unit's id, which `ResolveOwnerAsync` resolves to the owner and
   `NodeContext.OwnedPartitions` lists; it comes from the last unit pass, so a new floating object has 0 for up to a
   `unit.lifecycleMs`.
