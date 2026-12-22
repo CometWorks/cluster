@@ -65,8 +65,12 @@ def route_state(bench, node_id: str, method: str, path: str) -> tuple[str, str]:
 
 
 def some_entity(bench, timeout: float = 90) -> int:
-    """A grid node-1 simulates: a unit is named by the entity id of a grid it was made from. The units load a moment
-    after "Game ready", so an empty report right after startup means "not yet"."""
+    """A grid node-1 simulates: a unit is named by the entity id of a grid it was made from. With no player near, a
+    unit stays offline, so the fixture's Start Beacon is pinned to node-1 first."""
+    from scenarios_core import _move_unit
+    from scenarios_saves import START_BEACON
+
+    _move_unit(bench, START_BEACON, "node-1")
     deadline = time.monotonic() + timeout
     while True:
         units = bench.cluster.node("node-1", "/units")

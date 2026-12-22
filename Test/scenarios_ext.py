@@ -94,8 +94,9 @@ def p1_gwy_02(bench) -> None:
         "same operations",
         # `wal-recovery` became `store-recovery` with the SQLite registry (T-0227, c1e2458 #21): the
         # same shadow model, over crash copies of the database + its WAL after every commit, a torn
-        # final commit, a corrupt database and the legacy CGR2 WAL migration.
-        "store-recovery", "registry")
+        # final commit, a corrupt database and the legacy CGR2 WAL migration. The `registry` section went with
+        # the partition handover transaction it drove (SE-2946).
+        "store-recovery")
 
 
 def p1_gwy_03(bench) -> None:
@@ -172,19 +173,23 @@ def p1_rec_02b(bench) -> None:
 
 
 def p1_rec_04(bench) -> None:
-    """Orchestration §13.4: Gateway restart reconciles exactly, with no duplicate SERVER_DATA."""
+    """Orchestration §13.4: a restarted Gateway serves again from the catalog and its nodes' heartbeats.
+
+    The reconciliation of partition handovers at start-up went with the handovers (SE-2946). What a restart still
+    has to get right: the nodes do not register again and the Gateway serves at the first heartbeat of an Active
+    node (`plain-gateway-restart`), the node plan comes from the catalog (`node-plan`), and every unit save the
+    Registry answered is in its database after a crash (`unit-save-registry-crash`)."""
     assert_gateway_sections(
-        bench, "the restart decision is derived from the catalog and the node reports, and the "
-               "reconciliation is exact",
-        "restart-reconciliation", "node-plan")
+        bench, "the restart decision is derived from the catalog, the node heartbeats and the unit saves",
+        "plain-gateway-restart", "node-plan", "unit-save-registry-crash")
 
 
 def p1_rec_06(bench) -> None:
     """Orchestration §13.6: graceful and emergency shutdown, then a warm start."""
     assert_gateway_sections(
-        bench, "the shutdown state machine drives every node to Final and refuses to declare a "
-               "clean marker while any partition is unsaved",
-        "cluster-shutdown", "world-authority-shutdown")
+        bench, "a stop waits for the final save of every unit with a live owner, names a unit whose owner died "
+               "first as dirty, and the next start is warm only while every save is the one the manifest names",
+        "unit-save-clean-stop", "world-authority-shutdown")
 
 
 def p1_rec_07(bench) -> None:
@@ -192,7 +197,7 @@ def p1_rec_07(bench) -> None:
     assert_gateway_sections(
         bench, "a lease that has expired cannot be renewed by its old holder, and writes behind an "
                "expired lease are refused",
-        "leases", "handover-finalization-lease")
+        "lease-lapse-final", "lease-self-fence", "unit-save-fenced")
 
 
 def p3_aut_03(bench) -> None:
@@ -234,12 +239,11 @@ def p3_aut_05(bench) -> None:
 
 
 def p1_sav_02(bench) -> None:
-    """Container property tests: header parse, round trip, corruption rejection. Also T-0155: the
-    startup claim conflict classifier (stale local copy vs a real generation conflict)."""
+    """Container property tests: header parse, round trip, corruption rejection. The startup claim conflict
+    classifier of T-0155 went with the partition claims (SE-2946)."""
     assert_node_sections(bench, "the envelope round-trips exactly, and a flipped body byte, a "
-                                "damaged header, a truncated file and an empty file are all rejected; "
-                                "a registry ahead of the local save is a stale copy, behind it a real conflict",
-                         "save-container", "startup-conflict")
+                                "damaged header, a truncated file and an empty file are all rejected",
+                         "save-container")
 
 
 # -- live scenarios that had no lane ---------------------------------------------------------
@@ -728,6 +732,10 @@ def t0266_hvk_02(bench) -> None:
     from scenarios_saves import START_BEACON
     cycles = int(os.environ.get("T0266_CYCLES", "20"))
     bench.start_cluster(nodes=["node-1", "wa-1"])
+    from scenarios_core import _move_unit
+
+    # No player is near the Start Beacon, so its unit stays offline until it is pinned to node-1.
+    _move_unit(bench, START_BEACON, "node-1")
     node = lambda path, method="POST": bench.cluster.node("node-1", path, method=method)
     base = [0.0, 0.0, 0.0]
     # The known positive must hold no constraint: /test-havok-release drops EVERY reference, a constraint's
