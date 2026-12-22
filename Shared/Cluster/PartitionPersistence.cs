@@ -447,7 +447,8 @@ internal sealed partial class PartitionPersistence
                             : (double?)null,
                         SimulationFrame = MySession.Static?.GameplayFrameCounter ?? -1,
                         // SE-2013: a journal catch-up holds the game thread, so the registry gives it a long stall
-                        // budget while it runs.
+                        // budget while it runs. SE-3016: resumed units waiting for their build do not count: their
+                        // frames go on, so a node that stops making frames with builds queued is hung.
                         RecoveryLoadsPending = VoxelJournalService.Instance?.PendingApplies ?? 0,
                         // T-0059: registry Active is set at registration; placement must wait for Serving.
                         Serving = ClusterRuntime.IsServing,
