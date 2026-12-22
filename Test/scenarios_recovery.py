@@ -60,7 +60,87 @@ def _wait_new_save(bench, unit: int) -> None:
     capture_units(bench, "node-1", [unit], RECOVERY_TIMEOUT)
 
 
-def _drain(bench, seconds: int, direct: bool = False) -> None:
+#: P1-REC-05b's drain deadline: long enough that a drain which ignored it would show well before.
+FORCE_AFTER = 30
+
+
+def _force_closed(bench, source: str, unit: int, epoch: int) -> float:
+    """A drain that cannot finish is forced at its deadline, and only then. The source drops every flip announcement,
+    so its ship never leaves; until the deadline it must go on simulating the ship. Returns the deadline.
+    """
+    forced = rf"Node control: {source} .*forced \(drain deadline passed\)"
+    taken = rf"final state of unit {unit} taken at epoch"
+    bench.cluster.node(source, "/unit-fault?announce=1000000", "POST")
+    asked = time.time()
+    bench.record(
+        "drain-remove",
+        bench.cluster.nodes_stop(
+            "remove", source, timeout=FORCE_AFTER, reason="P1-REC-05b"
+        ),
+    )
+    deadline = time.time() + FORCE_AFTER
+    seen, early = {}, []
+
+    def watch():
+        # The Gateway's line is read last: whatever the node did because of it was then seen after it.
+        final = bool(_lines(bench, source, taken))
+        left = bench.node_units(source).get(unit, {}).get("role") != "sim"
+        now = round(time.time() - asked, 1)
+        if _lines(bench, "gateway", forced):
+            seen.setdefault("forced", now)
+        elif final or left:
+            early.append(now)
+        if final:
+            seen.setdefault("final", now)
+        return early or len(seen) == 2
+
+    try:
+        wait_until(watch, FORCE_AFTER + 60, "the forced drain", interval=0.5)
+    finally:
+        flips = _lines(bench, source, rf"announcement \d+ of unit {unit} dropped")
+        bench.record(
+            "drain-forced", {"seen": seen, "early": early, "dropped": len(flips)}
+        )
+    bench.check(
+        "the drain was under way: the ship was granted away and could not flip",
+        bool(flips),
+    )
+    bench.check(
+        "the source simulated the ship until the drain was forced",
+        not early,
+        str(early),
+    )
+    bench.check(
+        "the drain was forced at its deadline, not before",
+        FORCE_AFTER <= seen.get("forced", 0) <= FORCE_AFTER + 15,
+        str(seen),
+    )
+    return deadline
+
+
+def _registry_closed(bench, source: str, unit: int, epoch: int) -> float:
+    """The Registry closes the node with no patience at all. Returns the deadline it set."""
+    asked = time.time()
+    closed = bench.cluster.post(
+        f"/registry/nodes/close?node={source}&epoch={epoch}&forceAfterSeconds=0",
+        timeout=120,
+    )
+    bench.record("drain-close", closed)
+    deadline = datetime.fromisoformat(
+        closed["ForceDrainAt"].replace("Z", "+00:00")
+    ).timestamp()
+    bench.check(
+        "the Registry set the requested deadline",
+        asked - 0.1 <= deadline <= time.time() + 0.1,
+        str({"asked": asked, "deadline": deadline}),
+    )
+    return deadline
+
+
+def _drain(bench, close) -> None:
+    """A Closed node with a seated player aboard its ship: the node saves the ship with its final state and ends, the
+    receiver loads exactly that save, and the player reconnects once. ``close`` closes the node.
+    """
     from rotation_aboard_scenario import setup, owner, row, session, node_at
 
     _, unit = setup(bench)
@@ -73,31 +153,7 @@ def _drain(bench, seconds: int, direct: bool = False) -> None:
     connected = session(bench)["connectedAt"]
     before = row(bench)
     stamp = unit_stamp(bench, unit)
-    path = (
-        f"/registry/nodes/close?node={source}&epoch={epoch}"
-        if direct
-        else f"/close-node?node={source}"
-    )
-    asked = time.time()
-    closed = bench.cluster.post(f"{path}&forceAfterSeconds={seconds}", timeout=120)
-    answered = time.time()
-    bench.record("drain-close", closed)
-    # ForceDrainAt bounds the outbox wait. A clean final save can finish earlier.
-    deadline = datetime.fromisoformat(
-        closed["ForceDrainAt"].replace("Z", "+00:00")
-    ).timestamp()
-    bench.check(
-        "the Registry set the requested outbox deadline",
-        asked + seconds - 0.1 <= deadline <= answered + seconds + 0.1,
-        str(
-            {
-                "asked": asked,
-                "answered": answered,
-                "deadline": deadline,
-                "seconds": seconds,
-            }
-        ),
-    )
+    deadline = close(bench, source, unit, epoch)
 
     def arrived():
         now = owner(bench, unit)
@@ -130,40 +186,37 @@ def _drain(bench, seconds: int, direct: bool = False) -> None:
         and not after.get("Dead"),
         str(after)[:400],
     )
-    # Forced drains close the ship with its pilot and the Gateway reconnects the client.
+    # A forced drain closes the ship with its pilot aboard, so the Gateway reconnects the client.
     # A graceful rotation must keep the original session (P1-REC-05a).
     saves = _lines(bench, source, rf"final state of unit {unit} saved ")
-    if direct or saves:
-        taken = _lines(
-            bench,
-            source,
-            rf"final state of unit {unit} taken at epoch {unit_epoch}, its grids closed",
-        )
-        saved_stamp = re.search(r"stamp (\d+)", saves[-1]) if saves else None
-        loaded = saved_stamp and _lines(
-            bench,
-            target,
-            rf"unit {unit} simulated here from the auto-save \(stamp {saved_stamp[1]},",
-        )
-        bench.check(
-            "the receiver loaded the drained ship's final save",
-            bool(taken and loaded),
-            str(saves),
-        )
-        disconnects = _lines(bench, "gateway", rf"Client {CLIENT_ID} disconnected")
-        reconnects = _lines(bench, "gateway", rf"Force reconnect client {CLIENT_ID}:")
-        bench.check(
-            "the pilot reconnected exactly once",
-            len(disconnects) == len(reconnects) == 1
-            and session(bench)["connectedAt"] != connected,
-            str(disconnects),
-        )
-    else:
-        bench.check(
-            "the ship flipped before forced recovery and the client kept its session",
-            session(bench)["connectedAt"] == connected
-            and not _lines(bench, "gateway", rf"Client {CLIENT_ID} disconnected"),
-        )
+    # Every flip a stuck drain gave back raised the ship's epoch, so the final state names the last one.
+    taken = _lines(
+        bench,
+        source,
+        rf"final state of unit {unit} taken at epoch \d+, its grids closed",
+    )
+    last_epoch = (
+        int(re.search(r"at epoch (\d+),", taken[-1])[1]) if taken else unit_epoch
+    )
+    saved_stamp = re.search(r"stamp (\d+)", saves[-1]) if saves else None
+    loaded = saved_stamp and _lines(
+        bench,
+        target,
+        rf"unit {unit} simulated here from the auto-save \(stamp {saved_stamp[1]},",
+    )
+    bench.check(
+        "the receiver loaded the drained ship's final save",
+        bool(taken and loaded) and last_epoch >= unit_epoch,
+        str([taken, saves]),
+    )
+    disconnects = _lines(bench, "gateway", rf"Client {CLIENT_ID} disconnected")
+    reconnects = _lines(bench, "gateway", rf"Force reconnect client {CLIENT_ID}:")
+    bench.check(
+        "the pilot reconnected exactly once",
+        len(disconnects) == len(reconnects) == 1
+        and session(bench)["connectedAt"] != connected,
+        str(disconnects),
+    )
     bench.check(
         "only the receiver simulates the ship",
         bench.entity_owner(bench.quiesce(), unit) == [(target, unit)],
@@ -171,10 +224,14 @@ def _drain(bench, seconds: int, direct: bool = False) -> None:
     gateway = bench.cluster.config.gateway_control
     status, body = _status(
         "POST",
-        f"http://{gateway}/registry/units/save?unit={unit}&node={source}&epoch={unit_epoch}&stamp={stamp}&wall=0&grids=1",
+        f"http://{gateway}/registry/units/save?unit={unit}&node={source}&epoch={last_epoch}&stamp={stamp}&wall=0&grids=1",
     )
     bench.record("drain-stale-save.txt", f"{status}\n{body}")
-    bench.check("a save from the drained epoch is refused with 409 (P1-SEC-05)", status == 409, f"HTTP {status}")
+    bench.check(
+        "a save from the drained epoch is refused with 409 (P1-SEC-05)",
+        status == 409,
+        f"HTTP {status}",
+    )
     capture_units(bench, target, [unit])
     bench.check(
         "the receiver saved the ship under its new epoch",
@@ -184,11 +241,11 @@ def _drain(bench, seconds: int, direct: bool = False) -> None:
         "the client is alive after recovery",
         bench.living_character(CLIENT_ID) is not None,
     )
-    bench.exercised(source=source, target=target, unit=unit, deadline=seconds)
+    bench.exercised(source=source, target=target, unit=unit)
 
 
 def p1_drain_01(bench) -> None:
-    _drain(bench, 0, direct=True)
+    _drain(bench, _registry_closed)
 
 
 def p1_rec_05a(bench) -> None:
@@ -202,7 +259,11 @@ p1_rec_05a.spare_nodes = 1
 
 
 def p1_rec_05b(bench) -> None:
-    _drain(bench, 2)
+    """An operator removes a node whose drain cannot finish; node control forces it at the drain deadline."""
+    _drain(bench, _force_closed)
+
+
+p1_rec_05b.node_control = True
 
 
 # P2-WAR-01 - a World Authority recovery that rewinds past a newer save on disk says so
@@ -743,7 +804,7 @@ def p1_strhash_01(bench) -> None:
 SCENARIOS_RECOVERY = {
     "P1-DRAIN-01": (p1_drain_01, "registry-driven drain", "3"),
     "P1-REC-05a": (p1_rec_05a, "graceful drain-and-rotate", "4"),
-    "P1-REC-05b": (p1_rec_05b, "short-deadline drain with a seated player", "4"),
+    "P1-REC-05b": (p1_rec_05b, "a stuck drain forced at its deadline, with a seated player", "4"),
     "P2-WAR-01": (
         p2_war_01,
         "WA recovery announces a rewind past a newer global save",

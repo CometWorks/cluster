@@ -11,9 +11,8 @@ dies (MyInventorySpawnComponent.SpawnBackpack), and the registry does not touch 
 * ``P2-CHR-CORPSE-KEPT`` - no handover: the player carries 7 gold ingots, dies and respawns on the same node. The
   corpse is there 8 s after the respawn, the gold is in the backpack at the body, and the registry orders neither
   body despawned and elects the living one.
-* ``P2-HND-SUICIDE-IN-FLIGHT-CORPSE`` - SE-2199 D2 on one host: the gold, then the player's own suicide 1.2 s after
-  the capture of its partition while the target's import is held about 5 s. The target applies the held suicide, the
-  client respawns there, and the checks above hold on the target.
+The death while the player's ship flips is ``diesflip``, ``diesrollback`` and ``diesinflight`` in
+character_units_scenario.py.
 
 No timers to shorten: the registry reports once a second, and 8 s covers several of its passes.
 """
@@ -21,11 +20,10 @@ No timers to shorten: the registry reports once a second, and 8 s covers several
 from __future__ import annotations
 
 import json
-import threading
 import time
 
-from scenarios_core import CLIENT_ID, _client_partition, _join, _lines, _partitions
-from scenarios_wa_ops import _owned_by, _poll, _require, _try
+from scenarios_core import CLIENT_ID, _client_partition, _join, _partitions
+from scenarios_wa_ops import _poll, _require, _try
 
 NODES = ("node-1", "node-2")
 #: Registry passes the corpse must survive: it reports once a second, and a despawn order closed the corpse within
@@ -164,20 +162,6 @@ def p2_chr_corpse_kept(bench) -> None:
     _require(bench, f"SETUP: {node} killed the client's character", killed.get("killed") is True, json.dumps(killed))
     _corpse_kept(bench, body, "same-node")
     bench.exercised(route=f"gold -> dies on {node} -> respawns on {node} -> corpse kept")
-
-
-def _suicide(api) -> float:
-    """The vanilla suicide (Backspace, then Yes), as a player does it: the request travels the client's own link."""
-    for _ in range(3):
-        api.set_input_state(keys=["Back"], mode="enqueue")
-        deadline = time.time() + 4
-        while time.time() < deadline:
-            boxes = [b for b in api.list_screens() if "MessageBox" in str(b.get("type"))]
-            if boxes:
-                api.control_click(text="Yes", screen=boxes[-1]["index"])
-                return time.monotonic()
-            time.sleep(0.2)
-    raise RuntimeError("no suicide confirmation")
 
 
 SCENARIOS_CORPSE = {
