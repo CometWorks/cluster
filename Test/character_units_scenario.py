@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import signal
 import time
@@ -1683,22 +1684,30 @@ def case_boardkill(run: Run, delay: float = 1.5, label: str = "boardkill") -> No
     carried = (marked(bench, here) or 0) + MARK[2]
     give_mark(bench, here)
     time.sleep(3)
-    for attempt in range(6):
-        place(run, here, y=3)
-        try:
-            wait_until(
-                lambda: run.api.find_nearby_blocks(
-                    block_type="Cockpit", max_distance=8, limit=1
-                ),
-                30,
-                "the client is back at the ship",
-            )
-            time.sleep(1)
-            run.cockpit = _enter_nearest_cockpit(bench, run.api)
-            break
-        except ClusterError:  # it can fly past the seat
-            if attempt == 5:
-                raise
+    # Beside the seat, then look and use: a walk to it can fly past.
+    seat = run.cockpit["worldPosition"]
+
+    def sit(offset: dict) -> bool:
+        place(run, here, **offset)
+        wait_until(
+            lambda: math.dist(_character(run.api)["position"], seat) < 5,
+            30,
+            "the client is back at the ship",
+        )
+        time.sleep(0.5)
+        run.api.character_look_at(*seat)
+        run.api.character_use()
+        return _poll(
+            lambda: (_character(run.api) or {}).get("state") == "sitting",
+            3,
+            interval=0.2,
+        )
+
+    seated = any(
+        sit(offset)
+        for offset in [{"y": 2}, {"x": 2}, {"z": 2}, {"x": -2}, {"z": -2}] * 3
+    )
+    run.check(f"{label}: the player sits", bool(seated))
     time.sleep(delay)
     killed = body_row(bench)
     run.check(
