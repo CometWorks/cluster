@@ -726,14 +726,34 @@ def delete_before_first_save(bench, case: Case, flip: bool) -> None:
         epoch = rows(bench)[unit]["Epoch"]
         query = urllib.parse.urlencode({"entityId": grid, "name": name})
         started = time.monotonic()
+        other = N1 if flip else N2
+        watched = []
+
+        def shown(name):
+            seen = node(bench, name, f"/shadow-test-state?grid={grid}")
+            return bool(seen["present"] and seen["ghost"])
 
         def delete():
             owned = any(
                 u["unit"] == unit and u["role"] == "sim"
                 for u in node(bench, on, "/units")
             )
-            answer = owned and node(bench, on, f"/grid-delete?{query}", "POST")
-            return answer if answer and answer.get("deleted") else None
+            if not owned:
+                return None
+            if not flip and not watched:
+                # SE-2997: node-2 shows the grid as a third node does, by a plain ghost.
+                try:
+                    node(
+                        bench,
+                        N2,
+                        f"/ghost-watch?source={N1}&grid={grid}&detail=full",
+                        "POST",
+                    )
+                except ClusterError:
+                    return None  # the grid is not built yet
+                watched.append(shown(N2))
+            answer = node(bench, on, f"/grid-delete?{query}", "POST")
+            return answer if answer.get("deleted") else None
 
         deleted = wait_until(
             delete, 60, f"{case.name}: {on} runs the unit and deletes its grid", 0.05
@@ -779,16 +799,39 @@ def delete_before_first_save(bench, case: Case, flip: bool) -> None:
                 case.record("load-after-end", str(error))
             case.check("a load of the ended unit is refused", refused)
             time.sleep(3)
-        # A ghost of the grid (drawn, not simulated, in no save) on the node that owned the unit is not counted.
+        # SE-2997: the other node shows a ghost of the grid: the owner before the flip keeps its grids as ghosts,
+        # node-2 watched it. The Registry names the ended unit's grids in the next heartbeats and the ghost goes.
+        ended = time.monotonic()
+        try:
+            wait_until(
+                lambda: not any(
+                    node(bench, n, f"/shadow-test-state?grid={grid}")["present"]
+                    for n in (N1, N2)
+                ),
+                15,
+                f"{case.name}: no node shows the deleted grid",
+                0.25,
+            )
+        except ClusterError:
+            pass
         seen = {n: node(bench, n, f"/shadow-test-state?grid={grid}") for n in (N1, N2)}
-        case.record(
-            "afterwards",
-            {n: {k: s.get(k) for k in ("present", "ghost")} for n, s in seen.items()},
-        )
+        numbers = {
+            "seconds": time.monotonic() - ended,
+            "ghostShownBefore": watched[0] if watched else None,
+            "after": {
+                n: {k: s.get(k) for k in ("present", "ghost")} for n, s in seen.items()
+            },
+        }
+        case.record("afterwards", numbers)
+        if not flip:
+            case.check(
+                f"{other} showed a ghost of the grid before the delete",
+                bool(watched and watched[0]),
+            )
         case.check(
-            "the deleted grid is simulated on no node afterwards",
-            not any(s["present"] and not s["ghost"] for s in seen.values()),
-            json.dumps({n: [s["present"], s.get("ghost")] for n, s in seen.items()}),
+            "no node simulates or shows the deleted grid within 15 s of its end",
+            not any(s["present"] for s in seen.values()),
+            json.dumps(numbers),
         )
     finally:
         bench.cluster.handover_config(

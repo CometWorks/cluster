@@ -3975,6 +3975,7 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
                             _registry.LeaseGuarantee(node.Node).TotalMilliseconds,
                         Units: units.Length == 0 ? null : units,
                         NearbyGrids: _nearbyGrids.GetValueOrDefault(node.Node) ?? [],
+                        GridsGone: _registry.GridsGone() is { Length: > 0 } gone ? gone : null,
                         RegistryMilliseconds: _registry.NowMs
                     )
                 );
@@ -7709,6 +7710,8 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         // SE-2850: decisions, grants and probes for the node's units; null when there are none.
         UnitMessage[]? Units = null,
         GridView[]? NearbyGrids = null,
+        // SE-2997: grids of units that ended lately with no grid left; null when there are none.
+        long[]? GridsGone = null,
         long RegistryMilliseconds = 0
     );
 

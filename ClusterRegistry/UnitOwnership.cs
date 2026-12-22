@@ -212,6 +212,13 @@ internal sealed partial class GatewayRegistry
                 todo.Add(() =>
                 {
                     AddLineage(end.Unit, regroupStamp, regroupWall, null, sourceStamps, true);
+                    // SE-2997: no merge, so the unit's grids are gone with it: the nodes that show them drop them.
+                    if (
+                        !sourceStamps.ContainsKey(end.Unit)
+                        && _unitPlaces.TryGetValue(end.Unit, out var last)
+                        && last.Place.ViewGrids is { Length: > 0 } grids
+                    )
+                        _gridsGone.Add((DateTime.UtcNow, grids));
                     EndUnit(row, $"ended by {node} ({regroup.Why ?? "regroup"})");
                     ended.Add(end.Unit);
                 });
@@ -377,6 +384,32 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>SE-2939: the unit's row and its auto-save go; the id remembers its next epoch (<see cref="NewUnitRow"/>).
     /// The caller persists.</summary>
+    /// <summary>SE-2997: the grids of the units that ended lately with their grids gone (no merge), under the lock.
+    /// Not persisted: after a Gateway restart a ghost of such a grid goes when its lease runs out.</summary>
+    private readonly List<(DateTime At, long[] Grids)> _gridsGone = [];
+
+    /// <summary>How long every node hears of an ended unit's grids: many heartbeats, so a slow one still gets it, and
+    /// short, so a grid restored under the same id is not dropped as a ghost for long.</summary>
+    internal static readonly TimeSpan GridsGoneFor = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// SE-2997: the grids of the units that ended in the last <see cref="GridsGoneFor"/> with no grid left (deleted,
+    /// ground down, stored, destroyed), for every node's heartbeat answer. A node that shows a ghost of one drops it:
+    /// the node that owned the unit before a flip, and any node whose players were near. Nothing else tells them:
+    /// the owner's ghost feed just stops answering for the grid.
+    /// </summary>
+    internal long[] GridsGone()
+    {
+        lock (_lock)
+        {
+            if (_gridsGone.Count == 0)
+                return [];
+            DateTime oldest = DateTime.UtcNow - GridsGoneFor;
+            _gridsGone.RemoveAll(x => x.At < oldest);
+            return [.. _gridsGone.SelectMany(x => x.Grids).Distinct()];
+        }
+    }
+
     private void EndUnit(UnitRow row, string why)
     {
         _state.UnitsEnded[row.Unit] = row.Next;

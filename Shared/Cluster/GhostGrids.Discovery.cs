@@ -61,6 +61,36 @@ internal static partial class GhostGrids
         });
     }
 
+    /// <summary>
+    /// Heartbeat thread (SE-2997): the Registry's grids of units that ended with no grid left. A plain ghost of one
+    /// goes now: the unit's owner before a flip keeps its grids as ghosts (<see cref="AdoptGhosts"/>) with no lease
+    /// running, and a discovered ghost would stay for <c>ghost.leaseSeconds</c>. A shadow or a simulated grid of that
+    /// id is left alone, and so is a ghost somebody else's unit now holds (the unit pass regrouped it meanwhile): the
+    /// next view brings that one back.
+    /// </summary>
+    internal static void DropGone(JsonElement grids)
+    {
+        if (grids.ValueKind != JsonValueKind.Array || grids.GetArrayLength() == 0)
+            return;
+        long[] gone = grids.EnumerateArray().Select(id => id.GetInt64()).ToArray();
+        Post(() =>
+        {
+            bool dropped = false;
+            foreach (long id in gone)
+            {
+                if (!Ghosts.TryGetValue(id, out Ghost ghost) || ghost.Unit != 0)
+                    continue;
+                Watched.TryRemove(id, out _);
+                Ghosts.Remove(id);
+                Drop(ghost.Entity);
+                dropped = true;
+                Log("ghost of grid " + id + " dropped: its unit ended");
+            }
+            if (dropped)
+                Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+        });
+    }
+
     private static bool CanDiscover(long grid) =>
         !Ghosts.ContainsKey(grid)
         && !UnitService.IsUnitGrid(grid)
