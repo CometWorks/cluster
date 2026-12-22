@@ -344,6 +344,38 @@ internal sealed partial class DirectGateway
     internal static bool BodySendWaits(bool connected, bool worldReady) => connected && !worldReady;
 
     /// <summary>
+    /// SE-3010: a unit stays on its node while a connected client aboard it is still loading the world (no CLIENT_READY
+    /// seen yet, <see cref="ClientSession.WorldReady"/>). The source can't hand such a client over, so the Gateway ended
+    /// its session when the unit flipped, and the client landed in the main menu. The wait ends once the session is
+    /// <paramref name="bound"/> old (<see cref="LoadingSilenceLimit"/>, by when a silent loading client is reaped
+    /// anyway), so a client that never finishes loading pins no unit.
+    /// </summary>
+    internal static bool LoadingHolds(
+        bool connected,
+        bool worldReady,
+        TimeSpan connectedFor,
+        TimeSpan bound
+    ) => BodySendWaits(connected, worldReady) && connectedFor < bound;
+
+    private bool ClientLoading(ulong client) =>
+        _clients.TryGetValue(client, out ClientSession? session)
+        && LoadingHolds(
+            session.Client != null,
+            session.WorldReady,
+            DateTimeOffset.UtcNow - session.ConnectedAt,
+            LoadingSilenceLimit
+        );
+
+    /// <summary>SE-3010: the voluntary placement moves that wait for a loading client aboard: a grant (to a nearer
+    /// player's node, a spread, a pin or a summons) and an unload. A retiring owner's unit still leaves it: the drain
+    /// has a deadline, and the node would close with the unit.</summary>
+    internal static bool LoadingKeeps(
+        UnitDecision decision,
+        bool ownerRetiring,
+        bool loadingAboard
+    ) => loadingAboard && !ownerRetiring && decision.Move is UnitMove.Grant or UnitMove.Unload;
+
+    /// <summary>
     /// SE-2943: moves the body alone of <paramref name="client"/> from <paramref name="source"/> to
     /// <paramref name="target"/> (node <c>/cluster/character-send</c>, then the follow's steps, <see cref="CarryBody"/>);
     /// the session follows. False when it is not started now: a follow under way, the pace, or the last try too recent.

@@ -385,6 +385,80 @@ internal static partial class SelfTest
             "one move per region pair and pass"
         );
 
+        // SE-3010: a carrier whose player is still loading the world stays; its confirmation runs on, so it moves on
+        // the first pass after the client is world-ready.
+        state = new RegionAffinityState();
+        HashSet<ulong> loadingClients = [Us];
+        var ship = new DirectGateway.UnitRegionGroup(4005, 4005, [Us], "eu-a");
+        DirectGateway.UnitRegionMove[] ChooseLoading(
+            DateTime at,
+            params DirectGateway.UnitRegionGroup[] groups
+        ) =>
+            DirectGateway.ChooseUnitRegionMoves(
+                groups,
+                inputs,
+                RegionOf,
+                carrier => owners.GetValueOrDefault(carrier, []),
+                NodesOf,
+                model,
+                state,
+                at,
+                loadingClients.Contains
+            );
+        for (int s = 0; s <= 300; s += 30)
+            UnitControlAssert(
+                ChooseLoading(t0.AddSeconds(s), ship).Length == 0,
+                $"no region move of a carrier whose player is loading ({s} s)"
+            );
+        loadingClients.Clear();
+        UnitControlAssert(
+            ChooseLoading(t0.AddSeconds(301), ship)
+                is [{ To: "us", Target: "us-a", ConfirmedSeconds: > 300 }],
+            "the carrier moves on the first pass after its player is world-ready"
+        );
+        // One loading player of two aboard holds the carrier; the waiting group takes no node or region pair from
+        // another group's move.
+        state = new RegionAffinityState();
+        loadingClients.Add(Us2);
+        var crew = new DirectGateway.UnitRegionGroup(4006, 4006, [Us, Us2], "eu-a");
+        var other = new DirectGateway.UnitRegionGroup(4007, 4007, [Us], "eu-b");
+        ChooseLoading(t0, crew, other);
+        UnitControlAssert(
+            ChooseLoading(t0.AddSeconds(121), crew, other) is [{ Group.Carrier: 4007 }],
+            "a carrier with one loading player of two stays, and blocks no other group's move"
+        );
+        // The bound: the wait ends once the session is as old as the loading silence limit.
+        TimeSpan bound = DirectGateway.LoadingSilenceLimit;
+        UnitControlAssert(
+            DirectGateway.LoadingHolds(true, false, TimeSpan.Zero, bound)
+                && DirectGateway.LoadingHolds(true, false, bound - TimeSpan.FromSeconds(1), bound)
+                && !DirectGateway.LoadingHolds(true, false, bound, bound)
+                && !DirectGateway.LoadingHolds(true, true, TimeSpan.Zero, bound)
+                && !DirectGateway.LoadingHolds(false, false, TimeSpan.Zero, bound),
+            "a client holds its unit while connected and loading, for the loading silence limit at most"
+        );
+        // Placement: a grant or an unload waits for a loading client aboard, but not on a retiring node.
+        var grant = new DirectGateway.UnitDecision(DirectGateway.UnitMove.Grant, "us-a");
+        var unload = new DirectGateway.UnitDecision(DirectGateway.UnitMove.Unload);
+        UnitControlAssert(
+            DirectGateway.LoadingKeeps(grant, false, true)
+                && DirectGateway.LoadingKeeps(unload, false, true)
+                && !DirectGateway.LoadingKeeps(grant, true, true)
+                && !DirectGateway.LoadingKeeps(unload, true, true)
+                && !DirectGateway.LoadingKeeps(grant, false, false)
+                && !DirectGateway.LoadingKeeps(
+                    new DirectGateway.UnitDecision(DirectGateway.UnitMove.Keep),
+                    false,
+                    true
+                )
+                && !DirectGateway.LoadingKeeps(
+                    new DirectGateway.UnitDecision(DirectGateway.UnitMove.Withdraw, "us-a"),
+                    false,
+                    true
+                ),
+            "placement keeps a unit for a loading client aboard, except on a retiring node"
+        );
+
         // The groups: a dead player, a body on its way and a carrier in a flip take no part.
         var rows = new Dictionary<ulong, CharacterUnitRow>
         {

@@ -615,6 +615,11 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   usual and a pin wins. The hold ends `unit.joinHoldSeconds` after the body's last report. Two players stood on a
   station when their node was killed (SE-2947); placement unloaded the station while their clients reconnected, and
   they joined dead. Self-test `units-held-aboard`.
+- A unit with a connected client aboard who is still loading the world stays on its node (SE-3010): no grant (a
+  nearer player, spread, a pin, a summons, a rest pair) and no unload. The Gateway sees the end of loading as the
+  client's CLIENT_READY. The source can't hand a loading client over, so a flip ended its session and the client
+  landed in the main menu. The wait ends once the session is `CLUSTER_CLIENT_LOADING_SILENCE_SECONDS` (600) old. A
+  retiring node's unit still leaves it, since the drain has a deadline; a client loading aboard is then reconnected.
 - A unit whose place carries a `blockedBy` (SE-2945: a plugin's offline blocker, like a running shipyard job) stays
   loaded, since the job stops while nothing simulates the unit: no unload for idleness, and no spread or region move,
   which would only interrupt it. The blocker does not tie the unit to a node. A nearby player pulls it to their node
@@ -950,6 +955,9 @@ goes to the serving, non-retiring node of that region with the fewest units: a c
 send. The pass moves at most one group per region pair, and never one on a retiring or held node, in a flip,
 unloading or offline. Bots don't count. It pauses during a link loss, a missing node report, a rotation, a scale-in
 drain and the network window, and while automatic moves are suspended. Otherwise unit spread stays inside a region.
+
+A group waits while one of its players is still loading the world (SE-3010, see "Placement"). Its 120 s keep running,
+so it moves on the first pass after the last of them is world-ready, or once the loading bound has passed.
 
 `GET /admin/v1/regions` reads the unit loop: `crossRegionPlayers` and `crossRegionPairs` count the
 connected players whose body (or carrier) is on a node of another region than their relay's, from the character rows,

@@ -15,13 +15,18 @@ namespace ClusterRegistry;
 ///   regions in the last <c>RegionMinDwellSeconds</c> (600 s);
 /// - to the node of that region with the fewest units that is serving, not retiring and not engaged in another region
 ///   move of this pass; one move per region pair and pass; a carrier by a grant (the players aboard follow the flip), a
-///   body alone by a send (DirectGateway.UnitControl.cs).
+///   body alone by a send (DirectGateway.UnitControl.cs);
+/// - SE-3010: a group waits while one of its players is still loading the world (<see cref="LoadingHolds"/>). Its
+///   confirmation runs on, so it moves on the first pass after the last one is world-ready.
 ///
 /// Inside a region, units spread by placement's own rules, which never cross a region.
 /// </summary>
 internal sealed partial class DirectGateway
 {
     private readonly RegionAffinityState _unitRegionState = new();
+
+    /// <summary>SE-3010: the clients a region move is waiting for, each logged once.</summary>
+    private readonly HashSet<ulong> _regionLoadingNoted = [];
 
     /// <summary>A region move candidate: a carrier unit with its players aboard, or a body alone (Carrier 0).</summary>
     internal sealed record UnitRegionGroup(ulong Key, long Carrier, ulong[] Clients, string Node);
@@ -100,8 +105,19 @@ internal sealed partial class DirectGateway
             region => byRegion.GetValueOrDefault(region) ?? [],
             model,
             _unitRegionState,
-            now
+            now,
+            client =>
+            {
+                if (!ClientLoading(client))
+                    return false;
+                if (_regionLoadingNoted.Add(client))
+                    Console.WriteLine(
+                        $"Region move: waits for client {client} to finish loading the world"
+                    );
+                return true;
+            }
         );
+        _regionLoadingNoted.RemoveWhere(client => !ClientLoading(client));
         foreach (UnitRegionMove move in moves)
         {
             string wants = string.Join(
@@ -200,7 +216,8 @@ internal sealed partial class DirectGateway
     /// <summary>
     /// The region tier's decision for one pass, without side effects but on <paramref name="state"/>'s memory of
     /// preferences (updated here) and moves (the caller records the moves it makes). <paramref name="owners"/> gives a
-    /// carrier's builders as (client, PCU); <paramref name="nodesOf"/> a region's candidate nodes, best first.
+    /// carrier's builders as (client, PCU); <paramref name="nodesOf"/> a region's candidate nodes, best first;
+    /// <paramref name="loading"/> whether a client holds its group because it is still loading the world (SE-3010).
     /// </summary>
     internal static UnitRegionMove[] ChooseUnitRegionMoves(
         UnitRegionGroup[] groups,
@@ -210,7 +227,8 @@ internal sealed partial class DirectGateway
         Func<string, IReadOnlyList<string>> nodesOf,
         CostModel model,
         RegionAffinityState state,
-        DateTime now
+        DateTime now,
+        Func<ulong, bool>? loading = null
     )
     {
         List<UnitRegionMove> moves = [];
@@ -275,6 +293,9 @@ internal sealed partial class DirectGateway
                     && (now - at).TotalSeconds < model.RegionMinDwellSeconds
                 )
             )
+                continue;
+            // SE-3010: asked last, so only a move that is due waits and gets logged. Every client is asked.
+            if (loading != null && group.Clients.Count(loading) != 0)
                 continue;
             if (engaged.Contains(group.Node) || pairs.Contains((current, preferred)))
                 continue;
