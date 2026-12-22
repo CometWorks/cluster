@@ -683,7 +683,10 @@ internal static partial class GhostGrids
         if (StoppedUnits.ContainsKey(unit))
             DropStopped(unit, "another node owns it");
         DropParked(unit, "the Registry took it offline or another node owns it");
-        if (live)
+        // SE-2965: a root grid counted in another unit was merged into it and stays. A reconcile queued before the
+        // merge runs after it and finds no state of the ended unit, and a node that owned the unit before a flip
+        // keeps its ghost state when the grid comes back inside the other unit.
+        if (live && UnitNodeState.ClosesGrids(role, unit, UnitService.UnitOf(unit)))
         {
             Log("unit " + unit + " is owned elsewhere: its grids here close");
             CloseWithPilots(UnitGrids(unit));
@@ -1306,6 +1309,9 @@ internal static class UnitFaults
     /// <summary>SE-2942: a resume waits this long before it builds the unit's grids: the test kills or flips the node
     /// during the load.</summary>
     internal static int ResumeHoldMs;
+
+    /// <summary>SE-2965: a reconcile reaches the game thread this much later: the test merges the unit meanwhile.</summary>
+    internal static int ReconcileDelayMs;
 
     /// <summary>Benches (SE-2854): one way delay of the node link for the flip, shadow and hit messages, slept before
     /// the request and again before its answer is read.</summary>
