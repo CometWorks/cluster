@@ -1684,6 +1684,14 @@ def case_boardkill(run: Run, delay: float = 1.5, label: str = "boardkill") -> No
     give_mark(bench, here)
     time.sleep(3)
     place(run, here, y=3)
+    wait_until(
+        lambda: run.api.find_nearby_blocks(
+            block_type="Cockpit", max_distance=8, limit=1
+        ),
+        30,
+        "the client is back at the ship",
+    )
+    time.sleep(1)
     run.cockpit = _enter_nearest_cockpit(bench, run.api)
     time.sleep(delay)
     killed = body_row(bench)
