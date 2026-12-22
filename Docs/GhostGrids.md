@@ -493,10 +493,13 @@ The medical rooms and survival kits of units are listed through the Registry (SE
   the same node until the same time. A body alone beside the unit hops after it only when no unit of its own node is
   within `character.hopMeters`; a neighbor left behind kept such a body on the old node, a few meters from the
   respawned player, and neither saw the other. Only direct neighbors of the summoned unit come, the nearest
-  16 at most, and the Gateway's log names them and counts the rest. A neighbor stays where it is when a living body
-  is aboard (its player would change nodes for someone else's respawn), when it is fast, when a grant, an unload or
-  a probe of it is under way, when it is pinned, or when it is summoned to another node. A body alone near such a
-  neighbor stays with it. A remote use or pull summons its one unit only.
+  16 at most, and the Gateway's log names them and counts the rest. A neighbor with players aboard comes too: a
+  player standing on it is as invisible to the respawned one as a body alone, and the players aboard ride the unit as
+  in any other move (see "Players aboard"); while a client aboard still loads the world, placement holds that grant
+  (SE-3010). A neighbor stays where it is when it is fast (a ship in flight), when a grant, an unload or a probe of
+  it is under way, when it is pinned, or when it is summoned to another node. A remote use or pull summons its one
+  unit only. After `unit.summonSeconds` the neighbor stays on its new node: its players are there, and placement
+  keeps a unit with the nearest player's node.
 - A pending respawn ends with the respawn screen shown again and a chat line, so the player can pick another point,
   when the unit hasn't come for `respawns.unitWaitSeconds`, or when the World Authority has refused it ("Respawn point
   is unavailable", "is not working", "has no oxygen", "access denied") for `respawns.refusalGraceSeconds`. A manual

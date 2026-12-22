@@ -977,10 +977,12 @@ internal sealed partial class DirectGateway
     /// <c>character.hopMeters</c> (<see cref="GatewayRegistry.CharacterHopsDue"/>); a neighbor left behind kept such
     /// a body on the old node, a few meters from the respawned player and invisible to it. The gap is between the
     /// units' places, the bounding spheres the hop rule measures against.
-    /// Left where they are: a unit with a living body aboard (its player would change nodes for someone else's
-    /// respawn), a fast one, one with a grant, an unload or a probe under way, a pinned one and one summoned to
-    /// another node. Only direct neighbors of the summoned unit come, never theirs, and at most
-    /// <see cref="RespawnNeighborMax"/>.
+    /// A neighbor with players aboard comes too and its players ride it, as in any other move of a unit: a player
+    /// standing on the neighbor is as invisible to the respawned one as a body alone. Placement holds the grant while
+    /// a client aboard still loads the world (<see cref="LoadingKeeps"/>).
+    /// Left where they are: a fast unit (a ship in flight), one with a grant, an unload or a probe under way, a
+    /// pinned one and one summoned to another node. Only direct neighbors of the summoned unit come, never theirs,
+    /// and at most <see cref="RespawnNeighborMax"/>.
     /// </summary>
     private void SummonRespawnNeighbors(long unit, string node, DateTime until)
     {
@@ -994,20 +996,12 @@ internal sealed partial class DirectGateway
         if (at == null)
             return;
         DateTime now = DateTime.UtcNow;
-        HashSet<long> carriers =
-        [
-            .. registry
-                .CharacterUnits()
-                .Values.Where(body => body is { Carrier: not 0, Dead: false })
-                .Select(body => body.Carrier),
-        ];
         (long[] taken, int dropped) = RespawnNeighbors(
             at,
             rows.Where(row =>
                     row.Unit != unit
                     && row is { Offline: false, Grant: null, Unload: 0, Probing: false }
                     && row.Owner.Node != node
-                    && !carriers.Contains(row.Unit)
                     && !_unitPins.ContainsKey(row.Unit)
                     && LobbyPinOf(row.Unit) == null
                     && !(
@@ -1017,7 +1011,7 @@ internal sealed partial class DirectGateway
                     )
                 )
                 .Select(row => (row.Unit, Place: registry.UnitPlaceOf(row.Unit)))
-                .Where(x => x.Place is { Aboard: false, Fast: false })
+                .Where(x => x.Place is { Fast: false })
                 .Select(x => (x.Unit, x.Place!)),
             meters,
             RespawnNeighborMax

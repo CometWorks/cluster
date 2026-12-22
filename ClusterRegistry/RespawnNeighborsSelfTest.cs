@@ -60,7 +60,8 @@ internal static partial class SelfTest
             pinned = 9905,
             fast = 9906;
         const ulong hoverer = 991,
-            pilot = 992;
+            pilot = 992,
+            flyer = 993;
         // All on "one". The yard's sphere is 8 m from the station's, the manned ship's 10 m, the far one's 400 m.
         var places = new Dictionary<long, UnitPlace>
         {
@@ -69,7 +70,7 @@ internal static partial class SelfTest
             [far] = At(500),
             [manned] = At(0, 10) with { Y = 70 },
             [pinned] = At(0, 10) with { Y = -70 },
-            [fast] = At(0, 10, fast: true) with { Z = 70 },
+            [fast] = At(0, 10, aboard: true, fast: true) with { Z = 70 },
         };
         foreach (long unit in places.Keys)
             registry.CreateUnit(unit, "one");
@@ -79,7 +80,8 @@ internal static partial class SelfTest
                 if (registry.UnitOwner(unit) is { Offline: false, Epoch: var epoch })
                     bed.Beat("one", new UnitReport(unit, UnitReport.Sim, epoch, Place: place));
             bed.Pass(TimeSpan.FromSeconds(1));
-            // The hoverer floats between the station and the yard; the pilot stands on the manned ship.
+            // The hoverer floats between the station and the yard; the pilot stands on the manned ship and the flyer
+            // sits in the fast one.
             registry.ReportCharacters(
                 "one",
                 bed.Nodes["one"].Epoch,
@@ -111,6 +113,21 @@ internal static partial class SelfTest
                         0,
                         70,
                         0,
+                        0,
+                        false
+                    ),
+                    new CharacterUnitReport(
+                        flyer,
+                        3,
+                        5993,
+                        fast,
+                        true,
+                        false,
+                        false,
+                        bed.NowMs,
+                        0,
+                        0,
+                        70,
                         0,
                         false
                     ),
@@ -185,13 +202,16 @@ internal static partial class SelfTest
         Summon();
         Check(GrantOf(yard) == "two", "the yard 8 m from the station is granted with it:\n" + log);
         Check(GrantOf(far) == null, "the unit 400 m away stays:\n" + log);
-        Check(GrantOf(manned) == null, "the neighbor with a living body aboard stays:\n" + log);
+        Check(
+            GrantOf(manned) == "two",
+            "the neighbor with a living body standing on it is granted too:\n" + log
+        );
         Check(GrantOf(pinned) == null, "the pinned neighbor stays:\n" + log);
-        Check(GrantOf(fast) == null, "the fast neighbor stays:\n" + log);
+        Check(GrantOf(fast) == null, "the fast neighbor with its pilot aboard stays:\n" + log);
         Check(
             log.ToString()
                 .Contains(
-                    $"unit {station}'s respawn summons takes its neighbors within 50 m to two: {yard}\n"
+                    $"unit {station}'s respawn summons takes its neighbors within 50 m to two: {yard},{manned}\n"
                 ),
             "the Gateway's log names the neighbors taken:\n" + log
         );
