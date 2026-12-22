@@ -15,7 +15,8 @@ change no owner. The Registry's actions and the node's guards on its messages ca
 [SE-2852](https://tasks.cometworks.se/tasks/SE-2852). The model found that the plan's recovery rule allows two owners and that a node loss right after
 a flip can roll the group back past it. The design decisions that close these gaps are under
 [Findings](#findings). Ghost visuals, hit relay, safe zones, voxels, characters and placement are
-out of scope; they do not change who owns a unit.
+out of scope; they do not change who owns a unit. Programmable block messages sent to a unit during
+a flip have a module of their own, [FlipMail](#flipmail).
 
 ## Sources
 
@@ -125,7 +126,7 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `OnAnnounce` | `GhostGrids.OnAnnounce` (`POST /cluster/ghost-announce`), guarded by `UnitNodeState.MayAck` |
 | `OnAck` | The announcement's answer, kept only for its own attempt (`FlipState.Acked`) |
 | `AtT` | `TickFlips` at T: `StopUnit` with the ack (`UnitNodeState.Stop`), else the next attempt |
-| Plugin callbacks at `AtT`, `OnEnd`, `OnStarted` and recovery | `StopUnitNow` captures `PluginHandoverService.Leaving` once after Stop. `SendEnd` and the stopped save carry the same hints. `StartFromShadow` delivers `Arrived` after promotion or rebuild. `DropStopped` calls `Left`, while `Resume` calls `Stayed` for the returning source. The callbacks have no separate ownership transitions. |
+| Plugin callbacks at `AtT`, `OnEnd`, `OnStarted` and recovery | `StopUnitNow` captures `PluginHandoverService.Leaving` once after Stop. `SendEnd` and the stopped save carry the same hints. `StartFromShadow` delivers `Arrived` after promotion or rebuild. `DropStopped` calls `Left`, while `Resume` calls `Stayed` for the returning source. The callbacks have no separate ownership transitions. `IgcDeliveryService.UnitStopped`, `UnitReleased` and `UnitArriving` are called at the same points; [FlipMail](#flipmail) models them. |
 | `Abandon` | `TickFlips` after `flip.attempts` announcements: `UnitNodeState.Abandon` |
 | `end` message | `SendEnd`: the final state on the shadow stream with the end marker, repeated until the target answers |
 | `OnEnd` | `GhostGrids.ApplyShadow` with the end marker: `UnitNodeState.OnEnd`, then `StartFromShadow`. The target keeps the resting pose during physics activation (`KeepAsleep`). `Test/unit_rest_pair_scenario.py` checks the effect of gravity outside the model. |
@@ -439,3 +440,70 @@ so the other runs explore the states they did before.
    `Test/unit_final_scenario.py`. A node that owned the ship's unit before a flip keeps a ghost state of it, so the
    same close waits for the ship when it comes back inside the station's unit. Rule: a node that doesn't own a unit
    closes the unit's root grid only while it counts that grid in the unit or in none (`ReconcileGuard`).
+
+## FlipMail
+
+`FlipMail.tla` checks what happens to programmable block messages (IGC) sent to a unit while it flips
+([SE-2963](https://tasks.cometworks.se/tasks/SE-2963)). `GhostFlip.tla` decides who simulates the unit; this
+module takes one flip from node A to node B, or its give-back to A, as given and follows the messages. One
+addressed block, and one sending block that sends `N` messages in order from A, from B or from a third node.
+
+Between the stop at T and the start on B no node runs the block's script. A holds what arrives for the block in
+that window. When B has started the unit, A sends what it held to B and then its word that this was all. B keeps
+the messages sent to the block since its start behind that word, so the script reads A's first. After a give-back
+A delivers what it held to the block itself, once the script is made again.
+
+A link between two nodes is a sequence, because a node's outbox posts one request per target at a time and the
+receiver takes each operation id once, in the order of its stream. The model has no link loss and no node loss. A
+post that fails loses its deliveries and the sender's journal says so, with or without a flip. A held message is in
+memory only and is lost with the node, as a message in a listener's queue is.
+
+### Code
+
+| Model | Code |
+| --- | --- |
+| `phase`, `Stop`, `StartB`, `GiveBack` | `GhostGrids.StopUnitNow`, `StartFromShadow` and `Resume` from the stopped copy; `GhostFlip.tla` has them in full |
+| `holdA` | `IgcDeliveryService.Hold.Queue` on the node that stopped the unit. Filled by `UnitStopped` (messages the script had not read), `HoldEnqueue` (the game's own dispatch to a listener of the stopped copy, from `MyMessageListenerPatch`), `HoldLocal` and `Route` |
+| `LiveOnA`, `ready`, `Instantiate` | `IgcDeliveryService.Ready`: the block is simulated here and `MyProgrammableBlock.m_needsInstantiation` is clear |
+| `released`, `Release` | `GhostGrids.TickFlips` calls `IgcDeliveryService.UnitReleased` once the end marker's answer says the target started the unit. It sends on what waits (`PumpHolds`) and then the word, a delivery tagged `ReleasedTag` on the same outbox |
+| `PumpA` | `PumpHolds` on the old owner: for 30 s (`ForwardWindowMilliseconds`) a delivery that still arrives follows the unit |
+| `GiveBack`, `PumpBack` | `Resume` calls `UnitReleased` with no target; `PumpHolds` delivers here when the block is `Ready` |
+| `awaitB`, `freshB`, `queueB` | `Hold.Awaiting`, `Hold.Fresh` and `Hold.Queue` on the new owner, set up by `UnitArriving` from `StartFromShadow` |
+| `Waits`, `RecvB`, `RecvAB`, `PumpB` | `IgcDeliveryService.Waits`, `Route` and `PumpHolds` on the new owner; `Route` clears `Awaiting` on the word |
+| `Gate = FALSE` | The new owner without `Awaiting`: it delivers a new message as soon as the script is made |
+| `dir`, `SwitchDir` | The sender node's endpoint directory (`IgcEndpointRegistryService`). The stopped owner keeps reporting the block until the target has started the unit (`GhostGrids.OwnedElsewhere`) |
+| `toA`, `toB`, `ab` | `IgcDeliveryService.Outbox` per target node, `SendQueued` and `Deliver` |
+
+A word that never arrives (an old owner on a build without it) is not modeled: `Awaiting` is a deadline
+(`AwaitReleaseMilliseconds`), after which the new owner delivers what waits.
+
+### Properties
+
+| Id | Property | Meaning |
+| --- | --- | --- |
+| M1 | `Once` | The script receives no message twice |
+| M2 | `InOrder` | The script receives a sender's messages in the order they were sent |
+| M3 | `NoLoss` | Once nothing is on its way or waits on a node, the script has received every message |
+| M4 | `Delivered` | Every message reaches the script, whether the target starts the unit or the flip is given back |
+
+### Runs
+
+`N` = 4 and the sender on any of the three nodes in every run. On a Linux test host on 2026-12-22 with 4 workers
+and a 4 GB heap.
+
+| Configuration | Constants | Expectation | States (generated, distinct) | Time |
+| --- | --- | --- | --- | --- |
+| `MailValidated` | `Gate`, no `LateArrival` | M1 to M4 hold | 4,683, 1,944 | 1 s |
+| `MailNoGate` | `Gate = FALSE` | M2 violated | 1,660, 877 | 1 s |
+| `MailLateArrival` | `Gate`, `LateArrival` | M2 violated | 5,420, 2,366 | 1 s |
+
+### Findings
+
+1. **A new message overtakes the held ones (M2, `MailNoGate`).** Holding on the old owner alone is not enough. A
+   block on the target node sends message 2 right after the target started the unit, and the target delivers it
+   while message 1 is still on its way from the old owner. Rule: the new owner keeps new messages for the unit's
+   blocks behind the old owner's word that it has sent all it held (`Gate`).
+2. **A message on its way to the old owner when it lets go (M2, `MailLateArrival`,
+   [SE-2972](https://tasks.cometworks.se/tasks/SE-2972)).** The message reaches the old owner after its word has
+   left. It is still sent on, but the new owner may have delivered a later message of the same sender by then.
+   Nothing is lost or doubled. Open; `LateArrival = FALSE` in `MailValidated` assumes this does not happen.

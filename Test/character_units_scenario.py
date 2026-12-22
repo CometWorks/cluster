@@ -21,6 +21,12 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
             no registered owner"). Neither node runs the partition era's remote execution or preview switch
             (SE-2946 gap 8): the summons is the only way
   respawnoffline  the same with the station's unit offline (unloaded) when the client picks its room
+  diesflip      run alone. The pilot dies and its ship flips within the 5 s before the game tells the client it is dead (SE-2250)
+  diesrollback  run alone. The same, but the target never gets the end marker: the ship freezes at T and resumes on the source
+  diesinflight  run alone. The player stands aboard and kills itself (Backspace, Yes) after T, its body already sent with
+                the ship and the target not started yet (SE-2199 D2); what it carried is there once.
+                Fails on SE-2966. In all three the client gets one medical screen within 30 s, never
+                reconnects, and respawns in a body that takes its input
 
 Prints a line per check and PASS or FAIL; the Registry's character rows go to the evidence folder at each step.
 """
@@ -47,6 +53,7 @@ from scenarios_core import (
     _nodes,
     _wait_line,
 )
+from scenarios_corpse import GOLD, _carry_gold, _gold
 from scenarios_wa import _session as _session_of
 from scenarios_wa_ops import _medical_click, _poll, _points, _try
 
@@ -66,6 +73,15 @@ CASES = [
     "hop",
     "nodekillaboard",
     "nodeloss",
+]
+#: Cases that end away from the ship or lose a node, so each needs a cluster of its own.
+ALONE = [
+    "failedfollow",
+    "lostpilot",
+    "pilotkill",
+    "diesflip",
+    "diesrollback",
+    "diesinflight",
 ]
 CONFIG = {
     "shadow.intervalMs": "500",
@@ -927,6 +943,219 @@ def case_respawnoffline(run: Run) -> None:
     case_respawn(run, offline=True)
 
 
+def medical_screens(bench) -> int:
+    screens = _try(bench.apis[CLIENT_ID].list_screens)
+    return (
+        sum(s.get("type") == "MyGuiScreenMedicals" for s in screens)
+        if isinstance(screens, list)
+        else 0
+    )
+
+
+def fault(bench, node: str, **values) -> None:
+    query = "&".join(f"{key}={value}" for key, value in values.items())
+    bench.cluster.node(node, f"/unit-fault?{query}", "POST")
+
+
+def commit_suicide(api) -> None:
+    """Backspace, then Yes, as a player does it: the request travels the client's own link."""
+    for _ in range(3):
+        api.set_input_state(keys=["Back"], mode="enqueue")
+        box = _poll(
+            lambda: next(
+                (b for b in api.list_screens() if "MessageBox" in str(b.get("type"))),
+                None,
+            ),
+            4,
+            interval=0.2,
+        )
+        if box:
+            api.control_click(text="Yes", screen=box["index"])
+            return
+    raise ClusterError("no suicide confirmation")
+
+
+def gold_around(bench, at: list) -> dict:
+    """The gold on the client's living body and in the backpacks around the place, over both nodes."""
+    body = (bench.living_character(CLIENT_ID) or {}).get("entityId")
+    found = {}
+    for name in (N1, N2):
+        if body and (carried := _gold(bench, name, body)):
+            found[str(body)] = carried
+        near = "/bag-test-near?x={}&y={}&z={}&radius=50".format(*at)
+        for bag in bench.cluster.node(name, near)["bags"]:
+            for item in bag.get("items") or []:
+                if item.get("subtype") == "Gold":
+                    found[f"{bag['entityId']} on {name}"] = item["amount"]
+    return found
+
+
+def input_reaches_body(bench) -> list:
+    """The client holds W, S, A, D in turn; the keys whose input the server applied to the client's body."""
+    applied = []
+    for key in "WSAD":
+        bench.apis[CLIENT_ID].set_input_state(keys=[key], mode="override")
+        time.sleep(0.8)
+        body = body_row(bench)
+        rows = (_try(bench.cluster.node, body.get("Node"), "/characters") or {}).get(
+            "characters"
+        ) or []
+        bench.apis[CLIENT_ID].clear_input_state()
+        if any(
+            r.get("entityId") == body.get("Character") and any(r["moveIndicator"] or [])
+            for r in rows
+        ):
+            applied.append(key)
+        time.sleep(0.3)
+    return applied
+
+
+def die_in_flip(run: Run, label: str, commits: bool = True, sent: bool = False) -> None:
+    """The player aboard its ship dies around T of the ship's flip. The flip is held before T (no announcement) or, for
+    a body already sent, after T (no end marker), so that the death lands on the side the case names.
+    """
+    bench, api = run.bench, run.api
+    run.cockpit = _enter_nearest_cockpit(bench, api)
+    run.grid = run.cockpit["gridId"]
+    source = node_of(bench)
+    target = N1 if source == N2 else N2
+    if sent:
+        # Backspace does nothing in a cockpit: this player stands beside its seat, aboard all the same.
+        run.api.character_use()
+        time.sleep(2)
+        _carry_gold(bench, source, bench.living_character(CLIENT_ID)["entityId"])
+        place = _character(api)["position"]
+    make_unit(bench, run.grid, source)
+    aboard = _poll(
+        lambda: (r := body_row(bench)).get("Carrier") == run.grid
+        and r.get("Node") == source
+        and not r.get("Transit")
+        and r,
+        30,
+    )
+    if not run.check(f"{label}: setup: the player is aboard on {source}", aboard):
+        return
+    before = connected_at(bench)
+    stop_line = rf"unit {run.grid} stopped at T for {target} "
+    stops = len(_lines(bench, source, stop_line))
+    starts = len(_lines(bench, target, rf"unit {run.grid} started"))
+    # Attempts to spare: the announcements dropped while the shadow syncs must not use the grant up.
+    bench.cluster.handover_config({"flip.attempts": "1000", "flip.queryMs": "3000"})
+    drop_end = 1000000 if sent or not commits else 0
+    fault(bench, source, announce=0 if sent else 1000000, end=drop_end)
+    stopped = lambda: len(_lines(bench, source, stop_line)) > stops  # noqa: E731
+    try:
+        bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node={target}")
+        if sent:
+            # Frozen until the end marker goes out: no query may resolve the flip meanwhile.
+            bench.cluster.handover_config({"flip.queryMs": "60000"})
+            wait_until(stopped, 60, f"{label}: the ship stops at T", interval=0.1)
+            died = time.monotonic()
+            commit_suicide(api)
+            time.sleep(1)
+            run.check(
+                f"{label}: the ship was still in flight after the suicide",
+                not len(_lines(bench, target, rf"unit {run.grid} started")) > starts,
+            )
+            fault(bench, source, end=0)
+        else:
+            wait_until(
+                lambda: bench.node_units(target).get(run.grid, {}).get("role")
+                == "shadow",
+                60,
+                f"{label}: {target} shadows the ship",
+            )
+            time.sleep(1.5)  # the stream's first acknowledged state
+            died = time.monotonic()
+            killed = bench.cluster.node(
+                source, f"/respawn-test-kill?userId={CLIENT_ID}", "POST"
+            )
+            fault(bench, source, announce=0)
+            _poll(stopped, 10, interval=0.1)
+            took = time.monotonic() - died
+            run.check(
+                f"{label}: the ship reached T inside the dead body's 5 s countdown",
+                killed.get("killed") is True and stopped() and took < 5,
+                f"{took:.1f} s, {json.dumps(killed)}",
+            )
+        shown = _poll(
+            lambda: medical_screens(bench) > 0,
+            max(1.0, 30 - (time.monotonic() - died)),
+            interval=0.2,
+        )
+        took = time.monotonic() - died
+        run.check(
+            f"{label}: the medical screen opened within 30 s of the death",
+            shown,
+            f"{took:.1f} s",
+        )
+        ends_on = target if commits else source
+
+        def settled():
+            unit = bench.node_units(ends_on).get(run.grid, {})
+            return unit.get("role") == "sim" and unit_owner(bench, run.grid) == ends_on
+
+        run.check(
+            f"{label}: the ship ends on {ends_on}, simulated",
+            _poll(settled, 60),
+            f"owner {unit_owner(bench, run.grid)}",
+        )
+    finally:
+        fault(bench, source, announce=0, end=0)
+        bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node=")
+        bench.cluster.handover_config({"flip.attempts": None, "flip.queryMs": None})
+    time.sleep(3)  # a second screen would come with a late follow
+    run.snapshot(label)
+    run.check(
+        f"{label}: one medical screen, not two",
+        medical_screens(bench) == 1,
+        str(medical_screens(bench)),
+    )
+    if sent:
+        gold = gold_around(bench, place)
+        run.check(
+            f"{label}: the death neither copied nor lost what the player carried",
+            sum(gold.values()) == GOLD,
+            json.dumps(gold),
+        )
+    run.check(
+        f"{label}: the Registry knows the player is dead",
+        body_row(bench).get("Dead") is True,
+        json.dumps(body_row(bench)),
+    )
+    respawned = _try(bench.wait_spawned, CLIENT_ID)
+    run.check(
+        f"{label}: the client respawns",
+        isinstance(respawned, dict) and bench.living_character(CLIENT_ID) is not None,
+        json.dumps(respawned)[:300],
+    )
+    _poll(lambda: body_row(bench).get("Dead") is False, 30)
+    applied = input_reaches_body(bench)
+    run.check(
+        f"{label}: the new body takes the client's input",
+        len(applied) == 4,
+        str(applied),
+    )
+    run.check(
+        f"{label}: the client never reconnected",
+        connected_at(bench) == before
+        and not _lines(bench, "gateway", rf"Force reconnect client {CLIENT_ID}:"),
+        json.dumps([before, connected_at(bench)]),
+    )
+
+
+def case_diesflip(run: Run) -> None:
+    die_in_flip(run, "diesflip")
+
+
+def case_diesrollback(run: Run) -> None:
+    die_in_flip(run, "diesrollback", commits=False)
+
+
+def case_diesinflight(run: Run) -> None:
+    die_in_flip(run, "diesinflight", sent=True)
+
+
 def body_save(bench) -> dict:
     saves = character_units(bench).get("saves") or []
     return next((x for x in saves if x.get("Client") == CLIENT_ID), {})
@@ -1459,11 +1688,7 @@ def main() -> int:
     parser.add_argument("--cases", default=",".join(CASES))
     args = parser.parse_args()
     selected = [name for name in args.cases.split(",") if name]
-    unknown = [
-        name
-        for name in selected
-        if name not in CASES and name not in ("failedfollow", "lostpilot", "pilotkill")
-    ]
+    unknown = [name for name in selected if name not in CASES + ALONE]
     if unknown:
         parser.error(f"unknown cases {unknown}")
     label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-character-units")
