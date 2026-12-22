@@ -9,6 +9,8 @@ namespace ClusterRegistry;
 ///   flip what is granted; SE-2940: the players aboard go with it);
 /// - a simulated unit with no player within 1.5 x <c>unit.wakeMeters</c> for <c>unit.idleSeconds</c> is unloaded, a
 ///   logged-off player's body aboard with it;
+/// - SE-2969: that unload is withdrawn while it is pending once a player is within <c>unit.wakeMeters</c> again, so the
+///   unit stays loaded in front of a player who comes back;
 /// - SE-2899: a fast player (on foot or riding, at <c>unit.fastMps</c> or more) counts for none of these until it slows
 ///   down.
 ///
@@ -16,7 +18,7 @@ namespace ClusterRegistry;
 /// the partitions with a client.
 ///
 /// Every decision is one the GhostFlip model lets placement make at any time (RegLoad, RegGrant, RegWithdraw,
-/// RegUnload); the Registry's guards keep each one safe whatever this pass decides.
+/// RegUnload, RegKeep); the Registry's guards keep each one safe whatever this pass decides.
 /// </summary>
 internal sealed partial class DirectGateway
 {
@@ -32,6 +34,11 @@ internal sealed partial class DirectGateway
 
     private readonly Dictionary<long, DateTime> _unitAsked = [];
     private readonly Dictionary<long, DateTime> _unitIdleSince = [];
+
+    /// <summary>SE-2969: the unload placement asked of each unit because it was idle. Only that one is withdrawn when
+    /// a player comes back: a retiring node's unit and an administrator's unload still leave. Kept in memory, so an
+    /// unload pending over a Gateway restart completes.</summary>
+    private readonly Dictionary<long, long> _unitIdleUnloads = [];
 
     /// <summary>SE-2913: since when placement has wanted each unit spread away from its player's node.</summary>
     private readonly Dictionary<long, DateTime> _unitFarSince = [];
@@ -297,9 +304,11 @@ internal sealed partial class DirectGateway
                 continue;
             if (
                 loaded.Contains(row.Unit)
-                // A grant in flight still gets withdrawn when it does not flip.
+                // A grant in flight still gets withdrawn when it does not flip, and a pending unload when a player
+                // is back (SE-2969).
                 || restBound.Contains(row.Unit)
                     && row.Grant == null
+                    && row.Unload == 0
                     && !retiring.Contains(row.Owner.Node)
                     && PinOf(row.Unit, now, served, retiring) == null
             )
@@ -362,6 +371,7 @@ internal sealed partial class DirectGateway
         foreach (
             long gone in _unitIdleSince
                 .Keys.Concat(_unitFarSince.Keys)
+                .Concat(_unitIdleUnloads.Keys)
                 .Where(id => registry.UnitOwner(id) == null)
                 .ToArray()
         )
@@ -369,6 +379,7 @@ internal sealed partial class DirectGateway
             _unitIdleSince.Remove(gone);
             _unitFarSince.Remove(gone);
             _unitBlocked.Remove(gone);
+            _unitIdleUnloads.Remove(gone);
         }
     }
 
@@ -500,6 +511,9 @@ internal sealed partial class DirectGateway
         Withdraw,
         Idle,
         Unload,
+
+        /// <summary>SE-2969: the pending idle unload is withdrawn, the unit stays loaded.</summary>
+        Keep,
     }
 
     internal readonly record struct UnitDecision(
@@ -530,6 +544,10 @@ internal sealed partial class DirectGateway
             ? now - since
             : null;
         NoteBlocked(row.Unit, registry.UnitPlaceOf(row.Unit));
+        bool idleUnload =
+            _unitIdleUnloads.TryGetValue(row.Unit, out long asked) && asked == row.Unload;
+        if (!idleUnload)
+            _unitIdleUnloads.Remove(row.Unit);
         string? pinned = PinOf(row.Unit, now, served, retiring);
         UnitDecision decision = pinned is { } pin
             ? DecidePinned(row, pin, registry.UnitGrantAge(row.Unit), served)
@@ -544,7 +562,8 @@ internal sealed partial class DirectGateway
                 idle,
                 retiring.Contains(row.Owner.Node),
                 spread,
-                retiring.Contains(row.Owner.Node) ? drainTo(row.Owner.Node) : null
+                retiring.Contains(row.Owner.Node) ? drainTo(row.Owner.Node) : null,
+                idleUnload
             );
         // SE-2943: a unit a player comes back to (HeldCarriers, unit.joinHoldSeconds) loads on the node the player goes
         // to, and stays there: no unload for idleness, no grant away. A drain still moves it, a pin still wins.
@@ -613,7 +632,14 @@ internal sealed partial class DirectGateway
                 return "grant withdrawn: " + decision.Why;
             case UnitMove.Unload:
                 long unload = registry.UnloadUnit(row.Unit);
+                // DecideUnit unloads a unit of a retiring node whoever is near; every other unload is for idleness.
+                if (!retiring.Contains(row.Owner.Node))
+                    _unitIdleUnloads[row.Unit] = unload;
                 return $"unloaded (unload {unload}): {decision.Why}";
+            case UnitMove.Keep:
+                return registry.KeepUnit(row.Unit, row.Unload)
+                    ? $"kept loaded (unload {row.Unload} withdrawn): {decision.Why}"
+                    : null;
             default:
                 return null;
         }
@@ -622,7 +648,7 @@ internal sealed partial class DirectGateway
     /// <summary>
     /// Placement's rule for one unit, without side effects. <paramref name="idleFor"/> is how long the unit has had no
     /// player near (null: it had one at the last pass); the caller keeps that time from the <see cref="UnitMove.Idle"/>
-    /// answers.
+    /// answers. <paramref name="idleUnload"/>: the row's pending unload is one placement asked for idleness.
     /// </summary>
     internal static UnitDecision DecideUnit(
         UnitRow row,
@@ -635,7 +661,8 @@ internal sealed partial class DirectGateway
         TimeSpan idle,
         bool ownerRetiring = false,
         UnitSpread? spread = null,
-        string? drainTo = null
+        string? drainTo = null,
+        bool idleUnload = false
     )
     {
         if (row.Offline)
@@ -657,8 +684,19 @@ internal sealed partial class DirectGateway
                     $"not flipped to {grant.Target.Node} after {grantAge.Value.TotalSeconds:F0} s"
                 )
                 : default;
-        if (row.Unload != 0 || place is not { } at)
+        if (place is not { } at)
             return default;
+        // SE-2969: a player is back within wakeMeters while the owner still prepares the park (it profiles the unit
+        // for offline.observeSeconds first): the unit would load again as soon as it went offline, so it stays
+        // loaded. The unload was asked beyond 1.5 x wakeMeters, which keeps a player at the edge from flapping it.
+        if (row.Unload != 0)
+            return
+                idleUnload
+                && !ownerRetiring
+                && Soonest(players, at.X, at.Y, at.Z, at.Radius, _ => true, wake)
+                    is ({ }, var backGap, _)
+                ? new UnitDecision(UnitMove.Keep, null, $"a player is back, {backGap:F0} m away")
+                : default;
         (PlayerPlace? nearest, double nearestGap) = Nearest(
             players,
             at.X,

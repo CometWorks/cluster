@@ -346,6 +346,22 @@ foreach (
     Check("an unload in a flip is ignored", unit.OnGrant(6, "two") && !unit.Park(5, 3));
 }
 
+// SE-2969: placement withdrew the unload (the model's RegKeep), so the Registry refuses the offer of an owner that
+// parked all the same. A probe of the grant that owner started at arrives late, while it is parked.
+{
+    var unit = new UnitNodeState(9);
+    unit.OnDecision(3, "one", "one", true);
+    unit.Park(3, 1);
+    Check(
+        "a parked owner answers a late probe of its own epoch started",
+        unit.OnProbe(3) == (3, true, false) && unit.Refused == 0
+    );
+    Check(
+        "refused, it thaws at an epoch it never promised to give up",
+        unit.OnRefuse(3, 1) && unit.Role == UnitNodeState.Sim && unit.Epoch != unit.Refused
+    );
+}
+
 // SE-2851: the shadow states (Models/GhostFlip OnDelta).
 {
     var shadow = new UnitNodeState(7);
