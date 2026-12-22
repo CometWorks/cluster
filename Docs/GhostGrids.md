@@ -158,6 +158,46 @@ asked for again every `character.followRetrySeconds` while the source still mark
 since T is dropped, and a standing body of an offline unit stays where it is. The CharacterUnits model checks these rules
 (`Models/CharacterUnits`).
 
+**Messages and requests while stopped.** Between T and the target's start no node runs the unit's scripts, and the
+owner's stopped copy only looks like the grid (SE-2963, SE-2964).
+
+- Programmable block messages. The owner holds what arrives for the unit's programmable blocks from T on
+  (`IgcDeliveryService.UnitStopped`): the messages their scripts had not read, what blocks on its own node send
+  them (`MyMessageListenerPatch`), and the cross-node deliveries. Until the target has started the unit the owner
+  still answers for the blocks in the endpoint directory and the antenna graph, so senders keep reaching it. Once it
+  knows of the start it sends the held messages to the target in order, then its word that this was all, and for
+  30 s it sends on what still arrives. The target keeps the messages sent to the blocks since its start behind that
+  word (3 s at most), so a script reads the held ones first. When the flip is given back, the owner delivers them
+  to its own blocks once their scripts are made again. A block holds at most 256 messages; past that a
+  cross-node delivery is refused and shows in the sender's journal, and a local one is discarded as a full listener
+  discards it. So is a local message with no tag or with data that can't cross to another node. Discarded messages
+  are counted (`heldDiscarded`), and the first of each stop is logged and journaled. The holds are in memory.
+  `GET /cluster/igc-status` counts them (`holds`, `held`). The FlipMail model
+  checks the order (`Models/GhostFlip`, README "FlipMail"). For about a second after the start, until the endpoint
+  directory names the new owner, a send to the blocks can be refused. The sending script sees that, as it does for
+  an address that is out of reach.
+- Client requests. A request a client sends to an entity of the stopped unit is dropped
+  (`MyReplicationServerPatch`): a terminal change, a block placement, a use. It would change a copy that the final
+  state no longer reads. A remote control take is answered with "access denied" (`MyRemoteControlPatch`), so the
+  client's view stays right. The window ends when the owner drops the final state or resumes the unit.
+  The take of a turret, searchlight or turret controller gets the same answer (`MyTurretControllerPatch`).
+  `GET /cluster/unit-flips` counts the refusals (`stoppedRequests`). The log has one line per unit and second, with
+  the number of refusals since the last one and the latest request. The guard reads a counter when no unit is
+  stopped and looks the grid up in a map when one is, since it runs on every client request of the server.
+
+  Not covered:
+  - Other requests the game sends as static events, with no target entity: a grid's share mode or ownership change
+    (`MyCubeGrid.OnChangeShareRequest`, `OnChangeOwnersRequestConfirmation`), a paste, an inventory transfer. The
+    guard sees no entity for them. The player body work refuses transfers into a ghost.
+  - A broadcast from another node that still reaches the old owner after it released the unit. A unicast is sent on
+    for 30 s; a broadcast is delivered to the listeners the node has, and the unit's are gone. The endpoint directory
+    names the new owner's listeners about a second after the start.
+  - A stopped unit dropped before its owner heard "started" (the answer to the end marker was lost for
+    `flip.queryMs`, and the Registry's decision came first). The held messages go to the node the endpoint directory
+    names, without the word that this was all. By then the target's 3 s wait is over, so messages sent to the blocks
+    since the start are read before the held ones. The Registry's decision names the new owner, but the node keeps
+    only its own role, and the wait would be over anyway.
+
 ### Keeping the entity
 
 A client sees every grid entity its node replaces as a removal and a new grid, which it downloads again. Before SE-2916
@@ -957,7 +997,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
 | `GET /cluster/units` | both, operator | the node's unit states (role, epoch, grant taken, query) with their role changes and wall times |
 | `POST /cluster/unit-flip?unit=` | owner, operator | flip the unit to its grant's target |
-| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes; `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
+| `GET /cluster/unit-flips[?reset=true]` | both, operator | flips in progress, stopped units held, counters: announcements, stops, abandons, starts, resumes, and the client requests refused on stopped units (`stoppedRequests`); `offline`: parked units and the parks, thaws, offline drops and credited resumes; `lifecycle`: the unit pass's new grids, adopted loose entities and its counters; the game-thread time of the stops and starts (`stopUs`, `stopMaxUs`, `startUs`, `startMaxUs`) |
 | `POST /cluster/ghost-announce?source=&unit=&grant=&attempt=&t=` | target, peer | the announcement of T: 200 acks it, 409 without a shadow of that grant |
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |

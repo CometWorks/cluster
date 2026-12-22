@@ -30,3 +30,6 @@ UnitsValidatedThreeNodes.cfg  UnitLifecycle.tla pass                manual
 UnitsReconcileCrash.cfg       UnitLifecycle.tla pass                manual
 UnitsRestIgnored.cfg          UnitLifecycle.tla violates:RestTogether ci
 UnitsNoHysteresis.cfg         UnitLifecycle.tla violates:NoFlap     ci
+MailValidated.cfg             FlipMail.tla pass                     ci
+MailNoGate.cfg                FlipMail.tla violates:InOrder         ci
+MailLateArrival.cfg           FlipMail.tla violates:InOrder         ci

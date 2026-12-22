@@ -115,6 +115,10 @@ rotor, converts it (plan, a dry run, `to-units`, apply) and starts it again: bot
 node holds, a second conversion is refused, and a load builds both grids of the rotor station on node-2, which runs on
 from the count it stopped with. The build under test can't make a partition world (SE-2946), so the rig makes it with
 an earlier build, `CONVERT_SOURCE_BUILD` (see `host.env.example`), and fails at once without one.
+`python Test/unit_rollback_scenario.py` (P2-UNIT-ROLLBACK, SE-2946) goes back from the build under test to that earlier
+build the one supported way: it copies the stopped run root before the conversion, plays on units, puts the copy back
+and starts the earlier build on it. The stations of the backup are back, what was built later is gone. A converted
+Registry can't go back in place. `--no-restore` leaves the copy out, to show that the checks fail then.
 `python Test/units_fresh_world_scenario.py` (P2-UNIT-FRESH, SE-2946) starts the example world fresh, which the split
 seeds in unit format 2, has a client paste a grid and checks that it becomes a unit, then stops the cluster cleanly and
 starts it again: the start is Warm and the grid is back on one node, in its unit. `python Test/ghost_hits_scenario.py`

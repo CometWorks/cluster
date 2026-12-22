@@ -181,6 +181,7 @@ public static class RcTestHarness
             block = blockId,
             grid = remoteControl.CubeGrid.EntityId,
             working = remoteControl.IsWorking,
+            name = remoteControl.CustomName.ToString(),
             controlled = remoteControl.PreviousControlledEntity != null,
             controllingIdentity = remoteControl.ControllerInfo?.ControllingIdentityId ?? 0,
             position = new[]

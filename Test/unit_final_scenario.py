@@ -2,7 +2,7 @@
 
     python Test/unit_final_scenario.py   (Test/'s virtualenv, host.env done)
 
-WA + node-1 + node-2, no client, unit.lifecycle on. Four cases run on node-1, then the cluster stops cleanly
+WA + node-1 + node-2, no client, unit.lifecycle on. Five cases run on node-1, then the cluster stops cleanly
 and starts again:
 
   loose    a station unit adopts a floating object and a bag. Only the unit's save carries them, so the stop's final
@@ -13,6 +13,8 @@ and starts again:
            own final save is answered "ended"). The log shows the merge applied before the final state was taken,
            the station's unit resumes with both grids, and each grid is simulated once.
 
+  moving   an unpowered grid coasts when the stop begins (T-0361). The final state is taken from a live body, so the
+           grid comes back with its speed and direction, and flies on.
   delete   the last grid of a third unit disappears during the pending merge. Shutdown must end its row before restart.
   root     the root grid of a fourth unit, a rotor's base, disappears the same way while the rotor's top stays. The final
            pass has to save the top: before SE-2947 it saved nothing, the stop hung and the old save brought the base
@@ -31,6 +33,7 @@ The start after each stop must be Warm. Prints a line per check and PASS or FAIL
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 import time
@@ -53,6 +56,8 @@ from unit_lifecycle_scenario import (
 )
 
 HOLD_MS = 45000
+#: m/s of the coasting grid; the large grid limit is 100.
+SPEED = 50.0
 
 
 def present(bench, grid: int) -> list[str]:
@@ -68,6 +73,27 @@ def present(bench, grid: int) -> list[str]:
         if entry.get("exists"):
             found.append(name)
     return found
+
+
+def motion(bench, grid: int) -> dict | None:
+    """The simulated grid as its physics reports it, from the node that holds it; None while no node does."""
+    for name in present(bench, grid):
+        try:
+            row = node(bench, name, f"/fast-test-velocity?entity={grid}")
+        except (
+            Exception
+        ):  # noqa: BLE001 - a node that has not started its routes yet holds nothing
+            continue
+        if row.get("found") and row.get("physicsEnabled"):
+            return row
+    return None
+
+
+def along(start: dict, end: dict, direction: list) -> float:
+    """Meters covered from start to end along direction."""
+    return sum(
+        (e - s) * d for s, e, d in zip(start["position"], end["position"], direction)
+    ) / math.hypot(*direction)
 
 
 def run(bench) -> None:
@@ -112,6 +138,17 @@ def run(bench) -> None:
         bag in ids and len(ids) >= 2,
         json.dumps(loose)[:300],
     )
+
+    # moving: one write of velocity, nothing re-applies it
+    moving_case = Case(bench, "moving", 20)
+    mover = node(
+        bench,
+        N1,
+        f"/trash-test-spawn?{moving_case.point()}&static=false&blocks=27",
+        "POST",
+    )["grid"]
+    moving_case.units_of([mover])
+    push = f"/fast-test-velocity?entity={mover}&vx={SPEED}&vy=0&vz=0&wx=0&wy=0&wz=0"
 
     # regroup: a merge the Registry took and node-1 has not applied yet when the stop begins
     merge_case = Case(bench, "regroup", 2)
@@ -187,6 +224,19 @@ def run(bench) -> None:
         json.dumps({"closed": closed, "left": left}),
     )
     bench.cluster.handover_config({"unit.regroupHoldMs": "0"})
+    node(bench, N1, push, "POST")
+    time.sleep(1)
+    first = motion(bench, mover)
+    time.sleep(3)
+    before = motion(bench, mover)
+    moving_case.record("before", [first, before])
+    moving_case.check(
+        "the grid coasts when the stop begins",
+        bool(first and before)
+        and abs(before["speed"] - SPEED) <= 0.05 * SPEED
+        and along(first, before, before["linear"]) >= SPEED,
+        json.dumps([first, before])[:500],
+    )
     began = time.time()
     stopped = bench.cluster.stop(grace=240)
     took = time.time() - began
@@ -205,6 +255,32 @@ def run(bench) -> None:
         lifecycle.get("Startup") == 0,
         f"Startup {lifecycle.get('Startup')}, dirty {last.get('Dirty')}",
     )
+
+    try:
+        after = wait_until(
+            lambda: motion(bench, mover), 180, "the coasting grid is back"
+        )
+        time.sleep(4)
+        later = motion(bench, mover)
+    except ClusterError:
+        after = later = None
+    moving_case.record("after", [after, later])
+    if moving_case.check("the grid is simulated after the restart", after and later):
+        cosine = sum(a * b for a, b in zip(after["linear"], before["linear"])) / max(
+            after["speed"] * before["speed"], 1e-6
+        )
+        moving_case.check(
+            "it kept its speed (within 10%) and direction",
+            abs(after["speed"] - before["speed"]) <= 0.1 * before["speed"]
+            and cosine >= 0.99,
+            f"{before['speed']:.2f} -> {after['speed']:.2f} m/s, cosine {cosine:.4f}",
+        )
+        moving_case.check(
+            "it flies on along that direction",
+            along(before, after, before["linear"]) > 0
+            and along(after, later, before["linear"]) >= 0.5 * SPEED * 4,
+            json.dumps([x["position"] for x in (before, after, later)]),
+        )
 
     delete_case.check(
         "the deleted unit and grid stay gone after restart",

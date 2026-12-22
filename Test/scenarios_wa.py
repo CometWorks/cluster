@@ -35,6 +35,9 @@ both stay in one scenario.
 | 1926-2075 | IGC hosts; cross-node unicast (no leak) and broadcast; exactly-once journal | P2-MOD-01 |
 | 2034-2075 | 27-message burst keeps vanilla's 25-message oldest-drop cap | P2-MOD-03 |
 | 2077-2185 | IGC ordered unicast and broadcast delivery before and after the hosts swap nodes | P2-MOD-02 |
+| 2077-2185 | IGC unicast and broadcast sent while the addressee's unit is frozen at T | P2-MOD-02-FLIP |
+| 2077-2185 | IGC unicast and broadcast sent to a unit stopped for a flip that is given back | P2-MOD-02-BACK |
+| 2077-2185 | IGC unicast and broadcast from a block on the node that stopped the addressee's unit | P2-MOD-02-LOCAL |
 | 2187-2239 | IGC relay chain: reachable through the relay, refused when it goes dark | P2-MOD-01 |
 | 2241-2315 | cross-node laser link: connect, IGC over it, sever | P2-MOD-01 |
 | 2317-2342 | mod channel quota faults; per-channel order on the far node | P2-MOD-05 |
@@ -3239,6 +3242,524 @@ def p2_mod_02(bench) -> None:
     bench.exercised(units=units)
 
 
+def p2_mod_02_flip(bench) -> None:
+    """WA-4: messages sent while their addressee's unit is in flight. A flip stops the owner at T and the target starts
+    only on the owner's end marker; what reaches the frozen unit in between must be there on the new owner, in order,
+    once. The owner's end markers are dropped to hold the unit in that window, which is a race otherwise. The first
+    half of the unicasts goes out at T, while the endpoint directory (a report a second) still names the old owner, the
+    rest and a broadcast once it has caught up. Fails on SE-2963."""
+    ctx = _founder(bench)
+    hosts = _igc_hosts(bench, ctx.binding_identity)
+    pb1, pb2 = hosts.pb1, hosts.pb2
+    tag = "cluster-ho-bcast"
+    unit = _node(bench, "node-1", f"/partition-of?entity={hosts.grid1}")["unit"]
+    _require(bench, "the node-1 IGC host grid is a unit", unit)
+    _require(
+        bench,
+        "the reverse IGC path became antenna-reachable",
+        _poll(
+            lambda: (
+                _node(
+                    bench,
+                    "node-2",
+                    f"/igc-test-reachability?source={pb2}&addressee={pb1}",
+                ).get("reach")
+                or {}
+            ).get("reachable"),
+            HANDOVER_TIMEOUT,
+        ),
+    )
+    _post(bench, "node-1", f"/igc-test-listen?address={pb1}&tag={tag}")
+    _require(
+        bench,
+        "the listener registry carried the broadcast tag",
+        _poll(lambda: _listener_carried(bench, "node-2", "node-1", tag), 30),
+    )
+    _received(bench, "node-1", pb1)  # drained: what the setup sent is not this check's
+    # Only the test lets the unit go: no query of a silent side resolves the flip meanwhile.
+    bench.cluster.handover_config(
+        {"unit.idleSeconds": "3600", "flip.queryMs": "120000"}
+    )
+
+    def stop_at_t():
+        """Pins the unit to node-2 and returns the time its flip was seen to stop node-1."""
+        stopped = rf"unit {unit} stopped at T for node-2 "
+        before = len(_lines(bench, "node-1", stopped))
+        bench.cluster.post(f"/registry/units/pin?unit={unit}&node=node-2")
+        _require(
+            bench,
+            "the IGC host's unit stopped at T",
+            _poll(
+                lambda: len(_lines(bench, "node-1", stopped)) > before,
+                HANDOVER_TIMEOUT,
+                interval=0.1,
+            ),
+        )
+        return time.time()
+
+    def unicast(data, start):
+        return {
+            "data": data,
+            "at": round(time.time() - start, 2),
+            **_post(
+                bench,
+                "node-2",
+                f"/igc-test-unicast?source={pb2}&addressee={pb1}&tag=cluster-handover&data={data}",
+            ),
+        }
+
+    # An ordinary flip: 20 messages (the listener keeps 25) in the 2 s after T, over the endpoint directory's change.
+    # A refused one is no loss, the script sees it.
+    start = stop_at_t()
+    stream = []
+    for index in range(1, 21):
+        stream.append(unicast(f"st-{index}", start))
+        time.sleep(0.1)
+    _move_unit(bench, unit, "node-2")
+    taken = [s["data"] for s in stream if s.get("sent") is True]
+    drained = _collect(
+        bench,
+        "node-2",
+        pb1,
+        "unicast",
+        "cluster-handover",
+        lambda data: len(data) >= len(taken),
+        10,
+    )
+    bench.record("igc-flip-stream", {"sends": stream, "drained": drained})
+    bench.check(
+        "an ordinary flip loses no accepted unicast",
+        bool(taken) and drained == taken,
+        f"{len(taken)} of 20 accepted, {len(drained)} arrived, missing"
+        f" {[(s['data'], s['at']) for s in stream if s.get('sent') is True and s['data'] not in drained]}",
+    )
+    _move_unit(bench, unit, "node-1")
+    _post(bench, "node-1", f"/igc-test-listen?address={pb1}&tag={tag}")
+    _require(
+        bench,
+        "the listener registry carried the broadcast tag again",
+        _poll(lambda: _listener_carried(bench, "node-2", "node-1", tag), 30),
+    )
+    _require(
+        bench,
+        "the reverse IGC path is reachable again",
+        _poll(
+            lambda: (
+                _node(
+                    bench,
+                    "node-2",
+                    f"/igc-test-reachability?source={pb2}&addressee={pb1}",
+                ).get("reach")
+                or {}
+            ).get("reachable"),
+            HANDOVER_TIMEOUT,
+        ),
+    )
+
+    sends = []
+    _post(bench, "node-1", "/unit-fault?end=1000000")
+    try:
+        frozen_at = stop_at_t()
+        for index in range(1, 5):
+            sends.append(unicast(f"ho-{index}", frozen_at))
+        time.sleep(5)
+        for index in range(5, 9):
+            sends.append(unicast(f"ho-{index}", frozen_at))
+        broadcast_send = _post(
+            bench, "node-2", f"/igc-test-broadcast?source={pb2}&tag={tag}&data=ho-bcast"
+        )
+        roles = {
+            n: bench.node_units(n).get(unit, {}).get("role")
+            for n in ("node-1", "node-2")
+        }
+        held = {n: _node(bench, n, "/igc-status") for n in ("node-1", "node-2")}
+    finally:
+        _post(bench, "node-1", "/unit-fault?end=0")
+    bench.record(
+        "igc-flip-sends",
+        {"unicast": sends, "broadcast": broadcast_send, "roles": roles, "status": held},
+    )
+    _require(
+        bench,
+        "no node simulated the unit during the sends",
+        "sim" not in roles.values(),
+        json.dumps(roles),
+    )
+    _move_unit(bench, unit, "node-2")
+    # The listener is runtime state a script registers again when it compiles on the new node.
+    _post(bench, "node-2", f"/igc-test-listen?address={pb1}&tag={tag}")
+    drained = _collect(
+        bench,
+        "node-2",
+        pb1,
+        "unicast",
+        "cluster-handover",
+        lambda data: len(data) >= 8,
+        30,
+    )
+    broadcast = _collect(bench, "node-2", pb1, "broadcast", tag, bool, 15)
+    time.sleep(2)  # a duplicate would land inside this window
+    more = _received(bench, "node-2", pb1)
+    drained += [
+        m.get("data")
+        for m in more.get("unicast") or []
+        if m.get("tag") == "cluster-handover"
+    ]
+    broadcast += [
+        m.get("data") for m in more.get("broadcast") or [] if m.get("tag") == tag
+    ]
+    others = [
+        m.get("data")
+        for m in _received(bench, "node-2", pb2).get("broadcast") or []
+        if m.get("tag") == tag
+    ]
+    bench.record(
+        "igc-flip",
+        {
+            "drained": drained,
+            "broadcast": broadcast,
+            "others": others,
+            "status": {n: _node(bench, n, "/igc-status") for n in ("node-1", "node-2")},
+        },
+    )
+    accepted = [s["data"] for s in sends if s.get("sent") is True]
+    bench.check(
+        "every unicast to the frozen addressee was accepted",
+        len(accepted) == 8,
+        json.dumps(sends)[:600],
+    )
+    bench.check(
+        "the accepted unicasts reached the new owner in order, once",
+        bool(accepted) and drained == accepted,
+        f"accepted {accepted}, drained {drained}",
+    )
+    bench.check(
+        "the broadcast reached the moved listener exactly once",
+        broadcast_send.get("sent") is True and broadcast == ["ho-bcast"],
+        json.dumps([broadcast_send, broadcast]),
+    )
+    bench.check(
+        "the broadcast did not fan out again to the sender",
+        not others,
+        json.dumps(others),
+    )
+    bench.exercised(unit=unit, accepted=len(accepted), drained=len(drained))
+
+
+def _collect_both(
+    bench, node_id: str, address: int, unicast_tag: str, broadcast_tag: str, count: int
+) -> tuple:
+    """Like _collect, for a unicast stream and a broadcast read in one loop: igc-test-received drains both kinds, so
+    a loop that waits for one of them must keep the other. Reads on for 2 s, where a duplicate would land.
+    """
+    drained, broadcast = [], []
+
+    def more():
+        batch = _received(bench, node_id, address)
+        drained.extend(
+            m.get("data")
+            for m in batch.get("unicast") or []
+            if m.get("tag") == unicast_tag
+        )
+        broadcast.extend(
+            m.get("data")
+            for m in batch.get("broadcast") or []
+            if m.get("tag") == broadcast_tag
+        )
+        return len(drained) >= count and broadcast
+
+    _poll(more, 30)
+    time.sleep(2)
+    more()
+    return drained, broadcast
+
+
+def p2_mod_02_back(bench) -> None:
+    """WA-4: messages sent to a unit whose flip is given back. The owner stops the unit at T; with the end marker
+    dropped the target never starts, the Registry's query binds it to that and the owner resumes its final state. What
+    was sent to the stopped unit must be there after the resume, in order, once. Regression for SE-2963.
+    """
+    ctx = _founder(bench)
+    hosts = _igc_hosts(bench, ctx.binding_identity)
+    pb1, pb2 = hosts.pb1, hosts.pb2
+    tag = "cluster-back-bcast"
+    unit = _node(bench, "node-1", f"/partition-of?entity={hosts.grid1}")["unit"]
+    _require(bench, "the node-1 IGC host grid is a unit", unit)
+    _require(
+        bench,
+        "the reverse IGC path became antenna-reachable",
+        _poll(
+            lambda: (
+                _node(
+                    bench,
+                    "node-2",
+                    f"/igc-test-reachability?source={pb2}&addressee={pb1}",
+                ).get("reach")
+                or {}
+            ).get("reachable"),
+            HANDOVER_TIMEOUT,
+        ),
+    )
+    _post(bench, "node-1", f"/igc-test-listen?address={pb1}&tag={tag}")
+    _require(
+        bench,
+        "the listener registry carried the broadcast tag",
+        _poll(lambda: _listener_carried(bench, "node-2", "node-1", tag), 30),
+    )
+    _received(bench, "node-1", pb1)  # drained: what the setup sent is not this check's
+    bench.cluster.handover_config(
+        {"unit.idleSeconds": "3600", "flip.queryMs": "120000"}
+    )
+
+    def unicast(data):
+        return {
+            "data": data,
+            **_post(
+                bench,
+                "node-2",
+                f"/igc-test-unicast?source={pb2}&addressee={pb1}&tag=cluster-back&data={data}",
+            ),
+        }
+
+    sends = []
+    _post(bench, "node-1", "/unit-fault?end=1000000")
+    try:
+        bench.cluster.post(f"/registry/units/pin?unit={unit}&node=node-2")
+        _require(
+            bench,
+            "the IGC host's unit stopped at T",
+            _poll(
+                lambda: _lines(
+                    bench, "node-1", rf"unit {unit} stopped at T for node-2 "
+                ),
+                HANDOVER_TIMEOUT,
+                interval=0.1,
+            ),
+        )
+        # Placement must not grant the unit to node-2 again once it is back.
+        _unpin(bench, unit)
+        for index in range(1, 5):
+            sends.append(unicast(f"back-{index}"))
+        time.sleep(3)
+        for index in range(5, 9):
+            sends.append(unicast(f"back-{index}"))
+        broadcast_send = _post(
+            bench,
+            "node-2",
+            f"/igc-test-broadcast?source={pb2}&tag={tag}&data=back-bcast",
+        )
+        roles = {
+            n: bench.node_units(n).get(unit, {}).get("role")
+            for n in ("node-1", "node-2")
+        }
+        # The broadcast crosses to node-1 on the sender's outbox, after the send returned.
+        held = {}
+        _poll(
+            lambda: held.update(_node(bench, "node-1", "/igc-status"))
+            or held.get("held") == sum(s.get("sent") is True for s in sends) + 1,
+            5,
+        )
+        bench.record(
+            "igc-back-sends",
+            {
+                "unicast": sends,
+                "broadcast": broadcast_send,
+                "roles": roles,
+                "status": held,
+            },
+        )
+        _require(
+            bench,
+            "no node simulated the unit during the sends",
+            "sim" not in roles.values(),
+            json.dumps(roles),
+        )
+        # The target never starts: the query resolves the flip for the owner.
+        bench.cluster.handover_config({"flip.queryMs": "1000"})
+        back = _poll(
+            lambda: any(
+                r["Unit"] == unit and r["Node"] == "node-1" and not r["Grant"]
+                for r in _owners(bench)
+            )
+            and bench.node_units("node-1").get(unit, {}).get("role") == "sim",
+            HANDOVER_TIMEOUT,
+        )
+    finally:
+        _post(bench, "node-1", "/unit-fault?end=0")
+    _require(
+        bench,
+        "the flip was given back: node-1 simulates the unit again",
+        back,
+        json.dumps(bench.node_units("node-1").get(unit))[:400],
+    )
+    # The listener is runtime state a script registers again when it is made again.
+    _post(bench, "node-1", f"/igc-test-listen?address={pb1}&tag={tag}")
+    accepted = [s["data"] for s in sends if s.get("sent") is True]
+    drained, broadcast = _collect_both(
+        bench, "node-1", pb1, "cluster-back", tag, len(accepted)
+    )
+    bench.record(
+        "igc-back",
+        {
+            "drained": drained,
+            "broadcast": broadcast,
+            "status": {n: _node(bench, n, "/igc-status") for n in ("node-1", "node-2")},
+        },
+    )
+    bench.check(
+        "the stopped owner held what was sent to the unit",
+        held.get("held") == len(accepted) + 1,
+        f"{held.get('held')} held of {len(accepted)} unicasts and a broadcast",
+    )
+    bench.check(
+        "every unicast to the stopped addressee was accepted",
+        len(accepted) == 8,
+        json.dumps(sends)[:600],
+    )
+    bench.check(
+        "the accepted unicasts reached the unit on its old owner in order, once",
+        bool(accepted) and drained == accepted,
+        f"accepted {accepted}, drained {drained}",
+    )
+    bench.check(
+        "the broadcast reached the listener exactly once",
+        broadcast_send.get("sent") is True and broadcast == ["back-bcast"],
+        json.dumps([broadcast_send, broadcast]),
+    )
+    bench.exercised(unit=unit, accepted=len(accepted), drained=len(drained))
+
+
+def p2_mod_02_local(bench) -> None:
+    """WA-4: messages from a block on the node that stops the addressee's unit. Both blocks are on node-2 when the
+    addressee's unit flips to node-1, so the game dispatches the unicasts itself, to the listener of the stopped copy.
+    They must be on the new owner, in order, once. Regression for SE-2963."""
+    ctx = _founder(bench)
+    hosts = _igc_hosts(bench, ctx.binding_identity)
+    pb1, pb2 = hosts.pb1, hosts.pb2
+    tag = "cluster-local-bcast"
+    unit = _node(bench, "node-1", f"/partition-of?entity={hosts.grid1}")["unit"]
+    _require(bench, "the node-1 IGC host grid is a unit", unit)
+    bench.cluster.handover_config(
+        {"unit.idleSeconds": "3600", "flip.queryMs": "120000"}
+    )
+    _move_unit(bench, unit, "node-2")
+    _post(bench, "node-2", f"/igc-test-listen?address={pb1}&tag={tag}")
+
+    def unicast(data):
+        return {
+            "data": data,
+            **_post(
+                bench,
+                "node-2",
+                f"/igc-test-unicast?source={pb2}&addressee={pb1}&tag=cluster-local&data={data}",
+            ),
+        }
+
+    _require(
+        bench,
+        "the addressee is reachable from a block on its own node",
+        _poll(lambda: unicast("probe").get("sent") is True, HANDOVER_TIMEOUT),
+    )
+    time.sleep(1)
+    _received(bench, "node-2", pb1)  # drained: the probes are not this check's
+
+    sends = []
+    _post(bench, "node-2", "/unit-fault?end=1000000")
+    try:
+        bench.cluster.post(f"/registry/units/pin?unit={unit}&node=node-1")
+        _require(
+            bench,
+            "the addressee's unit stopped at T on the sender's node",
+            _poll(
+                lambda: _lines(
+                    bench, "node-2", rf"unit {unit} stopped at T for node-1 "
+                ),
+                HANDOVER_TIMEOUT,
+                interval=0.1,
+            ),
+        )
+        for index in range(1, 5):
+            sends.append(unicast(f"local-{index}"))
+        time.sleep(3)
+        for index in range(5, 9):
+            sends.append(unicast(f"local-{index}"))
+        broadcast_send = _post(
+            bench,
+            "node-2",
+            f"/igc-test-broadcast?source={pb2}&tag={tag}&data=local-bcast",
+        )
+        roles = {
+            n: bench.node_units(n).get(unit, {}).get("role")
+            for n in ("node-1", "node-2")
+        }
+        # The game dispatches a sent message in its next frame.
+        held = {}
+        _poll(
+            lambda: held.update(_node(bench, "node-2", "/igc-status"))
+            or held.get("held") == sum(s.get("sent") is True for s in sends) + 1,
+            5,
+        )
+    finally:
+        _post(bench, "node-2", "/unit-fault?end=0")
+    bench.record(
+        "igc-local-sends",
+        {
+            "unicast": sends,
+            "broadcast": broadcast_send,
+            "roles": roles,
+            "status": held,
+        },
+    )
+    _require(
+        bench,
+        "no node simulated the unit during the sends",
+        "sim" not in roles.values(),
+        json.dumps(roles),
+    )
+    _move_unit(bench, unit, "node-1")
+    # Sent after the start, from the old owner's node: it must not overtake the held ones. Until the endpoint
+    # directory names node-1 the send is refused, which the script sees.
+    late = {}
+    _poll(lambda: late.update(unicast("local-9")) or late.get("sent") is True, 15)
+    sends.append(late)
+    # The listener is runtime state a script registers again when it is made again.
+    _post(bench, "node-1", f"/igc-test-listen?address={pb1}&tag={tag}")
+    accepted = [s["data"] for s in sends if s.get("sent") is True]
+    drained, broadcast = _collect_both(
+        bench, "node-1", pb1, "cluster-local", tag, len(accepted)
+    )
+    bench.record(
+        "igc-local",
+        {
+            "drained": drained,
+            "broadcast": broadcast,
+            "status": {n: _node(bench, n, "/igc-status") for n in ("node-1", "node-2")},
+        },
+    )
+    stopped = [s for s in sends[:8] if s.get("sent") is True]
+    bench.check(
+        "the stopped owner held what its own block sent to the unit",
+        held.get("held") == len(stopped) + 1,
+        f"{held.get('held')} held of {len(stopped)} unicasts and a broadcast",
+    )
+    bench.check(
+        "every unicast to the stopped addressee was accepted",
+        len(accepted) == 9,
+        json.dumps(sends)[:600],
+    )
+    bench.check(
+        "the accepted unicasts reached the new owner in order, once",
+        bool(accepted) and drained == accepted,
+        f"accepted {accepted}, drained {drained}",
+    )
+    bench.check(
+        "the broadcast reached the moved listener exactly once",
+        broadcast_send.get("sent") is True and broadcast == ["local-bcast"],
+        json.dumps([broadcast_send, broadcast]),
+    )
+    bench.exercised(unit=unit, accepted=len(accepted), drained=len(drained))
+
+
 def p2_mod_03(bench) -> None:
     """WA-4: the vanilla per-listener cap - 25 pending messages, oldest dropped on the 26th enqueue - holds
     for cluster-delivered messages too. ClusterDeliverMessage funnels into the same
@@ -3886,6 +4407,21 @@ SCENARIOS_WA = {
     "P2-MOD-02": (
         p2_mod_02,
         "IGC before and after a unit flip: order preserved and one listener",
+        "3",
+    ),
+    "P2-MOD-02-FLIP": (
+        p2_mod_02_flip,
+        "IGC to an addressee whose unit is in flight between two nodes: in order, once, on the new owner",
+        "3",
+    ),
+    "P2-MOD-02-BACK": (
+        p2_mod_02_back,
+        "SE-2963: IGC to an addressee whose unit is stopped for a flip that is given back: in order, once, on the old owner",
+        "3",
+    ),
+    "P2-MOD-02-LOCAL": (
+        p2_mod_02_local,
+        "SE-2963: IGC from a block on the node that stops the addressee's unit: in order, once, on the new owner",
         "3",
     ),
     "P2-MOD-03": (
