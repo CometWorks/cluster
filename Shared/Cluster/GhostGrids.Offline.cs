@@ -84,6 +84,13 @@ internal static partial class GhostGrids
                 continue;
             }
             PrepareState state = pair.Value;
+            // SE-3005: nothing to park while the unit has no grid here (the game closed them and the unit pass has yet
+            // to end it, or its resume is still on its way): the park is held back, as for an unfinished profile.
+            if (LastGrids(pair.Key).Count == 0)
+            {
+                state.Ready = false;
+                continue;
+            }
             try
             {
                 if (OfflineCompensation.PrepareUnit(pair.Key, UnitGrids(pair.Key)))
@@ -136,6 +143,25 @@ internal static partial class GhostGrids
     {
         if (!UnitService.IsParking(unit, number) || ParkedUnits.ContainsKey(unit))
             return;
+        // SE-3005: a park with no grid saved an empty state over the unit's last save and took the unit offline for
+        // good: nothing ended it, and its ledger kept charging the owner's block limit. The unit simulates on
+        // instead: the unit pass ends it when its grids are gone (asked for now), and one whose resume had not built
+        // them yet parks for the next unload.
+        if (LastGrids(unit).Count == 0)
+        {
+            if (UnitService.Unpark(unit, number))
+            {
+                Log(
+                    "unit "
+                        + unit
+                        + " has no grid to park for unload "
+                        + number
+                        + ": it stays loaded"
+                );
+                RequestUnitPass();
+            }
+            return;
+        }
         if (
             !clockFailed
             && ClusterConfig.GetBool("offline.compensate")

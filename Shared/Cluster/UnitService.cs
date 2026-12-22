@@ -513,6 +513,11 @@ internal static class UnitService
     internal static bool OnParkSaved(long unit, long unload, long stamp) =>
         Change(unit, state => state.OnParkSaved(unload, stamp));
 
+    /// <summary>SE-3005: the unit taken for <paramref name="unload"/> has no grid here to park: it simulates on
+    /// (<see cref="UnitNodeState.Unpark"/>).</summary>
+    internal static bool Unpark(long unit, long unload) =>
+        Change(unit, state => state.Unpark(unload));
+
     private static JsonElement? TryProp(JsonElement element, string name)
     {
         foreach (JsonProperty property in element.EnumerateObject())

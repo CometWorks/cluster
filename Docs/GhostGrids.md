@@ -325,6 +325,11 @@ Placement unloads it (`POST /registry/units/unload?unit=`) and loads it again on
    state: a copy in there would be older than the live body and could replace it after the unit loads elsewhere. Its
    first save as a body alone goes out with the next heartbeat; a node killed before that, a second or two after the
    park, loses the body.
+   A unit with no grid on the owner is not parked (SE-3005): the park is held back while it has none, and an owner
+   that took the unload and then finds none simulates on with nothing saved. Its grids were closed by the game, and
+   the unit pass ends it, or its resume has not built them yet, and it parks for the next unload. A park of nothing
+   saved an empty state over the unit's last save, and the unit stayed offline for good with its ledger still
+   charging the owner's block limit. The Registry ends an offline unit whose save holds no entity when it starts.
 2. It writes that state as the unit's auto-save, with the profiles and the unit's bounding sphere, and then offers
    the unit in its heartbeat report: the unload's number and the saved stamp.
 3. The Registry takes the unit offline only from its owner at the row's epoch, with no grant pending and an auto-save

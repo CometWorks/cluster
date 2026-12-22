@@ -530,6 +530,17 @@ OnUnload(m) ==
     /\ UNCHANGED <<reg, alive, ver, uep, seen, refused, msgs, save, hi, ticks, grantsUsed,
                    losses, crashes>>
 
+\* SE-3005: the owner that took the unload finds no grid of the group to park (the game closed them
+\* after the park was let through, or its resume has not built them yet). It simulates on with nothing
+\* saved and nothing offered; the unload is not acted on again. Only before ParkSave, so no offer of
+\* this unload was sent. The group's end is the unit pass's (UnitLifecycle).
+Unpark(n) ==
+    /\ alive[n] /\ role[n] = "parked" /\ save < ver[n]
+    /\ role' = [role EXCEPT ![n] = "sim"]
+    /\ flip' = [flip EXCEPT ![n] = NoFlip]
+    /\ UNCHANGED <<reg, alive, ver, uep, seen, refused, msgs, save, hi, ticks, grantsUsed,
+                   losses, crashes, unlSeen>>
+
 \* The parked owner writes its final state as the group's auto-save.
 \* Fetching the accounting clock can delay ParkSave. A failed read still saves the grids without profiles.
 \* The parked version contains the plugins' per-grid state. Refusal leads to Stayed,
@@ -616,7 +627,7 @@ Next ==
                         \/ Announce(n) \/ AtT(n) \/ Abandon(n) \/ Query(n)
                         \/ StopSave(n) \/ Report(n)
                         \/ Crash(n) \/ RegLost(n)
-                        \/ ParkSave(n) \/ Offer(n) \/ RegLoad(n)
+                        \/ ParkSave(n) \/ Offer(n) \/ RegLoad(n) \/ Unpark(n)
     \/ RegResend \/ RegResendGrant \/ RegReprobe \/ RegReassign \/ RegWithdraw \/ RegUnload
     \/ RegKeep
 

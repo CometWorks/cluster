@@ -348,6 +348,37 @@ foreach (
     );
 }
 
+// SE-3005: a unit taken for an unload with no grid left to park (Models/GhostFlip Unpark).
+{
+    var unit = new UnitNodeState(9);
+    unit.OnDecision(1, "one", "one", true);
+    unit.Park(1, 1);
+    unit.OnRefuse(1, 1);
+    Check("parked for the next unload", unit.Park(1, 2) && unit.UnloadSeen == 2);
+    Check("no unpark for another unload", !unit.Unpark(1) && unit.Role == UnitNodeState.Parked);
+    Check(
+        "a park with no grid simulates on, nothing offered",
+        unit.Unpark(2)
+            && unit.Role == UnitNodeState.Sim
+            && unit.Epoch == 1
+            && unit.Unload == 0
+            && unit.Report()?.Offer == null
+    );
+    Check("unparked once", !unit.Unpark(2));
+    Check(
+        "the same unload is not acted on again",
+        !unit.Park(1, 2) && unit.Role == UnitNodeState.Sim && unit.UnloadSeen == 2
+    );
+    Check(
+        "the next unload parks it",
+        unit.Park(1, 3) && unit.Role == UnitNodeState.Parked && unit.Unload == 3
+    );
+    Check(
+        "a saved park is offered, never unparked",
+        unit.OnParkSaved(3, 70) && !unit.Unpark(3) && unit.Report()?.Offer == (3, 70)
+    );
+}
+
 // SE-2880: offline units, the owner's side (Models/GhostFlip OnUnload, ParkSave, Offer, OnRefuse, OnDecision).
 {
     var unit = new UnitNodeState(7);
