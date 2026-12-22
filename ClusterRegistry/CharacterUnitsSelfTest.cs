@@ -642,6 +642,10 @@ internal static partial class SelfTest
         UnitAssert(Due() == 0, "not again before the target reported the body");
         Report(bed, other, Body(bed.NowMs - 100, x: 950));
         UnitAssert(Due() == 0, "nor on a late report of the source");
+        // SE-2985: the wait ends without the target's report too.
+        bed.Pass(GatewayRegistry.CharacterLeftHold);
+        UnitAssert(Due() == 1, "a report that never comes doesn't hold the body for good");
+        bed.Registry.CharacterMoveEnded(CharacterClient, owner);
         bed.Pass(TimeSpan.FromSeconds(1));
         Report(bed, owner, Body(bed.NowMs, x: 950));
         UnitAssert(Due() == 0, "nor once it is on the unit's node");

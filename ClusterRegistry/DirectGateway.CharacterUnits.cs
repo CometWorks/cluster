@@ -160,7 +160,10 @@ internal sealed partial class DirectGateway
             return false;
         // The final state brought a pilot to the target, but its session is still on the source: the follow moves it.
         bool switches =
-            place.Elsewhere && seated && place.Node == follow.Target && SessionOn(follow);
+            place.Elsewhere
+            && seated
+            && place.Node == follow.Target
+            && SessionOn(follow.Client, follow.Source);
         follow = follow with
         {
             Target = place.Node ?? "",
@@ -173,11 +176,10 @@ internal sealed partial class DirectGateway
         return StartFollow(follow, x => SettleSent(x, keep: place.Node == null && !seated));
     }
 
-    /// <summary>Whether the client's session is on the follow's source.</summary>
-    private bool SessionOn(CharacterFollow follow) =>
-        _clients.TryGetValue(follow.Client, out ClientSession? session)
-        && _registry!.Nodes().FirstOrDefault(x => x.Node == follow.Source) is { } source
-        && session.BackendEndpoint.Equals(BackendOf(source));
+    private bool SessionOn(ulong client, string name) =>
+        _clients.TryGetValue(client, out ClientSession? session)
+        && _registry!.Nodes().FirstOrDefault(x => x.Node == name) is { } node
+        && session.BackendEndpoint.Equals(BackendOf(node));
 
     /// <summary>Ends the source's mark of a body no follow will take: the source keeps the body, or closes its copy after
     /// the lethal hit it took went to the node that has the body.</summary>
@@ -249,6 +251,9 @@ internal sealed partial class DirectGateway
         // A hop the target never got a body of: the source keeps the body if the hop fails.
         bool hopKept = follow.Grant < 0;
         var arrived = new StrongBox<bool>();
+        // SE-2985: a session already on the target has nothing to follow, so a failure leaves it alone. Asked before the
+        // move: a switch that fails halfway may name the target as well.
+        bool there = SessionOn(follow.Client, follow.Target);
         bool moving = false;
         // The wait for the target's start leaves out a maintenance pause: no unit starts while it holds.
         var waiting = new Stopwatch();
@@ -358,7 +363,8 @@ internal sealed partial class DirectGateway
             );
             // The client's route is its row, which the node holding the body reports: a reconnect lands there.
             if (
-                (!follow.Retry || SessionOn(follow))
+                !there
+                && (!follow.Retry || SessionOn(follow.Client, follow.Source))
                 && _clients.TryGetValue(follow.Client, out ClientSession? stranded)
             )
                 ForceReconnect(
