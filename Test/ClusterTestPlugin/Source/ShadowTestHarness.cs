@@ -144,7 +144,7 @@ public void Main(string argument, UpdateType updateSource) {
                 );
             }
         );
-        // POST /unit-fault?announce=&ack=&end=&started=&ackDelayMs=&cut=&messageDelayMs=&peerDelayMs=&holdOffer=&resumeHoldMs= (SE-2852, SE-2854, SE-2880, SE-2942): drops to make on this node, a held
+        // POST /unit-fault?announce=&ack=&end=&started=&ackDelayMs=&cut=&messageDelayMs=&peerDelayMs=&holdOffer=&resumeHoldMs=&reconcileDelayMs= (SE-2852, SE-2854, SE-2880, SE-2942, SE-2965): drops to make on this node, a held
         // ack and a cut link to the other nodes; each one given replaces what it was.
         TestRoutes.Add(
             "POST",
@@ -168,6 +168,7 @@ public void Main(string argument, UpdateType updateSource) {
                 Set(context, "parkDelayMs", ref UnitFaults.ParkDelayMs);
                 Set(context, "holdOffer", ref UnitFaults.HoldOffer);
                 Set(context, "resumeHoldMs", ref UnitFaults.ResumeHoldMs);
+                Set(context, "reconcileDelayMs", ref UnitFaults.ReconcileDelayMs);
                 TestRoutes.Json(
                     context,
                     200,
@@ -184,6 +185,7 @@ public void Main(string argument, UpdateType updateSource) {
                         parkDelayMs = UnitFaults.ParkDelayMs,
                         holdOffer = UnitFaults.HoldOffer,
                         resumeHoldMs = UnitFaults.ResumeHoldMs,
+                        reconcileDelayMs = UnitFaults.ReconcileDelayMs,
                     }
                 );
             }
