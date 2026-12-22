@@ -356,6 +356,9 @@ The cluster services see units (SE-2941):
   A retiring node is no load or grant target either: placement sends a unit it would load or grant there (a player of
   that node is near) to the node's drain receiver, and a join loads the parked unit its body is aboard, or its saved
   body, on that receiver or another node that stays. Self-test `retiring-summon`.
+  A hot spare is no summons target either (SE-2967): the unit pass leaves spares out, so a summons to one counted as
+  none, the unit never came, and it replaced a serving node's summons of the same unit. A join loads a parked unit or
+  a saved body on a spare only when no other node can take it. Self-test `spare-respawn`.
 
 ### Save durability
 
@@ -397,7 +400,9 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   node holds a stale copy). A dead report of a node without the body doesn't override a living body another node
   reported in the last 5 s: that is a session that hasn't followed its body yet.
 - A join goes to the carrier's owner for a body aboard a unit, else to the row's node, else (dead) to the node the
-  player died on. It waits while the body moves with its carrier, until a report newer than the client's last log-off
+  player died on. A dead player's join leaves that node out when it is the hot spare now and another node serves
+  (SE-2967): each rotation restarts the retired slot as the spare under the same name, no unit comes to a spare, and
+  the respawn waited there until the next rotation. It waits while the body moves with its carrier, until a report newer than the client's last log-off
   has come in (10 s at most), and while the body's node is lost (`character.lostNodeSeconds`, 120 s). A body aboard
   a unit whose owner doesn't serve waits for the unit's next owner however long that takes: the Registry reassigns a
   lost owner's units or takes them offline. A body aboard an offline unit loads the unit for the join, on the node it
@@ -476,10 +481,14 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   usual and a pin wins. The hold ends `unit.joinHoldSeconds` after the body's last report. Two players stood on a
   station when their node was killed (SE-2947); placement unloaded the station while their clients reconnected, and
   they joined dead. Self-test `units-held-aboard`.
-- A unit whose place carries a `blockedBy` (SE-2945: a shipyard job, whose state lives only in its node's memory
-  and does not survive a flip) stays on its node: no unload for idleness, no spread, no region move. Placement logs
-  the reason once per unit until it clears. A drain (its owner retires) and a shutdown still move or park it, with no
-  time limit. Self-test `units-blocked-place`.
+- A unit whose place carries a `blockedBy` (SE-2945: a plugin's offline blocker, like a running shipyard job) stays
+  loaded, since the job stops while nothing simulates the unit: no unload for idleness, and no spread or region move,
+  which would only interrupt it. The blocker does not tie the unit to a node. A nearby player pulls it to their node
+  like any other unit, and a drain (its owner retires) or a shutdown moves or parks it, with no time limit. The job
+  goes on after a flip: the final state holds the blocks' custom data and projections, where Octahedron's shipyard
+  keeps the running build (its queue and slots are at the World Authority), and a plugin that keeps state in memory
+  hands it over with the grid handover hooks (SE-2949). Placement logs the reason once per unit until it clears.
+  Self-test `units-blocked-place`, rig `Test/flip_scenario.py --cases job-state,job-state-rotor`.
 - A fast player counts for none of these until it slows down (SE-2899): one moving at `unit.fastMps` (500 m/s) or
   more, on foot or riding (a seated or standing player moves with its ship). A ship in a trade lane so wakes no unit
   along its way and pulls none to its node.
@@ -632,7 +641,9 @@ dotnet registry/ClusterRegistry.dll --convert-units apply RUN_ROOT/gateway-regis
   before calling the Registry with `--delete`. An interrupted cleanup can retry. The Registry removes the
   remaining local files and empty partition folders and records the cleanup in `UnitConversion`.
   Only the node save directories beside `gateway/registry` (Quasar) or `gateway-registry` (CLI) qualify.
-  Restored archive paths to other deployments are ignored. A symbolic link in a selected path blocks cleanup.
+  Restored archive paths to other deployments are ignored. A symbolic link from the deployment's run root down blocks
+  the cleanup; the folders above it may be links. The hook treats the cleanup as best effort: it checks every host
+  before the first delete, and a failure prints a warning, leaves the files for the next update and lets this one go on.
   The Registry answers "not yet" (exit 0, an empty list) until the converted cluster has run and
   stopped cleanly since apply and `H` hours have passed (24 by default). That is the rollback window: the run that
   converts never deletes a file, so a rollback in that run, or from the Quasar backup taken before the conversion,
