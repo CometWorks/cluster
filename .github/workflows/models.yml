@@ -35,8 +35,9 @@ jobs:
     needs: list
     runs-on: ubuntu-latest
     # These suites can exceed 20 minutes even when every configuration passes. GhostFlip's offline
-    # configurations take about 30 of its minutes on a hosted runner (SE-2880).
-    timeout-minutes: ${{ matrix.model == 'GhostFlip' && 60 || (matrix.model == 'WaLedger' || matrix.model == 'RegionLinkLoss') && 45 || 20 }}
+    # configurations take about 30 of its minutes on a hosted runner (SE-2880), and so does
+    # CharacterUnits' ValidatedLive (SE-2947).
+    timeout-minutes: ${{ (matrix.model == 'GhostFlip' || matrix.model == 'CharacterUnits') && 60 || (matrix.model == 'WaLedger' || matrix.model == 'RegionLinkLoss') && 45 || 20 }}
     strategy:
       fail-fast: false
       matrix:
