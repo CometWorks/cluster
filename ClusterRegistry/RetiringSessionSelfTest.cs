@@ -457,23 +457,23 @@ internal static partial class SelfTest
     /// fails otherwise still ends in a reconnect.</summary>
     private static void TestCharacterHopRefused()
     {
-        (int Posts, int Reconnects) Hop(int status)
+        (int Posts, int Reconnects) Hop(int status, string source = "one", string target = "two")
         {
             using var bed = new UnitsOnlyGatewayBed();
             int posts = 0;
             bed.Answer = route =>
             {
                 Interlocked.Increment(ref posts);
-                return route.StartsWith("one/character-hop") && !route.Contains("cancel=true")
+                return route.StartsWith(source + "/character-hop") && !route.Contains("cancel=true")
                     ? (status, "{\"hop\":false}")
                     : (200, "{}");
             };
-            // The hop before took the body and its session from "one" to "two".
+            // Client 501's session is on "two": by default the hop before took it and its body there from "one".
             object hop = Activator.CreateInstance(
                 typeof(DirectGateway).GetNestedType("CharacterFollow", BindingFlags.NonPublic)!,
                 501UL,
-                "one",
-                "two",
+                source,
+                target,
                 7L,
                 -1L,
                 DateTime.UtcNow,
@@ -490,7 +490,13 @@ internal static partial class SelfTest
             throw new InvalidOperationException(
                 $"character-hop-refused: posts and reconnects after a refusal: {refused}"
             );
-        var failed = Hop(500);
+        // SE-2985: a repeat of a finished hop that fails in any other way.
+        var repeated = Hop(500);
+        if (repeated.Reconnects != 0)
+            throw new InvalidOperationException(
+                $"character-hop-refused: the session is on the target already: {repeated}"
+            );
+        var failed = Hop(500, "two", "one");
         if (failed.Reconnects != 1)
             throw new InvalidOperationException(
                 $"character-hop-refused: a hop that failed must reconnect: {failed}"
