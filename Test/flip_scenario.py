@@ -239,6 +239,18 @@ class Case:
             30,
             f"{name}: node-1 owns the unit",
         )
+        if rotor:
+            # A later unit pass that adds the top gives a grant back.
+            wait_until(
+                lambda: len(
+                    node(bench, N1, f"/lifecycle-test-state?ids={self.grid}")[
+                        "entities"
+                    ][0]["unitGrids"]
+                )
+                == 2,
+                30,
+                f"{name}: the unit holds the rotor top",
+            )
         # The grid leaves its partition, whose empty Final releases it: no recovery loads the station again.
         wait_until(
             lambda: node(bench, N1, f"/partition-of?entity={self.grid}")["partition"]
@@ -900,7 +912,8 @@ def wait_up(bench, name: str) -> None:
     def up():
         try:
             node(bench, name, "/unit-fault?announce=0", "POST")
-            return True
+            # Until it serves, its startup clean-up drops what a case spawns.
+            return node(bench, name, "/node-state")["state"] == "Serving"
         except Exception:
             return False
 
