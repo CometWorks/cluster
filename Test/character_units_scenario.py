@@ -2097,7 +2097,13 @@ def case_itemspilot(run: Run) -> None:
     finally:
         fault(bench, here, announce=0, end=0)
         bench.cluster.post(f"/registry/units/pin?unit={run.grid}&node=")
-    _poll(lambda: marked(bench, target) is not None, FOLLOW_SECONDS)
+    wait_until(
+        lambda: (row := body_row(bench)).get("Node") == target
+        and row.get("Character") == character
+        and not row.get("Transit"),
+        FOLLOW_SECONDS,
+        f"{target} reports the pilot",
+    )
     bench.cluster.handover_config({"flip.queryMs": None, "flip.attempts": None})
     body, store = marked(bench, target), held(bench, here, station)
     run.check(
