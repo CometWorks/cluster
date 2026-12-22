@@ -817,5 +817,39 @@ foreach (
     );
 }
 
+// SE-2996: the frozen mark (CometWorks.Cluster.IsFrozen) is the negation of Acts.
+{
+    var ghost = new UnitNodeState(20);
+    var shadow = new UnitNodeState(21) { Role = UnitNodeState.Shadow };
+    var parked = new UnitNodeState(22) { Role = UnitNodeState.Parked };
+    var owned = new UnitNodeState(23);
+    owned.OnDecision(1, "one", "one", true);
+    bool simulated = owned.Role == UnitNodeState.Sim && owned.Acts;
+    bool granted = owned.OnGrant(2, "two") && owned.Role == UnitNodeState.Sim && !owned.Acts;
+    bool stopped = owned.Stop(2) && owned.Role == UnitNodeState.Stopped && !owned.Acts;
+    var back = new UnitNodeState(24);
+    back.OnDecision(1, "one", "one", true);
+    back.OnGrant(2, "two");
+    back.OnDecision(3, "one", "one", true);
+    var dropped = new UnitNodeState(25);
+    dropped.OnDecision(1, "one", "one", true);
+    dropped.OnDecision(2, "two", "one", true);
+    Check(
+        "a plugin may act on a unit simulated here; not on a ghost, a shadow or a parked unit",
+        simulated && !ghost.Acts && !shadow.Acts && !parked.Acts,
+        $"{simulated} {ghost.Acts} {shadow.Acts} {parked.Acts}"
+    );
+    Check(
+        "nor on a unit granted to another node, before or after it stops for the flip",
+        granted && stopped,
+        $"{granted} {stopped}"
+    );
+    Check(
+        "a unit decided back to its owner may be acted on again; one decided away may not",
+        back.Acts && !dropped.Acts,
+        $"{back.Acts} {back.Role} {back.FlipGrant} {dropped.Acts}"
+    );
+}
+
 Console.WriteLine(failed == 0 ? "PASS" : $"FAIL ({failed})");
 return failed == 0 ? 0 : 1;

@@ -70,6 +70,11 @@ internal sealed class UnitNodeState
     /// it runs at full rate, never dormant. Only a plain ghost lets it sleep.</summary>
     public bool KeepsNodeAwake => Role != Ghost || FlipGrant > 0;
 
+    /// <summary>SE-2996: this node simulates the unit and no grant moves it away, so a plugin may store, remove or move
+    /// its grids here. Not for a ghost or shadow (another node simulates the unit), a stopped or parked unit (its final
+    /// state is taken) or a unit granted to another node (the flip takes it at any moment).</summary>
+    public bool Acts => Role == Sim && FlipGrant == 0;
+
     public long Unit { get; }
 
     /// <summary><see cref="Ghost"/>, <see cref="Shadow"/>, <see cref="Sim"/>, <see cref="Stopped"/> or

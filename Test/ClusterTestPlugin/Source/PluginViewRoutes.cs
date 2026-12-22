@@ -66,6 +66,13 @@ internal static class PluginViewRoutes
                                 position = new[] { p.Position.X, p.Position.Y, p.Position.Z },
                             })
                             .ToArray(),
+                        // SE-2996: the mark plugins read before they store, remove or move a grid.
+                        frozen = entity == 0
+                            ? null
+                            : (
+                                AppDomain.CurrentDomain.GetData("CometWorks.Cluster.IsFrozen")
+                                as Func<long, bool>
+                            )?.Invoke(entity),
                         placement = entity == 0 ? null
                         : client.LocateEntity(entity) is { } placed
                             ? new
@@ -111,6 +118,7 @@ internal static class PluginViewRoutes
                         views.players,
                         views.positions,
                         views.placement,
+                        views.frozen,
                         owner,
                     }
                 );

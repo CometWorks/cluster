@@ -186,6 +186,32 @@ internal static partial class GhostGrids
         stopped.RefusedLoggedMs = now;
     }
 
+    private static long m_deletesRefused;
+
+    /// <summary>Game thread, SE-2996: a client's delete of a grid this node does not act on was dropped.</summary>
+    internal static void DeleteRefused(long grid, ulong client)
+    {
+        Interlocked.Increment(ref m_deletesRefused);
+        Log(
+            "delete of grid "
+                + grid
+                + " by client "
+                + client
+                + " dropped: unit "
+                + UnitService.UnitOf(grid)
+                + " is not simulated here or is in a flip"
+        );
+        // The client's cut or delete did nothing: say so, or a cut leaves the grid and a copy in the clipboard.
+        long identity = Sandbox.Game.World.MySession.Static?.Players?.TryGetIdentityId(client) ?? 0;
+        if (identity != 0)
+            Sandbox.Game.MyVisualScriptLogicProvider.ShowNotification(
+                "That grid is moving between servers and was not removed. Try again in a moment.",
+                5000,
+                "Red",
+                identity
+            );
+    }
+
     /// <summary>Game thread: POST /cluster/unit-flip?unit= - flip the unit to its grant's target as soon as the shadow
     /// holds a state (placement's call; tests and operators make it by hand).</summary>
     internal static object RequestFlip(long unit)
@@ -1328,6 +1354,7 @@ internal static partial class GhostGrids
             starts = Interlocked.Read(ref m_flipStarts),
             resumes = Interlocked.Read(ref m_unitResumes),
             stoppedRequests = Interlocked.Read(ref m_stoppedRequests),
+            deletesRefused = Interlocked.Read(ref m_deletesRefused),
             stopUs = Us(Interlocked.Read(ref m_stopTicks)),
             stopMaxUs = Us(Interlocked.Read(ref m_stopMaxTicks)),
             startUs = Us(Interlocked.Read(ref m_startTicks)),

@@ -185,6 +185,25 @@ internal static class UnitService
                 : (0, null);
     }
 
+    /// <summary>
+    /// Any thread, SE-2996: the answer of the <c>CometWorks.Cluster.IsFrozen</c> mark that plugins read before they
+    /// store, remove, move or put to sleep a grid: true for a grid of a unit this node does not act on
+    /// (<see cref="UnitNodeState.Acts"/>: a ghost or shadow of another node's unit, a unit stopped, parked or granted
+    /// away) and for any other ghost. False for a grid of a unit simulated here, a new grid no unit has yet and an id
+    /// that is no grid here. Two lock-free map reads, then a map read under the unit lock for a unit's grid; nothing
+    /// is allocated.
+    /// </summary>
+    internal static bool Frozen(long grid)
+    {
+        if (GhostGrids.IsGhostGrid(grid))
+            return true;
+        long unit = UnitOf(grid);
+        if (unit == 0)
+            return false;
+        lock (Lock)
+            return !(States.TryGetValue(unit, out UnitNodeState state) && state.Acts);
+    }
+
     /// <summary>The role and its epoch; ghost and 0 when the node never heard of the unit.</summary>
     internal static (string Role, long Epoch) StateOf(long unit)
     {
