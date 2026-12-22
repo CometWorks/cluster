@@ -105,7 +105,7 @@ in the node heartbeat (`HeartbeatRequest.Units`, `HeartbeatResponse.Units` in `C
 | `grant`, `probe` messages | `UnitMessage` `grant` to the owner and `probe` to the target, in every heartbeat answer while pending |
 | `started`, `query`, `abandon`, `answer` messages | `UnitReport.Role` = `sim` at the grant's epoch, `Query`, `Abandoned`, `Answer` |
 | Init (`First` owns at epoch 1) | `GatewayRegistry.CreateUnit` |
-| `RegGrant` | `GatewayRegistry.GrantUnit`. SE-2943: during a maintenance pause `GrantUnit` and `LoadUnit` pass over a node that has not acknowledged it (Models/Maintenance `Claim`), and `ReassignTarget` gives a lost owner's unit to no node (Models/Maintenance `Reassign`); the model has no pause |
+| `RegGrant` | `GatewayRegistry.GrantUnit`. SE-2943: during a maintenance pause `GrantUnit` and `LoadUnit` pass over a node that has not acknowledged it (Models/Maintenance `Claim`), and at any time a retiring node (`RequireUnitTarget`; Models/NodeLifecycle `Retiring`), and `ReassignTarget` gives a lost owner's unit to no node (Models/Maintenance `Reassign`); the model has no pause and no retiring node |
 | `RegResendGrant`, `RegReprobe`, `RegResend` | `UnitMessagesFor`, called by `UnitHeartbeat` |
 | `RegOnAbandon`, `RegOnStarted`, `RegOnAnswer`, `RegOnQuery` | `OnUnitReport` |
 | `Commit`, `SetOwner` | `Commit`, `SetUnitOwner` |

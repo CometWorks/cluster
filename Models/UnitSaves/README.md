@@ -139,3 +139,7 @@ unit's save has them (`SplitKept`). A pasted grid is the same case without an ol
 | `Empty` | `GhostGrids.FinalSavesWritten`, `UnitsHoldingEmpty` |
 
 The rig `Test/unit_final_scenario.py` runs these cases (`delete`, `root` and `split`), and `park` for the unload.
+
+### Node closed while a unit parks
+
+`ParkEmpty.tla` models a node that is closed between an unload and the save of the parked state. The unit leaves the simulated set at the unload, but its grids run on until the park captures them, which waits for the accounting clock (`GhostGrids.ParkUnit`). `Capture` and `Save` are `ParkUnit` and `SaveParked`, `Empty` is `GhostGrids.FinalSavesWritten` followed by `MarkEmpty`. With `ParkHoldsEmpty` FALSE, the code before SE-2944, the node reports Empty meanwhile: the Registry finds a periodic save of the node at the row's epoch and accepts it (`UnitsHoldingEmpty`), and the next owner resumes from that older save. Now `FinalSavesWritten` also waits for `UnitService.UnsavedParks`, within the same patience as the final saves. The model leaves the patience out. Rig: `Test/flip_scenario.py --cases drain-parking`.
