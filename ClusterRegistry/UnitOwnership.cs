@@ -464,7 +464,8 @@ internal sealed partial class GatewayRegistry
         byte[]? profiles = null,
         double[]? sphere = null,
         bool durable = true,
-        UnitRestFacts? rest = null
+        UnitRestFacts? rest = null,
+        long[]? bodies = null
     )
     {
         // SE-2893: the encoding stays out of the lock.
@@ -505,9 +506,11 @@ internal sealed partial class GatewayRegistry
                 AtRest = rest?.AtRest,
                 Static = rest?.Static ?? false,
                 Received = _clock(),
+                Bodies = bodies,
                 // SE-2939: every later save carries the unit's newest regroup lineage on (SE-2942's import).
                 Lineage = stored?.Lineage,
             };
+            DropSavesIn(_state.UnitSaves[unit]);
             if (durable)
             {
                 PersistOwnership();
@@ -1180,6 +1183,9 @@ internal sealed class UnitSave
     /// <summary>SE-2939: the newest regroup that made or changed this unit, carried on by every later save, so an
     /// import of host copies can follow merges and splits; null for a unit no regroup has touched.</summary>
     public UnitLineage? Lineage { get; set; }
+
+    /// <summary>SE-2982: the entity ids of the characters in it, when its node named them.</summary>
+    public long[]? Bodies { get; set; }
 }
 
 /// <summary>A pending grant: the target and the unit epoch it will own the unit at.</summary>

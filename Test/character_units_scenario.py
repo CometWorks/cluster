@@ -1750,6 +1750,16 @@ def recover_aboard(
     run.check(f"{label}: {here} has a process", pid is not None)
     if pid is None:
         return
+    own = [
+        x["At"]
+        for x in run.bench.cluster.get("/registry/character-units")["saves"]
+        if x["Client"] == CLIENT_ID
+    ]
+    run.check(
+        f"{label}: the body has a save of its own only while the ship has none with it",
+        len(own) == (1 if seated is None else 0),
+        json.dumps(own),
+    )
     # The away check's reconnects (the kill's own node-link-lost is expected). On live a world loads in 80-100 s, past
     # the 30 s grace; run with CLUSTER_SESSION_AWAY_GRACE_SECONDS below this bench's load time to see the loop here.
     reconnects = r"Force reconnect client " + str(CLIENT_ID) + r": session on"

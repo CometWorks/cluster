@@ -767,8 +767,12 @@ internal sealed partial class DirectGateway
                 continue;
             if (_characterFollows.ContainsKey(session.ClientId))
             {
-                // A node that keeps refusing the hop does not hold back the reconnect.
-                if (!_hopRefused.ContainsKey(session.ClientId))
+                // A node that keeps refusing the hop does not hold back the reconnect. A refusal counts until the next
+                // hop has had its time.
+                if (
+                    !_hopRefused.TryGetValue(session.ClientId, out DateTime refused)
+                    || DateTime.UtcNow - refused > 2 * HopRetry
+                )
                     _characterAwaySince.TryRemove(session.ClientId, out _);
                 continue;
             }

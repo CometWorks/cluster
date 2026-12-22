@@ -256,6 +256,7 @@ internal sealed partial class GatewayRegistry
             Static = save.Static,
             Received = save.Received,
             Lineage = save.Lineage,
+            Bodies = save.Bodies,
         };
 
     /// <summary>POST /registry/unit-copies/holders: <paramref name="node"/> wrote the copy of the unit's save at

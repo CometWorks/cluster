@@ -111,14 +111,23 @@ internal static class CharacterUnits
     private sealed record Sampled(
         object[] Reports,
         (ulong Client, long Character, bool Online, long At, long Carrier)[] Saves,
-        bool Final
+        bool Final,
+        long AsOf
     );
 
     private static Sampled m_reports = new(
         Array.Empty<object>(),
         Array.Empty<(ulong, long, bool, long, long)>(),
-        false
+        false,
+        0
     );
+
+    /// <summary>The Registry's clock in its last heartbeat answer. A sample taken now is not older than that.</summary>
+    private static long m_registryMs;
+
+    internal static void OnRegistryTime(long registryMs) =>
+        Volatile.Write(ref m_registryMs, registryMs);
+
     private static Sampled m_posted;
     private static readonly ConcurrentQueue<(
         ulong Client,
@@ -141,16 +150,19 @@ internal static class CharacterUnits
 
     internal static void Install() => ClusterRuntime.AuthorizeRegistryClient(Gateway);
 
-    /// <summary>Any thread: the heartbeat's Characters field, as sampled last.</summary>
-    /// <summary>The reports for the next heartbeat (any thread).</summary>
-    internal static object[] Reports()
+    /// <summary>Any thread: the last sample for the next heartbeat, which <see cref="Acknowledge"/> then counts as
+    /// received.</summary>
+    internal static object[] Post()
     {
         Sampled sampled = Volatile.Read(ref m_reports);
         Volatile.Write(ref m_posted, sampled);
         return sampled.Reports;
     }
 
-    /// <summary>The heartbeat with the last <see cref="Reports"/> was answered: the Registry has committed its saves.</summary>
+    /// <summary>The Registry's time the sample of the last <see cref="Post"/> was taken after.</summary>
+    internal static long PostedAsOf => Volatile.Read(ref m_posted)?.AsOf ?? 0;
+
+    /// <summary>The heartbeat with the last <see cref="Post"/> was answered: the Registry has committed its saves.</summary>
     internal static void Acknowledge()
     {
         if (Interlocked.Exchange(ref m_posted, null) is { } posted)
@@ -240,6 +252,7 @@ internal static class CharacterUnits
     {
         if (ClusterRuntime.IsWorldAuthority || MySession.Static?.Players == null)
             return;
+        long asOf = Volatile.Read(ref m_registryMs);
         KeepOrForget();
         while (Acknowledged.TryDequeue(out var acknowledged))
             if (
@@ -326,7 +339,8 @@ internal static class CharacterUnits
             double speed = moving.Physics?.LinearVelocity.Length() ?? 0;
             // A body alone has no unit save to live in: the Registry keeps one of its own, refreshed as often as a
             // unit's, and at once when the body steps off a unit or its player logs off or on. SE-2982: the first report
-            // aboard a unit brings one too, since the unit's next save, the first with the body, comes later.
+            // aboard a unit brings one too, since the unit's next save, the first with the body, comes later. The Registry
+            // drops it once it has that one.
             string save = null;
             if (
                 !Saves.TryGetValue(client, out var last)
@@ -407,7 +421,7 @@ internal static class CharacterUnits
         Aboard = aboard;
         Volatile.Write(
             ref m_reports,
-            new Sampled(reports.Values.ToArray(), pending.ToArray(), final)
+            new Sampled(reports.Values.ToArray(), pending.ToArray(), final, asOf)
         );
     }
 
@@ -1321,7 +1335,7 @@ internal static class CharacterUnits
                 x.Online,
                 x.SentMs,
             }),
-            reports = Reports(),
+            reports = Volatile.Read(ref m_reports).Reports,
             // Every character entity here, the pilots of ghost seats included, so a test sees a body left behind
             // (SE-2955).
             bodies = ClusterControlServer.Invoke(AllBodies),

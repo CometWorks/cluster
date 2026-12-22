@@ -326,9 +326,13 @@ dies in between, the unit goes on without the body.
 | --- | --- | --- |
 | `SaveOnBoarding` | the first report aboard a unit brings the body's own save, committed with the row | `CharacterUnits.Update`, `GatewayRegistry.ReportCharacters` |
 | `LoadMissing` | a join loads that save when the unit went on without the body | `ResolveCharacterRoute`, `LoadSavedBody` |
-| `WaitReport` | only once the unit's owner has built it and every node reported its bodies since | `GatewayRegistry.NotAboard` |
+| `WaitReport` | only once the unit's owner has built it and every node sampled its bodies since | `GatewayRegistry.NotAboard`, `BodiesAsOf` |
+| `DropOwn` | a unit save with the body in it replaces the body's own save, whichever reaches the Registry first | `GatewayRegistry.DropSavesIn`, `ReportCharacters` |
 
-`BoardingSaved.cfg` has all three: the player joins, with one body and at least what it carried when it boarded.
+`BoardingSaved.cfg` has all four: the player joins, with one body and at least what it carried when it boarded. When the
+unit comes back from a state without the body although its save had it (a flip's final state or shadow has no standing
+bodies), the player respawns, as before SE-2982.
 `BoardedLost.cfg` is the code before, where the player came up dead. With the last save of the body alone instead
 (`BoardedOldSave.cfg`) it loses what it picked up since, and loading at once (`BoardedEarlyLoad.cfg`) can make a second
-body.
+body. Keeping the own save for as long as the player is aboard (`BoardedStale.cfg`) brings back what the player stowed
+aboard since. The model leaves out the end of the wait after `character.lostNodeSeconds`.

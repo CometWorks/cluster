@@ -27,6 +27,7 @@ BoardingSaved.cfg        BoardedSave.tla  pass                    ci
 BoardedLost.cfg          BoardedSave.tla  violates:Survives       ci
 BoardedOldSave.cfg       BoardedSave.tla  violates:ItemsKept      ci
 BoardedEarlyLoad.cfg     BoardedSave.tla  violates:OneBody        ci
+BoardedStale.cfg         BoardedSave.tla  violates:NothingTwice   ci
 LiveRelease.cfg          ReleaseState.tla pass                    ci
 SnapshotRelease.cfg      ReleaseState.tla violates:ItemsConserved ci
 GhostTransfer.cfg        ReleaseState.tla violates:ItemsConserved ci
