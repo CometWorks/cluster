@@ -4,6 +4,7 @@ using System.Linq;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Replication;
 using Sandbox.Game.World;
 using SpaceEngineers.Game.Entities.Blocks.SafeZone;
 using VRage;
@@ -34,6 +35,9 @@ internal static class BlockZoneReplicas
     private static double nextCheck;
     internal static volatile bool Changed;
 
+    /// <summary>Vanilla marks a zone as saved and announces it while it is created, before the copy can be told apart.</summary>
+    private static bool creating;
+
     internal static void Install()
     {
         // The publicized server assembly exposes the events and their backing fields under the same names.
@@ -47,16 +51,46 @@ internal static class BlockZoneReplicas
 
     private static void Updated(MySafeZone zone)
     {
-        if (zone != null && zone.SafeZoneBlockId != 0 && zone.Save)
+        if (!creating && zone != null && zone.SafeZoneBlockId != 0 && zone.Save)
             Changed = true;
     }
 
-    internal static Image[] Capture()
+    /// <summary>
+    /// Settings the owner accepted earlier, put on a zone that may overlap another one. Vanilla's UpdateSafeZone drops
+    /// them there without a word, on the server and again on every client that gets the broadcast. So the server sets
+    /// them itself, and a client builds an overlapping zone anew.
+    /// </summary>
+    internal static void Apply(MySafeZone zone, MyObjectBuilder_SafeZone builder)
+    {
+        zone.InitInternal(builder);
+        if (zone.Save)
+            Changed = true;
+        if (
+            MySessionComponentSafeZones.IsSafeZoneColliding(
+                zone.EntityId,
+                zone.PositionComp.WorldMatrixRef,
+                builder.Shape,
+                builder.Radius,
+                builder.Size
+            ) && MyExternalReplicable.FindByObject(zone) is { } replica
+        )
+            MyMultiplayer.GetReplicationServer()?.ResetForClients(replica);
+        else
+            MyMultiplayer.RaiseStaticEvent(
+                (IMyEventOwner x) => MySessionComponentSafeZones.UpdateSafeZone_Broadcast,
+                builder
+            );
+    }
+
+    /// <summary>Game thread: the zones that are on here, at most <paramref name="limit"/>.</summary>
+    internal static Image[] Capture(int limit)
     {
         var images = new List<Image>();
         var active = new HashSet<long>();
         foreach (MySafeZone zone in MySessionComponentSafeZones.SafeZones)
         {
+            if (images.Count >= limit)
+                break;
             if (
                 !zone.Enabled
                 || zone.MarkedForClose
@@ -173,21 +207,24 @@ internal static class BlockZoneReplicas
                 if (copy == null || copy.Entity.MarkedForClose)
                 {
                     builder.EntityId = MyEntityIdentifier.AllocateId();
-                    var entity = (MySafeZone)
-                        MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false);
-                    entity.Save = false;
-                    Copies[image.Block] = new Copy(entity, image);
+                    creating = true;
+                    try
+                    {
+                        var entity = (MySafeZone)
+                            MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false);
+                        entity.Save = false;
+                        Copies[image.Block] = new Copy(entity, image);
+                    }
+                    finally
+                    {
+                        creating = false;
+                    }
                 }
                 else
                 {
                     builder.EntityId = copy.Entity.EntityId;
-                    // The owner already accepted the edit. The vanilla request path can silently reject it
-                    // against a zone that is still leaving this node, or write settings into a shadow.
-                    copy.Entity.InitInternal(builder);
-                    MyMultiplayer.RaiseStaticEvent(
-                        (IMyEventOwner x) => MySessionComponentSafeZones.UpdateSafeZone_Broadcast,
-                        builder
-                    );
+                    // The vanilla request path could also write the settings into a shadow.
+                    Apply(copy.Entity, builder);
                     Copies[image.Block] = new Copy(copy.Entity, image);
                 }
                 keep.Add(image.Block);

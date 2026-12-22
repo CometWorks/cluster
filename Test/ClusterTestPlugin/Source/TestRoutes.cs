@@ -108,6 +108,7 @@ internal static class TestRoutes
         GridDeleteFaultRoutes.Register(); // #1295 a grid whose BeforeDelete throws in a cluster close
         CollisionFilterFaultRoutes.Register(); // SE-1491 a stale collision filter refresh left by a drain's close
         PinVanishRoutes.Register(); // SE-1552 a member gone when its handover commits (a pinned member)
+        GlobalBytesRoutes.Register(); // SE-2947 bytes of global state sent, per subsystem
         EmptyReleaseStallRoutes.Register(); // SE-897 a slow frame right after an admin delete empties a partition
         VoxelBehindRoutes.Register(); // SE-2412 recovery claims see a voxel replica that is behind
         CommandResponseDropRoutes.Register(); // #1271 World Authority answers lost on the way back

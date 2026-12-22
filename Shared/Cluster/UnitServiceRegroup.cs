@@ -31,6 +31,19 @@ internal static class UnitRegroupPlanner
         public IEnumerable<long> Touched => Changed.Concat(Ended);
     }
 
+    /// <summary>The grids a unit's last state here is made of: those found through its root grid, or, when the root is
+    /// gone and no unit pass gave the others a unit yet, what is left of the grids it counts (SE-2947, SE-2968). They
+    /// are saved under this unit, and the first pass after the next load gives them a unit of their own.</summary>
+    internal static List<T> LastGrids<T>(
+        List<T> throughRoot,
+        IEnumerable<long> counted,
+        Func<long, T> live
+    )
+        where T : class =>
+        throughRoot.Count > 0
+            ? throughRoot
+            : counted.Select(live).Where(grid => grid != null).ToList();
+
     /// <param name="label">The unit of each grid in <paramref name="components"/>; a grid missing or 0 has none.</param>
     internal static Plan Make(
         IEnumerable<IReadOnlyCollection<long>> components,

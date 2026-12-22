@@ -169,9 +169,12 @@ internal static partial class SelfTest
         UnitAssert(!bed.Registry.UnitEnded(9001), "and is no longer ended");
 
         bed.Registry.CloseNode("one", bed.Nodes["one"].Epoch);
+        // SE-2968: a grid split off right before the final pass gets its unit from the Closed owner, with its save.
+        Regroup(bed, "one", [RegroupPart(9002, 0, 400, 1)]);
         UnitAssert(
-            UnitRefused(() => Regroup(bed, "one", [RegroupPart(9002, 0, 400, 1)])),
-            "a Closed owner cannot create a unit"
+            bed.Registry.UnitOwner(9002)?.Owner.Node == "one"
+                && bed.Registry.UnitSaveOf(9002)?.Stamp == 400,
+            "a Closed owner creates the unit of a grid that has none"
         );
         UnitAssert(
             UnitRefused(() => Regroup(bed, "one", [], [new UnitRegroupEnd(9001, 1)])),
@@ -183,6 +186,14 @@ internal static partial class SelfTest
         UnitAssert(
             bed.Registry.UnitEnded(9001) && bed.Registry.UnitSaveOf(9001) == null,
             "last grid removed before shutdown stays gone"
+        );
+        UnitAssert(
+            bed.Registry.UnitSaveOf(9002)?.Stamp == 400,
+            "the unit made before shutdown keeps its save"
+        );
+        UnitAssert(
+            UnitRefused(() => Regroup(bed, "one", [RegroupPart(9004, 0, 500, 1)])),
+            "an Empty node cannot create a unit"
         );
     }
 

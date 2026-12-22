@@ -155,6 +155,8 @@ internal static partial class GhostGrids
                 && !Resuming.Contains(unit)
                 && !StoppedUnits.ContainsKey(unit)
                 && !ParkedUnits.ContainsKey(unit)
+                // Closed for its final state: it has no grids here, which is no end.
+                && !FinalSaves.ContainsKey(unit)
             )
                 holding.Add(unit);
         // The grids in play: the held units' live grids and the new ones, with everything docked to them.

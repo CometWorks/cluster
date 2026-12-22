@@ -79,8 +79,9 @@ internal sealed partial class GatewayRegistry
         lock (_lock)
         {
             var from = new UnitNode(node, nodeEpoch);
-            // Closed owners can still account for a last grid deleted before the final pass.
-            if (LiveUnitNode(node, allowClosed: bodies.Length == 0) != from)
+            // A Closed owner still accounts for what changed right before its final pass: a last grid deleted, or a grid
+            // pasted or split off that has no unit yet (SE-2968). An Empty node doesn't.
+            if (LiveUnitNode(node, allowClosed: true) != from)
                 throw new RegistryConflictException(
                     $"node {node} at epoch {nodeEpoch} is not live"
                 );
