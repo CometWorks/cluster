@@ -49,9 +49,12 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    shadow); the same flips with ghost.keepEntity off, the behavior before, for comparison
   shadow-storm     SE-2906: six stations' shadows on node-2 turn back into ghosts at once, three times over, while
                    node-2 runs Havok penetration queries (FindFreePlace, shape probes) and projected-block placement
-                   checks next to them. One model the checks use gets a single convex hull without vertices, as the
-                   crashed node's query had, and grids and asteroids sit at the broadphase corners. node-2 must live
-                   through it, and the hull must be left out of the checks (CLUSTER_EMPTY_HULL_FIX=0: queried)
+                   checks next to them. One model the checks use gets a single convex hull without vertices, and
+                   grids and asteroids sit at the broadphase corners. node-2 must live through it, and the hull must
+                   be left out of the checks (CLUSTER_EMPTY_HULL_FIX=0: queried). No crash came from a model's hull or
+                   from the shadows; the live crashes' branch is the last part: an armor block's check, which builds
+                   its hull from the cube topology, gets an empty hull once and twice. The fix builds it again, then
+                   tests a box instead (CLUSTER_EMPTY_HULL_FIX=0: the empty hull stays in the check)
   lobby-move       SE-2945: an operator makes the station (a medical room on it) the lobby: lobby-set moves it to the
                    previewed site alone in its unit, confirmed by the unit's next save; the lobby reads unit, owner
                    node-1 and the landing at the medical room. Unloaded by hand, the lobby unit is loaded again within
@@ -708,7 +711,9 @@ def case_clean(bench, case: Case) -> None:
     )
     case.check(
         "SE-2996: a unit granted away is frozen on its owner; its shadow is frozen and not Local on the target",
-        told["granted"][0] is True and told["shadow"][0] is True and told["shadow"][1] != "Local",
+        told["granted"][0] is True
+        and told["shadow"][0] is True
+        and told["shadow"][1] != "Local",
         json.dumps(told),
     )
     before = last_runs(bench, N1, case.grid)
@@ -734,7 +739,9 @@ def case_clean(bench, case: Case) -> None:
     told = {"ghost": acts(bench, N1, case.grid), "owner": acts(bench, N2, case.grid)}
     case.check(
         "SE-2996: after the flip the old owner's ghost is frozen and not Local; the new owner may act",
-        told["ghost"][0] is True and told["ghost"][1] != "Local" and told["owner"] == (False, "Local"),
+        told["ghost"][0] is True
+        and told["ghost"][1] != "Local"
+        and told["owner"] == (False, "Local"),
         json.dumps(told),
     )
     case.finish(N2, before, "the state before the announcement")
@@ -1552,8 +1559,8 @@ def case_shadow_storm(bench, case: Case) -> None:
         not hulls["empty"],
         json.dumps(hulls["empty"][:5]) + f" of {hulls['checkedBlocks']} blocks",
     )
-    # The crashed node's placement query held a single convex hull without vertices: give one model the placement
-    # checks use the same
+    # A single convex hull without vertices in a model the placement checks use: the branch EmptyModelHullPatch guards.
+    # The crashed nodes' hulls were like it, but built from an armor block's cube topology (further down)
     injected = node(bench, N2, "/model-shapes-inject", "POST")
     bench.record("shadow-storm-injected-hull", injected)
     stations = [case] + [
@@ -1577,7 +1584,7 @@ def case_shadow_storm(bench, case: Case) -> None:
             f"/voxel-test-spawn-asteroid?x={corner}&y={corner}&z={corner}&radius=60",
             "POST",
         )
-    # A real grid of node-2 next to them, for the projected-block placement checks (the crash's caller)
+    # A real grid of node-2 next to them, for the projected-block placement checks (the crashes' caller)
     local = node(
         bench, N2, f"/shadow-test-spawn?x={case.x - 120.0}&y=0&z=0&owner=0&pb=0", "POST"
     )["grid"]
@@ -1632,6 +1639,61 @@ def case_shadow_storm(bench, case: Case) -> None:
             "the empty hull was left out of the model's placement checks",
             after["injectedShapes"] == 0,
             json.dumps(after),
+        )
+    # The live crashes' branch of the placement check: armor has no model shapes, so the check builds the block's
+    # hull from its cube topology. The first build gets a crash-like empty hull (the fix builds it again), then the
+    # first two builds do (the fix falls back to a box)
+    for empty, outcome in ((1, "rebuilt"), (2, "boxed")):
+        result = node(
+            bench, N2, f"/placement-hull-test?grid={local}&empty={empty}", "POST"
+        )
+        bench.record(f"shadow-storm-placement-hull-{outcome}", result)
+        detail = json.dumps(result)
+        if os.environ.get("CLUSTER_EMPTY_HULL_FIX") == "0":
+            case.check(
+                f"placement hull, {empty} empty: with the fix off the empty hull stays in the check",
+                result["seen"] == 0
+                and result["injected"] == 1
+                and result["shapes"][-1]["vertices"] == 0,
+                detail,
+            )
+            continue
+        case.check(
+            f"placement hull, {empty} empty: caught once and {outcome}",
+            result["seen"] == 1
+            and result[outcome] == 1
+            and result["injected"] == empty,
+            detail,
+        )
+        case.check(
+            f"placement hull, {empty} empty: the check runs with "
+            + ("the block's hull" if outcome == "rebuilt" else "a box"),
+            [shape["type"] for shape in result["shapes"]]
+            == (
+                [shape["type"] for shape in result["controlShapes"]]
+                if outcome == "rebuilt"
+                else ["Box"]
+            )
+            and all(shape["vertices"] != 0 for shape in result["shapes"]),
+            detail,
+        )
+        case.check(
+            f"placement hull, {empty} empty: the same answer as without an empty hull",
+            result["free"] == result["control"],
+            detail,
+        )
+        case.check(
+            f"placement hull, {empty} empty: every shape handed on holds its creator's reference alone, and "
+            "each empty hull lost its creator's reference once",
+            all(shape["references"] == 1 for shape in result["shapes"])
+            and result["injectedReferences"] == [1] * empty,
+            detail,
+        )
+        case.check(
+            f"placement hull, {empty} empty: the log line names the block",
+            "SE-2906: placement hull" in (result["line"] or "")
+            and result["block"] in (result["line"] or ""),
+            detail,
         )
     for station_case in stations:
         case.check(
