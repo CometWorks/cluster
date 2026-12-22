@@ -621,7 +621,8 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   nearer player, spread, a pin, a summons, a rest pair) and no unload. The Gateway sees the end of loading as the
   client's CLIENT_READY. The source can't hand a loading client over, so a flip ended its session and the client
   landed in the main menu. The wait ends once the session is `CLUSTER_CLIENT_LOADING_SILENCE_SECONDS` (600) old. A
-  retiring node's unit still leaves it, since the drain has a deadline; a client loading aboard is then reconnected.
+  retiring node's unit waits too, for the 5 minutes the drain waits for its units (the node stays up while a client
+  loads on it, SE-1448). After that the unit leaves and a client still loading aboard is reconnected.
 - A unit whose place carries a `blockedBy` (SE-2945: a plugin's offline blocker, like a running shipyard job) stays
   loaded, since the job stops while nothing simulates the unit: no unload for idleness, and no spread or region move,
   which would only interrupt it. The blocker does not tie the unit to a node. A nearby player pulls it to their node

@@ -14,8 +14,8 @@ namespace ClusterRegistry;
 ///   held for a returning player whose body is aboard;
 /// - SE-2981: the unload of a retiring node's unit stays pending, but a player, a pin or a summons of another node
 ///   still gets the unit by a grant;
-/// - SE-3010: no grant and no unload while a connected client aboard the unit is still loading the world, except from
-///   a retiring node (<see cref="LoadingKeeps"/>);
+/// - SE-3010: no grant and no unload while a connected client aboard the unit is still loading the world; on a
+///   retiring node until the drain's patience for its units is over (<see cref="LoadingKeeps"/>);
 /// - SE-2899: a fast player (on foot or riding, at <c>unit.fastMps</c> or more) counts for none of these until it slows
 ///   down.
 ///
@@ -234,7 +234,13 @@ internal sealed partial class DirectGateway
             if (
                 !LoadingKeeps(
                     decision,
-                    retiring.Contains(row.Owner.Node),
+                    DrainOverdue(
+                        retiring.Contains(row.Owner.Node),
+                        _retiringUnitsSince.TryGetValue(row.Owner.Node, out DateTime since)
+                            ? now - since
+                            : null,
+                        UnitDrainPatience
+                    ),
                     loadingAboard.Contains(row.Unit)
                 )
             )
