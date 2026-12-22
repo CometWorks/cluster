@@ -966,10 +966,6 @@ internal static partial class GhostGrids
     private static int m_buildFrames;
     private static long m_buildsSinceMs;
 
-    /// <summary>Any thread: the resumed units waiting to be built, for the heartbeat: the Registry gives a node that
-    /// reports loads the long stall budget, which covers a single unit that takes longer than 45 s to build.</summary>
-    internal static int BuildsWaiting => Builds.Count;
-
     /// <summary>Game thread, every frame from <see cref="TickShadows"/>: builds resumed units for
     /// <c>unit.buildBudgetMs</c>, at least one, and leaves the rest to the next frames.</summary>
     private static void TickBuilds(long nowMs)

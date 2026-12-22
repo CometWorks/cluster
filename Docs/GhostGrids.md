@@ -147,9 +147,9 @@ builds queued units until `unit.buildBudgetMs` has passed, at least one, and lea
 unit is never split over frames, so one that takes longer than the budget builds alone in its frame. Units with a body
 aboard, or with a copy on this node (a flip given back, a parked state), are built before the others; inside each
 group the order of arrival holds. A queued unit stays "resuming": the node reports no grids and no place for it, so
-the Registry and the join gate treat it as not built yet (`character.buildWaitSeconds`). The queue counts in the
-heartbeat's `RecoveryLoadsPending`, which gives the node the Gateway's long stall limits (10 and 15 minutes in place
-of 45 and 90 s) for a single unit that takes that long. The start of a flip's target at T and the thaw of a refused
+the Registry and the join gate treat it as not built yet (`character.buildWaitSeconds`). The queue does not extend the
+Gateway's stall limits (45 and 90 s without a new frame): frames go on while units wait, so a node that stops making
+frames with builds queued is hung and is replaced as fast as any other. The start of a flip's target at T and the thaw of a refused
 park are built at once and are no part of the queue.
 
 **Players aboard.** At T the owner takes the players aboard along (SE-2861, SE-2940, `Shared/Cluster/CharacterUnits.cs`
