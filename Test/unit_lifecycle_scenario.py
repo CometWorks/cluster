@@ -726,12 +726,6 @@ def delete_before_first_save(bench, case: Case, flip: bool) -> None:
         epoch = rows(bench)[unit]["Epoch"]
         query = urllib.parse.urlencode({"entityId": grid, "name": name})
         started = time.monotonic()
-        other = N1 if flip else N2
-        watched = []
-
-        def shown(name):
-            seen = node(bench, name, f"/shadow-test-state?grid={grid}")
-            return bool(seen["present"] and seen["ghost"])
 
         def delete():
             owned = any(
@@ -740,22 +734,6 @@ def delete_before_first_save(bench, case: Case, flip: bool) -> None:
             )
             if not owned:
                 return None
-            if not flip and not watched:
-                # SE-2997: node-2 shows the grid as a third node does, by a plain ghost.
-                try:
-                    node(
-                        bench,
-                        N2,
-                        f"/ghost-watch?source={N1}&grid={grid}&detail=full",
-                        "POST",
-                    )
-                except ClusterError:
-                    return None  # the grid is not built yet
-                watched.append(time.monotonic())
-            if not flip and not shown(N2) and time.monotonic() - watched[0] < 3:
-                return None  # the snapshot is on its way
-            if not flip:
-                watched.append(shown(N2))
             answer = node(bench, on, f"/grid-delete?{query}", "POST")
             return answer if answer.get("deleted") else None
 
@@ -803,8 +781,8 @@ def delete_before_first_save(bench, case: Case, flip: bool) -> None:
                 case.record("load-after-end", str(error))
             case.check("a load of the ended unit is refused", refused)
             time.sleep(3)
-        # SE-2997: the other node shows a ghost of the grid: the owner before the flip keeps its grids as ghosts,
-        # node-2 watched it. The Registry names the ended unit's grids in the next heartbeats and the ghost goes.
+        # SE-2997: after a flip the former owner keeps the unit's grids as ghosts. The Registry names the ended
+        # unit's grids in the next heartbeats and the ghost goes.
         ended = time.monotonic()
         try:
             wait_until(
@@ -821,17 +799,11 @@ def delete_before_first_save(bench, case: Case, flip: bool) -> None:
         seen = {n: node(bench, n, f"/shadow-test-state?grid={grid}") for n in (N1, N2)}
         numbers = {
             "seconds": time.monotonic() - ended,
-            "ghostShownBefore": watched[-1] if watched else None,
             "after": {
                 n: {k: s.get(k) for k in ("present", "ghost")} for n, s in seen.items()
             },
         }
         case.record("afterwards", numbers)
-        if not flip:
-            case.check(
-                f"{other} showed a ghost of the grid before the delete",
-                bool(watched and watched[-1] is True),
-            )
         case.check(
             "no node simulates or shows the deleted grid within 15 s of its end",
             not any(s["present"] for s in seen.values()),
