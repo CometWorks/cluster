@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -17,8 +18,10 @@ using Sandbox.Game.World;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.Game.ModAPI;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
+using VRage.Utils;
 using VRageMath;
 
 namespace ClusterPlugin;
@@ -69,7 +72,20 @@ internal static class CharacterUnits
 
         // SE-2943: the Gateway took the body (character-release).
         public bool Released;
+
+        // SE-2966: the lethal hit the body took while sent (DefersDeath).
+        public MyDamageInformation? Death;
     }
+
+    /// <summary>SE-2966, game thread: the deaths that came with a body from its source: each is applied once the
+    /// player controls the body here, so that the client sees it and gets its respawn screen.</summary>
+    private static readonly Dictionary<
+        ulong,
+        (long Character, MyDamageInformation Damage, long At)
+    > Dying = new();
+
+    /// <summary>A death that came with a body whose player does not take control within this is applied without.</summary>
+    private const long DeathPatienceMs = 15_000;
 
     /// <summary>SE-2943: a body alone sent by the Gateway that it neither drops nor keeps within this is settled here: one
     /// never released stays, one released is dropped (the target has it).</summary>
@@ -486,7 +502,7 @@ internal static class CharacterUnits
         {
             long identity = body.GetPlayerIdentityId();
             if (
-                body.IsDead
+                Dies(body)
                 || identity == 0
                 || RealClient(players, identity) is not ulong client
                 // The entry of a body alone (a hop or a send) the Gateway has not released gives way: the body sat
@@ -510,6 +526,7 @@ internal static class CharacterUnits
                 Online = online,
                 Controlled = seated ? body.GetTopMostParent().EntityId : body.EntityId,
                 SentMs = WallMs,
+                Death = Dying.Remove(client, out var due) ? due.Damage : null,
             };
             if (!seated && !online)
             {
@@ -589,6 +606,78 @@ internal static class CharacterUnits
         }
     }
 
+    /// <summary>
+    /// Game thread, SE-2966: true when the body must not die here because it went with a unit at T or was released: the
+    /// target has a living copy, so a death here would leave its backpack here and the body alive there. The first
+    /// lethal hit is kept and goes with the release, or is applied here when the body stays (<see cref="Stays"/>). One
+    /// after the release is refused: it is lost with this copy. A body alone not released yet dies here, and its
+    /// release is refused.
+    /// </summary>
+    internal static bool DefersDeath(MyCharacter body, MyDamageInformation? damage = null)
+    {
+        if (Sent.IsEmpty)
+            return false;
+        foreach (SentBody sent in Sent.Values)
+        {
+            if (sent.Character != body.EntityId || sent.Unit == 0 && !sent.Released)
+                continue;
+            if (damage == null)
+                return sent.Death != null;
+            if (sent.Death == null)
+            {
+                sent.Death = damage;
+                Log(
+                    $"character of client {sent.Client} took a lethal hit ({damage.Value.Type.String}) "
+                        + (
+                            sent.Released
+                                ? "after its release: ignored"
+                                : "after T: it dies where it ends"
+                        )
+                );
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Dead, or killed in this frame and dead at its end.</summary>
+    private static bool Dies(MyCharacter body) => body.IsDead || body.m_dieAfterSimulation;
+
+    /// <summary>Game thread: a body whose entry is gone stays here, and dies here if it was hit while sent.</summary>
+    private static void Stays(SentBody sent)
+    {
+        Interlocked.Increment(ref m_kept);
+        if (
+            sent.Death is MyDamageInformation death
+            && MyEntities.GetEntityById(sent.Character) is MyCharacter body
+        )
+            body.Kill(true, death);
+    }
+
+    /// <summary>Game thread, every frame: applies the deaths that came with a body.</summary>
+    internal static void ApplyDeaths()
+    {
+        if (Dying.Count == 0)
+            return;
+        foreach (var (client, due) in Dying.ToArray())
+        {
+            MyCharacter body = MyEntities.GetEntityById(due.Character) as MyCharacter;
+            bool controlled =
+                body != null
+                && ReplicationServerPatch.HasClient(client)
+                && MySession.Static.Players.GetPlayerById(new MyPlayer.PlayerId(client, 0))
+                    is MyPlayer player
+                && player.Character == body;
+            if (!controlled && WallMs - due.At < DeathPatienceMs)
+                continue;
+            Dying.Remove(client);
+            if (body == null || body.MarkedForClose)
+                continue;
+            Log($"character of client {client} dies of the hit it took on its way here");
+            body.Kill(true, due.Damage);
+        }
+    }
+
     private static void PostFollow(SentBody body)
     {
         if (string.IsNullOrEmpty(GatewayRoot))
@@ -656,7 +745,7 @@ internal static class CharacterUnits
                 continue;
             if (sent.Builder != null)
                 Arrive(sent.Builder);
-            Interlocked.Increment(ref m_kept);
+            Stays(sent);
             Log(
                 "character of client " + sent.Client + " stays: unit " + sent.Unit + " resumed here"
             );
@@ -733,6 +822,7 @@ internal static class CharacterUnits
                     or "character-release"
                     or "character-arrive"
                     or "character-bind"
+                    or "character-die"
                     or "character-drop"
                     or "character-send"
                     or "character-keep"
@@ -775,7 +865,7 @@ internal static class CharacterUnits
                         || MySession.Static.Players.GetPlayerById(new MyPlayer.PlayerId(client, 0))
                             is not MyPlayer player
                         || player.Character is not MyCharacter body
-                        || body.IsDead
+                        || Dies(body)
                         || body.Parent != null
                     )
                         return false;
@@ -842,7 +932,7 @@ internal static class CharacterUnits
                         && sent.Builder == null
                         && (
                             standing == null
-                            || standing.IsDead
+                            || Dies(standing)
                             || sent.Unit == 0 && standing.Parent != null
                         )
                     )
@@ -851,6 +941,9 @@ internal static class CharacterUnits
                         Interlocked.Increment(ref m_kept);
                         return null;
                     }
+                    if (standing != null && sent.Death != null)
+                        // At no health the target would let it die unseen as soon as its player takes control.
+                        standing.StatComp.Health.Value = 1;
                     sent.Released = true;
                     string state =
                         online && ReplicationServerPatch.HasClient(client)
@@ -858,7 +951,18 @@ internal static class CharacterUnits
                             : null;
                     string body = standing == null ? sent.Builder : Serialize(standing, sent);
                     Interlocked.Increment(ref m_released);
-                    return JsonSerializer.Serialize(new { state, body });
+                    // The Gateway passes it on to character-die as it is.
+                    string death = sent.Death is MyDamageInformation hit
+                        ? $"character={sent.Character}&cause={Uri.EscapeDataString(hit.Type.String)}&attacker={hit.AttackerId}"
+                        : null;
+                    return JsonSerializer.Serialize(
+                        new
+                        {
+                            state,
+                            body,
+                            death,
+                        }
+                    );
                 });
                 if (answer == null)
                 {
@@ -911,6 +1015,24 @@ internal static class CharacterUnits
                 Interlocked.Increment(ref m_arrived);
                 Log("character of client " + client + " arrived: entity " + entity);
                 answer = "{\"entity\":" + entity + "}";
+                break;
+            }
+            case "character-die":
+            {
+                NameValueCollection query = context.Request.QueryString;
+                long character = long.Parse(query["character"] ?? "", CultureInfo.InvariantCulture);
+                MyDamageInformation damage = new MyDamageInformation(
+                    false,
+                    0f,
+                    MyStringHash.GetOrCompute(query["cause"] ?? ""),
+                    long.Parse(query["attacker"] ?? "0", CultureInfo.InvariantCulture)
+                );
+                ClusterControlServer.Invoke(() =>
+                {
+                    Dying[client] = (character, damage, WallMs);
+                    return true;
+                });
+                answer = "{\"dies\":true}";
                 break;
             }
             case "character-bind":
@@ -1054,7 +1176,7 @@ internal static class CharacterUnits
             return false;
         if (sent.Builder != null)
             Arrive(sent.Builder);
-        Interlocked.Increment(ref m_kept);
+        Stays(sent);
         Log("character of client " + client + " stays: " + why);
         return true;
     }

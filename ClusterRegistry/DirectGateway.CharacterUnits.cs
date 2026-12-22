@@ -310,6 +310,17 @@ internal sealed partial class DirectGateway
             && s.ValueKind == JsonValueKind.String
                 ? s.GetString()
                 : null;
+        // SE-2966: the body took a lethal hit on the source after T. It dies on the target, which must know before the
+        // body or its session arrives.
+        if (
+            released.TryGetProperty("death", out JsonElement death)
+            && death.ValueKind == JsonValueKind.String
+        )
+            await PostNode(
+                target,
+                $"character-die?client={follow.Client}&{death.GetString()}",
+                null
+            );
         if (
             released.TryGetProperty("body", out JsonElement body)
             && body.ValueKind == JsonValueKind.String

@@ -103,23 +103,28 @@ and a follow's carry waits for the end of the pause (`BeginBodyMove`); the pause
 
 `ReleaseState.tla` covers a standing body between its carrier's T and `character-release`, with its player still in
 control on the source. Items move between the body, a container that stays on the source and the carrier's container,
-whose source copy is a ghost by then.
+whose source copy is a ghost by then. A lethal hit can land before or after the release, and a death puts the body's
+items into a backpack where it happens.
 
 | Action | Code |
 | --- | --- |
 | `Stop` | `CharacterUnits.AtStop`: `SentBody.Pose` and `Velocity` |
 | `Move` | vanilla's inventory transfers; `GhostInventoryTransferPatch` and `GhostInventoryDropPatch` refuse those that touch a ghost |
-| `Release` | `character-release`: `CharacterUnits.Serialize(body, sent)`, the live body at the pose of T; a body that died meanwhile is refused |
+| `Hit` | `MyCharacterPatch.KillPrefix` → `CharacterUnits.DefersDeath`: a sent body doesn't die on the source ([SE-2966](https://tasks.cometworks.se/tasks/SE-2966)). `SentBody.Death` keeps the first lethal hit; one after the release is lost with the copy. The model has no body alone: one that isn't released yet dies on the source, and its release is refused |
+| `Release` | `character-release`: `CharacterUnits.Serialize(body, sent)`, the live body at the pose of T. The hit goes along in `death`; `CarryBody` posts it to the target's `character-die` ahead of the body, and `ApplyDeaths` kills the body once its player controls it there |
+| `Resume` | `CharacterUnits.KeepOrForget`, `Keep` → `Stays`: the hit kills the body on the source |
 
 | Configuration | Rule left out | Result |
 | --- | --- | --- |
 | `LiveRelease` | none | pass |
 | `SnapshotRelease` | `LiveState`: the body as serialized at T goes | `ItemsConserved` violated |
 | `GhostTransfer` | `GuardGhost` | `ItemsConserved` violated |
-| `ReleaseOfDead` | `RefuseDead` | `DeadStaysDead` violated |
+| `DeathOnSource` | `DeferDeath` | `ItemsConserved` violated |
+| `ForgottenDeath` | `CarryDeath` | `DeadStaysDead` violated |
 
 A seated pilot goes with its seat's builder as of T, and its items can't move: both ends of a transfer in the ghost
-seat are refused. A helmet or jetpack switched in the seat between T and the release goes back to its state at T.
+seat are refused. Damage it takes there is lost unless it kills; a lethal hit goes along like a standing body's. A
+helmet or jetpack switched in the seat between T and the release goes back to its state at T.
 
 ### An offline player's body on a retiring node
 

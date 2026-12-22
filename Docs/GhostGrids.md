@@ -146,9 +146,13 @@ session and has the target adopt the client, and lets the source drop what it ke
 online player's standing body stays live on the source until the release. The source holds it at the place it had at T
 (nothing stands on a ghost's floor), and hands over the live body at that place, with the velocity it had at T: what
 its player did with its inventory, helmet and gas meanwhile counts. Transfers from and to a ghost's inventories are
-refused (`GhostGridPatches.cs`), since the ghost only shows what the target holds. A body that died after T is not
-released. A logged-off player's body moves the same way, taken at T and without the switch. If the source resumes the unit instead, the follow
-ends and the source keeps the body. The CharacterUnits model checks these rules (`Models/CharacterUnits`).
+refused (`GhostGridPatches.cs`), since the ghost only shows what the target holds. A lethal hit between T and the
+release doesn't kill the body on the source, seated or standing: the hit goes along (`/cluster/character-die`) and the
+body dies on the target once its player controls it there, or on the source if the unit resumes. After the release the
+source's copy takes no more hits. A body alone (a hop or a send) dies where it is until its release, which is then
+refused. A logged-off player's body moves the same way, taken at T and without the switch. If the source resumes the
+unit instead, the follow ends and the source keeps the body. The CharacterUnits model checks these rules
+(`Models/CharacterUnits`).
 
 **Partitions.** A unit's grids leave the partitions: the census skips them (`UnitService.IsUnitGrid`), so partition
 saves, handover captures and offline unloads don't hold them. A partition whose last member became a unit grid is
@@ -915,7 +919,7 @@ Runtime knobs of `PUT /admin/v1/handover-config`, defaults in `ClusterConfig.cs`
 | `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
 | `GET /registry/character-units` | Registry | the character rows, placement's players, the follows in progress and their counters (`done`, `resumed`, `failed`) and the last ones (`character_follow` in the log) |
 | `POST /registry/character-units/follow?client=&source=&target=&unit=&grant=` | Registry, peer | a body went with a unit at T: the Gateway moves its session once the target started |
-| `GET /cluster/character-units`, `POST /cluster/character-release?client=&online=`, `/character-arrive`, `/character-drop?client=` | node, peer | the bodies sent away at T and the follow's steps on the source and the target |
+| `GET /cluster/character-units`, `POST /cluster/character-release?client=&online=`, `/character-die?client=&character=&cause=&attacker=`, `/character-arrive`, `/character-drop?client=` | node, peer | the bodies sent away at T and the follow's steps on the source and the target |
 | `GET /registry/units/offline/grids[?owner=]`, `POST /registry/units/offline/grids`, `GET /registry/units/offline/grids/missing?after=&limit=` | Registry | SE-2945: the offline units' grids for the Entity List, the PCU tab, cycling and `!grids list` (`{unknown, grids: [{unit, offlineAt, grid}]}`, see GatewayAPI.md); a node's rows of one save (`{unit, stamp, grids}`); the offline units without rows, for the nodes' backfill |
 | `POST /registry/units/summon?unit=&node=` | Registry | a respawn at the unit's medical room, or a remote use or pull (its reason in the body, for the log): placement brings the unit to the node (see "Respawning in a unit"): `{unit, node, until}`, `until` null when the node retires or isn't Active |
 | `POST /registry/unit-ledgers?node=`, `GET /registry/unit-ledgers` | Registry | the owner's ledger of a unit (`{Unit, Usage, SafeZones, Antennas, Spheres}`), and the offline units' ledgers for the World Authority |

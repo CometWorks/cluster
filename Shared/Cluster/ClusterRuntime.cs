@@ -1861,6 +1861,7 @@ public static class ClusterRuntime
             PartitionPhysics.Update(m_partitions);
             GhostGrids.Tick(); // SE-2849
             CharacterUnits.HoldSent();
+            CharacterUnits.ApplyDeaths();
         }
         catch (Exception exception)
         {
