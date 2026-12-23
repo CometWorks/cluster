@@ -88,20 +88,7 @@ public static class ReplicationClientViewPatch
             replicable => server.GetNetworkIdByObject(replicable).Value,
             replicable => GroupsOf(server, replicable)
         );
-        foreach (MyVoxelReplicable voxel in voxels)
-        {
-            uint networkId = server.GetNetworkIdByObject(voxel).Value;
-            ClientReplicableState carried = state.Replicables.Find(entry =>
-                entry.NetworkId == networkId
-            );
-            carried.VoxelEntityId = voxel.EntityId;
-            carried.VoxelApplied = VoxelJournalService
-                .Instance.CarryState(voxel.Instance.StorageName)
-                .Applied;
-            carried.VoxelGroupIds.AddRange(
-                GroupsOf(server, voxel).Select(group => server.GetNetworkIdByObject(group).Value)
-            );
-        }
+        MarkVoxels(server, state, voxels);
         // Two membership tests against a list that holds the client's whole exported view; a set makes them
         // constant instead of two full scans on the handover's game-thread path.
         HashSet<IMyReplicable> exportedSet = exported.ToHashSet();
@@ -143,6 +130,95 @@ public static class ReplicationClientViewPatch
             foreach (IMyReplicable child in server.m_replicables.GetChildren(replicable))
                 Collect(child, included);
         }
+    }
+
+    private static void MarkVoxels(
+        MyReplicationServer server,
+        ClientHandoverState state,
+        List<MyVoxelReplicable> voxels
+    )
+    {
+        foreach (MyVoxelReplicable voxel in voxels)
+        {
+            uint networkId = server.GetNetworkIdByObject(voxel).Value;
+            ClientReplicableState carried = state.Replicables.Find(entry =>
+                entry.NetworkId == networkId
+            );
+            carried.VoxelEntityId = voxel.EntityId;
+            carried.VoxelApplied = VoxelJournalService
+                .Instance.CarryState(voxel.Instance.StorageName)
+                .Applied;
+            carried.VoxelGroupIds.AddRange(
+                GroupsOf(server, voxel).Select(group => server.GetNetworkIdByObject(group).Value)
+            );
+        }
+    }
+
+    /// <summary>SE-3007: the view of a client that keeps the replicables in <paramref name="trees"/> (KeptView) and the
+    /// asteroids whose copy it has is current (T-0368), without bindings.</summary>
+    public static ClientHandoverState ExportKeeping(
+        MyReplicationServer server,
+        Endpoint endpoint,
+        List<List<IMyReplicable>> trees,
+        out List<IMyReplicable> voxels
+    )
+    {
+        if (!server.m_clientStates.TryGetValue(endpoint, out MyClient client))
+            throw new InvalidOperationException("Source replication client is absent");
+        List<MyVoxelReplicable> carried = client
+            .Replicables.Keys.OfType<MyVoxelReplicable>()
+            .Where(voxel => CarriesVoxel(server, client, voxel))
+            .ToList();
+        voxels = carried.Cast<IMyReplicable>().ToList();
+        ClientHandoverState state = ExportDetached(
+            server,
+            endpoint,
+            trees.SelectMany(tree => tree).Concat(carried).ToList()
+        );
+        MarkVoxels(server, state, carried);
+        return state;
+    }
+
+    /// <summary>SE-3007: the entries of what a client keeps while this node replaces it.</summary>
+    internal static ClientHandoverState ExportKept(
+        MyReplicationServer server,
+        MyClient client,
+        List<IMyReplicable> tree
+    ) =>
+        ExportClientState(
+            client,
+            tree,
+            replicable => server.GetNetworkIdByObject(replicable).Value,
+            replicable => GroupsOf(server, replicable)
+        );
+
+    /// <summary>SE-3007: what Adopt does for one replicable the client has whole: the inventories go on from the source's
+    /// counters and items, a finished stream stays finished, every other state group is sent.</summary>
+    internal static void ImportKept(
+        MyReplicationServer server,
+        MyClient client,
+        IMyReplicable replicable,
+        ClientReplicableState held
+    )
+    {
+        Endpoint endpoint = client.State.EndpointId;
+        if (
+            held.InventoryMessageIds.Count != 0
+            && ClusterConfig.GetBool("handover.inventoryCounters")
+        )
+            ImportInventoryMessageIds(
+                GroupsOf(server, replicable),
+                endpoint,
+                held.InventoryMessageIds
+            );
+        if (held.InventoryHeld.Count != 0 && ClusterConfig.GetBool("handover.inventoryHeld"))
+            ImportInventoryHeld(
+                GroupsOf(server, replicable),
+                endpoint,
+                held.InventoryHeld,
+                server.AddToDirtyGroups
+            );
+        KeepStreamed(server, replicable, client);
     }
 
     private static bool DeadBody(IMyReplicable replicable) =>
@@ -493,7 +569,7 @@ public static class ReplicationClientViewPatch
         (now - since) * 1000 / Stopwatch.Frequency;
 
     /// <summary>The id is the source's and need not resolve on this node, so the packet is written by hand; it is what RemoveForClient sends.</summary>
-    private static void SendDestroy(MyReplicationServer server, Endpoint endpoint, uint networkId)
+    internal static void SendDestroy(MyReplicationServer server, Endpoint endpoint, uint networkId)
     {
         var packet = server.m_callback.GetBitStreamPacketData();
         packet.Stream.WriteNetworkId(new NetworkId(networkId));
@@ -1629,6 +1705,12 @@ public static class ReplicationClientViewPatch
 public static class WaitingVoxelAddPatch
 {
     [HarmonyPrefix]
-    private static bool Prefix(IMyReplicable replicable, MyClient client) =>
-        !ReplicationClientViewPatch.IsWaitedFor(replicable, client);
+    private static bool Prefix(
+        MyReplicationServer __instance,
+        IMyReplicable replicable,
+        MyClient client
+    ) =>
+        !ReplicationClientViewPatch.IsWaitedFor(replicable, client)
+        // SE-3007: the client has its copy already.
+        && !KeptView.Claim(__instance, replicable, client);
 }

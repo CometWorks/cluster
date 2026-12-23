@@ -56,7 +56,8 @@ internal static partial class GhostGrids
                     continue;
                 Watched.TryRemove(id, out _);
                 Ghosts.Remove(id);
-                Drop(ghost.Entity);
+                // Another node has it now: its ghost comes with the next fetch.
+                Drop(ghost.Entity, returns: next.ContainsKey(id));
                 Interlocked.Exchange(ref m_nextSubscribeMs, 0);
             }
         });
@@ -113,6 +114,7 @@ internal static partial class GhostGrids
             bool dropped = false;
             foreach (long id in gone)
             {
+                KeptView.Gone(id);
                 if (!Ghosts.TryGetValue(id, out Ghost ghost) || ghost.Unit != 0)
                     continue;
                 Watched.TryRemove(id, out _);

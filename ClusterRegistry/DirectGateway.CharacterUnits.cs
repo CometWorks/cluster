@@ -265,6 +265,27 @@ internal sealed partial class DirectGateway
         }
     }
 
+    /// <summary>SE-3007: whether the node takes over what a client keeps (the node's KeptView). One from before it, one with
+    /// the key off and one that doesn't answer in time don't, and the source clears the client's view.</summary>
+    private async Task<bool> KeepsViews(NodeRegistration node)
+    {
+        try
+        {
+            using HttpResponseMessage answer = await _http
+                .GetAsync(node.ControlEndpoint!.TrimEnd('/') + "/cluster/keep-view")
+                .WaitAsync(TimeSpan.FromSeconds(1));
+            return answer.IsSuccessStatusCode
+                && JsonDocument
+                    .Parse(await answer.Content.ReadAsStringAsync())
+                    .RootElement.GetProperty("keeps")
+                    .GetBoolean();
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     private async Task FollowBody(CharacterFollow follow)
     {
         GatewayRegistry registry = _registry!;
@@ -284,6 +305,8 @@ internal sealed partial class DirectGateway
         // CharacterUnits HoldSendJoin: a join waits from here until the target reports the body.
         if (hopKept)
             registry.CharacterMoveStarted(follow.Client);
+        // Asked while the unit's start is waited for, so it costs the player nothing.
+        Task<bool> keeps = KeepsViews(ControlNode(registry, follow.Target));
         try
         {
             // A hop: the source keeps the session of the body as sent from now on, as at a flip's T.
@@ -345,7 +368,7 @@ internal sealed partial class DirectGateway
                 await BeginBodyMove();
                 moving = true;
             }
-            (outcome, switchedMs) = await CarryBody(follow, watch, arrived);
+            (outcome, switchedMs) = await CarryBody(follow, watch, arrived, keeps);
             // A hop whose body sat down or died on the source meanwhile: the source keeps it and the session.
             if (outcome == "kept")
                 return;
@@ -432,7 +455,8 @@ internal sealed partial class DirectGateway
     private async Task<(string Outcome, long SwitchedMs)> CarryBody(
         CharacterFollow follow,
         Stopwatch watch,
-        StrongBox<bool>? arrived
+        StrongBox<bool>? arrived,
+        Task<bool>? keepsViews = null
     )
     {
         GatewayRegistry registry = _registry!;
@@ -446,12 +470,13 @@ internal sealed partial class DirectGateway
         // A body alone (a hop, grant -1, or a send, unit 0): the source refuses its release when the body sat down,
         // died or rides a flip meanwhile, and keeps it and the session.
         bool alone = follow.Grant < 0 || follow.Unit == 0;
+        bool keep = session != null && await (keepsViews ?? KeepsViews(target));
         JsonElement released;
         try
         {
             released = await PostNode(
                 source,
-                $"character-release?client={follow.Client}&online={(session != null ? "true" : "false")}{(alone ? "&alone=true" : "")}",
+                $"character-release?client={follow.Client}&online={(session != null ? "true" : "false")}{(alone ? "&alone=true" : "")}{(keep ? "&keep=true" : "")}",
                 null
             );
         }
@@ -515,7 +540,7 @@ internal sealed partial class DirectGateway
                     return;
                 JsonElement left = await PostNode(
                     deadSource,
-                    $"character-bodyless?client={session.ClientId}",
+                    $"character-bodyless?client={session.ClientId}{(await KeepsViews(target) ? "&keep=true" : "")}",
                     null
                 );
                 state = left.GetProperty("state").GetString();

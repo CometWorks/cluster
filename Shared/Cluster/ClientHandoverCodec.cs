@@ -81,7 +81,9 @@ public static class ClientHandoverCodec
         List<ClientReplicableState> withHeld = state.Replicables.FindAll(x =>
             x.InventoryHeld.Count != 0
         );
-        bool held = withHeld.Count != 0;
+        // SE-3007: what the client keeps, a fifth optional trailing section. Only for a node that said it reads it.
+        bool kept = state.Replicables.Exists(x => x.Key != 0);
+        bool held = withHeld.Count != 0 || kept;
         if (withInventory.Count != 0 || withVoxel.Count != 0 || mirror || held)
         {
             WriteCount(writer, withInventory.Count, MaxReplicables);
@@ -162,9 +164,102 @@ public static class ClientHandoverCodec
                 }
             }
         }
+        if (kept)
+            WriteKept(writer, state);
         if (stream.Length > MaxPayloadBytes)
             throw new InvalidDataException("Client handover state exceeds limit");
         return Convert.ToBase64String(stream.ToArray());
+    }
+
+    private const int MaxGridBlocks = 200000;
+
+    private static void WriteKept(BinaryWriter writer, ClientHandoverState state)
+    {
+        // A root stands before what hangs under it, so its key is not repeated.
+        foreach (ClientReplicableState item in state.Replicables)
+        {
+            writer.Write(item.Key);
+            if (item.Key == 0)
+                continue;
+            writer.Write((byte)((item.Key == item.RootKey ? 1 : 0) | (item.IsBody ? 2 : 0)));
+            writer.Write(item.Groups);
+        }
+        WriteCount(writer, state.Grids.Count, MaxReplicables);
+        int left = MaxGridBlocks;
+        foreach (GridBlocks grid in state.Grids)
+        {
+            writer.Write(grid.Grid);
+            writer.Write(grid.Count);
+            writer.Write(grid.Sum);
+            writer.Write(grid.Texts);
+            bool listed =
+                grid.Blocks != null
+                && grid.Blocks.Count <= left
+                && grid.Blocks.TrueForAll(block =>
+                    block.At
+                    == new VRageMath.Vector3I(
+                        (short)block.At.X,
+                        (short)block.At.Y,
+                        (short)block.At.Z
+                    )
+                );
+            writer.Write(listed);
+            if (!listed)
+                continue;
+            left -= grid.Blocks.Count;
+            WriteCount(writer, grid.Blocks.Count, MaxGridBlocks);
+            foreach ((VRageMath.Vector3I at, uint hash) in grid.Blocks)
+            {
+                writer.Write((short)at.X);
+                writer.Write((short)at.Y);
+                writer.Write((short)at.Z);
+                writer.Write(hash);
+            }
+        }
+    }
+
+    private static void ReadKept(BinaryReader reader, ClientHandoverState state)
+    {
+        ulong root = 0;
+        foreach (ClientReplicableState item in state.Replicables)
+        {
+            item.Key = reader.ReadUInt64();
+            if (item.Key == 0)
+                continue;
+            byte flags = reader.ReadByte();
+            item.IsBody = (flags & 2) != 0;
+            if ((flags & 1) != 0)
+                root = item.Key;
+            else if (root == 0)
+                throw new InvalidDataException("Kept replicable without a root " + item.NetworkId);
+            item.RootKey = root;
+            item.Groups = reader.ReadByte();
+        }
+        for (int i = ReadCount(reader, MaxReplicables); i > 0; i--)
+        {
+            GridBlocks grid = new GridBlocks
+            {
+                Grid = reader.ReadInt64(),
+                Count = reader.ReadInt32(),
+                Sum = reader.ReadUInt64(),
+                Texts = reader.ReadUInt64(),
+            };
+            if (reader.ReadBoolean())
+                for (int j = ReadCount(reader, MaxGridBlocks); j > 0; j--)
+                    grid.Blocks.Add(
+                        (
+                            new VRageMath.Vector3I(
+                                reader.ReadInt16(),
+                                reader.ReadInt16(),
+                                reader.ReadInt16()
+                            ),
+                            reader.ReadUInt32()
+                        )
+                    );
+            else
+                grid.Blocks = null;
+            state.Grids.Add(grid);
+        }
     }
 
     public static ClientHandoverState Read(string encoded)
@@ -362,6 +457,8 @@ public static class ClientHandoverCodec
                     }
                 }
             }
+            if (stream.Position != stream.Length)
+                ReadKept(reader, state);
             if (stream.Position != stream.Length)
                 throw new InvalidDataException("Trailing bytes in client handover state");
             return state;

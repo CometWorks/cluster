@@ -927,7 +927,7 @@ internal static partial class GhostGrids
                 .ToList();
         }
         else
-            CloseNow(grids);
+            CloseNow(grids, returns: true);
         StoppedUnit stopped = new StoppedUnit
         {
             Unit = flip.Unit,
@@ -1511,7 +1511,7 @@ internal static partial class GhostGrids
         if (live && UnitNodeState.ClosesGrids(role, unit, UnitService.UnitOf(unit)))
         {
             Log("unit " + unit + " is owned elsewhere: its grids here close");
-            CloseWithPilots(UnitGrids(unit));
+            CloseWithPilots(UnitGrids(unit), returns: true);
             UnitService.SetUnitGrids(unit, Array.Empty<long>());
         }
     }
@@ -2096,7 +2096,7 @@ internal static partial class GhostGrids
             }
         }
         Shadows.Remove(unit);
-        CloseNow(old);
+        CloseNow(old, returns: true);
         List<MyEntity> created = new List<MyEntity>();
         foreach (MyObjectBuilder_CubeGrid builder in builders)
             if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is MyEntity entity)
@@ -2397,11 +2397,16 @@ internal static partial class GhostGrids
 
     /// <summary>Game thread: closes <paramref name="entities"/> now, not at the end of the frame: their ids are free
     /// once it returns.</summary>
-    internal static void CloseNow(IEnumerable<MyEntity> entities)
+    /// <param name="returns">SE-3007: the grids come back here, or their players go where they are: the clients keep their
+    /// copies.</param>
+    internal static void CloseNow(IEnumerable<MyEntity> entities, bool returns = false)
     {
         MyEntity[] list = entities.Where(entity => entity != null && !entity.Closed).ToArray();
         if (list.Length == 0)
             return;
+        if (returns)
+            foreach (MyEntity entity in list)
+                KeptView.Hold(entity);
         ClusterCloseScope.Run(() =>
         {
             foreach (MyEntity entity in list)
@@ -2410,7 +2415,8 @@ internal static partial class GhostGrids
         });
     }
 
-    private static void CloseNow(IEnumerable<MyCubeGrid> grids) => CloseNow(grids.Cast<MyEntity>());
+    private static void CloseNow(IEnumerable<MyCubeGrid> grids, bool returns = false) =>
+        CloseNow(grids.Cast<MyEntity>(), returns);
 
     /// <summary>
     /// Game thread: closes a unit's <paramref name="grids"/> whose state went into a save or to another node, with the
@@ -2419,7 +2425,12 @@ internal static partial class GhostGrids
     /// it seated, and the two copies took turns in the Registry's row once the unit loaded elsewhere. Each pilot closes
     /// first, which empties its seat.
     /// </summary>
-    private static void CloseWithPilots(List<MyCubeGrid> grids) =>
+    private static void CloseWithPilots(List<MyCubeGrid> grids, bool returns = false)
+    {
+        // Before the pilots close: they are part of what a client keeps.
+        if (returns)
+            foreach (MyCubeGrid grid in grids)
+                KeptView.Hold(grid);
         CloseNow(
             grids
                 .SelectMany(grid => grid.GetFatBlocks<MyCockpit>())
@@ -2429,6 +2440,7 @@ internal static partial class GhostGrids
                 .Concat(grids)
                 .ToList()
         );
+    }
 
     internal static object FlipStatus(bool reset)
     {

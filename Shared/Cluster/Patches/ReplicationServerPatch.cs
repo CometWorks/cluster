@@ -35,6 +35,13 @@ public static class ReplicationServerPatch
         List<IMyReplicable> carried = null
     ) => ReplicationClientViewPatch.ExportDetached(Server(), Endpoint(clientId), carried);
 
+    /// <summary>SE-3007: see <see cref="ReplicationClientViewPatch.ExportKeeping"/>.</summary>
+    internal static ClientHandoverState ExportKeeping(
+        ulong clientId,
+        List<List<IMyReplicable>> trees,
+        out List<IMyReplicable> voxels
+    ) => ReplicationClientViewPatch.ExportKeeping(Server(), Endpoint(clientId), trees, out voxels);
+
     /// <summary>SE-3032: takes a replicable and all below it out of the client's view and doesn't tell the client.</summary>
     public static void LetGo(ulong clientId, IMyReplicable root)
     {
@@ -100,7 +107,10 @@ public static class ReplicationServerPatch
         if (ownBindings)
             ReplicationClientViewPatch.TakeBindings(replication, clientState, state);
         SeedPosition(clientState, state);
-        return ReplicationClientViewPatch.Adopt(replication, endpoint, clientState, state);
+        List<ClientReplicableState> kept = KeptView.Take(state);
+        int adopted = ReplicationClientViewPatch.Adopt(replication, endpoint, clientState, state);
+        KeptView.Arrive(clientId, kept, state.Grids);
+        return adopted + kept.Count;
     }
 
     /// <summary>

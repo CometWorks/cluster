@@ -1754,6 +1754,15 @@ internal sealed partial class ClusterControlServer
                 return;
             }
             if (
+                path.EndsWith("/keep-view", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "GET"
+            )
+            {
+                string kept = Invoke(() => JsonSerializer.Serialize(KeptView.Status()));
+                Write(context, 200, "application/json", Encoding.UTF8.GetBytes(kept));
+                return;
+            }
+            if (
                 path.EndsWith("/ghosts", StringComparison.OrdinalIgnoreCase)
                 && context.Request.HttpMethod == "GET"
             )
@@ -3480,6 +3489,30 @@ internal sealed partial class ClusterControlServer
         ReplicationServerPatch.Finish(client);
         Log(
             $"client-view detach client={client} destroyed={destroyed} carried={snapshot.Replicables.Count}"
+        );
+        return encoded;
+    }
+
+    /// <summary>SE-3007: <see cref="DetachClientView"/> for a client that keeps its grids, its body and the asteroids
+    /// around it. <paramref name="standing"/>: its body when it stands here still.</summary>
+    internal static string DetachKeeping(ulong client, MyCharacter standing)
+    {
+        List<List<IMyReplicable>> trees = KeptView.Leaving(client, standing);
+        ClientHandoverState snapshot = ReplicationServerPatch.ExportKeeping(
+            client,
+            trees,
+            out List<IMyReplicable> voxels
+        );
+        snapshot.MirrorHeld = RemotePlayerMirrorService.HeldBy(client); // SE-1192
+        AdminPlayerMarkers.Withdraw(client); // SE-1596
+        int destroyed = ReplicationServerPatch.Prune(client, snapshot);
+        KeptView.Release(client, snapshot, trees);
+        foreach (IMyReplicable voxel in voxels)
+            ReplicationServerPatch.LetGo(client, voxel);
+        ReplicationServerPatch.Finish(client);
+        string encoded = ClientHandoverCodec.Write(snapshot);
+        Log(
+            $"client-view detach client={client} destroyed={destroyed} kept={snapshot.Replicables.Count} grids={snapshot.Grids.Count} voxels={voxels.Count} stateBytes={encoded.Length}"
         );
         return encoded;
     }

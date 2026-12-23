@@ -30,6 +30,9 @@ public sealed class ClientHandoverState
     /// MyPlayer for, so the target's player mirror sends it exactly the rest. Null when the source did not say;
     /// the target then treats the client as holding nothing it can vouch for.</summary>
     public List<MirrorHolding> MirrorHeld;
+
+    /// <summary>SE-3007: the blocks of the grids the client keeps (<see cref="ClientReplicableState.Key"/>).</summary>
+    internal readonly List<GridBlocks> Grids = new List<GridBlocks>();
 }
 
 /// <summary>SE-1192: one cluster player as a client holds it: its member entry, its MyPlayer, or both.</summary>
@@ -58,6 +61,14 @@ public sealed class ClientReplicableState
     public long VoxelEntityId;
     public long VoxelApplied;
     public readonly List<uint> VoxelGroupIds = new List<uint>();
+
+    /// <summary>SE-3007: non-zero for a replicable the client keeps (KeptView): what it is
+    /// (StableNetworkIds.KeyOf), the root it hangs under (its own key for a root) and its number of state
+    /// groups.</summary>
+    public ulong Key;
+    public ulong RootKey;
+    public byte Groups;
+    public bool IsBody;
 }
 
 /// <summary>SE-1554: what a client holds of one inventory, by the index of its MyEntityInventoryStateGroup among

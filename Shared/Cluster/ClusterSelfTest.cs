@@ -85,6 +85,7 @@ internal static partial class ClusterSelfTest
         ("network-id-lockfree", NetworkIdLockFree),
         ("inventory-message-ids", InventoryMessageIds),
         ("carried-body-ids", CarriedBodyIds),
+        ("keep-view", KeepView), // SE-3007
         ("grid-place-wire", GridPlaceWire),
         ("suspended-client-sends", SuspendedClientSends),
         ("inventory-held", InventoryHeldItems),
@@ -916,6 +917,101 @@ internal static partial class ClusterSelfTest
         );
         theirs["7/e"] = [14];
         Assert(CarriedBody.Mismatch(ours, theirs, _ => false) != null, "a replicable more there");
+    }
+
+    private static void KeepView()
+    {
+        ulong grid = StableNetworkIds.KeyOfGrid(42);
+        uint id = StableNetworkIds.IdOf(grid);
+        Assert(
+            id == StableNetworkIds.IdOf(StableNetworkIds.KeyOfGrid(42)),
+            "the same id each time"
+        );
+        Assert(
+            Enumerable
+                .Range(0, 10000)
+                .All(i => StableNetworkIds.IdOf(StableNetworkIds.KeyOfGrid(i + 1)) >= 1u << 28),
+            "above every id the Registry hands out"
+        );
+        Assert(
+            StableNetworkIds.GroupKey(grid, 0) != StableNetworkIds.GroupKey(grid, 1),
+            "a state group has its own id"
+        );
+
+        static GridBlocks Blocks(params (Vector3I, uint)[] blocks)
+        {
+            GridBlocks all = new() { Grid = 42 };
+            foreach ((Vector3I at, uint hash) in blocks)
+                all.Add(at, hash);
+            return all;
+        }
+        GridBlocks had = Blocks(
+            (new Vector3I(0, 0, 0), 0x10001),
+            (new Vector3I(-3, 0, 0), 0x20001),
+            (new Vector3I(2, 0, 0), 0x30001),
+            (new Vector3I(3, 0, 0), 0x40001)
+        );
+        GridBlocks now = Blocks(
+            (new Vector3I(3, 0, 0), 0x50001),
+            (new Vector3I(-3, 0, 0), 0x20002),
+            (new Vector3I(0, 0, 0), 0x10001),
+            (new Vector3I(4, 0, 0), 0x60001)
+        );
+        List<Vector3I> remove = new(),
+            build = new(),
+            change = new();
+        Assert(GridBlocks.Compare(had, now, remove, build, change), "few enough to send");
+        Assert(
+            remove.ToHashSet().SetEquals([new Vector3I(2, 0, 0), new Vector3I(3, 0, 0)])
+                && build.ToHashSet().SetEquals([new Vector3I(3, 0, 0), new Vector3I(4, 0, 0)])
+                && change.SequenceEqual([new Vector3I(-3, 0, 0)]),
+            "removed, replaced, new and changed blocks"
+        );
+        GridBlocks shuffled = Blocks(had.Blocks.AsEnumerable().Reverse().ToArray());
+        Assert(shuffled.Sum == had.Sum, "the order of the blocks doesn't matter");
+        shuffled.Blocks = null;
+        Assert(GridBlocks.Compare(shuffled, had, remove, build, change), "equal without the list");
+        Assert(!GridBlocks.Compare(shuffled, now, remove, build, change), "unequal without it");
+
+        ClientHandoverState state = new();
+        state.Replicables.Add(new ClientReplicableState { NetworkId = 7 });
+        state.Replicables.Add(
+            new ClientReplicableState
+            {
+                NetworkId = id,
+                Key = grid,
+                RootKey = grid,
+                Groups = 4,
+            }
+        );
+        state.Replicables.Add(
+            new ClientReplicableState
+            {
+                NetworkId = id + 1,
+                Key = 99,
+                RootKey = grid,
+                Groups = 2,
+                IsBody = true,
+            }
+        );
+        state.Grids.Add(had);
+        ClientHandoverState read = ClientHandoverCodec.Read(ClientHandoverCodec.Write(state));
+        Assert(
+            read.Replicables[0].Key == 0
+                && read.Replicables[1]
+                    is { Key: var root, RootKey: var own, Groups: 4, IsBody: false }
+                && root == grid
+                && own == grid
+                && read.Replicables[2] is { Key: 99, RootKey: var above, Groups: 2, IsBody: true }
+                && above == grid,
+            "what the client keeps survives the codec"
+        );
+        Assert(
+            read.Grids.Count == 1
+                && read.Grids[0].Sum == had.Sum
+                && read.Grids[0].Blocks.SequenceEqual(had.Blocks),
+            "the blocks survive the codec"
+        );
     }
 
     private static void GridPlaceWire()

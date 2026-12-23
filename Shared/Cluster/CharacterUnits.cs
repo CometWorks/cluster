@@ -1137,7 +1137,10 @@ internal static class CharacterUnits
                     return JsonSerializer.Serialize(
                         new
                         {
-                            state = ClusterControlServer.DetachClientView(client),
+                            state = KeptView.Enabled
+                            && context.Request.QueryString["keep"] == "true"
+                                ? ClusterControlServer.DetachKeeping(client, null)
+                                : ClusterControlServer.DetachClientView(client),
                             respawn = RespawnRegistryService.TakePending(client),
                         }
                     );
@@ -1187,11 +1190,17 @@ internal static class CharacterUnits
                         standing.StatComp.Health.Value = 1;
                     sent.Released = true;
                     bool switches = online && ReplicationServerPatch.HasClient(client);
-                    List<IMyReplicable> carried = switches
-                        ? CarriedBody.Of(client, standing)
-                        : null;
+                    // SE-3007: the Gateway asks for it when the target takes a kept view.
+                    bool keep = KeptView.Enabled && context.Request.QueryString["keep"] == "true";
+                    List<IMyReplicable> carried =
+                        switches && !keep ? CarriedBody.Of(client, standing) : null;
                     string state = switches
-                        ? WithBody(ClusterControlServer.DetachClientView(client, carried), sent)
+                        ? WithBody(
+                            keep
+                                ? ClusterControlServer.DetachKeeping(client, standing)
+                                : ClusterControlServer.DetachClientView(client, carried),
+                            sent
+                        )
                         : null;
                     string body =
                         standing == null ? sent.Builder : Serialize(standing, sent, carried);
