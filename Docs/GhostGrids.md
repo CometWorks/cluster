@@ -1413,6 +1413,12 @@ each unit's owner reports where the unit is, once a second in its heartbeat.
   usual and a pin wins. The hold ends `unit.joinHoldSeconds` after the body's last report. Two players stood on a
   station when their node was killed (SE-2947); placement unloaded the station while their clients reconnected, and
   they joined dead. Self-test `units-held-aboard`.
+- A node builds a unit's grids only once it has applied an identity list of the World Authority in this session
+  (SE-2849, `GhostGrids.AwaitIdentities`, beside the wait for the voxel fence). After a full restart a node serves and
+  takes its units over before the list is there. A body aboard whose owner has no identity yet is not linked to it, and
+  its player got the respawn screen. The wait has no time limit; it ends early only when the unit leaves the node. A
+  later loss of the World Authority does not bring it back. A unit that waited logs `waited N ms for the identities`.
+  A join during the wait is held like any join whose unit is being built. Rig `P2-RESTART-IDENTITIES`.
 - A unit with a connected client aboard who is still loading the world stays on its node (SE-3010): no grant (a
   nearer player, spread, a pin, a summons, a rest pair) and no unload. The Gateway sees the end of loading as the
   client's CLIENT_READY. The source can't hand a loading client over, so a flip ended its session and the client
