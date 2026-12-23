@@ -3,14 +3,16 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-2995: what a plugin is told (PluginServices.LocateEntity) about an entity on this node that is no grid of a
 /// unit. A character outside a seat and a loose entity (floating object, inventory bag, meteor, missile) exist on one
-/// node only: a ghost or shadow of another node's unit is grids with empty seats, and a player on another node has no
-/// entity here. So the node that has one holds it, and says so unless it is on its way out. Without the game.
+/// node only: a ghost or shadow of another node's unit is grids with empty seats, and the ghost character of a player
+/// on another node is no body (<see cref="Kind.Other"/>). So the node that has one holds it, and says so unless it is
+/// on its way out. Without the game.
 /// </summary>
 internal static class LooseResidence
 {
     internal enum Kind
     {
-        /// <summary>A voxel, a safe zone, a grid no unit has yet: on every node or not placed.</summary>
+        /// <summary>A voxel, a safe zone, a grid no unit has yet: on every node or not placed. A ghost character: held
+        /// by another node.</summary>
         Other,
 
         /// <summary>A character with no parent: standing, floating or dead, online or logged off, a player's or an NPC's.</summary>

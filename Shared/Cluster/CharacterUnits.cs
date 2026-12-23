@@ -1317,7 +1317,7 @@ internal static class CharacterUnits
         {
             if (entity is MyCharacter standing)
             {
-                all.Add(BodyInfo(standing, false));
+                all.Add(BodyInfo(standing, GhostCharacters.IsGhost(standing)));
                 continue;
             }
             // A seated body is a child of its seat; so is one a seat's hierarchy built without seating it (T-0226).

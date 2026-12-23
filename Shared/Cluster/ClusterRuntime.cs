@@ -33,7 +33,7 @@ public static class ClusterRuntime
     private static ClusterControlServer m_control;
     private static PartitionPersistence m_persistence;
     private static NodeLoad m_load;
-    private static long m_nextTickError;
+    private static readonly long[] NextTickError = new long[4];
     private static WorldAuthorityPersistence m_worldAuthorityPersistence;
     private static Timer m_updateTimer;
     private static bool m_storePaymentReconcileStarted;
@@ -1768,21 +1768,30 @@ public static class ClusterRuntime
             || MySession.Static?.Ready != true
         )
             return;
+        TickStep(0, "ghost grids", GhostGrids.Tick);
+        TickStep(1, "ghost characters", GhostCharacters.Tick);
+        TickStep(2, "sent bodies", CharacterUnits.HoldSent);
+        TickStep(3, "deaths", CharacterUnits.ApplyDeaths);
+    }
+
+    /// <summary>One part of <see cref="Tick"/>: when it fails, the parts after it still run.</summary>
+    private static void TickStep(int index, string name, Action step)
+    {
         try
         {
-            GhostGrids.Tick();
-            GhostCharacters.Tick();
-            CharacterUnits.HoldSent();
-            CharacterUnits.ApplyDeaths();
+            step();
         }
         catch (Exception exception)
         {
             long now = Environment.TickCount64;
-            if (now < m_nextTickError)
+            if (now < NextTickError[index])
                 return;
-            m_nextTickError = now + 60_000;
+            NextTickError[index] = now + 60_000;
             MyLog.Default?.WriteLineAndConsole(
-                "[ClusterPlugin] fast tick failed (logged once a minute): " + exception
+                "[ClusterPlugin] fast tick failed at "
+                    + name
+                    + " (logged once a minute): "
+                    + exception
             );
         }
     }

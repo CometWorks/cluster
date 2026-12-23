@@ -62,7 +62,7 @@ internal static partial class GhostCharacters
         /// <summary>The point of the attacker's box nearest to the victim, null when the attacker is unknown.</summary>
         public double[] From { get; set; }
 
-        /// <summary>Where the sender showed the victim at <see cref="WallTicks"/> (the sender's wall time).</summary>
+        /// <summary>Where the sender showed the victim at <see cref="WallTicks"/> (wall time of the victim's node).</summary>
         public double[] Shown { get; set; }
         public long WallTicks { get; set; }
 
@@ -203,7 +203,11 @@ internal static partial class GhostCharacters
         string ammo = extraInfo?.String ?? "";
         long attackerSent = body?.EntityId ?? attackerId;
         long now = Environment.TickCount64;
-        long wall = DateTime.UtcNow.Ticks;
+        if (!TryShown(ghost.EntityId, out long wall))
+        {
+            NotRelayed("not fed yet");
+            return;
+        }
         double[] from = null;
         if (body != null)
         {
@@ -519,7 +523,7 @@ internal static partial class GhostCharacters
         Vector3D shown = new(hit.Shown[0], hit.Shown[1], hit.Shown[2]);
         Vector3D truth = body.PositionComp.GetPosition();
         double tolerance = ClusterConfig.GetInt("ghostCharacter.hitToleranceCm") / 100.0;
-        long wall = ToLocalTicks(source, hit.WallTicks);
+        long wall = hit.WallTicks;
         if (TryPoseAt(hit.Victim, wall, out Pose pose))
             truth = pose.Position;
         else if (tolerance > 0)

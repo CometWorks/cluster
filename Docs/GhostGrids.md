@@ -817,6 +817,7 @@ The cluster services see units (SE-2941):
   | a character outside a seat (standing, floating or dead; online, logged off or an NPC) | Local; Frozen once it went with a unit at T or the Gateway released it, until the node drops it, and while the unit it stands on is stopped | the unit that carries it while simulated or stopped here, else 0 |
   | a floating object, inventory bag, meteor or missile | Local; Frozen while the unit that adopted it is stopped or parked | the unit that adopted it, else 0 |
   | a body or loose entity whose adopting unit is a ghost or shadow here now (the unit was decided to another node, which built its own copy from the save) | Unowned, until the next unit pass drops the adoption | the unit |
+  | a ghost character (SE-3032), the picture of a player on foot whom another node simulates | Unowned | 0 |
   | a voxel, a safe zone, a grid no unit has yet, anything else | Unowned | 0 |
   | not on the node | Absent | 0 |
 
@@ -1044,8 +1045,8 @@ like any other character.
   player who left the game is listed too, as one node shows it, but nothing is shown on its account. A character no
   longer listed stays watched for `ghost.leaseSeconds`, and a dead one for as long as its body lies there. `POST /cluster/ghost-character-watch` adds a watch by hand,
   for tests.
-- The viewer subscribes to the node of each watched character for `ghost.leaseSeconds` and renews that every 3 s.
-  The source samples each subscribed character every `ghostCharacter.feedFrames` frames and sends the samples of a
+- The viewer subscribes to the node of each watched character for `ghost.leaseSeconds` and renews that every 3 s,
+  each node on its own: one that hangs or is gone costs the ghosts of the others nothing. The source samples each subscribed character every `ghostCharacter.feedFrames` frames and sends the samples of a
   frame in one batch: position, rotation, velocity, the state a client animates a character from (movement state and
   flags, jetpack, head angles, speed), the weapon or tool in hand, whether the body is dead, its player's identity,
   and for a seated character the seat's grid and block.
@@ -1078,9 +1079,11 @@ like any other character.
 - When the body itself comes to the viewer (a hop to a unit of that node, a flip of its carrier), the ghost closes
   before the body is built, and no ghost is built of a character whose body is on the node. On the node the body
   left, the Registry lists it from its new node, and that node gets a ghost in turn.
-- A viewer takes a sample only from the node it watches the character on, and turns the sample's wall time into its
-  own at receipt (`GhostCharacters.ToLocalTicks`). The clocks of the hosts are taken as equal today; an estimate of
-  the offset per link belongs into that one function, and a hit's time from another node goes through it too.
+- A viewer takes a sample only from the node it watches the character on.
+- The clocks of the two hosts are never compared. A ghost is moved on from its last sample by the time since that
+  sample arrived, so it is behind its body by the sample's way between the nodes (1 m at 100 m/s and 10 ms). The moment
+  it shows is the sample's own time plus that same time, in the clock of the body's node, and a hit names that moment.
+- The snapshots a crowd needs when it comes into view are answered off the node's control listener, four at a time.
 - A new ghost's movement is sent to the clients at the game's high priority for `ghost.replaceBoostFrames` frames, as
   for a rebuilt ghost grid: a client shows movement from its second snapshot on.
 - Other parts of the plugin use `Shared/Cluster/GhostCharacters.Api.cs` only: the lookups of a showing node (is this
@@ -1118,7 +1121,8 @@ Records travel in the weapons batch
 (`POST /cluster/ghost-weapons`, see "The batch"), never as a request of their own. A record carries the victim's id
 on its node, the type, the damage as `DoDamage` got it, the attacker (the character for a hand weapon or tool, else
 the block, grid or bot), the attacker's grid, the identity of the player the game would take for the attacker on one
-node, the ammunition, the nearest point of the attacker's box, where the viewer showed the victim, and the wall time.
+node, the ammunition, the nearest point of the attacker's box, where the viewer showed the victim, and the moment
+that picture was of, in wall time of the victim's node.
 The head shot is in the damage figure; `DoDamage` gets no hit point, so none is sent.
 
 The simulating node checks each record, in this order, and counts every refusal by its reason:
@@ -2137,7 +2141,7 @@ is the pair's closing speed times the horizon, at least `unit.contactMeters` (50
   ([SE-3033](https://tasks.cometworks.se/tasks/SE-3033)).
 - A ghost whose feed stops is held where its last record ends after `ghost.maxExtrapolationMs`, and its clients see
   it stand still until the next record. The node counts it (`stale`) and logs it at most every ten seconds.
-- The prediction and the hit rewind compare the wall clocks of the two nodes. A clock offset between two hosts shows
+- For grids the prediction and the hit rewind compare the wall clocks of the two nodes. A clock offset between two hosts shows
   as the ghost's speed times the offset (10 m for 100 ms at 100 m/s), ahead or behind. Nothing measures or corrects
   it yet, so the hosts of a cluster need synchronized clocks.
 - A ghost can't be docked to, boarded or ground, and grids pass through it. Projectiles hit it and missiles cross to
