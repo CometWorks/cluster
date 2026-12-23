@@ -1498,7 +1498,7 @@ internal static partial class GhostGrids
         )
         {
             shadow.Grids.Remove(grid);
-            Downgrade(grid);
+            Downgrade(grid, message.Unit);
         }
         shadow.Stamp = message.Stamp;
         shadow.WallTicks = message.WallTicks;
@@ -1629,11 +1629,14 @@ internal static partial class GhostGrids
     private static string Shorten(string text) => text.Length <= 80 ? text : text.Substring(0, 80);
 
     /// <summary>Game thread: the grid's shadow becomes a plain ghost again: it keeps its entity and the source's ids and
-    /// stops following the unit's state.</summary>
-    private static void Downgrade(long grid)
+    /// stops following the unit's state. A grid that a merge or split took into another unit's shadow meanwhile stays in
+    /// that one (SE-2849). Returns the downgraded ghost.</summary>
+    private static Ghost Downgrade(long grid, long unit)
     {
-        if (Ghosts.TryGetValue(grid, out Ghost ghost))
-            ghost.Unit = 0;
+        if (!Ghosts.TryGetValue(grid, out Ghost ghost) || ghost.Unit != unit)
+            return null;
+        ghost.Unit = 0;
+        return ghost;
     }
 
     /// <summary>Game thread: the unit's shadow ends (the grant ended): every grid of it goes back to a plain ghost.</summary>
@@ -1643,13 +1646,8 @@ internal static partial class GhostGrids
             return;
         foreach (long grid in shadow.Grids.Keys)
         {
-            Downgrade(grid);
             // SE-2916: the ghost shows the shadow's last state, the base of its next upgrade in place.
-            if (
-                KeepEntity
-                && Ghosts.TryGetValue(grid, out Ghost ghost)
-                && ghost.Built == Detail.Full
-            )
+            if (Downgrade(grid, unit) is { Built: Detail.Full } ghost && KeepEntity)
             {
                 ghost.State = shadow.Grids[grid];
                 ghost.Revision++;
