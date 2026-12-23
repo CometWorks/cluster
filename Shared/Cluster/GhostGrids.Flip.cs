@@ -239,6 +239,33 @@ internal static partial class GhostGrids
             );
     }
 
+    private static long m_seatsRefused;
+
+    /// <summary>Game thread, SE-3032: a client's request to sit down in a ghost was refused.</summary>
+    internal static void SeatRefused(long grid, long seat, ulong client)
+    {
+        Interlocked.Increment(ref m_seatsRefused);
+        Log(
+            "seat "
+                + seat
+                + " of ghost grid "
+                + grid
+                + " refused to client "
+                + client
+                + ": unit "
+                + UnitService.UnitOf(grid)
+                + " is simulated by another node"
+        );
+        long identity = Sandbox.Game.World.MySession.Static?.Players?.TryGetIdentityId(client) ?? 0;
+        if (identity != 0)
+            Sandbox.Game.MyVisualScriptLogicProvider.ShowNotification(
+                "That seat is on another server right now. Try again in a moment.",
+                2500,
+                "White",
+                identity
+            );
+    }
+
     /// <summary>Game thread: POST /cluster/unit-flip?unit= - flip the unit to its grant's target as soon as the shadow
     /// holds a state (placement's call; tests and operators make it by hand).</summary>
     internal static object RequestFlip(long unit)
@@ -1920,6 +1947,7 @@ internal static partial class GhostGrids
             overlapRefusals = Interlocked.Read(ref m_overlapRefusals),
             stoppedRequests = Interlocked.Read(ref m_stoppedRequests),
             deletesRefused = Interlocked.Read(ref m_deletesRefused),
+            seatsRefused = Interlocked.Read(ref m_seatsRefused),
             stopUs = Us(Interlocked.Read(ref m_stopTicks)),
             stopMaxUs = Us(Interlocked.Read(ref m_stopMaxTicks)),
             startUs = Us(Interlocked.Read(ref m_startTicks)),
