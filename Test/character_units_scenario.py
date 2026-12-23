@@ -49,6 +49,8 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
             CLUSTER_TEST_KEEP_BODY=false leaves the key at its default, off, and turns it on for the last change
   wake      run alone. SE-3032: a body alone goes to an empty node three times. The node is dormant before each, wakes
             before the source lets the body go, and is dormant again afterwards. Records how long the client had no body
+  accelerate run alone. SE-3032: the player stands on a ship that accelerates at 5 m/s2, along its floor and up into it,
+            while it changes nodes, with character.keepBody on and off: where the client shows the body on the ship
   cleanstop run alone. The cluster stops cleanly right after an online player's body changed, alone in space and then
             aboard the ship: the body is back with the change after each start
 
@@ -121,6 +123,7 @@ ALONE = (
     "cleanstop",
     "hops",
     "keepbody",
+    "accelerate",
     "wake",
 )
 HOPS = 12
@@ -2573,6 +2576,176 @@ def case_keepbody(run: Run) -> None:
         and leg["inventoryFollows"]
         and _character(api) is not None,
         json.dumps(leg)[:600],
+    )
+
+
+class DeckWatch:
+    """Where the client shows its body on the ship: its place in the ship's own axes, None while either is missing."""
+
+    def __init__(self, api, ship: int):
+        self.api, self.ship, self.samples = api, ship, []
+        self._stop = threading.Event()
+        cells = ([0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1])
+        self._ops = [
+            {
+                "target": "grid",
+                "entityId": ship,
+                "method": "GridIntegerToWorld",
+                "args": {"pos": cell},
+            }
+            for cell in cells
+        ]
+
+    def __enter__(self):
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self._stop.set()
+        self._thread.join(10)
+
+    def frame(self) -> list | None:
+        """The ship's origin and its three axes, a block long each."""
+        try:
+            result = self.api.call(self._ops)
+            points = [result.call(i)["world"] for i in range(4)]
+        except Exception:  # noqa: BLE001 - no ship is what is measured
+            return None
+        return [points[0]] + [[a - b for a, b in zip(p, points[0])] for p in points[1:]]
+
+    def _run(self) -> None:
+        after = self.frame()
+        while not self._stop.is_set():
+            before = after
+            try:
+                answer = self.api._client.request(
+                    "GET", f"{self.api.base_url}/v1/character", timeout=20
+                )
+                body = answer.json() if answer.status_code == 200 else {}
+                body = body.get("Data") or body.get("data") or body
+            except Exception:  # noqa: BLE001 - as for the ship
+                body = {}
+            at = time.monotonic()
+            after = self.frame()
+            place = None
+            if before and after and body.get("position"):
+                # Both move: the ship as it was halfway between the calls before and after the body's.
+                origin = [(a + b) / 2 for a, b in zip(before[0], after[0])]
+                offset = [a - b for a, b in zip(body["position"], origin)]
+                place = [
+                    sum(a * b for a, b in zip(offset, axis)) / 2.5 for axis in after[1:]
+                ]
+            self.samples.append((at, body if body.get("position") else None, place))
+
+    def summary(self, asked: float) -> dict:
+        start = [p for at, _, p in self.samples if p and at < asked][-1]
+        later = [s for s in self.samples if s[0] >= asked]
+        placed = [(at, math.dist(start, p), p) for at, _, p in later if p]
+        off = [at for at, meters, _ in placed if meters > 0.5]
+        worst = max(placed, key=lambda row: row[1])
+        bodies = [b for _, b, _ in later if b]
+        return {
+            "samples": len(later),
+            "bodyGoneMs": BodyWatch._gap([(at, b) for at, b, _ in later]),
+            "placeGoneMs": BodyWatch._gap([(at, p) for at, _, p in later]),
+            "worstOffM": round(worst[1], 2),
+            "worstMove": [round(a - b, 2) for a, b in zip(worst[2], start)],
+            "offForMs": round(1000 * (off[-1] - off[0])) if off else 0,
+            "endsOffM": round(placed[-1][1], 2),
+            "states": sorted({str(b.get("state")) for b in bodies}),
+            "healthMin": min(b.get("health") or 0 for b in bodies),
+        }
+
+
+def case_accelerate(run: Run) -> None:
+    bench, api = run.bench, run.api
+    board(run)
+    here = node_of(bench)
+    body = body_row(bench)["Character"]
+    x, y, z = _character(api)["position"]
+    legs = []
+    for number, axis in enumerate(("x", "y")):
+        here = node_of(bench)
+        ship = bench.cluster.node(
+            here,
+            f"/shadow-test-spawn?x={x + 3000}&y={y + 3000 * number}&z={z}&owner=0&pb=0&static=0&gravity=1&thrust={axis}"
+            f"&name=accelerate-{axis}",
+            "POST",
+        )["grid"]
+        make_unit(bench, ship, here)
+        run.grid = ship
+        for turn in range(12):
+            keep = turn % 4 < 2  # both ways with the key on, then both ways with it off
+            if turn % 2 == 0:
+                bench.cluster.handover_config({"character.keepBody": str(keep).lower()})
+                time.sleep(5)
+            here = node_of(bench)
+            target = N1 if here == N2 else N2
+            # At rest: the ship first, or its floor runs into the body.
+            for entity in (ship, body):
+                bench.cluster.node(
+                    here, f"/fast-test-velocity?entity={entity}&vx=0&vy=0&vz=0", "POST"
+                )
+            bench.cluster.node(
+                here,
+                f"/test-position?entity={body}&relativeTo={ship}&x=30&y=1.3&z=0",
+                "POST",
+            )
+            for _ in range(4):
+                if not (_character(api) or {}).get("jetpack"):
+                    break
+                api.set_input_state(keys=["X"], mode="enqueue")
+                time.sleep(2)
+            stands = _poll(
+                lambda: body_row(bench).get("Carrier") == ship
+                and (_character(api) or {}).get("state") == "standing",
+                30,
+            )
+            time.sleep(2)
+            drive = f"/ghost-test-drive?grid={ship}&yaw=0.000001&period=0&thrust="
+            mass = bench.cluster.node(here, drive + "0.000001", "POST")["mass"]
+            bench.cluster.node(here, f"{drive}{5 * mass / 345600:.4f}", "POST")
+            time.sleep(1.5)
+            with DeckWatch(api, ship) as watch:
+                time.sleep(1)
+                speed = bench.cluster.node(here, f"/fast-test-velocity?entity={ship}")
+                asked = time.monotonic()
+                run.flip("accelerate", target)
+                moved = _poll(lambda: node_of(bench) == target, 30, interval=0.1)
+                time.sleep(2)
+                after = bench.cluster.node(target, f"/fast-test-velocity?entity={ship}")
+                time.sleep(1)
+            leg = {"axis": axis, "keep": keep, "to": target, "moved": bool(moved)}
+            leg |= {"stood": bool(stands), "before": speed, "after": after}
+            leg |= watch.summary(asked)
+            bench.cluster.node(target, drive + "0.000001", "POST")
+            leg["aboard"] = body_row(bench).get("Carrier") == ship
+            print("ACCEL " + json.dumps(leg), flush=True)
+            legs.append(leg)
+    bench.record("accelerate", legs)
+    run.check(
+        "accelerate: the player stood on the ship at every change, and each one happened",
+        all(leg["moved"] and leg["stood"] for leg in legs),
+        str([(leg["axis"], leg["keep"]) for leg in legs if not leg["moved"]]),
+    )
+    for keep in (True, False):
+        mine = [leg for leg in legs if leg["keep"] is keep]
+        failed = [
+            leg
+            for leg in mine
+            if not leg["aboard"] or leg["endsOffM"] > 0.5 or leg["healthMin"] < 100
+        ]
+        run.check(
+            f"accelerate: keepBody={str(keep).lower()}: the player ends unhurt where it stood",
+            not failed,
+            f"{len(failed)} of {len(mine)}, worst offset {max(leg['worstOffM'] for leg in mine)} m: "
+            f"{json.dumps(failed[:2])}"[:600],
+        )
+    run.check(
+        "accelerate: keepBody=true: the client never loses its body",
+        all(leg["bodyGoneMs"] == 0 for leg in legs if leg["keep"]),
+        str([leg["bodyGoneMs"] for leg in legs if leg["keep"]]),
     )
 
 
