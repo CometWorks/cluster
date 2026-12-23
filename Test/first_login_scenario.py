@@ -397,14 +397,18 @@ def first_login(bench) -> None:
 first_login.regular_nodes = 2
 
 
-def main() -> int:
-    label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-first-login")
+def main(
+    scenario=first_login,
+    name: str = "P2-FIRST-LOGIN",
+    title: str = "SE-2849: the first login after a restart gives the player their markers, reputations and ship controls",
+) -> int:
+    label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-") + name[3:].lower()
     results = bench_module.HOST.results / label
     results.mkdir(parents=True, exist_ok=True)
     outcome = bench_module.run_scenario(
-        first_login,
-        "P2-FIRST-LOGIN",
-        "SE-2849: the first login after a restart gives the player their markers, reputations and ship controls",
+        scenario,
+        name,
+        title,
         "2",
         results,
     )

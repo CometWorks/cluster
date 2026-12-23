@@ -159,6 +159,11 @@ not had them since its start: three GPS markers and a faction reputation on the 
 player logged off in. It joins again with the ship loaded, with the ship offline, with the ship on the other node, after
 a restart of the cluster, and with a message of the day over the game. `CLUSTER_TEST_LOGIN` picks the steps
 (`rejoin,unloaded,other,restart,message`).
+`python Test/login_unloading_scenario.py` (P2-LOGIN-UNLOADING, SE-2849) logs a player in while the ship they sit in
+unloads. The player gets the respawn screen. Joining again changes nothing while the ship is offline (a NOTE line, no
+check). With the ship loaded before the join the player is back in the seat with every item. After a click on Respawn
+the old body goes once the ship loads, and one bag at the ship holds what it carried. `CLUSTER_TEST_LOGIN=bag` runs the
+last part alone.
 `python Test/convert_units_scenario.py` (P2-UNIT-CONVERT, SE-2882) stops a cluster with two such stations, one with a
 rotor, converts it (plan, a dry run, `to-units`, apply) and starts it again: both stations are offline units that no
 node holds, a second conversion is refused, and a load builds both grids of the rotor station on node-2, which runs on
