@@ -2389,6 +2389,12 @@ def case_keepbody(run: Run) -> None:
     bench, api = run.bench, run.api
     if value := os.environ.get("CLUSTER_TEST_KEEP_BODY"):
         bench.cluster.handover_config({"character.keepBody": value})
+    result = _try(bench.cluster.node, N1, "/self-test?section=carried-body-ids") or {}
+    run.check(
+        "keepbody: node self-test section `carried-body-ids` passes",
+        result.get("ok") is True and result.get("ran") == ["carried-body-ids"],
+        json.dumps(result)[:300],
+    )
     here = board(run)
     api.character_equip("HandDrillItem")
     time.sleep(2)
