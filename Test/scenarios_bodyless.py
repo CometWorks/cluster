@@ -228,8 +228,13 @@ def _retire_holding(bench, variant: str) -> None:
     # The unit that holds the retiring node, far from the player, and the station the player picks, on another node.
     unit = bench.cluster.node(source, "/shadow-test-spawn?x=20000&y=0&z=0&owner=0", "POST")["grid"]
     make_unit(bench, unit, source)
-    spawned = bench.cluster.node(others[0], f"/shadow-test-spawn?x=0&y=0&z=60000&owner=0&medbay=1&name={STATION}", "POST")
+    # For CLICKED it stands near the player's body and is pinned away: the screen offers its ghost on the source, and the
+    # pick stays pending. An unpinned station this small is with the source in a second, and the player alive.
+    place = "x=0&y=500&z=0" if variant == "clicked" else "x=0&y=0&z=60000"
+    spawned = bench.cluster.node(others[0], f"/shadow-test-spawn?{place}&owner=0&medbay=1&name={STATION}", "POST")
     make_unit(bench, spawned["grid"], others[0])
+    if variant == "clicked":
+        bench.cluster.post(f"/registry/units/pin?unit={spawned['grid']}&node={others[0]}")
     point = _poll(lambda: next((p for p in _points(bench, "wa-1").get("points") or []
                                 if p.get("RespawnEntityId") == spawned["medbay"] and p.get("Working")), None), 60)
     _require(bench, "SETUP: the World Authority lists the station's room", point is not None)
@@ -247,9 +252,6 @@ def _retire_holding(bench, variant: str) -> None:
         time.sleep(10)
     clicked_first = variant.startswith("clicked")
     if clicked_first:
-        if variant == "clicked":
-            # Pinned until the retire began: a station this small is with the source in a second, and the player alive.
-            bench.cluster.post(f"/registry/units/pin?unit={station}&node={others[0]}")
         _require(bench, "SETUP: the player picked the station", player.until(lambda: "clicked" in player.times, 60))
         player.began, clicked = time.monotonic(), player.began + player.times["clicked"]
         if variant == "clicked-here":
