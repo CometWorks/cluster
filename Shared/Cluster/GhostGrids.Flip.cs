@@ -1548,7 +1548,12 @@ internal static partial class GhostGrids
             object wake = null;
             try
             {
-                saved = FetchUnitSave(unit);
+                // A unit whose flip came back has its final state here and needs no second try.
+                saved = await ReadUnitSave(
+                    unit,
+                    epoch,
+                    attempts: Math.Max(ownStamp, parkedStamp) > 0 ? 1 : SaveReadAttempts
+                );
                 // SE-2880: an offline unit's save carries its profiles: the offline interval is credited before the
                 // grids are built, once (a later auto-save carries none).
                 if (
@@ -1558,7 +1563,7 @@ internal static partial class GhostGrids
                 {
                     wake = OfflineCompensation.BeginWake([saved.Profiles]);
                     while (wake != null && !OfflineCompensation.WakeReady(wake))
-                        Thread.Sleep(50);
+                        await Task.Delay(50);
                 }
             }
             catch (Exception exception)
@@ -1880,6 +1885,49 @@ internal static partial class GhostGrids
             builders.Select(builder => builder.EntityId),
             ClusterConfig.GetInt("unit.arrivalGraceSeconds")
         );
+
+    // A node that takes over a dead node's units resumes hundreds at once. Each read blocks its thread until the Registry
+    // answers; without a limit they took every pool thread, no answer was handled any more, the heartbeat's included,
+    // and the Registry declared this node dead too.
+    private const int ParallelSaveReads = 4;
+    private const int SaveReadAttempts = 30;
+    private static readonly SemaphoreSlim SaveReads = new(ParallelSaveReads);
+
+    /// <summary><see cref="FetchUnitSave"/> for a resume: a few at a time, and again when the Registry doesn't answer. A
+    /// read that failed is no missing save: the unit would stay unbuilt here, or start from an older copy.</summary>
+    private static async Task<(
+        MyObjectBuilder_CubeGrid[] Builders,
+        long Stamp,
+        byte[] Profiles,
+        VRage.ObjectBuilders.MyObjectBuilder_EntityBase[] Loose,
+        string PluginStates,
+        long WallTicks
+    )> ReadUnitSave(long unit, long epoch, int attempts)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            await SaveReads.WaitAsync();
+            try
+            {
+                return FetchUnitSave(unit);
+            }
+            catch (Exception exception)
+                when (exception is HttpRequestException or TaskCanceledException
+                    && attempt < attempts
+                    && Volatile.Read(ref m_finalPass) == 0
+                    && UnitService.StateOf(unit) == (UnitNodeState.Sim, epoch)
+                )
+            {
+                if (attempt == 1)
+                    Log("auto-save of unit " + unit + " read again: " + exception.Message);
+            }
+            finally
+            {
+                SaveReads.Release();
+            }
+            await Task.Delay(1000);
+        }
+    }
 
     /// <summary>The Registry's auto-save of the unit; (null, 0) when it has none. WallTicks: when its state was taken, in
     /// UTC. The stamp only orders the saves: a node that closes saves an older copy again with a new one.</summary>

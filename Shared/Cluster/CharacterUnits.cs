@@ -77,6 +77,9 @@ internal static class CharacterUnits
         // When this node last asked the Gateway for the follow of a body sent with a unit.
         public long AskedMs;
 
+        /// <summary>When this node was first seen to own the unit again without its grids; 0 = not.</summary>
+        public long AwaitsSinceMs;
+
         // The lethal hit came after a release.
         public bool DeathLate;
 
@@ -100,6 +103,9 @@ internal static class CharacterUnits
     /// <summary>SE-2943: a body alone sent by the Gateway that it neither drops nor keeps within this is settled here: one
     /// never released stays, one released is dropped (the target has it).</summary>
     private const long SendPatienceMs = 120_000;
+
+    /// <summary>A standing body waits this long for its resumed ship to be built here.</summary>
+    private const long AwaitGridsMs = 90_000;
 
     private static readonly ConcurrentDictionary<ulong, SentBody> Sent = new();
 
@@ -877,9 +883,14 @@ internal static class CharacterUnits
                 continue;
             }
             // The unit is ours again some frames, or a wait for voxel edits, before its grids are. Let go in between, a
-            // standing body falls off its ship.
+            // standing body falls off its ship. Not for good: held, it can't be hurt, and its player can't join again.
             if (GhostGrids.AwaitsGrids(sent.Unit))
-                continue;
+            {
+                if (sent.AwaitsSinceMs == 0)
+                    sent.AwaitsSinceMs = WallMs;
+                if (WallMs - sent.AwaitsSinceMs < AwaitGridsMs)
+                    continue;
+            }
             if (!Sent.TryRemove(sent.Client, out _))
                 continue;
             if (sent.Builder != null)
