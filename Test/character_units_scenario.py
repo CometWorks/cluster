@@ -57,7 +57,7 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
             Without a change the accelerating ship shows what the game does alone.
             CLUSTER_TEST_UNDERWAY_RED=true also runs each with character.keepPlaceOnGrid off
             CLUSTER_TEST_UNDERWAY_PART picks parts: 1 = 30 m/s, 2 = beside another unit, 3 = 100 m/s, room and rest,
-            4 = rotor, taken back, accelerating and with character.keepBody on, 5 = on a loose block
+            4 = rotor, taken back, accelerating, 5 = on a loose block, 6 = the deck dropping, character.keepBody on
   cleanstop run alone. The cluster stops cleanly right after an online player's body changed, alone in space and then
             aboard the ship: the body is back with the change after each start
 
@@ -2670,7 +2670,7 @@ def case_underway(run: Run) -> None:
     board(run)
     body = body_row(bench)["Character"]
     x, y, z = _character(api)["position"]
-    legs, ships = [], {}
+    legs, ships, spawned_ships = [], {}, []
     pair_layouts = ("beside", "hangar", "inside", "crate")
     red = os.environ.get("CLUSTER_TEST_UNDERWAY_RED") == "true"
 
@@ -2687,12 +2687,13 @@ def case_underway(run: Run) -> None:
         """
         # The two ships of a pair fly apart, so each leg gets a new pair.
         key = (layout, axis, len(ships) if layout in pair_layouts else 0)
-        if key in ships:
+        # The NPC sweep removes a ship nobody was near for 5 minutes.
+        if key in ships and unit_owner(bench, ships[key]["grid"]):
             return ships[key]
         here = node_of(bench)
         spawned = bench.cluster.node(
             here,
-            f"/shadow-test-spawn?x={x}&y={y + 4000 * (1 + len(ships))}&z={z}&owner=0&pb=0&static=0&gravity=1"
+            f"/shadow-test-spawn?x={x}&y={y + 4000 * (1 + len(spawned_ships))}&z={z}&owner=0&pb=0&static=0&gravity=1"
             f"&thrust={axis}&room={int(layout == 'room')}&rotor={int(layout == 'rotor')}&name=underway-{layout}-{axis}",
             "POST",
         )
@@ -2708,7 +2709,7 @@ def case_underway(run: Run) -> None:
             ship["flying_at"] = (27.5, 3.9, 0)
             crate = bench.cluster.node(
                 here,
-                f"/trash-test-spawn?x={x + 27.5}&y={y + 4000 * (1 + len(ships)) + 40}&z={z}&batteries=1&charge=1",
+                f"/trash-test-spawn?x={x + 27.5}&y={y + 4000 * (1 + len(spawned_ships)) + 40}&z={z}&batteries=1&charge=1",
                 "POST",
             )["grid"]
             ship |= {"loose": crate, "other": crate}
@@ -2720,7 +2721,7 @@ def case_underway(run: Run) -> None:
             gap = 2.7 if layout == "inside" else 4
             other = bench.cluster.node(
                 here,
-                f"/shadow-test-spawn?x={x}&y={y + 4000 * (1 + len(ships))}&z={z + gap}&owner=0&pb=0&gravity=1"
+                f"/shadow-test-spawn?x={x}&y={y + 4000 * (1 + len(spawned_ships))}&z={z + gap}&owner=0&pb=0&gravity=1"
                 f"&static={int(layout == 'beside')}&name=underway-other-{layout}-{axis}",
                 "POST",
             )["grid"]
@@ -2730,6 +2731,7 @@ def case_underway(run: Run) -> None:
             make_unit(bench, other, here)
         make_unit(bench, ship["grid"], here)
         ships[key] = ship
+        spawned_ships.append(ship)
         return ship
 
     def leg(layout: str, axis: str, motion: str, change: bool, turn: int) -> dict:
@@ -2982,7 +2984,7 @@ def case_underway(run: Run) -> None:
             for keep_place in both:
                 rows(layout, axis, motion, times, keep_place=keep_place)
 
-    part = os.environ.get("CLUSTER_TEST_UNDERWAY_PART", "12345")
+    part = os.environ.get("CLUSTER_TEST_UNDERWAY_PART", "123456")
     if "5" in part:
         pairs(("crate", "x", "30"), times=2)
     if "1" in part:
@@ -3007,8 +3009,9 @@ def case_underway(run: Run) -> None:
             ("room", "x", "accelerating"),
             ("room", "y", "accelerating"),
             ("deck", "x", "accelerating"),
-            ("deck", "y", "accelerating"),
         )
+    if "6" in part:
+        pairs(("deck", "y", "accelerating"))
         rows("deck", "x", "30", 4, keep_body=True)
         rows("room", "x", "accelerating", 4, keep_body=True)
 
