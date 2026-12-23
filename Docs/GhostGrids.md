@@ -907,6 +907,13 @@ anything moves (`UnitContactCourse.Parked`):
   not 2 s: a takeover the node refuses (see below) would be ordered every 2 s otherwise.
 - The grant's log line: `unit 9902 granted to one at 2: parked 12 m from unit 9901 on one: a ship in their contact
   range has a player aboard or beside it`.
+- A summoned ship waits for the end of its hold (`unit.summonSeconds`, 90 s after the last summons) before it comes to
+  a unit of another node. The hold keeps a respawn's room, or a unit used from afar, on the node that needs it, and
+  that can be for another player than the one aboard. Few players meet it: a respawn takes the units within
+  `unit.respawnNeighborMeters` along, a station too, so the pair is on one node from the start. Left are a station that
+  is pinned, a ship flown to another node's station within the hold, and a ship used from afar, whose hold is renewed
+  every 30 s. Until the hold ends the two are ghosts to each other: they can't dock, grind or weld, and neither takes
+  damage.
 - `unit.contactAtRest` = false turns this part off alone; the contact course goes on. `unit.contactSeconds` = 0
   turns it off with the whole rule.
 
