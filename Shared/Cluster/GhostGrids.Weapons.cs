@@ -54,6 +54,9 @@ internal static partial class GhostGrids
         public readonly List<CourseMessage> Courses = new();
         public readonly List<long> Ends = new();
         public readonly List<DamageMessage> Damage = new();
+
+        /// <summary>SE-3032: damage to characters of that node (GhostCharacters.Hits.cs).</summary>
+        public readonly List<GhostCharacters.HitMessage> CharacterHits = new();
     }
 
     private static readonly Dictionary<string, Outbox> Outgoing = new();
@@ -140,6 +143,7 @@ internal static partial class GhostGrids
                 if (Environment.TickCount64 - BlastCores[center].Ms > 10_000)
                     BlastCores.Remove(center);
         ShowDueDamage();
+        GhostCharacters.DrainHits((node, hit) => To(node).CharacterHits.Add(hit));
         if (Outgoing.Count == 0)
             return;
         foreach ((string node, Outbox box) in Outgoing.ToArray())
@@ -156,6 +160,7 @@ internal static partial class GhostGrids
                 Courses = box.Courses.ToArray(),
                 Ends = box.Ends.ToArray(),
                 Damage = box.Damage.ToArray(),
+                CharacterHits = box.CharacterHits.ToArray(),
             };
             InFlight.AddOrUpdate(node, 1, (_, count) => count + 1);
             Task.Run(async () =>
@@ -186,6 +191,14 @@ internal static partial class GhostGrids
         );
         if (batch.Missiles.Length > 0)
             MissilesAnswered(node, batch.Missiles, answer, undelivered, failure);
+        if (batch.CharacterHits.Length > 0)
+            GhostCharacters.HitsAnswered(
+                node,
+                batch.CharacterHits,
+                answer == null
+                    ? null
+                    : answer.CharacterHits ?? Array.Empty<GhostCharacters.HitResult>()
+            );
         if (answer != null)
             return;
         DamageUndelivered(batch.Damage);
@@ -245,6 +258,7 @@ internal static partial class GhostGrids
             batch.Explosions = WeaponRelay.Sendable(batch.Explosions);
             batch.Courses = WeaponRelay.Sendable(batch.Courses);
             batch.Damage = WeaponRelay.Sendable(batch.Damage);
+            batch.CharacterHits = WeaponRelay.Sendable(batch.CharacterHits);
             Log(
                 (before - Parts(batch))
                     + " part(s) of a weapon batch to "
@@ -260,7 +274,8 @@ internal static partial class GhostGrids
         batch.Missiles.Length
         + batch.Explosions.Length
         + batch.Courses.Length
-        + batch.Damage.Length;
+        + batch.Damage.Length
+        + batch.CharacterHits.Length;
 
     /// <summary>Where a grid is on this node, for the receiver to place things relative to it: a ghost as shown, a
     /// simulated grid as it is.</summary>
@@ -533,6 +548,10 @@ internal static partial class GhostGrids
                 admitted.Add(message);
         }
         int explosions = Apply(batch, admitted, refused);
+        GhostCharacters.HitResult[] characterHits =
+            batch.CharacterHits is { Length: > 0 } hits
+                ? GhostCharacters.ApplyHits(batch.Source, hits)
+                : null;
         foreach (MissileRefusal refusal in refused)
         {
             Interlocked.Increment(ref m_missilesTurnedAway);
@@ -545,7 +564,12 @@ internal static partial class GhostGrids
                 }
             );
         }
-        return new WeaponAnswer { Refused = refused.ToArray(), Explosions = explosions };
+        return new WeaponAnswer
+        {
+            Refused = refused.ToArray(),
+            Explosions = explosions,
+            CharacterHits = characterHits,
+        };
     }
 
     /// <summary>Game thread: the missiles first, so an explosion or an end in the same batch finds them.</summary>
@@ -834,6 +858,10 @@ internal static partial class GhostGrids
         /// <summary>Blocks of grids the sending node simulates that took damage or are gone, for the receiver's
         /// ghosts (GhostGrids.Damage.cs).</summary>
         public DamageMessage[] Damage { get; set; }
+
+        /// <summary>SE-3032: damage to characters the receiving node simulates, from their ghosts on the sending
+        /// node (GhostCharacters.Hits.cs).</summary>
+        public GhostCharacters.HitMessage[] CharacterHits { get; set; }
     }
 
     internal sealed class WeaponAnswer
@@ -841,6 +869,9 @@ internal static partial class GhostGrids
         /// <summary>The missiles the node did not take; the others it flies now.</summary>
         public MissileRefusal[] Refused { get; set; }
         public int Explosions { get; set; }
+
+        /// <summary>SE-3032: the character hits that were refused or that killed.</summary>
+        public GhostCharacters.HitResult[] CharacterHits { get; set; }
     }
 
     internal sealed class MissileRefusal

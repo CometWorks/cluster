@@ -189,6 +189,12 @@ character for node-2 (range 800 m in the scenario). The scenario also takes the 
 a seat of node-1 and out, and onto the viewer's station, where its body hops to node-2 and the
 ghost makes way, then back. While both bodies are on node-2 it repeats the 200 and 500 m lanes as the control for the
 position gaps. An NPC in a seat 1,500 m out checks that a pilot is known without the Registry. It needs `PLANET_WORLD_ARCHIVE` and about 30 GB of RAM.
+`python Test/ghost_character_hits_scenario.py` (P2-GHOST-CHARACTER-HITS, SE-3032) fires each weapon twice at the first
+client, by the node that simulates it and by the node that shows its ghost, and compares the damage calls the body got:
+a fixed gun, a gatling and an interior turret, a rocket's contact, a ramming ship, the second client's rifle and
+grinder. Turrets leave a neutral and a faction mate alone, forged records are refused each with its reason,
+`ghostCharacter.hitRelay=false` hurts nobody, a faction with friendly fire off is spared, and a kill counts for the
+shooter. The same world and RAM.
 
 The original ghost-grid upgrade and rollback rigs require a build that still serves partitions.
 [Their last integration revision](https://github.com/CometWorks/cluster/tree/fc4946f1/Test) keeps
