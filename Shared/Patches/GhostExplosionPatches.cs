@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
 using Sandbox.Game.Multiplayer;
+using VRage.Game.Entity;
 using VRage.Game.ModAPI.Interfaces;
 
 namespace ClusterPlugin;
@@ -138,4 +140,16 @@ internal static class GhostExplosionHitWarheadPatch
         if (grid?.Physics == null || grid.MarkedForClose || GhostGrids.Inert(grid))
             __0.HitEntity = null;
     }
+}
+
+/// <summary>
+/// SE-2860: the damage a blast does to a grid depends on the order in which the game takes the grids in its sphere,
+/// and that order is the pruning tree's. It is put in a fixed order here (<see cref="GhostGrids.BlastOrder"/>), so
+/// the same blast does the same damage on every node, however the grids around it are spread over the nodes.
+/// </summary>
+[HarmonyPatch(typeof(MyExplosion), nameof(MyExplosion.ApplyVolumetricExplosion))]
+internal static class ExplosionGridOrderPatch
+{
+    private static void Prefix(ref MyExplosionInfo __0, List<MyEntity> __1) =>
+        GhostGrids.BlastOrder(__0.ExplosionSphere.Center, __1);
 }

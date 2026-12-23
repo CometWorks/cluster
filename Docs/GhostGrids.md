@@ -401,6 +401,25 @@ starts with that. It is exact for a single warhead and close for warheads next t
 around their middle. Other exploding blocks (a gas tank, ammunition in a destroyed block) are out of their grid when
 their explosion does its damage, so nothing is told for them. `explosion.ghostShield=false` switches this off too.
 
+**The order of the grids.** The game computes a block's damage along a chain: it walks from the block towards the
+center, stacks every block on the way that has no value yet, stops at the first one that has, and then gives the
+stacked blocks their damage from the inside out. A block keeps the value of the first chain that reached it, so the
+result depends on the order in which the blocks are taken, and the game takes the grids in the order its pruning tree
+returns them and each grid's blocks in the order of the grid's block dictionary. A chain that starts far out steps
+through the grid cell by cell, sideways as well, and passes more armor than a block's own short walk; every block on
+it takes 2,500 off. A grid behind a wall that is taken before the wall starts 25 such chains through it from behind,
+and the wall loses far fewer blocks than when its own blocks are taken first. Measured with a large warhead 8 m in
+front of a wall of four layers: 73 blocks with nothing behind the wall, on one node and across; 44 blocks on one node
+with a plate 3 m behind it (by layer 25, 13, 5 and 1 against 25, 24, 17 and 6); 73 on the wall's node with the plate
+as a ghost. A replay of the game's algorithm on that setup gives the same split: 74 blocks on average with the wall's
+blocks taken first (55 to 82 over the orders of its own blocks), whatever is behind it, and 60 on average, as few as
+44, with the plate's taken first. So on one node the same blast already has two answers, and which one a server gives
+depends on how its tree grew. `ExplosionGridOrderPatch` sorts the grids the explosion found before the game uses them:
+the nearest box first, of two boxes around the center the one whose middle is nearer, then by entity id. Every node
+then computes a grid before what stands behind it, whether it simulates that grid or shows it as a ghost, and a grid
+behind a wall no longer changes the wall. Inside a grid the game's order stays, so a blast at one grid alone does what
+it did. `explosion.nearestGridFirst=false` gives the game's order back.
+
 **A ghost's blocks are inert.** The game damages every warhead in an explosion's sphere as an entity of its own,
 whatever its grid. An armed one answers with its own explosion up to half a second later. On a destructible grid the
 blast removes that warhead in the same frame, so it never goes off; a ghost is indestructible, so its warhead stayed
@@ -442,6 +461,13 @@ removed, and the part comes as a ghost of its own.
 
 A batch that could not be delivered puts its cells back, and they are sent again as they are then. At most 5,000
 cells go per grid and flush; the rest follows 0.1 s later. `ghost.damageFeed=false` switches it off.
+
+The counters of the two sides count different things. `damageCellsSent` on the simulating node counts a cell once
+per flush, whatever the number of nodes that get the message, and again for every later flush in which the block was
+hit. On a node that shows the ghost, `damageCellsReceived` counts the cells of the messages for its ghost,
+`damageCellsApplied` the ones that changed it and `damageCellsSame` the ones it already showed that way. The rest
+of the received cells have no block in the ghost: a ghost of less than full detail has no blocks inside the hull.
+With one node showing the grid and no lost batch, sent equals received.
 
 The feed waits for explosions: a node that just added a relayed explosion shows the damage it is told of only after
 that explosion did its own damage (six frames at the game's 40 ms delay). The feed's message can arrive within the
@@ -1369,6 +1395,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `explosion.relay` | true | an explosion is copied to the nodes that simulate something near it (see "Explosions"); `false`: an explosion damages and shows only on its own node |
 | `explosion.relayMeters` | 3000 | a node gets the copy when one of its grids, shown here as a ghost, is within this distance of the explosion |
 | `explosion.ghostShield` | true | a ghost's blocks shield what is behind them from a blast (see "Explosions"); `false`: a blast passes through ghosts |
+| `explosion.nearestGridFirst` | true | an explosion takes the grids in its sphere nearest first, on every node alike (see "Explosions", the order of the grids); `false`: the order of the node's pruning tree, with which the same blast does different damage on two nodes |
 | `ghost.damageFeed` | true | a node tells the nodes that ghost its grids which blocks took damage or are gone (see "Damage on a ghost"); `false`: a ghost stays as it was built |
 | `ghost.inertBlocks` | true | a ghost's blocks never explode, take no damage as entities and are not removed as destroyed on the node that only shows them (see "Explosions"); `false`: an armed ghost warhead inside any blast on that node explodes there as well |
 
@@ -1392,7 +1419,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /cluster/ghost-hit` | source, peer | a hit on the ghost of a grid simulated here (JSON: grid, line, hit point, displayed pose, wall time, damage, ammunition, attacker): `{accepted, reason, errorMeters, block, integrity, destroyed, changes}` |
 | `GET /cluster/ghost-hits[?reset=true]` | both, operator | hit counters (`rayTests`, `rayBoxes` (segments that crossed a ghost's box), `sent`, `accepted`, `rejected`, `failed` on the shooter's side, `applied`, `beyondTolerance` on the simulating side), the spread (`n`, `p50`, `p95`, `max`) of the hits' round trip on the shooter's side (`rttMs`) and of the displayed pose's error on the simulating side (`errorMeters`), and the last 50 hits |
 | `POST /cluster/ghost-weapons` | peer | one frame's batch from another node (JSON: source, sequence number, `Missiles` handed over, `Explosions` to apply, `Courses` of missiles that turned, `Ends` of missiles this node's clients fly, `Damage` of grids for this node's ghosts): `{Refused: [{Id, Reason}], Explosions}` |
-| `GET /cluster/ghost-missiles[?reset=true]` | both, operator | `enabled`, `explosions`, `damage` (the three switches), the missiles in the scene here (`flying`) and the crossed ones among them (`crossed`), `counters` (`sent`, `accepted`, `refused`, `failed`, `putBack`, `endsApplied`, `turnsApplied` on the sending side, `arrived`, `turnedAway`, `endsSent` on the receiving side, `explosionsSent`, `explosionsLost`, `explosionsApplied`, `explosionsRefused`, `damageCellsSent`, `damageCellsApplied`, `damageRefused`) and the last 50 handovers with the placement (`as seen` or `true pose`, `errorMeters`, `shiftMeters`, `shown`) and ends of crossed missiles (`ended`, `flownMeters` from where it was fired, `exploded`, `healthPool`); the node logs the counters every 10 s while missiles cross |
+| `GET /cluster/ghost-missiles[?reset=true]` | both, operator | `enabled`, `explosions`, `damage` (the three switches), the missiles in the scene here (`flying`) and the crossed ones among them (`crossed`), `counters` (`sent`, `accepted`, `refused`, `failed`, `putBack`, `endsApplied`, `turnsApplied` on the sending side, `arrived`, `turnedAway`, `endsSent` on the receiving side, `explosionsSent`, `explosionsLost`, `explosionsApplied`, `explosionsRefused`, `damageCellsSent`, `damageCellsReceived`, `damageCellsApplied`, `damageCellsSame`, `damageRefused`) and the last 50 handovers with the placement (`as seen` or `true pose`, `errorMeters`, `shiftMeters`, `shown`) and ends of crossed missiles (`ended`, `flownMeters` from where it was fired, `exploded`, `healthPool`); the node logs the counters every 10 s while missiles cross |
 | `GET /registry/units`, `POST /registry/units/create?unit=&node=`, `/grant?unit=&target=`, `/withdraw?unit=`, `/unload?unit=`, `/load?unit=&node=`, `/restore?unit=` (SE-2994: an ended unit back from the save kept at its end) | Registry | the unit rows, for placement and tests |
 | `POST /registry/units/pin?unit=&node=` or `?x=&y=&z=&node=`, `GET /registry/units/pins` | Registry | pin a unit (or the one nearest to the point) to a node for tests; empty `node=` unpins: `{unit, node}` |
 | `GET /registry/character-units` | Registry | the character rows, placement's players, the follows in progress and their counters (`done`, `resumed`, `failed`) and the last ones (`character_follow` in the log) |

@@ -20,18 +20,19 @@ that node-2 got those explosions for its clients, and that the gun's grid on nod
 "warhead" detonates an armed large warhead 15 m in front of the wall, on node-2 and for the reference on node-1: the
 blast reaches the wall on node-1 through the explosion relay, with the same damage; "close" does it with 5 m between
 the faces. node-1 shows node-2's warhead as a ghost, inside the blast: that ghost must stay silent (an armed warhead
-that a blast can't remove answers it with its own explosion up to half a second later), so node-1 has one explosion
-at the wall, as at the reference, and neither node's game loop throws. "shield" detonates one 8 m in front of
-the wall with a plate of the warhead's node behind the wall: the ghost wall shields node-2's plate as the wall
-shields the plate on one node. After every shot node-2's ghost of the wall has to show the wall's blocks and
-integrities. "lock" fires a torpedo with a lock on the
+that a blast can't remove answers it with its own explosion up to half a second later), so node-1 has one explosion at
+the wall, as at the reference, and neither node's game loop throws. "bare" does it at 8 m, and "shield" at 8 m with a
+plate of the warhead's node behind the wall: the ghost wall shields node-2's plate as the wall shields the plate on
+one node, and the plate changes nothing for the wall in front of it, so each wall loses the blocks of its "bare" twin.
+(The game computes a block's damage along the first chain of blocks that reaches it; a plate that came before the wall
+walked the wall from behind and cost it 29 of 73 blocks on one node, see explosion.nearestGridFirst.) After every shot
+node-2's ghost of the wall has to show the wall's blocks and integrities. "lock" fires a torpedo with a lock on the
 wall from 600 m and 150 m to the side, so only a homing torpedo hits: it homes on node-1, and node-2 gets its turns
 for its clients. "silent" has an armed warhead of each node 10 m apart, with explosion.relay off so node-2's survives:
 node-1's goes off next to its ghost of node-2's, and that ghost neither explodes nor changes; then, with the relay on
 again, node-2's real warhead is detonated and explodes once, on node-2 and by the relay on node-1. The last phases
-switch missile.handover, explosion.relay and ghost.damageFeed off: the rocket stays on node-2,
-the warhead's blast stays there too and the wall is untouched, as before SE-2860; without the feed the ghost stays as
-it was built.
+switch missile.handover, explosion.relay and ghost.damageFeed off: the rocket stays on node-2, the warhead's blast
+stays there too and the wall is untouched, as before SE-2860; without the feed the ghost stays as it was built.
 
 The plain torpedo is fired without a lock, so it flies straight: the harness switches the launcher's "require target
 lock" off, with which a launcher loaded with seeking ammunition holds fire. A gun that can't fire fails the shoot call
@@ -58,6 +59,7 @@ KINDS = (
     "torpedo",
     "warhead",
     "close",
+    "bare",
     "shield",
     "lock",
     "silent",
@@ -67,11 +69,12 @@ SETUP = {
     "warhead": ("warhead", 15, 0),
     # 5 m between the faces of the warhead and the wall.
     "close": ("warhead", 7.5, 0),
+    "bare": ("warhead", 8, 0),
     "shield": ("warhead", 8, 0),
     "lock": ("torpedo", 600, 150),
 }
 # The kinds that detonate a warhead: no missile, no gun.
-BLASTS = ("warhead", "close", "shield")
+BLASTS = ("warhead", "close", "bare", "shield")
 # Behind the wall and its battery, inside the blast of a warhead 8 m in front of the wall.
 WITNESS_Z = -13
 WALL_Z = 40000
@@ -149,7 +152,10 @@ def pair(bench, kind: str, index: int, gun_node: str, y: float, owners: dict) ->
             f"/ghost-hit-test-wall?x={x}&y={y}&z={WALL_Z + WITNESS_Z}&depth=1&owner={owners[gun_node]}",
             "POST",
         )["grid"]
-        unit(bench, gun_node, made["witness"], "the plate behind the wall")
+        # On the wall's node the plate rests within unit.restJoinMeters of the wall's battery and joins the wall's
+        # unit at once: there it never shows as a unit of its own.
+        if gun_node != TARGET:
+            unit(bench, gun_node, made["witness"], "the plate behind the wall")
     return made
 
 
@@ -388,6 +394,22 @@ def weapon(bench, kind: str, index: int, owners: dict) -> None:
         spread <= TOLERANCE,
         f"reference {damage['reference']:.0f}, across {damage['across']:.0f}, off by {spread:.1%}",
     )
+    if kind == "bare":
+        weapon.bare = gone
+    if kind == "shield" and weapon.bare:
+        bench.check(
+            "shield: the plate behind the wall changes nothing in front of it: each wall lost the blocks of the "
+            "wall without a plate",
+            gone == weapon.bare,
+            "; ".join(
+                f"{name}: {len(weapon.bare[name])} without the plate, {len(gone[name])} with it"
+                for name in walls
+            ),
+        )
+
+
+# What the walls of "bare" lost, for "shield" to compare with.
+weapon.bare = None
 
 
 def silent(bench, index: int, owners: dict) -> None:
@@ -519,7 +541,9 @@ def switched_off(bench, index: int, owners: dict) -> None:
     )
     plain = across(bench, "rocket", index + 2, owners)
     time.sleep(2.0)
-    missiles(bench, SHOOTER, reset=True)
+    # Both: quiet() compares the ends node-1 sent with the ones node-2 applied.
+    for name in (TARGET, SHOOTER):
+        missiles(bench, name, reset=True)
     before = state(bench, TARGET, plain["wall"])
     ghost = state(bench, SHOOTER, plain["wall"])
     shoot(bench, SHOOTER, plain["gun"])

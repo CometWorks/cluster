@@ -90,6 +90,10 @@ public static class ClusterConfig
         // SE-2860: a ghost's blocks shield what is behind them from a blast, as the grid would on its own node; false
         // leaves a blast's rays to Havok, where a ghost has no body.
         ["explosion.ghostShield"] = "true",
+        // SE-2860: an explosion takes the grids in its sphere nearest first (GhostGrids.BlastOrder), so its damage
+        // does not depend on the order the node's pruning tree returns them in; false leaves the game's order, with
+        // which the same blast does different damage on two nodes.
+        ["explosion.nearestGridFirst"] = "true",
         // SE-2860: a node tells the nodes that ghost one of its grids which blocks took damage or are gone, and
         // their ghosts show it (GhostGrids.Damage.cs); false leaves a ghost as it was built.
         ["ghost.damageFeed"] = "true",
