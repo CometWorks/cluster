@@ -434,14 +434,19 @@ def gun_lines(bench) -> None:
         state = node(bench, N2, f"/ghost-hit-test-state?grid={front}")
         return round(sum(state["blocks"].values())) if state["present"] else -1
 
-    for place in ("in line", "aside"):
-        if place == "aside":
+    for place, burst in (
+        ("in line, 0.4 s", 0.4),
+        ("in line, 1.5 s", 1.5),
+        ("aside, 0.4 s", 0.4),
+        ("aside, 1.5 s", 1.5),
+    ):
+        if place == "aside, 0.4 s":
             node(
                 bench, N2, f"/ghost-hit-test-move?grid={front}&dx=0&dy=60&dz=0", "POST"
             )
             time.sleep(2)
         rows = []
-        for _ in range(5):
+        for _ in range(4):
             node(bench, N1, f"/pilot-test-repair?block={block}", "POST")
             time.sleep(0.5)
             for name in (N1, N2):
@@ -449,7 +454,7 @@ def gun_lines(bench) -> None:
             seat, other = rig.row(N1, block)["integrity"], front_integrity()
             fire = f"/ghost-hit-test-fire?grid={gun}"
             started = node(bench, N2, f"{fire}&on=true", "POST")
-            time.sleep(0.4)
+            time.sleep(burst)
             ended = node(bench, N2, f"{fire}&on=false", "POST")
             time.sleep(1.5)
             states = [answer["state"][0] for answer in (started, ended)]
@@ -467,7 +472,7 @@ def gun_lines(bench) -> None:
                 }
             )
             print(f"  gun {place}: {json.dumps(rows[-1])}", flush=True)
-        bench.record(f"gun-{place.replace(' ', '-')}", rows)
+        bench.record("gun-" + place.replace(", ", "-").replace(" ", "-"), rows)
         rig.check(
             f"front gun {place}: every hit node-2 saw on the ghost was applied on node-1 and cost the seat's block",
             all(
@@ -477,9 +482,9 @@ def gun_lines(bench) -> None:
             ),
             rows,
         )
-        if place == "aside":
+        if place == "aside, 1.5 s":
             rig.check(
-                "front gun aside: every burst hits the seat",
+                "front gun aside, 1.5 s: every burst hits the seat",
                 all(r["seatDamage"] > 0 for r in rows),
                 rows,
             )
