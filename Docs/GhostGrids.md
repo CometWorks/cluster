@@ -250,9 +250,9 @@ frames with builds queued is hung and is replaced as fast as any other. The star
 park are built at once and are no part of the queue.
 
 **Players aboard.** At T the owner takes the players aboard along (SE-2861, SE-2940, `Shared/Cluster/CharacterUnits.cs`
-`AtStop`): a seated pilot rides in its seat's builder, and a body standing on one of the unit's grids (inside its box
-grown by 3 m) is serialized and closed with the grids. For each body it posts a follow to the Gateway
-(`POST /registry/character-units/follow`) and keeps the client's session, reporting the body as in transit. Once the
+`AtStop`): a seated pilot rides in its seat's builder, and a body aboard on foot (inside the box of one of the unit's
+grids grown by 3 m, unless it stands on another unit that stays here) is serialized and closed with the grids. For each
+body it posts a follow to the Gateway (`POST /registry/character-units/follow`) and keeps the client's session, reporting the body as in transit. Once the
 Registry names the target as the unit's owner, the Gateway takes the client's view from the source
 (`/cluster/character-release`), creates a standing body on the target (`/cluster/character-arrive`), switches the
 session and has the target adopt the client, and lets the source drop what it kept (`/cluster/character-drop`). An
@@ -1031,10 +1031,11 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
 - A session that moves with its body (a flip's follow, a hop, a send) raises no "left" toast on the source and no
   "joined" toast on the target: the source marks the client leaving at the release, the target arriving at the bind,
   and `TraversalAnnouncementPatch` drops those announcements for 15 s (T-0179, SE-2946 gap 10).
-- One rule says what is aboard a unit (`CharacterUnits.CarrierOf`): seated in one of its seats, or inside one of its
-  grids' boxes grown by 3 m. The flip takes those bodies along, the row names the unit as their carrier, and a unit
-  that parks or unloads keeps only those in its save. A logged-off body 20 m from a base is a body alone: it stays in
-  its node's world with its own save when the base unloads.
+- One rule says what is aboard a unit (`CharacterUnits.CarrierOf`): seated in one of its seats, else standing on one of
+  its grids, else inside one of its grids' boxes grown by 3 m. So a player on a carrier's deck beside a shuttle belongs
+  to the carrier, and stays when the shuttle alone changes nodes (SE-3032). The flip takes those bodies along, the row
+  names the unit as their carrier, and a unit that parks or unloads keeps only those in its save. A logged-off body
+  20 m from a base is a body alone: it stays in its node's world with its own save when the base unloads.
 - A body alone stays on the node it is on: nothing moves it between nodes by itself. Placement brings the units a
   player nears to that player's node instead (see Placement). When the unit stays where it is (pinned, or another
   player is nearer), an online body alone within `character.hopMeters` (50 m) of it for `character.hopSeconds` (3 s)

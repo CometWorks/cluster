@@ -502,10 +502,10 @@ internal static class CharacterUnits
     }
 
     /// <summary>
-    /// The unit a body is aboard, or 0: seated in one of its seats, or inside one of its grids' boxes grown by
-    /// <see cref="StandMeters"/>, among the live unit grids here. The one rule for "aboard": the flip takes these
-    /// bodies along at T, the row names the unit as the carrier, and a unit that parks or unloads may keep only these in
-    /// its save. Any other body is a body alone, with a Registry save of its own (game thread).
+    /// The unit a body is aboard, or 0, among the live unit grids here: seated in one of its seats, else standing on one
+    /// of its grids, else inside one of its grids' boxes grown by <see cref="StandMeters"/>. The one rule for "aboard":
+    /// the flip takes these bodies along at T, the row names the unit as the carrier, and a unit that parks or unloads
+    /// may keep only these in its save. Any other body is a body alone, with a Registry save of its own (game thread).
     /// </summary>
     internal static long CarrierOf(MyCharacter body) => CarrierOf(body, CarrierBoxes());
 
@@ -516,12 +516,22 @@ internal static class CharacterUnits
             long unit = UnitService.UnitOf(seatGrid.EntityId);
             return unit != 0 && boxes.Exists(box => box.Unit == unit) ? unit : 0;
         }
+        if (FloorOf(body, boxes) is var floor and not 0)
+            return floor;
         Vector3D position = body.PositionComp.GetPosition();
         foreach ((long unit, BoundingBoxD box) in boxes)
             if (box.Contains(position) == ContainmentType.Contains)
                 return unit;
         return 0;
     }
+
+    /// <summary>The live unit here whose grid is under the body's feet, or 0: a ghost, the ground or nothing.</summary>
+    private static long FloorOf(MyCharacter body, List<(long Unit, BoundingBoxD Box)> boxes) =>
+        GridPlace
+            .Floors(body)
+            .Where(floor => floor is MyCubeGrid && !GhostGrids.IsGhost(floor))
+            .Select(floor => UnitService.UnitOf(floor.EntityId))
+            .FirstOrDefault(unit => unit != 0 && boxes.Exists(box => box.Unit == unit));
 
     /// <summary>
     /// Game thread, at T, before the unit's grids turn into ghosts (<see cref="GhostGrids"/> StopUnitNow): every body
@@ -597,6 +607,7 @@ internal static class CharacterUnits
         List<BoundingBoxD> boxes = grids
             .Select(grid => grid.PositionComp.WorldAABB.GetInflated(StandMeters))
             .ToList();
+        List<(long Unit, BoundingBoxD Box)> live = CarrierBoxes();
         foreach (MyEntity entity in MyEntities.GetEntities().ToArray())
             if (
                 entity is MyCharacter standing
@@ -606,6 +617,8 @@ internal static class CharacterUnits
                 && boxes.Any(box =>
                     box.Contains(standing.PositionComp.GetPosition()) == ContainmentType.Contains
                 )
+                // SE-3032: on the deck of a unit that stays here. It would arrive where that deck is a ghost, and fall.
+                && (FloorOf(standing, live) is var floor && (floor == 0 || floor == unit))
             )
                 Take(standing, seated: false);
         foreach (SentBody body in sent)
