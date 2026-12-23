@@ -65,6 +65,8 @@ seated pilot at an unload, found on the 0.3.108 test cluster) is a defect the mo
 repairs one (`GatewayRegistry.DuplicateIgnored`): when two nodes alternate reports of a living body that is not in
 transit, the row stays with the copy the client's session is on, else the one aboard the unit's owner, else one
 aboard, else the first, and the other node closes its copy (`/cluster/character-close`, `CharacterUnits.CloseCopy`).
+When that is another body than the row's, because the player respawned meanwhile, its items stay in a bag
+(`AbandonedBody`); the model has no items.
 The guard holds off while a send or a hop runs (`_characterMoves`); a flip can finish before the source reports transit.
 `CarrierReports.tla` checks that case within one duplicate window. `Flip` changes the carrier's owner,
 `Transit` clears the source's last report and `Report` runs the alternating-report check in

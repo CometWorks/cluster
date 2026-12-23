@@ -164,7 +164,7 @@ internal static partial class SelfTest
         UnitAssert(RouteNode(bed) == "one", "the row stays with the copy aboard the unit's owner");
         CharacterDuplicate[] due = bed.Registry.CharacterDuplicatesDue();
         UnitAssert(
-            due is [{ Keep: "one", Close: "three", Character: 41 }],
+            due is [{ Keep: "one", Close: "three", Character: 41, Kept: 41 }],
             "the other node is told to close its copy"
         );
         UnitAssert(
@@ -180,6 +180,28 @@ internal static partial class SelfTest
         UnitAssert(
             bed.Registry.CharacterDuplicates().Length == 0,
             "the guard lets go once the node closed its copy"
+        );
+
+        // SE-2849: the player respawned on "three" while the ship with their old body was not there yet. The node of the
+        // ship closes the old body and is told that another one stays, so it leaves the items in a bag.
+        using var respawned = new UnitBed();
+        for (int i = 0; i < 4; i++)
+        {
+            respawned.Pass(TimeSpan.FromSeconds(1));
+            Report(
+                respawned,
+                "one",
+                Body(respawned.NowMs, carrier: TestUnit, online: false) with
+                {
+                    Character = 40,
+                }
+            );
+            Report(respawned, "three", Body(respawned.NowMs + 1));
+        }
+        UnitAssert(
+            respawned.Registry.CharacterDuplicatesDue()
+                is [{ Keep: "three", Close: "one", Character: 40, Kept: 41 }],
+            "the old body closes, and its node is told which body the player has now"
         );
 
         // A copy alone and an online body alone: the online one is the body.

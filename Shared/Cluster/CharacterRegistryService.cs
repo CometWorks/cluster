@@ -141,7 +141,15 @@ public static class CharacterRegistryService
         long SpawnGeneration
     );
 
-    public sealed record DespawnOrder(string Node, long EntityId, long IdentityId, string Reason);
+    /// <param name="OnlyCopy">No other node reports this entity, so its items exist once and stay in a bag
+    /// (<see cref="AbandonedBody"/>). Defaults false: an order of an older build closes the body with its items.</param>
+    public sealed record DespawnOrder(
+        string Node,
+        long EntityId,
+        long IdentityId,
+        string Reason,
+        bool OnlyCopy = false
+    );
 
     public sealed record Snapshot(Instance[] Instances, DespawnOrder[] Despawn, Settings[] Record);
 
@@ -332,7 +340,11 @@ public static class CharacterRegistryService
         {
             if (!string.Equals(order.Node, Node, StringComparison.Ordinal))
                 continue;
-            object result = PlayerStateService.CloseUnclaimedCharacter(order.EntityId, force: true);
+            object result = PlayerStateService.CloseUnclaimedCharacter(
+                order.EntityId,
+                force: true,
+                leaveItems: order.OnlyCopy
+            );
             // The CLOSE is still attempted every pass - it succeeds occasionally (139 times
             // against 346,439 failures on 2026-09-04), so giving up would lose those. Only the
             // ALARM is throttled, to the first attempt and to any change in the result.
@@ -593,7 +605,13 @@ public static class CharacterRegistryService
                 Record[identityId] = elected.Entry.Settings;
             foreach (CharacterElection.Body duplicate in duplicates)
                 despawn.Add(
-                    new DespawnOrder(duplicate.Node, duplicate.EntityId, identityId, "duplicate")
+                    new DespawnOrder(
+                        duplicate.Node,
+                        duplicate.EntityId,
+                        identityId,
+                        "duplicate",
+                        OnlyCopy: duplicates.Count(x => x.EntityId == duplicate.EntityId) == 1
+                    )
                 );
         }
         foreach (

@@ -347,7 +347,13 @@ public static class PlayerStateService
     /// was told the truth. A body that is any identity's current one, is controlled, or is mid-handover
     /// stays, and the reason is returned instead.
     /// </summary>
-    public static object CloseUnclaimedCharacter(long entityId, bool force = false)
+    /// <param name="leaveItems">The player lives in another body: what this one carries stays in a bag
+    /// (<see cref="AbandonedBody"/>).</param>
+    public static object CloseUnclaimedCharacter(
+        long entityId,
+        bool force = false,
+        bool leaveItems = false
+    )
     {
         MySession session = MySession.Static;
         if (session == null)
@@ -402,12 +408,10 @@ public static class PlayerStateService
         string name = character.DisplayName;
         // T-0237: a seated body is closed like a standing one (a seat is where a body is, not what it is), but out of
         // its seat first: closing a cockpit's pilot in place leaves the cockpit pointing at a closed character.
-        long unseatedFrom = 0;
+        long unseatedFrom = (character.Parent as MyCockpit)?.EntityId ?? 0;
+        bool bag = leaveItems && AbandonedBody.LeaveItems(character);
         if (character.Parent is MyCockpit seat && seat.Pilot == character)
-        {
             seat.RemovePilot();
-            unseatedFrom = seat.EntityId;
-        }
         long detachedFrom = 0;
         if (owner != null)
         {
@@ -423,6 +427,7 @@ public static class PlayerStateService
             name,
             detachedFrom,
             unseatedFrom,
+            bag,
         };
     }
 
