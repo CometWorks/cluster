@@ -1,0 +1,235 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text;
+using HarmonyLib;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Cube;
+using Sandbox.Game.World;
+using SpaceEngineers.Game.Entities.Blocks;
+using VRage;
+using VRage.Network;
+using VRage.Plugins;
+using VRageMath;
+
+namespace KeepViewProbe;
+
+/// <summary>
+/// SE-3007 bench: writes what happens to the client's grids, blocks and sounds as JSON lines to the file named by
+/// CLUSTER_KEEP_VIEW_PROBE, once per event, with the time in Unix milliseconds:
+/// grid+ / grid- (a grid entered or left the scene; obj is the entity object), block+ / block- (counts per frame),
+/// sound (an emitter started or stopped), sync (more than 60 ms between two state updates from the server), create /
+/// destroy (replicables, counted per frame), state (a grid's blocks, when they changed, at most once per 250 ms),
+/// body (the player's own character object) and bytes (received per second).
+/// </summary>
+public class Plugin : IPlugin
+{
+    private static readonly StringBuilder Lines = new();
+    private static readonly object Lock = new();
+    private static readonly FieldInfo Emitter = AccessTools.Field(
+        typeof(MySoundBlock),
+        "m_soundEmitter"
+    );
+
+    private readonly Dictionary<long, MyCubeGrid> grids = new();
+    private readonly Dictionary<long, string> states = new();
+    private readonly Dictionary<long, bool> sounds = new();
+    private readonly Dictionary<long, (int Added, int Removed, string What)> blocks = new();
+    private object body;
+    private string path;
+    private long nextState,
+        nextFlush,
+        nextBytes;
+
+    internal static long LastSync,
+        Received;
+    internal static int Created,
+        Destroyed;
+
+    internal static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    public void Init(object gameInstance)
+    {
+        path = Environment.GetEnvironmentVariable("CLUSTER_KEEP_VIEW_PROBE");
+        if (path != null)
+            new Harmony("KeepViewProbe").PatchAll(Assembly.GetExecutingAssembly());
+    }
+
+    internal static void Write(string kind, string rest)
+    {
+        lock (Lock)
+            Lines
+                .Append("{\"t\":")
+                .Append(Now)
+                .Append(",\"e\":\"")
+                .Append(kind)
+                .Append('"')
+                .Append(rest)
+                .Append("}\n");
+    }
+
+    public void Update()
+    {
+        if (path == null)
+            return;
+        long now = Now;
+        if (MySession.Static != null && MySession.Static.Ready)
+            Sample(now);
+        if (now < nextFlush)
+            return;
+        nextFlush = now + 100;
+        lock (Lock)
+        {
+            if (Lines.Length > 0)
+                File.AppendAllText(path, Lines.ToString());
+            Lines.Clear();
+        }
+    }
+
+    private void Sample(long now)
+    {
+        var seen = new HashSet<long>();
+        foreach (MyCubeGrid grid in MyEntities.GetEntities().OfType<MyCubeGrid>())
+        {
+            if (!grid.InScene || grid.MarkedForClose || grid.IsPreview)
+                continue;
+            seen.Add(grid.EntityId);
+            if (grids.TryGetValue(grid.EntityId, out MyCubeGrid known) && known == grid)
+                continue;
+            if (known != null)
+                Left(grid.EntityId, known);
+            grids[grid.EntityId] = grid;
+            grid.OnBlockAdded += Added;
+            grid.OnBlockRemoved += Removed;
+            Write(
+                "grid+",
+                $",\"id\":{grid.EntityId},\"obj\":{RuntimeHelpers.GetHashCode(grid)},\"blocks\":{grid.CubeBlocks.Count},\"name\":\"{grid.DisplayName}\""
+            );
+        }
+        foreach (long gone in grids.Keys.Where(id => !seen.Contains(id)).ToArray())
+        {
+            Left(gone, grids[gone]);
+            grids.Remove(gone);
+            states.Remove(gone);
+        }
+        foreach (KeyValuePair<long, (int Added, int Removed, string What)> each in blocks)
+            Write(
+                "block",
+                $",\"id\":{each.Key},\"added\":{each.Value.Added},\"removed\":{each.Value.Removed},\"what\":\"{each.Value.What}\""
+            );
+        blocks.Clear();
+        if (Created + Destroyed > 0)
+            Write("replicables", $",\"created\":{Created},\"destroyed\":{Destroyed}");
+        Created = Destroyed = 0;
+
+        object character = MySession.Static.LocalCharacter;
+        if (!ReferenceEquals(character, body))
+        {
+            body = character;
+            Write(
+                "body",
+                $",\"obj\":{(character == null ? 0 : RuntimeHelpers.GetHashCode(character))}"
+            );
+        }
+        foreach (MyCubeGrid grid in grids.Values)
+        foreach (MySoundBlock block in grid.GetFatBlocks<MySoundBlock>())
+        {
+            bool playing = (Emitter.GetValue(block) as MyEntity3DSoundEmitter)?.IsPlaying == true;
+            if (sounds.TryGetValue(block.EntityId, out bool was) && was == playing)
+                continue;
+            sounds[block.EntityId] = playing;
+            Write(
+                "sound",
+                $",\"id\":{block.EntityId},\"grid\":{grid.EntityId},\"jukebox\":{(block is MyJukebox ? "true" : "false")},\"playing\":{(playing ? "true" : "false")}"
+            );
+        }
+        if (now >= nextState)
+        {
+            nextState = now + 250;
+            foreach (MyCubeGrid grid in grids.Values)
+                if (grid.CubeBlocks.Count < 400)
+                    State(grid);
+        }
+        if (now >= nextBytes)
+        {
+            nextBytes = now + 1000;
+            Write("bytes", $",\"n\":{System.Threading.Interlocked.Exchange(ref Received, 0)}");
+        }
+    }
+
+    private void Left(long id, MyCubeGrid grid)
+    {
+        grid.OnBlockAdded -= Added;
+        grid.OnBlockRemoved -= Removed;
+        Write("grid-", $",\"id\":{id},\"obj\":{RuntimeHelpers.GetHashCode(grid)}");
+    }
+
+    private void Added(MySlimBlock block) => Count(block, 1, 0);
+
+    private void Removed(MySlimBlock block) => Count(block, 0, 1);
+
+    private void Count(MySlimBlock block, int added, int removed)
+    {
+        long id = block.CubeGrid.EntityId;
+        blocks.TryGetValue(id, out (int Added, int Removed, string What) was);
+        blocks[id] = (
+            was.Added + added,
+            was.Removed + removed,
+            was.What
+                ?? $"{block.BlockDefinition.Id.SubtypeName}@{block.Position} {new System.Diagnostics.StackTrace(3, false).ToString().Replace('\n', '|').Replace("\r", "")}"
+        );
+    }
+
+    // The same form as the test plugin's /keep-view-state.
+    private void State(MyCubeGrid grid)
+    {
+        string state = string.Join(
+            ",",
+            grid.CubeBlocks.Select(block =>
+                $"\"{block.Position.X},{block.Position.Y},{block.Position.Z}\":\"{block.BlockDefinition.Id.SubtypeName}|{Math.Round(block.Integrity / block.MaxIntegrity, 2):0.00}|{block.ColorMaskHSV.PackHSVToUint():x}|{(block.FatBlock as MyFunctionalBlock)?.Enabled}|{(block.FatBlock?.HasInventory == true ? Math.Round((double)block.FatBlock.GetInventory(0).CurrentMass, 1) : 0)}\""
+            )
+        );
+        if (states.TryGetValue(grid.EntityId, out string was) && was == state)
+            return;
+        states[grid.EntityId] = state;
+        Write("state", $",\"id\":{grid.EntityId},\"blocks\":{{{state}}}");
+    }
+
+    public void Dispose() { }
+}
+
+[HarmonyPatch(typeof(MyReplicationClient), nameof(MyReplicationClient.OnServerStateSync))]
+internal static class SyncPatch
+{
+    private static void Prefix(MyPacket packet)
+    {
+        long now = Plugin.Now,
+            last = System.Threading.Interlocked.Exchange(ref Plugin.LastSync, now);
+        System.Threading.Interlocked.Add(ref Plugin.Received, packet.BitStream.ByteLength);
+        if (last != 0 && now - last > 60)
+            Plugin.Write("sync", $",\"gap\":{now - last}");
+    }
+}
+
+[HarmonyPatch(
+    typeof(MyReplicationClient),
+    nameof(MyReplicationClient.ProcessReplicationCreateBegin)
+)]
+internal static class CreatePatch
+{
+    private static void Prefix(MyPacket packet)
+    {
+        System.Threading.Interlocked.Increment(ref Plugin.Created);
+        System.Threading.Interlocked.Add(ref Plugin.Received, packet.BitStream.ByteLength);
+    }
+}
+
+[HarmonyPatch(typeof(MyReplicationClient), nameof(MyReplicationClient.ProcessReplicationDestroy))]
+internal static class DestroyPatch
+{
+    private static void Prefix() => System.Threading.Interlocked.Increment(ref Plugin.Destroyed);
+}

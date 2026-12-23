@@ -1,0 +1,619 @@
+"""SE-3007: a client keeps its grids when its node changes.
+
+    python Test/keep_view_scenario.py [--keep true|false|default] [--legs seated,standing,...]   (Test/'s venv, host.env)
+
+WA + node-1 + node-2 and two clients. A ship with a docked ship and a rotor's top, a station, a ship at rest and one that
+drifts by are units of their own; the legs move them between the nodes with a placement pin. Client A travels, client B
+stands on the ship at rest on node-2 and watches the ships as ghosts and as simulated grids in turn.
+
+  seated     A sits in the ship, which goes to node-2 and back
+  standing   A stands on the ship's floor in 1 g
+  station    A stands on the station
+  aboard     A sits, B stands on the same ship
+  repeat     A sits, ten times there and back
+  pace       A sits, once there and back, while blocks and inventories change before, during and after the change
+
+Each client runs KeepViewProbe, which writes every grid that leaves or enters the scene, every started and stopped sound
+and every pause in the state updates. A leg passes when no grid of the scene left it on any client, no grid is another
+object afterwards, the blocks and inventories are those of the grid's node, the sounds went on and the traveler steers.
+Prints a LEG line with the numbers per leg and client, then PASS or FAIL. With the key off the legs are expected to fail:
+that is what players see today.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import bench as bench_module
+from cluster import wait_until
+from scenarios_core import CLIENT_ID, _character, _enter_nearest_cockpit
+from scenarios_wa import _session as _session_of
+from scenarios_wa_ops import _poll, _try
+from character_units_scenario import CONFIG, unit_owner
+
+N1, N2 = "node-1", "node-2"
+A, B = CLIENT_ID, CLIENT_ID + 1
+PROBE = Path(__file__).parent / "KeepViewProbe/KeepViewProbe.xml"
+LEGS = ("seated", "standing", "station", "aboard", "pace", "repeat")
+
+
+class Probe:
+    """The events a client's KeepViewProbe wrote."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def events(self) -> list[dict]:
+        rows = []
+        for line in self.path.read_text().splitlines() if self.path.exists() else []:
+            try:
+                rows.append(json.loads(line))
+            except ValueError:  # the line being written
+                pass
+        return rows
+
+    def grids(self) -> dict[int, dict]:
+        """The grids in the scene now, by entity id."""
+        now: dict[int, dict] = {}
+        for row in self.events():
+            if row["e"] == "grid+":
+                now[row["id"]] = row
+            elif row["e"] == "grid-":
+                now.pop(row["id"], None)
+        return now
+
+    def state(self, grid: int) -> dict:
+        return next(
+            (
+                r["blocks"]
+                for r in reversed(self.events())
+                if r["e"] == "state" and r["id"] == grid
+            ),
+            {},
+        )
+
+    def leg(self, begin: float, end: float, watched: dict[int, str]) -> dict:
+        """What happened between two times (Unix ms) to the watched grids {id: name}."""
+        there: dict[int, dict] = {}
+        gone: dict[int, float] = {}
+        result = {
+            "gone": {},
+            "recreated": {},
+            "blocks": {},
+            "sounds": {},
+            "syncGapMs": 0,
+            "created": 0,
+            "destroyed": 0,
+            "bodies": 0,
+            "bytesPeak": 0,
+        }
+        playing: dict[int, float | None] = {}
+        for row in self.events():
+            at, kind, grid = row["t"], row["e"], row.get("id")
+            inside = begin <= at <= end
+            if kind == "sound":
+                if inside and not row["playing"]:
+                    playing[grid] = at
+                elif row["playing"] and playing.get(grid):
+                    name = "jukebox" if row["jukebox"] else "sound"
+                    ms = result["sounds"].get(name, 0)
+                    result["sounds"][name] = max(ms, round(at - playing.pop(grid)))
+            elif kind == "grid-" and grid in watched:
+                if inside:
+                    gone[grid] = at
+            elif kind == "grid+" and grid in watched:
+                if grid in gone:
+                    name = watched[grid]
+                    result["gone"][name] = max(
+                        result["gone"].get(name, 0), round(at - gone.pop(grid))
+                    )
+                if inside and grid in there and there[grid]["obj"] != row["obj"]:
+                    result["recreated"][watched[grid]] = (
+                        result["recreated"].get(watched[grid], 0) + 1
+                    )
+                there[grid] = row
+            elif inside and kind == "block" and grid in watched:
+                was = result["blocks"].get(watched[grid], [0, 0])
+                result["blocks"][watched[grid]] = [
+                    was[0] + row["added"],
+                    was[1] + row["removed"],
+                ]
+            elif inside and kind == "sync":
+                result["syncGapMs"] = max(result["syncGapMs"], row["gap"])
+            elif inside and kind == "replicables":
+                result["created"] += row["created"]
+                result["destroyed"] += row["destroyed"]
+            elif inside and kind == "body":
+                result["bodies"] += 1
+            elif inside and kind == "bytes":
+                result["bytesPeak"] = max(result["bytesPeak"], row["n"])
+        for grid in gone:
+            result["gone"][watched[grid]] = -1  # never came back
+        for grid, at in playing.items():
+            if at:
+                result["sounds"][f"silent-{grid}"] = -1
+        return result
+
+
+class Rig:
+    def __init__(self, bench, keep: str):
+        self.bench, self.keep = bench, keep
+        self.legs: list[dict] = []
+        self.step = 0
+
+    # -- helpers ------------------------------------------------------
+
+    def node(self, name: str, path: str, method: str = "GET"):
+        return self.bench.cluster.node(name, path, method)
+
+    def owner(self, grid: int) -> str:
+        return unit_owner(self.bench, grid)
+
+    def session(self, client: int) -> str | None:
+        backend = (_session_of(self.bench, client) or {}).get("backend")
+        nodes = {n.backend: n.node_id for n in self.bench.cluster.config.nodes}
+        return nodes.get(backend)
+
+    def body(self, client: int) -> dict:
+        rows = (_try(self.bench.cluster.get, "/registry/character-units") or {}).get(
+            "rows"
+        ) or {}
+        return rows.get(str(client)) or {}
+
+    def pin(self, grid: int, node: str) -> None:
+        """Moves the grid's unit; it stays pinned, so placement moves nothing on its own."""
+        self.bench.cluster.post(f"/registry/units/pin?unit={grid}&node={node}")
+        wait_until(lambda: self.owner(grid) == node, 60, f"{grid} moves to {node}")
+
+    def spawn(self, name: str, at: tuple, **flags) -> dict:
+        query = "".join(f"&{k}={str(v).lower()}" for k, v in flags.items())
+        made = self.node(
+            N1,
+            f"/keep-view-spawn?x={at[0]}&y={at[1]}&z={at[2]}&name={name}{query}",
+            "POST",
+        )
+        time.sleep(2)
+        made |= self.node(N1, f"/keep-view-link?grid={made['grid']}", "POST")
+        wait_until(lambda: self.owner(made["grid"]), 30, f"{name} is a unit")
+        self.pin(made["grid"], N1)
+        return made
+
+    def stand(self, client: int, grid: int, x: float = 1, z: float = 2.5) -> None:
+        """Puts the client's body on the grid's floor; the body's node has the grid."""
+        api = self.bench.apis[client]
+        if (_character(api) or {}).get("state") == "sitting":
+            api.character_use()
+            time.sleep(2)
+        row = self.body(client)
+        self.node(
+            row["Node"],
+            f"/test-position?entity={row['Character']}&relativeTo={grid}&x={x}&y=1.4&z={z}",
+            "POST",
+        )
+        time.sleep(3)
+        for _ in range(3):
+            if not (_character(api) or {}).get("jetpack"):
+                break
+            api.set_input_state(keys=["X"], mode="enqueue")
+            time.sleep(2)
+        wait_until(
+            lambda: self.body(client).get("Carrier") == grid,
+            30,
+            f"{client} stands on {grid}",
+        )
+
+    def follow(self, client: int, node: str) -> None:
+        wait_until(lambda: self.session(client) == node, 30, f"{client} is on {node}")
+
+    def steers(self, client: int) -> bool:
+        """The input reaches what the client controls: the ship it sits in rolls, or its body takes it."""
+        api = self.bench.apis[client]
+        if (_character(api) or {}).get("state") == "sitting":
+            ship = self.ship["grid"]
+            api.set_input_state(keys=["Q"], mode="override")
+            try:
+                return bool(
+                    _poll(
+                        lambda: self.node(
+                            self.owner(ship), f"/keep-view-state?grid={ship}"
+                        )["spin"]
+                        > 0.01,
+                        4,
+                        interval=0.2,
+                    )
+                )
+            finally:
+                api.clear_input_state()
+        rows = (
+            _try(self.bench.cluster.node, self.session(client), "/characters") or {}
+        ).get("characters") or []
+        return any(
+            r.get("controllingSteamId") == client
+            and "gate=applied" in str(r.get("clientGate"))
+            for r in rows
+        )
+
+    def change(self, grid: int) -> None:
+        self.step += 1
+        self.node(
+            self.owner(grid), f"/keep-view-change?grid={grid}&step={self.step}", "POST"
+        )
+
+    # -- the scene ----------------------------------------------------
+
+    def build(self) -> None:
+        bench = self.bench
+        x, y, z = _character(bench.apis[A])["position"]
+        y += 400
+        self.ship = self.spawn("ship", (x, y, z), gravity=True, docked=True)
+        self.station = self.spawn("station", (x + 40, y - 30, z), static=True)
+        self.rest = self.spawn("rest", (x - 45, y - 20, z))
+        self.drift = self.spawn("drift", (x, y + 60, z + 40))
+        self.watched = {
+            self.ship["grid"]: "ship",
+            self.ship["docked"]: "docked",
+            self.ship["top"]: "top",
+            self.station["grid"]: "station",
+            self.station["top"]: "station-top",
+            self.rest["grid"]: "rest",
+            self.rest["top"]: "rest-top",
+            self.drift["grid"]: "drift",
+            self.drift["top"]: "drift-top",
+        }
+        bench.record(
+            "scene",
+            {
+                "ship": self.ship,
+                "station": self.station,
+                "rest": self.rest,
+                "drift": self.drift,
+            },
+        )
+        self.stand(B, self.rest["grid"], z=0.5)
+        self.pin(self.rest["grid"], N2)
+        self.follow(B, N2)
+        self.stand(A, self.ship["grid"])
+        self.node(N1, f"/shadow-test-push?grids={self.drift['grid']}&mps=1", "POST")
+        for made in (self.ship, self.station):
+            self.node(N1, f"/keep-view-sound?grid={made['grid']}&play=true", "POST")
+        self.probes = {
+            client: Probe(bench.clients[client].data / "keep-view-probe.jsonl")
+            for client in (A, B)
+        }
+        for client, probe in self.probes.items():
+            wait_until(
+                lambda: set(self.watched) <= set(probe.grids()),
+                90,
+                f"{client} sees the scene",
+            )
+        time.sleep(5)
+
+    # -- a leg --------------------------------------------------------
+
+    def leg(self, name: str, grid: int, target: str, during=None) -> dict:
+        travelers = [c for c in (A, B) if self.body(c).get("Carrier") == grid]
+        connected = {
+            c: (_session_of(self.bench, c) or {}).get("connectedAt") for c in (A, B)
+        }
+        begin = time.time() * 1000
+        time.sleep(1)
+        self.pin(grid, target)
+        if during:
+            during()
+        for client in travelers:
+            self.follow(client, target)
+        time.sleep(12)  # longer than flip.keepViewSeconds: what is given up goes late
+        end = time.time() * 1000
+        time.sleep(0.5)
+        leg = {"leg": name, "to": target, "travelers": len(travelers), "clients": {}}
+        for client, probe in self.probes.items():
+            row = probe.leg(begin, end, self.watched)
+            row["reconnected"] = (_session_of(self.bench, client) or {}).get(
+                "connectedAt"
+            ) != connected[client]
+            row["travels"] = client in travelers
+            row["steers"] = client not in travelers or bool(
+                _poll(lambda: self.steers(client), 15)
+            )
+            row["differs"] = self.differs(probe)
+            there = probe.grids()
+            row["missing"] = [n for g, n in self.watched.items() if g not in there]
+            leg["clients"]["A" if client == A else "B"] = row
+        follow = [
+            line
+            for line in (self.bench.run_root / "gateway.log")
+            .read_text(errors="replace")
+            .splitlines()
+            if "character_follow client=" in line
+        ]
+        leg["follow"] = (
+            [
+                re.sub(r".*(character_follow )", r"\1", line)[:260]
+                for line in follow[-len(travelers) :]
+            ]
+            if travelers
+            else []
+        )
+        self.legs.append(leg)
+        print("LEG " + json.dumps(leg), flush=True)
+        return leg
+
+    def differs(self, probe: Probe) -> dict:
+        """Per grid the blocks the client shows otherwise than the grid's node has them."""
+        result: dict = {}
+        for made, name in (
+            (self.ship, "ship"),
+            (self.station, "station"),
+            (self.rest, "rest"),
+            (self.drift, "drift"),
+        ):
+            grid = made["grid"]
+
+            def compare() -> bool:
+                here = self.node(self.owner(grid), f"/keep-view-state?grid={grid}")
+                # A grid that is gone shows nothing, whatever its last state was.
+                theirs = probe.state(grid) if grid in probe.grids() else {}
+                ours = here.get("blocks") or {}
+                result[name] = {
+                    at: [ours.get(at), theirs.get(at)]
+                    for at in set(ours) | set(theirs)
+                    if ours.get(at) != theirs.get(at)
+                }
+                return not result[name]
+
+            _poll(compare, 6, interval=0.5)
+        return {k: dict(list(v.items())[:4]) for k, v in result.items() if v}
+
+    # -- cases --------------------------------------------------------
+
+    def sit(self) -> None:
+        ship = self.ship["grid"]
+        self.stand(A, ship, x=0, z=0)
+        _enter_nearest_cockpit(self.bench, self.bench.apis[A])
+
+    def there_and_back(self, name: str, grid: int, times: int = 1) -> None:
+        for _ in range(times):
+            for _ in range(2):
+                self.leg(name, grid, N2 if self.owner(grid) == N1 else N1)
+
+    def seated(self) -> None:
+        self.sit()
+        self.there_and_back("seated", self.ship["grid"])
+
+    def standing(self) -> None:
+        self.stand(A, self.ship["grid"])
+        self.there_and_back("standing", self.ship["grid"])
+
+    def on_station(self) -> None:
+        self.stand(A, self.station["grid"])
+        self.there_and_back("station", self.station["grid"])
+
+    def aboard(self) -> None:
+        # B comes over: the ship has to be on its node.
+        if self.owner(self.ship["grid"]) != N2:
+            self.sit()
+            self.leg("aboard-fetch", self.ship["grid"], N2)
+        self.stand(B, self.ship["grid"], x=-1, z=2.5)
+        self.there_and_back("aboard", self.ship["grid"])
+        self.stand(B, self.rest["grid"], z=0.5)
+        self.leg("aboard-return", self.ship["grid"], N1)
+
+    def pace(self) -> None:
+        self.sit()
+        grids = [m["grid"] for m in (self.ship, self.station, self.rest, self.drift)]
+        for _ in range(2):
+            stop = threading.Event()
+
+            def work() -> None:
+                while not stop.wait(0.15):
+                    for grid in grids:
+                        _try(self.change, grid)
+
+            thread = threading.Thread(target=work, daemon=True)
+            thread.start()
+
+            def during() -> None:
+                time.sleep(4)
+                stop.set()
+                thread.join(20)
+
+            ship = self.ship["grid"]
+            self.leg("pace", ship, N2 if self.owner(ship) == N1 else N1, during)
+
+    def repeat(self) -> None:
+        self.sit()
+        self.there_and_back("repeat", self.ship["grid"], 10)
+
+    def sound_works(self) -> None:
+        """Stop and start after all the changes."""
+        if not self.audio:
+            return
+        for play in (False, True):
+            for made in (self.ship, self.station):
+                self.node(
+                    self.owner(made["grid"]),
+                    f"/keep-view-sound?grid={made['grid']}&play={str(play).lower()}",
+                    "POST",
+                )
+            time.sleep(6)
+            last: dict = {}
+            for row in self.probes[A].events():
+                if row["e"] == "sound" and row["grid"] in (
+                    self.ship["grid"],
+                    self.station["grid"],
+                ):
+                    last[row["id"]] = row["playing"]
+            self.bench.check(
+                f"after the changes the sounds {'start' if play else 'stop'} again",
+                len(last) == 4 and all(v is play for v in last.values()),
+                json.dumps(last),
+            )
+
+    def verdict(self) -> None:
+        bench = self.bench
+        bench.record("legs", self.legs)
+        rows = [
+            (f"{leg['leg']}>{leg['to']} {who}", row)
+            for leg in self.legs
+            for who, row in leg["clients"].items()
+        ]
+        for label, bad in (
+            ("no grid leaves the scene", lambda r: r["gone"] or r["missing"]),
+            ("every grid stays the same object", lambda r: r["recreated"]),
+            ("the traveler keeps its body", lambda r: r["travels"] and r["bodies"]),
+            ("the blocks are the node's", lambda r: r["differs"]),
+            ("the traveler steers", lambda r: not r["steers"]),
+            ("nobody reconnects", lambda r: r["reconnected"]),
+            (
+                "the sounds go on",
+                lambda r: any(v < 0 or v > 1000 for v in r["sounds"].values()),
+            ),
+        ):
+            failed = {name: row for name, row in rows if bad(row)}
+            bench.check(
+                label,
+                not failed,
+                f"{len(failed)} of {len(rows)}: {json.dumps(list(failed.items())[:1])}"[
+                    :700
+                ],
+            )
+        for client in (A, B):
+            text = "".join(
+                p.read_text(errors="replace") for p in bench.clients[client].game_logs()
+            )
+            for bad in (
+                "Replicated object already exists",
+                "Invalid stream terminator",
+            ):
+                bench.check(
+                    f"client {client % 10}: no '{bad}'",
+                    bad not in text,
+                    str(text.count(bad)),
+                )
+        for name in (N1, N2):
+            status = _try(self.bench.cluster.node, name, "/keep-view")
+            bench.record(f"keep-view-{name}", status or {})
+            print(f"KEEP {name} {json.dumps(status)}", flush=True)
+            if isinstance(status, dict) and status.get("keeps"):
+                bench.check(
+                    f"{name} holds nothing back",
+                    not any(status["waiting"].values()),
+                    json.dumps(status["waiting"]),
+                )
+                result = self.node(name, "/self-test?section=keep-view")
+                bench.check(
+                    f"{name}: self-test keep-view",
+                    result.get("ok") is True,
+                    json.dumps(result)[:300],
+                )
+
+
+def p2_keep_view(bench) -> None:
+    """The suite's entry; CLUSTER_TEST_KEEP_VIEW=true|false and CLUSTER_TEST_KEEP_LEGS=a,b choose as the options do."""
+    run(
+        bench,
+        os.environ.get("CLUSTER_TEST_KEEP_VIEW", "default"),
+        os.environ.get("CLUSTER_TEST_KEEP_LEGS", ",".join(LEGS)).split(","),
+    )
+
+
+p2_keep_view.regular_nodes = 2
+TITLE = "SE-3007: a client keeps its grids when its node changes"
+SCENARIOS_KEEP_VIEW = {"P2-KEEP-VIEW": (p2_keep_view, TITLE, "2")}
+
+
+def run(bench, keep: str, legs: list[str]) -> None:
+    rig = Rig(bench, keep)
+    rig.audio = os.environ.get("CLUSTER_TEST_AUDIO") == "1"
+    config = dict(CONFIG)
+    if keep != "default":
+        config["flip.keepView"] = keep
+
+    def configure() -> None:
+        # Before the nodes register their first object: the ids are given then.
+        while _try(bench.cluster.handover_config, config) is None:
+            time.sleep(0.3)
+
+    threading.Thread(target=configure, daemon=True).start()
+    bench.start_cluster(nodes=[N1, N2, "wa-1"])
+    bench.record("config", bench.cluster.handover_config(config))
+    for number, client in enumerate((A, B)):
+        bench.launch_client(client, 24158 + number, dev_plugins=(PROBE,))
+    for client in (A, B):
+        bench.attach_api(client)
+        bench.wait_spawned(client)
+        bench.ensure_gameplay_focus(client)
+        wait_until(lambda: rig.body(client).get("Character"), 60, "the body's row")
+        # Both start on node-1, where the scene is built.
+        if rig.session(client) != N1:
+            row = rig.body(client)
+            bench.cluster.post(
+                f"/registry/character-units/follow?client={client}&source={N2}&target={N1}&unit=0&grant=-1"
+            )
+            rig.follow(client, N1)
+    rig.build()
+    for name in legs:
+        print(f"--- {name}", flush=True)
+        try:
+            getattr(rig, "on_station" if name == "station" else name)()
+        except Exception as error:  # noqa: BLE001 - the other legs still tell something
+            bench.check(
+                f"{name}: ran to the end",
+                False,
+                f"{type(error).__name__}: {error}"[:400],
+            )
+    rig.sound_works()
+    rig.verdict()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--keep", default="default", choices=("true", "false", "default")
+    )
+    parser.add_argument("--legs", default=",".join(LEGS))
+    args = parser.parse_args()
+    legs = [name for name in args.legs.split(",") if name]
+    if unknown := [name for name in legs if name not in LEGS]:
+        parser.error(f"unknown legs {unknown}")
+    label = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ-keep-view")
+    results = bench_module.HOST.results / label
+    results.mkdir(parents=True, exist_ok=True)
+
+    def scenario(bench):
+        run(bench, args.keep, legs)
+
+    scenario.regular_nodes = 2
+    outcome = bench_module.run_scenario(
+        scenario,
+        "P2-KEEP-VIEW",
+        TITLE,
+        "2",
+        results,
+    )
+    for c in outcome.checks:
+        print(
+            ("PASS " if c.passed else "FAIL ")
+            + c.label
+            + (f"  [{c.detail[:500]}]" if c.detail and not c.passed else "")
+        )
+    print(
+        f"{sum(c.passed for c in outcome.checks)}/{len(outcome.checks)} checks passed"
+    )
+    print(
+        json.dumps(
+            {"passed": outcome.passed, "error": outcome.error, "results": str(results)}
+        )
+    )
+    return 0 if outcome.passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<PluginData xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="GitHubPlugin">
+    <Id>KeepViewProbe</Id>
+    <RepoId>CometWorks/cluster-keep-view-probe</RepoId>
+    <FriendlyName>Keep view probe</FriendlyName>
+    <Author>CometWorks</Author>
+    <Tooltip>Records what the client loses when its node changes (keep_view_scenario.py)</Tooltip>
+    <SourceDirectories>
+        <Directory>Source</Directory>
+    </SourceDirectories>
+    <NuGetReferences>
+        <PackageReference Include="Lib.Harmony" Version="2.4.2" />
+    </NuGetReferences>
+    <Commit>dev</Commit>
+</PluginData>

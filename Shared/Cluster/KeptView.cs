@@ -100,7 +100,7 @@ internal static class KeptView
         return view;
     }
 
-    private static void Log(string text) => MyLog.Default?.WriteLine(text);
+    private static void Log(string text) => GhostGrids.Log(text);
 
     // ================================================================== letting go
 
@@ -590,6 +590,24 @@ internal static class KeptView
             );
     }
 
+    /// <summary>
+    /// The game tells every client of an object's end, also those that don't have it from here. A client that keeps the
+    /// object has it under the same id, so it must not hear of the end of this node's old copy.
+    /// </summary>
+    internal static void SpareHolders(
+        MyReplicationServer server,
+        IMyReplicable obj,
+        List<EndpointId> recipients
+    )
+    {
+        if (Views.Count == 0)
+            return;
+        uint id = server.GetNetworkIdByObject(obj).Value;
+        recipients.RemoveAll(client =>
+            Views.TryGetValue(client.Value, out View view) && view.Ids.ContainsKey(id)
+        );
+    }
+
     private static void Destroy(MyReplicationServer server, ulong clientId, uint networkId) =>
         ReplicationClientViewPatch.SendDestroy(
             server,
@@ -681,5 +699,20 @@ internal static class StandingPilotSavePatch
             return true;
         __result = true;
         return false;
+    }
+}
+
+[HarmonyPatch(typeof(MyReplicationServer), "SendReplicationDestroy")]
+internal static class KeptDestroyPatch
+{
+    [HarmonyPrefix]
+    private static bool Prefix(
+        MyReplicationServer __instance,
+        IMyReplicable obj,
+        List<EndpointId> recipients
+    )
+    {
+        KeptView.SpareHolders(__instance, obj, recipients);
+        return recipients.Count > 0;
     }
 }

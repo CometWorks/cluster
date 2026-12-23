@@ -1,0 +1,303 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Sandbox.Common.ObjectBuilders;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Cube;
+using SpaceEngineers.Game.Entities.Blocks;
+using VRage;
+using VRage.Game;
+using VRage.Game.Entity;
+using VRage.Utils;
+using VRageMath;
+
+namespace ClusterTestPlugin;
+
+/// <summary>SE-3007: grids whose copy a client shall keep over a change of its node, and changes made to them around
+/// that change (keep_view_scenario.py).</summary>
+internal static class KeepViewRoutes
+{
+    public static void Register()
+    {
+        // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true]
+        //   -> {grid, docked, blocks:{NAME: ENTITY}}: a 7x7 floor with a seat, a container, a light, a text panel, a
+        //   rotor, a jukebox and a sound block; docked: a small ship over its connector.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-spawn",
+            context =>
+            {
+                Vector3D at = new(
+                    TestRoutes.Double(context, "x"),
+                    TestRoutes.Double(context, "y"),
+                    TestRoutes.Double(context, "z")
+                );
+                string name = TestRoutes.Query(context, "name", "keep-view");
+                bool Has(string key) => TestRoutes.Query(context, key, "false") == "true";
+                (bool isStatic, bool gravity, bool docked) = (
+                    Has("static"),
+                    Has("gravity"),
+                    Has("docked")
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Spawn(at, name, isStatic, gravity, docked))
+                );
+            }
+        );
+        // POST /keep-view-link?grid=[&docked=]: puts the rotor's top on and connects the docked ship.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-link",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Link(grid)));
+            }
+        );
+        // POST /keep-view-change?grid=&step=N: one of each kind of change a client has to see. N picks the armor
+        // blocks, so each call changes others.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-change",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                int step = (int)TestRoutes.Long(context, "step");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Change(grid, step)));
+            }
+        );
+        // GET /keep-view-state?grid= -> the grid as this node has it, in the form of the client probe's "state".
+        TestRoutes.Add(
+            "GET",
+            "/keep-view-state",
+            context =>
+            {
+                long grid = TestRoutes.Long(context, "grid");
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => State(grid)));
+            }
+        );
+        // POST /keep-view-sound?grid=&play=true|false: the jukebox and the sound block, as their buttons do it.
+        TestRoutes.Add(
+            "POST",
+            "/keep-view-sound",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                bool play = TestRoutes.Query(context, "play", "true") == "true";
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        MyJukebox jukebox = grid.GetFatBlocks<MyJukebox>().First();
+                        MySoundBlock sound = grid.GetFatBlocks<MySoundBlock>()
+                            .First(block => block is not MyJukebox);
+                        if (jukebox.IsJukeboxPlaying != play)
+                            jukebox.PlayOrStop();
+                        if (play)
+                            sound.RequestPlaySound();
+                        else
+                            sound.RequestStopSound();
+                        return new
+                        {
+                            jukebox = jukebox.IsJukeboxPlaying,
+                            working = sound.IsWorking,
+                        };
+                    })
+                );
+            }
+        );
+    }
+
+    private static object Spawn(
+        Vector3D at,
+        string name,
+        bool isStatic,
+        bool gravity,
+        bool withDocked
+    )
+    {
+        var floor = new RichTestHarness.GridBuilder(name, at, 0) { IsStatic = isStatic };
+        for (int x = -3; x <= 3; x++)
+        for (int z = -3; z <= 3; z++)
+            floor.Armor(x, 0, z);
+        // Under the floor, away from everything: what Change grinds, repaints and removes.
+        for (int x = -3; x <= 3; x++)
+            floor.Armor(x, -1, 3);
+        floor
+            .Add<MyObjectBuilder_BatteryBlock>("LargeBlockBatteryBlock", -3, 1, -3)
+            .CurrentStoredPower = 3f;
+        floor.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", -2, 1, -3);
+        floor.Add<MyObjectBuilder_Cockpit>("LargeBlockCockpit", 0, 1, -2);
+        Named(
+            floor.Add<MyObjectBuilder_CargoContainer>("LargeBlockSmallContainer", 3, 1, -3),
+            "box"
+        );
+        Named(floor.Add<MyObjectBuilder_InteriorLight>("SmallLight", 2, 1, -3), "light");
+        Named(floor.Add<MyObjectBuilder_TextPanel>("LargeTextPanel", 1, 1, -3), "panel");
+        MyObjectBuilder_Jukebox jukebox = Named(
+            floor.Add<MyObjectBuilder_Jukebox>("Jukebox", 3, 1, 0),
+            "jukebox"
+        );
+        jukebox.SelectedSounds = new List<string> { "MusCalm_01", "MusCalm_02" };
+        jukebox.CueName = "MusCalm_01";
+        MyObjectBuilder_SoundBlock sound = Named(
+            floor.Add<MyObjectBuilder_SoundBlock>("LargeBlockSoundBlock", 3, 1, 1),
+            "sound"
+        );
+        sound.CueName = "DroneLoopSmall";
+        sound.LoopPeriod = 1800;
+        foreach (MyObjectBuilder_SoundBlock block in new[] { jukebox, sound })
+        {
+            block.Range = 200;
+            block.Volume = 1;
+        }
+        floor.Add<MyObjectBuilder_MotorAdvancedStator>("LargeAdvancedStator", -3, 1, 0);
+        floor.Add<MyObjectBuilder_Gyro>("LargeBlockGyro", 3, 1, -2);
+        if (gravity)
+        {
+            MyObjectBuilder_GravityGenerator field = floor.Add<MyObjectBuilder_GravityGenerator>(
+                "",
+                0,
+                -1,
+                0
+            );
+            field.FieldSize = new SerializableVector3(150, 150, 150);
+            field.GravityAcceleration = 9.81f;
+        }
+        if (withDocked)
+            floor.Add<MyObjectBuilder_ShipConnector>("Connector", -3, 1, 3, Up);
+        // First, so that the unit is named after it.
+        var grid = (MyCubeGrid)floor.Build();
+        MyEntity docked = null;
+        if (withDocked)
+        {
+            var ship = new RichTestHarness.GridBuilder(
+                name + "-docked",
+                at + new Vector3D(-7.5, 5.3, 7.5),
+                0
+            );
+            ship.Add<MyObjectBuilder_ShipConnector>("Connector", 0, 0, 0, Down);
+            ship.Armor(0, 1, 0);
+            ship.Add<MyObjectBuilder_Reactor>("LargeBlockSmallGenerator", 0, 2, 0);
+            docked = ship.Build();
+        }
+        return new
+        {
+            grid = grid.EntityId,
+            docked = docked?.EntityId ?? 0,
+            blocks = grid.GetFatBlocks<MyTerminalBlock>()
+                .GroupBy(block => block.CustomName.ToString())
+                .ToDictionary(x => x.Key, x => x.First().EntityId),
+        };
+    }
+
+    private static readonly SerializableBlockOrientation Up = Facing(Base6Directions.Direction.Up);
+    private static readonly SerializableBlockOrientation Down = Facing(
+        Base6Directions.Direction.Down
+    );
+
+    private static SerializableBlockOrientation Facing(Base6Directions.Direction forward) =>
+        new(forward, Base6Directions.GetPerpendicular(forward));
+
+    private static T Named<T>(T block, string name)
+        where T : MyObjectBuilder_TerminalBlock
+    {
+        block.CustomName = name;
+        return block;
+    }
+
+    private static object Link(long id)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        MyMotorAdvancedStator rotor = grid.GetFatBlocks<MyMotorAdvancedStator>().First();
+        if (rotor.TopBlock == null)
+            rotor.RecreateTop(0, instantBuild: true);
+        var connector = (Sandbox.ModAPI.IMyShipConnector)
+            grid.GetFatBlocks<MyShipConnector>().FirstOrDefault();
+        connector?.Connect();
+        return new { top = rotor.TopGrid?.EntityId ?? 0, connector = connector?.Status.ToString() };
+    }
+
+    private static object Change(long id, int step)
+    {
+        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+        var row = new Vector3I(step % 6 - 3, -1, 3);
+        // Ground down and built up again from time to time: the block stays for the next steps.
+        MySlimBlock armor = grid.GetCubeBlock(row);
+        float integrity = 0;
+        if (armor != null)
+        {
+            armor.IncreaseMountLevel(
+                armor.MaxIntegrity * 0.1f,
+                0,
+                null,
+                0,
+                false,
+                MyOwnershipShareModeEnum.None
+            );
+            armor.DoDamage(armor.MaxIntegrity * (0.1f + 0.05f * (step % 5)), MyDamageType.Bullet);
+            integrity = armor.Integrity;
+        }
+        grid.SkinBlocks(
+            new Vector3I(3, 0, 3 - step % 4),
+            new Vector3I(3, 0, 3 - step % 4),
+            new Vector3(step % 10 / 10f, 0.5f, 0.2f),
+            null,
+            false
+        );
+        // A new block below the row, and the one of the step before is taken off.
+        var at = new Vector3I(step % 6 - 3, -2, 3);
+        MySlimBlock old = grid.GetCubeBlock(new Vector3I((step + 5) % 6 - 3, -2, 3));
+        if (old != null)
+            grid.RazeBlock(old.Position);
+        Build(grid, at);
+        grid.GetFatBlocks<MyCargoContainer>()
+            .First()
+            .GetInventory(0)
+            .AddItems(1 + step % 3, new MyObjectBuilder_Ingot { SubtypeName = "Iron" });
+        MyFunctionalBlock light = grid.GetFatBlocks<MyInteriorLight>().First();
+        light.Enabled = !light.Enabled;
+        return new { step, integrity };
+    }
+
+    /// <summary>Adds an armor block with the game's own replicated build call.</summary>
+    private static void Build(MyCubeGrid grid, Vector3I at)
+    {
+        if (grid.GetCubeBlock(at) != null)
+            return;
+        var armor = Sandbox.Definitions.MyDefinitionManager.Static.GetCubeBlockDefinition(
+            new MyDefinitionId(typeof(MyObjectBuilder_CubeBlock), "LargeBlockArmorBlock")
+        );
+        grid.BuildBlocks(
+            new Vector3(0, 0, 0),
+            MyStringHash.NullOrEmpty,
+            new HashSet<MyCubeGrid.MyBlockLocation>
+            {
+                new(armor.Id, at, at, at, Quaternion.Identity, MyEntityIdentifier.AllocateId(), 0),
+            },
+            0,
+            0
+        );
+    }
+
+    internal static object State(long id)
+    {
+        if (!MyEntities.TryGetEntityById(id, out MyEntity entity) || entity is not MyCubeGrid grid)
+            return new { found = false };
+        return new
+        {
+            found = true,
+            spin = grid.Physics?.AngularVelocity.Length() ?? 0,
+            blocks = grid.CubeBlocks.ToDictionary(
+                block => $"{block.Position.X},{block.Position.Y},{block.Position.Z}",
+                block =>
+                    $"{block.BlockDefinition.Id.SubtypeName}|{Math.Round(block.Integrity / block.MaxIntegrity, 2):0.00}|{block.ColorMaskHSV.PackHSVToUint():x}|{(block.FatBlock as MyFunctionalBlock)?.Enabled}|{(block.FatBlock?.HasInventory == true ? Math.Round((double)block.FatBlock.GetInventory(0).CurrentMass, 1) : 0)}"
+            ),
+        };
+    }
+}
