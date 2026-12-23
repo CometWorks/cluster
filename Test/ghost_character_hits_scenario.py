@@ -142,11 +142,14 @@ class Range:
         self.center = site.at(0, -40, 30.0)
 
     def hover(self) -> list[float]:
-        """A in the air at the range's center; returns the middle of its body."""
+        """A in the air near the range's center, each time 4 m or more from the last place, so no ghost is shot at
+        where it was shot at before; returns the middle of its body."""
+        self.hovers = getattr(self, "hovers", 0) + 1
+        spot = add(self.center, [(0.0, 4.0, -4.0)[self.hovers % 3], 0.0, 0.0])
         jetpack(self.api, True)
-        teleport(self.bench, SOURCE, A, self.center)
+        teleport(self.bench, SOURCE, A, spot)
         _poll(
-            lambda: gap(self.api.get_character()["position"], self.center) < 1.5,
+            lambda: gap(self.api.get_character()["position"], spot) < 1.5,
             10,
             interval=0.3,
         )
