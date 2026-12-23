@@ -988,7 +988,7 @@ ships in flight stay as they are while either is fast.
 
 Units on a contact course come onto one node before they touch (SE-3026, `ClusterRegistry/UnitContactCourse.cs`).
 Two units of different nodes are ghosts to each other: they pass through each other and can't dock, grind or weld,
-and a player standing on one is not shown on the other. Two loaded units on different nodes of one region, neither
+and a player standing on one is not shown on the other. Two loaded units on different nodes, neither
 fast, are a pair when at least one of them moves (its owner reports `unit.restSpeedCms` or more) and either
 
 - the gap between their spheres is at most `unit.contactMeters` (50 m), whatever their headings, or
@@ -1097,8 +1097,7 @@ How it orders with the other rules:
   flying at it. A ship summoned for a respawn stays where it is until its summons ends (`unit.summonSeconds`).
 - The pair waits while a grant, unload or probe of either unit is under way, while the keeper's node retires, while
   either node is cut off in a link-loss window and while a client aboard the mover still loads the world.
-- Only inside a region. Units of two regions on a contact course stay ghosts to each other, and the region tier
-  still moves a unit of a pair to another region.
+- A pair of two regions comes together too, with a horizon, a takeover time and a keeper of its own (see below).
 - A unit this rule moved stays with that partner while their course lasts. A ship between two stations of two nodes
   moves once, to the station on another node it reaches first, and the other station stays a ghost to it.
 - No other rule grants a unit of such a pair away until `unit.contactQuietSeconds` (40 s) after their course ended.
@@ -1110,6 +1109,30 @@ How it orders with the other rules:
   soon. A manned ship stays on the node it came to: its pilot is simulated with it and is its nearest player. A
   node that a fleet flew to therefore keeps the fleet's manned ships after they leave, over its load budget too,
   until a drain, a rotation or the region tier moves them.
+
+Two units on nodes of two regions are a pair by the same conditions (0.3.86 simulated two ships at one place on one
+node whatever their players' regions). Three things differ:
+
+- The takeover crosses the region link. Placement allows `unit.contactRegionTakeoverSeconds` (5 s) for it and looks
+  `unit.contactRegionSeconds` (10 s) ahead, so such a pair forms at a gap of 100 m at 10 m/s, 1,000 m at 100 m/s,
+  3,600 m at 360 m/s and 7,200 m at 720 m/s. The 5 s rest on one test flight over a link of 150 ms round trip: 4.7
+  and 4.9 s from the order to ship and pilot on the new node. No takeover across regions has been timed from its
+  grant yet. The takeover wait counts with the 5 s too, so a pair first seen less than about 7 s from contact that
+  closes in at `unit.contactWaitMps` or faster passes through as ghosts, where a pair of one region has about 4.5 s.
+- The mover's players play across the region link from then on, like every player whose body is in another region:
+  one more round trip of the link on everything they do, and the cross-region notice in chat. So the players choose
+  the keeper. A station stays. Else the unit with more connected players aboard keeps (bots count for nothing),
+  else the keeper of a resting pair. Like the rest rule this ranks units one by one, so three units near each other
+  end on the node of the same one. The grant's log line ends with `a region move, home<-eu`.
+- The region tier takes the mover home (see "Region tier"). The contact move counts as a region move there, so the
+  mover stays for the tier's 600 s at least, and for as long as it is within `unit.contactMeters` of a unit that a
+  player of the other region is at. A unit without a player aboard has no home: it follows its nearest player, as
+  every unit does.
+
+`unit.contactRegionSeconds` = 0 turns this part off alone: units of two regions stay ghosts to each other and the
+region tier waits for no unit beside a carrier. The players' meeting still joins units of one region only: two manned
+units of two regions that are parked within its range and never approached each other, after a join loaded one of
+them, come together when one of them moves.
 
 An offline unit keeps its boxes and rest flags from its parked save (`Box`, `GridBoxes`, `AtRest`, `Static` on the
 unit row; the grid boxes travel after the save's profiles, so a unit of many grids fits). When placement loads an
@@ -1394,6 +1417,23 @@ drain and the network window, and while automatic moves are suspended. Otherwise
 A group waits while one of its players is still loading the world (SE-3010, see "Placement"). Its 120 s keep running,
 so it moves on the first pass after the last of them is world-ready, or once the loading bound has passed.
 
+A carrier waits while a unit that stays behind is within `unit.contactMeters` of it on its node, sphere to sphere
+(SE-3026, `RegionMoveWaitsFor`). Placement's contact course brings a ship onto the node of a unit of another region
+that it is about to touch, and counts that as a region move. Without the wait the tier would take the ship from the
+station it docks at 600 s later, and the contact course would bring it back.
+
+- A unit stays behind when a player who stays is at it: aboard it or within the same range of it. A player stays
+  unless the tier prefers the same region for the carrier that player is aboard, or for that player's body alone.
+- A unit nobody stays at keeps no carrier. It follows its nearest player by placement's own rule, so a pilot parked
+  at an empty base still takes the base along to the pilot's region.
+- A carrier that prefers the same region counts through to what it is near in turn. Of such carriers the one the
+  contact course would keep (see "Placement") goes first, and the others follow it to its new node. Ships that came
+  together go home together or not at all.
+
+The Gateway logs a waiting carrier once per unit it waits for: `Region move: unit 9803 stays on one, not to eu:
+unit 9801, in contact range of it or of a unit that goes with it, stays with a player there or goes first`. The
+wait is off with `unit.contactRegionSeconds` or `unit.contactSeconds` at 0.
+
 `GET /admin/v1/regions` reads the unit loop: `crossRegionPlayers` and `crossRegionPairs` count the
 connected players whose body (or carrier) is on a node of another region than their relay's, from the character rows,
 and `balancingPaused` is this tier's pause. Self-test: `regions-units`.
@@ -1523,6 +1563,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.restSpeedCms` | 50 | a grid moving slower than this (cm/s, and nearly no spin) counts as at rest |
 | `unit.playersMeetMeters` | 50 | two units of different nodes of one region, each with a living player aboard and neither fast, come onto one node when their spheres are this near; 0: off (see "Placement") |
 | `unit.contactSeconds` | 7 | the contact course's horizon: two units of different nodes of one region come onto one node when they close in and the gap between their spheres is at most their closing speed times this; 0: the rule is off (Registry, see "Placement") |
+| `unit.contactRegionSeconds` | 10 | the contact course's horizon for two units on nodes of two regions, in place of `unit.contactSeconds`: longer, since the takeover crosses the region link; 0: such pairs are left alone and the region tier waits for no unit beside a carrier, while pairs of one region go on (Registry, see "Placement") |
+| `unit.contactRegionTakeoverSeconds` | 5 | what a takeover across regions may take, in place of `unit.contactTakeoverSeconds` for such a pair (Registry) |
 | `unit.contactMeters` | 50 | the contact range: such a pair forms at this gap whatever its closing speed, and a closest approach beyond it plus the steering margin is no contact course (Registry) |
 | `unit.contactTakeoverSeconds` | 2.5 | what a takeover may take: a pair on a contact course whose boxes touch sooner than this plus the age of its places, and that closes in at `unit.contactWaitMps` or faster, is not brought onto one node, by any rule, until the units have passed or slowed down (Registry, SE-3029) |
 | `unit.contactWaitMps` | 15 | the closing speed from which a takeover that ends inside the other unit breaks ships: a slower pair is brought onto one node at once (Registry, SE-3029) |
@@ -1635,7 +1677,7 @@ is the pair's closing speed times the horizon, at least `unit.contactMeters` (50
   (5 m at 100 m/s with the defaults), which matters for whatever touches it on the node, not for the clients.
 - A ghost can't be docked to, boarded or ground, and grids pass through it. Projectiles hit it and missiles cross to
   its node, and a blast next to it damages the real grid there (see "Hits on ghosts"). Placement puts two units on a
-  contact course on one node first (see "Placement"); a pair of two regions is not covered.
+  contact course on one node first (see "Placement"), a pair of two regions included.
 - Damage and removed blocks on the source reach a ghost within a few frames (see "Damage on a ghost"). Other block
   changes after the snapshot (blocks added or welded, bent armor, settings) don't reach a plain ghost until a detail
   switch rebuilds it; only a shadow follows them.

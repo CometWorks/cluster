@@ -75,6 +75,11 @@ For a first deployment, run one serving node on the region host if its load fits
 with a single serving node has no flips inside the region at all; its players see only the
 cross-region moves, which the region tier keeps rare.
 
+Placement also moves a unit across the link when it is about to touch a unit of the other region,
+so that the two collide and dock like units of one node
+([GhostGrids.md, "Placement"](GhostGrids.md#placement)). Its players then play across the link
+until the region tier takes the unit home.
+
 ### MTU: `regionLink.mtu`
 
 Set `network.regionLink.mtu` to the MTU of the VPN path (1380 is a common WireGuard value). The
