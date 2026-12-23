@@ -24,6 +24,20 @@ internal sealed record GridPlace(long Grid, MatrixD Pose, Vector3 Velocity)
     /// <summary>A body in the air next to the grid or inside it goes along when it is slower than this against it.</summary>
     internal const float AlongMps = 5;
 
+    /// <summary>What a body on foot stands on; nothing for one in the air or on a ladder, whose proxy still lists what
+    /// it stood on before.</summary>
+    internal static List<MyEntity> Floors(MyCharacter body)
+    {
+        List<MyEntity> floors = new();
+        if (
+            !body.JetpackRunning
+            && !body.IsOnLadder
+            && body.Physics?.CharacterProxy is { Supported: true } proxy
+        )
+            proxy.GetSupportingEntities(floors);
+        return floors;
+    }
+
     /// <summary>The body's place among the unit's <paramref name="grids"/>; null: it keeps its place in the world.</summary>
     internal static GridPlace Of(MyCharacter body, List<MyCubeGrid> grids, double reach)
     {
@@ -32,9 +46,7 @@ internal sealed record GridPlace(long Grid, MatrixD Pose, Vector3 Velocity)
         Vector3D at = body.PositionComp.GetPosition();
         float Speed(MyCubeGrid grid) =>
             (body.Physics.LinearVelocity - VelocityAt(grid, at)).Length();
-        List<MyEntity> floors = new();
-        if (!body.JetpackRunning)
-            body.Physics.CharacterProxy?.GetSupportingEntities(floors);
+        List<MyEntity> floors = Floors(body);
         MyCubeGrid under = floors.OfType<MyCubeGrid>().FirstOrDefault(grids.Contains);
         // On the ground or on a station next to the ship: it stays there when the ship leaves.
         if (
