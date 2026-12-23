@@ -170,7 +170,11 @@ Earth fixture with two rendering clients: node-2 shows the second client a ghost
 which node-1 simulates. It checks that the stock client lists the ghost where the character is and follows it while it
 runs, sprints, crouches and flies at 10, 50, 200 and 500 m, that a fixed gun, a turret and a ramming ship reach the
 ghost's damage call while the body takes none of it, that the ghost keeps its height on a block node-2 only shows, and
-that it closes when its feed stops and when its character dies. It needs `PLANET_WORLD_ARCHIVE` and about 30 GB of RAM.
+that it closes when its feed stops and when its character dies. No test call starts the ghost: the Registry lists the
+character for node-2 (range 800 m in the scenario). The scenario also takes the character 1,500 m away and back, into
+a seat of node-1 and out, and onto the viewer's station, where its body hops to node-2 and the
+ghost makes way, then back. While both bodies are on node-2 it repeats the 200 and 500 m lanes as the control for the
+position gaps. An NPC in a seat 1,500 m out checks that a pilot is known without the Registry. It needs `PLANET_WORLD_ARCHIVE` and about 30 GB of RAM.
 `python Test/ghost_character_hits_scenario.py` (P2-GHOST-CHARACTER-HITS, SE-3032) fires each weapon twice at the first
 client, by the node that simulates it and by the node that shows its ghost, and compares the damage calls the body got:
 a fixed gun, a gatling and an interior turret, a rocket's contact, a ramming ship, the second client's rifle and
