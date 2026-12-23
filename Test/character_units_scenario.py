@@ -2476,9 +2476,8 @@ def case_hungaboard(run: Run, wakes: bool = False) -> None:
         run.api = bench.start_client(CLIENT_ID)
         bench.wait_spawned(CLIENT_ID)
     connected = connected_at(bench)
-    time.sleep(
-        60
-    )  # a late second copy, or an away check that throws the session out again, shows up by then
+    # A late second copy, or an away check that throws the session out again, shows up by then.
+    time.sleep(60)
     run.snapshot(label)
     row, copies = body_row(bench), living(bench, entity)
     run.check(
