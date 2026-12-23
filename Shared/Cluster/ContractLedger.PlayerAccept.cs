@@ -137,9 +137,15 @@ internal static partial class ContractLedger
     {
         if (!confirm)
         {
+            // The same operation must carry the same payload: what a refused activation has added would make the World
+            // Authority reject the Reserve for good, and the player never got an answer.
+            var reserve = intent with
+            {
+                Offer = intent.Offer with { Granted = 0 },
+            };
             string release = await ContractAcceptIntentFile.PrepareRelease(
                 path,
-                async () => (await AwaitReservation(intent)).Success
+                async () => (await AwaitReservation(reserve)).Success
             );
             if (release == null)
             {
