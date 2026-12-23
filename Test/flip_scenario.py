@@ -1840,7 +1840,7 @@ def grant_after_refusal(bench, case: Case) -> int:
             unit = units(bench, N2, case.grid)
             if unit["role"] == "shadow" and unit["epoch"] == grant:
                 return "shadow"
-            return row(bench, case.grid)["Owner"]["Epoch"] > grant and "outdated"
+            return row(bench, case.grid)["Epoch"] > grant and "outdated"
 
         if wait_until(settled, 30, f"{case.name}: grant {grant} settles") == "shadow":
             time.sleep(1.0)
