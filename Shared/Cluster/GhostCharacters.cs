@@ -36,107 +36,16 @@ namespace ClusterPlugin;
 /// is dead. The ghost keeps its body in the physics world, so the game's own ray casts, contacts and turret scans
 /// find it; damage to it is taken off it (<see cref="OnDamage"/>) and never applied here.
 ///
-/// A viewer watches a character (<see cref="Watch"/>), subscribes to its node for <c>ghost.leaseSeconds</c> and
-/// builds the ghost from the character's builder (<c>GET /cluster/ghost-character-snapshot</c>) at the first sample.
+/// The Registry tells a node which characters of other nodes are within <c>ghostCharacter.rangeMeters</c> of its
+/// players and units (<see cref="Discover"/>, with every heartbeat answer). The node watches them, subscribes to
+/// their nodes for <c>ghost.leaseSeconds</c> and builds each ghost from the character's builder
+/// (<c>GET /cluster/ghost-character-snapshot</c>) at the first sample. When the body itself comes to this node (a
+/// hop, a flip of its carrier), its ghost makes way first (<see cref="MakeWay"/>).
 /// A ghost with no sample for <c>ghostCharacter.lostMs</c> is closed. <c>ghostCharacter.enabled=false</c> switches
 /// all of it off: nothing is built, fed or accepted.
 /// </summary>
-internal static class GhostCharacters
+internal static partial class GhostCharacters
 {
-    private const byte Gone = 1;
-    private const byte Dead = 2;
-
-    /// <summary>A character at a wall time, as its node sends it. <see cref="Held"/> is the weapon's definition id or
-    /// empty; a <see cref="Gone"/> sample says the character is no longer there to show (closed or seated).</summary>
-    private readonly record struct Sample(
-        long Character,
-        long WallTicks,
-        byte Flags,
-        Vector3D Position,
-        Quaternion Rotation,
-        Vector3 Velocity,
-        MyCharacterClientState State,
-        string Held
-    )
-    {
-        internal void Write(BinaryWriter writer)
-        {
-            writer.Write(Character);
-            writer.Write(WallTicks);
-            writer.Write(Flags);
-            writer.Write(Position.X);
-            writer.Write(Position.Y);
-            writer.Write(Position.Z);
-            Put(writer, Rotation);
-            Put(writer, Velocity);
-            writer.Write(State.HeadX);
-            writer.Write(State.HeadY);
-            writer.Write((ushort)State.MovementState);
-            writer.Write((ushort)State.MovementFlags);
-            writer.Write(State.Jetpack);
-            writer.Write(State.Dampeners);
-            writer.Write(State.TargetFromCamera);
-            writer.Write(State.IsOnLadder);
-            Put(writer, State.MoveIndicator);
-            Put(writer, State.Rotation);
-            writer.Write((byte)State.CharacterState);
-            Put(writer, State.SupportNormal);
-            writer.Write(State.MovementSpeed);
-            Put(writer, State.MovementDirection);
-            writer.Write(Held);
-        }
-
-        internal static Sample Read(BinaryReader reader) =>
-            new(
-                reader.ReadInt64(),
-                reader.ReadInt64(),
-                reader.ReadByte(),
-                new Vector3D(reader.ReadDouble(), reader.ReadDouble(), reader.ReadDouble()),
-                Turn(reader),
-                Vector(reader),
-                new MyCharacterClientState
-                {
-                    HeadX = reader.ReadSingle(),
-                    HeadY = reader.ReadSingle(),
-                    MovementState = (MyCharacterMovementEnum)reader.ReadUInt16(),
-                    MovementFlags = (MyCharacterMovementFlags)reader.ReadUInt16(),
-                    Jetpack = reader.ReadBoolean(),
-                    Dampeners = reader.ReadBoolean(),
-                    TargetFromCamera = reader.ReadBoolean(),
-                    IsOnLadder = reader.ReadBoolean(),
-                    MoveIndicator = Vector(reader),
-                    Rotation = Turn(reader),
-                    CharacterState = (HkCharacterStateType)reader.ReadByte(),
-                    SupportNormal = Vector(reader),
-                    MovementSpeed = reader.ReadSingle(),
-                    MovementDirection = Vector(reader),
-                    Valid = true,
-                },
-                reader.ReadString()
-            );
-
-        private static void Put(BinaryWriter writer, Vector3 v)
-        {
-            writer.Write(v.X);
-            writer.Write(v.Y);
-            writer.Write(v.Z);
-        }
-
-        private static void Put(BinaryWriter writer, Quaternion q)
-        {
-            writer.Write(q.X);
-            writer.Write(q.Y);
-            writer.Write(q.Z);
-            writer.Write(q.W);
-        }
-
-        private static Vector3 Vector(BinaryReader reader) =>
-            new(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
-
-        private static Quaternion Turn(BinaryReader reader) =>
-            new(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
-    }
-
     // ------------------------------------------------------------------ viewer state
 
     private sealed class Ghost
@@ -144,6 +53,8 @@ internal static class GhostCharacters
         public long Source;
         public string Node;
         public MyCharacter Entity;
+        public long Identity;
+        public GhostInfo Info => new(Entity.EntityId, Node, Source, Identity);
         public Sample Last;
         public long SeenMs;
         public string Held = "";
@@ -157,10 +68,18 @@ internal static class GhostCharacters
     private static readonly ConcurrentDictionary<long, Ghost> ByEntity = new();
     private static int m_count;
 
-    /// <summary>Source character id -> its node, for every character this node wants to show.</summary>
-    private static readonly ConcurrentDictionary<long, string> Watched = new();
+    /// <summary>A character this node wants to show: its node, and whether the Registry listed it (until
+    /// <see cref="ListedMs"/> plus the lease) or the operator route asked for it (until it is taken back).</summary>
+    private sealed record Watching(string Source, bool Manual, long ListedMs);
+
+    /// <summary>Source character id -> its watch.</summary>
+    private static readonly ConcurrentDictionary<long, Watching> Watched = new();
     private static readonly ConcurrentDictionary<long, bool> Installing = new();
-    private static readonly ConcurrentQueue<(long DueMs, Sample Sample)> Incoming = new();
+    private static readonly ConcurrentQueue<(long DueMs, string Source, Sample Sample)> Incoming =
+        new();
+
+    /// <summary>Game thread: the watched characters that sit in a seat now (<see cref="Seated"/>).</summary>
+    private static readonly Dictionary<long, Seat> Seats = new();
     private static string[] m_sources = Array.Empty<string>();
     private static int m_subscribing;
     private static long m_nextSubscribeMs;
@@ -177,6 +96,12 @@ internal static class GhostCharacters
     }
 
     private static readonly ConcurrentDictionary<string, Subscriber> Subscribers = new();
+
+    /// <summary>Game thread: the living samples of each fed character, oldest first (<see cref="TryPoseAt"/>).</summary>
+    private static readonly Dictionary<long, List<Sample>> Poses = new();
+
+    /// <summary>Game thread: the characters of this node last seen on their way to another node.</summary>
+    private static readonly HashSet<long> Left = new();
     private static long m_frame;
 
     // ------------------------------------------------------------------ counters (any thread)
@@ -188,6 +113,7 @@ internal static class GhostCharacters
         m_closed,
         m_damage;
     private static readonly List<object> RecentDamage = new();
+    private static readonly List<object> RecentClosed = new();
 
     private static readonly HttpClient Http = PeerClient();
 
@@ -204,9 +130,6 @@ internal static class GhostCharacters
     // ================================================================== patches' queries
 
     internal static bool Any => Volatile.Read(ref m_count) != 0;
-
-    internal static bool IsGhost(MyEntity entity) =>
-        Any && entity != null && ByEntity.ContainsKey(entity.EntityId);
 
     /// <summary>The state the simulating node last sent for a ghost, which its clients animate it from.</summary>
     internal static bool TryState(MyCharacter character, out MyCharacterClientState state)
@@ -247,25 +170,35 @@ internal static class GhostCharacters
     /// <summary>Every game frame on a regular node (ClusterRuntime.Tick).</summary>
     internal static void Tick()
     {
-        if (Ghosts.Count == 0 && Incoming.IsEmpty && Watched.IsEmpty && Subscribers.IsEmpty)
+        if (
+            Ghosts.Count == 0
+            && Seats.Count == 0
+            && Incoming.IsEmpty
+            && Watched.IsEmpty
+            && Subscribers.IsEmpty
+        )
             return;
         m_frame++;
         long nowMs = Environment.TickCount64;
-        while (Incoming.TryPeek(out (long DueMs, Sample Sample) next) && next.DueMs <= nowMs)
+        while (Incoming.TryPeek(out var next) && next.DueMs <= nowMs)
             if (Incoming.TryDequeue(out next))
-                Take(next.Sample, nowMs);
+                Take(next.Source, next.Sample, nowMs);
         long wall = DateTime.UtcNow.Ticks;
         long lostMs = ClusterConfig.GetInt("ghostCharacter.lostMs");
         double maxAge = ClusterConfig.GetInt("ghostCharacter.maxExtrapolationMs") / 1000.0;
+        bool enabled = Enabled;
         foreach (Ghost ghost in Ghosts.Values.ToArray())
-            if (
-                ghost.Entity.MarkedForClose
-                || nowMs - ghost.SeenMs > lostMs
-                || !Watched.ContainsKey(ghost.Source)
-            )
-                Drop(ghost);
+            if (Stale(ghost, nowMs, lostMs, enabled) is CloseReason reason)
+                Drop(ghost, reason);
             else
                 Place(ghost, wall, maxAge);
+        if (Seats.Count > 0)
+            foreach (Seat seat in Seats.Values.ToArray())
+                if (
+                    !Watched.TryGetValue(seat.Character, out Watching watch)
+                    || watch.Source != seat.Node
+                )
+                    Unseat(seat.Character);
         if (!Watched.IsEmpty || m_sources.Length > 0)
             Subscribe(nowMs);
         if (!Subscribers.IsEmpty)
@@ -274,6 +207,70 @@ internal static class GhostCharacters
 
     // ================================================================== viewer
 
+    /// <summary>Why a ghost must close now, null while it stays.</summary>
+    private static CloseReason? Stale(Ghost ghost, long nowMs, long lostMs, bool enabled)
+    {
+        if (ghost.Entity.MarkedForClose)
+            return CloseReason.Removed;
+        // The body itself is here now (it came with its carrier): one character, not two.
+        if (MyEntities.EntityExists(ghost.Source))
+            return CloseReason.Hopped;
+        if (!enabled)
+            return CloseReason.Disabled;
+        if (!Watched.TryGetValue(ghost.Source, out Watching watch) || watch.Source != ghost.Node)
+            return ghost.Dead ? CloseReason.Dead : CloseReason.LeftRange;
+        if (nowMs - ghost.SeenMs > lostMs)
+            return CloseReason.FeedStale;
+        return null;
+    }
+
+    /// <summary>Game thread: the seat of a watched character ended.</summary>
+    private static void Unseat(long character)
+    {
+        if (Seats.Remove(character, out Seat seat))
+            Raise(nameof(LeftSeat), LeftSeat, handler => handler(seat));
+    }
+
+    /// <summary>Heartbeat thread: the Registry's list of the characters of other nodes to show (the answer's
+    /// <c>NearbyCharacters</c>: <c>[{Source, Characters}]</c>). A character it no longer lists stays watched for
+    /// <c>ghost.leaseSeconds</c>, so a body at the edge of the range does not come and go.</summary>
+    internal static void Discover(JsonElement views)
+    {
+        long now = Environment.TickCount64;
+        bool changed = false;
+        if (Enabled && views.ValueKind == JsonValueKind.Array)
+            foreach (JsonElement view in views.EnumerateArray())
+            {
+                string source = view.GetProperty("Source").GetString();
+                if (string.IsNullOrEmpty(source) || source == NodeId)
+                    continue;
+                foreach (JsonElement id in view.GetProperty("Characters").EnumerateArray())
+                {
+                    long character = id.GetInt64();
+                    if (Watched.TryGetValue(character, out Watching was) && was.Manual)
+                        continue;
+                    changed |= was?.Source != source;
+                    Watched[character] = new Watching(source, false, now);
+                }
+            }
+        long lease = ClusterConfig.GetInt("ghost.leaseSeconds") * 1000L;
+        foreach ((long character, Watching watch) in Watched)
+            if (!watch.Manual && (!Enabled || now - watch.ListedMs > lease))
+                changed |= Watched.TryRemove(character, out _);
+        if (changed)
+            Interlocked.Exchange(ref m_nextSubscribeMs, 0);
+    }
+
+    /// <summary>Game thread: the body of <paramref name="character"/> is about to be built on this node (a hop, a
+    /// send). Its ghost goes first, so the body does not come up inside its own picture.</summary>
+    internal static void MakeWay(long character)
+    {
+        Watched.TryRemove(character, out _);
+        if (Ghosts.TryGetValue(character, out Ghost ghost))
+            Drop(ghost, CloseReason.Hopped);
+        Unseat(character);
+    }
+
     /// <summary>Handler thread: POST /cluster/ghost-character-watch?source=&amp;character= (tests and the operator).</summary>
     internal static object Watch(string source, long character)
     {
@@ -281,7 +278,7 @@ internal static class GhostCharacters
             throw new InvalidOperationException("ghostCharacter.enabled is false");
         if (string.IsNullOrWhiteSpace(source) || source == NodeId)
             throw new ArgumentException("source must name another node");
-        Watched[character] = source;
+        Watched[character] = new Watching(source, true, 0);
         Interlocked.Exchange(ref m_nextSubscribeMs, 0);
         return new { character, source };
     }
@@ -310,7 +307,7 @@ internal static class GhostCharacters
             try
             {
                 Dictionary<string, long[]> bySource = Watched
-                    .GroupBy(pair => pair.Value)
+                    .GroupBy(pair => pair.Value.Source)
                     .ToDictionary(group => group.Key, group => group.Select(p => p.Key).ToArray());
                 // A source left without a watch is told so once: an empty set ends the subscription.
                 foreach (string source in m_sources)
@@ -344,41 +341,52 @@ internal static class GhostCharacters
 
     /// <summary>Handler thread: POST /cluster/ghost-character-feed, a batch of samples from a source. Held back by
     /// <c>ghost.testDelayMs</c> when a test sets it.</summary>
-    internal static int OnFeed(byte[] body)
+    internal static int OnFeed(string source, byte[] body)
     {
         if (!Enabled)
             return 0;
         long due = Environment.TickCount64 + ClusterConfig.GetInt("ghost.testDelayMs");
-        using BinaryReader reader = new BinaryReader(new MemoryStream(body), Encoding.UTF8);
-        int count = 0;
-        while (reader.BaseStream.Position < reader.BaseStream.Length)
-        {
-            Incoming.Enqueue((due, Sample.Read(reader)));
-            count++;
-        }
-        Interlocked.Add(ref m_samplesIn, count);
-        return count;
+        List<Sample> samples = Decode(body);
+        foreach (Sample sample in samples)
+            Incoming.Enqueue((due, source, sample));
+        Interlocked.Add(ref m_samplesIn, samples.Count);
+        return samples.Count;
     }
 
     /// <summary>Game thread: one sample. The first one of a watched character starts the build of its ghost.</summary>
-    private static void Take(Sample sample, long nowMs)
+    private static void Take(string source, Sample sample, long nowMs)
     {
-        if (!Watched.TryGetValue(sample.Character, out string node))
+        // Only from the node the character is watched on: after a hop its old node still says "gone" for a while.
+        if (!Watched.TryGetValue(sample.Character, out Watching watch) || watch.Source != source)
             return;
-        if (!Ghosts.TryGetValue(sample.Character, out Ghost ghost))
+        sample = sample with { WallTicks = ToLocalTicks(source, sample.WallTicks) };
+        Ghosts.TryGetValue(sample.Character, out Ghost ghost);
+        if (sample.Is(SampleFlags.Gone))
         {
-            if ((sample.Flags & Gone) == 0 && Installing.TryAdd(sample.Character, true))
-                Task.Run(() => Fetch(node, sample.Character));
+            if (ghost != null)
+                Drop(
+                    ghost,
+                    sample.Is(SampleFlags.InSeat) ? CloseReason.Seated
+                        : sample.Is(SampleFlags.Leaving) ? CloseReason.Hopped
+                        : ghost.Dead ? CloseReason.Dead
+                        : CloseReason.Logout
+                );
+            Sit(source, sample);
             return;
         }
-        if ((sample.Flags & Gone) != 0)
+        Unseat(sample.Character);
+        if (ghost == null)
         {
-            Drop(ghost);
+            if (
+                !MyEntities.EntityExists(sample.Character)
+                && Installing.TryAdd(sample.Character, true)
+            )
+                Task.Run(() => Fetch(source, sample.Character));
             return;
         }
         if (sample.WallTicks < ghost.Last.WallTicks)
             return;
-        bool dead = (sample.Flags & Dead) != 0;
+        bool dead = sample.Is(SampleFlags.Dead);
         // The clients keep the last living state: one that reads "Died" as plain state before the kill event skips
         // the death animation and leaves the body standing (DieInternal returns at once in that state).
         if (dead)
@@ -397,6 +405,7 @@ internal static class GhostCharacters
         if (dead && !ghost.Dead)
         {
             ghost.Dead = true;
+            Raise(nameof(Died), Died, handler => handler(ghost.Info));
             // The clients' part of a death only: the body dies where it is simulated.
             MyMultiplayer.RaiseEvent(
                 entity,
@@ -405,6 +414,26 @@ internal static class GhostCharacters
                 sample.Velocity
             );
         }
+    }
+
+    /// <summary>Game thread: a "gone" record of a watched character: in a seat (new, or another one) or not.</summary>
+    private static void Sit(string source, Sample sample)
+    {
+        Seat seat = new(
+            source,
+            sample.Character,
+            sample.Identity,
+            sample.SeatGrid,
+            sample.SeatBlock
+        );
+        bool sits = sample.Is(SampleFlags.InSeat);
+        if (Seats.TryGetValue(sample.Character, out Seat was) && sits && was == seat)
+            return;
+        Unseat(sample.Character);
+        if (!sits)
+            return;
+        Seats[sample.Character] = seat;
+        Raise(nameof(Seated), Seated, handler => handler(seat));
     }
 
     /// <summary>Game thread: the ghost takes the weapon or tool in hand, as the server does for a player's request,
@@ -446,17 +475,7 @@ internal static class GhostCharacters
     {
         try
         {
-            string control = SpawnDirectorService.ResolveNodeControl(node).Control;
-            using HttpResponseMessage response = Http.GetAsync(
-                    control.TrimEnd('/')
-                        + "/cluster/ghost-character-snapshot?character="
-                        + character.ToString(CultureInfo.InvariantCulture)
-                )
-                .GetAwaiter()
-                .GetResult();
-            byte[] body = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
-            if (!response.IsSuccessStatusCode)
-                throw new InvalidOperationException(Encoding.UTF8.GetString(body));
+            byte[] body = Download(node, character);
             ClusterControlServer.Invoke(() => Install(node, character, body));
         }
         catch (Exception exception)
@@ -469,11 +488,32 @@ internal static class GhostCharacters
         }
     }
 
+    private static byte[] Download(string node, long character)
+    {
+        string control = SpawnDirectorService.ResolveNodeControl(node).Control;
+        using HttpResponseMessage response = Http.GetAsync(
+                control.TrimEnd('/')
+                    + "/cluster/ghost-character-snapshot?character="
+                    + character.ToString(CultureInfo.InvariantCulture)
+            )
+            .GetAwaiter()
+            .GetResult();
+        byte[] body = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException(Encoding.UTF8.GetString(body));
+        return body;
+    }
+
     /// <summary>Game thread: builds the ghost from the character's builder. It gets an entity id of its own, so no
     /// code can take it for the body (SE-2955); it carries nothing and is never saved.</summary>
     private static bool Install(string node, long character, byte[] snapshot)
     {
-        if (!Enabled || !Watched.ContainsKey(character) || Ghosts.ContainsKey(character))
+        if (
+            !Enabled
+            || !Watched.ContainsKey(character)
+            || Ghosts.ContainsKey(character)
+            || MyEntities.EntityExists(character)
+        )
             return false;
         using MemoryStream stream = new MemoryStream(snapshot, writable: false);
         if (
@@ -497,11 +537,12 @@ internal static class GhostCharacters
             Source = character,
             Node = node,
             Entity = entity,
+            Identity = entity.GetPlayerIdentityId(),
             SeenMs = Environment.TickCount64,
             Last = new Sample(
                 character,
                 0,
-                0,
+                SampleFlags.None,
                 entity.PositionComp.GetPosition(),
                 Quaternion.CreateFromRotationMatrix(entity.WorldMatrix),
                 Vector3.Zero,
@@ -513,14 +554,24 @@ internal static class GhostCharacters
         ByEntity[entity.EntityId] = ghost;
         Interlocked.Increment(ref m_count);
         MyEntities.Add(entity);
+        // A client shows movement from its second snapshot on: the first ones go out at the game's high priority.
+        GhostGrids.Boost(entity.EntityId);
         Ghosts[character] = ghost;
         Interlocked.Increment(ref m_built);
         Log("ghost " + entity.EntityId + " of character " + character + " of " + node);
+        Raise(nameof(Built), Built, handler => handler(ghost.Info));
         return true;
     }
 
-    private static void Drop(Ghost ghost)
+    private static void Drop(Ghost ghost, CloseReason reason)
     {
+        Raise(nameof(Closed), Closed, handler => handler(ghost.Info, reason));
+        lock (RecentClosed)
+        {
+            if (RecentClosed.Count >= 16)
+                RecentClosed.RemoveAt(0);
+            RecentClosed.Add(new { character = ghost.Source, reason = reason.ToString() });
+        }
         Ghosts.Remove(ghost.Source);
         if (ByEntity.TryRemove(ghost.Entity.EntityId, out _))
             Interlocked.Decrement(ref m_count);
@@ -535,21 +586,17 @@ internal static class GhostCharacters
     internal static byte[] Snapshot(long character) =>
         ClusterControlServer.Invoke(() =>
         {
-            if (Shown(character) is not { } body)
+            if (
+                MyEntities.GetEntityById(character)
+                    is not MyCharacter { MarkedForClose: false } body
+                || IsGhost(body)
+            )
                 throw new InvalidOperationException("No character " + character + " to show here");
             using MemoryStream stream = new MemoryStream();
             if (!MyObjectBuilderSerializerKeen.SerializeXML(stream, body.GetObjectBuilder(true)))
                 throw new InvalidDataException("the character did not serialize");
             return stream.ToArray();
         });
-
-    /// <summary>The character a node may show as a ghost: simulated here and outside a seat.</summary>
-    private static MyCharacter Shown(long character) =>
-        MyEntities.GetEntityById(character)
-            is MyCharacter { MarkedForClose: false, Parent: null } body
-        && !IsGhost(body)
-            ? body
-            : null;
 
     /// <summary>Handler thread: POST /cluster/ghost-character-subscribe?node= with the character ids, comma separated:
     /// what this node feeds that node for <c>ghost.leaseSeconds</c>. An empty set ends the subscription.</summary>
@@ -584,27 +631,82 @@ internal static class GhostCharacters
                 continue;
             }
             foreach (long character in subscriber.Characters)
-                subscriber.Out.Enqueue(Measure(character, wall));
+                subscriber.Out.Enqueue(Remember(Measure(character, wall)));
             if (Interlocked.Exchange(ref subscriber.Sending, 1) == 0)
                 Task.Run(() => Send(subscriber));
         }
     }
 
+    /// <summary>Keeps a sample in the character's pose history. A character nobody is fed any more loses its
+    /// history when its last sample is older than the history is long.</summary>
+    private static Sample Remember(Sample sample)
+    {
+        long oldest = sample.WallTicks - (long)(PoseSeconds * TimeSpan.TicksPerSecond);
+        if (m_frame % 600 == 0)
+            foreach (
+                long stale in Poses
+                    .Where(p => p.Value[^1].WallTicks < oldest)
+                    .Select(p => p.Key)
+                    .ToArray()
+            )
+                Poses.Remove(stale);
+        if ((sample.Flags & ~SampleFlags.Leaving) != 0)
+        {
+            Poses.Remove(sample.Character);
+            return sample;
+        }
+        if (!Poses.TryGetValue(sample.Character, out List<Sample> poses))
+            Poses[sample.Character] = poses = new List<Sample>();
+        // Two showing nodes get the same sample in one frame.
+        if (poses.Count > 0 && poses[^1].WallTicks == sample.WallTicks)
+            return sample;
+        poses.Add(sample);
+        poses.RemoveAll(pose => pose.WallTicks < oldest);
+        return sample;
+    }
+
+    /// <summary>Game thread: the record of a character of this node now.</summary>
     private static Sample Measure(long character, long wall)
     {
-        if (Shown(character) is not { } body)
-            return new Sample(character, wall, Gone, default, default, default, default, "");
+        if (
+            MyEntities.GetEntityById(character) is not MyCharacter { MarkedForClose: false } body
+            || IsGhost(body)
+        )
+            return new Sample(
+                character,
+                wall,
+                SampleFlags.Gone | (Left.Contains(character) ? SampleFlags.Leaving : 0),
+                default,
+                default,
+                default,
+                default,
+                ""
+            );
+        SampleFlags flags = body.IsDead ? SampleFlags.Dead : 0;
+        if (CharacterUnits.InTransit(character))
+        {
+            Left.Add(character);
+            flags |= SampleFlags.Leaving;
+        }
+        else
+            Left.Remove(character);
+        MyCubeBlock seat = body.Parent as MyCubeBlock;
+        if (body.Parent != null)
+            flags |= SampleFlags.Gone | (seat != null ? SampleFlags.InSeat : 0);
         body.GetNetState(out MyCharacterClientState state);
         MatrixD world = body.WorldMatrix;
         return new Sample(
             character,
             wall,
-            body.IsDead ? Dead : (byte)0,
+            flags,
             world.Translation,
             Quaternion.CreateFromRotationMatrix(world),
             body.Physics?.LinearVelocity ?? Vector3.Zero,
             state,
-            body.CurrentWeapon?.DefinitionId.ToString() ?? ""
+            body.CurrentWeapon?.DefinitionId.ToString() ?? "",
+            body.GetPlayerIdentityId(),
+            seat?.CubeGrid.EntityId ?? 0,
+            seat?.EntityId ?? 0
         );
     }
 
@@ -612,23 +714,21 @@ internal static class GhostCharacters
     {
         try
         {
-            using MemoryStream stream = new MemoryStream();
-            int count = 0;
-            using (BinaryWriter writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
-                for (; subscriber.Out.TryDequeue(out Sample sample); count++)
-                    sample.Write(writer);
+            List<Sample> batch = new List<Sample>();
+            while (subscriber.Out.TryDequeue(out Sample sample))
+                batch.Add(sample);
             string control = SpawnDirectorService.ResolveNodeControl(subscriber.Node).Control;
             using HttpResponseMessage response = Http.PostAsync(
                     control.TrimEnd('/')
                         + "/cluster/ghost-character-feed?source="
                         + Uri.EscapeDataString(NodeId),
-                    new ByteArrayContent(stream.ToArray())
+                    new ByteArrayContent(Encode(batch))
                 )
                 .GetAwaiter()
                 .GetResult();
             if (!response.IsSuccessStatusCode)
                 throw new HttpRequestException("answered " + (int)response.StatusCode);
-            Interlocked.Add(ref m_samplesOut, count);
+            Interlocked.Add(ref m_samplesOut, batch.Count);
         }
         catch (Exception exception)
         {
@@ -679,7 +779,10 @@ internal static class GhostCharacters
             case ("ghost-character-feed", "POST"):
                 answer = new
                 {
-                    samples = OnFeed(ClusterProtocol.HttpListenerBodyRead.ReadAll(context)),
+                    samples = OnFeed(
+                        query["source"] ?? throw new ArgumentException("source"),
+                        ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
+                    ),
                 };
                 break;
             case ("ghost-character-snapshot", "GET"):
@@ -717,7 +820,7 @@ internal static class GhostCharacters
                             character = ghost.Source,
                             source = ghost.Node,
                             entity = ghost.Entity.EntityId,
-                            identity = ghost.Entity.GetPlayerIdentityId(),
+                            identity = ghost.Identity,
                             position = Raw(ghost.Entity.PositionComp.GetPosition()),
                             fed = Raw(ghost.Last.Position),
                             speed = ghost.Last.Velocity.Length(),
@@ -743,7 +846,10 @@ internal static class GhostCharacters
         {
             enabled = Enabled,
             ghosts,
-            watched = Watched.ToDictionary(pair => pair.Key.ToString(), pair => pair.Value),
+            watched = Watched.ToDictionary(
+                pair => pair.Key.ToString(),
+                pair => new { source = pair.Value.Source, manual = pair.Value.Manual }
+            ),
             subscribers = Subscribers.Values.ToDictionary(s => s.Node, s => s.Characters),
             samplesIn = Interlocked.Read(ref m_samplesIn),
             samplesOut = Interlocked.Read(ref m_samplesOut),
@@ -752,6 +858,8 @@ internal static class GhostCharacters
             closed = Interlocked.Read(ref m_closed),
             damage = Interlocked.Read(ref m_damage),
             recentDamage = damage,
+            seats = ClusterControlServer.Invoke(() => Seats.Values.ToArray()),
+            recentClosed = Copy(RecentClosed),
         };
         if (reset)
         {
@@ -760,6 +868,12 @@ internal static class GhostCharacters
             Interlocked.Exchange(ref m_damage, 0);
         }
         return status;
+    }
+
+    private static object[] Copy(List<object> list)
+    {
+        lock (list)
+            return list.ToArray();
     }
 
     private static double[] Raw(Vector3D v) => new[] { v.X, v.Y, v.Z };
