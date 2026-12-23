@@ -41,6 +41,12 @@ public static class MyCharacterPatch
         );
     }
 
+    // SE-2849: the game names a body's owner to the clients in its first frame.
+    [HarmonyPostfix]
+    [HarmonyPatch(nameof(MyCharacter.UpdateOnceBeforeFrame), new Type[0])]
+    private static void UpdateOnceBeforeFramePostfix(MyCharacter __instance) =>
+        SecondBody.NameNoPlayer(__instance);
+
     // SE-2966: a body on its way to another node dies where it ends. DoDamage goes on to credit the killer after Kill,
     // so a second lethal hit must not reach it.
     [HarmonyPrefix]
