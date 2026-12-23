@@ -45,6 +45,21 @@ internal readonly record struct GhostPose(
         );
 
     /// <summary>
+    /// SE-3033: <see cref="SpeedsUp(float)"/>, checked against the record <paramref name="before"/> this one. The
+    /// acceleration of a record is thrust plus gravity, without the forces of contacts and joints: a rover on a planet,
+    /// or a ship's rotor head, carries the full gravity for as long as it moves. When the record before pushed as well
+    /// and the speed did not follow (5 m/s² over the time between the two), the push does not count.
+    /// </summary>
+    internal bool SpeedsUp(float maxSpeed, in GhostPose before)
+    {
+        if (!SpeedsUp(maxSpeed))
+            return false;
+        float seconds = (float)((WallTicks - before.WallTicks) / (double)TimeSpan.TicksPerSecond);
+        return !before.SpeedsUp(maxSpeed)
+            || (LinearVelocity - before.LinearVelocity).LengthSquared() > 25f * seconds * seconds;
+    }
+
+    /// <summary>
     /// SE-3004: the record of a grid that does not move, from its world matrix alone. <paramref name="comLocal"/> is the
     /// center of mass in the grid's frame. The rigid body's own world position must not be used here: the game moves it
     /// only while the body is in the Havok world, so a body out of it (physics off) reads as the identity, and the
