@@ -401,24 +401,42 @@ starts with that. It is exact for a single warhead and close for warheads next t
 around their middle. Other exploding blocks (a gas tank, ammunition in a destroyed block) are out of their grid when
 their explosion does its damage, so nothing is told for them. `explosion.ghostShield=false` switches this off too.
 
-**The order of the grids.** The game computes a block's damage along a chain: it walks from the block towards the
-center, stacks every block on the way that has no value yet, stops at the first one that has, and then gives the
-stacked blocks their damage from the inside out. A block keeps the value of the first chain that reached it, so the
-result depends on the order in which the blocks are taken, and the game takes the grids in the order its pruning tree
-returns them and each grid's blocks in the order of the grid's block dictionary. A chain that starts far out steps
-through the grid cell by cell, sideways as well, and passes more armor than a block's own short walk; every block on
-it takes 2,500 off. A grid behind a wall that is taken before the wall starts 25 such chains through it from behind,
-and the wall loses far fewer blocks than when its own blocks are taken first. Measured with a large warhead 8 m in
-front of a wall of four layers: 73 blocks with nothing behind the wall, on one node and across; 44 blocks on one node
-with a plate 3 m behind it (by layer 25, 13, 5 and 1 against 25, 24, 17 and 6); 73 on the wall's node with the plate
-as a ghost. A replay of the game's algorithm on that setup gives the same split: 74 blocks on average with the wall's
-blocks taken first (55 to 82 over the orders of its own blocks), whatever is behind it, and 60 on average, as few as
-44, with the plate's taken first. So on one node the same blast already has two answers, and which one a server gives
-depends on how its tree grew. `ExplosionGridOrderPatch` sorts the grids the explosion found before the game uses them:
-the nearest box first, of two boxes around the center the one whose middle is nearer, then by entity id. Every node
-then computes a grid before what stands behind it, whether it simulates that grid or shows it as a ghost, and a grid
-behind a wall no longer changes the wall. Inside a grid the game's order stays, so a blast at one grid alone does what
-it did. `explosion.nearestGridFirst=false` gives the game's order back.
+**The order of the grids.** The same blast can do different damage to a grid in the stock game, on one node as
+well. The game computes a block's damage along a chain: it walks from the block towards the center, stacks every
+block on the way that has no value yet, stops at the first one that has, and gives the stacked blocks their damage
+from the inside out. A block keeps the value of the first chain that reached it, so the result depends on the order
+in which the blocks are taken. The game takes the grids in the order its pruning tree returns them
+(`MyEntities.GetEntitiesInSphere`) and each grid's blocks in the order of the grid's block dictionary. A chain that
+starts far out steps through a grid cell by cell, sideways as well, and passes more armor than a block's own short
+walk; every block on it takes 2,500 off. A grid behind a wall that is taken before the wall starts such chains
+through it from behind, and the wall loses fewer blocks than when its own blocks are taken first.
+
+Measured with a large warhead 8 m in front of a wall of four layers (wall blocks lost, reference on one node /
+across two), next to a replay of the game's algorithm on that setup over 200 orders of each grid's blocks:
+
+| Setup | Replay | Rig |
+|-------|--------|-----|
+| 15 m, nothing behind the wall | 39.5 on average (34 to 45) | 39 / 39 |
+| 7.5 m, nothing behind the wall | 71 (54 to 81) | 74 / 74 |
+| 8 m, nothing behind the wall | 74 (55 to 82) | 73 / 73 |
+| 8 m, a plate 3 m behind the wall, wall taken first | 74 (57 to 82) | 73 across |
+| 8 m, the same plate, plate taken first | 60 (44 to 76) | 44 on one node (by layer 25, 13, 5, 1 against 25, 24, 17, 6) |
+
+So a row of 44 against 73 is the game's own order luck and not a fault of the relay: both numbers are answers the
+stock game gives for that blast, and which one a server gives depends on how its tree grew. A ghost takes part as
+the real grid would (it is in the explosion's grid pass and in the same tree, the static or the dynamic one, as the
+grid it pictures); for the same order a ghost plate and a real one give the same number in the replay. What can
+differ between two nodes is the order. The tree returns moving grids before static ones, and of two neighbors in a
+tree it tends to return the one that was put in last, so a ghost that a node built after its own grids tends to be
+taken before them.
+
+`explosion.nearestGridFirst=true` takes that luck out: `ExplosionGridOrderPatch` then sorts the grids the explosion
+found before the game uses them, the nearest box first, of two boxes around the center the one whose middle is
+nearer, then by entity id. Every node computes a grid before what stands behind it, whether it simulates that grid
+or shows it as a ghost, and a grid behind a wall no longer changes the wall: in the replay the wall then loses the
+same blocks with and without the plate. The order inside a grid stays the game's. It is off by default, because it
+changes what every blast at more than one grid does compared with the stock game: the nearest grid takes more than
+it does on average today.
 
 **A ghost's blocks are inert.** The game damages every warhead in an explosion's sphere as an entity of its own,
 whatever its grid. An armed one answers with its own explosion up to half a second later. On a destructible grid the
@@ -1395,7 +1413,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `explosion.relay` | true | an explosion is copied to the nodes that simulate something near it (see "Explosions"); `false`: an explosion damages and shows only on its own node |
 | `explosion.relayMeters` | 3000 | a node gets the copy when one of its grids, shown here as a ghost, is within this distance of the explosion |
 | `explosion.ghostShield` | true | a ghost's blocks shield what is behind them from a blast (see "Explosions"); `false`: a blast passes through ghosts |
-| `explosion.nearestGridFirst` | true | an explosion takes the grids in its sphere nearest first, on every node alike (see "Explosions", the order of the grids); `false`: the order of the node's pruning tree, with which the same blast does different damage on two nodes |
+| `explosion.nearestGridFirst` | false | `true`: an explosion takes the grids in its sphere nearest first, on every node alike, which changes the stock game's results for a blast at more than one grid (see "Explosions", the order of the grids); `false`: the order of the node's pruning tree, as in the stock game, with which a grid taken before the one in front of it lowers that one's damage |
 | `ghost.damageFeed` | true | a node tells the nodes that ghost its grids which blocks took damage or are gone (see "Damage on a ghost"); `false`: a ghost stays as it was built |
 | `ghost.inertBlocks` | true | a ghost's blocks never explode, take no damage as entities and are not removed as destroyed on the node that only shows them (see "Explosions"); `false`: an armed ghost warhead inside any blast on that node explodes there as well |
 

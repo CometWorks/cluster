@@ -94,7 +94,7 @@ internal static partial class GhostGrids
     private static bool m_ghostShield = true;
 
     /// <summary>explosion.nearestGridFirst, read once a second.</summary>
-    private static bool m_nearestGridFirst = true;
+    private static bool m_nearestGridFirst;
 
     /// <summary>Game thread: scratch list of <see cref="BlastOrder"/>.</summary>
     private static readonly List<MyCubeGrid> BlastGrids = new();
@@ -321,15 +321,15 @@ internal static partial class GhostGrids
     internal static long BlastAttacker(Vector3D center) =>
         BlastAttackers.TryGetValue(center, out (long Attacker, long Ms) told) ? told.Attacker : 0;
 
-    /// <summary>Game thread (MyExplosion.ApplyVolumetricExplosion prefix): the grids an explosion found in its
-    /// sphere, put in a fixed order, nearest first. The game computes a block's damage along the first chain of
-    /// blocks that reaches it, and it takes the grids in the order its pruning tree returns them. That order differs
-    /// between two nodes, and between two runs on one. A grid that comes before the wall in front of it walks that
-    /// wall from behind, in long chains that pass more armor on the way, and the wall loses fewer blocks than when
-    /// its own blocks come first: 44 against 73 for a plate behind a wall of four layers, 8 m from a large warhead.
-    /// With the nearest grid first every node computes a grid before what stands behind it, whether it simulates
-    /// that or shows it as a ghost. Inside a grid the game's order stays, and so do the places of everything else in
-    /// the list.</summary>
+    /// <summary>Game thread (MyExplosion.ApplyVolumetricExplosion prefix), with explosion.nearestGridFirst on (off by
+    /// default: it changes the stock game's results): the grids an explosion found in its sphere, put in a fixed order,
+    /// nearest first. The game computes a block's damage along the first chain of blocks that reaches it, and it takes
+    /// the grids in the order its pruning tree returns them. That order differs between two nodes, and between two runs
+    /// on one. A grid that comes before the wall in front of it walks that wall from behind, in long chains that pass
+    /// more armor on the way, and the wall loses fewer blocks than when its own blocks come first: 44 against 73 for a
+    /// plate behind a wall of four layers, 8 m from a large warhead. With the nearest grid first every node computes a
+    /// grid before what stands behind it, whether it simulates that or shows it as a ghost. Inside a grid the game's
+    /// order stays, and so do the places of everything else in the list.</summary>
     internal static void BlastOrder(Vector3D center, List<MyEntity> entities)
     {
         if (!m_nearestGridFirst || entities == null)

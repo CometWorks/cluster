@@ -21,11 +21,13 @@ that node-2 got those explosions for its clients, and that the gun's grid on nod
 blast reaches the wall on node-1 through the explosion relay, with the same damage; "close" does it with 5 m between
 the faces. node-1 shows node-2's warhead as a ghost, inside the blast: that ghost must stay silent (an armed warhead
 that a blast can't remove answers it with its own explosion up to half a second later), so node-1 has one explosion at
-the wall, as at the reference, and neither node's game loop throws. "bare" does it at 8 m, and "shield" at 8 m with a
-plate of the warhead's node behind the wall: the ghost wall shields node-2's plate as the wall shields the plate on
-one node, and the plate changes nothing for the wall in front of it, so each wall loses the blocks of its "bare" twin.
-(The game computes a block's damage along the first chain of blocks that reaches it; a plate that came before the wall
-walked the wall from behind and cost it 29 of 73 blocks on one node, see explosion.nearestGridFirst.) After every shot
+the wall, as at the reference, and neither node's game loop throws. "bare" does it at 8 m. "shield" and "sorted" do it
+at 8 m with a plate of the warhead's node behind the wall: the ghost wall shields node-2's plate as the wall shields
+the plate on one node. For the wall itself the stock game has two answers there, since it gives a block the damage of
+the first chain of blocks that reaches it and takes the grids in its pruning tree's order: a plate taken before the
+wall walks the wall from behind and the wall loses fewer blocks (44 against 73 measured). "shield" runs with that
+order and accepts both answers for a wall whose node has the plate; "sorted" switches explosion.nearestGridFirst on,
+with which the plate changes nothing for the wall: both walls lose the blocks of the "bare" walls. After every shot
 node-2's ghost of the wall has to show the wall's blocks and integrities. "lock" fires a torpedo with a lock on the
 wall from 600 m and 150 m to the side, so only a homing torpedo hits: it homes on node-1, and node-2 gets its turns
 for its clients. "silent" has an armed warhead of each node 10 m apart, with explosion.relay off so node-2's survives:
@@ -61,6 +63,7 @@ KINDS = (
     "close",
     "bare",
     "shield",
+    "sorted",
     "lock",
     "silent",
 )
@@ -71,10 +74,13 @@ SETUP = {
     "close": ("warhead", 7.5, 0),
     "bare": ("warhead", 8, 0),
     "shield": ("warhead", 8, 0),
+    "sorted": ("warhead", 8, 0),
     "lock": ("torpedo", 600, 150),
 }
 # The kinds that detonate a warhead: no missile, no gun.
-BLASTS = ("warhead", "close", "bare", "shield")
+BLASTS = ("warhead", "close", "bare", "shield", "sorted")
+# The kinds with a plate behind the wall: "shield" with the game's order of the grids, "sorted" nearest first.
+PLATED = ("shield", "sorted")
 # Behind the wall and its battery, inside the blast of a warhead 8 m in front of the wall.
 WITNESS_Z = -13
 WALL_Z = 40000
@@ -92,6 +98,7 @@ CONFIG = {
     "explosion.relay": "true",
     "explosion.ghostShield": "true",
     "ghost.damageFeed": "true",
+    "explosion.nearestGridFirst": "false",
 }
 
 
@@ -144,7 +151,7 @@ def pair(bench, kind: str, index: int, gun_node: str, y: float, owners: dict) ->
     )["grid"]
     unit(bench, gun_node, gun, f"the {kind}")
     made = {"wall": wall, "gun": gun, "at": (x, y, WALL_Z)}
-    if kind == "shield":
+    if kind in PLATED:
         # A plate of the warhead's node behind the wall: the wall is between it and the blast.
         made["witness"] = node(
             bench,
@@ -268,9 +275,12 @@ def weapon(bench, kind: str, index: int, owners: dict) -> None:
     }
     if kind not in BLASTS:
         before["gun"] = state(bench, SHOOTER, shot["gun"])
-    if kind == "shield":
+    if kind in PLATED:
         before["plate"] = state(bench, TARGET, reference["witness"])
         before["plate across"] = state(bench, SHOOTER, shot["witness"])
+        # Whether node-1 shows node-2's plate as a ghost: only then it takes part in the blast on node-1.
+        ghost_plate = state(bench, TARGET, shot["witness"]).get("present", False)
+        bench.record(f"{kind}-plate-on-node-1", {"ghost": ghost_plate})
     walls = {"reference": reference, "across": shot}
     fired = {
         "reference": shoot(bench, TARGET, reference["gun"]),
@@ -280,7 +290,7 @@ def weapon(bench, kind: str, index: int, owners: dict) -> None:
     after = {name: state(bench, TARGET, made["wall"]) for name, made in walls.items()}
     if kind not in BLASTS:
         after["gun"] = state(bench, SHOOTER, shot["gun"])
-    if kind == "shield":
+    if kind in PLATED:
         after["plate"] = state(bench, TARGET, reference["witness"])
         after["plate across"] = state(bench, SHOOTER, shot["witness"])
     sender, receiver = missiles(bench, SHOOTER), missiles(bench, TARGET)
@@ -355,22 +365,22 @@ def weapon(bench, kind: str, index: int, owners: dict) -> None:
         difference
         or f"cells sent {fed['damageCellsSent']}, applied {shown['damageCellsApplied']}",
     )
-    if kind == "shield":
+    if kind in PLATED:
         plates = {
             name: lost(before[name], after[name]) for name in ("plate", "plate across")
         }
         bench.check(
-            "shield: on one node the wall shields the plate behind it (else the setup proves nothing)",
+            f"{kind}: on one node the wall shields the plate behind it (else the setup proves nothing)",
             len(plates["plate"]) < before["plate"]["count"],
             f"lost {len(plates['plate'])} of {before['plate']['count']} blocks",
         )
         bench.check(
-            "shield: node-2's plate behind the ghost wall lost the same blocks",
+            f"{kind}: node-2's plate behind the ghost wall lost the same blocks",
             plates["plate across"] == plates["plate"],
             f"one node {sorted(plates['plate'])}, behind the ghost {sorted(plates['plate across'])}",
         )
         bench.check(
-            "shield: and the same integrity within 2 % of the plate's",
+            f"{kind}: and the same integrity within 2 % of the plate's",
             abs(damage["plate across"] - damage["plate"])
             <= TOLERANCE * total(before["plate"]),
             f"one node {damage['plate']:.0f}, behind the ghost {damage['plate across']:.0f}",
@@ -382,6 +392,9 @@ def weapon(bench, kind: str, index: int, owners: dict) -> None:
             sent["turnsApplied"] >= 1,
             f"turns applied on node-2 {sent['turnsApplied']}",
         )
+        return
+    if kind == "shield":
+        either_order(bench, gone, {"reference": True, "across": ghost_plate})
         return
     bench.check(
         f"{kind}: both walls lost the same blocks",
@@ -396,10 +409,10 @@ def weapon(bench, kind: str, index: int, owners: dict) -> None:
     )
     if kind == "bare":
         weapon.bare = gone
-    if kind == "shield" and weapon.bare:
+    if kind == "sorted":
         bench.check(
-            "shield: the plate behind the wall changes nothing in front of it: each wall lost the blocks of the "
-            "wall without a plate",
+            "sorted: nearest grid first, the plate behind the wall changes nothing in front of it: each wall lost "
+            "the blocks of the wall without a plate",
             gone == weapon.bare,
             "; ".join(
                 f"{name}: {len(weapon.bare[name])} without the plate, {len(gone[name])} with it"
@@ -408,8 +421,39 @@ def weapon(bench, kind: str, index: int, owners: dict) -> None:
         )
 
 
-# What the walls of "bare" lost, for "shield" to compare with.
+# What the walls of "bare" lost, for "shield" and "sorted" to compare with.
 weapon.bare = None
+
+
+def either_order(bench, gone: dict, plate: dict) -> None:
+    """The walls of "shield", with the game's order of the grids. A wall whose node has no plate behind it loses what
+    the bare wall lost. With the plate there, real or ghost, the game has two answers: the bare wall's when it takes
+    the wall first, and fewer blocks behind the front layer when it takes the plate first (the plate's chains reach
+    the wall's blocks from behind, through more armor). Which one it is depends on the node's pruning tree.
+    """
+    front = {f"{x},{y},0" for x in range(-2, 3) for y in range(-2, 3)}
+    for name, lost_ in gone.items():
+        bare = weapon.bare[name]
+        label = f"shield: the {name} wall lost what the bare wall lost"
+        if plate[name]:
+            label += (
+                ", or its front layer and fewer blocks behind it: its node has the plate, and the game's result "
+                "depends on whether its pruning tree returns the plate or the wall first "
+                "(explosion.nearestGridFirst takes that out, see sorted)"
+            )
+        else:
+            label += ": its node does not have the plate"
+        detail = f"{len(bare)} without the plate, {len(lost_)} with it"
+        if len(lost_) < len(bare):
+            detail += ", the plate was taken first"
+        elif lost_ != bare:
+            detail += f", other blocks: {sorted(lost_ ^ bare)}"
+        bench.check(
+            label,
+            lost_ == bare
+            or (plate[name] and front <= lost_ and len(lost_) <= len(bare)),
+            detail,
+        )
 
 
 def silent(bench, index: int, owners: dict) -> None:
@@ -572,6 +616,11 @@ def run(bench) -> None:
     for index, kind in enumerate(run.kinds):
         if kind == "silent":
             silent(bench, index, owners)
+        elif kind == "sorted":
+            # The nodes read the switch once a second; the setup of the walls takes longer.
+            bench.cluster.handover_config({"explosion.nearestGridFirst": "true"})
+            weapon(bench, kind, index, owners)
+            bench.cluster.handover_config({"explosion.nearestGridFirst": "false"})
         else:
             weapon(bench, kind, index, owners)
     switched_off(bench, len(run.kinds), owners)
@@ -586,6 +635,10 @@ def main() -> int:
     results.mkdir(parents=True, exist_ok=True)
     run.regular_nodes = 2
     run.kinds = [kind for kind in arguments.kinds.split(",") if kind]
+    # The kinds with a plate compare their walls with the bare ones.
+    plated = [index for index, kind in enumerate(run.kinds) if kind in PLATED]
+    if plated and "bare" not in run.kinds[: plated[0]]:
+        run.kinds.insert(plated[0], "bare")
     outcome = bench_module.run_scenario(
         run,
         "P2-GHOST-MISSILES",

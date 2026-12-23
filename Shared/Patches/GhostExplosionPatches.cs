@@ -144,8 +144,9 @@ internal static class GhostExplosionHitWarheadPatch
 
 /// <summary>
 /// SE-2860: the damage a blast does to a grid depends on the order in which the game takes the grids in its sphere,
-/// and that order is the pruning tree's. It is put in a fixed order here (<see cref="GhostGrids.BlastOrder"/>), so
-/// the same blast does the same damage on every node, however the grids around it are spread over the nodes.
+/// and that order is the pruning tree's. With explosion.nearestGridFirst on, it is put in a fixed order here
+/// (<see cref="GhostGrids.BlastOrder"/>), so the same blast does the same damage on every node, however the grids
+/// around it are spread over the nodes. Off by default, as it changes the stock game's results.
 /// </summary>
 [HarmonyPatch(typeof(MyExplosion), nameof(MyExplosion.ApplyVolumetricExplosion))]
 internal static class ExplosionGridOrderPatch
