@@ -75,6 +75,18 @@ public static class MyPlayerCollectionPatch
     private static bool m_snapshotReady;
     private static volatile MySession m_readySession;
 
+    /// <summary>The session that has applied an identity list of the World Authority. It outlasts a World Authority
+    /// change: the identities stay.</summary>
+    private static volatile MySession m_identitiesSession;
+
+    /// <summary>
+    /// Game thread: this node has the cluster's identities. A body loaded before them is not linked to its owner
+    /// (<see cref="MyCharacterPatch.CharacterLoaded"/>), who then gets the respawn screen while the body sits in the ship.
+    /// </summary>
+    internal static bool IdentitiesKnown =>
+        ClusterRuntime.IsWorldAuthority
+        || m_identitiesSession != null && m_identitiesSession == MySession.Static;
+
     [ThreadStatic]
     private static bool m_applying;
 
@@ -1060,6 +1072,7 @@ public static class MyPlayerCollectionPatch
         {
             m_applying = previousApplying;
         }
+        m_identitiesSession = MySession.Static;
         if (removed)
         {
             GlobalStateChannel.RequestResync("banking");
