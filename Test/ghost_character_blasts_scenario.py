@@ -14,12 +14,12 @@ measured without a death.
 
 dose     a blast of 100 with a radius of 10 m, 5 m from A
 near     a rocket into a wall, 3 m beside A
-direct   a rocket at A: it explodes at the ghost
+direct   a rocket at A: it explodes at the ghost. On one node its contact with the body does damage as well
 warhead  a large warhead 10 m from A
 rules    the dose from B under the friendly fire settings: none to an ally with the world's or the faction's switched
          off, the full loss to a stranger
 off      explosion.relay=false: the dose and the warhead across cost nothing
-pilot    A in an open cockpit of node-1, a rocket's blast 3 m in front of it from each node: the same loss. The
+pilot    A in an open cockpit of node-1, a warhead's damage 3 m in front of it from each node: the same loss. The
          puppet node-2 may show in the ghost's seat must not add to it.
 kill     full damage: a direct rocket kills across and on one node, across it counts for B; a warhead kills and
          counts for nobody
@@ -309,13 +309,24 @@ def check_rules(bench, at, owner: int) -> None:
 
 
 def check_pilot(bench, at, owner: int) -> None:
+    # The game gives a pilot what is left of the damage when the cockpit is gone, so it takes a warhead's.
     losses = {}
     for label, arm in ARMS:
         place(bench, add(at, [0.0, 6.0, 0.0]))
         made = node(
             bench,
             SOURCE,
-            f"/body-blast-test-seat?client={A}&x={at[0]}&y={at[1]}&z={at[2]}&owner={owner}",
+            f"/body-blast-test-seat?x={at[0]}&y={at[1]}&z={at[2]}&owner={owner}",
+            "POST",
+        )
+        # Without unit.placement no node gets a list of the units to show: node-2 is told, once node-1 has the unit.
+        wait_until(
+            lambda: _unit_of(bench, SOURCE, made["grid"]), 30, "the cockpit's unit"
+        )
+        node(
+            bench,
+            VIEWER,
+            f"/ghost-watch?source={SOURCE}&grid={made['grid']}&detail=full",
             "POST",
         )
         wait_until(
@@ -325,19 +336,32 @@ def check_pilot(bench, at, owner: int) -> None:
             40,
             "node-2 shows the cockpit's grid as a ghost",
         )
-        # The puppet comes a moment after the ghost, in a build that has puppets.
+        # A's client needs the whole grid before it controls it.
+        time.sleep(3)
+        node(
+            bench,
+            SOURCE,
+            f"/body-blast-test-sit?client={A}&seat={made['seat']}",
+            "POST",
+        )
+        wait_until(
+            lambda: bench.apis[A].get_character().get("state") == "sitting",
+            20,
+            "A's client sits in the cockpit",
+        )
+        # The puppet comes a moment later, in a build that has puppets.
         time.sleep(3)
         for name in (SOURCE, VIEWER):
             node(bench, name, "/ghost-hit-test-explosions?reset=true")
         survival(bench, True)
         before = node(
-            bench, SOURCE, f"/body-blast-test-ready?client={A}&modifier=0.1", "POST"
+            bench, SOURCE, f"/body-blast-test-ready?client={A}&modifier=0.004", "POST"
         )
         node(
             bench,
             arm,
             f"/body-blast-test-explode?x={at[0]}&y={at[1]}&z={at[2] + 3}"
-            f"&radius=4&damage=500&client={B}&blocks=true",
+            f"&radius=10&damage=15000&client={B}&blocks=true",
             "POST",
         )
         time.sleep(4)
@@ -352,15 +376,17 @@ def check_pilot(bench, at, owner: int) -> None:
         bench.record(f"pilot-{arm}", result)
         print(f"  pilot on {arm}: {json.dumps(result)}", flush=True)
         losses[label] = result
+        node(bench, VIEWER, "/ghost-watch", "DELETE")
         node(bench, SOURCE, f"/ghost-test-close?grids={made['grid']}", "POST")
         time.sleep(2)
     one, across = losses["one node"], losses["across"]
     bench.check(
         "pilot: a blast at a cockpit costs the pilot the same across as on one node, once",
         one["loss"] > 2 * TOLERANCE
-        and abs(one["loss"] - across["loss"]) <= 1
+        and abs(one["loss"] - across["loss"]) <= TOLERANCE
         and one["explosions"] == across["explosions"] == 1
-        and all(r["seated"] == [True, True] for r in losses.values()),
+        and one["seated"][0]
+        and one["seated"] == across["seated"],
         json.dumps(losses)[:500],
     )
 

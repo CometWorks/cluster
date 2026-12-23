@@ -124,25 +124,44 @@ internal static class BodyBlastTestRoutes
                 );
             }
         );
-        // POST /body-blast-test-seat?client=&x=&y=&z=&owner= -> {grid, seat}: an open cockpit on an armor block, facing
-        // world +Z, with the body of the client in it.
+        // POST /body-blast-test-sit?client=&seat= -> {seated}: the client's body takes the seat. The client must have the
+        // grid by then: its HUD throws on a controlled grid that isn't complete, which ends the game.
+        TestRoutes.Add(
+            "POST",
+            "/body-blast-test-sit",
+            context =>
+            {
+                ulong client = (ulong)TestRoutes.Long(context, "client");
+                long seat = TestRoutes.Long(context, "seat");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        MyCharacter body = Body(client);
+                        var cockpit = MyEntities.GetEntityById(seat) as MyCockpit;
+                        if (body == null || cockpit == null)
+                            throw new KeyNotFoundException("No body or no seat");
+                        cockpit.AttachPilot(body, 0);
+                        return new { seated = cockpit.Pilot == body };
+                    })
+                );
+            }
+        );
+        // POST /body-blast-test-seat?x=&y=&z=&owner= -> {grid, seat}: an open cockpit on an armor block, facing
+        // world +Z.
         TestRoutes.Add(
             "POST",
             "/body-blast-test-seat",
             context =>
             {
-                ulong client = (ulong)TestRoutes.Long(context, "client");
                 long owner = TestRoutes.Long(context, "owner");
                 Vector3D at = new(
                     TestRoutes.Double(context, "x"),
                     TestRoutes.Double(context, "y"),
                     TestRoutes.Double(context, "z")
                 );
-                TestRoutes.Json(
-                    context,
-                    200,
-                    TestRoutes.OnGameThread(() => Seat(client, at, owner))
-                );
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Seat(at, owner)));
             }
         );
         // POST /body-blast-test-aim?grid=&x=&y= -> {muzzle}: moves the grid sideways until its gun's muzzle is at x, y,
@@ -207,9 +226,8 @@ internal static class BodyBlastTestRoutes
 
     private static double[] Raw(Vector3D v) => new[] { v.X, v.Y, v.Z };
 
-    private static object Seat(ulong client, Vector3D at, long owner)
+    private static object Seat(Vector3D at, long owner)
     {
-        MyCharacter body = Body(client) ?? throw new KeyNotFoundException("No body of " + client);
         var builder = MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_CubeGrid>();
         builder.GridSizeEnum = MyCubeSize.Large;
         builder.IsStatic = true;
@@ -236,14 +254,7 @@ internal static class BodyBlastTestRoutes
         MyCubeGrid grid =
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false) as MyCubeGrid
             ?? throw new InvalidOperationException("Could not spawn the seat");
-        MyCockpit cockpit = grid.GetFatBlocks<MyCockpit>().First();
-        cockpit.AttachPilot(body, 0);
-        return new
-        {
-            grid = grid.EntityId,
-            seat = cockpit.EntityId,
-            seated = cockpit.Pilot == body,
-        };
+        return new { grid = grid.EntityId, seat = grid.GetFatBlocks<MyCockpit>().First().EntityId };
     }
 
     private static object Aim(long gridId, double x, double y)
