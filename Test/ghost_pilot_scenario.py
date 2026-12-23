@@ -409,6 +409,8 @@ def shot(rig: Rig, block: int, viewer: str) -> None:
     node(bench, N2, "/ghost-characters?reset=true")
     owner = _character_rows(bench)[B].get("Identity") or 0
     before = rig.row(N1, block)
+    # On one node A's body from the death before still lies there; across nodes it is missing.
+    lying = {figure["entityId"] for figure in rig.on_foot()}
     guns = {
         target: node(
             bench,
@@ -445,7 +447,7 @@ def shot(rig: Rig, block: int, viewer: str) -> None:
         "health": (rig.api_a.get_character() or {}).get("health"),
         "puppetDamageCalls": node(bench, N2, "/ghost-characters")["damage"],
         "node-2": [s["pilot"] for s in rig.seats(N2).get("seats") or [] if s["puppet"]],
-        "onFoot": len(rig.on_foot()),
+        "onFoot": len([f for f in rig.on_foot() if f["entityId"] not in lying]),
     }
     rig.timings[f"{rig.arm}-shot"] = result
     print(f"  {rig.arm} shot at the pilot: {json.dumps(result)}", flush=True)
