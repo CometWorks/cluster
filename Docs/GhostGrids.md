@@ -859,7 +859,7 @@ The cluster services see units (SE-2941):
   | Request | At a ghost before |
   |---|---|
   | contract post by a mod or plugin (`AddContract`), the four kinds a player posts | the reward was lost |
-  | contract finish | an acquisition contract's goods went into the ghost |
+  | contract finish | nothing in the test: the ghost's conveyors found no way for the goods. Refused all the same, the goods would end with the ghost |
   | deleting an offer, accepting one | in the second before the ghost drops its offers: a refund for a contract the owner still offers; an acceptance |
   | store offer, store order | the listing fee was lost |
   | taking a listing back | it stayed at the owner |
