@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Sandbox;
@@ -142,7 +143,11 @@ internal static partial class ContractLedger
         long Granted = 0,
         // SE-2499: a settlement's own operation and the asking node's Registry epoch, for the World Authority's replay.
         Guid Operation = default,
-        long Epoch = 0
+        long Epoch = 0,
+        // On "Confirm": the blocking store payment that took the deposit. Left out when empty, so a request sent again
+        // after an update keeps its payload.
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid Deposit =
+            default
     );
 
     private sealed record Result(bool Success, string Reason = null);
@@ -744,6 +749,13 @@ internal static partial class ContractLedger
                 "Invalid contract ledger request " + request.Kind
             ),
         };
+        if (request.Kind == "Confirm" && result.Success)
+        {
+            bool settled;
+            lock (Sync)
+                settled = SettledIds.Contains(request.ContractId);
+            StorePaymentOrphans.Keep(request.Deposit, settled);
+        }
         Console.WriteLine(
             "[ClusterPlugin] contract_ledger kind="
                 + request.Kind

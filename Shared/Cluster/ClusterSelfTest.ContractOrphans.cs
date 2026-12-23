@@ -156,10 +156,20 @@ internal static partial class ClusterSelfTest
             Legs(async with { CreditRefused = true }) == "refund:Change:11:100",
             "async, credit refused: the refund"
         );
-        var blocking = async with { Async = false, Payee = 0, Credit = 0 };
+        // The plan of a blocking reserve names the payer until the credit leg names the payee.
+        var blocking = async with
+        {
+            Async = false,
+            Payee = 11,
+            Credit = 0,
+        };
         Check(
             Legs(blocking) == "refund:Change:11:100",
             "blocking, reserved without a credit: the payer gets the money back"
+        );
+        Check(
+            Legs(blocking with { Payee = 0 }) == "",
+            "blocking, kept by a build that never reported its end: no refund"
         );
         Check(
             Legs(blocking with { Payee = 22, Credit = 100, CreditRefused = true })

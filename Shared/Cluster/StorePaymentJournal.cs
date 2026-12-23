@@ -106,9 +106,16 @@ internal static class StorePaymentJournal
     private static StorePaymentPlan PlanOf(Entry entry, string leg) =>
         new(entry.ReserveId, leg, entry.Async, entry.Payee, entry.Credit);
 
+    /// <summary>
+    /// A blocking reserve. Until the credit leg names the payee, its plan names the payer: that tells the World Authority
+    /// that this node ends every payment, also one without a payee (<see cref="StorePaymentOrphans.Completion"/>).
+    /// </summary>
+    private static Entry ReserveOf(Guid reserveId, Guid refundId, long payer, long amount) =>
+        new("reserve", reserveId, refundId, payer, amount, Payee: payer, Planned: true);
+
     /// <summary>The blocking reserve of a new store payment, sent with its plan (SE-2499).</summary>
-    internal static bool SendReserve(Guid reserveId, Func<bool> send) =>
-        Planned(new Entry("reserve", reserveId, Guid.Empty, 0, 0, Planned: true), "reserve", send);
+    internal static bool SendReserve(Guid reserveId, long payer, Func<bool> send) =>
+        Planned(ReserveOf(reserveId, Guid.Empty, payer, 0), "reserve", send);
 
     /// <summary><paramref name="Reserved"/>: the reserve leg is known to have applied, so only the refund is left.</summary>
     private sealed record Work(
@@ -136,7 +143,7 @@ internal static class StorePaymentJournal
     }
 
     internal static void Reserve(Guid reserveId, Guid refundId, long payer, long amount) =>
-        Append(new Entry("reserve", reserveId, refundId, payer, amount, Planned: true));
+        Append(ReserveOf(reserveId, refundId, payer, amount));
 
     internal static void Close(Guid reserveId, Guid contractOperation = default) =>
         Append(
@@ -181,7 +188,7 @@ internal static class StorePaymentJournal
         Enqueue(
             new Work(
                 change,
-                new Entry("reserve", reserveId, refundId, payer, amount, Planned: true),
+                ReserveOf(reserveId, refundId, payer, amount),
                 null,
                 reserved,
                 "settled"
@@ -215,13 +222,7 @@ internal static class StorePaymentJournal
         );
         Append(commit);
         Enqueue(
-            new Work(
-                change,
-                new Entry("reserve", reserveId, refundId, payer, amount, Planned: true),
-                commit,
-                true,
-                "settled"
-            )
+            new Work(change, ReserveOf(reserveId, refundId, payer, amount), commit, true, "settled")
         );
     }
 
@@ -525,7 +526,10 @@ internal static class StorePaymentJournal
         m_reconciled = true;
         if (!File.Exists(m_path))
         {
-            ContractLedger.RecoverPlayerAccepts(Path.GetDirectoryName(m_path), Array.Empty<Guid>());
+            ContractLedger.RecoverPlayerAccepts(
+                Path.GetDirectoryName(m_path),
+                new Dictionary<Guid, Guid>()
+            );
             StorePaymentOrphans.ReportReconcile(Array.Empty<Guid>()); // SE-2499: nothing here
             return;
         }
@@ -631,16 +635,19 @@ internal static class StorePaymentJournal
                     .ToList();
     }
 
-    private static HashSet<Guid> ContractOperations(IEnumerable<Entry> entries) =>
+    private static Dictionary<Guid, Guid> ContractOperations(IEnumerable<Entry> entries) =>
         entries
             .Where(entry => entry.ContractOperation != Guid.Empty)
-            .Select(entry => entry.ContractOperation)
-            .ToHashSet();
+            .GroupBy(entry => entry.ContractOperation)
+            .ToDictionary(
+                group => group.Key,
+                group => group.FirstOrDefault(entry => entry.Op == "closed")?.ReserveId ?? default
+            );
 
-    /// <summary>The contract grants whose payment decision is in the journal. Reads the file, so callers run it off
-    /// the game thread.</summary>
-    internal static HashSet<Guid> ContractOperations() =>
-        m_ready ? ContractOperations(ReadEntries()) : new HashSet<Guid>();
+    /// <summary>The contract grants whose payment decision is in the journal, with the blocking reserve that paid the
+    /// deposit, if one did. Reads the file, so callers run it off the game thread.</summary>
+    internal static Dictionary<Guid, Guid> ContractOperations() =>
+        m_ready ? ContractOperations(ReadEntries()) : new Dictionary<Guid, Guid>();
 
     // SE-2193: on the WA outbox, so a payment settles in order with the node's other queued WA commands.
     private static void Enqueue(Work work) => WaOutbox.Enqueue("store-payment", () => Run(work));

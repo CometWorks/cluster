@@ -31,6 +31,7 @@ internal static partial class ContractLedger
         public readonly Guid Operation = Guid.NewGuid();
         public bool AllowGrant;
         public bool Committed;
+        public Guid Deposit;
     }
 
     // Local game-thread state. The authority reserves an offer without activating it.
@@ -54,19 +55,15 @@ internal static partial class ContractLedger
 
     // Called once by the payment journal's startup worker. Publish the directory only
     // after taking its inventory so recovery cannot cancel a new player's reservation.
-    internal static void RecoverPlayerAccepts(string data, IEnumerable<Guid> commitOperations)
+    internal static void RecoverPlayerAccepts(string data, Dictionary<Guid, Guid> commits)
     {
         string folder = Path.Combine(data, "contract-accepts");
         try
         {
             Directory.CreateDirectory(folder);
             string[] files = ContractAcceptIntentFile.Pending(folder);
-            if (files.Length != 0)
-            {
-                var commits = new HashSet<Guid>(commitOperations);
-                foreach (string path in files)
-                    _ = Task.Run(() => RecoverIntent(path, commits));
-            }
+            foreach (string path in files)
+                _ = Task.Run(() => RecoverIntent(path, commits));
             m_intents = folder;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -77,7 +74,7 @@ internal static partial class ContractLedger
 
     // Decides an intent from the durable payment journal: a recorded grant is confirmed, anything else released.
     // A failure other than an unreadable intent tries again a minute later, so it does not wait for a restart.
-    private static async Task RecoverIntent(string path, HashSet<Guid> committed)
+    private static async Task RecoverIntent(string path, Dictionary<Guid, Guid> committed)
     {
         while (true)
         {
@@ -92,9 +89,11 @@ internal static partial class ContractLedger
                 var intent =
                     JsonSerializer.Deserialize<Intent>(File.ReadAllText(path))
                     ?? throw new InvalidDataException("Empty contract acceptance intent");
+                Guid deposit = default;
                 bool confirm =
                     !ContractAcceptIntentFile.IsReleasing(path)
-                    && committed.Contains(intent.Offer.AcceptanceOperation);
+                    && committed.TryGetValue(intent.Offer.AcceptanceOperation, out deposit);
+                intent = intent with { Offer = intent.Offer with { Deposit = deposit } };
                 await ResolveIntent(intent, path, confirm);
                 return;
             }
@@ -120,6 +119,14 @@ internal static partial class ContractLedger
     {
         if (PlayerAccepts.TryGetValue(contract, out var pending) && pending.Operation == operation)
             pending.Committed = true;
+    }
+
+    /// <summary>The blocking payment behind a deposit: the confirmation of the acceptance ends it.</summary>
+    internal static void DepositPaid(Guid operation, Guid reserve)
+    {
+        foreach (PlayerAccept pending in PlayerAccepts.Values)
+            if (pending.Operation == operation)
+                pending.Deposit = reserve;
     }
 
     private static async Task<Result> AwaitReservation(Intent intent)
@@ -335,6 +342,7 @@ internal static partial class ContractLedger
             {
                 pending.AllowGrant = false;
                 bool confirm = pending.Committed;
+                intent = intent with { Offer = intent.Offer with { Deposit = pending.Deposit } };
                 _ = Task.Run(async () =>
                 {
                     try
