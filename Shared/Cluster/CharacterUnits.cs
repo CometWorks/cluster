@@ -974,6 +974,7 @@ internal static class CharacterUnits
         MyEntity created =
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false)
             ?? throw new InvalidOperationException("the character was not created");
+        JetpackResyncService.Remember(created, builder);
         // SE-3032: now, before a client here gets the body.
         if (created is MyCharacter body)
             CarriedBody.TakeIds(body, xml);
