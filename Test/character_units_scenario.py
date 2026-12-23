@@ -1050,7 +1050,8 @@ def hop_away(run: Run, node: str, ship: list) -> dict:
     source = node_of(bench)
     bench.cluster.restart_node(node)
     wait_until(
-        lambda: _try(bench.cluster.node, node, "/character-units") is not None,
+        # A node that is down answers {"error": ...}.
+        lambda: "bodies" in (_try(bench.cluster.node, node, "/character-units") or {}),
         300,
         f"{node} answers again",
     )
