@@ -2018,6 +2018,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `control.ignoreLateRespawn` | true | a respawn request of a player who already controls its living body is ignored, and the unit that body stands on is no remote use (SE-3034); false: vanilla assigns the body again |
+| `control.resumeResendSeconds` | 10 | a client back after a link loss gets the grids and other replicables again that were pending then, once none of them arrived for this long ([MultiRegion.md](MultiRegion.md#link-loss)); 0: never |
 | `control.pullInLayer` | true | a pulled grid goes to the client in its first update layer (SE-3034); false: without a layer, as before |
 | `control.takeWaitSeconds` | 3 | a client's remote control take that the block can't grant yet waits this long for it (SE-3034); 0: refused at once, as the game does |
 | `ghost.feedErrorCm` | 20 | a record goes out once the viewer's prediction is this far off |
