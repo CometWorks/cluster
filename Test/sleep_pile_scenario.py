@@ -30,12 +30,14 @@ from keep_asleep_scenario import NODE, node, station
 WATCH_SECONDS = 60
 
 
-def watch(bench, grids: list[int], start: float) -> dict:
-    """The number of awake grids over time, and when the last one fell asleep for good."""
+def watch(bench, grids: list[int]) -> dict:
+    """The number of awake grids over time from now on, the start of the load, and when the last one fell asleep for
+    good."""
     counts = []
+    start = time.monotonic()
     while (at := time.monotonic() - start) < WATCH_SECONDS:
-        counts.append((round(at, 1), bodies(bench, grids)["awake"]))
-        time.sleep(0.25 if at < 10 else 2)
+        counts.append((round(at, 2), bodies(bench, grids)["awake"]))
+        time.sleep(0.02 if at < 10 else 2)
     last = max((i for i, (_, awake) in enumerate(counts) if awake), default=-1)
     return {
         "first": counts[0],
@@ -48,8 +50,8 @@ def watch(bench, grids: list[int], start: float) -> dict:
     }
 
 
-def load(bench, units: list[int]) -> float:
-    """Loads the units at once; returns the time node-1 simulated the last one."""
+def load(bench, units: list[int]) -> None:
+    """Loads the units at once."""
     with ThreadPoolExecutor(len(units)) as pool:
         list(
             pool.map(
@@ -66,7 +68,6 @@ def load(bench, units: list[int]) -> float:
         120,
         "node-1 simulates the units again",
     )
-    return time.monotonic()
 
 
 def own(bench, unit: int) -> None:
@@ -81,9 +82,12 @@ def part(bench, name: str, others: list[int], units: list[int], at: tuple) -> di
     ship = block(bench, *at)
     push(bench, ship)
     node(bench, "/sleep-stats", "POST")
-    start = load(bench, units)
+    with ThreadPoolExecutor(1) as pool:
+        watching = pool.submit(watch, bench, others + units)
+        load(bench, units)
+        watched = watching.result()
     result = {
-        "watch": watch(bench, others + units, start),
+        "watch": watched,
         "speed": bodies(bench, [ship])["speeds"][0],
         "times": node(bench, "/sleep-stats", "POST"),
     }
