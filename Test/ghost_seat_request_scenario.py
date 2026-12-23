@@ -1,6 +1,6 @@
 """SE-3032: a player who presses use at a seat of another node's ship.
 
-    python Test/ghost_seat_request_scenario.py [--expect-old]   (Test/'s virtualenv, host.env done)
+    python Test/ghost_seat_request_scenario.py [--expect-old] [--only PART,PART of the cases' names]   (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2 in space, one stock client. node-1 simulates ships with an open cockpit, a passenger seat and a cryo
 chamber. The client's body starts on node-2, which shows it a ghost of the ship.
@@ -297,6 +297,9 @@ def hop_on(rig: Rig, subtype: str, approach: bool, label: str) -> None:
         at = round(time.monotonic() - reached, 2)
         presses.append({"at": at, **rig.press(seat, turn)})
         turn += 0 if presses[-1]["used"] else 1
+        if turn % 4 == 3 and not presses[-1]["used"]:
+            # A step of the approach is lost while the body changes nodes.
+            rig.place(seat, 0)
         if hopped is None and rig.row().get("Node") == N1:
             hopped = time.monotonic()
         time.sleep(0.25)
@@ -460,8 +463,11 @@ def run(bench) -> None:
             (SEATS[2], "cryo chamber at once"),
         )
     ]
+    wanted = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
     try:
         for label, case in cases:
+            if not any(part in label for part in wanted.split(",")):
+                continue
             try:
                 case()
             except Exception as exception:  # noqa: BLE001 - the other cases stand alone

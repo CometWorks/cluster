@@ -844,8 +844,10 @@ The cluster services see units (SE-2941):
   picture of the ship and control nothing, and a seated body is not sent to another node. The player is told to try
   again in a moment. On foot the body hops to the ship's node by itself (`character.hopAtMeters`), where the seat
   works. A body within 3 m of a grid of its own node doesn't hop: a player beside their own ship, parked at another
-  node's station, can use the station's seats once the two are on one node ("Units at rest"). A unit that is granted
-  but still simulated here takes players as before: they go with it.
+  node's station, can use the station's seats once the two are on one node ("Units at rest"), 3 s later in the test.
+  Two cases take longer: a station an administrator pinned to its node never gets the ship, so the seat stays
+  refused, and a ship held for a respawn or a remote use comes only when the hold ends (up to 90 s after a respawn).
+  A unit that is granted but still simulated here takes players as before: they go with it.
   `Test/ghost_seat_request_scenario.py` (P2-GHOST-SEAT-REQUEST) presses use in all these cases.
 
   A character outside a seat and a loose entity exist on one node only. A ghost or shadow is built from grids with
