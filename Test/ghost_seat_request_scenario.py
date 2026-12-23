@@ -399,6 +399,13 @@ def parked(rig: Rig, pinned: bool) -> None:
             together = round(time.monotonic() - start, 2)
         time.sleep(0.25)
     seated = round(time.monotonic() - start, 2) if rig.state() == "sitting" else None
+    # The client sits as soon as the node has seated it; the gateway's row names that node up to a second later.
+    while (
+        seated is not None
+        and rig.row().get("Node") != rig.owner(station["unit"])
+        and time.monotonic() - start < PARKED_SECONDS
+    ):
+        time.sleep(0.25)
     home = rig.row().get("Node") or N1
     real = rig.seat(home, station, SEATS[0])
     window = {
