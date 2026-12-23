@@ -316,7 +316,9 @@ def check(bench, compact=False):
         bench.check(f"B1: no replay ran for the instance that stayed on {REPLICA}",
                     len(replay_lines(bench, REPLICA, storage)) == len(lines) and range_hash(bench, REPLICA, query_1) == cut_hash)
         track(bench, REPLICA, center, TRACK_RADIUS, "31-track-replica-3")  # the cell again, so the generator owns the seed
-        time.sleep(5)
+        # The generator visits a tracker once in 60 updates: 15 s on an empty node, whose main loop runs at 4 Hz.
+        # Released before that, the cell never came back and nothing closes the asteroid.
+        time.sleep(20)
         reverted = node(bench, REPLICA, f"/voxel-test-revert-settings?entity={entity}", "POST")
         bench.record("32-revert-settings", reverted)
         require(bench, f"B1: Save reverted on {REPLICA}'s asteroid", reverted.get("save") is False, json.dumps(reverted))
