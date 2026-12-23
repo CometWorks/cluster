@@ -1520,6 +1520,14 @@ internal static partial class GhostGrids
     private static bool Live(long unit) =>
         MyEntities.GetEntityById(unit) is MyCubeGrid grid && !grid.MarkedForClose && !IsGhost(grid);
 
+    /// <summary>Game thread: this node owns the unit, but its grids are still to be built here: the save is being read,
+    /// the unit waits for voxel edits or for its turn in <see cref="Builds"/>.</summary>
+    internal static bool AwaitsGrids(long unit)
+    {
+        (string role, long epoch) = UnitService.StateOf(unit);
+        return role == UnitNodeState.Sim && !Live(unit) && !HeldAt(unit, epoch);
+    }
+
     /// <summary>Game thread: resume from the newest of the stopped copy, the shadow and the Registry's auto-save.</summary>
     private static void Resume(long unit, long epoch)
     {
