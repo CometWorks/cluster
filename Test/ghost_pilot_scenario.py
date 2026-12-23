@@ -449,6 +449,7 @@ def shot(rig: Rig, block: int, viewer: str) -> None:
     rig.timings[f"{rig.arm}-shot"] = result
     print(f"  {rig.arm} shot at the pilot: {json.dumps(result)}", flush=True)
     bench.record(f"{rig.arm}-shot", result)
+    node(bench, N1, f"/pilot-test-repair?block={block}", "POST")
     rig.check(
         "guns at the pilot and its seat: the pilot sits exactly as long as the seat works, and lives",
         bursts[-1]["at"] == "seat"

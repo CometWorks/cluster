@@ -65,6 +65,25 @@ internal static class PilotTestRoutes
                 );
             }
         );
+        // POST /pilot-test-repair?block=: the seat is whole again.
+        TestRoutes.Add(
+            "POST",
+            "/pilot-test-repair",
+            context =>
+            {
+                long block = TestRoutes.Long(context, "block");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        MyCockpit seat = Cockpit(block);
+                        seat.SlimBlock.IncreaseMountLevelToDesiredRatio(1, seat.OwnerId);
+                        return Seats(seat.CubeGrid.EntityId);
+                    })
+                );
+            }
+        );
         // POST /pilot-test-crowd?x=&y=&z=&count=: a platform with that many passenger seats, an NPC in each.
         TestRoutes.Add(
             "POST",

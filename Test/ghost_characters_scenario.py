@@ -309,6 +309,47 @@ def land(bench, api_a, at, name: str = SOURCE) -> dict:
     return row or {}
 
 
+class OwnView:
+    """What A's own client has of A: while the block runs, ten times a second, the characters the client lists near
+    itself and the ghosts of A on both nodes. None of the former may be one of the latter.
+    """
+
+    def __init__(self, bench, api_a, character: int):
+        self.bench, self.api, self.character = bench, api_a, character
+        self.ghosts: set[int] = set()
+        self.listed: set[int] = set()
+        self.samples = 0
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+
+    def look(self) -> None:
+        for name in (SOURCE, VIEWER):
+            rows = (
+                _try(lambda: node(self.bench, name, "/ghost-characters")) or {}
+            ).get("ghosts") or []
+            self.ghosts |= {
+                row["entity"] for row in rows if row["character"] == self.character
+            }
+        at = self.api.get_character()["position"]
+        rows = self.api.get_entities(*at, 1000).get("entities") or []
+        self.listed |= {
+            row["entityId"] for row in rows if "Character" in str(row.get("type"))
+        }
+        self.samples += 1
+
+    def watch(self) -> None:
+        while not self.stop.wait(0.1):
+            _try(self.look)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stop.set()
+        self.thread.join(timeout=20)
+
+
 def outpost_stage(bench, api_a) -> None:
     """Stage 0: a unit of node-2 with no player near gets a ghost of A."""
     here = api_a.get_character()
@@ -353,27 +394,32 @@ def seat_stage(bench, api_a, site) -> None:
         lambda: _unit_of(bench, SOURCE, seat["grid"]), 30, "the seat's unit"
     )
     bench.cluster.post(f"/registry/units/pin?unit={unit}&node={SOURCE}")
-    sit = f"/ghost-character-test-sit?block={seat['block']}&client="
-    node(bench, SOURCE, f"{sit}{A}", "POST")
+    sit = f"/ghost-character-test-sit?block={seat['block']}"
+    node(bench, SOURCE, f"{sit}&client={A}", "POST")
     sits = _poll(lambda: api_a.get_character().get("state") == "sitting", 15)
     bench.check("A's client sits in the seat", bool(sits), str(sits))
     gone = _poll(lambda: not status(bench)["ghosts"], 10, interval=0.2)
-    seats = status(bench).get("seats") or []
+    # The world also has a player who left the game in a seat.
+    seats = lambda: [  # noqa: E731
+        (row["Grid"], row["Block"])
+        for row in status(bench).get("seats") or []
+        if row["Character"] == character
+    ]
+    taken = seats()
     bench.record("seated", {"seat": seat, "status": status(bench)})
     bench.check(
         "A sits: the ghost closes and node-2 knows the seat",
         bool(gone)
         and closed(bench)[-1:] == ["Seated"]
-        and [(row["Character"], row["Grid"], row["Block"]) for row in seats]
-        == [(character, seat["grid"], seat["block"])],
-        json.dumps({"closed": closed(bench), "seats": seats}),
+        and taken == [(seat["grid"], seat["block"])],
+        json.dumps({"closed": closed(bench), "seats": taken}),
     )
-    node(bench, SOURCE, f"{sit}0", "POST")
+    node(bench, SOURCE, sit, "POST")
     back = _poll(lambda: ghost(bench), 20, interval=0.2)
     bench.check(
         "A leaves the seat: the ghost is back and the seat is forgotten",
-        bool(back) and not status(bench).get("seats"),
-        json.dumps({"ghost": bool(back), "seats": status(bench).get("seats")}),
+        bool(back) and not seats(),
+        json.dumps({"ghost": bool(back), "seats": seats()}),
     )
 
 
@@ -460,10 +506,51 @@ def crowd_stage(bench, site, each: int = 15) -> None:
             node(
                 bench, shows, f"/ghost-character-watch?character={character}", "DELETE"
             )
+    # Players joining and leaving: bodies that go while their ghosts are being built, or right after.
+    status(bench, reset=True)
+    passing: set[int] = set()
+    at = spots[SOURCE]
+    for stay in (0.0, 0.2, 0.5, 1.0, 2.0):
+        ids = node(
+            bench,
+            SOURCE,
+            f"/ghost-character-test-crowd?x={at[0]}&y={at[1]}&z={at[2]}&count={each}",
+            "POST",
+        )["characters"]
+        passing |= set(ids)
+        for character in ids:
+            node(
+                bench,
+                VIEWER,
+                f"/ghost-character-watch?source={SOURCE}&character={character}",
+                "POST",
+            )
+        time.sleep(stay)
+        gone_ids = ",".join(map(str, ids))
+        node(bench, SOURCE, f"/ghost-character-test-crowd?ids={gone_ids}", "DELETE")
+    left = lambda: [  # noqa: E731
+        row["character"]
+        for row in status(bench)["ghosts"]
+        if row["character"] in passing
+    ]
+    time.sleep(3)
+    empty = _poll(lambda: not left(), 15, interval=0.5)
+    after = status(bench)
+    for character in passing:
+        node(bench, VIEWER, f"/ghost-character-watch?character={character}", "DELETE")
+    bench.check(
+        f"five times {each} bodies come and go at once: no ghost of them is left, A's is",
+        bool(empty) and after["built"] > 0 and bool(ghost(bench)),
+        json.dumps(
+            {"built": after["built"], "closed": after["closed"], "left": left()}
+        ),
+    )
 
 
-def node_loss_stage(bench, site) -> None:
-    """Node-1 is killed while node-2 shows its characters: the ghosts close, and node-1 feeds again once it is back."""
+def node_loss_stage(bench, site, home, own_b: int) -> None:
+    """Node-1 is killed while node-2 shows its characters: the ghosts close, and node-1 feeds again once it is back.
+    Node-1 also shows node-2's player B: after the restart it does so again, by the Registry's list.
+    """
 
     def crowd() -> list[int]:
         at = site.at(-15, -30, 1.0)
@@ -485,6 +572,11 @@ def node_loss_stage(bench, site) -> None:
     def shown(ids: list[int]) -> int:
         return sum(row["character"] in ids for row in status(bench)["ghosts"])
 
+    def of_b() -> dict | None:
+        rows = node(bench, SOURCE, "/ghost-characters")["ghosts"]
+        return next((row for row in rows if row["character"] == own_b), None)
+
+    b_before = _try(of_b)
     first = crowd()
     up = _poll(lambda: shown(first) == 5, 20, interval=0.2)
     restarted = threading.Thread(target=restart, args=(bench, SOURCE), daemon=True)
@@ -500,6 +592,20 @@ def node_loss_stage(bench, site) -> None:
         "node-1 is killed: its ghosts close on node-2; restarted, it feeds new ones",
         bool(up) and bool(gone) and bool(again),
         f"closed {took:.1f} s after the restart call; {json.dumps(closed(bench)[-3:])}; again {bool(again)}",
+    )
+    post = add(home, [60.0, 10.0, 0.0])
+    node(
+        bench,
+        SOURCE,
+        f"/trash-test-spawn?x={post[0]}&y={post[1]}&z={post[2]}&static=true",
+        "POST",
+    )
+    b_after = _poll(of_b, 45, interval=0.5)
+    watch = node(bench, SOURCE, "/ghost-characters")["watched"].get(str(own_b)) or {}
+    bench.check(
+        "the showing node is restarted: node-1 has a new ghost of node-2's player, listed by the Registry",
+        bool(b_before) and bool(b_after) and watch.get("manual") is False,
+        json.dumps({"before": bool(b_before), "after": bool(b_after), "watch": watch}),
     )
 
 
@@ -946,6 +1052,8 @@ def run(bench) -> None:
     # ---- 7. hop: A's body moves to node-2 and back
     old = ghost(bench)
     deck = add(home, [3.0, 2.5, 0.0])
+    own_view = OwnView(bench, api_a, character)
+    own_view.__enter__()
     bench.cluster.handover_config(HOP_ON)
     fly_to(bench, api_a, deck)
     started = time.monotonic()
@@ -1048,6 +1156,23 @@ def run(bench) -> None:
         f"hop {hop_after:.1f} s; ghost {fresh and fresh['entity']} (was {old and old['entity']})",
     )
 
+    time.sleep(5)
+    own_view.__exit__()
+    bench.check(
+        "over both hops A's own client never lists a ghost of A",
+        character in own_view.listed
+        and len(own_view.ghosts) >= 2
+        and own_view.samples > 100
+        and not own_view.ghosts & own_view.listed,
+        json.dumps(
+            {
+                "samples": own_view.samples,
+                "ghostsOfA": sorted(own_view.ghosts),
+                "listed": sorted(own_view.listed),
+            }
+        ),
+    )
+
     # ---- 8. death
     api_b.character_look_at(*add(floor, [0.0, 2.0, 0.0]))
     bench.screenshot(B, "death-0-before")
@@ -1079,7 +1204,7 @@ def run(bench) -> None:
     )
 
     # ---- 9. node loss
-    node_loss_stage(bench, site)
+    node_loss_stage(bench, site, home, own_b)
 
     # ---- the ghost was never taken for a body
     strays = [

@@ -89,6 +89,13 @@ public static class ClusterConfig
         // such client has it, at most pilotAttachMs.
         ["ghostCharacter.pilots"] = "true",
         ["ghostCharacter.pilotAttachMs"] = "1500",
+        // SE-3032: damage to a ghost character goes to the node that simulates the body (GhostCharacters.Hits.cs).
+        // hitRelay=false: a ghost takes no damage and none is sent or applied. The simulating node refuses a hit whose
+        // victim was shown further than hitToleranceCm from where it was (0: no check), and more than maxHitsPerSecond
+        // hits from one node or on one character (0: no cap).
+        ["ghostCharacter.hitRelay"] = "true",
+        ["ghostCharacter.hitToleranceCm"] = "100",
+        ["ghostCharacter.maxHitsPerSecond"] = "1000",
         ["ghost.testDelayMs"] = "0",
         ["ghost.testJitterMs"] = "0",
         ["ghost.sampleGrid"] = "0",

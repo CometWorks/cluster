@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- SE-2849: the ghost movement record (codec, prediction) and the shell filter; SE-2850: the node side of unit ownership; SE-2939: the unit pass; SE-3016: the build budget; SE-3029: the overlap test of a takeover; SE-2860: how a weapon batch is delivered and applied once; SE-3032: the pilot in a ghost's seat. Without the game. -->
+  <!-- SE-2849: the ghost movement record (codec, prediction) and the shell filter; SE-2850: the node side of unit ownership; SE-2939: the unit pass; SE-3016: the build budget; SE-3029: the overlap test of a takeover; SE-2860: how a weapon batch is delivered and applied once; SE-3032: the rules of the damage relay of ghost characters, the pilot in a ghost's seat. Without the game. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../Shared/Cluster/GhostFeedFrames.cs" Link="GhostFeedFrames.cs" />
+    <Compile Include="../../Shared/Cluster/GhostCharacterHitRules.cs" Link="GhostCharacterHitRules.cs" />
     <Compile Include="../../Shared/Cluster/GhostPose.cs" Link="GhostPose.cs" />
     <Compile Include="../../Shared/Cluster/GhostSeatPlan.cs" Link="GhostSeatPlan.cs" />
     <Compile Include="../../Shared/Cluster/GhostShell.cs" Link="GhostShell.cs" />

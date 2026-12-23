@@ -54,32 +54,3 @@ internal static class GhostCharacterSnapshotPatch
             __instance.LinearVelocity = velocity;
     }
 }
-
-/// <summary>SE-3032: every damage to a character ends in this method. A ghost takes none here: its simulating node
-/// decides what hurts the body.</summary>
-[HarmonyPatch(
-    typeof(MyCharacter),
-    nameof(MyCharacter.DoDamage),
-    typeof(float),
-    typeof(MyStringHash),
-    typeof(bool),
-    typeof(long),
-    typeof(MyStringHash?)
-)]
-internal static class GhostCharacterDamagePatch
-{
-    private static bool Prefix(
-        MyCharacter __instance,
-        float damage,
-        MyStringHash damageType,
-        long attackerId,
-        ref bool __result
-    )
-    {
-        if (!GhostCharacters.IsGhost(__instance))
-            return true;
-        GhostCharacters.OnDamage(__instance, damage, damageType, attackerId);
-        __result = false;
-        return false;
-    }
-}

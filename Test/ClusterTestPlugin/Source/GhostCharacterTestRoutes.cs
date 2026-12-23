@@ -36,13 +36,14 @@ internal static class GhostCharacterTestRoutes
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Spawn(at, npc)));
             }
         );
-        // POST /ghost-character-test-sit?client=&block= -> {pilot}: the client's body takes the seat, 0 empties the seat.
+        // POST /ghost-character-test-sit?block=[&client=] -> {pilot}: the client's body takes the seat; without a client the seat is emptied.
         TestRoutes.Add(
             "POST",
             "/ghost-character-test-sit",
             context =>
             {
-                ulong client = (ulong)TestRoutes.Long(context, "client");
+                bool leave = string.IsNullOrEmpty(TestRoutes.Query(context, "client", ""));
+                ulong client = leave ? 0 : (ulong)TestRoutes.Long(context, "client");
                 long block = TestRoutes.Long(context, "block");
                 TestRoutes.Json(
                     context,
@@ -50,7 +51,7 @@ internal static class GhostCharacterTestRoutes
                     TestRoutes.OnGameThread(() =>
                     {
                         var seat = (MyCockpit)MyEntities.GetEntityById(block);
-                        if (client == 0)
+                        if (leave)
                             seat.RemovePilot();
                         else
                             seat.AttachPilot(
