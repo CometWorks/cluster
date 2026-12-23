@@ -521,6 +521,9 @@ internal static partial class GhostCharacters
             ghost.Entity.Physics.LinearVelocity = last.Velocity;
         // The character's own update keeps this; its contact damage skips a body whose velocity jumped by 10 m/s.
         ghost.Entity.m_previousLinearVelocity = last.Velocity;
+        // Bullets are tested against capsules the game keeps until the character's own update, which a ghost has none
+        // of: without this they stay where the ghost was first shot at.
+        ghost.Entity.m_characterBoneCapsulesReady = false;
     }
 
     private static void Fetch(string node, long character)
