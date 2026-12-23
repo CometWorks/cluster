@@ -12,6 +12,8 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   aboard     A sits, B stands on the same ship
   slow       A sits, and the target isn't ready for it for 6.5 s: longer than the source's control check waits
   repeat     A sits, ten times there and back
+  rotate     A sits in the ship and B stands on the ship at rest, both on one node, which is recycled (run it alone or
+             last: the nodes of the other legs are gone afterwards)
   pace       A sits, once there and back, while blocks and inventories change before, during and after the change
 
 Each client runs KeepViewProbe, which writes every grid that leaves or enters the scene, every started and stopped sound
@@ -38,11 +40,12 @@ from scenarios_core import CLIENT_ID, _character, _enter_nearest_cockpit
 from scenarios_wa import _session as _session_of
 from scenarios_wa_ops import _poll, _try
 from character_units_scenario import CONFIG, unit_owner
+from rotation_aboard_scenario import node_at
 
 N1, N2 = "node-1", "node-2"
 A, B = CLIENT_ID, CLIENT_ID + 1
 PROBE = Path(__file__).parent / "KeepViewProbe/KeepViewProbe.xml"
-LEGS = ("seated", "standing", "station", "aboard", "slow", "pace", "repeat")
+LEGS = ("seated", "standing", "station", "aboard", "slow", "pace", "repeat", "rotate")
 
 
 class Probe:
@@ -94,12 +97,16 @@ class Probe:
             "destroyed": 0,
             "bodies": 0,
             "bytesPeak": 0,
+            "bytes": 0,
+            # Per second, the median of the leg's last six seconds: what the client gets when nothing happens.
+            "bytesQuiet": 0,
             # The other player's body on this client: how often it became another entity, how long it was away.
             "otherReplaced": 0,
             "otherGoneMs": 0,
         }
         away = None
         playing: dict[int, float | None] = {}
+        quiet = []
         for row in self.events():
             at, kind, grid = row["t"], row["e"], row.get("id")
             inside = begin <= at <= end
@@ -147,8 +154,12 @@ class Probe:
                 result["bodies"] += 1
             elif inside and kind == "bytes":
                 result["bytesPeak"] = max(result["bytesPeak"], row["n"])
+                result["bytes"] += row["n"]
+                quiet.append(row["n"])
         if away is not None:
             result["otherGoneMs"] = -1
+        if quiet:
+            result["bytesQuiet"] = sorted(quiet[-6:])[len(quiet[-6:]) // 2]
         for grid in gone:
             result["gone"][watched[grid]] = -1  # never came back
         for grid, at in playing.items():
@@ -166,15 +177,19 @@ class Rig:
     # -- helpers ------------------------------------------------------
 
     def node(self, name: str, path: str, method: str = "GET"):
-        return self.bench.cluster.node(name, path, method)
+        cluster = self.bench.cluster
+        if any(n.node_id == name for n in cluster.config.nodes):
+            return cluster.node(name, path, method)
+        # Started by node control: only the registry knows it.
+        return cluster._request(method, f"/cluster{path}", cluster.node_endpoint(name))
 
     def owner(self, grid: int) -> str:
         return unit_owner(self.bench, grid)
 
     def session(self, client: int) -> str | None:
-        backend = (_session_of(self.bench, client) or {}).get("backend")
-        nodes = {n.backend: n.node_id for n in self.bench.cluster.config.nodes}
-        return nodes.get(backend)
+        return node_at(
+            self.bench, (_session_of(self.bench, client) or {}).get("backend")
+        )
 
     def body(self, client: int) -> dict:
         rows = (_try(self.bench.cluster.get, "/registry/character-units") or {}).get(
@@ -268,7 +283,12 @@ class Rig:
         x, y, z = _character(bench.apis[A])["position"]
         y += 400
         self.ship = self.spawn("ship", (x, y, z), gravity=True, docked=True)
-        self.station = self.spawn("station", (x + 40, y - 30, z), static=True)
+        self.station = self.spawn(
+            "station",
+            (x + 40, y - 30, z),
+            static=True,
+            extra=os.environ.get("CLUSTER_TEST_KEEP_EXTRA", "0"),
+        )
         self.rest = self.spawn("rest", (x - 45, y - 20, z))
         self.drift = self.spawn("drift", (x, y + 60, z + 40))
         self.watched = {
@@ -312,18 +332,26 @@ class Rig:
 
     # -- a leg --------------------------------------------------------
 
-    def leg(self, name: str, grid: int, target: str, during=None) -> dict:
-        travelers = [c for c in (A, B) if self.body(c).get("Carrier") == grid]
+    def leg(self, name: str, grid: int, target: str, during=None, move=None) -> dict:
+        travelers = (
+            [A, B]
+            if move
+            else [c for c in (A, B) if self.body(c).get("Carrier") == grid]
+        )
         connected = {
             c: (_session_of(self.bench, c) or {}).get("connectedAt") for c in (A, B)
         }
         begin = time.time() * 1000
         time.sleep(1)
-        self.pin(grid, target)
+        if move:
+            move()
+        else:
+            self.pin(grid, target)
         if during:
             during()
-        for client in travelers:
-            self.follow(client, target)
+        if not move:
+            for client in travelers:
+                self.follow(client, target)
         time.sleep(12)  # longer than flip.keepViewSeconds: what is given up goes late
         end = time.time() * 1000
         time.sleep(0.5)
@@ -392,7 +420,7 @@ class Rig:
                 }
                 return not result[name]
 
-            _poll(compare, 6, interval=0.5)
+            _poll(compare, 6 if len(probe.state(grid)) < 400 else 15, interval=0.5)
         return {k: dict(list(v.items())[:4]) for k, v in result.items() if v}
 
     # -- cases --------------------------------------------------------
@@ -474,6 +502,36 @@ class Rig:
         self.sit()
         self.there_and_back("repeat", self.ship["grid"], 10)
 
+    def rotate(self) -> None:
+        """A drain hands over the ship and the ship at rest, each with a player, and the station and the drifter."""
+        cluster = self.bench.cluster
+        self.sit()
+        self.stand(B, self.rest["grid"], z=0.5)
+        for made in (self.ship, self.station, self.rest, self.drift):
+            self.pin(made["grid"], N1)
+        for client in (A, B):
+            self.follow(client, N1)
+        time.sleep(10)
+        for made in (self.ship, self.station, self.rest, self.drift):
+            cluster.post(f"/registry/units/pin?unit={made['grid']}&node=")
+
+        def move() -> None:
+            cluster.nodes_stop("recycle", N1, reason="SE-3007: two players near by")
+
+            def moved() -> bool:
+                _try(cluster.actualize_step)
+                return all(
+                    self.owner(m["grid"]) not in (N1, None)
+                    for m in (self.ship, self.station, self.rest, self.drift)
+                ) and all(self.session(c) not in (N1, None) for c in (A, B))
+
+            self.bench.check(
+                "rotate: the players and all grids left the node",
+                bool(_poll(moved, 420, 1)),
+            )
+
+        self.leg("rotate", self.ship["grid"], "the drain's pick", move=move)
+
     def sound_works(self) -> None:
         """Stop and start after all the changes."""
         if not self.audio:
@@ -540,8 +598,8 @@ class Rig:
                     bad not in text,
                     str(text.count(bad)),
                 )
-        for name in (N1, N2):
-            status = _try(self.bench.cluster.node, name, "/keep-view")
+        for name in sorted({self.session(A), self.session(B), N1, N2} - {None}):
+            status = _try(self.node, name, "/keep-view")
             bench.record(f"keep-view-{name}", status or {})
             print(f"KEEP {name} {json.dumps(status)}", flush=True)
             if isinstance(status, dict) and status.get("keeps"):
@@ -567,7 +625,7 @@ def p2_keep_view(bench) -> None:
     run(
         bench,
         os.environ.get("CLUSTER_TEST_KEEP_VIEW", "default"),
-        os.environ.get("CLUSTER_TEST_KEEP_LEGS", ",".join(LEGS)).split(","),
+        os.environ.get("CLUSTER_TEST_KEEP_LEGS", ",".join(LEGS[:-1])).split(","),
     )
 
 
@@ -625,7 +683,7 @@ def main() -> int:
     parser.add_argument(
         "--keep", default="default", choices=("true", "false", "default")
     )
-    parser.add_argument("--legs", default=",".join(LEGS))
+    parser.add_argument("--legs", default=",".join(LEGS[:-1]))
     args = parser.parse_args()
     legs = [name for name in args.legs.split(",") if name]
     if unknown := [name for name in legs if name not in LEGS]:
@@ -638,6 +696,8 @@ def main() -> int:
         run(bench, args.keep, legs)
 
     scenario.regular_nodes = 2
+    if "rotate" in legs:
+        scenario.node_control, scenario.spare_nodes = True, 1
     outcome = bench_module.run_scenario(
         scenario,
         "P2-KEEP-VIEW",

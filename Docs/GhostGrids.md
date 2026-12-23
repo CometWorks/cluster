@@ -346,8 +346,8 @@ asked for again every `character.followRetrySeconds` while the source still mark
 since T is dropped, and a standing body of an offline unit stays where it is. The CharacterUnits model checks these rules
 (`Models/CharacterUnits`).
 
-The release empties the client's view on the source, and the target streams everything again. With
-`character.keepBody` = true (default false, SE-3032, `CarriedBody`) a body on foot stays on the client. The client knows
+Without `flip.keepView` (see "Keeping the client's view") the release empties the client's view on the source, and the
+target streams everything again. With `character.keepBody` = true (default false, SE-3032, `CarriedBody`) a body on foot stays on the client. The client knows
 an object by its network id, so the target's new body takes over the ids of the source's body, its inventory and its
 other parts, in the frame it is created. The ids go behind the body's builder in an XML comment. If the parts differ,
 the target keeps its own ids, tells the client to destroy the old body and streams the new one. These bodies are always
@@ -429,6 +429,52 @@ The grid is still built again where its entity can't be kept:
 `GET /cluster/ghosts` counts what was kept under `kept`: stops, upgrades and starts in place.
 The flip rig's `keep-entity` case counts the grid adds and removes on both nodes over four flips (`/entity-churn` of the
 test plugin).
+
+### Keeping the client's view
+
+Keeping the entity helps a client that stays on its node. A player who changes nodes with a flip, a hop or a region move
+used to lose every grid: the source ended its view and the target streamed it all again, so ships and stations vanished
+for a moment and a playing Jukebox went silent. With `flip.keepView` on, the client keeps its copies and the target takes
+them over (SE-3007, `KeptView`, `StableNetworkIds`, `GridBlocks`). The same happens on a node that has to build a grid's
+entity again while clients see it. No client plugin is needed.
+
+**One id for all copies.** A client knows an object by its network id alone. Grids, blocks, inventories, bodies and
+asteroids get an id calculated from their type, their entity id and the part of the entity, so a ghost, a shadow and the
+simulated grid have the same id on every node and nothing is exchanged for it. The ids start at 2^28, above the blocks
+the Registry gives out. An id that is taken already is replaced by one of the Registry's, and that object is streamed
+again. The new ids take five bytes on the wire.
+
+**The switch.**
+
+1. The Gateway asks the target whether it keeps views (`GET /cluster/keep-view`) and tells the source in its release.
+2. The source lists every grid and living body the client has whole, with a hash per block, and removes them from the
+   client's view without a destroy.
+3. The target takes over what it has, as simulated grid or ghost. A block that was changed, built or removed in between
+   goes to the client as the game's own event, up to 500 a grid. The state groups are sent whole.
+4. What the target doesn't have yet waits `flip.keepViewSeconds`, then the client is told to destroy it.
+
+A ghost shows the grid as it was when the ghost was built, plus damage. If the client comes from the grid's owner it
+knows better, so it gets only the damage of the last 30 s from the ghost and is compared again once the owner's state
+is there.
+
+Seated pilots go to the client as standing bodies, and the seat's event puts them in: the game itself expects a pilot to
+come with the stream of its grid. A player's own standing body stays if its floor stays. Another player's body often
+becomes another entity (a body on one node, a puppet on the other); the client keeps the old one for up to 3 s until it
+has the new one.
+
+A node tells all clients about the end of an object, also those that don't have it from this node. With equal ids this
+would remove a kept copy, so a client that is on its way or holds the object is left out.
+
+**Fallbacks** are for one grid each: more than 500 changed blocks, another number of state groups, a taken id, a copy the
+client had only in part, nothing on the target in time. They stream the grid again as before. `GET /cluster/keep-view`
+counts them, and the node logs `kept_view_drop ... reason=`. Not covered: floating objects, safe zones and the
+deformation of blocks. An LCD text changed during the switch isn't patched, only counted (`textsDiffer`).
+
+The control check (`ControlReassertService`) leaves a client alone while its switch runs, and the target may take 8 s
+until it is ready. Before, a switch of more than 5 s ended in a forced reconnect.
+
+Rig: `Test/keep_view_scenario.py`, with a probe plugin on the clients that records every grid entering or leaving the
+scene. Self-test: `keep-view`.
 
 ## Hits on ghosts
 
@@ -2212,6 +2258,8 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.overlapToleranceCm` | 25 | blocks that reach into each other by no more than this are not an overlap |
 | `flip.overlapShapes` | true | a pair at rest is decided by the shapes of the blocks that share cells, in the game's placement query (SE-3029); `false` = at rest only a full armor cube inside a full armor cube counts |
 | `flip.overlapWaitSeconds` | 30 | for this long after the target's first `overlap` answer such answers are not counted among `flip.attempts`, and the owner announces again at once; `0` = each one counts |
+| `flip.keepView` | true | a client keeps its grids when its node changes (see "Keeping the client's view"); false: the target streams them again. Read when an object is registered: set it before the nodes start |
+| `flip.keepViewSeconds` | 10 | what the target doesn't have after this long is removed from the client |
 | `flip.resumeInPlace` | true | a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated (one grid, `ghost.keepEntity` on); `false` = it is built again from its final state |
 | `ghost.softWallMps` | 0 | above 0 (15 is the speed it was written for), a ghost is solid for a unit simulated here that moves slower than this against it: stopped at its surface, put back when found inside (SE-3029, see "The flip"); `0` = off, units pass through ghosts and the overlap guard alone holds a takeover |
 | `unit.placement` | true | the Gateway places units (see "Placement"); the owners flip what it grants; `false` for tests that place units by hand |
@@ -2286,6 +2334,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `GET /cluster/ghosts[?reset=true][&samples=true]` | both | the ghosts, the subscribers, the shadow streams and shadows (`shadow`: `captureUs` and `encodeUs` of the owner, `bytesOut`/`bytesIn`, `applyUs`, `patched`, `rebuilt` with `rebuildCauses`, `unitSaves`), and counters since the last reset: `receiverUs`, `sourceUs` (game-thread time of each side), feed bytes, posts and records in and out, snapshot bytes, placements, rebuilds, `stale` (SE-3033: moving ghosts held because their feed stopped for `ghost.maxExtrapolationMs`), and `kept` (SE-2916: `stops`, `upgrades` and `starts` that kept the entity, `rebuiltStarts` by cause); `fullRangeMeters` and `syncMeters` are the detail range in force and the game's sync distance, and each ghost has `highPriority` (its movement goes out at the game's high priority now); `samples` adds `ghostSamples`/`truthSamples` of `ghost.sampleGrid` |
 | `GET /cluster/ghost-snapshot?grid=&detail=` | source, peer | the grid's gzip'd builder |
 | `POST /cluster/ghost-subscribe?node=` | source, peer | body: comma-separated grid ids this node ghosts |
+| `GET /cluster/keep-view` | target, operator | whether this node keeps views, the calculated and taken ids, what waits per client, and the counters |
 | `POST /cluster/ghost-feed?source=` | viewer, peer | a batch of movement records |
 | `POST /cluster/ghost-shadow?source=` | target, peer | a state of a unit (gzip'd binary: unit, grant, stamp, base stamp, per grid the header and changed blocks): `{applied, stamp, patched, rebuilt}`, 409 when refused |
 | `POST /cluster/voxel-applied` | target, peer | body `{storage: sequence}`: `true` once this node has applied the voxel journal up to there |

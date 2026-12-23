@@ -834,6 +834,16 @@ internal static class KeptView
                 takenIds = StableNetworkIds.Taken,
                 waiting = Views.ToDictionary(x => x.Key.ToString(), x => x.Value.ByKey.Count),
                 shells = Views.ToDictionary(x => x.Key.ToString(), x => x.Value.Blocks.Count),
+                // How many network ids each client knows: what the odds of two objects with one id depend on.
+                ids = MyMultiplayer.GetReplicationServer() is { } server
+                    ? server.m_clientStates.ToDictionary(
+                        x => x.Key.Id.Value.ToString(),
+                        x =>
+                            x.Value.Replicables.Keys.Sum(one =>
+                                1 + (server.m_replicableGroups.GetValueOrDefault(one)?.Count ?? 0)
+                            )
+                    )
+                    : null,
                 counters = new SortedDictionary<string, long>(Counters),
             };
     }

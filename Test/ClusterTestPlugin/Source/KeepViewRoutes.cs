@@ -20,9 +20,10 @@ internal static class KeepViewRoutes
 {
     public static void Register()
     {
-        // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true]
+        // POST /keep-view-spawn?x=&y=&z=&name=[&static=true][&gravity=true][&sound=true][&docked=true][&extra=N]
         //   -> {grid, docked, blocks:{NAME: ENTITY}}: a 7x7 floor with a seat, a container, a light, a text panel, a
-        //   rotor, a jukebox and a sound block; docked: a small ship over its connector.
+        //   rotor, a jukebox and a sound block; docked: a small ship over its connector;
+        //   extra: N more blocks in slabs under it, four in ten with a terminal.
         TestRoutes.Add(
             "POST",
             "/keep-view-spawn",
@@ -35,6 +36,7 @@ internal static class KeepViewRoutes
                 );
                 string name = TestRoutes.Query(context, "name", "keep-view");
                 bool Has(string key) => TestRoutes.Query(context, key, "false") == "true";
+                int extra = int.Parse(TestRoutes.Query(context, "extra", "0"));
                 (bool isStatic, bool gravity, bool docked) = (
                     Has("static"),
                     Has("gravity"),
@@ -43,7 +45,7 @@ internal static class KeepViewRoutes
                 TestRoutes.Json(
                     context,
                     200,
-                    TestRoutes.OnGameThread(() => Spawn(at, name, isStatic, gravity, docked))
+                    TestRoutes.OnGameThread(() => Spawn(at, name, isStatic, gravity, docked, extra))
                 );
             }
         );
@@ -118,7 +120,8 @@ internal static class KeepViewRoutes
         string name,
         bool isStatic,
         bool gravity,
-        bool withDocked
+        bool withDocked,
+        int extra
     )
     {
         var floor = new RichTestHarness.GridBuilder(name, at, 0) { IsStatic = isStatic };
@@ -171,6 +174,31 @@ internal static class KeepViewRoutes
         }
         if (withDocked)
             floor.Add<MyObjectBuilder_ShipConnector>("Connector", -3, 1, 3, Up);
+        if (extra > 0)
+            for (int y = -3; y < 0; y++)
+                floor.Armor(-3, y, -3);
+        for (int i = 0; i < extra; i++)
+        {
+            (int x, int y, int z) = (i % 40 - 20, -4 - i / 1600, i / 40 % 40 - 20);
+            switch (i % 10)
+            {
+                case 0:
+                    floor.Add<MyObjectBuilder_CargoContainer>("LargeBlockSmallContainer", x, y, z);
+                    break;
+                case 1:
+                    floor.Add<MyObjectBuilder_InteriorLight>("SmallLight", x, y, z);
+                    break;
+                case 2:
+                    floor.Add<MyObjectBuilder_BatteryBlock>("LargeBlockBatteryBlock", x, y, z);
+                    break;
+                case 3:
+                    floor.Add<MyObjectBuilder_TextPanel>("LargeTextPanel", x, y, z);
+                    break;
+                default:
+                    floor.Armor(x, y, z);
+                    break;
+            }
+        }
         // First, so that the unit is named after it.
         var grid = (MyCubeGrid)floor.Build();
         MyEntity docked = null;
