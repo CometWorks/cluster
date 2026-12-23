@@ -139,6 +139,37 @@ the way the GhostFlip model validated it (`Models/GhostFlip`, README "Findings")
 5. The owner drops its final state once the target started and the state is saved (decision 2). The ghosts it made at
    T follow the new owner's feed from then on.
 
+**Rock cut near the unit.** A ship that digs until T leaves its last cuts in the owner's dirty voxel ranges and outbox,
+and the target has them some hundred milliseconds later, or as late as the World Authority lags. Started before that,
+the ship is inside rock the owner had cut away. In the test that was the last 2 m of a shaft with a healthy World
+Authority, and with a slow one the ship was pushed 5 m up, back to the old floor. So the cuts go first, and the target
+starts no unit before it has applied them (`GhostGrids.HoldsCuts`). "Near" is within 50 m of the unit. Cuts of other
+nodes that the owner applied count too (`VoxelCuts`).
+
+1. Before the announcement the owner publishes the dirty ranges near the unit, settled or not. Once the World Authority
+   has answered them, the announcement names the position they reach in the voxel journal. A target that hasn't applied
+   the journal up to there answers 409 `voxels` instead of the ack, and the unit simulates on. The position stays the
+   same until the ack, so a ship that keeps digging gets through. These answers count among `flip.attempts` the way
+   `overlap` does (see "No start inside another grid").
+2. At T the owner publishes the cuts made since, and once more 50 ms later for a drill's late cut. It asks the target
+   every 30 ms (`POST /cluster/voxel-applied`) and sends the end marker when the target has them. A unit with no cut
+   since the ack doesn't wait. (A drill that starts in the last frames before T, after a pause, can still land its first
+   cut after the stop; the target then gets it some 100 ms after the start.) If the World Authority owes an answer for over 1 s at T, the owner doesn't stop at all
+   and announces again.
+3. The end marker names the position too, and the target checks it again before it starts the unit. After
+   `voxel.fenceSeconds`, and always 1.5 s before `flip.queryMs`, the owner sends the end marker all the same. A target
+   that still lacks the cuts refuses with 409 `voxels`, and the unit goes back to the owner at once and in place, as
+   after an `overlap` at the end marker. The owner logs `voxel_flip_fence ... met=False`.
+
+A storage the target has no voxel map of holds no rock there and is not waited for. An asteroid that has just appeared
+there is, until its journal is replayed. If its saved base can't be installed (another size, or missing or broken in 6
+tries 10 s apart), the node logs `ERROR: voxel_journal base_unusable=true` and units no longer wait for it. An older target that acks without a look at the cuts is not used while there
+are cuts near the unit.
+
+While the World Authority is silent, a unit with unanswered cuts near it stays on its node. A retiring node waits for
+such units until its drain's patience runs out, and a closing one saves them in its final pass. A closing node also
+waits up to 10 s for a unit it has stopped and the target has not started yet.
+
 **Frozen units.** A stopped owner that hasn't heard "started" within `flip.queryMs`, and a shadow with no state or end
 marker for that long (after an acked T, or since its last state), ask the Registry who owns the unit. While the grant is
 pending the Registry probes the target, and the answer binds it. "Started" commits the grant. "Not started" is a promise
@@ -170,7 +201,8 @@ of a flip checks for that twice (`GhostGrids.StartOverlap`, the test in `Shared/
 - At the end marker it checks the final state's pose, since the prediction can miss a ship that turned or braked.
   A unit that is inside a grid is not started. The target answers 409 `overlap`, the owner asks the Registry at
   once, and the frozen unit goes back to it as under "Frozen units": the probe binds the target, the owner resumes
-  at a new epoch, and the players sent at T stay with it. The unit stands still for two or three heartbeats.
+  at a new epoch, and the players sent at T stay with it. The unit stands still for two or three heartbeats,
+  which both nodes send every 150 ms for 3 s after the refusal (`ClusterRuntime.HastenHeartbeats`).
   The owner resumes such a unit in the entity it had (`GhostGrids.ResumeInPlace`): the stop kept the grid as a
   ghost with its pilot seated, the target said that it built nothing from the final state, so the entity is that
   state. Its bodies go back into Havok, its blocks update again and its scripts restart. A rebuild would close the
@@ -1930,12 +1962,21 @@ same rule as SE-2940's `CharacterUnits.CarrierOf`. A flip takes exactly those bo
 unit as their carrier. Any other body is a body alone with its own save
 ([SE-2940](https://tasks.cometworks.se/tasks/SE-2940)). A seated pilot is in its cockpit's builder already.
 
-A unit built from a copy (its auto-save, or the stopped or parked state) gets these clean-ups: it waits for the voxel fence around its saved grids (`voxel.fenceSeconds` at most); a pilot whose body is already on
-the node leaves the seat (a logged-off pilot has no live body and stays seated); a seat's stray character goes; and a grid that is now counted in another unit on the node
-is left out.
+A unit built from a copy (its auto-save, or the stopped or parked state) gets these clean-ups: a pilot whose body is
+already on the node leaves the seat (a logged-off pilot has no live body and stays seated); a seat's stray character
+goes; and a grid that is now counted in another unit on the node is left out.
 
 Placement reads the load of a node's units: the node's load report (`GET /cluster/partitions`, the name kept for
 older Registries) carries `unitsLoadUs`, and each unit grid gets its per-grid cost (`MemberCostUs`).
+
+Every resume waits until the node has applied the voxel edits near the copy it builds from: the auto-save, or the
+shadow when the source is gone. There is no time limit, because a unit built too early sits inside rock that is gone
+elsewhere. The wait blocks no other unit, and the node logs `ERROR: voxel_recovery_fence unit=...` every 10 s with the
+storages it lacks. Setting `voxel.fenceSeconds` to 0 also releases units that already wait. So while the World Authority is silent, a unit near any voxel map does not resume from its auto-save
+or its shadow: the units of a node that dies meanwhile stay away until it answers. If the node that waits with a unit's
+shadow is closed too, its final pass gives up after its patience, and the unit then comes from its last auto-save, up
+to `unit.saveMaxSeconds` older. A unit that ran on this node until its copy was taken (stopped for a flip, or parked) has the edits it
+ran with here and goes on at once, unless an asteroid around it has appeared since and is being replayed.
 
 ## Units only
 
@@ -2130,6 +2171,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.leadMs` | 500 | the owner announces T this far ahead; at least the ack's round trip with jitter (see "Near-field bench") |
 | `flip.attempts` | 3 | announcements before the owner gives the grant back |
 | `flip.queryMs` | 5000 | a frozen unit's nodes ask the Registry after this long |
+| `voxel.fenceSeconds` | 2 | after a stop at T the owner holds the end marker back this long at most, and always 1.5 s less than `flip.queryMs`, until the target has the last rock cut near the unit; then the target refuses the unit and it goes back. `0` = emergency switch: units start without the check, at a flip and from a save, and the node logs a warning |
 | `flip.auto` | false | flip every granted unit once its shadow holds a state (benches) |
 | `flip.overlapGuard` | true | a flip's target holds the ack back while the unit will be inside a grid it simulates at T, and does not start a final state that is inside one (SE-3029, see "The flip"); `false` = every takeover starts where it lands |
 | `flip.overlapToleranceCm` | 25 | blocks that reach into each other by no more than this are not an overlap |
@@ -2209,6 +2251,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `POST /cluster/ghost-subscribe?node=` | source, peer | body: comma-separated grid ids this node ghosts |
 | `POST /cluster/ghost-feed?source=` | viewer, peer | a batch of movement records |
 | `POST /cluster/ghost-shadow?source=` | target, peer | a state of a unit (gzip'd binary: unit, grant, stamp, base stamp, per grid the header and changed blocks): `{applied, stamp, patched, rebuilt}`, 409 when refused |
+| `POST /cluster/voxel-applied` | target, peer | body `{storage: sequence}`: `true` once this node has applied the voxel journal up to there |
 | `GET /cluster/ghost-shadow-sent?unit=` | owner, peer | the builders of the state the target acknowledged last, stamp in `X-Shadow-Stamp` |
 | `GET /cluster/ghost-shadow-check?unit=` | target, operator | the handover gate between the shadow and that state: `{equal, residuals, stamp, blocks, patched, rebuilt}` |
 | `POST /cluster/ghost-character-watch?source=node&character=id` | viewer, operator | show a character of another node as a ghost: `{character, source}`; refused while `ghostCharacter.enabled` is off |

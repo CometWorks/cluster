@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using Sandbox.Game.Entities;
@@ -10,10 +12,17 @@ using VRageMath;
 namespace ClusterPlugin;
 
 /// <summary>
-/// SE-2263: the voxel fence of a unit load (<c>voxel.fenceSeconds</c>). Before the node builds a unit's saved grids, it
-/// waits for a new World Authority journal snapshot of the voxel storages around them with no pending append, and for
-/// its replica to apply the tails that snapshot reports. Without the wait the grids could land in rock whose newest
+/// SE-2263: the voxel fence of a unit load (<c>voxel.fenceSeconds</c>). Before the node builds a unit from a copy, it
+/// waits, however long it takes, for a new World Authority journal snapshot of the voxel storages around them with no
+/// pending append, and for its replica to apply the tails that snapshot reports. Without the wait the grids could land in rock whose newest
 /// cuts have not reached this node yet.
+/// <para>
+/// A flip has its own check. A ship that digs right up to T leaves its newest cuts in the source's dirty ranges and
+/// outbox, and the target has them some hundred ms later, or as late as the World Authority lags. Started before that,
+/// the ship is inside rock the source had cut away. So the source names the position in the journal the cuts near the
+/// unit reach (<see cref="CutsNear"/>), with the announcement and again with the end marker, and the target neither acks
+/// nor starts before it applied them (<see cref="Holds"/>).
+/// </para>
 /// </summary>
 internal sealed partial class VoxelJournalService
 {
@@ -24,7 +33,7 @@ internal sealed partial class VoxelJournalService
     private long m_fenceWaits;
     private long m_fenceTimeouts;
 
-    /// <summary>Sync loop pause: 250 ms, cut short when a fence starts or a storage is installed.</summary>
+    /// <summary>Sync loop pause: 250 ms, cut short when a fence starts, a flip waits or a storage is installed.</summary>
     private void WaitForNextPass() => m_syncWake.WaitOne(250);
 
     private static HashSet<string> TouchedStorages(BoundingBoxD[] boxes)
@@ -62,64 +71,241 @@ internal sealed partial class VoxelJournalService
         string[] Pending
     );
 
-    /// <summary>Game thread. Cover the saved bounds before any entity has been created.</summary>
-    internal RecoveryFence BeginRecoveryFence(long unit, IEnumerable<BoundingSphereD> saves)
+    /// <summary>Game thread. Cover the saved bounds before any entity has been created. Null: nothing to wait for.</summary>
+    /// <param name="own">The unit ran on this node until this copy was taken, so the edits it ran with are here. Only a
+    /// voxel map that has appeared since can lack them.</param>
+    internal RecoveryFence BeginRecoveryFence(
+        long unit,
+        IEnumerable<BoundingSphereD> saves,
+        bool own
+    )
     {
-        int seconds = ClusterConfig.GetInt("voxel.fenceSeconds");
-        if (seconds <= 0 || ClusterRuntime.IsWorldAuthority || MySession.Static == null)
+        if (ClusterRuntime.IsWorldAuthority || !Checking)
             return null;
         BoundingBoxD[] boxes = saves
             .Select(s => BoundingBoxD.CreateFromSphere(s).GetInflated(FenceMarginMeters))
             .ToArray();
         HashSet<string> touched = TouchedStorages(boxes);
-        if (touched.Count == 0)
+        if (own ? touched.All(Installed) : touched.Count == 0)
             return null;
-        var wait = new RecoveryFence(this, unit, touched, seconds);
+        var wait = new RecoveryFence(this, unit, boxes);
         m_syncWake.Set();
         return wait;
     }
 
+    /// <summary>
+    /// The wait of one resume. Nothing but the edits ends it: a unit built before them sits inside rock that is gone
+    /// elsewhere. While it waits, the node logs an error with the unit's id every 10 s.
+    /// </summary>
     internal sealed class RecoveryFence(
         VoxelJournalService service,
         long unit,
-        HashSet<string> touched,
-        int seconds
+        BoundingBoxD[] boxes
     )
     {
+        private const int ReportMs = 10_000;
+
         private readonly long requestedAfter = Interlocked.Read(ref service.m_syncPass);
         private readonly Stopwatch waited = Stopwatch.StartNew();
-        private bool finished;
+        private long reportMs = ReportMs;
 
+        // The tail each storage has to reach: the one of the first snapshot without a pending append. Edits made after
+        // it are no reason to wait, or a planet somebody always digs on would hold the unit for good.
+        private readonly Dictionary<string, long> tails = new(StringComparer.Ordinal);
+        private long generation = -1;
+
+        /// <summary>Game thread: this node holds the edits of every storage around the unit. The storages are looked for
+        /// each time, because a voxel map can appear or leave during the wait.</summary>
         internal bool Ready()
         {
-            if (finished)
-                return true;
             RecoverySnapshot sample = service.m_recoverySnapshot;
-            // A fetch can be many entries ahead of Apply. Only the game thread's watermark counts.
-            bool met =
+            bool fresh =
                 sample != null
                 && sample.Pass > requestedAfter
-                && sample.Generation == ClusterRuntime.AuthorityGeneration
-                && touched.All(storage =>
-                    service.m_storages.ContainsKey(storage)
-                    && !sample.Pending.Contains(storage)
-                    && !service.Coalescing(storage, service.m_applied.GetValueOrDefault(storage))
-                    && !service.m_replaying.ContainsKey(storage)
-                    && !service.m_skippedStorages.ContainsKey(storage)
-                    && service.m_applied.GetValueOrDefault(storage)
-                        >= sample.Tails.GetValueOrDefault(storage)
-                );
-            if (!met && waited.Elapsed.TotalSeconds < seconds)
+                && sample.Generation == ClusterRuntime.AuthorityGeneration;
+            bool report = waited.ElapsedMilliseconds >= reportMs;
+            if (!fresh && !report)
                 return false;
-            finished = true;
-            Interlocked.Increment(ref service.m_fenceWaits);
-            if (!met)
+            HashSet<string> touched = TouchedStorages(boxes);
+            if (fresh)
+            {
+                if (generation != sample.Generation)
+                    tails.Clear();
+                generation = sample.Generation;
+                foreach (string storage in touched)
+                    if (!sample.Pending.Contains(storage))
+                        tails.TryAdd(storage, sample.Tails.GetValueOrDefault(storage));
+            }
+            // A fetch can be many entries ahead of Apply. Only the game thread's watermark counts.
+            string[] missing = touched
+                .Where(storage =>
+                    !fresh
+                    || !tails.TryGetValue(storage, out long tail)
+                    || !service.Holds(storage, tail)
+                )
+                .ToArray();
+            if (missing.Length == 0)
+            {
+                Interlocked.Increment(ref service.m_fenceWaits);
+                Console.WriteLine(
+                    $"[ClusterPlugin] voxel_recovery_fence unit={unit} storages={touched.Count} waited_ms={waited.ElapsedMilliseconds} met=True"
+                );
+                return true;
+            }
+            if (report)
+            {
+                reportMs += ReportMs;
                 Interlocked.Increment(ref service.m_fenceTimeouts);
-            Console.WriteLine(
-                $"[ClusterPlugin] voxel_recovery_fence unit={unit} storages={touched.Count} waited_ms={waited.ElapsedMilliseconds} met={met} limit_s={seconds}"
-            );
-            return true;
+                Console.WriteLine(
+                    $"[ClusterPlugin] ERROR: voxel_recovery_fence unit={unit} waited_ms={waited.ElapsedMilliseconds} met=False missing={string.Join(',', missing)} authority={(fresh ? "answers" : "silent")}: the unit is not built before this node has the voxel edits near it (voxel.fenceSeconds 0 builds it anyway)"
+                );
+            }
+            return false;
         }
+    }
+
+    // ------------------------------------------------------------------ the flip of a unit
+
+    private readonly VoxelCuts m_cuts = new();
+
+    /// <summary>The last sync pass failed: waking the loop would only repeat the failure.</summary>
+    private volatile bool m_syncFailing;
+
+    /// <summary>Storages whose saved base can't be installed here: no replay can finish (<see cref="NoteFailedInstall"/>).</summary>
+    private readonly ConcurrentDictionary<string, byte> m_unreplayable = new(
+        StringComparer.Ordinal
+    );
+
+    private int m_uncheckedLogged;
+
+    /// <summary><c>voxel.fenceSeconds</c> 0 is the emergency switch: units start without a look at the voxels.</summary>
+    internal bool Checking
+    {
+        get
+        {
+            if (ClusterConfig.GetInt("voxel.fenceSeconds") > 0)
+                return true;
+            if (Interlocked.Exchange(ref m_uncheckedLogged, 1) == 0)
+                Console.WriteLine(
+                    "[ClusterPlugin] WARNING: voxel.fenceSeconds is 0: ships start on this node and on others before the rock cut near them is there"
+                );
+            return false;
+        }
+    }
+
+    private void WakeSync()
+    {
+        if (!m_syncFailing)
+            m_syncWake.Set();
+    }
+
+    /// <summary>
+    /// Source, game thread: the cuts within <see cref="FenceMarginMeters"/> of these boxes, or null when there are none.
+    /// The dirty ranges among them are published first, settled or not.
+    /// </summary>
+    internal VoxelCuts.Near CutsNear(IReadOnlyCollection<BoundingBoxD> boxes)
+    {
+        if (ClusterRuntime.IsWorldAuthority || MySession.Static == null)
+            return null;
+        HashSet<string> storages = new(m_cuts.Storages(), StringComparer.Ordinal);
+        lock (m_dirty)
+            storages.UnionWith(m_dirty.Keys);
+        Dictionary<string, BoundingBoxI[]> near = new(StringComparer.Ordinal);
+        foreach (string storage in storages)
+            if (MySession.Static.VoxelMaps.TryGetVoxelMapByName(storage) is { } voxel)
+                near[storage] = boxes
+                    .Select(box =>
+                    {
+                        BoundingBoxD local = box.GetInflated(FenceMarginMeters)
+                            .TransformFast(voxel.PositionComp.WorldMatrixNormalizedInv);
+                        Vector3D corner = (Vector3D)voxel.SizeInMetresHalf + voxel.StorageMin;
+                        return new BoundingBoxI(
+                            Vector3I.Floor(local.Min + corner),
+                            Vector3I.Ceiling(local.Max + corner)
+                        );
+                    })
+                    .ToArray();
+        if (near.Count == 0)
+            return null;
+        FlushDirty(near: near);
+        VoxelCuts.Near found = m_cuts.Meeting(near);
+        if (found != null && found.Position() == null)
+            WakeSync();
+        return found;
+    }
+
+    /// <summary>
+    /// Target, game thread: this node has applied every storage up to this position, {storage: sequence}, fetched alone
+    /// is not enough. If not, what is queued is applied now, and the sync loop fetches at once.
+    /// </summary>
+    internal bool Holds(string position)
+    {
+        Dictionary<string, long> wanted = VoxelCuts.Read(position);
+        if (wanted.All(pair => Holds(pair.Key, pair.Value)))
+            return true;
+        if (!m_applyQueued)
+            ApplySlice();
+        if (wanted.All(pair => Holds(pair.Key, pair.Value)))
+            return true;
+        WakeSync();
+        return false;
+    }
+
+    /// <summary>
+    /// A storage this node has no voxel map of has no rock here that a unit could start in: it holds. One that has just
+    /// appeared does not until its journal is replayed, unless its base can never be installed, which waiting won't
+    /// change.
+    /// </summary>
+    private bool Holds(string storage, long sequence)
+    {
+        long applied = m_applied.GetValueOrDefault(storage);
+        return VoxelReplayPolicy.Holds(
+            HasMap(storage),
+            m_unreplayable.ContainsKey(storage),
+            Appearing(storage) || Coalescing(storage, applied),
+            applied,
+            sequence
+        );
+    }
+
+    /// <summary>The storage is as it was when a unit last ran in it here: nothing is being replayed into it.</summary>
+    private bool Installed(string storage) =>
+        !HasMap(storage) || m_unreplayable.ContainsKey(storage) || !Appearing(storage);
+
+    private static bool HasMap(string storage) =>
+        MySession.Static?.VoxelMaps.TryGetVoxelMapByName(storage)?.Storage != null;
+
+    /// <summary>The voxel map has just appeared, and its journal is not replayed yet.</summary>
+    private bool Appearing(string storage) =>
+        !m_storages.ContainsKey(storage)
+        || m_skippedStorages.ContainsKey(storage)
+        || m_installing.ContainsKey(storage)
+        || m_replaying.ContainsKey(storage)
+        || MySession.Static.VoxelMaps.TryGetVoxelMapByName(storage) is MyVoxelMap asteroid
+            && NeedsReplay(asteroid);
+
+    /// <summary>Failed installs of a storage's base in a row, in which the Registry answered. Game thread.</summary>
+    private readonly Dictionary<string, int> m_unusableBases = new(StringComparer.Ordinal);
+
+    /// <summary>Game thread: installing the base of an asteroid failed. One that can never be installed keeps no unit
+    /// away: it is logged, and units near it start without its edits. The install is tried on, and once it succeeds
+    /// units wait for the storage again.</summary>
+    private void NoteFailedInstall(string storage, Exception exception)
+    {
+        if (
+            exception is not (InvalidDataException or VoxelReplayPolicy.BaseSizeException)
+            || m_unreplayable.ContainsKey(storage)
+        )
+            return;
+        int failures = m_unusableBases[storage] = m_unusableBases.GetValueOrDefault(storage) + 1;
+        if (
+            !VoxelReplayPolicy.NeverInstalls(exception, failures)
+            || !m_unreplayable.TryAdd(storage, 0)
+        )
+            return;
+        Console.WriteLine(
+            $"[ClusterPlugin] ERROR: voxel_journal base_unusable=true storage={storage} failures={failures} error={SecretRedactor.Redact(exception.Message)}: units near it start without its saved edits"
+        );
     }
 
     private object FenceStatus() =>

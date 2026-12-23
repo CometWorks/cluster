@@ -53,6 +53,15 @@ internal static partial class GhostGrids
     /// starts the final saves.</summary>
     internal static bool FinalSavesWritten()
     {
+        // A unit stopped for a flip whose target has not started yet: exiting now, the end marker might never go out.
+        // The bound keeps a unit nobody starts from holding the node.
+        if (
+            StoppedUnits.Values.Any(stopped =>
+                Volatile.Read(ref stopped.Started) == 0
+                && Environment.TickCount64 - stopped.StoppedMs < 10_000
+            )
+        )
+            return false;
         // SE-2944 (UnitSaves, ParkEmpty): a park can still wait for the accounting clock or its save. Read before Owned
         // below, which counts a parked unit once a refused offer has it simulated again.
         List<long> parking = UnitService.UnsavedParks();

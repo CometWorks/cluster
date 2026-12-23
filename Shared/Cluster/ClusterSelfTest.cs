@@ -116,6 +116,7 @@ internal static partial class ClusterSelfTest
         ("wa-outbox-fence", WaOutboxFence), // SE-2366
         ("storage-fence", StorageFence), // SE-2446
         ("voxel-outbox-fence", VoxelOutboxFence), // SE-2445
+        ("voxel-cuts", VoxelCutsRules), // SE-2849 the wait of a flip
         ("banking-unanswered", BankingUnanswered), // SE-2333
         ("admin-player-markers", AdminPlayerMarkerRules),
         ("admin-menu", AdminMenuRules),

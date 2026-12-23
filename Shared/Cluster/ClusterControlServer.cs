@@ -1518,13 +1518,30 @@ internal sealed partial class ClusterControlServer
             {
                 (int shadowStatus, object shadowAnswer) = GhostGrids.OnShadow(
                     context.Request.QueryString["source"],
-                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context),
+                    context.Request.QueryString["voxels"]
                 );
                 Write(
                     context,
                     shadowStatus,
                     "application/json",
                     Encoding.UTF8.GetBytes(JsonSerializer.Serialize(shadowAnswer))
+                );
+                return;
+            }
+            // A peer route too: may the end marker of a unit go, or does this node still miss rock cut near it?
+            if (
+                path.EndsWith("/voxel-applied", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                string wanted = Encoding.UTF8.GetString(
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
+                );
+                WriteText(
+                    context,
+                    200,
+                    Invoke(() => GhostGrids.HoldsCuts(wanted)) ? "true" : "false"
                 );
                 return;
             }
@@ -1651,7 +1668,8 @@ internal sealed partial class ClusterControlServer
                     long.Parse(context.Request.QueryString["unit"], CultureInfo.InvariantCulture),
                     long.Parse(context.Request.QueryString["grant"], CultureInfo.InvariantCulture),
                     int.Parse(context.Request.QueryString["attempt"], CultureInfo.InvariantCulture),
-                    long.Parse(context.Request.QueryString["t"], CultureInfo.InvariantCulture)
+                    long.Parse(context.Request.QueryString["t"], CultureInfo.InvariantCulture),
+                    context.Request.QueryString["voxels"]
                 );
                 Write(
                     context,
