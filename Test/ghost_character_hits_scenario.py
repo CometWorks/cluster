@@ -50,6 +50,8 @@ from scenarios_core import _character_rows, _move_unit, _unit_of
 from scenarios_planet import _join_first, _poll, _start_client, _try, planet_template
 
 GRINDER = "AngleGrinderItem"
+# Over the feet: the chest, and up through the head.
+HEIGHTS = (1.0, 1.55, 1.65, 1.75)
 # What the game calls them in hand (HandItems.sbc).
 IN_HAND = {RIFLE: "/RifleGun", GRINDER: "/AngleGrinder"}
 RELAY = "/ghost-character-hits"
@@ -259,7 +261,9 @@ class Range:
                 f"/ghost-hit-test-velocity?grid={grid}&vx=0&vy=0&vz={-speed}",
                 "POST",
             )
-            time.sleep(3)
+            # Not longer: a ship A stands on moves to B's node with A when their players meet.
+            time.sleep(1.2)
+            self.close(name, grid)
             return outcome(self.bench, victim)
         finally:
             self.close(name, grid)
@@ -275,12 +279,15 @@ def both(bench, label: str, act) -> tuple[dict, dict]:
 
 
 def hand(bench, api_b, target, tool: str, seconds: float) -> None:
-    """B aims its hand weapon or tool at a point and holds the trigger."""
+    """B aims its hand weapon or tool at a point and uses it: a tool is held, a rifle clicked, a shot per click."""
     api_b.character_look_at(*target, tolerance=0.7)
     time.sleep(0.5)
-    api_b.character_primary_action(True)
-    time.sleep(seconds)
-    api_b.character_primary_action(False)
+    clicks = round(seconds / 0.4) if tool == RIFLE else 1
+    for _ in range(clicks):
+        api_b.character_primary_action(True)
+        time.sleep(seconds / clicks / 2)
+        api_b.character_primary_action(False)
+        time.sleep(seconds / clicks / 2)
 
 
 def equip(bench, name: str, api, client: int, subtype: str) -> None:
@@ -305,7 +312,9 @@ def equip(bench, name: str, api, client: int, subtype: str) -> None:
     raise ClusterError(f"client {client} does not hold a {subtype}")
 
 
-def forged(bench, hit: dict, source: str = VIEWER) -> str | None:
+def forged(
+    bench, hit: dict, source: str = VIEWER, seq: int | None = None
+) -> str | None:
     """Posts one record to node-1 as `source` would; returns the reason of the refusal."""
     control = next(n.control for n in bench.cluster.config.nodes if n.node_id == SOURCE)
     answer = bench.cluster.post(
@@ -313,7 +322,7 @@ def forged(bench, hit: dict, source: str = VIEWER) -> str | None:
         control,
         body={
             "Source": source,
-            "Seq": random.getrandbits(48),
+            "Seq": seq or random.getrandbits(48),
             "CharacterHits": [hit],
         },
     )
@@ -407,14 +416,14 @@ def run(bench) -> None:
         """B's rifle and grinder at A, both on node-1."""
         b_on(SOURCE)
         arm(bench)
-        controls["rifle"] = by_hand(SOURCE, RIFLE, 4, (1.0, 1.7), 2)
+        controls["rifle"] = by_hand(SOURCE, RIFLE, 4, HEIGHTS, 1.2)
         controls["grinder"] = by_hand(SOURCE, GRINDER, 1.6, (1.2,), 2)
         print(json.dumps({k: [r["types"] for r in v] for k, v in controls.items()}))
 
     def rifle() -> None:
         """Body and head, B on node-2."""
         rifle_control = controls["rifle"]
-        rifle_across = by_hand(VIEWER, RIFLE, 4, (1.0, 1.7), 2)
+        rifle_across = by_hand(VIEWER, RIFLE, 4, HEIGHTS, 1.2)
         bench.record("rifle", {"control": rifle_control, "across": rifle_across})
         each = lambda results: sorted(  # noqa: E731
             {value for result in results for value in result["each"]}
@@ -527,6 +536,17 @@ def run(bench) -> None:
             "too many": forged(bench, hit(Count=1001, Damage=1001)),
         }
         bench.record("forged", answers)
+        arm(bench)
+        seq = random.getrandbits(48)
+        for _ in range(3):
+            forged(bench, hit(), seq=seq)
+        repeated = outcome(bench, victim)
+        bench.record("repeated", repeated)
+        bench.check(
+            "a batch that comes three times hurts A once",
+            calls(repeated, "Bullet") == 1 and repeated["receiver"]["received"] == 1,
+            json.dumps([repeated["types"], repeated["receiver"]["received"]]),
+        )
         bench.check(
             "node-1 takes a plain record and refuses the forged ones, each with its reason",
             answers
@@ -691,7 +711,7 @@ def run(bench) -> None:
                 f"/character-damage-test-friendly-fire?factionId={faction['GHB']}&on=false",
                 "POST",
             )
-        mate = by_hand(VIEWER, RIFLE, 4, (1.0,), 1)[0]
+        mate = by_hand(VIEWER, RIFLE, 4, (1.0,), 1.2)[0]
         bench.record("friendly-fire-off", mate)
         bench.check(
             "the faction's friendly fire off: B's shots reach node-1 and hurt nobody",
@@ -745,11 +765,11 @@ def run(bench) -> None:
         guns,
         forgeries,
         relay_off,
-        ram,
+        weaving,
         grinder,
         rocket,
-        weaving,
         factions,
+        ram,
     ):
         attempt(stage)
     bench.exercised(a=a_identity, b=b_identity)
