@@ -1290,10 +1290,11 @@ public static class AntennaGraphService
 
     /// <summary>
     /// T-0193 requirement 6: the antenna state a unit goes offline with - exactly the entries this
-    /// node's report carries for those grids at the moment of the freeze.
+    /// node's report carries for its grids at the moment of the freeze, by grid. One capture reads every antenna of
+    /// the node, so take it once for all units: once per unit stopped a node with 437 units for 5 s in every 5.
     /// </summary>
-    internal static AntennaGraphEntry[] CaptureFor(HashSet<long> gridEntityIds) =>
-        CaptureLocal().Where(entry => gridEntityIds.Contains(entry.GridEntityId)).ToArray();
+    internal static ILookup<long, AntennaGraphEntry> CaptureByGrid() =>
+        CaptureLocal().ToLookup(entry => entry.GridEntityId);
 
     /// <summary>Entries of a unit this node just took offline, still reported until the World Authority
     /// has had time to pick the same entries up from the offline table (see OfflineUnitService): the

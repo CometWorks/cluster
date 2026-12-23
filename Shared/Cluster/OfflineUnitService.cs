@@ -191,6 +191,7 @@ internal static class OfflineUnitService
                 list.Add(grid);
             }
         var ledgers = new List<Ledger>();
+        ILookup<long, AntennaGraphEntry> antennasByGrid = AntennaGraphService.CaptureByGrid();
         foreach ((long unit, List<MyCubeGrid> list) in grids)
         {
             object[] usage = OfflineGridRows.Usage(
@@ -213,8 +214,7 @@ internal static class OfflineUnitService
                 )
                 .OrderBy(zone => zone.Block)
                 .ToArray();
-            AntennaGraphEntry[] antennas = AntennaGraphService
-                .CaptureFor(list.Select(grid => grid.EntityId).ToHashSet())
+            AntennaGraphEntry[] antennas = list.SelectMany(grid => antennasByGrid[grid.EntityId])
                 .OrderBy(entry => entry.AntennaEntityId)
                 .ToArray();
             double[][] spheres = list.OrderBy(grid => grid.EntityId)
