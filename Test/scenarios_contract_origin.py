@@ -1,6 +1,7 @@
 """Crash a regular node on either side of its real player's courier grant."""
 
 import json
+import time
 from uuid import UUID
 
 from cluster import wait_until
@@ -244,10 +245,13 @@ def _run(bench, committed):
             and after["packagesAfter"] == expected_packages,
             str(after),
         )
-        _require(
-            bench,
+        # The World Authority settles what a gone node left 30 s after it last saw it, so the balance is read once that
+        # has had its chance, and what follows is checked even if it is wrong.
+        time.sleep(45)
+        bench.check(
             "recovery preserved the payer's exact balance",
             ledger.balance(payer) == expected_balance,
+            f"balance {ledger.balance(payer)}, expected {expected_balance}",
         )
         _require(
             bench,

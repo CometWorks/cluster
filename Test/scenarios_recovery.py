@@ -731,25 +731,41 @@ def p2_hang_01(bench) -> None:
     except ClusterError as error:
         section = {"error": str(error)}
     bench.check("node self-test section `game-thread-stacks` passes", section.get("ok") and "game-thread-stacks" in section.get("ran", []), json.dumps(section)[:300])
-    # The world's 3 partitions claimed, or a node that looks free can still get one.
-    owners = wait_until(lambda: (rows := _owners(bench)) and len(rows) >= 3 and all(row["Node"] for row in rows) and {row["Node"] for row in rows},
-                        RECOVERY_TIMEOUT, "every partition to be claimed")
+    # The world's 3 units settled, or a node that looks free can still get one: each has an owner or is offline, as a
+    # unit without a player near it is, and none is on its way to a node. For 10 s, since placement decides in passes.
+    settled_since = None
+
+    def settled():
+        nonlocal settled_since
+        rows = _owners(bench)
+        if len(rows) < 3 or any(row["Grant"] or not (row["Node"] or row["Offline"]) for row in rows):
+            settled_since = None
+            return None
+        settled_since = settled_since or time.time()
+        return rows if time.time() - settled_since >= 10 else None
+
+    units = wait_until(settled, RECOVERY_TIMEOUT, "every unit to be owned or offline")
+    owners = {row["Node"] for row in units if row["Node"]}
     free = [node for node in regular if node not in owners]
     if not free:
-        raise ClusterError(f"no node without a partition: {sorted(owners)}")
+        raise ClusterError(f"no node without a unit: {sorted(owners)}")
     hung = free[0]
     idle = next(node for node in regular if node != hung)
-    bench.record("hang-nodes", {"owners": sorted(owners), "hung": hung, "idle": idle})
+    bench.record("hang-nodes", {"units": units, "owners": sorted(owners), "hung": hung, "idle": idle})
 
     started = time.time()
     bench.cluster.node(hung, "/game-thread-stall?ms=600000")
     exited = _wait_exit(bench, hung, timeout=150) - started
     text = next((log for log in (path.read_text(errors="replace") for path in _log_files(bench, hung)) if "(game thread)" in log), "")
-    game_thread = text[text.find("(game thread)"):].split("\nthread ")[0]
+    # The watchdog's own stacks: a long frame leaves some too, 3 s into the hang (SE-1228).
+    text = text[text.find("exit watchdog: "):]
+    game_thread = text[text.find("(game thread)"):].split("\nthread ")[0] if "(game thread)" in text else ""
     bench.record("hang-stacks.txt", game_thread or "\n".join(_lines(bench, hung, "exit watchdog")))
     bench.check("the hung node drained to Empty and its exit watchdog ended it, no Registry kill",
                 bool(_lines(bench, hung, "exit watchdog armed .*drain complete")) and bool(_lines(bench, hung, "exit watchdog fired")))
-    bench.check(f"it exited {exited:.0f} s after the hang, as late as without the stacks (76 s)", 70 <= exited <= 85, f"{exited:.1f} s")
+    # 45 s without a frame until the Registry drains it (SE-2013, 0.3.39; 15 s before that, which made it 76 s), 15 s
+    # for the last body report, which needs the game thread (SE-2940), and the exit watchdog's 60 s.
+    bench.check(f"it exited {exited:.0f} s after the hang, as late as without the stacks (121 s)", 115 <= exited <= 130, f"{exited:.1f} s")
     bench.check("the stacks name the blocking method on the game thread", "PluginBroadcastRoutes" in game_thread, game_thread[:400])
 
     epoch = _epoch(bench, idle)

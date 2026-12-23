@@ -433,9 +433,14 @@ def _world_name_template(bench) -> Path:
 
 
 def _world_name_start(bench, processes: list[str], seed: dict[str, str] | None = None) -> None:
-    """A fresh cluster with the mods staged and, as Quasar's ModStorageSeed does, the seed in Saves/<world id>."""
+    """A fresh cluster with the mods staged and, as Quasar's ModStorageSeed does, the seed in both Storage folders of
+    a node: the one of the world it loads (each start copies that from the split world) and Saves/<world id>."""
     bench.cluster.kill()
     bench.cluster.prepare(wipe=True)
+    for relative, content in (seed or {}).items():
+        path = bench.cluster.config.split_world / "Storage" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
     for process in processes:
         data = bench.run_root / f"{process}-data"
         folder = data / "Mods" / f"{STORAGE_PROBE_ID}.sbm" / "Data" / "Scripts" / "StorageProbe"
@@ -457,20 +462,25 @@ def _rts_limit(bench, process: str) -> float:
 
 
 def p1_world_name_save_folder(bench) -> None:
-    """SE-788: a world name other than the world id. Unset CLUSTER_SAVE_FOLDER shows the defect: the save follows
-    the name and the mods write their defaults there. Set, as managed deployments do, the save stays in
-    Saves/<world id>, the mods run with the configs seeded there and players still see the world's name."""
+    """SE-788: a world name other than the world id. With CLUSTER_SAVE_FOLDER unset the save follows the name. Set, as
+    managed deployments do, it stays in Saves/<world id>, the mods run with the seeded configs and players still see
+    the world's name. The mods' world storage is in the folder the world is loaded from, whatever its name: Bugfixes'
+    WorldStorageInWorldFolder (SE1-0207), on by default. Vanilla put it under the name."""
     bench.cluster.config.world_template = _world_name_template(bench)
     processes = ["wa-1", "node-1", "node-2"]
     _world_name_start(bench, processes)
     # The scanner places the storage-writing probe on the WA only; Relative Top Speed runs everywhere.
-    probe = bench.run_root / "wa-1-data" / "Saves" / WORLD_NAME / "Storage" / STORAGE_PROBE_CONFIG
-    bench.check("no save folder set: the mods write their defaults under the world's name",
-                probe.exists() and probe.read_text() == "140", str(probe))
-    storage = bench.run_root / "node-1-data" / "Saves" / WORLD_NAME / "Storage"
+    def storage(process: str) -> Path:
+        return bench.run_root / f"{process}-data" / "premade-world" / "Storage"
+
+    named = bench.run_root / "wa-1-data" / "Saves" / WORLD_NAME
+    bench.check("no save folder set: the save is under the world's name", (named / "Sandbox.sbc").exists(), str(named))
+    probe = storage("wa-1") / STORAGE_PROBE_CONFIG
+    bench.check("no save folder set: the mods write their defaults to the loaded world's folder, none under the name",
+                probe.exists() and probe.read_text() == "140" and not (named / "Storage").exists(), str(probe))
     seed = {STORAGE_PROBE_CONFIG: "360"}
     if RTS_SOURCE.is_dir():
-        default = (storage / RTS_CONFIG).read_text()
+        default = (storage("node-1") / RTS_CONFIG).read_text()
         bench.check("no save folder set: Relative Top Speed runs at its default", _rts_limit(bench, "node-1") == 140)
         seed[RTS_CONFIG] = default.replace("<SpeedLimit>140<", "<SpeedLimit>360<").replace(
             "<RemoteControlSpeedLimit>100<", "<RemoteControlSpeedLimit>360<")
@@ -493,7 +503,7 @@ def p1_world_name_save_folder(bench) -> None:
         if RTS_SOURCE.is_dir():
             bench.check(f"{process}: Relative Top Speed runs with the seeded limit", _rts_limit(bench, process) == 360)
             bench.check(f"{process}: the mod left the seeded config in place", "<SpeedLimit>360<" in (
-                saves / WORLD_ID / "Storage" / RTS_CONFIG).read_text())
+                storage(process) / RTS_CONFIG).read_text())
     bench.exercised(mods=[STORAGE_PROBE_ID], processes=processes, relativeTopSpeed=RTS_SOURCE.is_dir())
 
 
