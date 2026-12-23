@@ -1731,6 +1731,8 @@ internal static partial class GhostGrids
                     if (uncredited != null)
                         from += " (offline interval NOT credited: " + uncredited + ")";
                     else if (wake != null)
+                    {
+                        bool applied = false;
                         try
                         {
                             Dictionary<
@@ -1748,6 +1750,7 @@ internal static partial class GhostGrids
                             builders = builders
                                 .Select(grid => (MyObjectBuilder_CubeGrid)entities[grid.EntityId])
                                 .ToArray();
+                            applied = true;
                             (int credited, int groups, string reasons) =
                                 OfflineCompensation.Outcome(saved.Profiles);
                             from +=
@@ -1765,8 +1768,16 @@ internal static partial class GhostGrids
                         }
                         catch (Exception exception)
                         {
-                            from += " (offline interval NOT credited: " + exception.Message + ")";
+                            from +=
+                                (
+                                    applied
+                                        ? " (offline interval applied, result unknown: "
+                                        : " (offline interval NOT credited: "
+                                )
+                                + exception.Message
+                                + ")";
                         }
+                    }
                 }
                 else if (
                     parkedStamp >= Math.Max(ownStamp, shadowStamp)
