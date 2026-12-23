@@ -54,7 +54,8 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
             ghost of the ship still shows the pilot: that puppet must not become the client's body. The client gets the
             respawn screen, stays on it until the ship is there, then clicks Respawn: it is in its old body, with its
             gold. CLUSTER_TEST_WAITING=rejoin leaves and joins again instead of the click; =early respawns before the
-            ship is there and shows what is left of the old body and its gold
+            ship is there: the old body is removed and its gold lies in a bag. =split does that with the new body on
+            another node than the ship, then loses the ship's node: one bag, no old body
   underway  run alone. SE-3032: the player stands on a ship under way that changes nodes: at rest, at 30 and 100 m/s, turning,
             at 5 m/s2 along the deck and with the deck dropping, in a closed room, on a rotor's top, and when the source
             takes the ship back. It keeps its place on the ship as the server sees it. A player on a station or a second
@@ -1043,6 +1044,40 @@ def commit_suicide(api) -> None:
     raise ClusterError("no suicide confirmation")
 
 
+def hop_away(run: Run, node: str, ship: list) -> dict:
+    """Starts NODE again and has the player's body alone hop to it, to an outpost far from the ship."""
+    bench = run.bench
+    source = node_of(bench)
+    bench.cluster.restart_node(node)
+    wait_until(
+        lambda: _try(bench.cluster.node, node, "/character-units") is not None,
+        300,
+        f"{node} answers again",
+    )
+    if (_character(run.api) or {}).get("state") == "sitting":
+        run.api.character_use()
+        time.sleep(2)
+    outpost = bench.cluster.node(
+        node,
+        f"/shadow-test-spawn?x={ship[0] + 1500}&y={ship[1]}&z={ship[2]}&owner=0",
+        "POST",
+    )["grid"]
+    make_unit(bench, outpost, node)
+    bench.cluster.post(f"/registry/units/pin?unit={outpost}&node={node}")
+    wait_until(lambda: unit_owner(bench, outpost) == node, 30, f"an outpost on {node}")
+    character = body_row(bench)["Character"]
+    now = _character(run.api)["position"]
+    x, y, z = ship[0] + 1470 - now[0], ship[1] - now[1], ship[2] - now[2]
+    bench.cluster.node(
+        source,
+        f"/test-position?entity={character}&relativeTo={character}&x={x}&y={y}&z={z}",
+        "POST",
+    )
+    _poll(lambda: node_of(bench) == node and body_row(bench).get("Node") == node, 60)
+    time.sleep(3)
+    return {"session": node_of(bench), "row": body_row(bench), "outpost": outpost}
+
+
 def gold_around(bench, at: list) -> dict:
     """The gold on the client's living body and in the backpacks around the place, over both nodes."""
     body = (bench.living_character(CLIENT_ID) or {}).get("entityId")
@@ -1953,7 +1988,8 @@ def case_waiting(run: Run) -> None:
         lambda: _session_of(bench, CLIENT_ID) is None, 60, "the session has ended"
     )
     time.sleep(6)
-    fault(bench, there, resumeHoldMs=150000)
+    variant = os.environ.get("CLUSTER_TEST_WAITING", "stay")
+    fault(bench, there, resumeHoldMs=420000 if variant == "split" else 150000)
 
     def loads() -> int:
         return len(_lines(bench, there, rf"unit {run.grid} simulated here from "))
@@ -2012,16 +2048,22 @@ def case_waiting(run: Run) -> None:
         "waiting: the puppet still sits in the ghost at the respawn screen",
         legs["waiting"]["puppets"],
     )
-    variant = os.environ.get("CLUSTER_TEST_WAITING", "stay")
-    if variant == "early":
+    if variant in ("early", "split"):
         bench.wait_spawned(CLIENT_ID)
         time.sleep(5)
         legs["early"] = seen()
+    if variant == "split":
+        legs["apart"] = hop_away(run, here, at)
+        run.check(
+            "waiting: the player's new body is on another node than the ship",
+            node_of(bench) == here and body_row(bench).get("Node") == here,
+            json.dumps(legs["apart"]),
+        )
     run.check(
         "waiting: the ship was still waiting when the player was looked at",
         loads() == before,
     )
-    wait_until(lambda: loads() > before, 200, "the ship")
+    wait_until(lambda: loads() > before, 450 if variant == "split" else 200, "the ship")
     time.sleep(15)
     legs["loaded"] = seen()
     if variant == "rejoin":
@@ -2035,6 +2077,22 @@ def case_waiting(run: Run) -> None:
     elif variant == "stay":
         bench.wait_spawned(CLIENT_ID)
         time.sleep(5)
+
+    def bags() -> dict:
+        """The gold in the bags near the seat the old body sat in, by node."""
+        x, y, z = at
+        found = {}
+        for node in (N1, N2):
+            near = f"/bag-test-near?x={x}&y={y}&z={z}&radius=500"
+            answer = _try(bench.cluster.node, node, near)
+            found[node] = answer and [
+                item["amount"]
+                for bag in answer["bags"]
+                for item in bag.get("items") or []
+                if item.get("subtype") == MARK[1]
+            ]
+        return found
+
     legs["end"] = seen()
     legs["endClient"] = _character(run.api)
     legs["copies"] = {
@@ -2042,14 +2100,7 @@ def case_waiting(run: Run) -> None:
         for name, entity in (("old", body), ("end", legs["end"]["character"]))
         if entity
     }
-    # A bag with the old body's items, anywhere near the seat it sat in.
-    x, y, z = at
-    legs["bags"] = {
-        node: _try(
-            bench.cluster.node, node, f"/bag-test-near?x={x}&y={y}&z={z}&radius=500"
-        )
-        for node in (N1, N2)
-    }
+    legs["bags"] = bags()
     legs["despawned"] = {
         name: _lines(bench, name, "duplicate_character_despawned")[-3:]
         for name in (here, there, "wa-1")
@@ -2064,13 +2115,41 @@ def case_waiting(run: Run) -> None:
         and legs["waiting"]["row"].get("Dead") is False,
     )
     run.check("waiting: the player was never thrown out", not legs["thrownOut"])
-    if variant == "early":
+    if variant in ("early", "split"):
+        new = legs["early"]["character"]
         run.check(
             "waiting: one body is left, the new one",
-            legs["end"]["character"] not in (None, 0, body)
-            and not legs["copies"]["old"].get(there)
-            and legs["copies"]["end"].get(there),
+            new not in (None, 0, body)
+            and body_row(bench).get("Character") == new
+            and not any(living(bench, body).values()),
         )
+        run.check(
+            "waiting: one bag near the old seat holds the old body's gold",
+            legs["bags"][there] == [gold] and not legs["bags"][here],
+            json.dumps(legs["bags"]),
+        )
+    if variant == "split":
+        # The ship's node is lost: its save has the bag and no old body.
+        time.sleep(6)
+        bench.cluster.kill(slot=there)
+
+        def back():
+            bench.cluster.post("/registry/leases/expire")
+            return unit_owner(bench, run.grid) == here
+
+        wait_until(back, 60, f"{here} owns the ship")
+        _poll(lambda: (bags()[here] or []) == [gold], 60)
+        time.sleep(15)  # an old body from the save would be found and closed by now
+        legs["crash"] = {"bags": bags(), "old": living(bench, body)}
+        bench.record("waiting", legs)
+        run.check(
+            "waiting: after a crash of the ship's node there is one bag and no old body",
+            legs["crash"]["bags"][here] == [gold]
+            and not any(legs["crash"]["old"].values())
+            and body_row(bench).get("Character") == new,
+            json.dumps(legs["crash"]),
+        )
+    if variant in ("early", "split"):
         return
     run.check(
         "waiting: the player is in the old body with its gold",
