@@ -8,7 +8,7 @@ from cluster import wait_until
 from scenarios import _all_partitions
 from ownership import sim_overlap
 from scenarios_core import _lines, _unit_of
-from scenarios_ext import node_self_test
+from scenarios_ext import _procedural_template, node_self_test
 from scenarios_planet import (
     _earthlike,
     _hash,
@@ -171,7 +171,7 @@ REFUSE_LEGS = {
 }
 DEATH_LEGS = {
     "target-dies": (9000, 0, LONG_LEAD),
-    "source-dies": (16000, 0, LONG_LEAD),
+    "source-dies": (20000, 0, LONG_LEAD),
     "source-dies-switch": (60000, 0, LONG_LEAD),
     "source-closes": (1200, 0, LONG_LEAD),
     "source-closes-slow": (9000, 0, LONG_LEAD),
@@ -218,7 +218,19 @@ class _Leg:
         x, _, z = self.site["min"]
         self.hashed = _query(storage, x - 2, self.floor - 24, z - 2, 32)
         self.same_rock(NODES)
-        x, y, z = self.site["surface" if untouched else "pitCenter"]
+        self.layers = BOX_LAYERS
+        at = self.site["pitCenter"]
+        if untouched:  # as far above the ground as the pit's center is below it
+            at = [2 * up - down for up, down in zip(self.site["surface"], at)]
+        self.launch(at)
+        self.push()
+        time.sleep(3)  # it lands on the floor
+        self.grant()
+        self.watch(drill)
+
+    def launch(self, at) -> None:
+        bench, name = self.bench, self.name
+        x, y, z = at
         self.started_ms = int(time.time() * 1000)
         self.ship = int(
             _node(
@@ -232,10 +244,6 @@ class _Leg:
         self.unit = wait_until(
             lambda: _unit_of(bench, "node-1", self.ship), 30, f"{name}: the unit"
         )
-        self.push()
-        time.sleep(3)  # it lands on the floor
-        self.grant()
-        self.watch(drill)
 
     def same_rock(self, nodes) -> bool:
         return bool(
@@ -278,8 +286,8 @@ class _Leg:
             _node(
                 self.bench,
                 node,
-                f"{WATCH}?grid={self.ship}&{_box(self.storage, self.site, BOX_LAYERS, self.top)}"
-                f"&side={SIDE}&layers={BOX_LAYERS}&drill={drill}",
+                f"{WATCH}?grid={self.ship}&{_box(self.storage, self.site, self.layers, self.top)}"
+                f"&side={SIDE}&layers={self.layers}&drill={drill}",
                 "POST",
             )
 
@@ -371,6 +379,143 @@ class _Leg:
                 for node in reversed(NODES)
             ]
         return result
+
+
+class _AsteroidLeg(_Leg):
+    """A ship in a hole of a procedural asteroid that node-2 has never generated. The base class digs in a planet."""
+
+    def __init__(self, bench, name: str, rock: dict):
+        self.bench, self.name, self.storage = bench, name, rock["storage"]
+        self.aboard, self.drill, self.delay_ms, self.rock = False, 0, 0, rock
+        center = rock["center"]
+        side = [center[0] + rock["halfExtent"] + 50, center[1], center[2]]
+        for _ in range(4):
+            cut = _node(
+                bench,
+                "node-1",
+                f"/voxel-test-cutout-live?entity={rock['entityId']}&{_point(side)}&radius=12",
+                "POST",
+            )
+        x, y, z = (v - SIDE // 2 for v in cut["voxel"])
+        self.site, self.layers, self.top = {"min": [x, y, z]}, SIDE, y + SIDE - 1
+        self.hashed = _query(
+            self.storage, max(0, x - 10), max(0, y - 10), max(0, z - 10), 32
+        )
+        time.sleep(3)  # the World Authority has the cuts
+        self.launch(cut["center"])
+        self.grant()
+        self.watch()
+
+    def on_target(self) -> dict | None:
+        near = _node(
+            self.bench,
+            "node-2",
+            f"/voxel-test-asteroids?{_point(self.rock['center'])}&radius=2000",
+        )["asteroids"]
+        return next((a for a in near if a["storage"] == self.storage), None)
+
+
+def _point(at) -> str:
+    return "&".join(f"{axis}={value:.3f}" for axis, value in zip("xyz", at))
+
+
+def p2_vox_flip_asteroid(bench) -> None:
+    """The target has no asteroid where the ship is: it makes it and replays the cuts before the ship starts."""
+    bench.cluster.config.world_template = _procedural_template(bench)
+    bench.cluster.config.lease_ttl_seconds = 6
+    bench.start_cluster(nodes=["wa-1", *NODES])
+    bench.cluster.handover_config(
+        {"unit.placement": "false", "offline.enabled": "false", "unit.saveSeconds": "2"}
+    )
+    far = (40000, 40000, 40000)
+    _node(
+        bench, "node-1", f"/voxel-test-track-point?{_point(far)}&radius=10000", "POST"
+    )
+    rocks = wait_until(
+        lambda: (
+            found := [
+                a
+                for a in _node(
+                    bench, "node-1", f"/voxel-test-asteroids?{_point(far)}&radius=12000"
+                )["asteroids"]
+                if not a["save"] and a["halfExtent"] > 150
+            ]
+        )
+        and len(found) > 1
+        and found,
+        90,
+        "two asteroids on node-1",
+        interval=2,
+    )
+    for name, rock in (("asteroid", rocks[0]), ("asteroid-source-dies", rocks[-1])):
+        try:
+            leg = _AsteroidLeg(bench, name, rock)
+            _require(
+                bench, f"{name}: node-2 has no such asteroid", leg.on_target() is None
+            )
+            if name == "asteroid":
+                leg.flip()
+                started = lambda: leg.event("node-2", "start")
+                holders = ("wa-1", *NODES)
+            else:
+                time.sleep(5)  # its auto-save
+                bench.cluster.kill(slot="node-1")
+                holders = ("wa-1", "node-2")
+
+                def started():
+                    bench.cluster.post("/registry/leases/expire")
+                    return leg.event("node-2", "start")
+
+            before = (
+                leg.event("node-1", "start")
+                if name == "asteroid"
+                else {"ms": int(time.time() * 1000), "rock": []}
+            )
+            start = wait_until(
+                started, 60, f"{name}: node-2 simulates the ship", interval=0.2
+            )
+            time.sleep(8)  # an asteroid made late would be around it by now
+            state = leg.state("node-2")
+            stop = leg.event("node-1", "stop") if name == "asteroid" else before
+            result = {
+                "gapMs": start["ms"] - stop["ms"],
+                "rockAtStart": sum(start["rock"]),
+                "mostRock": state["mostRock"],
+                "blocks": [start["blocks"], state["blocks"]],
+                "farthest": round(state["farthest"], 2),
+                "sameAsteroid": (leg.on_target() or {}).get("entityId")
+                == rock["entityId"],
+                "sameRock": len(
+                    {_hash(bench, n, leg.hashed) for n in holders if n != "wa-1"}
+                )
+                == 1,
+                "made": _lines(bench, "node-2", "voxel_asteroids_made count=")[-3:],
+                "resume": leg.line("node-2", rf"voxel_recovery_fence unit={leg.unit} "),
+            }
+        except Exception as error:  # noqa: BLE001 - the other leg still counts
+            bench.check(f"{name}: ran to the end", False, f"{error}")
+            continue
+        print(f"  [INFO] {name}: {json.dumps(result)}", flush=True)
+        bench.exercised(**{name: result})
+        detail = json.dumps(result)
+        bench.check(
+            f"{name}: never any rock where the ship is",
+            result["rockAtStart"] == result["mostRock"] == 0,
+            detail,
+        )
+        bench.check(
+            f"{name}: the ship is whole and where it was",
+            result["blocks"] == [8, 8] and result["farthest"] < 1,
+            detail,
+        )
+        bench.check(
+            f"{name}: node-2 has the same asteroid with the same rock",
+            result["sameAsteroid"] and result["sameRock"],
+            detail,
+        )
+    bench.record(
+        "hitches", {n: _try(lambda: _node(bench, n, "/hitches")) for n in ("node-2",)}
+    )
 
 
 def _healthy_leg(leg: _Leg) -> dict:
@@ -692,6 +837,11 @@ SCENARIOS_VOXEL_FENCE = {
     "P2-VOX-FLIP-UNTOUCHED": (
         p2_vox_flip_untouched,
         "The standstill of a flip on a planet without cuts near the ship",
+        "2",
+    ),
+    "P2-VOX-FLIP-ASTEROID": (
+        p2_vox_flip_asteroid,
+        "A ship in a hole of an asteroid that the target has not generated yet changes node",
         "2",
     ),
     "P2-VOX-FLIP-REFUSE": (

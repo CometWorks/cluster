@@ -18,7 +18,8 @@ namespace ClusterTestPlugin;
 ///   POST /voxel-flip-test-watch?grid=&amp;storage=&amp;x=&amp;y=&amp;z=&amp;side=&amp;layers=[&amp;drill=FRAMES]
 ///        the box: side x layers x side voxels from (x,y,z); the top layer is the highest y
 ///   GET  /voxel-flip-test-watch   the events (start or stop, wall ms, rock per layer from the top, position, blocks),
-///                                 the way since the start here and now, and the blocks now
+///                                 the way since the start here and now, the blocks now, and
+///                                 beside an asteroid the most rock cells the box held in one frame since the start
 /// </summary>
 internal static class VoxelFlipWatch
 {
@@ -34,6 +35,7 @@ internal static class VoxelFlipWatch
     private static Vector3D m_last;
     private static double m_farthest;
     private static float m_fastest;
+    private static int m_mostRock;
     private static readonly List<object> Events = new();
 
     public static void Register()
@@ -77,6 +79,7 @@ internal static class VoxelFlipWatch
                                 cuts = m_cuts,
                                 farthest = m_farthest,
                                 fastest = m_fastest,
+                                mostRock = m_mostRock,
                                 moved = Real() is { } grid
                                     ? Vector3D.Distance(grid.PositionComp.GetPosition(), m_from)
                                     : -1,
@@ -101,10 +104,13 @@ internal static class VoxelFlipWatch
     /// <summary>Rock cells (more than half full) per layer, from the top.</summary>
     private static int[] Rock()
     {
+        int[] rock = new int[m_max.Y - m_min.Y + 1];
+        // An asteroid may not have been generated here yet.
+        if (Voxel()?.Storage is not { } storage)
+            return rock;
         MyStorageData data = new(MyStorageDataTypeFlags.Content);
         data.Resize(m_min, m_max);
-        Voxel().Storage.ReadRange(data, MyStorageDataTypeFlags.Content, 0, m_min, m_max);
-        int[] rock = new int[m_max.Y - m_min.Y + 1];
+        storage.ReadRange(data, MyStorageDataTypeFlags.Content, 0, m_min, m_max);
         Vector3I size = m_max - m_min + 1;
         for (int z = 0; z < size.Z; z++)
         for (int y = 0; y < size.Y; y++)
@@ -139,7 +145,7 @@ internal static class VoxelFlipWatch
                 }
             );
             if (m_live)
-                (m_from, m_farthest, m_fastest) = (at, 0, 0);
+                (m_from, m_farthest, m_fastest, m_mostRock) = (at, 0, 0, 0);
         }
         if (grid == null)
             return;
@@ -149,6 +155,8 @@ internal static class VoxelFlipWatch
             Vector3D.Distance(grid.PositionComp.GetPosition(), m_from)
         );
         m_fastest = Math.Max(m_fastest, grid.Physics?.LinearVelocity.Length() ?? 0);
+        if (Voxel() is MyVoxelMap)
+            m_mostRock = Math.Max(m_mostRock, Rock().Sum());
         if (m_drill <= 0 || ++m_frame % m_drill != 0)
             return;
         int layer = Array.FindIndex(Rock(), cells => cells > 0);
