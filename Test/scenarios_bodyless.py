@@ -127,8 +127,8 @@ PARK_SECONDS = 120
 #: The session is on the receiver, and a picked station gives a body, within this long.
 SWITCH_SECONDS = 30
 BODY_SECONDS = 30
-#: P2-RETIRE-CLICKED-HERE: how long the source takes to build the picked station, which it owns by then.
-BUILD_SECONDS = 15
+#: P2-RETIRE-CLICKED-HERE: the grant of the station to the source is withdrawn before the receiver gets one.
+GRANT_SECONDS = 15
 STATION = "retire-station"
 
 
@@ -236,13 +236,8 @@ def _retire_holding(bench, variant: str) -> None:
     _require(bench, f"SETUP: {source} simulates the unit",
              _poll(lambda: (bench.node_units(source).get(unit) or {}).get("role") == "sim", 30) is not None)
     station = spawned["grid"]
-    if variant == "clicked-here":
-        # Offline, so the source gets it at once with the pick; the source then builds it slowly.
-        bench.cluster.post(f"/registry/units/unload?unit={station}")
-        _require(bench, "SETUP: the station is offline",
-                 _poll(lambda: unit_row(bench, station).get("Offline") is True, 60) is not None)
-    fault(bench, source, parkDelayMs=PARK_SECONDS * 1000,
-          resumeHoldMs=BUILD_SECONDS * 1000 if variant == "clicked-here" else 0)
+    # The source acks the station's flip too late, so the station stays granted to it and never arrives.
+    fault(bench, source, parkDelayMs=PARK_SECONDS * 1000, ackDelayMs=5000 if variant == "clicked-here" else 0)
     # Past the settle time of a new session, in which the Gateway moves none.
     time.sleep(12)
     player = Respawner(bench, source, before["backend"], unit, station, point["Name"])
@@ -258,10 +253,9 @@ def _retire_holding(bench, variant: str) -> None:
         _require(bench, "SETUP: the player picked the station", player.until(lambda: "clicked" in player.times, 60))
         player.began, clicked = time.monotonic(), player.began + player.times["clicked"]
         if variant == "clicked-here":
-            _require(bench, "SETUP: the source owns the station and the player waits for it", _poll(
-                lambda: (unit_row(bench, station).get("Owner") or {}).get("Node") == source
-                and unit_row(bench, station).get("Offline") is False, 30, 0.2) is not None
-                and body_row(bench).get("Dead") is True, json.dumps(unit_row(bench, station))[:300])
+            _require(bench, "SETUP: the station is granted to the source and the player waits for it", _poll(
+                lambda: unit_row(bench, station).get("Grant"), 30, 0.2) is not None and body_row(bench).get("Dead") is True,
+                json.dumps(unit_row(bench, station))[:300])
             player.began = time.monotonic()
         player.times = {"clicked": clicked - player.began}
     recycled = bench.cluster.nodes_stop("recycle", source, reason=f"SE-2947: a dead player ({variant})")
@@ -292,7 +286,7 @@ def _retire_holding(bench, variant: str) -> None:
     bench.check("the retiring node still held its unit then",
                 player.held.get("role") in ("sim", "parked") and (player.held.get("row") or {}).get("Offline") is False
                 and ((player.held.get("row") or {}).get("Owner") or {}).get("Node") == source, json.dumps(player.held)[:300])
-    patience = BODY_SECONDS + (BUILD_SECONDS if variant == "clicked-here" else 0)
+    patience = BODY_SECONDS + (GRANT_SECONDS if variant == "clicked-here" else 0)
     bench.check(f"the player has a body within {patience} s after the pick",
                 "body" in times and times["body"] - times["clicked"] <= patience, seconds)
     if clicked_first:
@@ -334,7 +328,7 @@ def p2_retire_clicked(bench) -> None:
 
 
 def p2_retire_clicked_here(bench) -> None:
-    """As P2-RETIRE-CLICKED, but the source already owns the station and is building it when it retires."""
+    """As P2-RETIRE-CLICKED, but the station is already granted to the source when it retires."""
     _retire_holding(bench, "clicked-here")
 
 
@@ -367,7 +361,7 @@ SCENARIOS_BODYLESS = {
     ),
     "P2-RETIRE-CLICKED-HERE": (
         p2_retire_clicked_here,
-        "SE-2947: the same when the retiring node already owns the picked station",
+        "SE-2947: the same when the picked station is already granted to the retiring node",
         "3",
     ),
 }
