@@ -1033,9 +1033,11 @@ A player's character is a unit of its own (SE-2940): the client goes where its b
   and `TraversalAnnouncementPatch` drops those announcements for 15 s (T-0179, SE-2946 gap 10).
 - One rule says what is aboard a unit (`CharacterUnits.CarrierOf`): seated in one of its seats, else standing on one of
   its grids, else inside one of its grids' boxes grown by 3 m. So a player on a carrier's deck beside a shuttle belongs
-  to the carrier, and stays when the shuttle alone changes nodes (SE-3032). The flip takes those bodies along, the row
-  names the unit as their carrier, and a unit that parks or unloads keeps only those in its save. A logged-off body
-  20 m from a base is a body alone: it stays in its node's world with its own save when the base unloads.
+  to the carrier, and stays when the shuttle alone changes nodes (SE-3032). A floor that isn't static and lies inside
+  another unit's box, such as a crate or the shuttle itself, doesn't count: who stands on it goes by the boxes, so with
+  whichever of the two leaves. The flip takes those bodies along, the row names the unit as their carrier, and a unit
+  that parks or unloads keeps only those in its save. A logged-off body 20 m from a base is a body alone: it stays in
+  its node's world with its own save when the base unloads.
 - A body alone stays on the node it is on: nothing moves it between nodes by itself. Placement brings the units a
   player nears to that player's node instead (see Placement). When the unit stays where it is (pinned, or another
   player is nearer), an online body alone within `character.hopMeters` (50 m) of it for `character.hopSeconds` (3 s)

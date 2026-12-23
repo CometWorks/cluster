@@ -525,13 +525,29 @@ internal static class CharacterUnits
         return 0;
     }
 
-    /// <summary>The live unit here whose grid is under the body's feet, or 0: a ghost, the ground or nothing.</summary>
-    private static long FloorOf(MyCharacter body, List<(long Unit, BoundingBoxD Box)> boxes) =>
-        GridPlace
-            .Floors(body)
-            .Where(floor => floor is MyCubeGrid && !GhostGrids.IsGhost(floor))
-            .Select(floor => UnitService.UnitOf(floor.EntityId))
-            .FirstOrDefault(unit => unit != 0 && boxes.Exists(box => box.Unit == unit));
+    /// <summary>The live unit here whose grid is under the body's feet, or 0: a ghost, the ground or nothing. A crate,
+    /// rover or shuttle inside another unit's box doesn't count either: its own floor leaves with that unit.</summary>
+    private static long FloorOf(MyCharacter body, List<(long Unit, BoundingBoxD Box)> boxes)
+    {
+        foreach (MyCubeGrid floor in GridPlace.Floors(body).OfType<MyCubeGrid>())
+        {
+            long unit = GhostGrids.IsGhost(floor) ? 0 : UnitService.UnitOf(floor.EntityId);
+            if (
+                unit != 0
+                && boxes.Exists(box => box.Unit == unit)
+                && (
+                    floor.IsStatic
+                    || !boxes.Exists(box =>
+                        box.Unit != unit
+                        && box.Box.Contains(floor.PositionComp.WorldAABB)
+                            == ContainmentType.Contains
+                    )
+                )
+            )
+                return unit;
+        }
+        return 0;
+    }
 
     /// <summary>
     /// Game thread, at T, before the unit's grids turn into ghosts (<see cref="GhostGrids"/> StopUnitNow): every body
