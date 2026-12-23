@@ -866,7 +866,9 @@ The cluster services see units (SE-2941):
   `GET /registry/unit-ledgers`, which lists the offline units only, and adds them to
   the PCU and block limits, the safe zone ledger, the antenna graph (origin `unit:ID`) and the jump obstacles. A laser
   call-up or a remote pull that reaches an offline unit loads it on the caller's node
-  (`POST /registry/units/load`).
+  (`POST /registry/units/load`). The capture reads the node's antennas once for all units. Once per unit
+  stopped a node with hundreds of units for seconds at every report. Rig: `Test/unit_antennas_scenario.py`
+  (P2-UNIT-ANTENNAS), 300 stations with an antenna each and a limit on the longest frame.
 - Copies and the PCU. A ghost or shadow is added with the vanilla calls, so the node counted its blocks for their
   builders a second time. A node now takes the usage of its copies (ghosts, and unit grids it doesn't simulate) off its
   report and off the remote usage of its verdicts.
