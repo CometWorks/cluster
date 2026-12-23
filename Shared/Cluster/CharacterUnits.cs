@@ -11,6 +11,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Sandbox.Engine.Networking;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Multiplayer;
@@ -998,6 +999,32 @@ internal static class CharacterUnits
         return created.EntityId;
     }
 
+    /// <summary>
+    /// Waits until the network thread has handed over every packet queued before this call; false after a second. The
+    /// Gateway takes the client off this node as soon as it has the answer, and packets still queued then are lost
+    /// ("P2P packet not sent"). A client that missed its view's removals kept a dead copy of each grid, and the real
+    /// one, loaded later with the same id, could not be used. Never on the game thread.
+    /// </summary>
+    private static bool WaitQueuedPacketsSent()
+    {
+        // The round under way may have counted its packets before ours were queued, the one after it can't have.
+        CountdownEvent rounds = new(2);
+        void Tick()
+        {
+            if (!rounds.IsSet)
+                rounds.Signal();
+        }
+        MyNetworkMonitor.OnTick += Tick;
+        try
+        {
+            return rounds.Wait(1000);
+        }
+        finally
+        {
+            MyNetworkMonitor.OnTick -= Tick;
+        }
+    }
+
     /// <summary>Control routes the Gateway's follow calls. True when <paramref name="path"/> was one of them.</summary>
     internal static bool TryHandle(HttpListenerContext context, string path)
     {
@@ -1117,6 +1144,8 @@ internal static class CharacterUnits
                     status = 409;
                     answer = "{\"error\":\"the player has a living character\"}";
                 }
+                else if (!WaitQueuedPacketsSent())
+                    Log("bodyless client " + client + " leaves before its view's removals are out");
                 break;
             }
             case "character-release":
