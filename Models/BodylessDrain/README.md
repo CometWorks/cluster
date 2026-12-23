@@ -1,6 +1,6 @@
 # A dead player on a retiring node
 
-[SE-2947](https://tasks.cometworks.se/tasks/SE-2947). This is the interval between a player's death or relog and respawn in CharacterUnits. The session stays connected and the target has the player's identity binding. Both nodes stay reachable. P2-RETIRE-BODYLESS exercises the client and the respawn screen; P2-RETIRE-DEAD, -KILLED, -CLICKED and -CLICKED-HERE do it while the source still simulates a unit.
+[SE-2947](https://tasks.cometworks.se/tasks/SE-2947). This is the interval between a player's death or relog and respawn in CharacterUnits. The session stays connected and the target has the player's identity binding. Both nodes stay reachable. P2-RETIRE-BODYLESS exercises the client and the respawn screen; P2-RETIRE-DEAD, -KILLED, -CLICKED and -CLICKED-HERE do it while the source still simulates a unit. P2-RETIRE-SHIP and P2-POD-SHIP slow the source's network thread and check that the client has dropped the source's view before the switch, by sitting in a ship it saw on both nodes.
 
 | Action | Implementation |
 | --- | --- |
