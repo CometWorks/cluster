@@ -45,6 +45,7 @@ CONFIG = {
     "ghostCharacter.pilots": "true",
 }
 GONE_SECONDS = 1.0
+SITTING_SECONDS = 2.0
 
 
 def node(bench, name: str, path: str, method: str = "GET"):
@@ -864,6 +865,17 @@ def npc(rig: Rig) -> None:
         return node(bench, name, f"/pilot-test-seats?grid={made['grid']}")
 
     view = rig.seen_seated(block, time.monotonic(), 30)
+    first, seen = view.get("state"), time.monotonic()
+    # The client can get the figure a moment before its movement state; "Standing" is left out of the builder.
+    sitting = _poll(
+        lambda: (v := rig.viewed(block)).get("state") == "Sitting" and v,
+        SITTING_SECONDS,
+        0.05,
+    )
+    took = round(time.monotonic() - seen, 2)
+    view = {**view, **(sitting or {}), "firstState": first, "sittingAfter": took}
+    bench.record(f"{rig.arm}-npc-sitting", view)
+    print(f"NPC figure: first state {first}, Sitting after {took} s", flush=True)
     here = seats(N2)
     rig.check(
         "an NPC in a seat of node-1: B's client has a puppet of it there",
