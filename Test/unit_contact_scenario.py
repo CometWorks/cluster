@@ -537,6 +537,41 @@ def case_remote(bench, x: float) -> None:
             print(f"INFO remote: the take failed: {exception}", flush=True)
         time.sleep(2)
     bench.check("remote: client 1 steers the ship from afar", controlled())
+    # The control: the same two grids on one node that no unit ever left, 0.1 m above the docking spot.
+    twin = node(
+        bench,
+        here,
+        f"/lifecycle-test-pair?x={x + 500}&y=0&z=0&lift=10&owner={identity}",
+        "POST",
+    )
+    time.sleep(5)
+    node(
+        bench,
+        here,
+        f"/lifecycle-test-move?grid={twin['ship']}&dx=0&dy=-9.9&dz=0",
+        "POST",
+    )
+
+    def twin_docks() -> bool:
+        connector = twin["shipConnector"]
+        path = f"/lifecycle-test-connect?connector={connector}"
+        return node(bench, here, path, "POST").get("connected") is True
+
+    try:
+        docks = wait_until(twin_docks, 30, "the control pair locks")
+    except Exception:  # noqa: BLE001
+        docks = False
+    bench.check(
+        "remote: a pair that never left the node locks its connectors",
+        docks is True,
+        json.dumps(
+            node(
+                bench,
+                here,
+                f"/dock-handover-test-state?grids={twin['ship']},{twin['station']}&base={twin['station']}",
+            )
+        )[:1200],
+    )
 
     bench.cluster.post(f"/registry/units/pin?unit={station}&node={there}")
     try:
@@ -605,7 +640,7 @@ def case_remote(bench, x: float) -> None:
     def grants(unit: int, target: str) -> list[str]:
         return _lines(bench, "gateway", rf"unit {unit} granted to {target} at \d+: ")
 
-    def belongings() -> dict:
+    def belongings(station_on: str) -> dict:
         """What has to stay as it is: the players' places, health and items, and the grids' blocks."""
         players = {}
         for client in (PILOT, DWELLER):
@@ -619,10 +654,7 @@ def case_remote(bench, x: float) -> None:
             "players": players,
             "blocks": {
                 grid: node(bench, on, f"/fast-test-grid-state?grid={grid}")["blocks"]
-                for grid, on in (
-                    (station, unit_owner(bench, station)),
-                    (ship, unit_owner(bench, ship)),
-                )
+                for grid, on in ((station, station_on), (ship, here))
             },
         }
 
@@ -637,7 +669,7 @@ def case_remote(bench, x: float) -> None:
         and not grants(ship, there),
         json.dumps({"owners": owners, "height": round(height(), 1)}),
     )
-    before = belongings()
+    before = belongings(there)
     bench.record("remote-before", before)
     moved = len(grants(station, there))
 
@@ -653,7 +685,7 @@ def case_remote(bench, x: float) -> None:
         f"height {height():.1f} m; {'; '.join(line.strip() for line in lines)}"[:400],
     )
     descend(40, lambda: height() < 3)
-    descend(40, lambda: height() < 0.2, speed=0.5)
+    descend(60, lambda: height() < 0.1, speed=0.25)
     locked: dict = {}
 
     def dock() -> bool:
@@ -675,12 +707,22 @@ def case_remote(bench, x: float) -> None:
         "remote: the ship's connector locks to the station's",
         locked.get("connected") is True
         and locked.get("other") == pair["stationConnector"],
-        json.dumps({**locked, "height": round(height(), 2)}),
+        json.dumps(
+            {
+                **locked,
+                "height": round(height(), 2),
+                "state": node(
+                    bench,
+                    here,
+                    f"/dock-handover-test-state?grids={ship},{station}&base={station}",
+                ),
+            }
+        )[:1500],
     )
     bench.check("remote: client 1 still steers the ship", controlled())
     docked = time.monotonic()
     time.sleep(120)
-    after = belongings()
+    after = belongings(here)
     bench.record("remote-after", after)
     shifts = {
         client: round(

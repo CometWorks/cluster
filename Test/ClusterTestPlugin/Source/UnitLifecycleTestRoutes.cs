@@ -440,7 +440,10 @@ internal static class UnitLifecycleTestRoutes
     /// ship is that player's and has an antenna and a remote control, and both have a charged battery (SE-3026).</summary>
     private static object Pair(Vector3D at, double lift, long owner)
     {
-        var station = new RichTestHarness.GridBuilder("se2939-station", at, 0) { IsStatic = true };
+        var station = new RichTestHarness.GridBuilder("se2939-station", at, owner)
+        {
+            IsStatic = true,
+        };
         for (int x = -1; x <= 1; x++)
         for (int z = -1; z <= 1; z++)
             station.Armor(x, 0, z);
