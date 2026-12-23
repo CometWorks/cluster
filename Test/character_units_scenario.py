@@ -1050,7 +1050,8 @@ def hop_away(run: Run, node: str, ship: list) -> dict:
     source = node_of(bench)
     bench.cluster.restart_node(node)
     wait_until(
-        lambda: _try(bench.cluster.node, node, "/character-units") is not None,
+        # A node that is down answers {"error": ...}.
+        lambda: "bodies" in (_try(bench.cluster.node, node, "/character-units") or {}),
         300,
         f"{node} answers again",
     )
@@ -2086,10 +2087,11 @@ def case_waiting(run: Run) -> None:
         found = {}
         for node in (N1, N2):
             near = f"/bag-test-near?x={x}&y={y}&z={z}&radius=500"
-            answer = _try(bench.cluster.node, node, near)
-            found[node] = answer and [
+            # None for a node that is down: it answers {"error": ...}.
+            near_bags = (_try(bench.cluster.node, node, near) or {}).get("bags")
+            found[node] = near_bags and [
                 item["amount"]
-                for bag in answer["bags"]
+                for bag in near_bags
                 for item in bag.get("items") or []
                 if item.get("subtype") == MARK[1]
             ]
