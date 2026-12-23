@@ -219,4 +219,28 @@ internal static partial class ClusterSelfTest
             "checked for the first time, but the node reported a start after the legs and lacks it: finish"
         );
     }
+
+    /// <summary>SE-1923: a save's UTC ticks against a grant in cluster milliseconds: only a save from before the grant
+    /// lost the package.</summary>
+    private static void ContractPackageTime()
+    {
+        long now = new DateTime(2026, 12, 23, 6, 0, 0, DateTimeKind.Utc).Ticks;
+        const long clusterNow = 500_000,
+            granted = 440_000; // a minute ago
+        bool Lost(double savedSecondsAgo) =>
+            ContractLedger.PackageLost(
+                granted,
+                ContractLedger.SavedClusterTime(
+                    now - (long)(savedSecondsAgo * TimeSpan.TicksPerSecond),
+                    now,
+                    clusterNow
+                )
+            );
+        if (!Lost(61) || Lost(60) || Lost(59) || Lost(0))
+            throw new InvalidOperationException("contract-package-time: a save around the grant");
+        if (!Lost(86400))
+            throw new InvalidOperationException(
+                "contract-package-time: a save from before the cluster clock began"
+            );
+    }
 }
