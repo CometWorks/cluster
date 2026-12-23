@@ -436,7 +436,9 @@ def gun_lines(bench) -> None:
 
     for place in ("in line", "aside"):
         if place == "aside":
-            node(bench, N2, f"/ghost-hit-test-move?grid={front}&dy=60", "POST")
+            node(
+                bench, N2, f"/ghost-hit-test-move?grid={front}&dx=0&dy=60&dz=0", "POST"
+            )
             time.sleep(2)
         rows = []
         for _ in range(5):
@@ -446,12 +448,18 @@ def gun_lines(bench) -> None:
                 node(bench, name, "/ghost-hits?reset=true")
             seat, other = rig.row(N1, block)["integrity"], front_integrity()
             fire = f"/ghost-hit-test-fire?grid={gun}"
-            node(bench, N2, f"{fire}&on=true", "POST")
+            started = node(bench, N2, f"{fire}&on=true", "POST")
             time.sleep(0.4)
-            node(bench, N2, f"{fire}&on=false", "POST")
+            ended = node(bench, N2, f"{fire}&on=false", "POST")
             time.sleep(1.5)
+            states = [answer["state"][0] for answer in (started, ended)]
             rows.append(
                 {
+                    "gun": {
+                        k: [state[k] for state in states]
+                        for k in ("working", "shooting", "ammo")
+                    },
+                    "projectiles": [started["projectiles"], ended["projectiles"]],
                     "seatDamage": round(seat - rig.row(N1, block)["integrity"]),
                     "frontGunDamage": other - front_integrity(),
                     "node-2": block_hits(bench, N2),
