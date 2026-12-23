@@ -394,27 +394,32 @@ def seat_stage(bench, api_a, site) -> None:
         lambda: _unit_of(bench, SOURCE, seat["grid"]), 30, "the seat's unit"
     )
     bench.cluster.post(f"/registry/units/pin?unit={unit}&node={SOURCE}")
-    sit = f"/ghost-character-test-sit?block={seat['block']}&client="
-    node(bench, SOURCE, f"{sit}{A}", "POST")
+    sit = f"/ghost-character-test-sit?block={seat['block']}"
+    node(bench, SOURCE, f"{sit}&client={A}", "POST")
     sits = _poll(lambda: api_a.get_character().get("state") == "sitting", 15)
     bench.check("A's client sits in the seat", bool(sits), str(sits))
     gone = _poll(lambda: not status(bench)["ghosts"], 10, interval=0.2)
-    seats = status(bench).get("seats") or []
+    # The world also has a player who left the game in a seat.
+    seats = lambda: [  # noqa: E731
+        (row["Grid"], row["Block"])
+        for row in status(bench).get("seats") or []
+        if row["Character"] == character
+    ]
+    taken = seats()
     bench.record("seated", {"seat": seat, "status": status(bench)})
     bench.check(
         "A sits: the ghost closes and node-2 knows the seat",
         bool(gone)
         and closed(bench)[-1:] == ["Seated"]
-        and [(row["Character"], row["Grid"], row["Block"]) for row in seats]
-        == [(character, seat["grid"], seat["block"])],
-        json.dumps({"closed": closed(bench), "seats": seats}),
+        and taken == [(seat["grid"], seat["block"])],
+        json.dumps({"closed": closed(bench), "seats": taken}),
     )
-    node(bench, SOURCE, f"{sit}0", "POST")
+    node(bench, SOURCE, sit, "POST")
     back = _poll(lambda: ghost(bench), 20, interval=0.2)
     bench.check(
         "A leaves the seat: the ghost is back and the seat is forgotten",
-        bool(back) and not status(bench).get("seats"),
-        json.dumps({"ghost": bool(back), "seats": status(bench).get("seats")}),
+        bool(back) and not seats(),
+        json.dumps({"ghost": bool(back), "seats": seats()}),
     )
 
 
