@@ -512,10 +512,12 @@ def _grid_position(api, grid: int) -> list | None:
 
 
 def _sits(bench, node: str, cockpit: dict) -> tuple[bool, int]:
-    """Puts the player beside the cockpit and uses it, from five sides, twice. Whether it sits, and the tries."""
+    """Puts the player beside the cockpit and uses it, from five sides, twice. Whether it sits, and the tries. The
+    client picks what `use` acts on a few frames after the turn, so "nothing to use" is asked again within a second."""
     api = bench.apis[CLIENT_ID]
     seat = _near(bench, cockpit["worldPosition"]).get("worldPosition") or cockpit["worldPosition"]
     tries = 0
+    start = time.time()
     for offset in [(0, 2, 0), (2, 0, 0), (0, 0, 2), (-2, 0, 0), (0, 0, -2)] * 2:
         # The route places by the grid's position; the cockpit's own is known from the client.
         base = _grid_position(api, cockpit["gridId"]) or seat
@@ -524,8 +526,16 @@ def _sits(bench, node: str, cockpit: dict) -> tuple[bool, int]:
                                        f"&relativeTo={cockpit['gridId']}&x={x}&y={y}&z={z}", "POST")
         time.sleep(1.5)
         tries += 1
-        _try(api.character_look_at, *seat)
-        _try(api.character_use)
+        look = _try(api.character_look_at, *seat)
+        answers = []
+        turned = time.time()
+        while True:
+            answer = _try(api.character_use)
+            answers.append([round(time.time() - turned, 2), answer])
+            if not isinstance(answer, dict) or answer.get("used") is not False or time.time() - turned > 1:
+                break
+            time.sleep(0.1)
+        print(f"  use from {offset} at {turned - start:.1f} s: {json.dumps(answers, default=str)}; look: {json.dumps(look, default=str)[:200]}")
         if _poll(lambda: (_character(api) or {}).get("state") == "sitting", 3, 0.2):
             return True, tries
     return False, tries
