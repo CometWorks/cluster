@@ -5,6 +5,7 @@ using System.Threading;
 using HarmonyLib;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Replication;
 using Sandbox.Game.Replication.StateGroups;
@@ -40,6 +41,8 @@ internal static class StreamHoldRoutes
         // POST /stream-test-hold?client=&entity= - arm: the stream of grid `entity` to client `client` is held.
         // With &lose=1 the next stream is lost instead, once: the node takes it for sent, as for a stream that went out
         // on a dead link, and the client keeps the grid pending (P2-REGION-LINK-HOLD). It then disarms itself.
+        // With &fill=N the grid's programmable block gets a script of N random characters (3/4 of that compressed), so
+        // the stream takes as long as that of a big base.
         TestRoutes.Add(
             "POST",
             "/stream-test-hold",
@@ -51,12 +54,18 @@ internal static class StreamHoldRoutes
                 );
                 long grid = TestRoutes.Long(context, "entity");
                 bool lose = TestRoutes.Query(context, "lose", "0") == "1";
+                int fill = int.Parse(
+                    TestRoutes.Query(context, "fill", "0"),
+                    System.Globalization.CultureInfo.InvariantCulture
+                );
                 TestRoutes.Json(
                     context,
                     200,
                     TestRoutes.OnGameThread(() =>
                     {
                         EnsurePatched();
+                        if (fill > 0)
+                            Fill(grid, fill);
                         m_client = client;
                         m_lose = lose;
                         Interlocked.Exchange(ref m_heldSends, 0);
@@ -125,6 +134,18 @@ internal static class StreamHoldRoutes
                     TestRoutes.OnGameThread(() => State(client, grid, character))
                 );
             }
+        );
+    }
+
+    private static void Fill(long gridId, int characters)
+    {
+        if (!MyEntities.TryGetEntityById(gridId, out MyCubeGrid grid))
+            throw new KeyNotFoundException("No grid " + gridId);
+        byte[] noise = new byte[characters / 4 * 3];
+        new Random(1).NextBytes(noise);
+        // The field, not ProgramData: that one compiles the script.
+        grid.GetFatBlocks<MyProgrammableBlock>().First().m_programData = Convert.ToBase64String(
+            noise
         );
     }
 
