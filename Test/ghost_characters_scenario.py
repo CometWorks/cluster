@@ -54,7 +54,6 @@ from cluster import wait_until
 from flip_scenario import restart
 from scenarios_core import (
     _character_rows,
-    _enter_nearest_cockpit,
     _lines,
     _move_unit,
     _unit_of,
@@ -354,19 +353,22 @@ def seat_stage(bench, api_a, site) -> None:
         lambda: _unit_of(bench, SOURCE, seat["grid"]), 30, "the seat's unit"
     )
     bench.cluster.post(f"/registry/units/pin?unit={unit}&node={SOURCE}")
-    cockpit = _enter_nearest_cockpit(bench, api_a)
+    sit = f"/ghost-character-test-sit?block={seat['block']}&client="
+    node(bench, SOURCE, f"{sit}{A}", "POST")
+    sits = _poll(lambda: api_a.get_character().get("state") == "sitting", 15)
+    bench.check("A's client sits in the seat", bool(sits), str(sits))
     gone = _poll(lambda: not status(bench)["ghosts"], 10, interval=0.2)
     seats = status(bench).get("seats") or []
-    bench.record("seated", {"cockpit": cockpit, "status": status(bench)})
+    bench.record("seated", {"seat": seat, "status": status(bench)})
     bench.check(
         "A sits: the ghost closes and node-2 knows the seat",
         bool(gone)
         and closed(bench)[-1:] == ["Seated"]
-        and [(seat["Character"], seat["Grid"], seat["Block"]) for seat in seats]
-        == [(character, cockpit["gridId"], cockpit["entityId"])],
+        and [(row["Character"], row["Grid"], row["Block"]) for row in seats]
+        == [(character, seat["grid"], seat["block"])],
         json.dumps({"closed": closed(bench), "seats": seats}),
     )
-    api_a.character_use()
+    node(bench, SOURCE, f"{sit}0", "POST")
     back = _poll(lambda: ghost(bench), 20, interval=0.2)
     bench.check(
         "A leaves the seat: the ghost is back and the seat is forgotten",

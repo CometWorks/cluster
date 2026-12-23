@@ -3,6 +3,7 @@ using System.Linq;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
+using Sandbox.Game.World;
 using VRage;
 using VRage.Game;
 using VRage.ObjectBuilders;
@@ -33,6 +34,35 @@ internal static class GhostCharacterTestRoutes
                 );
                 bool npc = TestRoutes.Query(context, "npc", "false") == "true";
                 TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Spawn(at, npc)));
+            }
+        );
+        // POST /ghost-character-test-sit?client=&block= -> {pilot}: the client's body takes the seat, 0 empties the seat.
+        TestRoutes.Add(
+            "POST",
+            "/ghost-character-test-sit",
+            context =>
+            {
+                ulong client = (ulong)TestRoutes.Long(context, "client");
+                long block = TestRoutes.Long(context, "block");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var seat = (MyCockpit)MyEntities.GetEntityById(block);
+                        if (client == 0)
+                            seat.RemovePilot();
+                        else
+                            seat.AttachPilot(
+                                MySession
+                                    .Static.Players.GetOnlinePlayers()
+                                    .First(player => player.Id.SteamId == client)
+                                    .Character,
+                                0
+                            );
+                        return new { pilot = seat.Pilot?.EntityId ?? 0 };
+                    })
+                );
             }
         );
         // POST /ghost-character-test-crowd?x=&y=&z=&count= -> {characters}: bodies nobody plays, 2 m apart along x.
