@@ -30,8 +30,18 @@ public static class ReplicationServerPatch
         return state;
     }
 
-    public static ClientHandoverState ExportDetached(ulong clientId) =>
-        ReplicationClientViewPatch.ExportDetached(Server(), Endpoint(clientId));
+    public static ClientHandoverState ExportDetached(
+        ulong clientId,
+        List<IMyReplicable> carried = null
+    ) => ReplicationClientViewPatch.ExportDetached(Server(), Endpoint(clientId), carried);
+
+    /// <summary>SE-3032: takes a replicable and all below it out of the client's view and doesn't tell the client.</summary>
+    public static void LetGo(ulong clientId, IMyReplicable root)
+    {
+        MyReplicationServer server = Server();
+        if (server.m_clientStates.TryGetValue(Endpoint(clientId), out MyClient client))
+            server.RemoveForClient(root, client, false);
+    }
 
     public static int Prune(ulong clientId, ClientHandoverState state) =>
         ReplicationClientViewPatch.Prune(Server(), Endpoint(clientId), state);

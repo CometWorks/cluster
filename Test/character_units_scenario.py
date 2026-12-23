@@ -43,6 +43,10 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
   parkitems as items. The ship is unloaded under the standing client, which puts its gold into the station and logs off.
             The ship loads on the other node without a copy of the body, and the gold exists once
   saveburst run alone. The client boards and leaves the ship every 1.5 s: unit.passengerSaveSeconds bounds its saves
+  keepbody  run alone. SE-3032: 10 changes of node each way in flight and 5 each way standing on the ship, a drill in hand.
+            The client never loses its body, its jetpack or its look, and its inventory goes on following the node. A
+            last change with the ids refused shows the old way: the body goes and comes back, and still takes its input.
+            CLUSTER_TEST_KEEP_BODY=false is the red run
   cleanstop run alone. The cluster stops cleanly right after an online player's body changed, alone in space and then
             aboard the ship: the body is back with the change after each start
 
@@ -56,6 +60,7 @@ import json
 import math
 import os
 import signal
+import threading
 import time
 import urllib.request
 from datetime import datetime, timezone
@@ -112,6 +117,7 @@ ALONE = (
     "saveburst",
     "cleanstop",
     "hops",
+    "keepbody",
 )
 HOPS = 12
 CONFIG = {
@@ -2274,6 +2280,228 @@ def case_cleanstop(run: Run) -> None:
             and row.get("Carrier") == (run.grid if where == "aboard" else 0),
             json.dumps({"copies": copies, "carrier": row.get("Carrier")})[:300],
         )
+
+
+class BodyWatch:
+    """What the client shows of its own body, sampled as fast as it answers. A 503 (no character) is a sample too: the
+    API's own call repeats it after a pause and would hide the gap."""
+
+    def __init__(self, api, ship: int = 0):
+        self.api, self.ship, self.samples, self.ships = api, ship, [], []
+        self._stop = threading.Event()
+
+    def __enter__(self):
+        self._threads = [threading.Thread(target=self._body, daemon=True)]
+        if self.ship:
+            self._threads.append(threading.Thread(target=self._grid, daemon=True))
+        for thread in self._threads:
+            thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self._stop.set()
+        for thread in self._threads:
+            thread.join(10)
+
+    def _body(self) -> None:
+        while not self._stop.is_set():
+            try:
+                answer = self.api._client.request(
+                    "GET", f"{self.api.base_url}/v1/character", timeout=20
+                )
+                body = answer.json() if answer.status_code == 200 else {}
+                body = body.get("Data") or body.get("data") or body
+            except Exception:  # noqa: BLE001 - no character is what is measured
+                body = {}
+            self.samples.append(
+                (time.monotonic(), body if body.get("position") else None)
+            )
+
+    def _grid(self) -> None:
+        while not self._stop.is_set():
+            found = _try(
+                self.api.find_nearby_blocks,
+                block_type="Cockpit",
+                max_distance=60,
+                limit=5,
+            )
+            self.ships.append(
+                (
+                    time.monotonic(),
+                    isinstance(found, list)
+                    and any(b["gridId"] == self.ship for b in found),
+                )
+            )
+            time.sleep(0.02)
+
+    @staticmethod
+    def _gap(samples: list) -> int:
+        """The longest time without the thing, in ms."""
+        longest, last = 0.0, samples[0][0]
+        missing = False
+        for at, there in samples:
+            if there:
+                if missing:
+                    longest = max(longest, at - last)
+                last, missing = at, False
+            else:
+                missing = True
+        return round(1000 * max(longest, samples[-1][0] - last if missing else 0))
+
+    def summary(self, asked: float) -> dict:
+        bodies = [body for _, body in self.samples if body]
+        before = [b for at, b in self.samples if b and at < asked][-1]
+        steps = [
+            math.dist(a["position"], b["position"]) for a, b in zip(bodies, bodies[1:])
+        ]
+        turn = max(
+            math.degrees(
+                math.acos(
+                    max(
+                        -1.0,
+                        min(
+                            1.0,
+                            sum(x * y for x, y in zip(before["forward"], b["forward"])),
+                        ),
+                    )
+                )
+            )
+            for b in bodies
+        )
+        return {
+            "samples": len(self.samples),
+            "goneMs": self._gap(self.samples),
+            "shipGoneMs": self._gap(self.ships) if self.ships else None,
+            "entities": sorted({b.get("entityId") for b in bodies}),
+            "jetpack": sorted({str(b.get("jetpack")) for b in bodies}),
+            "states": sorted({str(b.get("state")) for b in bodies}),
+            "weapons": sorted(
+                {str((b.get("weapon") or {}).get("type")) for b in bodies}
+            ),
+            "healthMin": min(b.get("health") or 0 for b in bodies),
+            "turnDeg": round(turn, 1),
+            "largestStepM": round(max(steps, default=0), 2),
+        }
+
+
+def case_keepbody(run: Run) -> None:
+    bench, api = run.bench, run.api
+    if value := os.environ.get("CLUSTER_TEST_KEEP_BODY"):
+        bench.cluster.handover_config({"character.keepBody": value})
+    here = board(run)
+    api.character_equip("HandDrillItem")
+    time.sleep(2)
+    before = connected_at(bench)
+
+    def gold_seen() -> float:
+        """The gold in the client's own copy of its inventory."""
+        items = (_try(api.get_character_inventory) or {}).get("items") or []
+        return sum(i["amountRaw"] / 1e6 for i in items if i["subtypeId"] == MARK[1])
+
+    def steers(node: str) -> bool:
+        rows = (_try(bench.cluster.node, node, "/characters") or {}).get(
+            "characters"
+        ) or []
+        return any(
+            r.get("controllingSteamId") == CLIENT_ID
+            and "gate=applied" in str(r.get("clientGate"))
+            for r in rows
+        )
+
+    def change(kind: str, move_it, ship: int = 0) -> dict:
+        source = node_of(bench)
+        target = N1 if source == N2 else N2
+        with BodyWatch(api, ship) as watch:
+            time.sleep(1)
+            asked = time.monotonic()
+            move_it(source, target)
+            moved = _poll(lambda: node_of(bench) == target, 30, interval=0.1)
+            time.sleep(3)
+        leg = {"kind": kind, "to": target, "moved": bool(moved)}
+        leg |= watch.summary(asked)
+        leg["steers"] = bool(_poll(lambda: steers(target), 15))
+        # The next change of the inventory has to reach the client: its delta continues the source's count.
+        _try(give_mark, bench, target)
+        leg["inventoryFollows"] = bool(
+            _poll(
+                lambda: (m := marked(bench, target)) is not None
+                and abs(gold_seen() - m) < 0.01,
+                15,
+            )
+        )
+        if not leg["inventoryFollows"]:
+            leg["gold"] = [gold_seen(), marked(bench, target)]
+        print("CHANGE " + json.dumps(leg), flush=True)
+        return leg
+
+    def hop(source: str, target: str) -> None:
+        """The Gateway's own move of a body alone, without a unit to go to."""
+        bench.cluster.post(
+            f"/registry/character-units/follow?client={CLIENT_ID}&source={source}&target={target}&unit=0&grant=-1"
+        )
+
+    legs = []
+    for _ in range(10):
+        legs.append(change("aboard", lambda _, to: run.flip("aboard", to), run.grid))
+
+    # 2 km off the ship on the jetpack, W held on every second hop.
+    place(run, node_of(bench), y=2000)
+    time.sleep(3)
+    if not (_character(api) or {}).get("jetpack"):
+        api.set_input_state(keys=["X"], mode="enqueue")
+        time.sleep(2)
+    for number in range(20):
+        if number % 2:
+            api.set_input_state(keys=["W"], mode="override")
+            time.sleep(3)
+        legs.append(change("flying" if number % 2 else "hovering", hop))
+        _try(api.clear_input_state)
+        time.sleep(2)
+    bench.record("keepbody", legs)
+    run.check(
+        "keepbody: every change happened, without a reconnect",
+        all(leg["moved"] for leg in legs) and connected_at(bench) == before,
+        str([leg["kind"] for leg in legs if not leg["moved"]]),
+    )
+    for label, bad in (
+        ("the client never loses its body", lambda leg: leg["goneMs"] > 0),
+        ("the body stays one entity", lambda leg: len(leg["entities"]) != 1),
+        (
+            "the drill stays in its hand",
+            lambda leg: len(leg["weapons"]) != 1 or "None" in leg["weapons"],
+        ),
+        (
+            "the jetpack stays on in flight",
+            lambda leg: leg["kind"] != "aboard" and leg["jetpack"] != ["True"],
+        ),
+        ("the view doesn't turn", lambda leg: leg["turnDeg"] > 2),
+        ("the body takes its input", lambda leg: not leg["steers"]),
+        ("its inventory follows", lambda leg: not leg["inventoryFollows"]),
+    ):
+        failed = [leg for leg in legs if bad(leg)]
+        run.check(
+            f"keepbody: {label}",
+            not failed,
+            f"{len(failed)} of {len(legs)}: {json.dumps(failed[:2])}"[:600],
+        )
+
+    # The way back: the target refuses the ids, and the client gets a new body as before.
+    for node in (N1, N2):
+        bench.cluster.node(node, "/debug/refuse-body-ids?on=true", "POST")
+    try:
+        leg = change("refused", hop)
+    finally:
+        for node in (N1, N2):
+            bench.cluster.node(node, "/debug/refuse-body-ids?on=false", "POST")
+    run.check(
+        "keepbody: with the ids refused the client gets its body again",
+        leg["moved"]
+        and leg["entities"] == legs[0]["entities"]
+        and leg["steers"]
+        and leg["inventoryFollows"]
+        and _character(api) is not None,
+        json.dumps(leg)[:600],
+    )
 
 
 def node_pid(bench, name: str) -> int | None:

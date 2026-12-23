@@ -19,6 +19,7 @@ using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.Game.ModAPI;
+using VRage.Network;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
 using VRage.Utils;
@@ -840,7 +841,11 @@ internal static class CharacterUnits
         }
     }
 
-    private static string Serialize(MyCharacter body, SentBody at = null)
+    private static string Serialize(
+        MyCharacter body,
+        SentBody at = null,
+        List<IMyReplicable> carried = null
+    )
     {
         MyObjectBuilder_EntityBase builder = body.GetObjectBuilder(true);
         if (at?.Pose is MatrixD pose && builder is MyObjectBuilder_Character character)
@@ -851,6 +856,8 @@ internal static class CharacterUnits
         using MemoryStream stream = new MemoryStream();
         if (!MyObjectBuilderSerializerKeen.SerializeXML(stream, builder))
             throw new InvalidDataException("the character did not serialize");
+        if (carried != null)
+            stream.Write(Encoding.UTF8.GetBytes(CarriedBody.IdComment(carried)));
         return Convert.ToBase64String(stream.ToArray());
     }
 
@@ -902,6 +909,9 @@ internal static class CharacterUnits
         MyEntity created =
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false)
             ?? throw new InvalidOperationException("the character was not created");
+        // SE-3032: now, before a client here gets the body.
+        if (created is MyCharacter body)
+            CarriedBody.TakeIds(body, Encoding.UTF8.GetString(stream.ToArray()));
         return created.EntityId;
     }
 
@@ -1047,11 +1057,16 @@ internal static class CharacterUnits
                         // At no health the target would let it die unseen as soon as its player takes control.
                         standing.StatComp.Health.Value = 1;
                     sent.Released = true;
-                    string state =
-                        online && ReplicationServerPatch.HasClient(client)
-                            ? WithBody(ClusterControlServer.DetachClientView(client), sent)
-                            : null;
-                    string body = standing == null ? sent.Builder : Serialize(standing, sent);
+                    bool switches = online && ReplicationServerPatch.HasClient(client);
+                    List<IMyReplicable> carried = switches
+                        ? CarriedBody.Of(client, standing)
+                        : null;
+                    // Before the detach, which takes the body out of the client's view here.
+                    string body =
+                        standing == null ? sent.Builder : Serialize(standing, sent, carried);
+                    string state = switches
+                        ? WithBody(ClusterControlServer.DetachClientView(client, carried), sent)
+                        : null;
                     Interlocked.Increment(ref m_released);
                     // The Gateway passes it on to character-die as it is. A copy of a body that arrived elsewhere
                     // (settle) took the late hit alone.

@@ -502,16 +502,22 @@ public static class ReplicationClientViewPatch
 
     /// <summary>
     /// Exports the client's transport-level view with an empty replicable set and no bindings, for a cross-node
-    /// respawn where the client leaves every replicable behind and the destination node rebuilds its view.
+    /// respawn where the client leaves every replicable behind and the destination node rebuilds its view. A body on foot
+    /// that changes nodes takes the replicables in <paramref name="carried"/> along (SE-3032, CarriedBody).
     /// </summary>
-    public static ClientHandoverState ExportDetached(MyReplicationServer server, Endpoint endpoint)
+    public static ClientHandoverState ExportDetached(
+        MyReplicationServer server,
+        Endpoint endpoint,
+        List<IMyReplicable> carried = null
+    )
     {
         if (!server.m_clientStates.TryGetValue(endpoint, out MyClient client))
             throw new InvalidOperationException("Source replication client is absent");
         ClientHandoverState state = ExportClientState(
             client,
-            Array.Empty<IMyReplicable>(),
-            _ => 0u
+            carried ?? [],
+            replicable => server.GetNetworkIdByObject(replicable).Value,
+            replicable => GroupsOf(server, replicable)
         );
         state.ControlledReplicableId = 0;
         state.CharacterReplicableId = 0;
@@ -742,7 +748,7 @@ public static class ReplicationClientViewPatch
         Dictionary<ClientReplicableState, IMyReplicable> resolved =
             new Dictionary<ClientReplicableState, IMyReplicable>();
         HashSet<uint> adopted = new HashSet<uint>();
-        List<uint> destroyVoxels = new List<uint>();
+        List<uint> destroys = new List<uint>();
         List<ClientReplicableState> waitVoxels = new List<ClientReplicableState>();
         int waitSeconds = ClusterConfig.GetInt("handover.voxelCarryWaitSeconds");
         int abandoned = 0;
@@ -761,7 +767,7 @@ public static class ReplicationClientViewPatch
                 if (wait)
                     waitVoxels.Add(exported);
                 else
-                    destroyVoxels.Add(exported.NetworkId);
+                    destroys.Add(exported.NetworkId);
                 continue;
             }
             if (exported.IsStreaming && !exported.IsPending)
@@ -833,6 +839,10 @@ public static class ReplicationClientViewPatch
                         exported.InventoryMessageIds,
                         exported.InventoryHeld
                     );
+                // SE-3032: an id no node knows any more, a body that got new ids here (CarriedBody). Nothing else would
+                // take the client's copy away.
+                if (!server.m_networkIDToObject.ContainsKey(new NetworkId(exported.NetworkId)))
+                    destroys.Add(exported.NetworkId);
                 MyLog.Default?.WriteLine(
                     $"client_view_adopt_dropped client={endpoint.Id.Value} networkId={exported.NetworkId} reason=unresolved"
                 );
@@ -991,7 +1001,7 @@ public static class ReplicationClientViewPatch
         server.SendServerData(endpoint);
         // T-0368: only now, past everything that can refuse the adopt - a refused client goes back to the source,
         // whose view still holds the replica. The id is the source's and resolves to nothing on this node.
-        foreach (uint networkId in destroyVoxels)
+        foreach (uint networkId in destroys)
             SendDestroy(server, endpoint, networkId);
         Waiting.Remove(endpoint);
         if (waitVoxels.Count != 0)

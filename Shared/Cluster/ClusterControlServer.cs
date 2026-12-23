@@ -3433,16 +3433,21 @@ internal sealed partial class ClusterControlServer
     /// adopt the client without a fresh join handshake. Used by a cross-node respawn, where the client keeps its
     /// loaded world but every replicable it holds belongs to the node it is leaving.
     /// </summary>
-    internal static string DetachClientView(ulong client)
+    /// <param name="carried">SE-3032: what the client keeps, its own body; it leaves the view here without a destroy.</param>
+    internal static string DetachClientView(ulong client, List<IMyReplicable> carried = null)
     {
         // KnownSectors are deliberately left empty so the destination node re-streams its own planet sectors.
-        ClientHandoverState snapshot = ReplicationServerPatch.ExportDetached(client);
+        ClientHandoverState snapshot = ReplicationServerPatch.ExportDetached(client, carried);
         snapshot.MirrorHeld = RemotePlayerMirrorService.HeldBy(client); // SE-1192
         AdminPlayerMarkers.Withdraw(client); // SE-1596
         string encoded = ClientHandoverCodec.Write(snapshot);
         int destroyed = ReplicationServerPatch.Prune(client, snapshot);
+        if (carried != null)
+            ReplicationServerPatch.LetGo(client, carried[0]);
         ReplicationServerPatch.Finish(client);
-        Log("client-view detach client=" + client + " destroyed=" + destroyed);
+        Log(
+            $"client-view detach client={client} destroyed={destroyed} carried={snapshot.Replicables.Count}"
+        );
         return encoded;
     }
 

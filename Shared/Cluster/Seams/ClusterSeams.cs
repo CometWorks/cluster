@@ -42,6 +42,12 @@ public static class ClusterSeams
     public static volatile Func<bool> HoldArrive;
 
     /// <summary>
+    /// SE-3032 test seam: while true, an arriving body doesn't get the network ids that came with it, so a test can see
+    /// the way back to a new body on the client. Null or false in production.
+    /// </summary>
+    public static volatile Func<bool> RefuseBodyIds;
+
+    /// <summary>
     /// SE-2199 test seam: while true, tee-status is never answered, as by a frozen source, so a test can freeze a
     /// handover's source after the target adopted its clients and before its tee is durable (P2-REGION-DEAD-HANDOVER).
     /// Null or false in production.
