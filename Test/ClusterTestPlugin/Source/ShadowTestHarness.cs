@@ -42,7 +42,7 @@ public void Main(string argument, UpdateType updateSource) {
 
     public static void Register()
     {
-        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1][&antenna=1][&contract=1][&terminal=1][&safezone=1][&gravity=1][&job=1][&thrust=x|y][&name=][&tilt=1] (name: the grid, and its room as name-medbay)
+        // POST /shadow-test-spawn?x=&y=&z=&owner=[&rotor=1][&pb=0][&static=0][&medbay=1][&antenna=1][&contract=1][&terminal=1][&safezone=1][&gravity=1][&job=1][&thrust=x|y][&room=1][&name=][&tilt=1] (name: the grid, and its room as name-medbay)
         //   -> {grid, blocks, pcu, medbay, antenna, contract, terminal}
         TestRoutes.Add(
             "POST",
@@ -66,7 +66,8 @@ public void Main(string argument, UpdateType updateSource) {
                     TestRoutes.Query(context, "safezone", "0") == "1",
                     TestRoutes.Query(context, "gravity", "0") == "1",
                     TestRoutes.Query(context, "job", "0") == "1",
-                    TestRoutes.Query(context, "thrust", "")
+                    TestRoutes.Query(context, "thrust", ""),
+                    TestRoutes.Query(context, "room", "0") == "1"
                 );
                 TestRoutes.Json(
                     context,
@@ -487,8 +488,9 @@ public void Main(string argument, UpdateType updateSource) {
     /// a contract block, a Services terminal (ship storage), a safe zone block (off: /block-test-safezone-on).</summary>
     /// SE-2943: gravity=1 adds a gravity generator under the armor row, 1 g down onto it in a 150 m field, so a player
     /// standing on the station would fall through a missing floor.
-    /// SE-3032: thrust=x or y (with static=0) adds a thruster under the armor row that pushes along that axis, and a gyro
-    /// that holds the ship level. /ghost-test-drive starts it.
+    /// SE-3032: thrust=x or y (with static=0) adds a thruster that pushes against that axis, so y drops the deck away from
+    /// a player on it, and a gyro that holds the ship level. /ghost-test-drive starts it. room=1 closes the deck between
+    /// x=9 and 13 with armor: a room of three cells, its middle at x=11.
     private sealed record Extras(
         bool Antenna,
         bool Contract,
@@ -496,7 +498,8 @@ public void Main(string argument, UpdateType updateSource) {
         bool SafeZone = false,
         bool Gravity = false,
         bool Job = false,
-        string Thrust = ""
+        string Thrust = "",
+        bool Room = false
     );
 
     /// <summary>SE-2880: rotor=1 adds a rotor with its top, so the station is a unit of two grids. SE-2893: pb=0 leaves
@@ -656,24 +659,39 @@ public void Main(string argument, UpdateType updateSource) {
         }
         if (extras.Thrust != "")
         {
-            var thrust = Block<MyObjectBuilder_Thrust>("LargeBlockSmallThrust", 8, -1, owner);
-            thrust.BlockOrientation =
-                extras.Thrust == "y"
-                    ? new SerializableBlockOrientation(
-                        Base6Directions.Direction.Up,
-                        Base6Directions.Direction.Forward
-                    )
-                    : new SerializableBlockOrientation(
-                        Base6Directions.Direction.Right,
-                        Base6Directions.Direction.Up
-                    );
-            if (extras.Thrust == "y")
-                thrust.Min = new SerializableVector3I(8, -2, 0); // two blocks long, its front on the row
+            // Its flame points away from every block: up from the deck, or out past the deck's end.
+            bool down = extras.Thrust == "y";
+            var thrust = Block<MyObjectBuilder_Thrust>(
+                "LargeBlockSmallThrust",
+                down ? 8 : 15,
+                down ? 1 : -1,
+                owner
+            );
+            thrust.BlockOrientation = down
+                ? new SerializableBlockOrientation(
+                    Base6Directions.Direction.Up,
+                    Base6Directions.Direction.Forward
+                )
+                : new SerializableBlockOrientation(
+                    Base6Directions.Direction.Right,
+                    Base6Directions.Direction.Up
+                );
             builder.CubeBlocks.Add(thrust);
             var gyro = Block<MyObjectBuilder_Gyro>("LargeBlockGyro", 5, -1, owner);
             gyro.GyroOverride = true;
             builder.CubeBlocks.Add(gyro);
         }
+        if (extras.Room)
+            for (int x = 9; x <= 13; x++)
+            for (int y = 0; y <= 2; y++)
+            for (int z = -1; z <= 1; z++)
+            {
+                if (z == 0 && (y == 0 || y == 1 && x is > 9 and < 13))
+                    continue; // the deck itself and the inside
+                var wall = Block<MyObjectBuilder_CubeBlock>("LargeBlockArmorBlock", x, y, owner);
+                wall.Min = new SerializableVector3I(x, y, z);
+                builder.CubeBlocks.Add(wall);
+            }
         if (extras.Job)
         {
             // SE-2944: a projection of three armor blocks, as a shipyard's running build has one.

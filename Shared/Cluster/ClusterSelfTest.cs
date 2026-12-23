@@ -84,6 +84,7 @@ internal static partial class ClusterSelfTest
         ("network-id-lockfree", NetworkIdLockFree),
         ("inventory-message-ids", InventoryMessageIds),
         ("carried-body-ids", CarriedBodyIds),
+        ("grid-place-wire", GridPlaceWire),
         ("suspended-client-sends", SuspendedClientSends),
         ("inventory-held", InventoryHeldItems),
         ("physical-groups", PhysicalGroupRules),
@@ -912,6 +913,30 @@ internal static partial class ClusterSelfTest
         );
         theirs["7/e"] = [14];
         Assert(CarriedBody.Mismatch(ours, theirs, _ => false) != null, "a replicable more there");
+    }
+
+    private static void GridPlaceWire()
+    {
+        GridPlace sent = new(
+            72057594071482374,
+            MatrixD.CreateWorld(
+                new Vector3D(27.5, 1.3, -1e-7),
+                Vector3D.Normalize(new Vector3D(1, 0, 2)),
+                Vector3D.Up
+            ),
+            new Vector3(-1.5f, 0, 1e-9f)
+        );
+        static bool Same(MatrixD a, MatrixD b) =>
+            Vector3D.Distance(a.Translation, b.Translation) < 1e-9
+            && Vector3D.Distance(a.Forward, b.Forward) < 1e-9
+            && Vector3D.Distance(a.Up, b.Up) < 1e-9;
+        GridPlace read = GridPlace.Read("<x/>" + sent.Comment() + "<!--netids 1:2-->");
+        Assert(
+            read.Grid == sent.Grid && Same(read.Pose, sent.Pose) && read.Velocity == sent.Velocity,
+            "a body's place on its grid survives the wire"
+        );
+        Assert(GridPlace.Read("<x/>") == null, "no place came along");
+        Assert(!sent.TryNow(out _, out _), "no such grid here");
     }
 
     private static void InventoryMessageIds()

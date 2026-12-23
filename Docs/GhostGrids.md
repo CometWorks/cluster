@@ -257,8 +257,14 @@ Registry names the target as the unit's owner, the Gateway takes the client's vi
 (`/cluster/character-release`), creates a standing body on the target (`/cluster/character-arrive`), switches the
 session and has the target adopt the client, and lets the source drop what it kept (`/cluster/character-drop`). An
 online player's standing body stays live on the source until the release. The source holds it at the place it had at T
-(nothing stands on a ghost's floor), and hands over the live body at that place, with the velocity it had at T: what
-its player did with its inventory, helmet and gas meanwhile counts. Transfers from and to a ghost's inventories are
+(nothing stands on a ghost's floor), and hands over the live body: what its player did with its inventory, helmet and
+gas meanwhile counts. The ship flies on during that wait, so the place is one on the ship (`GridPlace`, SE-3032,
+`character.keepPlaceOnGrid`): the grid the body stands on, which can be a subgrid, the place in that grid's axes and the
+speed against it. The source holds the body there on the ghost. The target puts it there on the grid as it is when the
+body arrives, with the grid's speed at that point added. A body in the air (jetpack, a jump, a ladder) goes along the
+same way within 3 m of a grid when it is slower than 5 m/s against it. A faster one, and any body whose grid the node
+doesn't have, gets the place and velocity in the world it had at T. The place goes behind the body's builder in an XML
+comment, which an older target ignores. Transfers from and to a ghost's inventories are
 refused (`GhostGridPatches.cs`), since the ghost only shows what the target holds. A lethal hit between T and the
 release doesn't kill the body on the source, seated or standing: the hit goes along (`/cluster/character-die`) and the
 body dies on the target once its player controls it there, or on the source if the unit resumes. After the release the
@@ -2082,6 +2088,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.joinHoldSeconds` | 300 | placement holds a unit with the living body of a joining or reconnecting player aboard at most this long after the body's last report |
 | `character.buildWaitSeconds` | 900 | a join waits at most this long for the owner of the unit its body is aboard to build that unit, and the owner's reports of the player without a body are no death until then |
 | `character.keepBody` | false | true: a body on foot that changes nodes stays on its player's client while it flies or is off a planet (SE-3032); false: the client loses it and gets it streamed again. Works without a restart; turn it on once every node runs a build with this key |
+| `character.keepPlaceOnGrid` | true | a body aboard a unit that changes nodes arrives at its place on the ship, which flew on meanwhile (SE-3032); false: at the place in the world it had at T. The node the body leaves reads it at each change |
 | `character.followRetrySeconds` | 15 | a node asks the Gateway again for a body it sent with a flip and still holds after this long (see "Players aboard") |
 | `unit.maxPendingMoves` | 8 | placement's grants in flight to one node, and loads on one node per pass, at most |
 | `unit.endedSaveKeepHours` | 24 | the Registry keeps the last save of a unit that ended as closed by the game before its owner saved it, for `POST /registry/units/restore?unit=`; 0 keeps none |

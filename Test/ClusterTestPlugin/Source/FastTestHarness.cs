@@ -267,7 +267,18 @@ internal static class FastTestHarness
                     TestRoutes.Query(context, "entity"),
                     CultureInfo.InvariantCulture
                 );
-                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Motion(entity)));
+                // relativeTo=: its place in that entity's axes instead (SE-3032: a body on a ship under way).
+                long carrier = long.Parse(
+                    TestRoutes.Query(context, "relativeTo", "0"),
+                    CultureInfo.InvariantCulture
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        carrier == 0 ? Motion(entity) : Place(entity, carrier)
+                    )
+                );
             }
         );
         // GET /world-name-test - the name the session and its multiplayer server carry (SE-788).
@@ -343,6 +354,29 @@ internal static class FastTestHarness
         float.Parse(TestRoutes.Query(context, name, "0"), CultureInfo.InvariantCulture);
 
     /// <summary>Game thread. T-0361: where an entity is and how it moves, read from its physics body.</summary>
+    private static object Place(long entity, long carrier)
+    {
+        if (
+            !MyEntities.TryGetEntityById(entity, out MyEntity body)
+            || !MyEntities.TryGetEntityById(carrier, out MyEntity ship)
+        )
+            return new { found = false };
+        return new
+        {
+            found = true,
+            place = Vec(
+                Vector3D.Transform(
+                    body.PositionComp.GetPosition(),
+                    ship.PositionComp.WorldMatrixNormalizedInv
+                )
+            ),
+            ghostBody = body is MyCharacter character && GhostCharacters.IsGhost(character),
+            ghostShip = ship is MyCubeGrid grid && GhostGrids.IsGhost(grid),
+            bodySpeed = Vec(body.Physics?.LinearVelocity ?? Vector3.Zero),
+            shipSpeed = Vec(ship.Physics?.LinearVelocity ?? Vector3.Zero),
+        };
+    }
+
     private static object Motion(long entity)
     {
         if (!MyEntities.TryGetEntityById(entity, out MyEntity found))
