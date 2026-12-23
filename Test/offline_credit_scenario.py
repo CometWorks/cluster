@@ -128,8 +128,17 @@ def park(bench, unit: int, grid: int, name: str) -> dict:
     return before
 
 
-def credited(bench, label: str, unit: int, before: dict, after: dict, rate: float):
-    frames = after["frame"] - before["frame"]
+def credited(
+    bench,
+    label: str,
+    unit: int,
+    before: dict,
+    after: dict,
+    rate: float,
+    held: float = 0,
+):
+    """``held``: seconds the calculation was held, after the clock's sample that the credit ends at."""
+    frames = after["frame"] - before["frame"] - held / 0.016
     used = before["ore"] - after["ore"]
     share = used / (rate * frames)
     bench.check(
@@ -194,6 +203,7 @@ def queue_and_clock(bench, unit: int, grid: int, rate: float) -> None:
 
     # queue
     before = park_all()
+    time.sleep(PARKED_SECONDS)
     fault(bench, N2, creditHoldMs=20000)
     began = load_all()
     after = back(bench, grid)
@@ -203,7 +213,7 @@ def queue_and_clock(bench, unit: int, grid: int, rate: float) -> None:
         20 <= took < 35,
         f"the ninth station is there after {took:.1f} s",
     )
-    credited(bench, "queue", unit, before, after, rate)
+    credited(bench, "queue", unit, before, after, rate, held=20)
     said = wait_until(last_loads, 60, "all nine are there")
     bench.check(
         "queue: all are credited",
@@ -213,6 +223,7 @@ def queue_and_clock(bench, unit: int, grid: int, rate: float) -> None:
 
     # long
     before = park(bench, unit, grid, N2)
+    time.sleep(PARKED_SECONDS)
     fault(bench, N2, creditHoldMs=90000)
     began = time.time()
     bench.cluster.post(f"/registry/units/load?unit={unit}&node={N2}")
@@ -221,7 +232,7 @@ def queue_and_clock(bench, unit: int, grid: int, rate: float) -> None:
     bench.check(
         "long: the load waits for its calculation", 90 <= took < 120, f"{took:.1f} s"
     )
-    credited(bench, "long", unit, before, after, rate)
+    credited(bench, "long", unit, before, after, rate, held=90)
     fault(bench, N2, creditHoldMs=0)
 
     # clock
