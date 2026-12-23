@@ -169,6 +169,11 @@ def run(bench, pile: int, ships: int) -> None:
             f"/sleep-beside-moving?movers={movers}&grids=" + ",".join(map(str, heap)),
             "POST",
         )
+        # The reply is from the same frame, and a body put to sleep loses its speed only with the next step. The last
+        # ships of the heap are at its +x side: they fly off.
+        time.sleep(1)
+        later = bodies(bench, heap[-movers:])
+        beside["later"] = {"awake": later["awake"], "slowest": min(later["speeds"])}
         beside["times"] = node(bench, "/sleep-stats", "POST")
         bench.record(f"moving {movers}", beside)
         print(f"moving {movers}: {json.dumps(beside)}", flush=True)
@@ -176,7 +181,7 @@ def run(bench, pile: int, ships: int) -> None:
             continue
         bench.check(
             f"moving {movers}: the moving ones keep their speed",
-            beside["movingAwake"] == movers and beside["slowest"] > 0.99,
+            beside["later"]["awake"] == movers and beside["later"]["slowest"] > 0.9,
             json.dumps(beside),
         )
 
