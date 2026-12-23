@@ -861,6 +861,13 @@ Placement unloads it (`POST /registry/units/unload?unit=`) and loads it again on
 
 A later save of the unit carries no profiles, so the credit applies only to the interval since the park.
 
+The final save at a clean stop or a drain carries the profiles too, so a refinery or a battery loses no minutes over a
+restart: the cluster's clock runs on while the nodes save, stop, start and load, and stands still only while the World
+Authority is down. The node takes these profiles without waiting for a measurement: solar panels and scripted blocks it
+had not observed yet are not credited, everything else is. They may take 10 s of the game thread for all units
+together; the units after that are saved without. `offline.compensate=false` switches this off with the rest.
+Rig: `Test/restart_credit_scenario.py` (P2-UNIT-RESTART-CREDIT).
+
 The world export (`POST /admin/v1/world-exports`) writes every unit's auto-save from the Registry to a folder beside
 its staging folder and passes it to `MagnetarWorld to-vanilla --units` (SE-2941). The unit grids go into the world
 first, so they win over a stale copy left in an old save file. That includes units that are online: the export takes
