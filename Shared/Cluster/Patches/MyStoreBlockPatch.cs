@@ -146,6 +146,7 @@ public static class MyStoreBlockPatch
                 {
                     Approved = StorePaymentJournal.SendReserve(
                         m_reserveOperation,
+                        payerId,
                         () => change(payerId, -amount, m_reserveOperation)
                     );
                 }
@@ -256,7 +257,10 @@ public static class MyStoreBlockPatch
             m_committed = true;
             // SE-1226: the credit leg settles in the background. The game thread does not wait for the World Authority, and
             // a credit it does not answer in time is asked again with the same id instead of being refunded.
-            if (m_payeeId != 0 && m_credit != 0)
+            // Without a payee the payer is credited 0: that leg tells the World Authority that the payment stands. The deposit of
+            // a player's contract ends with the confirmation of the acceptance instead (ContractLedger.DepositPaid).
+            bool credits = m_payeeId != 0 && m_credit != 0;
+            if (credits || contractOperation == Guid.Empty)
                 StorePaymentJournal.Commit(
                     m_change,
                     m_reserveOperation,
@@ -264,12 +268,15 @@ public static class MyStoreBlockPatch
                     m_payerId,
                     m_amount,
                     m_creditOperation,
-                    m_payeeId,
-                    m_credit,
+                    credits ? m_payeeId : m_payerId,
+                    credits ? m_credit : 0,
                     contractOperation
                 );
             else
+            {
                 StorePaymentJournal.Close(m_reserveOperation, contractOperation);
+                ContractLedger.DepositPaid(contractOperation, m_reserveOperation);
+            }
         }
 
         private void CommitAsync(Guid contractOperation)

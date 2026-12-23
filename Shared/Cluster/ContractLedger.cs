@@ -142,7 +142,9 @@ internal static partial class ContractLedger
         long Granted = 0,
         // SE-2499: a settlement's own operation and the asking node's Registry epoch, for the World Authority's replay.
         Guid Operation = default,
-        long Epoch = 0
+        long Epoch = 0,
+        // On "Confirm": the blocking store payment that took the deposit.
+        Guid Deposit = default
     );
 
     private sealed record Result(bool Success, string Reason = null);
@@ -744,6 +746,8 @@ internal static partial class ContractLedger
                 "Invalid contract ledger request " + request.Kind
             ),
         };
+        if (request.Kind == "Confirm" && result.Success)
+            StorePaymentOrphans.Keep(request.Deposit);
         Console.WriteLine(
             "[ClusterPlugin] contract_ledger kind="
                 + request.Kind

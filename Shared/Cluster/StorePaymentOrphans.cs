@@ -23,6 +23,11 @@ namespace ClusterPlugin;
 /// Not covered: a payment none of whose legs reached the World Authority. Nothing moved at the World Authority then;
 /// the trade itself is in the dead node's unit, which goes back to its last save.
 /// </para>
+/// <para>
+/// A blocking payment without a payee ends too: with a credit of 0 to the payer, or for a player's contract with the
+/// confirmation of the acceptance (<see cref="Keep"/>). Builds up to 0.4.25 told the World Authority nothing, so their
+/// finished payments wait in saved worlds. Those name nobody as payee and are dropped without a refund.
+/// </para>
 /// Game thread of the World Authority only, like the banking commands.
 /// </summary>
 internal static class StorePaymentOrphans
@@ -180,7 +185,7 @@ internal static class StorePaymentOrphans
             else if (payment.CreditRefused && payment.Reserved)
                 legs.Add(new Leg("refund", "Change", payment.Payer, payment.Amount));
         }
-        else if (payment.Reserved)
+        else if (payment.Reserved && payment.Payee != 0)
             // Blocking: the credit never arrived (or was refused), so the payer gets the money back.
             legs.Add(new Leg("refund", "Change", payment.Payer, payment.Amount));
         return legs;
@@ -357,6 +362,20 @@ internal static class StorePaymentOrphans
                 + " charged="
                 + charged.Success
         );
+    }
+
+    /// <summary>
+    /// The World Authority has the acceptance this deposit paid for, so the payment stands. If it was refunded because the
+    /// confirmation came after the node's epoch had ended, the payer is charged again.
+    /// </summary>
+    internal static void Keep(Guid id)
+    {
+        if (id == Guid.Empty)
+            return;
+        Load();
+        Reopen(id, 0);
+        if (m_awaiting.Remove(id))
+            Save();
     }
 
     /// <summary>
