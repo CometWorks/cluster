@@ -54,6 +54,8 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
             takes the ship back. It keeps its place on the ship as the server sees it. A player on a station beside a slow
             ship stays on the station. Without a change the accelerating ship shows what the game does alone.
             CLUSTER_TEST_UNDERWAY_RED=true also runs each with character.keepPlaceOnGrid off
+            CLUSTER_TEST_UNDERWAY_PART picks parts: 1 = 30 m/s, 2 = the player on a station, 3 = 100 m/s, room and rest,
+            4 = rotor, taken back, accelerating and with character.keepBody on
   cleanstop run alone. The cluster stops cleanly right after an online player's body changed, alone in space and then
             aboard the ship: the body is back with the change after each start
 
@@ -2720,6 +2722,15 @@ def case_underway(run: Run) -> None:
             # A player left behind on the way before, or on the station, can be on the other node.
             run.flip("underway: the ship comes back", here)
             time.sleep(2)
+        if layout == "beside":
+            make_unit(bench, carrier, here)
+            _poll(
+                lambda: place(here, carrier).get("found")
+                and not place(here, carrier)["ghostShip"],
+                30,
+            )
+        # The other node gets the station only after the ship, so a bystander is followed in the world.
+        base = -1 if layout == "beside" else carrier
         target = N1 if here == N2 else N2
         aboard = f"/fast-test-aboard?ship={grid}&carrier={carrier}&entity={body}"
         drive = f"/ghost-test-drive?grid={grid}&period=0"
@@ -2737,7 +2748,9 @@ def case_underway(run: Run) -> None:
             api.set_input_state(keys=["X"], mode="enqueue")
             time.sleep(2)
         stands = _poll(
-            lambda: body_row(bench).get("Carrier") in (grid, carrier)
+            lambda: (
+                layout == "beside" or body_row(bench).get("Carrier") in (grid, carrier)
+            )
             and (_character(api) or {}).get("state") == "standing"
             and math.dist(place(here, carrier)["place"], ship["at"]) < 1,
             30,
@@ -2765,7 +2778,7 @@ def case_underway(run: Run) -> None:
         def follow() -> None:
             while not stop.is_set():
                 for name in (here, target):
-                    seen = _try(place, name, carrier) or {}
+                    seen = _try(place, name, base) or {}
                     if seen.get("found"):
                         server.append((time.monotonic(), name, seen))
                 time.sleep(0.03)
@@ -2881,7 +2894,7 @@ def case_underway(run: Run) -> None:
             row |= {"keepPlace": keep_place, "keepBody": keep_body}
         legs.extend(mine)
         bench.record("underway", legs)
-        # Next to the ship: its first moment on the target, whose ghost of the station holds nobody up.
+        # Next to the ship: its first moment on the target, where the station is still missing.
         judged = 0 if layout == "beside" else -1
         failed = [
             row
@@ -2916,18 +2929,20 @@ def case_underway(run: Run) -> None:
             for keep_place in both:
                 rows(layout, axis, motion, times, keep_place=keep_place)
 
-    part = os.environ.get("CLUSTER_TEST_UNDERWAY_PART", "12")
+    part = os.environ.get("CLUSTER_TEST_UNDERWAY_PART", "1234")
     if "1" in part:
         pairs(("deck", "x", "30"))
+    if "2" in part:
         # Not aboard, but within the ship's box and 3 m: it comes out where it stood on its station.
-        pairs(("beside", "x", "3"), ("beside", "y", "3"), times=1)
+        pairs(("beside", "x", "3"), ("beside", "y", "3"), times=2)
+    if "3" in part:
         pairs(
             ("deck", "x", "100"),
             ("room", "x", "30"),
             ("room", "x", "turning"),
             ("deck", "x", "rest"),
         )
-    if "2" in part:
+    if "4" in part:
         pairs(("rotor", "x", "30"))
         rows("deck", "x", "resumes", 2)
         # What the ship alone does to its player, without a change of node.

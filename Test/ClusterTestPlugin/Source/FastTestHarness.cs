@@ -324,7 +324,7 @@ internal static class FastTestHarness
                     TestRoutes.Query(context, "entity"),
                     CultureInfo.InvariantCulture
                 );
-                // relativeTo=: its place in that entity's axes instead (SE-3032: a body on a ship under way).
+                // relativeTo=: its place in that entity's axes instead (SE-3032: a body on a ship under way), -1 in the world's.
                 long carrier = long.Parse(
                     TestRoutes.Query(context, "relativeTo", "0"),
                     CultureInfo.InvariantCulture
@@ -410,22 +410,26 @@ internal static class FastTestHarness
     private static float Optional(System.Net.HttpListenerContext context, string name) =>
         float.Parse(TestRoutes.Query(context, name, "0"), CultureInfo.InvariantCulture);
 
+    /// <summary>In place of a carrier: the place in the world, for a carrier the other node may not have.</summary>
+    private const long World = -1;
+
     /// <summary>Game thread. T-0361: where an entity is and how it moves, read from its physics body.</summary>
     private static object Place(long entity, long carrier)
     {
+        MyEntity ship = null;
         if (
             !MyEntities.TryGetEntityById(entity, out MyEntity body)
-            || !MyEntities.TryGetEntityById(carrier, out MyEntity ship)
+            || carrier != World && !MyEntities.TryGetEntityById(carrier, out ship)
         )
             return new { found = false };
+        Vector3D at = body.PositionComp.GetPosition();
         return new
         {
             found = true,
             place = Vec(
-                Vector3D.Transform(
-                    body.PositionComp.GetPosition(),
-                    ship.PositionComp.WorldMatrixNormalizedInv
-                )
+                ship == null
+                    ? at
+                    : Vector3D.Transform(at, ship.PositionComp.WorldMatrixNormalizedInv)
             ),
             ghostBody = body is Sandbox.Game.Entities.Character.MyCharacter character
                 && ClusterPlugin.GhostCharacters.IsGhost(character),
@@ -433,7 +437,7 @@ internal static class FastTestHarness
             health = (body as Sandbox.Game.Entities.Character.MyCharacter)?.StatComp?.Health?.Value
                 ?? 0f,
             bodySpeed = Vec(body.Physics?.LinearVelocity ?? Vector3.Zero),
-            shipSpeed = Vec(ship.Physics?.LinearVelocity ?? Vector3.Zero),
+            shipSpeed = Vec(ship?.Physics?.LinearVelocity ?? Vector3.Zero),
         };
     }
 
