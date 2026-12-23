@@ -876,6 +876,43 @@ The cluster services see units (SE-2941):
   A unit that is granted but still simulated here takes players as before: they go with it.
   `Test/ghost_seat_request_scenario.py` (P2-GHOST-SEAT-REQUEST) presses use in all these cases.
 
+  **Money and items at a ghost** (`GhostMoneyPatches`, SE-2849). Money is the cluster's and is charged wherever a request
+  runs, but what it pays for ends with the copy. A contract posted 0.2 s after its unit had left cost the poster the
+  reward, and nobody got the offer. These are refused before anything moves, at a ghost, a shadow and a stopped or
+  parked unit (`UnitHolders.IsCopy`):
+
+  | Request | At a ghost before |
+  |---|---|
+  | contract post by a mod or plugin (`AddContract`), the four kinds a player posts | the reward was lost |
+  | contract finish | an acquisition contract's goods went into the ghost |
+  | deleting an offer, accepting one | in the second before the ghost drops its offers: a refund for a contract the owner still offers; an acceptance |
+  | store offer, store order | the listing fee was lost |
+  | taking a listing back | it stayed at the owner |
+  | selling to a player's store, buying there | the goods went into the ghost, or came out of it while the owner kept them |
+  | buying, selling or cash with a cargo container that is a ghost | the goods or the cash were lost or doubled |
+  | switching a safe zone | a zone on this node only |
+  | taking items from a ghost's inventory, putting some in, picking up into it, eating from it | the items were doubled or lost (refused since SE-2940, the last two since SE-2849) |
+  | welding by hand or ship, building a projection | the components were lost |
+  | placing blocks, grinding | nothing: the game skips a grid that isn't `Editable`, as no ghost is |
+
+  The answer is the game's for a missing block or the nearest one it has, and the player reads "That grid is on another
+  server right now, so nothing was done. Try again in a moment.", at most every 3 s. Tools and projections are refused
+  silently, a mod's `AddContract` returns no success. Every refusal but a tool's or a projection's is logged as
+  `refused at a ghost: REQUEST`. The stores and contracts of an NPC station work at its ghost: they belong to the
+  station, not to the block. How long a player can stand at a ghost is the same as for the seats above.
+
+  At the new owner a contract block takes over the last owner's offers in the step that starts the unit
+  (`ContractOffers.AdoptStarted`). It did so up to a second later: a contract posted before was then removed as stale,
+  and the reward was lost.
+
+  Known limit: the client grays a safe zone's switch out until the zone's id changes, and a refusal changes nothing. The
+  switch stays gray at that client until the zone changes or the client gets the station anew.
+
+  Not refused: abandoning a contract (the World Authority settles it from anywhere), a mod's `InsertOffer` and
+  `InsertOrder` (no fee, the listing ends with the ghost) and a mod's or plugin's own calls on a ghost's inventory
+  (it should ask `CometWorks.Cluster.IsFrozen` first). `Test/ghost_money_scenario.py` (P2-GHOST-MONEY) runs the
+  requests at the owner and at a ghost; P3-CON-LEDGER posts at the node its block has just left.
+
   A character outside a seat and a loose entity exist on one node only. A ghost or shadow is built from grids with
   empty seats (`GhostGrids.EmptySeats`), no node builds a body or a floating object for a unit it doesn't start, and
   a player on another node is only a name in the player list (`RemotePlayerMirrorService`), with no entity. So the

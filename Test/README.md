@@ -213,6 +213,10 @@ merged after node-2 refused it or gave its grant back, one grid of a living unit
 docked ship): the ghost on the other node goes within 25 s. All 20 ghosts stay while node-1 or the Gateway hangs for
 30 s, through a Gateway kill and a planned Gateway swap, and for 2 min after their units were unloaded.
 
+`python Test/ghost_money_scenario.py` (P2-GHOST-MONEY, SE-2849) runs the requests that move money or items (contracts,
+store, cash, safe zone, building, hand tools) once at a station of the player's node, where each must work, and once at
+the ghost of another node's station, where nothing may change. `--expect-old` prints what an older build loses.
+
 `python Test/ghost_character_peers_scenario.py` (P2-GHOST-CHARACTER-PEERS, SE-3032) needs no client and a third node.
 It checks that a plugin's `LocateEntity` answers Local for a body and Unowned for its ghost, that node-1's control
 listener answers while 60 bodies come into view at once, and that node-1's ghosts stay on node-2 while node-3 hangs

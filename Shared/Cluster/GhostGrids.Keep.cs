@@ -284,6 +284,7 @@ internal static partial class GhostGrids
         }
         KeepAsleep(unit, builders, entities, neighbors, steady);
         UnitService.SetUnitGrids(unit, builders.Select(builder => builder.EntityId));
+        ContractOffers.AdoptStarted();
         Held[unit] = UnitService.StateOf(unit).Epoch;
         ForgetCloses(unit, builders.Select(builder => builder.EntityId), builders.Length);
         SeenStamp(stamp);

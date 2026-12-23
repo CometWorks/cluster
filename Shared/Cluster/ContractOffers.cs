@@ -201,7 +201,7 @@ internal static class ContractOffers
 
     /// <summary>
     /// SE-2941, game thread, once a second: a unit's contract block follows its unit. A copy that is now simulated here
-    /// (the flip kept the entity) adopts the newest entry the shadow received, and a block whose unit flipped away
+    /// adopts the newest entry the shadow received (<see cref="AdoptStarted"/>), and a block whose unit flipped away
     /// drops its offers here after writing them into its entry, since the new owner offers them now. Accepted
     /// contracts stay: the contract ledger has them.
     /// </summary>
@@ -217,19 +217,7 @@ internal static class ContractOffers
             return;
         Copies.RemoveWhere(block => block.Closed || block.MarkedForClose);
         UnitBlocks.RemoveWhere(block => block.Closed || block.MarkedForClose);
-        foreach (MyContractBlock block in Copies.Where(block => !UnitCopy(block)).ToArray())
-        {
-            Copies.Remove(block);
-            State state = States.GetOrCreateValue(block);
-            // The shadow's applier writes the owner's entry into the block's storage.
-            if (block.Storage != null && block.Storage.TryGetValue(Key, out string arrived))
-            {
-                state.Value = arrived;
-                BlockBuilderEntry.Forget(block, Key);
-            }
-            state.Adopted = false;
-            AddedToScene(block);
-        }
+        AdoptStarted();
         foreach (MyContractBlock block in UnitBlocks.Where(UnitCopy).ToArray())
         {
             UnitBlocks.Remove(block);
@@ -249,6 +237,33 @@ internal static class ContractOffers
                     + " dropped="
                     + dropped
             );
+        }
+    }
+
+    /// <summary>
+    /// Game thread: the copies simulated here now adopt what the last owner offered. At the start of a unit in its
+    /// ghost's entity (<see cref="GhostGrids"/> SimulateKept) this has to come before any request: a contract posted
+    /// before the adoption isn't in the arrived entry, so it was taken for a stale offer and removed without a refund
+    /// (SE-2849).
+    /// </summary>
+    internal static void AdoptStarted()
+    {
+        if (!Active || Copies.Count == 0)
+            return;
+        foreach (MyContractBlock block in Copies.Where(block => !UnitCopy(block)).ToArray())
+        {
+            Copies.Remove(block);
+            if (block.Closed || block.MarkedForClose)
+                continue;
+            State state = States.GetOrCreateValue(block);
+            // The shadow's applier writes the owner's entry into the block's storage.
+            if (block.Storage != null && block.Storage.TryGetValue(Key, out string arrived))
+            {
+                state.Value = arrived;
+                BlockBuilderEntry.Forget(block, Key);
+            }
+            state.Adopted = false;
+            AddedToScene(block);
         }
     }
 

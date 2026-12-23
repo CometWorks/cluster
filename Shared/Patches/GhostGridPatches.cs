@@ -5,6 +5,7 @@ using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Replication.History;
 using Sandbox.Game.Replication.StateGroups;
+using Shared.Patches;
 using VRage.Game.Entity;
 using VRage.Network;
 using VRageMath;
@@ -132,10 +133,12 @@ internal static class GhostInventoryTransferPatch
 internal static class GhostInventory
 {
     internal static bool Refuses(MyEntity owner) =>
-        GhostGrids.IsGhost(owner) || CharacterUnits.InventoryFrozen(owner);
+        GhostGrids.IsGhost(owner)
+        || GhostMoney.IsCopy(owner)
+        || CharacterUnits.InventoryFrozen(owner);
 }
 
-/// <summary>SE-2940: nor is anything dropped out of a ghost's inventory.</summary>
+/// <summary>SE-2940: nor is anything dropped out of a ghost's inventory, picked up into it or eaten from it.</summary>
 [HarmonyPatch]
 internal static class GhostInventoryDropPatch
 {
@@ -143,6 +146,8 @@ internal static class GhostInventoryDropPatch
     {
         yield return AccessTools.Method(typeof(MyInventory), "DropItem_Implementation");
         yield return AccessTools.Method(typeof(MyInventory), "RemoveItemsAt_Request");
+        yield return AccessTools.Method(typeof(MyInventory), "PickupItem_Implementation");
+        yield return AccessTools.Method(typeof(MyInventory), "InventoryConsumeItem_Implementation");
     }
 
     private static bool Prefix(MyInventory __instance) => !GhostInventory.Refuses(__instance.Owner);
