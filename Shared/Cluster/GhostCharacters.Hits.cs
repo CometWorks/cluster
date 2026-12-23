@@ -94,7 +94,10 @@ internal static partial class GhostCharacters
     private static readonly Rules.Rate BySender = new();
     private static readonly Rules.Rate ByVictim = new();
     private static long m_rateTrimMs;
-    private static float m_weaponMultiplier;
+
+    /// <summary>The largest multipliers of any weapon: the record names the ammunition, not the weapon.</summary>
+    private static float m_damageMultiplier,
+        m_rangeMultiplier;
 
     // ------------------------------------------------------------------ counters (any thread)
 
@@ -528,20 +531,26 @@ internal static partial class GhostCharacters
                 is not MyProjectileAmmoDefinition ammo
             )
                 return "unknown ammunition";
-            if (m_weaponMultiplier == 0)
-                m_weaponMultiplier = Math.Max(
-                    1,
-                    MyDefinitionManager
-                        .Static.m_definitions.m_weaponDefinitionsById.Values.Select(weapon =>
-                            weapon.DamageMultiplier
-                        )
-                        .DefaultIfEmpty(1)
-                        .Max()
-                );
+            if (m_damageMultiplier == 0)
+            {
+                var weapons = MyDefinitionManager
+                    .Static
+                    .m_definitions
+                    .m_weaponDefinitionsById
+                    .Values;
+                m_rangeMultiplier = weapons
+                    .Select(weapon => weapon.RangeMultiplier)
+                    .Append(1)
+                    .Max();
+                m_damageMultiplier = weapons
+                    .Select(weapon => weapon.DamageMultiplier)
+                    .Append(1)
+                    .Max();
+            }
             perHit =
                 Math.Max(ammo.ProjectileHealthDamage, ammo.ProjectileHeadShotDamage)
-                * m_weaponMultiplier;
-            trajectory = ammo.MaxTrajectory;
+                * m_damageMultiplier;
+            trajectory = ammo.MaxTrajectory * m_rangeMultiplier;
             speed = ammo.DesiredSpeed;
         }
         return Rules.Refusal(
