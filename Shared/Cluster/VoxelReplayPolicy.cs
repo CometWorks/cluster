@@ -26,13 +26,13 @@ internal static class VoxelReplayPolicy
         long wanted
     ) => !hasMap || unreplayable || !unsettled && applied >= wanted;
 
-    /// <summary>Installs are tried every 10 s: a base that is unusable this often in a row is not one that is just being
-    /// written or fetched.</summary>
+    /// <summary>Failed installs without a success between them. A try starts 10 s after the last one failed and can take
+    /// 45 s to fetch the base, so this is 1 to 5.5 minutes: long enough for a node that holds the base to restart.</summary>
     internal const int UnusableTries = 6;
 
     /// <summary>The base of an asteroid can't be installed on this node: it has another size than the map generated
-    /// here, or the Registry answered <see cref="UnusableTries"/> times in a row and the base was missing or broken. A
-    /// Registry that does not answer says nothing about the base.</summary>
+    /// here, or it was missing, broken or could not be fetched in <see cref="UnusableTries"/> tries. A try in which the
+    /// Registry did not even name the base doesn't count.</summary>
     internal static bool NeverInstalls(System.Exception failure, int failures) =>
         failure is BaseSizeException
         || failure is InvalidDataException && failures >= UnusableTries;

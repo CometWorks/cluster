@@ -162,9 +162,10 @@ nodes that the owner applied count too (`VoxelCuts`).
    after an `overlap` at the end marker. The owner logs `voxel_flip_fence ... met=False`.
 
 A storage the target has no voxel map of holds no rock there and is not waited for. An asteroid that has just appeared
-there is, until its journal is replayed. If its saved base can't be installed (another size, or missing or broken in 6
-tries 10 s apart), the node logs `ERROR: voxel_journal base_unusable=true` and units no longer wait for it. An older target that acks without a look at the cuts is not used while there
-are cuts near the unit.
+there is, until its journal is replayed. If its saved base can't be installed, the node logs
+`ERROR: voxel_journal base_unusable=true` and units no longer wait for it: at once when it has another size than the
+asteroid generated there, otherwise after 6 tries that found it missing, broken or out of reach (1 to 5.5 minutes). An
+older target that acks without a look at the cuts is not used while there are cuts near the unit.
 
 While the World Authority is silent, a unit with unanswered cuts near it stays on its node. A retiring node waits for
 such units until its drain's patience runs out, and a closing one saves them in its final pass. A closing node also

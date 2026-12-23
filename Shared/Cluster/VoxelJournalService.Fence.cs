@@ -284,7 +284,7 @@ internal sealed partial class VoxelJournalService
         || MySession.Static.VoxelMaps.TryGetVoxelMapByName(storage) is MyVoxelMap asteroid
             && NeedsReplay(asteroid);
 
-    /// <summary>Failed installs of a storage's base in a row, in which the Registry answered. Game thread.</summary>
+    /// <summary>Failed installs of a storage's base since the last success, in which the Registry named the base. Game thread.</summary>
     private readonly Dictionary<string, int> m_unusableBases = new(StringComparer.Ordinal);
 
     /// <summary>Game thread: installing the base of an asteroid failed. One that can never be installed keeps no unit
