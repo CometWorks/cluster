@@ -298,8 +298,16 @@ def p3_con_courier_rollback(bench) -> None:
         _restart(bench, origin, partition)
         bench.cluster.handover_config({"unit.saveSeconds": None})
         serving, after = reattach("courier-recovered")
-        checkpoint = f"{partition}/{baseline['Generation']}/{baseline['Sequence']}"
-        read = _lines(bench, serving, rf"recovery read save {checkpoint}([^0-9]|$)")
+        # The unit recovers on either node, and may follow the player to another one before this looks.
+        read = [
+            line
+            for node in ("node-1", "node-2")
+            for line in _lines(
+                bench,
+                node,
+                rf"unit {partition} simulated here from .*\(stamp {baseline}[^0-9]",
+            )
+        ]
         _require(
             bench,
             "the recovery read the save from before the grant",
