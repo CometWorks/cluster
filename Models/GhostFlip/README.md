@@ -265,7 +265,7 @@ ran on other Linux hosts the same day, `ValidatedOfflineFull` with 14 workers; t
 finding 7 (SE-2969) and were not run again. The CI `OfflineUnits` rows, the two `Keep` rows included, ran with
 `RegKeep` on ai1 (Linux, 2026-12-22) with CI's 4 workers and 6 GB heap, three runs at a time.
 
-SE-2849 (`TellOver`, on in every configuration but `ShadowKept`): on 2026-12-23 every configuration ran again with
+SE-2849 (`TellOver`, off only in `ShadowKept` and the five plan configurations that are expected to fail): on 2026-12-23 every configuration ran again with
 18 workers and a 30 GB heap (Linux), except the manual ones, `ValidatedOffline` and `ValidatedOfflineCrash`. Their
 rows still show the runs without it.
 
