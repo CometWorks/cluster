@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Game.Entities.Character;
+using Sandbox.Game.GameSystems;
 using Sandbox.Game.Replication;
 using VRage.Network;
 using VRage.Replication;
@@ -43,6 +44,15 @@ internal static class CarriedBody
         all = null;
         if (body.IsDead || body.Parent != null || body.IsOnLadder)
             return "dead, seated or on a ladder";
+        if (
+            !Floats(
+                body.JetpackRunning,
+                MyGravityProviderSystem
+                    .CalculateNaturalGravityInPoint(body.PositionComp.GetPosition())
+                    .Length()
+            )
+        )
+            return "it may stand on a floor the client is about to lose";
         MyReplicationServer server = Server();
         if (
             !server.m_clientStates.TryGetValue(
@@ -65,6 +75,12 @@ internal static class CarriedBody
             return "still on its way to the client";
         return Ids(server, all) == null ? "a part of it has no id of its own" : null;
     }
+
+    /// <summary>Whether the body stays where it is while the client has no grids: they all leave its view with the source.
+    /// On a planet a kept body sank 5 m on its player's screen until the station was back. A gravity generator is a block
+    /// and leaves with its grid.</summary>
+    internal static bool Floats(bool jetpack, float naturalGravity) =>
+        jetpack || naturalGravity < 0.01f;
 
     /// <summary>The network ids of <paramref name="carried"/> as the comment behind the body's builder.</summary>
     internal static string IdComment(List<IMyReplicable> carried) =>

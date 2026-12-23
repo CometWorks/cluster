@@ -898,6 +898,9 @@ internal static partial class ClusterSelfTest
         Dictionary<string, uint[]> ours = new() { ["7"] = [21, 22], ["7/a;b:c"] = [23] };
         Assert(CarriedBody.Mismatch(ours, theirs, _ => false) == null, "equal bodies line up");
         Assert(CarriedBody.Mismatch(null, theirs, _ => false) != null, "no body here");
+        Assert(CarriedBody.Floats(true, 9.8f), "a jetpack holds the body up");
+        Assert(CarriedBody.Floats(false, 0f), "no natural gravity pulls it down");
+        Assert(!CarriedBody.Floats(false, 9.8f), "it would sink through the missing floor");
         Assert(CarriedBody.Mismatch(ours, theirs, id => id == 13) != null, "a taken id");
         ours["7"] = [21];
         Assert(CarriedBody.Mismatch(ours, theirs, _ => false) != null, "a state group less");

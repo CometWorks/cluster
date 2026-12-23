@@ -275,7 +275,9 @@ on the client (SE-3032, `CarriedBody`): the client knows an object by its networ
 over the ids of the source's body, its inventory and its other parts, in the frame it is created. The ids go behind
 the body's builder in an XML comment. If the parts differ, the target keeps its own ids, tells the client to destroy
 the old body and streams the new one. So does a seated, dead or climbing body, and one whose player uses a remote
-control or turret. `character.keepBody` = false makes every body go that way. The node logs `character body ... keeps its
+control or turret. So does a body in natural gravity without its jetpack: the client loses all grids at the release and gets
+them back up to a few seconds later, and a kept body sank 5 m through the missing floor of a planet station on its
+player's screen. `character.keepBody` = false makes every body go that way. The node logs `character body ... keeps its
 network ids` or the reason why not. Rig: case `keepbody` of `Test/character_units_scenario.py`.
 
 **Messages and requests while stopped.** Between T and the target's start no node runs the unit's scripts, and the
@@ -2032,7 +2034,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `unit.startWaitSeconds` | 60 | after the first node registered at a start, a unit that was loaded at the stop waits this long for a regular node of its region before it falls back to a hot spare or another region, and a join loads nothing on a hot spare (SE-3008) |
 | `unit.joinHoldSeconds` | 300 | placement holds a unit with the living body of a joining or reconnecting player aboard at most this long after the body's last report |
 | `character.buildWaitSeconds` | 900 | a join waits at most this long for the owner of the unit its body is aboard to build that unit, and the owner's reports of the player without a body are no death until then |
-| `character.keepBody` | true | a standing body that changes nodes stays on its player's client (SE-3032); false: the client loses it and gets it streamed again |
+| `character.keepBody` | true | a body on foot that changes nodes stays on its player's client while it flies or is off a planet (SE-3032); false: the client loses it and gets it streamed again |
 | `character.followRetrySeconds` | 15 | a node asks the Gateway again for a body it sent with a flip and still holds after this long (see "Players aboard") |
 | `unit.maxPendingMoves` | 8 | placement's grants in flight to one node, and loads on one node per pass, at most |
 | `unit.endedSaveKeepHours` | 24 | the Registry keeps the last save of a unit that ended as closed by the game before its owner saved it, for `POST /registry/units/restore?unit=`; 0 keeps none |
