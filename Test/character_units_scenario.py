@@ -1048,16 +1048,19 @@ def hop_away(run: Run, node: str, ship: list) -> dict:
     """Starts NODE again and has the player's body alone hop to it, to an outpost far from the ship."""
     bench = run.bench
     source = node_of(bench)
+
+    def row() -> dict:
+        rows = _try(bench.cluster.get, "/registry/nodes")
+        rows = rows if isinstance(rows, list) else []
+        return next((r for r in rows if r.get("Node") == node), {})
+
+    # The row of the lost process stays until the new one registers at the next epoch.
+    lost = row().get("Epoch")
     bench.cluster.restart_node(node)
 
     def serving() -> bool:
-        status = _try(bench.cluster.get, "/registry/nodes")
-        rows = status if isinstance(status, list) else []
-        row = next((r for r in rows if r.get("Node") == node), {})
-        # The row of the lost process stays until the new one registers at its own epoch.
-        return (
-            bool(row.get("Serving")) and row.get("Epoch") == _nodes(bench)[node].epoch
-        )
+        now = row()
+        return bool(now.get("Serving")) and now.get("Epoch") not in (None, lost)
 
     wait_until(serving, 300, f"{node} serves again")
     time.sleep(10)  # a grid spawned while its world settles is gone a second later
