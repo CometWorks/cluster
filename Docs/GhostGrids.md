@@ -227,7 +227,7 @@ of a flip checks for that twice (`GhostGrids.StartOverlap`, the test in `Shared/
   which both nodes send every 150 ms for 3 s after the refusal (`ClusterRuntime.HastenHeartbeats`).
   The owner resumes such a unit in the entity it had (`GhostGrids.ResumeInPlace`): the stop kept the grid as a
   ghost with its pilot seated, the target said that it built nothing from the final state, so the entity is that
-  state. Its bodies go back into Havok, its blocks update again and its scripts restart. A rebuild would close the
+  state. Its bodies go back into Havok, its blocks update again and its scripts go on. A rebuild would close the
   grid under the pilot: the game then puts the body beside the seat, and the copy in the builder has to go as a
   duplicate, which is how the first client test lost the seat. A unit of several grids, one with a locked landing
   gear or a connected connector, and one whose stop closed its grids (a safe zone block, `ghost.keepEntity` off) is
@@ -356,6 +356,29 @@ gravity without its jetpack. The client gets its grids back up to a few seconds 
 5 m through the missing floor of a planet station on its player's screen. The node logs `character body ... keeps its
 network ids` or the reason why not. Rig: case `keepbody` of `Test/character_units_scenario.py`.
 
+**Scripts and autopilots go on where they were** (SE-3050). The object builders hold neither the memory of a
+programmable block's script nor all of an autopilot's course. A script made again from its storage has lost its mode,
+its route and its timers, but the thrust and gyro overrides it set are still on: a miner flown by its script turned
+back and hit the ground seconds after a server change. Both now travel with the final state, in its plugin states,
+to a target that starts the unit in place and to one that builds it again. A node that doesn't know the entries
+ignores them, and the script starts from its storage as before.
+
+- Script memory (`Shared/Cluster/ScriptMemory.cs`, `ScriptMemoryCodec.cs`; key `cluster.script:<block id>`). At the
+  stop, after `Save()`, the owner writes the script's fields and all they reach: numbers, texts, collections, the
+  script's own classes, delegates and running iterators. Blocks, inventories, surfaces, listeners and the like go as
+  ids, and a block that is gone on the target becomes null and leaves the lists. The target compiles the same program
+  text and fills a new instance instead of running its constructor, so the script's next run follows the last one.
+  Its update frequency and run times go on too.
+- A script starts from its storage, and the node logs why, when its memory holds a type the codec doesn't carry, has
+  more than 200,000 objects or 8 MB, took more than 100 ms to write, or was written by another program text. A unit's
+  scripts share 1 MB of packed memory. A recompile by a player starts from the storage, as it always did.
+- Autopilots of AI Flight and Remote Control blocks (`Shared/Cluster/AutopilotHandover.cs`; key `cluster.autopilot`):
+  the waypoint flown to while a detour is on, which vanilla saves as none; the direction of a patrol; the start of the
+  leg; and a waypoint's action that is still due.
+- `CLUSTER_SCRIPT_HANDOVER=0` and `CLUSTER_AUTOPILOT_HANDOVER=0` turn the two off.
+- Tests: `Test/ScriptMemory` (the codec, no game), `Test/flight_handover_scenario.py` (ships that fly themselves, against
+  equal ships that change no node).
+
 **Messages and requests while stopped.** Between T and the target's start no node runs the unit's scripts, and the
 owner's stopped copy only looks like the grid (SE-2963, SE-2964).
 
@@ -405,12 +428,12 @@ the simulated grid, and the simulated grid closed at T for a new ghost. A burst 
 (`Shared/Cluster/GhostGrids.Keep.cs`):
 
 - **Sim to ghost.** At T the owner's grids become ghosts of the target in place: their bodies leave the Havok world,
-  the grids and blocks leave the update lists, the scripts stop (their storage is the one `Save()` just wrote), and
+  the grids and blocks leave the update lists, the scripts stop (their memory went with the final state), and
   nothing is destructible or editable any more. Each ghost moves on from the pose and velocities it had at T until the
   new owner's feed takes over.
 - **Ghost to shadow.** The first state is applied to the ghost as a delta (see "Apply" above).
 - **Shadow to sim.** The shadow's entity goes back into the Havok world at the final state's pose and velocities and
-  into the update lists. Its scripts are compiled and made again from their storage, as a build does, and resting
+  into the update lists. Its scripts are compiled again and get their memory back, as in a build, and resting
   grids are kept asleep as for a build (`unit.keepAsleep`).
 - **Detail.** A ghost of a unit keeps the source's ids when a detail switch builds it again. The switch between the
   shell and the full grid happens only beyond the range the game replicates to a client (SE-3033, see "How it works"),

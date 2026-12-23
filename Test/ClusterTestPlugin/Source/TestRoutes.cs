@@ -69,6 +69,7 @@ internal static class TestRoutes
         MovedRoutes.Register();
         CommandFloodRoutes.Register();
         PbTestHarness.Register();
+        FlightTestRoutes.Register(); // SE-3050 ships that fly themselves across a node change
         ShadowTestHarness.Register();
         PenetrationProbeRoutes.Register(); // SE-2906 penetration queries, empty model and placement hulls
         GhostHitTestHarness.Register();

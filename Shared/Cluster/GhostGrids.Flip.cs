@@ -904,8 +904,10 @@ internal static partial class GhostGrids
         // Nothing cut since the position the target acked: the end marker goes at once.
         string confirmed = flip.Cuts?.Position();
         bool there = cuts?.Within(confirmed) == true;
-        string pluginStates =
-            PluginHandoverService.Leaving(PluginHandoverService.Grids(grids)) ?? "{}";
+        string pluginStates = ScriptMemory.Leaving(
+            grids,
+            PluginHandoverService.Leaving(PluginHandoverService.Grids(grids)) ?? "{}"
+        );
         // SE-2861: the bodies aboard go with the final state, and their clients follow once the target started.
         CharacterUnits.AtStop(flip.Unit, flip.Target, flip.Grant, grids);
         IgcDeliveryService.UnitStopped(flip.Unit, grids);
@@ -1452,6 +1454,7 @@ internal static partial class GhostGrids
     private static void StartFromShadow(ShadowUnit shadow, HashSet<long> steady)
     {
         MyObjectBuilder_CubeGrid[] builders = shadow.Grids.Values.Select(Assemble).ToArray();
+        ScriptMemory.Arrived(shadow.PluginStates);
         // SE-2916: the shadow's entities become the simulated grids where they can.
         if (!StartInPlace(shadow, builders, steady))
             Materialize(
@@ -1778,6 +1781,7 @@ internal static partial class GhostGrids
                 // The flip is given back: what waited for the unit's programmable blocks is delivered here.
                 if (TakeStopped(unit, out StoppedUnit returning))
                     IgcDeliveryService.UnitReleased(unit, null);
+                ScriptMemory.Arrived(returning?.PluginStates ?? pluginStates);
                 // SE-3029: a unit the target refused to start goes on in the entity the stop kept, pilot and all.
                 if (
                     returning == null
@@ -2096,7 +2100,15 @@ internal static partial class GhostGrids
             }
         }
         Shadows.Remove(unit);
-        CloseNow(old);
+        ScriptMemory.Rebuilding = true;
+        try
+        {
+            CloseNow(old);
+        }
+        finally
+        {
+            ScriptMemory.Rebuilding = false;
+        }
         List<MyEntity> created = new List<MyEntity>();
         foreach (MyObjectBuilder_CubeGrid builder in builders)
             if (MyEntities.CreateFromObjectBuilder(builder, fadeIn: false) is MyEntity entity)
@@ -2464,6 +2476,7 @@ internal static partial class GhostGrids
             starts = Interlocked.Read(ref m_flipStarts),
             resumes = Interlocked.Read(ref m_unitResumes),
             resumesInPlace = Interlocked.Read(ref m_keptResumes),
+            scripts = ScriptMemory.Status(),
             refusedResumesRebuilt = Interlocked.Read(ref m_rebuiltResumes),
             buildsWaiting = Builds.Count,
             overlapHolds = Interlocked.Read(ref m_overlapHolds),
