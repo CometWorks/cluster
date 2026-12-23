@@ -40,6 +40,27 @@ GhostPose Pose(
     Check("codec round trip", back == pose);
 }
 
+// SE-3032: the characters' feed between nodes of two versions
+{
+    byte[] batch = GhostFeedFrames.Write(
+        250,
+        new[] { ((byte)1, new byte[] { 1, 2 }), ((byte)99, new byte[300]), ((byte)1, new byte[0]) }
+    );
+    (byte version, List<(byte Kind, byte[] Body)> records) = GhostFeedFrames.Read(batch);
+    Check(
+        "feed frames: a newer sender's kinds and lengths",
+        version == 250
+            && records.Select(x => (int)x.Kind).SequenceEqual(new[] { 1, 99, 1 })
+            && records.Select(x => x.Body.Length).SequenceEqual(new[] { 2, 300, 0 })
+    );
+    Check(
+        "feed frames: a batch cut short gives what is whole",
+        GhostFeedFrames.Read(batch[..100]).Records.Count == 1
+            && GhostFeedFrames.Read(batch[..2]).Records.Count == 0
+            && GhostFeedFrames.Read(Array.Empty<byte>()) is (0, { Count: 0 })
+    );
+}
+
 // Constant velocity and acceleration
 {
     MatrixD m = Pose(v: new Vector3(10, 0, 0)).Predict(2, 100, out Vector3 v, out _);

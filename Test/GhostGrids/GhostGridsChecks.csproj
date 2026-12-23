@@ -9,6 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../Shared/Cluster/GhostFeedFrames.cs" Link="GhostFeedFrames.cs" />
     <Compile Include="../../Shared/Cluster/GhostPose.cs" Link="GhostPose.cs" />
     <Compile Include="../../Shared/Cluster/GhostSeatPlan.cs" Link="GhostSeatPlan.cs" />
     <Compile Include="../../Shared/Cluster/GhostShell.cs" Link="GhostShell.cs" />

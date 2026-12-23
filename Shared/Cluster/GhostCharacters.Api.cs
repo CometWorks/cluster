@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -246,11 +247,19 @@ internal static partial class GhostCharacters
     /// <c>ghostCharacter.feedFrames</c> frames to each showing node (<c>POST /cluster/ghost-character-feed</c>).
     /// Each record carries the whole state, so a lost batch costs nothing but time.
     ///
-    /// Wire: a batch is <see cref="FeedVersion"/> (one byte), then per record a length (ushort) and that many bytes,
-    /// the fields in the order of <see cref="Write"/>. To add a field: append it to the record, to the end of
-    /// <see cref="Write"/> and to the end of <see cref="Read"/> behind a <c>More(reader)</c> test with its default,
-    /// and raise <see cref="FeedVersion"/>. A reader skips what it does not know by the length and defaults what an
-    /// older sender left out, so nodes of two versions feed each other during a restart. Never reorder or remove.
+    /// Wire (<see cref="GhostFeedFrames"/>): a batch is the sender's <see cref="FeedVersion"/>, then records of a kind,
+    /// a length and that many bytes. This record is kind <see cref="CharacterRecord"/>, its fields in the order of
+    /// <see cref="Write"/>. A later version may add to the feed without stopping the cluster, in two ways:
+    /// <list type="bullet">
+    /// <item>A field: append it to the record, to the end of <see cref="Write"/> and to the end of <see cref="Read"/>
+    /// behind a <c>More(reader)</c> test with its default. An older reader stops before it, a newer reader takes the
+    /// default from an older sender.</item>
+    /// <item>A record of another kind (a shot, a tool in use): a new number beside <see cref="CharacterRecord"/>. An
+    /// older reader skips it.</item>
+    /// </list>
+    /// Either raises <see cref="FeedVersion"/>. Never reorder, remove or change the meaning of a field or a kind. A
+    /// sender that must know what the other node understands asks <see cref="FeedVersionOf"/>: each node says its
+    /// version when it subscribes and at the head of every batch.
     /// </summary>
     /// <param name="Character">The character's entity id on its node.</param>
     /// <param name="WallTicks">When it was measured: the sender's UtcNow.Ticks on the wire, this node's wall time
@@ -376,42 +385,106 @@ internal static partial class GhostCharacters
             new(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
     }
 
-    /// <summary>The version this node writes. 1: up to <see cref="Sample.Held"/>. 2: identity and seat.</summary>
-    internal const byte FeedVersion = 2;
+    /// <summary>What this node writes and reads. 3: the first released one: records with a kind.</summary>
+    internal const byte FeedVersion = 3;
 
-    private static byte[] Encode(IEnumerable<Sample> samples)
+    /// <summary>The kind of a <see cref="Sample"/> on the wire.</summary>
+    internal const byte CharacterRecord = 1;
+
+    /// <summary>Any thread. The <see cref="FeedVersion"/> of another node as it last said it, 0 while it has neither
+    /// subscribed here nor fed this node.</summary>
+    internal static byte FeedVersionOf(string node) =>
+        node != null && FeedVersions.TryGetValue(node, out byte version) ? version : (byte)0;
+
+    private static readonly ConcurrentDictionary<string, byte> FeedVersions = new();
+
+    private static byte[] Encode(IEnumerable<Sample> samples) =>
+        GhostFeedFrames.Write(FeedVersion, samples.Select(x => (CharacterRecord, Body(x))));
+
+    private static byte[] Body(Sample sample)
     {
-        using MemoryStream batch = new MemoryStream();
-        using BinaryWriter writer = new BinaryWriter(batch, Encoding.UTF8);
-        writer.Write(FeedVersion);
-        using MemoryStream one = new MemoryStream();
-        using BinaryWriter record = new BinaryWriter(one, Encoding.UTF8);
-        foreach (Sample sample in samples)
-        {
-            one.SetLength(0);
-            sample.Write(record);
-            record.Flush();
-            writer.Write((ushort)one.Length);
-            writer.Write(one.GetBuffer(), 0, (int)one.Length);
-        }
+        using MemoryStream stream = new MemoryStream();
+        using BinaryWriter writer = new BinaryWriter(stream, Encoding.UTF8);
+        sample.Write(writer);
         writer.Flush();
-        return batch.ToArray();
+        return stream.ToArray();
     }
 
-    private static List<Sample> Decode(byte[] body)
+    /// <summary>The characters' records of a batch. A record too short to read is left out, like an unknown kind.</summary>
+    private static List<Sample> Decode(byte[] batch, out byte version)
     {
         List<Sample> samples = new List<Sample>();
-        using BinaryReader reader = new BinaryReader(new MemoryStream(body), Encoding.UTF8);
-        if (body.Length == 0)
-            return samples;
-        reader.ReadByte(); // the sender's version: the lengths say all a reader needs
-        while (reader.BaseStream.Position < reader.BaseStream.Length)
+        (version, List<(byte Kind, byte[] Body)> records) = GhostFeedFrames.Read(batch);
+        foreach ((byte kind, byte[] body) in records)
         {
-            byte[] record = reader.ReadBytes(reader.ReadUInt16());
-            using BinaryReader one = new BinaryReader(new MemoryStream(record), Encoding.UTF8);
-            samples.Add(Sample.Read(one));
+            if (kind != CharacterRecord)
+                continue;
+            using BinaryReader reader = new BinaryReader(new MemoryStream(body), Encoding.UTF8);
+            try
+            {
+                samples.Add(Sample.Read(reader));
+            }
+            catch (EndOfStreamException) { }
         }
         return samples;
+    }
+
+    /// <summary>
+    /// Node self-test "ghost-character-feed": nodes of two versions feed each other during a rolling update. This
+    /// reader takes the characters out of a newer batch (a higher version, fields it does not know, a record of an
+    /// unknown kind) and an older record gives the defaults for the fields it lacks.
+    /// </summary>
+    internal static void FeedVersionRules()
+    {
+        Sample sample = new Sample(
+            7,
+            638_000_000_000_000_000,
+            SampleFlags.InSeat | SampleFlags.Gone,
+            new Vector3D(1, 2, 3),
+            Quaternion.CreateFromYawPitchRoll(1, 0, 0),
+            new Vector3(4, 5, 6),
+            new MyCharacterClientState
+            {
+                HeadX = 8,
+                MovementSpeed = 9,
+                Valid = true,
+            },
+            "MyObjectBuilder_AutomaticRifle/RifleGun",
+            10,
+            11,
+            12
+        );
+        Sample second = sample with { Character = 13 };
+        byte[] body = Body(sample);
+        byte[] newer = GhostFeedFrames.Write(
+            FeedVersion + 40,
+            new[]
+            {
+                (CharacterRecord, body.Concat(new byte[] { 1, 2, 3, 4, 5 }).ToArray()),
+                ((byte)200, new byte[] { 9, 9, 9 }),
+                (CharacterRecord, new byte[] { 1, 2 }),
+                (CharacterRecord, Body(second)),
+            }
+        );
+        List<Sample> read = Decode(newer, out byte version);
+        if (version != FeedVersion + 40 || !read.SequenceEqual(new[] { sample, second }))
+            throw new InvalidOperationException(
+                "ghost-character-feed: a newer batch read as version "
+                    + version
+                    + ": "
+                    + string.Join("; ", read)
+            );
+        const int appended = 3 * sizeof(long); // identity, seat grid, seat block
+        byte[] older = GhostFeedFrames.Write(
+            1,
+            new[] { (CharacterRecord, body.Take(body.Length - appended).ToArray()) }
+        );
+        Sample bare = sample with { Identity = 0, SeatGrid = 0, SeatBlock = 0 };
+        read = Decode(older, out _);
+        if (!read.SequenceEqual(new[] { bare }))
+            throw new InvalidOperationException(
+                "ghost-character-feed: an older record read as " + string.Join("; ", read)
+            );
     }
 
     private static void Raise<T>(string what, T handlers, Action<T> call)
