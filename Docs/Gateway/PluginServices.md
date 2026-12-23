@@ -77,6 +77,25 @@ registration and asks for that save; other commands don't wait for it. `Timeout`
 same operation id, which keeps its place, because a new id waits for a newer save. A fenced WA and a WA whose saves fail
 never answer. `Unsupported` is a cluster from before this command. A cluster with no global saves answers at once.
 
+`LocatePointAsync` asks the Gateway which partition covers a sphere (plugin operation `locate`), by the
+[partition at a position](AdminAPI.md#partition-at-a-position) rule, the sphere covering when it touches an envelope.
+`Online` names the partition's ready owner, which a `RequestAsync` to the partition reaches. `Offline` names only the
+partition, and `None` neither. Needs PluginSdk contract 1.4.
+
+A wrong answer would let the caller act where another node simulates, so the Gateway answers `Unavailable` unless it
+is sure. `Online` needs a pass of the last 15 s that lists the partition (one only remembered where it was last seen
+never covers) and a ready owner. `Offline` and `None` need a `complete` occupancy and no online partition within
+reach: its envelope plus as far as it could have moved since the pass, at `lookahead.maxSpeed` or a fast partition's
+own speed. A partition the pass does not list counts within the widest envelope of the pass, D + m, as its node
+simulates it. Offline rows do not move, but one a node has claimed counts as online until the node reports it loaded.
+A fast partition never covers, as in the rule. The pass is the last complete one: while any node is silent, or
+automatic passes are paused with no offline partition, it ages for every node, so `Online` stops after 15 s and the
+refused space grows around every online partition.
+
+Past 20 lookups a second for one plugin across the cluster, or 50 for all, the Gateway answers `Capacity`; a fenced
+node's lookups do not count. A Gateway from before `locate` answers `Unsupported`; an invalid plugin id, or a sphere
+past 1e12 m (the query's bound), is `Invalid`.
+
 CLI-launched unmanaged clusters have no executor node plan. Plugin stop/restart requests
 therefore return `Unavailable`; operators use the cluster CLI to stop/restart that fleet.
 

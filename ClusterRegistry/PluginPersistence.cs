@@ -19,26 +19,7 @@ internal sealed partial class GatewayRegistry
     );
 
     private bool _pluginBaseline;
-    private DateTimeOffset _pluginWriteWindow;
-    private int _pluginWrites;
-    private readonly Dictionary<string, int> _pluginWritesByOwner = new(StringComparer.Ordinal);
-
-    private bool AcceptPluginWrite(string plugin)
-    {
-        var now = _clock();
-        if (now < _pluginWriteWindow || now - _pluginWriteWindow >= TimeSpan.FromSeconds(1))
-        {
-            _pluginWriteWindow = now;
-            _pluginWrites = 0;
-            _pluginWritesByOwner.Clear();
-        }
-        _pluginWritesByOwner.TryGetValue(plugin, out int writes);
-        if (_pluginWrites >= 20 || writes >= 10)
-            return false;
-        _pluginWrites++;
-        _pluginWritesByOwner[plugin] = writes + 1;
-        return true;
-    }
+    private readonly PluginRateWindow _pluginWrites = new(perPlugin: 10, total: 20);
 
     private void EnsurePluginBaseline()
     {

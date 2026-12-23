@@ -136,6 +136,7 @@ internal static partial class SelfTest
     {
         TestAdmissionDoesNotPauseRelay();
         TestPluginNodes();
+        TestPluginLocate();
         string directory = Path.Combine(Path.GetTempPath(), "plugin-registry-" + Guid.NewGuid());
         DateTimeOffset now = DateTimeOffset.UtcNow;
         PluginRequest write;
