@@ -126,25 +126,25 @@ internal static class GhostCharacterHitRules
     }
 
     /// <summary>
-    /// Which contact calls of a ram count. On one node the ship throws the body off, and the contact is over after a few
-    /// calls. A ghost stays where its body is, so the ship hits it again in every frame it takes to pass. So only the
-    /// calls of a contact's first <c>holdMs</c> count, and the contact lasts until <c>quietMs</c> passed without a call.
+    /// Which contact calls of a ram count. On one node the ship throws the body off, and the contact is over after two
+    /// simulation frames. A ghost stays where its body is, so the ship hits it again in every frame it takes to pass. So
+    /// only the calls of a contact's first <c>frames</c> count, and the contact lasts until <c>quietMs</c> passed
+    /// without a call.
     /// </summary>
-    internal sealed class Contacts<TKey>(long quietMs)
+    internal sealed class Contacts<TKey>(long quietMs, int frames)
     {
-        private readonly Dictionary<TKey, (long StartMs, long LastMs)> m_open = new();
+        private readonly Dictionary<TKey, (long StartFrame, long LastMs)> m_open = new();
 
-        internal bool Counts(TKey key, long nowMs, long holdMs)
+        internal bool Counts(TKey key, long nowMs, long frame)
         {
-            bool known = m_open.TryGetValue(key, out (long StartMs, long LastMs) contact);
+            bool known = m_open.TryGetValue(key, out (long StartFrame, long LastMs) contact);
             if (!known)
                 foreach (TKey old in m_open.Keys.ToArray())
                     if (nowMs - m_open[old].LastMs >= quietMs)
                         m_open.Remove(old);
-            bool same = known && nowMs - contact.LastMs < quietMs;
-            long start = same ? contact.StartMs : nowMs;
+            long start = known && nowMs - contact.LastMs < quietMs ? contact.StartFrame : frame;
             m_open[key] = (start, nowMs);
-            return nowMs - start < holdMs;
+            return frame - start < frames;
         }
     }
 

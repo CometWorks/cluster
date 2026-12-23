@@ -1091,10 +1091,10 @@ ghost's, which is the victim's.
 The calls of one cause on one victim (victim, attacker, type, ammunition) become one record with their sum and count.
 A grinder calls every few frames, so a record of it covers a few frames.
 
-A ram is counted differently. On one node the ship throws the body off after a few contacts. A ghost stays where its
-body is, so the ship hits it in every frame it takes to pass. So one unbroken contact of a ship with a player does the
-strongest single damage call of its first `ghostCharacter.feedFrames` frames, once; it is over after a second
-without a call. That is at most what the ram does on one node, and usually less.
+A ram is counted differently. On one node the ship throws the body off, and the contact is over after two simulation
+frames. A ghost stays where its body is, so the ship hits it in every frame it takes to pass. So only the calls of the
+first two simulation frames of an unbroken contact of a ship with a player are relayed. The contact is over after a
+second without a call.
 
 Records travel in the weapons batch
 (`POST /cluster/ghost-weapons`, see "The batch"), never as a request of their own. A record carries the victim's id
@@ -1138,7 +1138,7 @@ don't depend on the server's `DoDamage`.
 `ghostCharacter.hitRelay=false`: the ghost still takes no damage, and nothing is sent or applied.
 `GET /cluster/ghost-character-hits` has the counters of both sides.
 
-Not covered: a ship that rams a player does at most the damage of one contact call and does not push; the push of a
+Not covered: a ship that rams a player hurts but does not push; the push of a
 bullet; a player who flies into a resting hull of another node is not hurt; the loot bag stays on the victim's
 node; damage types of mods. A blast's call on a pilot shown in a ghost's seat is dropped like that on any ghost
 character, so the pilot takes the blast once, on their own node. `Test/ghost_character_hits_scenario.py` (P2-GHOST-CHARACTER-HITS)

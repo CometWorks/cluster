@@ -27,9 +27,9 @@ internal static class CharacterDamageRoutes
 
     public static void Register()
     {
-        // POST /character-damage-test?heal=true|false: starts recording from nothing. The first call lets characters
-        // take damage in a creative world. heal=true fills the health up before each call and scales a call of more than
-        // 90 down to that, so nothing kills; `damage` stays what the game got.
+        // POST /character-damage-test?heal=true|false: starts recording from nothing, everybody at full health. The first
+        // call lets characters take damage in a creative world. heal=true fills the health up before each call and
+        // scales a call of more than 90 down to that, so nothing kills; `damage` stays what the game got.
         TestRoutes.Add(
             "POST",
             "/character-damage-test",
@@ -45,6 +45,13 @@ internal static class CharacterDamageRoutes
                         m_heal = heal;
                         Hits.Clear();
                         Kills.Clear();
+                        foreach (MyCharacter body in MyEntities.GetEntities().OfType<MyCharacter>())
+                            if (
+                                !body.IsDead
+                                && !GhostCharacters.IsGhost(body)
+                                && body.StatComp?.Health is { } health
+                            )
+                                health.Value = health.MaxValue;
                         return new { heal };
                     })
                 );

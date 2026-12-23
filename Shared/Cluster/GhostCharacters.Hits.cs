@@ -90,7 +90,7 @@ internal static partial class GhostCharacters
     private static int m_pending;
 
     /// <summary>Under the lock of <see cref="Pending"/>: (victim, attacker) -> the contact between them.</summary>
-    private static readonly Rules.Contacts<(long, long)> Rams = new(quietMs: 1000);
+    private static readonly Rules.Contacts<(long, long)> Rams = new(quietMs: 1000, frames: 2);
 
     // ------------------------------------------------------------------ receiver state (game thread)
 
@@ -213,11 +213,14 @@ internal static partial class GhostCharacters
         long hold = Rules.IsSteady(type)
             ? Math.Max(1, ClusterConfig.GetInt("ghostCharacter.feedFrames")) * 16L
             : 0;
-        bool ram = type == Rules.Environment;
+        long frame = MySession.Static?.GameplayFrameCounter ?? 0;
         bool first;
         lock (Pending)
         {
-            if (ram && !Rams.Counts((info.Character, attackerSent), now, hold))
+            if (
+                type == Rules.Environment
+                && !Rams.Counts((info.Character, attackerSent), now, frame)
+            )
             {
                 NotRelayed("the same contact");
                 return;
@@ -248,12 +251,6 @@ internal static partial class GhostCharacters
                 waiting =>
                 {
                     HitMessage message = waiting.Message;
-                    if (ram)
-                    {
-                        // The strongest call, never more than the same ram does on one node.
-                        message.Damage = Math.Max(message.Damage, damage);
-                        return;
-                    }
                     message.Damage += damage;
                     message.Count++;
                     message.From = from;
