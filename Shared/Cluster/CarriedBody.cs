@@ -59,11 +59,10 @@ internal static class CarriedBody
         all = Tree(server, root).Where(view.Replicables.ContainsKey).ToList();
         if (all.FirstOrDefault() != root)
             return "the client doesn't have it";
-        IMyReplicable underWay = all.Find(each =>
-            view.Replicables[each].IsPending || view.Replicables[each].IsStreaming
-        );
-        if (underWay != null)
-            return "still on its way to the client: " + underWay.GetType().Name;
+        // A part that is pending is sent again by the adopt. One component of every body stays pending for good: the
+        // client has no such component and never answers.
+        if (view.Replicables[root].IsPending || view.Replicables[root].IsStreaming)
+            return "still on its way to the client";
         return Ids(server, all) == null ? "a part of it has no id of its own" : null;
     }
 
