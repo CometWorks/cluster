@@ -664,7 +664,9 @@ Code: `Shared/Cluster/GhostGrids.cs` (service), `GhostPose.cs` (movement record 
 7. **Priority.** A client shows a grid's movement only from the second snapshot it has of it, and the game sends a
    grid beyond 1,280 m one snapshot every 1 to 128 frames (every 1 to 64 from 320 m), or every 1 to 8 frames while its
    body accelerates at more than 5 m/s². A ghost's body never accelerates, so the fed acceleration counts instead
-   (`GhostPriorityPatch`): a ghost that speeds up or brakes is sent as often as the real grid would be. A grid built
+   (`GhostPriorityPatch`): a ghost that speeds up or brakes is sent as often as the real grid would be. The fed
+   acceleration is thrust plus gravity, so it counts from the second record on only if the speed follows it: a rover
+   on a planet carries the full gravity all the time. A grid built
    in place of one the clients had (a rebuilt ghost, a unit started from its shadow or its save) and a ghost that
    starts to move get the same priority for `ghost.replaceBoostFrames` frames. Without it the clients' new copy stood
    for one to four seconds beyond 1,280 m. With it the copy stands for its download and a few frames. A rebuilt ghost
