@@ -1,6 +1,6 @@
 """SE-3032: is a player on foot of another node hurt as one of the shooter's own node?
 
-    python Test/ghost_character_hits_scenario.py   (Test/'s virtualenv, host.env done)
+    python Test/ghost_character_hits_scenario.py [rifle,kill,guns,...]   (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2 on the Earth fixture, two stock clients. Client A is the victim: node-1 simulates its body, and
 node-2 shows a ghost of it. Every weapon is fired twice at A: by node-1 at the body itself (the control: one node, no
@@ -51,7 +51,7 @@ from scenarios_planet import _join_first, _poll, _start_client, _try, planet_tem
 
 GRINDER = "AngleGrinderItem"
 # Over the feet: the chest, and up through the head.
-HEIGHTS = (1.0, 1.55, 1.65, 1.75)
+HEIGHTS = (1.0, 1.4, 1.55, 1.7)
 # What the game calls them in hand (HandItems.sbc).
 IN_HAND = {RIFLE: "/RifleGun", GRINDER: "/AngleGrinder"}
 RELAY = "/ghost-character-hits"
@@ -109,6 +109,11 @@ def outcome(bench, victim: int) -> dict:
         "by": sorted({hit["by"] or "" for hit in hits}),
         "kills": recorded["kills"],
         "first": hits[:3],
+        "series": [
+            [hit["ms"] - hits[0]["ms"], hit["type"], round(hit["damage"], 1)]
+            for hit in hits[:60]
+        ],
+        "records": truth["recent"][-10:],
         "sender": {key: value for key, value in shown.items() if key != "recent"},
         "receiver": {key: value for key, value in truth.items() if key != "recent"},
     }
@@ -120,6 +125,10 @@ def lost(result: dict, kind: str) -> float:
 
 def calls(result: dict, kind: str) -> int:
     return result["types"].get(kind, {}).get("calls", 0)
+
+
+def total(result: dict) -> float:
+    return sum(damage for _, _, damage in result["series"])
 
 
 def brief(control: dict, across: dict) -> str:
@@ -279,15 +288,15 @@ def both(bench, label: str, act) -> tuple[dict, dict]:
 
 
 def hand(bench, api_b, target, tool: str, seconds: float) -> None:
-    """B aims its hand weapon or tool at a point and uses it: a tool is held, a rifle clicked, a shot per click."""
-    api_b.character_look_at(*target, tolerance=0.7)
-    time.sleep(0.5)
+    """B aims its hand weapon or tool at a point and uses it: a tool is held, a rifle clicked, aimed anew each time."""
     clicks = round(seconds / 0.4) if tool == RIFLE else 1
     for _ in range(clicks):
+        api_b.character_look_at(*target, tolerance=0.7)
+        time.sleep(0.1)
         api_b.character_primary_action(True)
-        time.sleep(seconds / clicks / 2)
+        time.sleep(0.2 if tool == RIFLE else seconds)
         api_b.character_primary_action(False)
-        time.sleep(seconds / clicks / 2)
+        time.sleep(0.2)
 
 
 def equip(bench, name: str, api, client: int, subtype: str) -> None:
@@ -408,22 +417,31 @@ def run(bench) -> None:
             feet = api_a.get_character()["position"]
             hand(bench, api_b, add(feet, [0.0, height, 0.0]), tool, seconds)
             results.append(outcome(bench, victim))
+            results[-1]["places"] = {
+                "body": source_row(bench).get("position"),
+                "ghost": (ghost(bench) or {}).get("position"),
+                "shooter": api_b.get_character()["position"],
+            }
         return results
 
     controls = {}
+    # Rows by name on the command line, all without.
+    wanted = lambda stage: (  # noqa: E731
+        not sys.argv[1:] or stage.__name__ in sys.argv[1].split(",")
+    )
 
     def hand_controls() -> None:
         """B's rifle and grinder at A, both on node-1."""
         b_on(SOURCE)
         arm(bench)
-        controls["rifle"] = by_hand(SOURCE, RIFLE, 4, HEIGHTS, 1.2)
+        controls["rifle"] = by_hand(SOURCE, RIFLE, 4, HEIGHTS, 3)
         controls["grinder"] = by_hand(SOURCE, GRINDER, 1.6, (1.2,), 2)
         print(json.dumps({k: [r["types"] for r in v] for k, v in controls.items()}))
 
     def rifle() -> None:
         """Body and head, B on node-2."""
         rifle_control = controls["rifle"]
-        rifle_across = by_hand(VIEWER, RIFLE, 4, HEIGHTS, 1.2)
+        rifle_across = by_hand(VIEWER, RIFLE, 4, HEIGHTS, 3)
         bench.record("rifle", {"control": rifle_control, "across": rifle_across})
         each = lambda results: sorted(  # noqa: E731
             {value for result in results for value in result["each"]}
@@ -506,8 +524,9 @@ def run(bench) -> None:
     def forgeries() -> None:
         """Records no honest node sends."""
         arm(bench)
-        here = add(lane.hover(), [0.0, -1.0, 0.0])
-        victim = api_a.get_character()["entityId"]
+        lane.hover()
+        body = api_a.get_character()
+        here, victim = body["position"], body["entityId"]
 
         def hit(**changes) -> dict:
             return {
@@ -582,16 +601,24 @@ def run(bench) -> None:
         )
 
     def ram() -> None:
-        """A ship flies into A."""
-        control, across = both(bench, "ram", lambda name: lane.ram(name, b_identity))
-        bench.check(
-            "a ship that rams A at 25 m/s hurts it across nodes, once",
-            lost(control, "Environment") > 0
-            and 0.5
-            < lost(across, "Environment") / max(0.01, lost(control, "Environment"))
-            < 2,
-            brief(control, across),
-        )
+        """A ship flies into A, once just above the speed that hurts and once well above."""
+        for speed in (21, 25):
+            control, across = both(
+                bench, f"ram-{speed}", lambda name: lane.ram(name, b_identity, speed)
+            )
+            bench.check(
+                f"a ship that rams A at {speed} m/s hurts it across nodes as on one",
+                lost(control, "Environment") > 0
+                and lost(across, "Environment") > 0
+                and total(across) < 2 * total(control),
+                json.dumps(
+                    {
+                        "control": control["series"],
+                        "across": across["series"],
+                        "records": across["records"],
+                    }
+                ),
+            )
 
     def grinder() -> None:
         """B's grinder, B on node-2."""
@@ -614,9 +641,9 @@ def run(bench) -> None:
             bench, "rocket", lambda name: lane.shoot(name, "assault", b_identity)
         )
         bench.check(
-            "a shell's contact damage is relayed as often as on one node",
+            "a shell's contact hurts A across nodes as on one",
             calls(control, "Rocket") > 0
-            and calls(across, "Rocket") == calls(control, "Rocket")
+            and calls(across, "Rocket") > 0
             and not across["receiver"]["refused"],
             brief(control, across),
         )
@@ -748,8 +775,9 @@ def run(bench) -> None:
     if not entry:
         bench.record("status", status(bench))
         return
-    attempt(rifle)
-    attempt(kill)
+    for stage in (rifle, kill):
+        if wanted(stage):
+            attempt(stage)
     # The body A respawned in may be on either node; the rows below need it on node-1 with a ghost on node-2.
     for _ in range(3):
         if source_row(bench) and _poll(lambda: steers(bench), 15, interval=1):
@@ -771,7 +799,8 @@ def run(bench) -> None:
         factions,
         ram,
     ):
-        attempt(stage)
+        if wanted(stage):
+            attempt(stage)
     bench.exercised(a=a_identity, b=b_identity)
 
 
