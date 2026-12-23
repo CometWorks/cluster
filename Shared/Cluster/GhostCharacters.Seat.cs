@@ -55,7 +55,9 @@ internal static partial class GhostCharacters
         m_pilotsStood,
         m_pilotAttachTimeouts,
         m_pilotAttachFailures,
-        m_pilotFetchErrors;
+        m_pilotFetchErrors,
+        m_pilotErrors;
+    private const long ErrorRetryMs = 30_000;
 
     private static bool PilotsEnabled => Enabled && ClusterConfig.GetBool("ghostCharacter.pilots");
 
@@ -71,8 +73,8 @@ internal static partial class GhostCharacters
         foreach (SeatPilot pilot in Pilots.Values.ToArray())
             if (!Seats.TryGetValue(pilot.Seat.Character, out Seat now) || now != pilot.Seat)
             {
-                ClosePuppet(pilot);
                 Pilots.Remove(pilot.Seat.Character);
+                Guarded(pilot, () => ClosePuppet(pilot));
             }
         if (enabled)
             foreach (Seat seat in Seats.Values)
@@ -81,8 +83,52 @@ internal static partial class GhostCharacters
         long nowMs = Environment.TickCount64;
         long maxStandMs = ClusterConfig.GetInt("ghostCharacter.pilotAttachMs");
         foreach (SeatPilot pilot in Pilots.Values)
-            // Twice: a puppet built this frame sits this frame when no client has the grid yet.
-            for (int pass = 0; pass < 2 && Advance(pilot, enabled, nowMs, maxStandMs); pass++) { }
+            Guarded(
+                pilot,
+                () =>
+                {
+                    // Twice: a puppet built this frame sits this frame when no client has the grid yet.
+                    for (
+                        int pass = 0;
+                        pass < 2 && Advance(pilot, enabled, nowMs, maxStandMs);
+                        pass++
+                    ) { }
+                }
+            );
+    }
+
+    /// <summary>What goes wrong with one seat (a character of a mod that doesn't load here) stays with that seat: it
+    /// is empty and left alone for a while. The other seats and the rest of the node's frame go on, among them the
+    /// steps that settle who owns a body.</summary>
+    private static void Guarded(SeatPilot pilot, Action step)
+    {
+        try
+        {
+            step();
+        }
+        catch (Exception exception)
+        {
+            Interlocked.Increment(ref m_pilotErrors);
+            Log("pilot of character " + pilot.Seat.Character + " failed: " + exception);
+            pilot.Builder = null;
+            pilot.NextFetchMs = Environment.TickCount64 + ErrorRetryMs;
+            MyCharacter puppet = pilot.Puppet?.Entity;
+            try
+            {
+                ClosePuppet(pilot);
+                // An attach that broke off half way: no handler of the cockpit empties the seat.
+                if (
+                    puppet != null
+                    && SeatOf(pilot.Seat) is { } cockpit
+                    && cockpit.m_pilot == puppet
+                )
+                    cockpit.m_pilot = null;
+            }
+            catch (Exception closing)
+            {
+                Log("puppet of character " + pilot.Seat.Character + " did not close: " + closing);
+            }
+        }
     }
 
     /// <summary>One step for a seat. True when another step may follow in the same frame.</summary>
@@ -416,5 +462,6 @@ internal static partial class GhostCharacters
             attachTimeouts = Interlocked.Read(ref m_pilotAttachTimeouts),
             attachFailures = Interlocked.Read(ref m_pilotAttachFailures),
             fetchErrors = Interlocked.Read(ref m_pilotFetchErrors),
+            errors = Interlocked.Read(ref m_pilotErrors),
         };
 }

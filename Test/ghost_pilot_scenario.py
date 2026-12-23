@@ -732,8 +732,11 @@ def run(bench) -> None:
                 )
                 status = rig.pilots()
                 rig.check(
-                    "no attach of a puppet failed or timed out",
-                    status["attachFailures"] == status["attachTimeouts"] == 0,
+                    "no puppet failed or timed out",
+                    not any(
+                        status[key]
+                        for key in ("attachFailures", "attachTimeouts", "errors")
+                    ),
                     status,
                 )
     finally:
