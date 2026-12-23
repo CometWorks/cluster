@@ -105,12 +105,22 @@ class Rig:
             (s for s in seats.get("seats") or [] if s["subtype"] == subtype), {}
         )
 
+    def move(self, x: float, y: float, z: float) -> None:
+        """The body to a place on the node it is on, at rest: who leaves a flying ship keeps the ship's speed."""
+        row = self.row()
+        body = row["Character"]
+        self.node(
+            row["Node"], f"/teleport?client={CLIENT_ID}&x={x}&y={y}&z={z}", "POST"
+        )
+        self.node(
+            row["Node"], f"/test-position?entity={body}&relativeTo={body}", "POST"
+        )
+
     def place(self, seat: dict, dz: float) -> None:
         """The body in front of the seat, dz meters further out than arm's reach, on the node it is on now."""
         x, y, z = (a + b for a, b in zip(seat["position"], REACH))
-        path = f"/teleport?client={CLIENT_ID}&x={x}&y={y}&z={z + dz}"
         try:
-            self.node(self.row()["Node"], path, "POST")
+            self.move(x, y, z + dz)
         except (
             Exception
         ):  # noqa: BLE001 - the body left this node a moment ago: the next step finds it
@@ -125,9 +135,7 @@ class Rig:
         self.sites += 1
         x, y, z = SITE[0] + 2000 * self.sites, SITE[1] + 5000, SITE[2]
         row = self.row()
-        self.node(
-            row["Node"], f"/teleport?client={CLIENT_ID}&x={x}&y={y}&z={z}", "POST"
-        )
+        self.move(x, y, z)
         if row["Node"] == N2:
             return
         grid = self.node(
