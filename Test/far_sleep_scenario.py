@@ -19,7 +19,7 @@ import time
 from datetime import datetime, timezone
 
 import bench as bench_module
-from cluster import wait_until
+from cluster import ClusterHttpError, wait_until
 from keep_asleep_scenario import NODE, node, row, station
 from scenarios_core import _lines
 
@@ -67,7 +67,12 @@ def run(bench, rounds: int) -> None:
     )
     parked = [block(bench, 0.0, 500.0 * i) for i in range(1, 4)]
     for unit in parked:
-        bench.cluster.post(f"/registry/units/create?unit={unit}&node={NODE}")
+        try:
+            bench.cluster.post(f"/registry/units/create?unit={unit}&node={NODE}")
+        except ClusterHttpError as error:
+            # node-1's own unit pass was faster.
+            if "already has an owner row" not in str(error):
+                raise
     wait_until(
         lambda: node(bench, "/ghosts")["shadow"]["unitSaves"] >= len(parked),
         60,
