@@ -13,7 +13,8 @@ Each mover's character gets 100 iron ore at the start, so its inventory crosses 
 
 The soak lasts ``SOAK_MINUTES`` (60). Checks at the end: no client dropped, no lease expired, no handover failed, no
 node fenced, the four accounts still hold their total, every mover still carries its ore, and every spawned grid
-has exactly one owner. Recorded: sim speed per node (min, median), game-thread waits (``hitch ... wa_wait``
+is in exactly one place: simulated by one node, or kept in one offline unit (placement unloads a unit no player has
+been near for ``unit.idleSeconds``, and nobody visits these grids). Recorded: sim speed per node (min, median), game-thread waits (``hitch ... wa_wait``
 lines), shadow-to-simulation median and p95 per direction, per client ingress (home or a region relay), per crew size (clients
 aboard) and per trigger (operator or automatic), the ``/admin/v1/regions`` counters (region moves, cross-region player
 minutes, notices sent during the soak), the chat notice rate, and RAM per node on both hosts.
@@ -423,15 +424,16 @@ def p2_region_soak(bench) -> None:
     bench.check("handovers crossed between the regions", any(a != b for a, b in (k.split("-") for k in handovers)),
                 json.dumps(handovers))
     bench.check("no game-thread waits on the WA", not any(waits.values()), json.dumps(waits))
-    # SE-2199: handover times under load, so a regression shows. The limits are what this release is designed to
-    # deliver, per client ingress. A home client's main-main move pays no region link round trip, so it stays near
-    # its no-delay value (188-193 ms). A client that joined through a region relay pays about five link round trips
-    # inside its region (about 1.3 s at 220 ms) and about 1.6 s on main-host nodes, where its relay switch crosses
-    # the link four times. Making those faster is follow-up work: SE-2265, SE-2266 and SE-2267
-    # (https://tasks.cometworks.se/tasks/SE-2265). Clientless and home cross-region moves keep the same bound.
+    # SE-2199: flip times under load, so a regression shows. A flip is timed on its target, on that node's clock:
+    # from its shadow of the grant (the first state it applied) to its start. The owner announces the release
+    # flip.leadMs (500 ms) ahead once the target acknowledged that state and simulates on until then, so the time is
+    # the lead plus the acknowledgment's and the final state's way over the link: 517 ms between main-host nodes
+    # and 734 to 750 ms across a 220 ms link (SE-2947), whichever relay the client joined through. Only the part
+    # after the release is time no node simulates the unit. The main-host limit is the lead plus the 200 ms the
+    # handover's limit had over its no-delay value (400 ms against 188-193 ms).
     median_ms = float(os.environ.get("SOAK_HANDOVER_MEDIAN_MS", "1700"))
     p95_ms = float(os.environ.get("SOAK_HANDOVER_P95_MS", "3000"))
-    local_ms = float(os.environ.get("SOAK_LOCAL_HANDOVER_MEDIAN_MS", "400"))
+    local_ms = float(os.environ.get("SOAK_LOCAL_HANDOVER_MEDIAN_MS", "700"))
     checked = {k: v for k, v in per_ingress.items() if k != "home:main-main"}
     slow = {k: v for k, v in checked.items() if v["median"] > median_ms or v["p95"] > p95_ms}
     bench.check(
@@ -455,11 +457,33 @@ def p2_region_soak(bench) -> None:
     bench.record("ore-end", ore_end)
     bench.check("every mover still carries its iron ore", all(ore_end[c][1] == ore[c] for c in movers),
                 json.dumps({"start": ore, "end": ore_end}))
-    snapshot = bench.diag("entities")
+    # Placement unloads a spawned grid's unit after unit.idleSeconds with no player near, so a grid's one place is a
+    # node that simulates it or an offline unit. A unit caught between the two lists is read again.
+    for _ in range(3):
+        snapshot = bench.diag("entities")
+        listed = bench.cluster.get("/registry/units/offline/grids")
+        offline = [row["grid"]["id"] for row in listed["grids"]]
+        places = {
+            grid: len(bench.entity_owner(snapshot, grid)) + offline.count(grid)
+            for grid in samples["grids"]
+        }
+        if all(n == 1 for n in places.values()):
+            break
+        time.sleep(10)
     bench.record("final-entities", snapshot)
-    owners = {grid: len(bench.entity_owner(snapshot, grid)) for grid in samples["grids"]}
-    bench.check("every spawned grid has exactly one owner", all(n == 1 for n in owners.values()),
-                json.dumps({g: n for g, n in owners.items() if n != 1}))
+    bench.record(
+        "spawned-grids",
+        {
+            "grids": len(places),
+            "offline": sum(1 for g in places if g in offline),
+            "unitsWithoutGridList": listed["unknown"],
+        },
+    )
+    bench.check(
+        "every spawned grid is simulated by one node or kept in one offline unit",
+        all(n == 1 for n in places.values()),
+        json.dumps({g: n for g, n in places.items() if n != 1}),
+    )
     bench.exercised(clients=len(clients), minutes=summary["minutes"], handovers=len(rows))
 
 
