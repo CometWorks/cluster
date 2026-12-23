@@ -134,11 +134,11 @@ internal static class OfflineCompensation
             s_contentTime.Start();
             if (!ContentReady)
                 return;
-            result = "ready after " + s_contentTime.ElapsedMilliseconds + " ms";
+            result = "done after " + s_contentTime.ElapsedMilliseconds + " ms";
         }
         catch (Exception exception)
         {
-            result = "failed: " + exception.Message;
+            result = "not started: " + exception.Message;
         }
         s_contentDone = true;
         MyLog.Default?.WriteLineAndConsole(
