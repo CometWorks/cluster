@@ -631,7 +631,9 @@ internal static partial class GhostGrids
                 UnitFaults.LinkDelay();
                 string control = SpawnDirectorService.ResolveNodeControl(stopped.Target).Control;
                 using HttpResponseMessage response = Http.PostAsync(
-                        control.TrimEnd('/') + "/cluster/voxel-applied",
+                        control.TrimEnd('/')
+                            + "/cluster/voxel-applied?unit="
+                            + stopped.Unit.ToString(CultureInfo.InvariantCulture),
                         new StringContent(position)
                     )
                     .GetAwaiter()
@@ -1067,7 +1069,7 @@ internal static partial class GhostGrids
                 || !Shadows.TryGetValue(unit, out ShadowUnit shadow)
             )
                 return "no shadow of grant " + grant;
-            if (Volatile.Read(ref UnitFaults.BlindAnnounce) == 0 && !HoldsCuts(position))
+            if (Volatile.Read(ref UnitFaults.BlindAnnounce) == 0 && !HoldsCuts(unit, position))
             {
                 Interlocked.Increment(ref m_cutHolds);
                 return "voxels";
@@ -1120,13 +1122,19 @@ internal static partial class GhostGrids
     private static long m_cutRefusals;
 
     /// <summary>Target, game thread: this node has the rock cut near the unit up to the position its owner named.</summary>
-    internal static bool HoldsCuts(string position)
+    internal static bool HoldsCuts(long unit, string position)
     {
         if (position == null)
             return true;
         try
         {
-            return VoxelJournalService.Instance?.Holds(position) == true;
+            return VoxelJournalService.Instance?.Holds(
+                    position,
+                    () =>
+                        Shadows.TryGetValue(unit, out ShadowUnit shadow)
+                            ? ShadowGrids(shadow).Select(grid => grid.At)
+                            : []
+                ) == true;
         }
         catch (JsonException)
         {
@@ -1510,14 +1518,14 @@ internal static partial class GhostGrids
                 await AwaitVoxelFence(
                     unit,
                     () =>
-                        fromSave ? (saved.Builders ?? []).Select(SphereOf).ToArray()
+                        fromSave ? (saved.Builders ?? []).Select(BoundsOf).ToArray()
                         : parkedStamp >= Math.Max(ownStamp, shadowStamp)
                         && ParkedUnits.TryGetValue(unit, out ParkedUnit parked)
-                            ? parked.Builders.Select(SphereOf).ToArray()
+                            ? parked.Builders.Select(BoundsOf).ToArray()
                         : ownStamp >= shadowStamp
                         && StoppedUnits.TryGetValue(unit, out StoppedUnit own)
-                            ? own.Builders.Select(SphereOf).ToArray()
-                        : Shadows.TryGetValue(unit, out ShadowUnit held) ? ShadowSpheres(held)
+                            ? own.Builders.Select(BoundsOf).ToArray()
+                        : Shadows.TryGetValue(unit, out ShadowUnit held) ? ShadowGrids(held)
                         : [],
                     own: !fromSave && Math.Max(ownStamp, parkedStamp) >= shadowStamp,
                     wanted: () =>
@@ -1675,13 +1683,13 @@ internal static partial class GhostGrids
 
     /// <summary>Game thread: where a shadow's grids are. A ghost has its bounds at hand; only a grid without one is
     /// assembled for them.</summary>
-    private static BoundingSphereD[] ShadowSpheres(ShadowUnit shadow) =>
+    private static (BoundingSphereD At, bool Static)[] ShadowGrids(ShadowUnit shadow) =>
         shadow
             .Grids.Select(grid =>
                 Ghosts.TryGetValue(grid.Key, out Ghost ghost)
                 && ghost.Entity is { MarkedForClose: false } entity
-                    ? entity.PositionComp.WorldVolume
-                    : SphereOf(Assemble(grid.Value))
+                    ? (entity.PositionComp.WorldVolume, entity.IsStatic)
+                    : BoundsOf(Assemble(grid.Value))
             )
             .ToArray();
 

@@ -1538,10 +1538,14 @@ internal sealed partial class ClusterControlServer
                 string wanted = Encoding.UTF8.GetString(
                     ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
                 );
+                long unit = long.Parse(
+                    context.Request.QueryString["unit"],
+                    CultureInfo.InvariantCulture
+                );
                 WriteText(
                     context,
                     200,
-                    Invoke(() => GhostGrids.HoldsCuts(wanted)) ? "true" : "false"
+                    Invoke(() => GhostGrids.HoldsCuts(unit, wanted)) ? "true" : "false"
                 );
                 return;
             }

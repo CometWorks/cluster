@@ -1524,7 +1524,7 @@ internal static partial class GhostGrids
         if (
             message.End
             && UnitService.MayStart(message.Unit, message.Grant)
-            && !HoldsCuts(position)
+            && !HoldsCuts(message.Unit, position)
         )
         {
             Interlocked.Increment(ref m_cutRefusals);

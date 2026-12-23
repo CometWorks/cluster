@@ -482,7 +482,10 @@ internal sealed partial class VoxelJournalService
             return;
         m_applied[storageName] = tailSequence;
         if (asteroid != null)
+        {
             m_appliedInstance[storageName] = new WeakReference<MyVoxelBase>(asteroid);
+            m_cuts.AddBase(storageName, tailSequence);
+        }
         BaseState basis = m_bases[storageName];
         Console.WriteLine(
             string.Format(
@@ -1111,6 +1114,7 @@ internal sealed partial class VoxelJournalService
                     if (!previous.Shared)
                         previous.Close();
                     m_bases[storage] = result.Basis;
+                    m_cuts.AddBase(storage, from);
                 }
                 if (ClusterRuntime.IsWorldAuthority)
                     m_replaying[storage] = QueueAuthorityReplay(storage, from, was);

@@ -972,15 +972,22 @@ internal static partial class GhostGrids
     /// </summary>
     private static async Task AwaitVoxelFence(
         long unit,
-        Func<IReadOnlyCollection<BoundingSphereD>> spheres,
+        Func<(BoundingSphereD At, bool Static)[]> grids,
         bool own,
         Func<bool> wanted
     )
     {
         if (!LifecycleOn || VoxelJournalService.Instance is not { } voxels)
             return;
+        (BoundingSphereD At, bool Static)[] at = await OnGameThread(grids);
+        // The game never makes asteroids for a static grid, so none appears around it at its start either.
+        BoundingSphereD[] moving = at.Where(grid => !grid.Static).Select(grid => grid.At).ToArray();
+        while (
+            voxels.Checking && !await OnGameThread(() => VoxelJournalService.MakeAsteroids(moving))
+        )
+            await Task.Delay(20);
         VoxelJournalService.RecoveryFence fence = await OnGameThread(() =>
-            voxels.BeginRecoveryFence(unit, spheres(), own)
+            voxels.BeginRecoveryFence(unit, at.Select(grid => grid.At), own)
         );
         if (fence == null)
             return;
@@ -1014,6 +1021,9 @@ internal static partial class GhostGrids
         });
         return done.Task;
     }
+
+    private static (BoundingSphereD At, bool Static) BoundsOf(MyObjectBuilder_CubeGrid builder) =>
+        (SphereOf(builder), builder.IsStatic);
 
     /// <summary>A grid builder's bounds: its position and the farthest block from it.</summary>
     private static BoundingSphereD SphereOf(MyObjectBuilder_CubeGrid builder)

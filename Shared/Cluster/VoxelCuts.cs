@@ -63,6 +63,17 @@ internal sealed class VoxelCuts
         }
     }
 
+    /// <summary>This node has an asteroid from a base that holds every edit up to this sequence, somewhere in it.</summary>
+    internal void AddBase(string storage, long sequence)
+    {
+        lock (m_cuts)
+        {
+            if (!m_cuts.TryGetValue(storage, out List<Cut> cuts))
+                m_cuts[storage] = cuts = new List<Cut>();
+            cuts.Add(new Cut { Max = Vector3I.MaxValue, Sequence = sequence });
+        }
+    }
+
     /// <summary>The World Authority answered this node's edit: with its sequence, or -1 when it never takes it.</summary>
     internal void Answer(VoxelJournalCodec.Entry entry, long sequence)
     {

@@ -161,11 +161,23 @@ nodes that the owner applied count too (`VoxelCuts`).
    that still lacks the cuts refuses with 409 `voxels`, and the unit goes back to the owner at once and in place, as
    after an `overlap` at the end marker. The owner logs `voxel_flip_fence ... met=False`.
 
-A storage the target has no voxel map of holds no rock there and is not waited for. An asteroid that has just appeared
-there is, until its journal is replayed. If its saved base can't be installed, the node logs
-`ERROR: voxel_journal base_unusable=true` and units no longer wait for it: at once when it has another size than the
-asteroid generated there, otherwise after 6 tries that found it missing, broken or out of reach (1 to 5.5 minutes). An
-older target that acks without a look at the cuts is not used while there are cuts near the unit.
+The game generates procedural asteroids only around entities that it saves, and a ghost isn't one. So a target with
+nobody else near may have no asteroid around the shadow, and the asteroid would appear around the ship just after the
+start, whole, until its journal is replayed. When the target is asked for a storage it has no voxel map of, it has the
+game's generator make the asteroids within 50 m of the shadow (`VoxelJournalService.MakeAsteroids`), with the name,
+seed and entity id they have everywhere. It answers `voxels` until the journal is replayed into them. An asteroid that
+the owner got from a saved base counts as one cut that spans it all.
+
+A storage that still has no voxel map then is not waited for: a planet's boulder, a pasted voxel map, an asteroid that
+was deleted on the target. Their edits are journaled too, but the target has no rock there. A boulder that the planet
+makes later appears whole for the moment until its journal is replayed.
+
+An asteroid whose saved base can't be installed holds a flip for good: the unit stays on its owner, where the rock is
+right. A resume has no such owner. There the node logs `ERROR: voxel_journal base_unusable=true`, and units no longer
+wait for the asteroid: at once when the base has another size than the asteroid generated there, otherwise after 6
+tries that found it missing, broken or out of reach (1 to 5.5 minutes).
+
+An older target that acks without a look at the cuts is not used while there are cuts near the unit.
 
 While the World Authority is silent, a unit with unanswered cuts near it stays on its node. A retiring node waits for
 such units until its drain's patience runs out, and a closing one saves them in its final pass. A closing node also
@@ -1971,7 +1983,8 @@ Placement reads the load of a node's units: the node's load report (`GET /cluste
 older Registries) carries `unitsLoadUs`, and each unit grid gets its per-grid cost (`MemberCostUs`).
 
 Every resume waits until the node has applied the voxel edits near the copy it builds from: the auto-save, or the
-shadow when the source is gone. There is no time limit, because a unit built too early sits inside rock that is gone
+shadow when the source is gone. The asteroids around a grid that isn't static are made first, as at a flip. There is
+no time limit, because a unit built too early sits inside rock that is gone
 elsewhere. The wait blocks no other unit, and the node logs `ERROR: voxel_recovery_fence unit=...` every 10 s with the
 storages it lacks. Setting `voxel.fenceSeconds` to 0 also releases units that already wait. So while the World Authority is silent, a unit near any voxel map does not resume from its auto-save
 or its shadow: the units of a node that dies meanwhile stay away until it answers. If the node that waits with a unit's

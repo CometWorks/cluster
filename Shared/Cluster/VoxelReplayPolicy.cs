@@ -16,15 +16,18 @@ internal static class VoxelReplayPolicy
         skipped || sameInstance == false;
 
     /// <summary>A unit may start in this storage's rock: every entry up to <paramref name="wanted"/> is in it, or there
-    /// is no rock here, or its base can never be installed. A storage that is <paramref name="unsettled"/> (skipped
-    /// entries, a replay, entries held for a covering one) isn't there yet, whatever its watermark says.</summary>
+    /// is no rock here. A storage that is <paramref name="unsettled"/> (skipped
+    /// entries, a replay, entries held for a covering one) isn't there yet, whatever its watermark says.
+    /// A resume, whose unit no other node has, doesn't wait for a base that can never be installed either. A flip does: its
+    /// unit stays where the rock is right.</summary>
     internal static bool Holds(
         bool hasMap,
         bool unreplayable,
         bool unsettled,
         long applied,
-        long wanted
-    ) => !hasMap || unreplayable || !unsettled && applied >= wanted;
+        long wanted,
+        bool resume
+    ) => !hasMap || resume && unreplayable || !unsettled && applied >= wanted;
 
     /// <summary>Failed installs without a success between them. A try starts 10 s after the last one failed and can take
     /// 45 s to fetch the base, so this is 1 to 5.5 minutes: long enough for a node that holds the base to restart.</summary>

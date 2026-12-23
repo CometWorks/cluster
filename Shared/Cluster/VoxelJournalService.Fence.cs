@@ -141,7 +141,7 @@ internal sealed partial class VoxelJournalService
                 .Where(storage =>
                     !fresh
                     || !tails.TryGetValue(storage, out long tail)
-                    || !service.Holds(storage, tail)
+                    || !service.Holds(storage, tail, resume: true)
                 )
                 .ToArray();
             if (missing.Length == 0)
@@ -238,25 +238,28 @@ internal sealed partial class VoxelJournalService
     /// Target, game thread: this node has applied every storage up to this position, {storage: sequence}, fetched alone
     /// is not enough. If not, what is queued is applied now, and the sync loop fetches at once.
     /// </summary>
-    internal bool Holds(string position)
+    /// <param name="grids">Where the unit's grids are. An asteroid they are in may not have been generated here yet.</param>
+    internal bool Holds(string position, Func<IEnumerable<BoundingSphereD>> grids)
     {
         Dictionary<string, long> wanted = VoxelCuts.Read(position);
-        if (wanted.All(pair => Holds(pair.Key, pair.Value)))
+        if (!wanted.Keys.All(HasMap) && !MakeAsteroids(grids()))
+            return false;
+        if (wanted.All(pair => Holds(pair.Key, pair.Value, resume: false)))
             return true;
         if (!m_applyQueued)
             ApplySlice();
-        if (wanted.All(pair => Holds(pair.Key, pair.Value)))
+        if (wanted.All(pair => Holds(pair.Key, pair.Value, resume: false)))
             return true;
         WakeSync();
         return false;
     }
 
     /// <summary>
-    /// A storage this node has no voxel map of has no rock here that a unit could start in: it holds. One that has just
-    /// appeared does not until its journal is replayed, unless its base can never be installed, which waiting won't
-    /// change.
+    /// A storage this node has no voxel map of, with the asteroids around the unit made (<see cref="MakeAsteroids"/>), has
+    /// no rock here that a unit could start in: it holds. One that has just appeared does not until its journal is
+    /// replayed.
     /// </summary>
-    private bool Holds(string storage, long sequence)
+    private bool Holds(string storage, long sequence, bool resume)
     {
         long applied = m_applied.GetValueOrDefault(storage);
         return VoxelReplayPolicy.Holds(
@@ -264,7 +267,8 @@ internal sealed partial class VoxelJournalService
             m_unreplayable.ContainsKey(storage),
             Appearing(storage) || Coalescing(storage, applied),
             applied,
-            sequence
+            sequence,
+            resume
         );
     }
 
