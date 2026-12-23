@@ -2,12 +2,13 @@
 
     python Test/restart_credit_scenario.py   (Test/'s virtualenv, host.env done)
 
-WA + node-1 + node-2, no client, default settings but for unit.placement, which would unload the station. A station of node-1 refines iron ore. Its use of ore is measured against the cluster's
-accounting clock, then the cluster stops cleanly and starts again, twice. The clock stands still while the World Authority
-is down, but it runs while the nodes save, stop, start and load, and no node simulates the station then. The final save
-carries the station's offline profiles, so its load credits that time: the ore used from before the stop until after the
-load has to match the clock, with nothing lost and nothing counted twice. Before the change it matched only the time the
-station was simulated. Last, a restart with offline.compensate off credits nothing.
+WA + node-1 + node-2, no client, default settings but for unit.placement, which would unload the station. A station of
+node-1 refines iron ore. Its use of ore is measured against the cluster's accounting clock, then the cluster stops
+cleanly and starts again, twice. The clock stands still while the World Authority is down, but it runs while the nodes
+save, stop, start and load, and no node simulates the station then. The final save carries the station's offline
+profiles, so its load credits that time: the ore used from before the stop until after the load has to match the clock,
+with nothing lost and nothing counted twice. Before the change it matched only the time the station was simulated. Last,
+a restart with offline.compensate off credits nothing.
 
 Prints a line per check and PASS or FAIL.
 """
