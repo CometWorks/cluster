@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Cube;
+using Shared.Tools;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRageMath;
@@ -30,8 +31,10 @@ namespace ClusterPlugin;
 /// (<see cref="ReconcileUnit"/>).
 ///
 /// SE-3029: the target makes no unit physical inside a grid it simulates (<see cref="StartOverlap"/>). While the unit
-/// will be inside one at T it holds the ack back, so the owner simulates on and the unit passes through as a ghost; a
-/// final state that is inside one all the same is not started, and the frozen unit goes back to its owner.
+/// will be inside one at T it answers "overlap" in place of the ack, so the owner simulates on, the unit passes through
+/// as a ghost and is announced again at once (<see cref="HeldAnnouncement"/>); a final state that is inside one all
+/// the same is not started, and the frozen unit goes back to its owner, in place where it can
+/// (<see cref="ResumeInPlace"/>).
 /// </summary>
 internal static partial class GhostGrids
 {
@@ -48,6 +51,15 @@ internal static partial class GhostGrids
 
         /// <summary>The attempt the target acked; written by the announcement's answer.</summary>
         public int Acked;
+
+        /// <summary>SE-3029: the attempt the target answered "overlap" to (the unit would start inside a grid it
+        /// simulates); written by the announcement's answer.</summary>
+        public int Held;
+
+        /// <summary>SE-3029: the announcements answered "overlap" that are not counted among
+        /// <c>flip.attempts</c>, and when the first of them was answered.</summary>
+        public int Holds;
+        public long HoldSinceMs;
     }
 
     /// <summary>A stopped owner's final state, held until the target started and the state is saved.</summary>
@@ -77,6 +89,10 @@ internal static partial class GhostGrids
         /// <summary>SE-3029: the target answered the end marker that it will not start the unit inside a grid it
         /// simulates. The query goes out at once.</summary>
         public int Refused;
+
+        /// <summary>SE-3029: the unit's grids kept as ghosts at the stop (<see cref="ToGhosts"/>), each with its
+        /// ghost's revision then: what a resume in place needs untouched. Null when the stop closed the grids.</summary>
+        public List<(MyCubeGrid Grid, int Revision)> Kept;
         public int Sending;
         public long NextEndMs;
     }
@@ -267,6 +283,7 @@ internal static partial class GhostGrids
     /// <summary>Game thread, every frame from <see cref="TickShadows"/>.</summary>
     private static void TickFlips(long nowMs)
     {
+        TickWall();
         TickParked();
         TickPreparing(nowMs);
         TickPlaces(nowMs);
@@ -308,7 +325,7 @@ internal static partial class GhostGrids
             {
                 if (nowMs < flip.NotBeforeMs || !StreamAcked(flip.Unit, flip.Grant))
                     continue;
-                if (flip.Attempt >= attempts)
+                if (flip.Attempt - flip.Holds >= attempts)
                 {
                     // Abandon: the owner keeps the unit and gives the grant back.
                     Flips.Remove(flip.Unit);
@@ -321,7 +338,9 @@ internal static partial class GhostGrids
                             + flip.Target
                             + " abandoned after "
                             + flip.Attempt
-                            + " announcements: grant "
+                            + " announcements"
+                            + (flip.Holds > 0 ? " (" + flip.Holds + " held for an overlap)" : "")
+                            + ": grant "
                             + flip.Grant
                             + " given back"
                     );
@@ -337,6 +356,8 @@ internal static partial class GhostGrids
                 Interlocked.Increment(ref m_flipAttempts);
                 SendAnnounce(flip, flip.Attempt, flip.TWallMs);
             }
+            else if (Volatile.Read(ref flip.Held) == flip.Attempt)
+                HeldAnnouncement(flip, nowMs);
             else if (wallMs >= flip.TWallMs)
             {
                 if (Volatile.Read(ref flip.Acked) == flip.Attempt)
@@ -457,15 +478,17 @@ internal static partial class GhostGrids
                 UnitFaults.LinkDelay();
                 // Only the ack of this T counts (OnAck): a late one for an earlier attempt changes nothing.
                 if (response.IsSuccessStatusCode)
-                    while (true)
-                    {
-                        int acked = Volatile.Read(ref flip.Acked);
-                        if (
-                            acked >= attempt
-                            || Interlocked.CompareExchange(ref flip.Acked, attempt, acked) == acked
-                        )
-                            break;
-                    }
+                    Raise(ref flip.Acked, attempt);
+                // SE-3029: "overlap" is an answer for this T too (OnHeld).
+                else if (
+                    (int)response.StatusCode == 409
+                    && response
+                        .Content.ReadAsStringAsync()
+                        .GetAwaiter()
+                        .GetResult()
+                        .Contains("\"overlap\"", StringComparison.Ordinal)
+                )
+                    Raise(ref flip.Held, attempt);
             }
             catch (Exception exception)
             {
@@ -479,6 +502,63 @@ internal static partial class GhostGrids
                 );
             }
         });
+    }
+
+    private static void Raise(ref int field, int attempt)
+    {
+        while (true)
+        {
+            int seen = Volatile.Read(ref field);
+            if (seen >= attempt || Interlocked.CompareExchange(ref field, attempt, seen) == seen)
+                return;
+        }
+    }
+
+    /// <summary>How soon the owner announces again after the target answered "overlap".</summary>
+    private const int HoldRetryMs = 100;
+
+    private static long m_flipHolds;
+    private static LogGate m_holdGate = new(2000);
+
+    /// <summary>
+    /// Game thread, SE-3029 (the model's OnHeld): the target answered this announcement with "overlap". The unit
+    /// simulates on and is announced again at once, so the takeover comes with the first T at which it is clear of
+    /// the target's grids. For <c>flip.overlapWaitSeconds</c> from the first such answer these announcements are not
+    /// counted among <c>flip.attempts</c>; after that they are, and the grant goes back.
+    /// </summary>
+    private static void HeldAnnouncement(FlipState flip, long nowMs)
+    {
+        flip.Announced = false;
+        flip.NotBeforeMs = nowMs + HoldRetryMs;
+        if (flip.HoldSinceMs == 0)
+            flip.HoldSinceMs = nowMs;
+        bool free =
+            nowMs - flip.HoldSinceMs < ClusterConfig.GetInt("flip.overlapWaitSeconds") * 1000L;
+        if (free)
+        {
+            flip.Holds++;
+            Interlocked.Increment(ref m_flipHolds);
+        }
+        if (m_holdGate.Pass(nowMs, out int unlogged))
+            Log(
+                "flip of unit "
+                    + flip.Unit
+                    + ": "
+                    + flip.Target
+                    + " holds the ack of attempt "
+                    + flip.Attempt
+                    + " (the unit would start inside a grid there), it simulates on"
+                    + (
+                        free
+                            ? ", "
+                                + flip.Holds
+                                + " such answers not counted in "
+                                + (nowMs - flip.HoldSinceMs) / 1000
+                                + " s"
+                            : ", counted: the wait for the overlap is over"
+                    )
+                    + (unlogged > 0 ? " (" + unlogged + " lines like this not logged)" : "")
+            );
     }
 
     /// <summary>Game thread: AtT with the ack. The owner takes the final state, closes its grids, and from then on holds
@@ -521,6 +601,7 @@ internal static partial class GhostGrids
         CharacterUnits.AtStop(flip.Unit, flip.Target, flip.Grant, grids);
         IgcDeliveryService.UnitStopped(flip.Unit, grids);
         // A block's safe zone is a separate entity. Closing the block removes it at the source.
+        List<(MyCubeGrid, int)> kept = null;
         if (
             KeepEntity
             && !builders.Any(grid =>
@@ -529,7 +610,13 @@ internal static partial class GhostGrids
                 )
             )
         )
+        {
             ToGhosts(flip.Target, grids, builders);
+            kept = grids
+                .Where(grid => Ghosts.ContainsKey(grid.EntityId))
+                .Select(grid => (grid, Ghosts[grid.EntityId].Revision))
+                .ToList();
+        }
         else
             CloseNow(grids);
         StoppedUnit stopped = new StoppedUnit
@@ -544,6 +631,7 @@ internal static partial class GhostGrids
             StoppedMs = nowMs,
             Baseline = baseline,
             BaseStamp = baseStamp,
+            Kept = kept,
         };
         HoldStopped(stopped);
         Interlocked.Increment(ref m_flipStops);
@@ -717,21 +805,29 @@ internal static partial class GhostGrids
                 || !Shadows.TryGetValue(unit, out ShadowUnit shadow)
             )
                 return "no shadow of grant " + grant;
-            if (OverlapAtT(shadow, tWallMs) is { } inside)
+            if (OverlapAtT(shadow, tWallMs, out string measured) is { } inside)
             {
                 Interlocked.Increment(ref m_overlapHolds);
-                Log(
-                    "unit "
-                        + unit
-                        + " stays a ghost here, no ack for T of attempt "
-                        + attempt
-                        + " of grant "
-                        + grant
-                        + ": "
-                        + inside
-                );
+                // The owner announces again at once (HeldAnnouncement): one line every two seconds says enough.
+                if (m_overlapHoldGate.Pass(Environment.TickCount64, out int unlogged))
+                    Log(
+                        "unit "
+                            + unit
+                            + " stays a ghost here, no ack for T of attempt "
+                            + attempt
+                            + " of grant "
+                            + grant
+                            + ": "
+                            + inside
+                            + (unlogged > 0 ? " (" + unlogged + " lines like this not logged)" : "")
+                    );
                 return "overlap";
             }
+            if (measured != null)
+                LogOverlapPass(
+                    "unit " + unit + ": ack for T of attempt " + attempt + " of grant " + grant,
+                    measured
+                );
             shadow.AckedTMs = Environment.TickCount64 + Math.Max(0, tWallMs - WallMs);
             return null;
         });
@@ -753,6 +849,21 @@ internal static partial class GhostGrids
 
     private static long m_overlapHolds;
     private static long m_overlapRefusals;
+    private static long m_overlapShapeTests;
+    private static LogGate m_overlapHoldGate = new(2000);
+    private static LogGate m_overlapPassGate = new(500);
+
+    /// <summary>Game thread: what the guard measured when it let a unit through, at most two lines a second.</summary>
+    private static void LogOverlapPass(string decision, string measured)
+    {
+        if (m_overlapPassGate.Pass(Environment.TickCount64, out int unlogged))
+            Log(
+                decision
+                    + ": "
+                    + measured
+                    + (unlogged > 0 ? " (" + unlogged + " lines like this not logged)" : "")
+            );
+    }
 
     private static UnitOverlap.Body OverlapBody(MyCubeGrid grid, MatrixD world) =>
         new()
@@ -761,6 +872,7 @@ internal static partial class GhostGrids
             CellSize = grid.GridSize,
             Min = grid.Min,
             Max = grid.Max,
+            Count = grid.BlocksCount,
             Blocks = grid.GetBlocks().Select(block => (block.Min, block.Max, FullCube(block))),
             At = cell =>
                 grid.GetCubeBlock(cell) is not { } block ? UnitOverlap.Empty
@@ -776,22 +888,31 @@ internal static partial class GhostGrids
 
     /// <summary>
     /// Game thread, SE-3029: the first of the arriving grids whose blocks would interpenetrate a grid simulated here, as
-    /// text for the log, or null when the unit is clear of them all. Each arriving grid comes with the entity that
-    /// shows its blocks (the shadow's) and the pose and velocity it would start with, <paramref name="ahead"/> seconds
-    /// from now; the grids here are moved on by their velocity for that time. Only grids whose world box meets the
-    /// arriving one are looked at, and of their blocks only those inside the other's cell range
-    /// (<see cref="UnitOverlap"/>). A pair at rest relative to each other (under <c>unit.restSpeedCms</c>: docked,
-    /// landed, parked) counts only where a full armor cube is inside a full armor cube, so rest join and the players'
-    /// meeting rule keep taking over units that touch.
+    /// text for the log, or null when the unit is clear of them all; <paramref name="measured"/> then says what was
+    /// found on the way (null when no grid here is near). Each arriving grid comes with the entity that shows its
+    /// blocks (the shadow's) and the pose and velocity it would start with, <paramref name="ahead"/> seconds from now;
+    /// the grids here are moved on by their velocity for that time. Only grids whose world box meets the arriving one
+    /// are looked at, and of their blocks only those inside the other's cell range (<see cref="UnitOverlap"/>).
+    ///
+    /// A moving pair is refused for any block in a cell of the other. For a pair at rest relative to each other (under
+    /// <c>unit.restSpeedCms</c>: docked, landed, parked, or stopped inside) the cells only name the blocks, and their
+    /// shapes decide (<see cref="ShapeOverlap"/>), so rest join and the players' meeting rule keep taking over units
+    /// that touch, and a ship stopped inside a station is not taken. With <c>flip.overlapShapes</c> off only a full
+    /// armor cube inside a full armor cube counts at rest.
     /// </summary>
     private static string StartOverlap(
         long unit,
         List<(MyCubeGrid Grid, MatrixD World, Vector3 Velocity)> arriving,
-        double ahead
+        double ahead,
+        out string measured
     )
     {
+        measured = null;
         float tolerance = ClusterConfig.GetInt("flip.overlapToleranceCm") / 100f;
         float restSpeed = ClusterConfig.GetInt("unit.restSpeedCms") / 100f;
+        bool shapes = ClusterConfig.GetBool("flip.overlapShapes");
+        int seen = 0;
+        string touched = null;
         List<MyEntity> near = new List<MyEntity>();
         foreach ((MyCubeGrid grid, MatrixD world, Vector3 velocity) in arriving)
         {
@@ -829,43 +950,95 @@ internal static partial class GhostGrids
                         .Intersects(box)
                 )
                     continue;
+                seen++;
                 float speed = (velocity - there).Length();
+                bool byShape = shapes && speed < restSpeed;
                 body ??= OverlapBody(grid, world);
+                UnitOverlap.Body otherBody = OverlapBody(other, otherWorld);
+                HashSet<Vector3I> found = byShape ? new HashSet<Vector3I>() : null;
                 (int cells, float depth) = UnitOverlap.Test(
                     body,
-                    OverlapBody(other, otherWorld),
+                    otherBody,
                     tolerance,
-                    cubesOnly: speed < restSpeed
+                    cubesOnly: !shapes && speed < restSpeed,
+                    found
                 );
-                if (cells > 0)
-                    return "grid "
-                        + grid.EntityId
-                        + " at least "
-                        + depth.ToString("F2", CultureInfo.InvariantCulture)
-                        + " m inside grid "
-                        + other.EntityId
-                        + " of unit "
-                        + UnitService.UnitOf(other.EntityId)
-                        + " simulated here ("
-                        + cells
-                        + " cells, relative speed "
-                        + speed.ToString("F1", CultureInfo.InvariantCulture)
-                        + " m/s)";
+                if (cells == 0)
+                    continue;
+                string pair =
+                    "grid "
+                    + grid.EntityId
+                    + " at least "
+                    + depth.ToString("F2", CultureInfo.InvariantCulture)
+                    + " m inside grid "
+                    + other.EntityId
+                    + " of unit "
+                    + UnitService.UnitOf(other.EntityId)
+                    + " simulated here by its cells ("
+                    + cells
+                    + " cells, relative speed "
+                    + speed.ToString("F1", CultureInfo.InvariantCulture)
+                    + " m/s)";
+                if (!byShape)
+                    return pair;
+                (int deep, int touching, int tested) = (0, 0, 0);
+                try
+                {
+                    // The other grid's body is in the Havok world where it is now: the arriving grid goes beside it
+                    // as it would be beside it at T.
+                    (deep, touching, tested) = ShapeOverlap(
+                        grid,
+                        world * MatrixD.Invert(otherWorld) * other.WorldMatrix,
+                        other,
+                        found,
+                        tolerance
+                    );
+                    Interlocked.Increment(ref m_overlapShapeTests);
+                }
+                catch (Exception exception)
+                {
+                    Log(
+                        "shape test of grid "
+                            + grid.EntityId
+                            + " against grid "
+                            + other.EntityId
+                            + " failed, full cubes decide: "
+                            + exception.Message
+                    );
+                    deep = UnitOverlap.Test(body, otherBody, tolerance, cubesOnly: true).Cells;
+                }
+                string shape =
+                    "at rest, a block's shape is "
+                    + (deep > 0 ? "deeper" : "no deeper")
+                    + " than "
+                    + tolerance.ToString("F2", CultureInfo.InvariantCulture)
+                    + " m in it ("
+                    + tested
+                    + " blocks share cells, "
+                    + touching
+                    + " touch)";
+                if (deep > 0)
+                    return pair + "; " + shape;
+                touched ??= pair + "; " + shape;
             }
         }
+        measured =
+            touched
+            ?? (seen > 0 ? "clear of the " + seen + " grids simulated here that it meets" : null);
         return null;
     }
 
     /// <summary>Game thread, the announcement: <see cref="StartOverlap"/> for where the shadow's grids will be at T by
     /// their movement records, and one and two frames later.</summary>
-    private static string OverlapAtT(ShadowUnit shadow, long tWallMs)
+    private static string OverlapAtT(ShadowUnit shadow, long tWallMs, out string measured)
     {
+        measured = null;
         if (
             !ClusterConfig.GetBool("flip.overlapGuard")
             || Volatile.Read(ref UnitFaults.BlindAnnounce) == 1
         )
             return null;
-        List<(MyCubeGrid, MatrixD, Vector3)> arriving = new();
+        List<(MyCubeGrid, MatrixD, Vector3 Velocity)> arriving = new();
         for (int late = 0; late <= StartSlackMs; late += 16)
         {
             long ticks = DateTime.UnixEpoch.Ticks + (tWallMs + late) * TimeSpan.TicksPerMillisecond;
@@ -889,8 +1062,15 @@ internal static partial class GhostGrids
                 arriving.Add((entity, world, velocity));
             }
             double ahead = (ticks - DateTime.UtcNow.Ticks) / (double)TimeSpan.TicksPerSecond;
-            if (StartOverlap(shadow.Unit, arriving, Math.Max(0, ahead)) is { } inside)
+            if (
+                StartOverlap(shadow.Unit, arriving, Math.Max(0, ahead), out string found) is
+                { } inside
+            )
                 return inside;
+            measured ??= found;
+            // A unit that does not move is at the same place a frame later.
+            if (arriving.All(grid => grid.Velocity.LengthSquared() < 1e-6f))
+                break;
         }
         return null;
     }
@@ -909,7 +1089,10 @@ internal static partial class GhostGrids
                 && ReadHeader(state.Header) is { PositionAndOrientation: { } at } header
             )
                 arriving.Add((entity, at.GetMatrix(), header.LinearVelocity));
-        return StartOverlap(shadow.Unit, arriving, 0);
+        string inside = StartOverlap(shadow.Unit, arriving, 0, out string measured);
+        if (inside == null && measured != null)
+            LogOverlapPass("unit " + shadow.Unit + " starts at the end marker", measured);
+        return inside;
     }
 
     /// <summary>Game thread: OnEnd started this node: the shadow's grids become the simulated unit.</summary>
@@ -1147,10 +1330,19 @@ internal static partial class GhostGrids
                 // The flip is given back: what waited for the unit's programmable blocks is delivered here.
                 if (TakeStopped(unit, out StoppedUnit returning))
                     IgcDeliveryService.UnitReleased(unit, null);
-                // SE-2939: the clean-ups of a partition recovery, for a copy that may be older than the node's world.
-                if (copy && LifecycleOn)
-                    builders = CleanResume(unit, builders);
-                Materialize(unit, builders, stamp, from);
+                // SE-3029: a unit the target refused to start goes on in the entity the stop kept, pilot and all.
+                if (
+                    returning == null
+                    || !ReferenceEquals(builders, returning.Builders)
+                    || !ResumeInPlace(returning)
+                )
+                {
+                    // SE-2939: the clean-ups of a partition recovery, for a copy that may be older than the node's
+                    // world.
+                    if (copy && LifecycleOn)
+                        builders = CleanResume(unit, builders);
+                    Materialize(unit, builders, stamp, from);
+                }
                 if (LifecycleOn)
                     BuildLoose(unit, loose);
                 if (returning != null)
@@ -1645,8 +1837,12 @@ internal static partial class GhostGrids
             abandons = Interlocked.Read(ref m_flipAbandons),
             starts = Interlocked.Read(ref m_flipStarts),
             resumes = Interlocked.Read(ref m_unitResumes),
+            resumesInPlace = Interlocked.Read(ref m_keptResumes),
+            refusedResumesRebuilt = Interlocked.Read(ref m_rebuiltResumes),
             buildsWaiting = Builds.Count,
             overlapHolds = Interlocked.Read(ref m_overlapHolds),
+            overlapShapeTests = Interlocked.Read(ref m_overlapShapeTests),
+            heldAnnouncements = Interlocked.Read(ref m_flipHolds),
             overlapRefusals = Interlocked.Read(ref m_overlapRefusals),
             stoppedRequests = Interlocked.Read(ref m_stoppedRequests),
             deletesRefused = Interlocked.Read(ref m_deletesRefused),
@@ -1655,6 +1851,7 @@ internal static partial class GhostGrids
             startUs = Us(Interlocked.Read(ref m_startTicks)),
             startMaxUs = Us(Interlocked.Read(ref m_startMaxTicks)),
             offline = OfflineStatus(),
+            softWall = WallStatus(reset),
         };
         if (reset)
         {
@@ -1665,6 +1862,10 @@ internal static partial class GhostGrids
             Interlocked.Exchange(ref m_unitResumes, 0);
             Interlocked.Exchange(ref m_overlapHolds, 0);
             Interlocked.Exchange(ref m_overlapRefusals, 0);
+            Interlocked.Exchange(ref m_overlapShapeTests, 0);
+            Interlocked.Exchange(ref m_keptResumes, 0);
+            Interlocked.Exchange(ref m_rebuiltResumes, 0);
+            Interlocked.Exchange(ref m_flipHolds, 0);
             Interlocked.Exchange(ref m_stoppedRequests, 0);
             Interlocked.Exchange(ref m_stopTicks, 0);
             Interlocked.Exchange(ref m_stopMaxTicks, 0);

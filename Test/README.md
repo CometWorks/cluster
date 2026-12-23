@@ -98,9 +98,14 @@ T, the link cut before T, after the stop and before "started", each node killed,
 answers delayed. Its SE-2880 cases unload the station (offline, nobody simulates it, then loaded on node-2 with the
 offline interval credited), have the offer refused by a grant, and kill node-1 while it is parked. Its SE-2881 case
 turns placement on with no player connected and checks that the Gateway unloads the idle station. Its SE-3029 cases
-(`overlap-held`, `overlap-refused`, `touching-taken`; compiled only, not run yet) put a second station on node-2 inside
-the first one's blocks, or 3 cm beside it, and check that the takeover is held or refused in the first place and goes
-through in the second, with no block lost. Each case checks that the nodes' role histories never overlap in
+(`overlap-held`, `overlap-refused`, `touching-taken`) put a second station on node-2 inside the first one's blocks,
+or 3 cm beside it, and check that the takeover is held or refused in the first place and goes through in the second,
+with no block lost; the first two now also seat a body in the unit and check that it stays seated, and that held
+announcements are not counted. `inside-rest` puts the second station's armor into the unit's functional blocks (the
+shapes decide at rest), `shared-cells` flips a row of catwalks that shares cells with another and touches nowhere,
+`wall-stop` lets the unit drift at a ghost at 3 m/s, and `wall-eject` flies it in at 16 m/s and stops it inside. The
+four new cases and the changed checks of the first two are compiled only, not run yet. `--red` runs the cases with
+their fix switched off (`flip.resumeInPlace`, `flip.overlapShapes`, `ghost.softWallMps`), where they have to fail. Each case checks that the nodes' role histories never overlap in
 `sim`, that one simulated copy is left, that the run count never falls below the newest surviving state, and that the station runs again.
 With `--credentials` (SE-2891) the nodes run the way Quasar runs them, control on the host's LAN address with a join
 and an admin token, and the rig also checks that no node refused a ghost call for a missing credential.
