@@ -95,6 +95,15 @@ internal static partial class GhostGrids
         public List<(MyCubeGrid Grid, int Revision)> Kept;
         public int Sending;
         public long NextEndMs;
+
+        /// <summary>The cuts near the unit the target has to hold before the end marker goes, and where they are looked
+        /// for; both null when it waits for none.</summary>
+        public VoxelCuts.Near Cuts;
+        public BoundingBoxD[] CutsAt;
+        public bool CutsClosed;
+        public int CutsAsking;
+        public int CutsHeld;
+        public long NextCutsMs;
     }
 
     private static readonly Dictionary<long, FlipState> Flips = new();
@@ -438,6 +447,7 @@ internal static partial class GhostGrids
                 Volatile.Read(ref stopped.EndAnswered) == 0
                 && Volatile.Read(ref stopped.Sending) == 0
                 && nowMs >= stopped.NextEndMs
+                && !AwaitsCuts(stopped, nowMs)
             )
             {
                 stopped.NextEndMs = nowMs + interval;
@@ -459,6 +469,133 @@ internal static partial class GhostGrids
             )
                 UnitService.SetQuery(shadow.Unit);
         }
+    }
+
+    /// <summary>A drill's cut lands some frames after the frame that drilled: the cuts are looked for once more this
+    /// long after the stop.</summary>
+    private const int LateCutsMs = 50;
+
+    private static long m_cutWaits;
+    private static long m_cutTimeouts;
+    private static long m_cutWaitMsMax;
+
+    /// <summary>
+    /// Game thread: the end marker of this unit has to wait, because the target does not hold the rock cut near the unit
+    /// yet (<see cref="VoxelJournalService.CutsNear"/>). At most <c>voxel.fenceSeconds</c>, and always less than
+    /// <c>flip.queryMs</c>, after which the nodes would ask the Registry about a frozen unit; then the end marker goes
+    /// without the cuts. To the target this is an end marker that is late.
+    /// </summary>
+    private static bool AwaitsCuts(StoppedUnit stopped, long nowMs)
+    {
+        if (stopped.Cuts == null)
+            return false;
+        long waited = nowMs - stopped.StoppedMs;
+        int limit = Math.Min(
+            ClusterConfig.GetInt("voxel.fenceSeconds") * 1000,
+            ClusterConfig.GetInt("flip.queryMs") - 500
+        );
+        bool held = Volatile.Read(ref stopped.CutsHeld) == 1;
+        if (!held && waited < limit)
+        {
+            if (waited < LateCutsMs)
+                return true;
+            if (!stopped.CutsClosed)
+            {
+                stopped.CutsClosed = true;
+                stopped.Cuts = CutsNear(stopped.Unit, stopped.CutsAt) ?? stopped.Cuts;
+            }
+            if (
+                Volatile.Read(ref stopped.CutsAsking) == 0
+                && nowMs >= stopped.NextCutsMs
+                && stopped.Cuts.Sequences() is { } sequences
+            )
+            {
+                stopped.NextCutsMs = nowMs + 30;
+                AskCuts(stopped, sequences);
+            }
+            return true;
+        }
+        Interlocked.Increment(ref m_cutWaits);
+        if (!held)
+            Interlocked.Increment(ref m_cutTimeouts);
+        m_cutWaitMsMax = Math.Max(m_cutWaitMsMax, waited);
+        Log(
+            "voxel_flip_fence unit="
+                + stopped.Unit
+                + " target="
+                + stopped.Target
+                + " cuts="
+                + stopped.Cuts.Count
+                + " waited_ms="
+                + waited
+                + " met="
+                + held
+                + " limit_ms="
+                + limit
+        );
+        stopped.Cuts = null;
+        return false;
+    }
+
+    private static VoxelCuts.Near CutsNear(long unit, BoundingBoxD[] boxes)
+    {
+        try
+        {
+            return ClusterConfig.GetInt("voxel.fenceSeconds") > 0
+                ? VoxelJournalService.Instance?.CutsNear(boxes)
+                : null;
+        }
+        catch (Exception exception)
+        {
+            Log("the cuts near unit " + unit + " are not waited for: " + exception.Message);
+            return null;
+        }
+    }
+
+    /// <summary>Asks the target whether it applied these voxel entries. A node without the route waits for nothing.</summary>
+    private static void AskCuts(StoppedUnit stopped, string sequences)
+    {
+        Interlocked.Exchange(ref stopped.CutsAsking, 1);
+        Task.Run(() =>
+        {
+            try
+            {
+                if (Volatile.Read(ref UnitFaults.Cut) == 1)
+                    throw new HttpRequestException(
+                        "test: the link to " + stopped.Target + " is cut"
+                    );
+                UnitFaults.LinkDelay();
+                string control = SpawnDirectorService.ResolveNodeControl(stopped.Target).Control;
+                using HttpResponseMessage response = Http.PostAsync(
+                        control.TrimEnd('/') + "/cluster/voxel-applied",
+                        new StringContent(sequences)
+                    )
+                    .GetAwaiter()
+                    .GetResult();
+                UnitFaults.LinkDelay();
+                if (
+                    response.StatusCode == System.Net.HttpStatusCode.NotFound
+                    || response.IsSuccessStatusCode
+                        && response.Content.ReadAsStringAsync().GetAwaiter().GetResult() == "true"
+                )
+                    Volatile.Write(ref stopped.CutsHeld, 1);
+            }
+            catch (Exception exception)
+            {
+                Log(
+                    "voxel question about unit "
+                        + stopped.Unit
+                        + " to "
+                        + stopped.Target
+                        + " failed: "
+                        + exception.Message
+                );
+            }
+            finally
+            {
+                Interlocked.Exchange(ref stopped.CutsAsking, 0);
+            }
+        });
     }
 
     private static void OnStopSaved(StoppedUnit stopped, bool kept)
@@ -622,6 +759,8 @@ internal static partial class GhostGrids
                 }
         StopShadow(flip.Unit);
         List<MyCubeGrid> grids = UnitGrids(flip.Unit);
+        BoundingBoxD[] cutsAt = grids.Select(grid => grid.PositionComp.WorldAABB).ToArray();
+        VoxelCuts.Near cuts = CutsNear(flip.Unit, cutsAt);
         string pluginStates =
             PluginHandoverService.Leaving(PluginHandoverService.Grids(grids)) ?? "{}";
         // SE-2861: the bodies aboard go with the final state, and their clients follow once the target started.
@@ -659,6 +798,8 @@ internal static partial class GhostGrids
             Baseline = baseline,
             BaseStamp = baseStamp,
             Kept = kept,
+            Cuts = cuts,
+            CutsAt = cutsAt,
         };
         HoldStopped(stopped);
         Interlocked.Increment(ref m_flipStops);
@@ -1948,6 +2089,9 @@ internal static partial class GhostGrids
             heldAnnouncements = Interlocked.Read(ref m_flipHolds),
             overlapRefusals = Interlocked.Read(ref m_overlapRefusals),
             stoppedRequests = Interlocked.Read(ref m_stoppedRequests),
+            voxelWaits = Interlocked.Read(ref m_cutWaits),
+            voxelWaitTimeouts = Interlocked.Read(ref m_cutTimeouts),
+            voxelWaitMsMax = m_cutWaitMsMax,
             deletesRefused = Interlocked.Read(ref m_deletesRefused),
             seatsRefused = Interlocked.Read(ref m_seatsRefused),
             stopUs = Us(Interlocked.Read(ref m_stopTicks)),

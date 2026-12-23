@@ -1528,6 +1528,22 @@ internal sealed partial class ClusterControlServer
                 );
                 return;
             }
+            // A peer route too: may the end marker of a unit go, or does this node still miss rock cut near it?
+            if (
+                path.EndsWith("/voxel-applied", StringComparison.OrdinalIgnoreCase)
+                && context.Request.HttpMethod == "POST"
+            )
+            {
+                string wanted = Encoding.UTF8.GetString(
+                    ClusterProtocol.HttpListenerBodyRead.ReadAll(context)
+                );
+                WriteText(
+                    context,
+                    200,
+                    VoxelJournalService.Instance.Applied(wanted) ? "true" : "false"
+                );
+                return;
+            }
             if (
                 path.EndsWith("/ghost-shadow-sent", StringComparison.OrdinalIgnoreCase)
                 && context.Request.HttpMethod == "GET"

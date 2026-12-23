@@ -574,10 +574,14 @@ internal sealed partial class VoxelJournalService
     /// owning node actually held. Continuous drilling never settles, so a range is also published once it has waited
     /// <see cref="MaxDirtyTicks"/> - that snapshot may be mid-write, but the range stays dirty and the *last* entry
     /// for it normally settles. An incoming overlap ends that wait early. Its write
-    /// would destroy the local snapshot before the next read.
+    /// would destroy the local snapshot before the next read. So does the flip of a unit: with <paramref name="near"/>,
+    /// voxel boxes per storage, only the ranges that meet them are captured, and published settled or not.
     /// </para>
     /// </summary>
-    private void FlushDirty(VoxelJournalCodec.Entry overwrite = null)
+    private void FlushDirty(
+        VoxelJournalCodec.Entry overwrite = null,
+        IReadOnlyDictionary<string, BoundingBoxI[]> near = null
+    )
     {
         (string Storage, DirtyRange Range)[] pending;
         lock (m_dirty)
@@ -593,7 +597,17 @@ internal sealed partial class VoxelJournalService
             }
             else
                 pending = m_dirty
-                    .SelectMany(entry => entry.Value.Select(range => (entry.Key, range)))
+                    .SelectMany(entry =>
+                        entry
+                            .Value.Where(range =>
+                                near == null
+                                || near.TryGetValue(entry.Key, out BoundingBoxI[] boxes)
+                                    && boxes.Any(box =>
+                                        VoxelCuts.Overlap(box, range.Min, range.Max)
+                                    )
+                            )
+                            .Select(range => (entry.Key, range))
+                    )
                     .ToArray();
         }
         foreach ((string storage, DirtyRange dirty) in pending)
@@ -637,7 +651,11 @@ internal sealed partial class VoxelJournalService
             if (overwrite != null)
                 VoxelJournalCoverage.KeepBothCuts(min, max, content, material, overwrite);
             bool due =
-                settled || ticks >= MaxDirtyTicks || count >= MaxDirtyVoxels || overwrite != null;
+                settled
+                || ticks >= MaxDirtyTicks
+                || count >= MaxDirtyVoxels
+                || overwrite != null
+                || near != null;
             // An unsettled snapshot published early may already have won a sequence. Repeating it under
             // another id could overwrite a later edit from a different node.
             if (due && hash != published)
@@ -752,12 +770,14 @@ internal sealed partial class VoxelJournalService
             m_applied.GetValueOrDefault(entry.StorageName),
             entry.StorageName
         );
+        m_cuts.Add(entry, 0, Environment.TickCount64);
         try
         {
             Enqueue(entry, what);
         }
         catch
         {
+            m_cuts.Answer(entry, -1, Environment.TickCount64);
             m_liveSelfEdits.TryRemove(entry.OperationId, out _);
             throw;
         }
@@ -2501,6 +2521,8 @@ internal sealed partial class VoxelJournalService
                     if (boxes.Count > 256)
                         boxes.RemoveAt(0);
                 }
+                if (ClusterRuntime.IsServing && !ClusterRuntime.IsWorldAuthority)
+                    m_cuts.Add(entry, entry.Sequence, Environment.TickCount64);
             }
         }
         finally
@@ -3255,11 +3277,28 @@ internal sealed partial class VoxelJournalService
                                         + refusal.Trim()
                                 );
                                 m_outbox.Acknowledge(id);
+                                m_cuts.Answer(outbound, -1, Environment.TickCount64);
                                 m_liveSelfEdits.TryRemove(outbound.OperationId, out _);
                                 continue;
                             }
                         }
                         response.EnsureSuccessStatusCode();
+                        string answer = response
+                            .Content.ReadAsStringAsync()
+                            .GetAwaiter()
+                            .GetResult();
+                        m_cuts.Answer(
+                            outbound,
+                            long.TryParse(
+                                answer.Trim(),
+                                NumberStyles.Integer,
+                                CultureInfo.InvariantCulture,
+                                out long sequence
+                            )
+                                ? sequence
+                                : -1,
+                            Environment.TickCount64
+                        );
                     }
                     catch
                     {

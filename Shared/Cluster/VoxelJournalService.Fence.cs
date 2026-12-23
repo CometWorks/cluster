@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using Sandbox.Game.Entities;
 using Sandbox.Game.World;
@@ -14,6 +15,13 @@ namespace ClusterPlugin;
 /// waits for a new World Authority journal snapshot of the voxel storages around them with no pending append, and for
 /// its replica to apply the tails that snapshot reports. Without the wait the grids could land in rock whose newest
 /// cuts have not reached this node yet.
+/// <para>
+/// The same limit bounds the wait of a flip. A ship that digs right up to T leaves its newest cuts in the source's dirty
+/// ranges and outbox, and the target has them some hundred ms later, or as late as the World Authority lags. Started
+/// before that, the ship is inside rock the source had cut away. So the source publishes the dirty ranges near the unit
+/// at its stop (<see cref="CutsNear"/>), and holds the end marker back until the target says it has applied them
+/// (<see cref="Applied"/>). A unit with no recent cut near it waits for nothing.
+/// </para>
 /// </summary>
 internal sealed partial class VoxelJournalService
 {
@@ -24,7 +32,7 @@ internal sealed partial class VoxelJournalService
     private long m_fenceWaits;
     private long m_fenceTimeouts;
 
-    /// <summary>Sync loop pause: 250 ms, cut short when a fence starts or a storage is installed.</summary>
+    /// <summary>Sync loop pause: 250 ms, cut short when a fence starts, a flip waits or a storage is installed.</summary>
     private void WaitForNextPass() => m_syncWake.WaitOne(250);
 
     private static HashSet<string> TouchedStorages(BoundingBoxD[] boxes)
@@ -120,6 +128,70 @@ internal sealed partial class VoxelJournalService
             );
             return true;
         }
+    }
+
+    // ------------------------------------------------------------------ the flip of a unit
+
+    private readonly VoxelCuts m_cuts = new();
+
+    /// <summary>
+    /// Source, game thread: the recent cuts within <see cref="FenceMarginMeters"/> of these boxes, or null when there
+    /// are none. The dirty ranges among them are published first, settled or not.
+    /// </summary>
+    internal VoxelCuts.Near CutsNear(IReadOnlyCollection<BoundingBoxD> boxes)
+    {
+        if (ClusterRuntime.IsWorldAuthority || MySession.Static == null)
+            return null;
+        HashSet<string> storages = new(
+            m_cuts.Storages(Environment.TickCount64),
+            StringComparer.Ordinal
+        );
+        lock (m_dirty)
+            storages.UnionWith(m_dirty.Keys);
+        Dictionary<string, BoundingBoxI[]> near = new(StringComparer.Ordinal);
+        foreach (string storage in storages)
+            if (MySession.Static.VoxelMaps.TryGetVoxelMapByName(storage) is { } voxel)
+                near[storage] = boxes
+                    .Select(box =>
+                    {
+                        BoundingBoxD local = box.GetInflated(FenceMarginMeters)
+                            .TransformFast(voxel.PositionComp.WorldMatrixNormalizedInv);
+                        Vector3D corner = (Vector3D)voxel.SizeInMetresHalf + voxel.StorageMin;
+                        return new BoundingBoxI(
+                            Vector3I.Floor(local.Min + corner),
+                            Vector3I.Ceiling(local.Max + corner)
+                        );
+                    })
+                    .ToArray();
+        if (near.Count == 0)
+            return null;
+        FlushDirty(near: near);
+        VoxelCuts.Near found = m_cuts.Meeting(near, Environment.TickCount64);
+        if (found != null)
+            m_syncWake.Set();
+        return found;
+    }
+
+    /// <summary>
+    /// Target, any thread: this node has applied every storage up to the sequence given, {storage: sequence}. If not, the
+    /// sync loop fetches at once. A storage this node has no voxel map of holds no rock here to start in.
+    /// </summary>
+    internal bool Applied(string sequences)
+    {
+        bool applied = JsonSerializer
+            .Deserialize<Dictionary<string, long>>(sequences)
+            .All(pair =>
+            {
+                if (!m_storages.ContainsKey(pair.Key) || m_skippedStorages.ContainsKey(pair.Key))
+                    return true;
+                long here = m_applied.GetValueOrDefault(pair.Key);
+                return here >= pair.Value
+                    && !Coalescing(pair.Key, here)
+                    && !m_replaying.ContainsKey(pair.Key);
+            });
+        if (!applied)
+            m_syncWake.Set();
+        return applied;
     }
 
     private object FenceStatus() =>
