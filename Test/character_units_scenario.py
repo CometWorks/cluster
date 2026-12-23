@@ -43,7 +43,7 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
   parkitems as items. The ship is unloaded under the standing client, which puts its gold into the station and logs off.
             The ship loads on the other node without a copy of the body, and the gold exists once
   saveburst run alone. The client boards and leaves the ship every 1.5 s: unit.passengerSaveSeconds bounds its saves
-  keepbody  run alone. SE-3032: 10 changes of node each way in flight and 5 each way standing on the ship, a drill in hand.
+  keepbody  run alone. SE-3032: 10 changes of node each way in flight, 5 each way over the ship and 5 standing in 1 g, a drill in hand.
             The client never loses its body, its jetpack or its look, and its inventory goes on following the node. A
             last change with the ids refused shows the old way: the body goes and comes back, and still takes its input.
             CLUSTER_TEST_KEEP_BODY=false is the red run
@@ -2378,6 +2378,10 @@ class BodyWatch:
             "healthMin": min(b.get("health") or 0 for b in bodies),
             "turnDeg": round(turn, 1),
             "largestStepM": round(max(steps, default=0), 2),
+            "farthestM": round(
+                max(math.dist(before["position"], b["position"]) for b in bodies), 2
+            ),
+            "endsOffM": round(math.dist(before["position"], bodies[-1]["position"]), 2),
         }
 
 
@@ -2441,8 +2445,48 @@ def case_keepbody(run: Run) -> None:
     for _ in range(10):
         legs.append(change("aboard", lambda _, to: run.flip("aboard", to), run.grid))
 
+    # On a station's floor in 1 g, jetpack off.
+    ship, here = run.grid, node_of(bench)
+    x, y, z = _character(api)["position"]
+    station = bench.cluster.node(
+        here,
+        f"/shadow-test-spawn?x={x + 250}&y={y}&z={z + 100}&owner=0&pb=0&gravity=1&name=keepbody-station",
+        "POST",
+    )["grid"]
+    make_unit(bench, station, here)
+    # Feet on the armor row, in a column with nothing on top.
+    body = body_row(bench)["Character"]
+    bench.cluster.node(
+        here,
+        f"/test-position?entity={body}&relativeTo={body}&x=280&y=1.3&z=100",
+        "POST",
+    )
+    for _ in range(4):
+        if not (_character(api) or {}).get("jetpack"):
+            break
+        api.set_input_state(keys=["X"], mode="enqueue")
+        time.sleep(2)
+    run.grid = station
+    stands = _poll(
+        lambda: body_row(bench).get("Carrier") == station
+        and (_character(api) or {}).get("state") == "standing",
+        30,
+    )
+    run.check(
+        "keepbody: the client stands on the station",
+        bool(stands),
+        json.dumps([body_row(bench).get("Carrier"), _character(api)])[:400],
+    )
+    for _ in range(10):
+        legs.append(change("standing", lambda _, to: run.flip("standing", to), station))
+    run.grid = ship
+
     # 2 km off the ship on the jetpack, W held on every second hop.
-    place(run, node_of(bench), y=2000)
+    bench.cluster.node(
+        node_of(bench),
+        f"/test-position?entity={body}&relativeTo={body}&y=2000",
+        "POST",
+    )
     time.sleep(3)
     if not (_character(api) or {}).get("jetpack"):
         api.set_input_state(keys=["X"], mode="enqueue")
@@ -2469,8 +2513,14 @@ def case_keepbody(run: Run) -> None:
         ),
         (
             "the jetpack stays on in flight",
-            lambda leg: leg["kind"] != "aboard" and leg["jetpack"] != ["True"],
+            lambda leg: leg["kind"] != "standing" and leg["jetpack"] != ["True"],
         ),
+        (
+            "the standing body stays on the floor",
+            lambda leg: leg["kind"] == "standing"
+            and (leg["states"] != ["standing"] or leg["endsOffM"] > 0.1),
+        ),
+        ("nobody is hurt", lambda leg: leg["healthMin"] < 100),
         ("the view doesn't turn", lambda leg: leg["turnDeg"] > 2),
         ("the body takes its input", lambda leg: not leg["steers"]),
         ("its inventory follows", lambda leg: not leg["inventoryFollows"]),
