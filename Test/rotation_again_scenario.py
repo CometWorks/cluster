@@ -115,7 +115,9 @@ def seated_ship(bench, client: int, at) -> tuple[str, int]:
 
 def scenario(bench) -> None:
     bench.start_cluster()
-    bench.record("config", bench.cluster.handover_config(CONFIG))
+    # Placement loads the ship of a player who logged off less than unit.joinHoldSeconds (300 s) ago on another node, and
+    # A's body goes with it. On live such a player is long gone.
+    bench.record("config", bench.cluster.handover_config({**CONFIG, "unit.joinHoldSeconds": "5"}))
 
     # 1. The first rotation of X runs out of patience: A's body is aboard an unloaded ship and its row names X.
     bench.start_client(A, remote_port=24159)
@@ -124,7 +126,7 @@ def scenario(bench) -> None:
     time.sleep(8)  # a save of the ship with A aboard
     bench.kill_client(A)
     _poll(lambda: not session(bench, A), 60, 1)
-    time.sleep(6)
+    time.sleep(12)
     bench.cluster.post(f"/registry/units/unload?unit={away}")
     offline = _poll(
         lambda: next((r for r in unit_rows(bench) if r["Unit"] == away), {}).get("Offline"), 60, 1
@@ -144,6 +146,8 @@ def scenario(bench) -> None:
         (first["closedAfterS"] or 0) >= PATIENCE_SECONDS - 3,
         json.dumps(first)[:300],
     )
+
+    bench.cluster.handover_config({"unit.joinHoldSeconds": "300"})
 
     # 2. X comes back, serves again, and gets B with its ship and ten more units.
     _require(
