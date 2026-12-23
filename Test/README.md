@@ -120,6 +120,13 @@ ship is the test station spawned as a dynamic grid and pushed at a set velocity.
 of node-1 at 90 m/s, and two ships of two nodes fly at each other at 50 m/s each: the Gateway grants one unit on a
 contact course and one node simulates both while the gap between their spheres is still open. A ship that passes the
 station 600 m to the side, beyond a pilot's reach at that speed, stays on its node.
+`P2-UNIT-CONTACT-REGION` (`unit_contact_region_scenario.py`, SE-3026) runs the same flights between two regions on the
+multi-region rig: `CLUSTER_MR_REGIONS=1 .venv/bin/python multiregion/rig.py --bed netns --delay on
+P2-UNIT-CONTACT-REGION`. With `unit.contactRegionSeconds=0` the ship of the far node keeps its node; with the default
+it is granted to the home node's station as a region move, and the scenario prints the seconds from the grant to the
+takeover across the link. Its last case has two clients: a pilot who comes in through the far relay flies at a
+station of the home region, stays seated through the takeover, stays on that node while parked beside the station, and
+is taken home by the region tier once the ship is 400 m away. `SE3026_CASES` picks the cases.
 `python Test/unit_services_scenario.py [--cases ...]` (P2-UNIT-SERVICES, SE-2941) checks that the cluster services
 see units: an offline unit's PCU, antenna, safe zone and jump obstacle box stay at the World Authority, a ghost or
 shadow adds nothing to its owner's PCU, contract offers live only on the simulating node and move with a flip, a ghost

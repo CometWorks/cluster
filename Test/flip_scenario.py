@@ -1215,16 +1215,110 @@ def round_trips(bench, case: Case) -> dict:
     return counts
 
 
+def ghost_row(bench, name: str, grid: int) -> dict | None:
+    for ghost in node(bench, name, "/ghosts")["ghosts"]:
+        if ghost["grid"] == grid:
+            return ghost
+    return None
+
+
+def detail_approach(bench, case: Case) -> dict:
+    """SE-3033: a viewer on node-2 closes in on a plain ghost of the station from beyond the full range to 500 m.
+    Returns where the ghost switched from the shell to the full grid, the rebuilds and node-2's grid adds and removes
+    after that, and the priority of its movement snapshots right after the switch and later.
+    """
+    node(
+        bench,
+        N2,
+        f"/ghost-watch?source={N1}&grid={case.grid}&detail=auto&keepIds=true",
+        "POST",
+    )
+    status = node(bench, N2, "/ghosts")
+    full, sync = status["fullRangeMeters"], status["syncMeters"]
+
+    def view(meters: float) -> None:
+        bench.cluster.handover_config({"ghost.testViewerAt": f"{case.x},{meters},0"})
+
+    try:
+        view(1.3 * full)
+        time.sleep(4)  # the detail pass runs once a second
+        outside = ghost_row(bench, N2, case.grid)["detail"]
+        view(0.85 * full)
+        switched = wait_until(
+            lambda: (g := ghost_row(bench, N2, case.grid))["detail"] == "full" and g,
+            30,
+            f"{case.name}: the ghost is full at {0.85 * full:.0f} m",
+        )
+        rebuilds = node(bench, N2, "/ghosts")["rebuilds"]
+        churn(bench, N2, case, reset=True)
+        # In and out again, short of the range where the full grid gives way to the shell.
+        for meters in (0.9 * sync, 1800, 500, 1.05 * sync):
+            view(meters)
+            time.sleep(4)
+        last = ghost_row(bench, N2, case.grid)
+        return {
+            "fullRange": full,
+            "sync": sync,
+            "outside": outside,
+            "switchedAt": 0.85 * full,
+            "boosted": switched["highPriority"],
+            "boostedLater": last["highPriority"],
+            "detail": last["detail"],
+            "churn": churn(bench, N2, case),
+            "rebuildsAfter": node(bench, N2, "/ghosts")["rebuilds"] - rebuilds,
+        }
+    finally:
+        bench.cluster.handover_config({"ghost.testViewerAt": None})
+        node(bench, N2, f"/ghost-watch?grid={case.grid}", "DELETE")
+
+
+def check_detail_approach(case: Case, results: dict) -> None:
+    off, on = results["off"], results["on"]
+    case.check(
+        "off: the ghost becomes full inside the sync distance (the behavior before)",
+        off["outside"] == "shell" and off["switchedAt"] < off["sync"],
+        json.dumps(off),
+    )
+    case.check(
+        "on: the ghost becomes full beyond the sync distance",
+        on["outside"] == "shell" and on["switchedAt"] > on["sync"],
+        json.dumps(on),
+    )
+    case.check(
+        "on: no replacement from there to 500 m and back out to the sync distance",
+        on["rebuildsAfter"] == 0
+        and on["detail"] == "full"
+        and on["churn"]["adds"] == 0
+        and on["churn"]["removes"] == 0,
+        json.dumps(on),
+    )
+    case.check(
+        "on: the new entity's movement is sent at high priority, for a few seconds",
+        on["boosted"] and not on["boostedLater"],
+        json.dumps(on),
+    )
+
+
 def case_keep_entity(bench, case: Case) -> None:
-    """SE-2916: a flip keeps the unit's grid entity on both nodes; ghost.keepEntity off shows the behavior before."""
+    """SE-2916: a flip keeps the unit's grid entity on both nodes; ghost.keepEntity off shows the behavior before.
+    SE-3033: nor does a detail switch replace it where a client has it."""
     results = {}
+    approach = {}
     bench.cluster.handover_config({"ghost.keepEntity": "false"})
     try:
         time.sleep(2)
         results["off"] = round_trips(bench, case)
+        approach["off"] = detail_approach(
+            bench, Case(bench, case.name + "-approach-off", case.index, offset=15000.0)
+        )
     finally:
         bench.cluster.handover_config({"ghost.keepEntity": None})
     time.sleep(2)
+    approach["on"] = detail_approach(
+        bench, Case(bench, case.name + "-approach-on", case.index, offset=17000.0)
+    )
+    bench.record("keep-entity-detail-approach", approach)
+    check_detail_approach(case, approach)
     results["on"] = round_trips(
         bench, Case(bench, case.name + "-on", case.index, offset=5000.0)
     )
@@ -1819,58 +1913,90 @@ def case_shadow_storm(bench, case: Case) -> None:
     # The live crashes' branch of the placement check: armor has no model shapes, so the check builds the block's
     # hull from its cube topology. The first build gets a crash-like empty hull (the fix builds it again), then the
     # first two builds do (the fix falls back to a box)
-    for empty, outcome in ((1, "rebuilt"), (2, "boxed")):
-        result = node(
-            bench, N2, f"/placement-hull-test?grid={local}&empty={empty}", "POST"
-        )
-        bench.record(f"shadow-storm-placement-hull-{outcome}", result)
-        detail = json.dumps(result)
-        if os.environ.get("CLUSTER_EMPTY_HULL_FIX") == "0":
-            case.check(
-                f"placement hull, {empty} empty: with the fix off the empty hull stays in the check",
-                result["seen"] == 0
-                and result["injected"] == 1
-                and result["shapes"][-1]["vertices"] == 0,
-                detail,
-            )
-            continue
-        case.check(
-            f"placement hull, {empty} empty: caught once and {outcome}",
-            result["seen"] == 1
-            and result[outcome] == 1
-            and result["injected"] == empty,
-            detail,
-        )
-        case.check(
-            f"placement hull, {empty} empty: the check runs with "
-            + ("the block's hull" if outcome == "rebuilt" else "a box"),
-            [shape["type"] for shape in result["shapes"]]
-            == (
-                [shape["type"] for shape in result["controlShapes"]]
-                if outcome == "rebuilt"
-                else ["Box"]
-            )
-            and all(shape["vertices"] != 0 for shape in result["shapes"]),
-            detail,
-        )
-        case.check(
-            f"placement hull, {empty} empty: the same answer as without an empty hull",
-            result["free"] == result["control"],
-            detail,
-        )
-        case.check(
-            f"placement hull, {empty} empty: every shape handed on holds its creator's reference alone, and "
-            "each empty hull lost its creator's reference once",
-            all(shape["references"] == 1 for shape in result["shapes"])
-            and result["injectedReferences"] == [1] * empty,
-            detail,
-        )
-        case.check(
-            f"placement hull, {empty} empty: the log line names the block",
-            "SE-2906: placement hull" in (result["line"] or "")
-            and result["block"] in (result["line"] or ""),
-            detail,
-        )
+    # Beside the grid, and in the cell of one of its blocks, where Havok has a body to test the hull against (a welder
+    # checks projected blocks that touch built ones)
+    # and inside a 200 m safe zone sphere, the kind of body the live cores show next to the empty hull
+    # The live queries' AABB was infinite on every axis and their first transform tilted on all three. Havok
+    # rotates the hull's -inf half extents: on a tilted grid every axis sums infinities and the query covers the whole
+    # world, on an axis-aligned one 0 * inf gives NaN and the query finds nothing. So first a tilted station with the
+    # -inf hull, then the axis-aligned one, then that one with a hull that has no vertices but the cell's bounds
+    tilted = node(
+        bench,
+        N2,
+        f"/shadow-test-spawn?x={case.x - 120.0}&y=400&z=0&owner=0&pb=0&tilt=1",
+        "POST",
+    )["grid"]
+    for variant, target, bounds in (
+        ("tilted", tilted, "inf"),
+        ("aligned", local, "inf"),
+        ("valid bounds", local, "valid"),
+    ):
+        for where, overlap in (("beside", 0), ("inside", 1), ("in a zone", 2)):
+            for empty, outcome in ((1, "rebuilt"), (2, "boxed")):
+                result = node(
+                    bench,
+                    N2,
+                    f"/placement-hull-test?grid={target}&empty={empty}&overlap={overlap % 2}&zone={200 if overlap == 2 else 0}&bounds={bounds}",
+                    "POST",
+                )
+                bench.record(
+                    f"shadow-storm-placement-hull-{variant.replace(' ', '-')}-{where.replace(' ', '-')}-{outcome}",
+                    result,
+                )
+                detail = json.dumps(result)
+                if overlap:
+                    case.check(
+                        f"placement hull {variant} {where}: Havok's query with the block's own hull returns a body, so the "
+                        "narrowphase runs there",
+                        result["controlHits"] > 0,
+                        detail,
+                    )
+                if os.environ.get("CLUSTER_EMPTY_HULL_FIX") == "0":
+                    case.check(
+                        f"placement hull {variant} {where}, {empty} empty: with the fix off the empty hull stays in the check",
+                        result["seen"] == 0
+                        and result["injected"] == 1
+                        and result["shapes"][-1]["vertices"] == 0,
+                        detail,
+                    )
+                    continue
+                case.check(
+                    f"placement hull {variant} {where}, {empty} empty: caught once and {outcome}",
+                    result["seen"] == 1
+                    and result[outcome] == 1
+                    and result["injected"] == empty,
+                    detail,
+                )
+                case.check(
+                    f"placement hull {variant} {where}, {empty} empty: the check runs with "
+                    + ("the block's hull" if outcome == "rebuilt" else "a box"),
+                    [shape["type"] for shape in result["shapes"]]
+                    == (
+                        [shape["type"] for shape in result["controlShapes"]]
+                        if outcome == "rebuilt"
+                        else ["Box"]
+                    )
+                    and all(shape["vertices"] != 0 for shape in result["shapes"]),
+                    detail,
+                )
+                case.check(
+                    f"placement hull {variant} {where}, {empty} empty: the same answer as without an empty hull",
+                    result["free"] == result["control"],
+                    detail,
+                )
+                case.check(
+                    f"placement hull {variant} {where}, {empty} empty: every shape handed on holds its creator's reference alone, and "
+                    "each empty hull lost its creator's reference once",
+                    all(shape["references"] == 1 for shape in result["shapes"])
+                    and result["injectedReferences"] == [1] * empty,
+                    detail,
+                )
+                case.check(
+                    f"placement hull {variant} {where}, {empty} empty: the log line names the block",
+                    "SE-2906: placement hull" in (result["line"] or "")
+                    and result["block"] in (result["line"] or ""),
+                    detail,
+                )
     for station_case in stations:
         case.check(
             f"{station_case.grid} is still simulated on node-1",

@@ -52,7 +52,8 @@ public static class ClusterConfig
         // the last record and then holds the ghost. Its clients get the pose predicted for each snapshot, while the entity on
         // the node moves every poseFrames frames (shellPoseFrames for a shell), its blocks that keep their own world matrix
         // every childrenEvery-th move (each move when it comes to rest). A ghost gets its full block list within
-        // weaponRangeMeters of a player on this node (10 % hysteresis), the shell beyond.
+        // weaponRangeMeters of a player on this node, or with keepEntity within 1.2 times the game's sync distance if that
+        // is more (10 % hysteresis), the shell beyond.
         // testDelayMs/testJitterMs (one way, a normal sample, 0 in production) hold each received batch back, in order;
         // sampleGrid records the true and the ghost's position of that source grid id every frame for the bench.
         ["ghost.feedErrorCm"] = "20",
@@ -66,9 +67,14 @@ public static class ClusterConfig
         ["ghost.shellPoseFrames"] = "30",
         ["ghost.childrenEvery"] = "6",
         ["ghost.weaponRangeMeters"] = "2000",
-        // SE-2916: a unit's grid keeps its entity through ghost, shadow, sim and stop on a node (GhostGrids.Keep.cs), and a
-        // full ghost a player is within sync range of is not switched to the shell. False builds it again at each switch.
+        // SE-2916: a unit's grid keeps its entity through ghost, shadow, sim and stop on a node (GhostGrids.Keep.cs), and
+        // a ghost changes between shell and full only beyond the game's sync distance (SE-3033). False builds it again at
+        // each switch and changes the detail at weaponRangeMeters.
         ["ghost.keepEntity"] = "true",
+        // SE-3033: a grid built in place of one the clients had (a ghost rebuilt, a unit started from its shadow or its
+        // save), and a ghost that starts to move, is sent at the game's high priority for this many frames, so the
+        // clients' new copy moves after a few frames and not after one to four seconds. 0 = off.
+        ["ghost.replaceBoostFrames"] = "180",
         // SE-3032: ghost characters (GhostCharacters.cs). enabled=false builds, feeds and accepts none. A character is
         // sampled every feedFrames frames for each node that shows it; a ghost with no sample for lostMs is closed, and
         // between samples it moves on by its velocity for at most maxExtrapolationMs.

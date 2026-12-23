@@ -610,6 +610,9 @@ internal sealed partial class DirectGateway
             try
             {
                 long epoch = registry.GrantUnit(pair.Mover.Unit, decision.Node!);
+                string from = RegionOfNode(pair.Mover.Node),
+                    to = RegionOfNode(decision.Node!);
+                bool regions = pair.Course != null && from != to;
                 Console.WriteLine(
                     $"Unit placement: unit {pair.Mover.Unit} granted to {decision.Node} at {epoch}: {decision.Why}"
                         + (
@@ -617,7 +620,27 @@ internal sealed partial class DirectGateway
                                 ? $"; {decision.Node} is over its load budget and takes it all the same"
                                 : ""
                         )
+                        + (regions ? $"; a region move, {to}<-{from}" : "")
                 );
+                if (regions)
+                {
+                    // The region tier counts it as a move of its own: the mover's dwell starts now, so the tier
+                    // takes it home no sooner than that, and GET /admin/v1/regions shows it.
+                    ulong[] clients =
+                    [
+                        .. registry
+                            .CharacterUnits()
+                            .Where(x => x.Value.Carrier == pair.Mover.Unit)
+                            .Select(x => x.Key),
+                    ];
+                    NoteUnitRegionMove(
+                        [(ulong)pair.Mover.Unit, .. clients.Select(BodyKey)],
+                        from,
+                        to,
+                        clients.Length != 0,
+                        now
+                    );
+                }
                 if (pair.Course != null)
                 {
                     // The mover left the partners this rule brought it to before.
@@ -697,6 +720,13 @@ internal sealed partial class DirectGateway
     /// ship between two stations of two nodes moves once. The other rules grant neither unit of such a pair away until
     /// <c>unit.contactQuietSeconds</c> (40 s) after the course ended (<see cref="_unitContacts"/>); a new contact
     /// course still moves it at once.
+    ///
+    /// Two units on nodes of two regions are a pair as well, with a horizon of their own,
+    /// <c>unit.contactRegionSeconds</c> (10 s; 0 leaves such pairs alone), and
+    /// <c>unit.contactRegionTakeoverSeconds</c> (5 s) for the takeover across the region link. The mover's players
+    /// play across that link afterwards, so the unit with more players aboard keeps
+    /// (<see cref="UnitContactCourse.KeepsAcross"/>), and the region tier takes the mover home once it has left
+    /// (<see cref="RegionMoveWaitsFor"/>).
     /// </summary>
     private List<UnitRestPlacement.Pair> ContactPairs(
         GatewayRegistry registry,
@@ -716,6 +746,8 @@ internal sealed partial class DirectGateway
         }
         double restMps = HandoverSetting("unit.restSpeedCms", 50) / 100;
         double fastMps = HandoverSetting("unit.fastMps", 500);
+        double regionSeconds = HandoverSetting("unit.contactRegionSeconds", 10);
+        Dictionary<long, int> aboard = regionSeconds > 0 ? PlayersAboard(registry) : [];
         var crafts = new List<UnitContactCourse.Craft>();
         var headings = new Dictionary<long, (double[] At, double[]? Heading)>();
         foreach (UnitRow row in rows)
@@ -739,16 +771,7 @@ internal sealed partial class DirectGateway
             bool moving = place.Speed >= restMps;
             crafts.Add(
                 new UnitContactCourse.Craft(
-                    new UnitRestPlacement.Body(
-                        row.Unit,
-                        row.Owner.Node,
-                        place.Box ?? [],
-                        // A moving unit reports no grid boxes: its union box decides the keeper.
-                        place.GridBoxes
-                            ?? (place.Box is { Length: 6 } box ? [box] : []),
-                        place.AtRest,
-                        place.Static
-                    ),
+                    ContactBody(row, place),
                     [.. at, place.Radius],
                     !moving ? [0, 0, 0]
                         : heading is [var x, var y, var z]
@@ -758,7 +781,8 @@ internal sealed partial class DirectGateway
                     RegionOfNode(row.Owner.Node),
                     // The owner measured the place up to 1 s before the heartbeat that carried it.
                     registry.UnitPlaceAge(row.Unit) + 1,
-                    place.Speed
+                    place.Speed,
+                    aboard.GetValueOrDefault(row.Unit)
                 )
             );
         }
@@ -772,7 +796,9 @@ internal sealed partial class DirectGateway
             HandoverSetting("unit.contactSteerMps2", 10),
             topSpeed > 0 ? 2 * topSpeed : double.MaxValue,
             HandoverSetting("unit.contactTakeoverSeconds", 2.5),
-            HandoverSetting("unit.contactWaitMps", 15)
+            HandoverSetting("unit.contactWaitMps", 15),
+            regionSeconds,
+            HandoverSetting("unit.contactRegionTakeoverSeconds", 5)
         );
         // SE-3029: a takeover that ends while the two units are inside each other tears both apart. A fast pair
         // whose boxes touch sooner than a takeover may take is not ordered, by this rule or another one, until the
@@ -829,6 +855,31 @@ internal sealed partial class DirectGateway
             ),
         ];
     }
+
+    /// <summary>A unit as the contact rule ranks it. A moving unit reports no grid boxes: its union box decides the
+    /// keeper.</summary>
+    private static UnitRestPlacement.Body ContactBody(UnitRow row, UnitPlace place) =>
+        new(
+            row.Unit,
+            row.Owner.Node,
+            place.Box ?? [],
+            place.GridBoxes ?? (place.Box is { Length: 6 } box ? [box] : []),
+            place.AtRest,
+            place.Static
+        );
+
+    /// <summary>How many connected players are aboard each unit, for the keeper of a pair of two regions. Bots
+    /// weigh nothing, as in the region tier.</summary>
+    private Dictionary<long, int> PlayersAboard(GatewayRegistry registry) =>
+        registry
+            .CharacterUnits()
+            .Where(x =>
+                x.Value is { Carrier: not 0, Character: not 0, Dead: false }
+                && _clients.ContainsKey(x.Key)
+                && !IgnoredForRegion(x.Key, _costModel)
+            )
+            .GroupBy(x => x.Value.Carrier)
+            .ToDictionary(group => group.Key, group => group.Count());
 
     /// <summary>SE-2940: placement's players: the characters on serving nodes, without the fast ones (SE-2899).</summary>
     internal static List<PlayerPlace> PlayersOf(

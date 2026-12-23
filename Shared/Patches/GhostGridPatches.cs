@@ -14,7 +14,8 @@ namespace ClusterPlugin;
 /// <summary>
 /// SE-2849: what keeps a ghost grid (<see cref="GhostGrids"/>) a picture. The update orchestrator never takes the grid,
 /// its blocks or its subparts, so nothing of it runs; and the replication sends its clients the velocities the ghost
-/// moves with, which a body out of the Havok world does not have, and keeps its physics state group dirty while it moves.
+/// moves with, which a body out of the Havok world does not have, keeps its physics state group dirty while it moves
+/// and gives it the priority a simulated grid would have.
 /// Every patch returns at once while the node has no ghost.
 /// </summary>
 [HarmonyPatch(typeof(MyParallelEntityUpdateOrchestrator))]
@@ -68,6 +69,25 @@ internal static class GhostDirtyPatch
             && __instance.Entity != null
             && GhostGrids.MotionOf(__instance.Entity.EntityId) is { Moving: true }
         )
+            __result = true;
+    }
+}
+
+/// <summary>
+/// SE-3033: the game sends a grid's movement at high priority while its body accelerates. A ghost's body is out of the
+/// Havok world and never does, so the ghost's fed acceleration counts instead, and so does a grid just built in place
+/// of one the clients had (<see cref="GhostGrids.Boost"/>).
+/// </summary>
+[HarmonyPatch(
+    typeof(MyEntityPhysicsStateGroupBase),
+    nameof(MyEntityPhysicsStateGroupBase.IsHighPriority),
+    MethodType.Getter
+)]
+internal static class GhostPriorityPatch
+{
+    private static void Postfix(MyEntityPhysicsStateGroupBase __instance, ref bool __result)
+    {
+        if (!__result && __instance.Entity != null && GhostGrids.HighPriority(__instance.Entity))
             __result = true;
     }
 }

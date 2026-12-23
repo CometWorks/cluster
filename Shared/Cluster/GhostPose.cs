@@ -32,6 +32,19 @@ internal readonly record struct GhostPose(
         && AngularAcceleration.LengthSquared() < 1e-6f;
 
     /// <summary>
+    /// SE-3033: the grid gains or loses speed at more than 5 m/s², the acceleration from which the game sends a
+    /// simulated grid's movement at high priority. At the speed cap the thrust still pushes and the speed no longer
+    /// changes, so pushing on at <paramref name="maxSpeed"/> (0: no cap) does not count.
+    /// </summary>
+    internal bool SpeedsUp(float maxSpeed) =>
+        LinearAcceleration.LengthSquared() > 25f
+        && (
+            maxSpeed <= 0
+            || LinearVelocity.LengthSquared() < 0.98f * maxSpeed * maxSpeed
+            || Vector3.Dot(LinearVelocity, LinearAcceleration) < 0
+        );
+
+    /// <summary>
     /// SE-3004: the record of a grid that does not move, from its world matrix alone. <paramref name="comLocal"/> is the
     /// center of mass in the grid's frame. The rigid body's own world position must not be used here: the game moves it
     /// only while the body is in the Havok world, so a body out of it (physics off) reads as the identity, and the
