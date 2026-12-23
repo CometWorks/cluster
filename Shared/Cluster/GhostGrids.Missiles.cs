@@ -82,7 +82,7 @@ internal static partial class GhostGrids
     /// <summary>Game thread: missiles closed here for a handover, so their end is not reported.</summary>
     private static readonly HashSet<long> Leaving = new();
 
-    /// <summary>Handler threads: arrivals per source node in the current second.</summary>
+    /// <summary>Arrivals per source node in the current second.</summary>
     private static readonly Dictionary<string, (long Second, int Count)> ArrivalRate = new();
 
     /// <summary>Game thread: missile handed over -> the frame its course reaches a block of the ghost. The clients of
@@ -100,6 +100,7 @@ internal static partial class GhostGrids
     private static long m_missilesAccepted;
     private static long m_missilesRefused;
     private static long m_missilesFailed;
+    private static long m_missilesUnanswered;
     private static long m_missilesArrived;
     private static long m_missilesTurnedAway;
     private static long m_missilesPutBack;
@@ -454,14 +455,29 @@ internal static partial class GhostGrids
 
     /// <summary>Pool thread: the answer to the batch the missiles left in, or none (<paramref name="failure"/>). The
     /// ones the node did not take fly on here, two frames on: the copy closed for the handover holds the entity id
-    /// until its frame ends.</summary>
+    /// until its frame ends. Without an answer they do so only when the node can't have them
+    /// (<paramref name="undelivered"/>). Otherwise it may have applied the batch, or do so later: put back here they
+    /// would hit twice, so they are given up on this node.</summary>
     private static void MissilesAnswered(
         string node,
         MissileMessage[] missiles,
         WeaponAnswer answer,
+        bool undelivered,
         string failure
     )
     {
+        if (answer == null && !undelivered)
+        {
+            Interlocked.Add(ref m_missilesUnanswered, missiles.Length);
+            Log(
+                missiles.Length
+                    + " missile(s) handed to "
+                    + node
+                    + " without an answer, not put back here: "
+                    + failure
+            );
+            return;
+        }
         Dictionary<long, string> refused = (
             answer?.Refused ?? Array.Empty<MissileRefusal>()
         ).ToDictionary(refusal => refusal.Id, refusal => refusal.Reason ?? "refused");
@@ -552,7 +568,7 @@ internal static partial class GhostGrids
 
     // ================================================================== receiver
 
-    /// <summary>Handler thread: the checks that need no game state. A node trusts its peers, but a bug in one must
+    /// <summary>The checks that need no game state. A node trusts its peers, but a bug in one must
     /// not flood another with missiles.</summary>
     private static string Admit(MissileMessage message)
     {
@@ -726,6 +742,7 @@ internal static partial class GhostGrids
             accepted = Interlocked.Read(ref m_missilesAccepted),
             refused = Interlocked.Read(ref m_missilesRefused),
             failed = Interlocked.Read(ref m_missilesFailed),
+            unanswered = Interlocked.Read(ref m_missilesUnanswered),
             putBack = Interlocked.Read(ref m_missilesPutBack),
             arrived = Interlocked.Read(ref m_missilesArrived),
             turnedAway = Interlocked.Read(ref m_missilesTurnedAway),
@@ -766,6 +783,7 @@ internal static partial class GhostGrids
         Interlocked.Exchange(ref m_missilesAccepted, 0);
         Interlocked.Exchange(ref m_missilesRefused, 0);
         Interlocked.Exchange(ref m_missilesFailed, 0);
+        Interlocked.Exchange(ref m_missilesUnanswered, 0);
         Interlocked.Exchange(ref m_missilesPutBack, 0);
         Interlocked.Exchange(ref m_missilesArrived, 0);
         Interlocked.Exchange(ref m_missilesTurnedAway, 0);

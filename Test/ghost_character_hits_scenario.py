@@ -305,7 +305,9 @@ def equip(bench, name: str, api, client: int, subtype: str) -> None:
     raise ClusterError(f"client {client} does not hold a {subtype}")
 
 
-def forged(bench, hit: dict, source: str = VIEWER) -> str | None:
+def forged(
+    bench, hit: dict, source: str = VIEWER, seq: int | None = None
+) -> str | None:
     """Posts one record to node-1 as `source` would; returns the reason of the refusal."""
     control = next(n.control for n in bench.cluster.config.nodes if n.node_id == SOURCE)
     answer = bench.cluster.post(
@@ -313,7 +315,7 @@ def forged(bench, hit: dict, source: str = VIEWER) -> str | None:
         control,
         body={
             "Source": source,
-            "Seq": random.getrandbits(48),
+            "Seq": seq or random.getrandbits(48),
             "CharacterHits": [hit],
         },
     )
@@ -527,6 +529,17 @@ def run(bench) -> None:
             "too many": forged(bench, hit(Count=1001, Damage=1001)),
         }
         bench.record("forged", answers)
+        arm(bench)
+        seq = random.getrandbits(48)
+        for _ in range(3):
+            forged(bench, hit(), seq=seq)
+        repeated = outcome(bench, victim)
+        bench.record("repeated", repeated)
+        bench.check(
+            "a batch that comes three times hurts A once",
+            calls(repeated, "Bullet") == 1 and repeated["receiver"]["received"] == 1,
+            json.dumps([repeated["types"], repeated["receiver"]["received"]]),
+        )
         bench.check(
             "node-1 takes a plain record and refuses the forged ones, each with its reason",
             answers

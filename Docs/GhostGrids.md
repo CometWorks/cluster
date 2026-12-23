@@ -412,10 +412,11 @@ nothing changes on the shooter's side of the shot: ammunition, reload and recoil
    remove event. A missile that missed is dropped the same way at the end of its range; were the notice lost, the
    client drops its copy at the end of the range by itself. The turns of a seeker and a ricochet go to those nodes
    too, each time the nose has turned by a degree, placed relative to the grid the missile homes on.
-6. **Refusal.** A missile the other node refused, or whose batch could not be delivered (1 s timeout, one retry; the
-   receiver answers a repeated batch with its first answer and builds nothing twice), is put back on the sending node
-   two frames later from the captured state, and flies on there as it did before SE-2860. It is tested again after
-   half a second, so a missile turned away by the rate cap crosses then if it still has a course.
+6. **Refusal.** A missile the other node refused, or whose batch certainly never reached it (nobody listens there, or
+   it turned the request away unread), is put back on the sending node two frames later from the captured state, and
+   flies on there as it did before SE-2860. It is tested again after half a second, so a missile turned away by the
+   rate cap crosses then if it still has a course. A missile whose batch has no answer is not put back, because the
+   other node may have it: see "The batch".
 7. **More than two nodes.** The same rule runs on every node, so a missile that misses and heads for a third node's
    ghost crosses again, at most 6 times. It goes back to the node it came from only when it would hit a block of a
    ghost there. In empty space it stays where it is until its range or lifetime ends it.
@@ -578,8 +579,9 @@ With one node showing the grid and no lost batch, sent equals received.
 
 The feed waits for explosions: a node that just added a relayed explosion shows the damage it is told of only after
 that explosion did its own damage (six frames at the game's 40 ms delay). The feed's message can arrive within the
-same frames, and the blast's rays have to find the ghost's blocks as the sender's rays found the real ones. Batches
-that arrive out of order are not covered.
+same frames, and the blast's rays have to find the ghost's blocks as the sender's rays found the real ones. A message
+waits for the explosions that came before it, about a second at most; the ones that follow don't hold it back. Batches
+that arrive in different frames in the wrong order are not covered.
 
 Not carried: the bending of armor, and blocks that are added or welded. A ghost gets those when it is built again.
 
@@ -598,9 +600,30 @@ range. The target's clients see that, since their copy ends when the real slug d
 
 What weapons send between nodes travels in one request per node and frame, `POST /cluster/ghost-weapons`: the
 missiles handed over, the ends and turns of missiles, the explosions, and the damage for the ghosts. A fleet fight makes hundreds of these a
-second, and a request each would tie up a thread each for the link delay. The answer lists the refused missiles. A
-batch has a sequence number, and the receiver keeps its last 1024 answers: a repeated batch gets the first answer and
-applies nothing twice.
+second, and a request each would tie up a thread each for the link delay. The answer lists the refused missiles.
+
+On the receiver a batch waits for the next frame, and no thread waits with it: the control listener serves the node's
+other requests meanwhile. The game thread takes all waiting batches in one frame, those of one node in the order that
+node numbered them. A node with 256 batches waiting is turned away with 503. Bullet hits (`ghost-hit`) take the same
+way, up to 2048 waiting. A sender has at most 64 batches on their way to a node; while that one stands still, what
+comes after collects and leaves as one batch.
+
+A batch is applied once. It has a sequence number, and the receiver keeps its answers for two minutes: a repeated
+batch gets the first answer. What becomes of a missile:
+
+| The sender gets | The receiver | The missile |
+| --- | --- | --- |
+| an answer, at once or after a stall | applied the batch | flies on the receiver |
+| an answer that refuses it | will never build it | is put back on the sender |
+| no connection, a 503 or a 4xx, twice, and nothing else before | never had the batch | is put back on the sender |
+| a timeout (10 s), a broken connection or another 5xx | may have it, or may still take it | the sender posts the batch again until an answer or 20 s |
+| none of these within 20 s | may have it | is not put back: it hits once if the receiver took it or still does, else it is lost |
+
+So a missile never hits twice. It is lost only when a node stood still or was cut off for 20 s and did not take the
+batch afterwards; the sender logs that and counts it as `unanswered`. The clocks of the two nodes play no part.
+
+A part of a batch that holds a NaN or an infinity can't be written as JSON. It is left out and logged, and the rest of
+the batch goes.
 
 Not covered yet: a rocket from a hand launcher has no launcher on the other node, so the target's clients don't see
 it come in (they see its explosion); a missile whose course passes no ghost stays invisible to the other nodes'

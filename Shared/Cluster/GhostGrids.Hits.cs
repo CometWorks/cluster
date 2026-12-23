@@ -221,21 +221,19 @@ internal static partial class GhostGrids
         Interlocked.Increment(ref m_hitsSent);
         string node = ghost.Source;
         long source = ghost.SourceGrid;
-        Task.Run(() =>
+        Task.Run(async () =>
         {
             try
             {
                 long sentAt = Stopwatch.GetTimestamp();
                 UnitFaults.LinkDelay();
                 string control = SpawnDirectorService.ResolveNodeControl(node).Control;
-                using HttpResponseMessage response = Http.PostAsync(
-                        control.TrimEnd('/') + "/cluster/ghost-hit",
-                        new StringContent(body, Encoding.UTF8, "application/json")
-                    )
-                    .GetAwaiter()
-                    .GetResult();
+                using HttpResponseMessage response = await Http.PostAsync(
+                    control.TrimEnd('/') + "/cluster/ghost-hit",
+                    new StringContent(body, Encoding.UTF8, "application/json")
+                );
                 UnitFaults.LinkDelay();
-                string text = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                string text = await response.Content.ReadAsStringAsync();
                 response.EnsureSuccessStatusCode();
                 HitAnswer answer = JsonSerializer.Deserialize<HitAnswer>(text);
                 Sample(RttMs, (Stopwatch.GetTimestamp() - sentAt) * 1000.0 / Stopwatch.Frequency);
@@ -358,16 +356,41 @@ internal static partial class GhostGrids
         );
     }
 
-    /// <summary>Handler thread: POST /cluster/ghost-hit from the node that showed the ghost.</summary>
-    internal static HitAnswer OnHit(string body)
+    /// <summary>Hits that wait for the game thread or for the frame after theirs.</summary>
+    private const int MaxHitsWaiting = 2048;
+    private static int m_hitsWaiting;
+
+    /// <summary>Listener thread: POST /cluster/ghost-hit from the node that showed the ghost. The hits are applied in
+    /// the order they came, all that wait in the next frame, and the caller does not wait; null when too many do.</summary>
+    internal static Task<HitAnswer> OnHit(string body)
     {
         HitMessage hit = JsonSerializer.Deserialize<HitMessage>(body);
-        (HitAnswer answer, MyCubeGrid grid, Dictionary<Vector3I, float> before) =
-            MySandboxGameInvoke(() => ApplyHit(hit));
-        // A destroyed block deforms and damages its neighbors after the simulation step: read the changes a frame later.
-        if (before != null)
-            answer.Changes = MySandboxGameInvoke(() => Changes(grid, before));
-        return answer;
+        if (Volatile.Read(ref m_hitsWaiting) >= MaxHitsWaiting)
+            return null;
+        return Answered(ClusterControlServer.InvokeAsync(() => ApplyHit(hit)));
+
+        static async Task<HitAnswer> Answered(
+            Task<(HitAnswer, MyCubeGrid, Dictionary<Vector3I, float>)> applied
+        )
+        {
+            Interlocked.Increment(ref m_hitsWaiting);
+            try
+            {
+                (HitAnswer answer, MyCubeGrid grid, Dictionary<Vector3I, float> before) =
+                    await applied;
+                // A destroyed block deforms and damages its neighbors after the simulation step: read the changes a
+                // frame later.
+                if (before != null)
+                    answer.Changes = await ClusterControlServer.InvokeAsync(() =>
+                        Changes(grid, before)
+                    );
+                return answer;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref m_hitsWaiting);
+            }
+        }
     }
 
     /// <summary>Game thread: every block around the hit, with its integrity before the damage.</summary>

@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Sandbox;
 using Sandbox.Engine.Multiplayer;
 using Sandbox.Engine.Physics;
 using Sandbox.Game;
@@ -37,7 +38,13 @@ internal static partial class GhostGrids
 {
     private const int MaxExplosionsPerBatch = 500;
     private const double MaxExplosionRadius = 300;
-    private const int AnswersKept = 1024;
+
+    /// <summary>Batches on their way to one node. While that many wait for an answer (the node stands still), what
+    /// comes after them collects in the outbox and leaves as one batch.</summary>
+    private const int MaxBatchesInFlight = 64;
+
+    /// <summary>Batches of one node that wait for the game thread here.</summary>
+    private const int MaxBatchesWaiting = 256;
 
     /// <summary>Game thread: what waits for the next frame's batch, by node.</summary>
     private sealed class Outbox
@@ -57,11 +64,15 @@ internal static partial class GhostGrids
     /// <summary>Unique also after a restart, so a peer never takes a new batch for a repeated one.</summary>
     private static long m_batchSeq = DateTime.UtcNow.Ticks;
 
-    /// <summary>Handler threads: the answers to the last batches, so a repeated post gets the first answer and
-    /// nothing is applied twice. A repeat that comes while the first is applied waits for it.</summary>
-    private static readonly ConcurrentDictionary<(string, long), Lazy<WeaponAnswer>> Answers =
-        new();
-    private static readonly ConcurrentQueue<(string, long)> AnswerOrder = new();
+    /// <summary>Node -> the batches on their way to it.</summary>
+    private static readonly ConcurrentDictionary<string, int> InFlight = new();
+
+    /// <summary>The peers' batches until the next frame, and the answers: a repeated post gets the first answer and
+    /// nothing is applied twice. Kept far longer than a sender repeats a batch.</summary>
+    private static readonly WeaponInbox<WeaponBatch, WeaponAnswer> Inbox = new(
+        MaxBatchesWaiting,
+        keepMs: 6 * WeaponRelay.GiveUpMs
+    );
 
     /// <summary>Explosion center -> the identity its damage counts for, when the game can't tell it from the owner
     /// entity: a crossed missile's blast and an explosion relayed here. Read by the blast's damage pass.</summary>
@@ -78,8 +89,12 @@ internal static partial class GhostGrids
     > BlastCores = new();
 
     /// <summary>Game thread: the damage feed's messages that wait until the relayed explosions added before them
-    /// did their damage: their rays have to find the ghosts' blocks as the sender's rays found the real ones.</summary>
-    private static readonly List<(string Source, DamageMessage Message)> HeldDamage = new();
+    /// did their damage: their rays have to find the ghosts' blocks as the sender's rays found the real ones. Each
+    /// waits for those only, a second at most, however many explosions follow.</summary>
+    private static readonly HeldUntil<(string Source, DamageMessage Message)> HeldDamage = new();
+
+    /// <summary>Game thread: the ghosts the rays of the current explosion can meet.</summary>
+    private static readonly NearBlast<Ghost> BlastGhosts = new();
 
     /// <summary>The frame after which every relayed explosion added so far has done its damage.</summary>
     private static long m_blastsDone;
@@ -127,17 +142,15 @@ internal static partial class GhostGrids
             foreach (Vector3D center in BlastCores.Keys.ToArray())
                 if (Environment.TickCount64 - BlastCores[center].Ms > 10_000)
                     BlastCores.Remove(center);
-        if (HeldDamage.Count > 0 && m_frame > m_blastsDone)
-        {
-            foreach ((string source, DamageMessage message) in HeldDamage)
-                Show(source, message);
-            HeldDamage.Clear();
-        }
+        ShowDueDamage();
         GhostCharacters.DrainHits((node, hit) => To(node).CharacterHits.Add(hit));
         if (Outgoing.Count == 0)
             return;
-        foreach ((string node, Outbox box) in Outgoing)
+        foreach ((string node, Outbox box) in Outgoing.ToArray())
         {
+            if (InFlight.GetValueOrDefault(node) >= MaxBatchesInFlight)
+                continue;
+            Outgoing.Remove(node);
             WeaponBatch batch = new WeaponBatch
             {
                 Source = NodeId,
@@ -149,41 +162,35 @@ internal static partial class GhostGrids
                 Damage = box.Damage.ToArray(),
                 CharacterHits = box.CharacterHits.ToArray(),
             };
-            Task.Run(() => PostBatch(node, batch));
+            InFlight.AddOrUpdate(node, 1, (_, count) => count + 1);
+            Task.Run(async () =>
+            {
+                try
+                {
+                    await PostBatch(node, batch);
+                }
+                catch (Exception exception)
+                {
+                    Log("weapon batch to " + node + " failed: " + exception);
+                }
+                finally
+                {
+                    InFlight.AddOrUpdate(node, 0, (_, count) => count - 1);
+                }
+            });
         }
-        Outgoing.Clear();
     }
 
-    /// <summary>Pool thread: posts the batch, once more after a failure. The receiver answers a repeat with the
-    /// first answer.</summary>
-    private static void PostBatch(string node, WeaponBatch batch)
+    /// <summary>Pool thread: posts the batch until its fate is known (<see cref="WeaponRelay.Send"/>). No thread waits
+    /// for the answer.</summary>
+    private static async Task PostBatch(string node, WeaponBatch batch)
     {
-        string body = JsonSerializer.Serialize(batch);
-        WeaponAnswer answer = null;
-        string failure = null;
-        for (int attempt = 0; attempt < 2 && answer == null; attempt++)
-            try
-            {
-                UnitFaults.LinkDelay();
-                string control = SpawnDirectorService.ResolveNodeControl(node).Control;
-                using CancellationTokenSource timeout = new CancellationTokenSource(1000);
-                using HttpResponseMessage response = Http.PostAsync(
-                        control.TrimEnd('/') + "/cluster/ghost-weapons",
-                        new StringContent(body, Encoding.UTF8, "application/json"),
-                        timeout.Token
-                    )
-                    .GetAwaiter()
-                    .GetResult();
-                string text = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-                response.EnsureSuccessStatusCode();
-                answer = JsonSerializer.Deserialize<WeaponAnswer>(text);
-            }
-            catch (Exception exception)
-            {
-                failure = exception.Message;
-            }
+        string body = Body(node, batch);
+        (WeaponAnswer answer, bool undelivered, string failure) = await WeaponRelay.Send(() =>
+            PostOnce(node, body)
+        );
         if (batch.Missiles.Length > 0)
-            MissilesAnswered(node, batch.Missiles, answer, failure);
+            MissilesAnswered(node, batch.Missiles, answer, undelivered, failure);
         if (batch.CharacterHits.Length > 0)
             GhostCharacters.HitsAnswered(
                 node,
@@ -195,8 +202,8 @@ internal static partial class GhostGrids
         if (answer != null)
             return;
         DamageUndelivered(batch.Damage);
-        // Missiles fly on here. An explosion can't be repeated later: the clients drop their copies of a missile at
-        // the end of its range, and the other node's grids miss this blast.
+        // An explosion can't be repeated later: the clients drop their copies of a missile at the end of its range, and
+        // the other node's grids miss this blast.
         Interlocked.Add(ref m_explosionsLost, batch.Explosions.Length);
         if (batch.Explosions.Length + batch.Ends.Length + batch.Courses.Length > 0)
             Log(
@@ -210,6 +217,65 @@ internal static partial class GhostGrids
                     + failure
             );
     }
+
+    private static async Task<WeaponAnswer> PostOnce(string node, string body)
+    {
+        UnitFaults.LinkDelay();
+        string control;
+        try
+        {
+            control = SpawnDirectorService.ResolveNodeControl(node).Control;
+        }
+        catch (Exception exception)
+        {
+            // Nothing was sent.
+            throw new HttpRequestException(
+                HttpRequestError.NameResolutionError,
+                exception.Message,
+                exception
+            );
+        }
+        using HttpResponseMessage response = await Http.PostAsync(
+            control.TrimEnd('/') + "/cluster/ghost-weapons",
+            new StringContent(body, Encoding.UTF8, "application/json")
+        );
+        response.EnsureSuccessStatusCode();
+        return JsonSerializer.Deserialize<WeaponAnswer>(await response.Content.ReadAsStringAsync());
+    }
+
+    /// <summary>The batch as JSON. A part with a number JSON has no form for (NaN, infinity) is left out; the rest
+    /// goes.</summary>
+    private static string Body(string node, WeaponBatch batch)
+    {
+        try
+        {
+            return JsonSerializer.Serialize(batch);
+        }
+        catch (ArgumentException exception)
+        {
+            int before = Parts(batch);
+            batch.Missiles = WeaponRelay.Sendable(batch.Missiles);
+            batch.Explosions = WeaponRelay.Sendable(batch.Explosions);
+            batch.Courses = WeaponRelay.Sendable(batch.Courses);
+            batch.Damage = WeaponRelay.Sendable(batch.Damage);
+            batch.CharacterHits = WeaponRelay.Sendable(batch.CharacterHits);
+            Log(
+                (before - Parts(batch))
+                    + " part(s) of a weapon batch to "
+                    + node
+                    + " left out: "
+                    + exception.Message
+            );
+            return JsonSerializer.Serialize(batch);
+        }
+    }
+
+    private static int Parts(WeaponBatch batch) =>
+        batch.Missiles.Length
+        + batch.Explosions.Length
+        + batch.Courses.Length
+        + batch.Damage.Length
+        + batch.CharacterHits.Length;
 
     /// <summary>Where a grid is on this node, for the receiver to place things relative to it: a ghost as shown, a
     /// simulated grid as it is.</summary>
@@ -284,8 +350,14 @@ internal static partial class GhostGrids
                         RemoveDelayMs = info.ObjectsRemoveDelayInMiliseconds,
                         ParticleScale = info.ParticleScale,
                         VoxelCutoutScale = info.VoxelCutoutScale,
-                        Direction = info.Direction is { } direction ? Raw(direction) : null,
-                        Normal = info.DirectionNormal is { } normal ? Raw(normal) : null,
+                        Direction =
+                            info.Direction is { } direction && direction.IsValid()
+                                ? Raw(direction)
+                                : null,
+                        Normal =
+                            info.DirectionNormal is { } normal && normal.IsValid()
+                                ? Raw(normal)
+                                : null,
                         VoxelCenter = Raw(info.VoxelExplosionCenter),
                         PlaySound = info.PlaySound,
                         CheckIntersections = info.CheckIntersections,
@@ -389,7 +461,18 @@ internal static partial class GhostGrids
         LineD line = new LineD(from, center);
         MySlimBlock first = null;
         double nearest = double.MaxValue;
-        foreach (Ghost ghost in Any ? ByEntity.Values : Array.Empty<Ghost>())
+        List<Ghost> near = BlastGhosts.Of(
+            center,
+            // A meter for the rounding of the box test.
+            Math.Max(explosion.m_explosion.Radius, line.Length) + 1,
+            m_frame,
+            () => ByEntity.Values,
+            ghost =>
+                ghost.Entity is { MarkedForClose: false } grid
+                    ? grid.PositionComp.WorldAABB.Distance(center)
+                    : double.MaxValue
+        );
+        foreach (Ghost ghost in near)
         {
             if (
                 ghost.Entity is not { MarkedForClose: false } grid
@@ -432,28 +515,26 @@ internal static partial class GhostGrids
 
     // ================================================================== receiver
 
-    /// <summary>Handler thread: POST /cluster/ghost-weapons from a peer.</summary>
-    internal static WeaponAnswer OnWeapons(string body)
+    /// <summary>Listener thread: POST /cluster/ghost-weapons from a peer. The batch waits for the next frame and the
+    /// caller does not; null when the peer has too many waiting.</summary>
+    internal static Task<WeaponAnswer> OnWeapons(string body)
     {
         WeaponBatch batch = JsonSerializer.Deserialize<WeaponBatch>(body);
         if (batch == null || string.IsNullOrEmpty(batch.Source) || batch.Source == NodeId)
             throw new ArgumentException("a weapon batch names the node that sent it");
-        (string, long) key = (batch.Source, batch.Seq);
-        Lazy<WeaponAnswer> answer = Answers.GetOrAdd(
-            key,
-            _ => new Lazy<WeaponAnswer>(() => Take(batch))
-        );
-        if (!answer.IsValueCreated)
-        {
-            AnswerOrder.Enqueue(key);
-            while (
-                AnswerOrder.Count > AnswersKept && AnswerOrder.TryDequeue(out (string, long) old)
-            )
-                Answers.TryRemove(old, out _);
-        }
-        return answer.Value;
+        if (MySandboxGame.Static == null)
+            return null;
+        Task<WeaponAnswer> answer = Inbox.Put(batch.Source, batch.Seq, batch, out bool added);
+        if (added)
+            _ = ClusterControlServer.InvokeAsync(() =>
+            {
+                Inbox.ApplyNext(batch.Source, Take, Environment.TickCount64);
+                return 0;
+            });
+        return answer;
     }
 
+    /// <summary>Game thread.</summary>
     private static WeaponAnswer Take(WeaponBatch batch)
     {
         List<MissileRefusal> refused = new List<MissileRefusal>();
@@ -466,14 +547,10 @@ internal static partial class GhostGrids
             else
                 admitted.Add(message);
         }
-        GhostCharacters.HitResult[] characterHits = null;
-        int explosions = MySandboxGameInvoke(() =>
-        {
-            int applied = Apply(batch, admitted, refused);
-            if (batch.CharacterHits is { Length: > 0 } hits)
-                characterHits = GhostCharacters.ApplyHits(batch.Source, hits);
-            return applied;
-        });
+        int explosions = Apply(batch, admitted, refused);
+        GhostCharacters.HitResult[] characterHits = batch.CharacterHits is { Length: > 0 } hits
+            ? GhostCharacters.ApplyHits(batch.Source, hits)
+            : null;
         foreach (MissileRefusal refusal in refused)
         {
             Interlocked.Increment(ref m_missilesTurnedAway);
@@ -553,17 +630,26 @@ internal static partial class GhostGrids
         }
         Interlocked.Add(ref m_explosionsApplied, applied);
         foreach (long id in batch.Ends ?? Array.Empty<long>())
-        {
-            Impacts.Remove(id);
-            EndOnClients(id);
-            Interlocked.Increment(ref m_missileEndsApplied);
-        }
+            try
+            {
+                Impacts.Remove(id);
+                EndOnClients(id);
+                Interlocked.Increment(ref m_missileEndsApplied);
+            }
+            catch (Exception exception)
+            {
+                Log("end of missile " + id + " not shown: " + exception.Message);
+            }
         foreach (DamageMessage damage in batch.Damage ?? Array.Empty<DamageMessage>())
-            if (m_frame > m_blastsDone)
-                Show(batch.Source, damage);
-            else
-                HeldDamage.Add((batch.Source, damage));
+            HeldDamage.Add(m_blastsDone, (batch.Source, damage));
+        ShowDueDamage();
         return applied;
+    }
+
+    private static void ShowDueDamage()
+    {
+        while (HeldDamage.TryTake(m_frame, out (string Source, DamageMessage Message) due))
+            Show(due.Source, due.Message);
     }
 
     private static void Show(string source, DamageMessage damage)
