@@ -36,3 +36,17 @@ internal static class GhostPilotSeatRemovedPatch
 {
     private static void Prefix(MyCockpit __instance) => GhostCharacters.ClearSeat(__instance);
 }
+
+/// <summary>SE-3032: whatever makes the game put a seat's pilot out (the seat's block is shot below its working state, a
+/// client's request) closes a puppet instead. Put out, it would stand in the world with a body of its own.</summary>
+[HarmonyPatch(typeof(MyCockpit), nameof(MyCockpit.RemovePilot))]
+internal static class GhostPilotRemovedPatch
+{
+    private static bool Prefix(MyCockpit __instance, ref bool __result)
+    {
+        if (!GhostCharacters.ClearSeat(__instance))
+            return true;
+        __result = true;
+        return false;
+    }
+}

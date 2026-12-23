@@ -1074,13 +1074,14 @@ entity id of its own, built from the character's builder like a ghost on foot, a
 beds and cryo chambers.
 
 - The puppet has no controller, so it takes no control of the ship, and a ghost's cockpit never updates, so it draws
-  no power and uses no oxygen. The seat reads occupied, and a node drops client requests on a ghost grid anyway.
+  no power and uses no oxygen. The seat reads occupied, so nobody else can take it on the viewer. An
+  empty seat of a ghost can be taken there: a node drops client requests only while a unit is stopped for a flip.
 - A client gets a seated character only inside the builder of the grid, or by its id if it already has the entity.
   So when no client has the ghost yet, the puppet sits in the frame it is built. Otherwise it first stands at the seat
   until every client that has the grid has the puppet too, at most `ghostCharacter.pilotAttachMs`. The step for each
   seat is decided in `GhostSeatPlan.cs`, which `Test/GhostGrids` checks without the game.
 - The puppet closes when the character leaves the seat, when the ghost's grid closes (a rebuild, a start built again
-  from the shadow, the ghost leaving view), when the seat's block is removed from the ghost, and while the
+  from the shadow, the ghost leaving view), when the seat's block is removed from the ghost or no longer works, and while the
   character's own entity is on this node. A cockpit that closed with its pilot would eject it into the world.
 - `GhostCharacters.ClearSeats(grids)` closes the puppets of a unit's ghost grids at once. A start in place calls it
   before the ghosts become the simulated grids, so the real pilots can take their seats in the same frame.

@@ -209,11 +209,17 @@ internal static partial class GhostCharacters
         }
     }
 
-    /// <summary>The seat's block on this node while it is part of a ghost grid. A unit's ghost keeps the source's
+    /// <summary>The seat's block on this node while it works and is part of a ghost grid. One shot below its working
+    /// state holds nobody, on any node. A unit's ghost keeps the source's
     /// entity ids, so the block is found by its id.</summary>
     private static MyCockpit SeatOf(Seat seat) =>
         MyEntities.GetEntityById(seat.Block)
-            is MyCockpit { MarkedForClose: false, CubeGrid.MarkedForClose: false } cockpit
+            is MyCockpit
+            {
+                MarkedForClose: false,
+                IsFunctional: true,
+                CubeGrid.MarkedForClose: false
+            } cockpit
         && GhostGrids.IsGhost(cockpit.CubeGrid)
             ? cockpit
             : null;
@@ -397,14 +403,19 @@ internal static partial class GhostCharacters
 
     /// <summary>Game thread (<c>MyCockpit.OnUnregisteredFromGridSystems</c> prefix): a seat's block is being removed
     /// from its grid. The game would eject the puppet and kill it with 1000 Destruction, which the damage relay would
-    /// pass on to the body. The body's own node does that when its own block goes.</summary>
-    internal static void ClearSeat(MyCockpit cockpit)
+    /// pass on to the body. The body's own node does that when its own block goes. Also instead of
+    /// <c>MyCockpit.RemovePilot</c> for a puppet. True when the seat had one.</summary>
+    internal static bool ClearSeat(MyCockpit cockpit)
     {
-        if (!AnyPilot || cockpit.Pilot is not { } sitting || !IsPilot(sitting))
-            return;
+        if (!AnyPilot || cockpit.m_pilot is not { } sitting || !IsPilot(sitting))
+            return false;
         foreach (SeatPilot pilot in Pilots.Values)
             if (pilot.Puppet?.Entity == sitting)
+            {
                 ClosePuppet(pilot);
+                return true;
+            }
+        return false;
     }
 
     /// <summary>Game thread: the puppet closes, which empties its seat by the cockpit's own handler

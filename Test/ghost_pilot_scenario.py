@@ -315,8 +315,8 @@ def taken_seat(rig: Rig, block: int, other: int, ghost: bool) -> None:
     seat = rig.row(N1, block)
     if ghost:
         rig.check(
-            "B uses the empty seat of a ghost and doesn't get in, the seat stays free",
-            aimed and state != "sitting" and not seat.get("pilot"),
+            "B uses the empty seat of a ghost: the seat stays free on its own node, whatever B's node does",
+            aimed and not seat.get("pilot"),
             {"b": state, "uses": answers, "node-1": seat},
         )
     else:
@@ -398,7 +398,9 @@ def dies(rig: Rig, block: int, ghost: bool) -> None:
 
 
 def shot(rig: Rig, block: int, viewer: str) -> None:
-    """Guns of B's node fire at the pilot's chest in the open cockpit, then at the seat's block below it."""
+    """Guns of B's node fire at the pilot's chest in the open cockpit, then at the seat's block below it until the
+    block no longer works. Then the game puts the pilot out of the seat, alive, wherever the gun stands.
+    """
     bench = rig.bench
     rig.sit(block)
     rig.seen_seated(block, time.monotonic())
@@ -406,39 +408,56 @@ def shot(rig: Rig, block: int, viewer: str) -> None:
     node(bench, N2, "/ghost-characters?reset=true")
     owner = _character_rows(bench)[B].get("Identity") or 0
     before = rig.row(N1, block)
-    result = {"healthBefore": before["health"], "integrityBefore": before["integrity"]}
-    for target, dy, dz in (("chest", 0.4, 20), ("seat", -0.8, 26)):
-        gun = node(
+    guns = {
+        target: node(
             bench,
             viewer,
             f"/ghost-hit-test-gun?x={x}&y={y + dy}&z={z + dz}&kind=fixed&owner={owner}",
             "POST",
         )["grid"]
+        for target, dy, dz in (("chest", 0.4, 20), ("seat", -0.8, 26))
+    }
+    time.sleep(1.5)
+    bursts = []
+    for target in ("chest", *["seat"] * 8):
+        fire = f"/ghost-hit-test-fire?grid={guns[target]}"
+        node(bench, viewer, f"{fire}&on=true", "POST")
+        time.sleep(0.4)
+        node(bench, viewer, f"{fire}&on=false", "POST")
         time.sleep(1.5)
-        node(bench, viewer, f"/ghost-hit-test-fire?grid={gun}&on=true", "POST")
-        time.sleep(0.6)
-        node(bench, viewer, f"/ghost-hit-test-fire?grid={gun}&on=false", "POST")
-        time.sleep(1)
         after = rig.row(N1, block)
-        result[target] = {
-            "health": after.get("health"),
-            "integrity": after.get("integrity"),
-            "pilotStays": after.get("pilot") == before["pilot"],
-        }
-    calls = node(bench, N2, "/ghost-characters")
-    result["puppetDamageCalls"] = calls["damage"]
+        bursts.append(
+            {
+                "at": target,
+                "integrity": round(after.get("integrity") or 0),
+                "functional": bool(after.get("functional")),
+                "seated": after.get("pilot") == before["pilot"],
+            }
+        )
+        if not bursts[-1]["functional"]:
+            break
+    row = _character_rows(bench)[A]
+    result = {
+        "integrityBefore": round(before["integrity"]),
+        "bursts": bursts,
+        "aliveSameBody": row["Character"] == before["pilot"] and not row.get("Dead"),
+        "health": (rig.api_a.get_character() or {}).get("health"),
+        "puppetDamageCalls": node(bench, N2, "/ghost-characters")["damage"],
+        "node-2": [s["pilot"] for s in rig.seats(N2).get("seats") or [] if s["puppet"]],
+        "onFoot": len(rig.on_foot()),
+    }
     rig.timings[f"{rig.arm}-shot"] = result
     print(f"  {rig.arm} shot at the pilot: {json.dumps(result)}", flush=True)
     bench.record(f"{rig.arm}-shot", result)
     rig.check(
-        "guns at the pilot and its seat: the seat's block is hit, the pilot takes nothing and stays",
-        (result["seat"]["integrity"] or 0) < before["integrity"]
-        and all(
-            result[target]["pilotStays"]
-            and result[target]["health"] == before["health"]
-            for target in ("chest", "seat")
-        )
-        and calls["damage"] == 0,
+        "guns at the pilot and its seat: the pilot sits exactly as long as the seat works, and lives",
+        bursts[-1]["at"] == "seat"
+        and not bursts[-1]["functional"]
+        and all(b["seated"] == b["functional"] for b in bursts)
+        and result["aliveSameBody"]
+        and result["puppetDamageCalls"] == 0
+        and not result["node-2"]
+        and result["onFoot"] == 1,
         result,
     )
 

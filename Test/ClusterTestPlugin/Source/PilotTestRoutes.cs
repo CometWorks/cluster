@@ -282,6 +282,7 @@ internal static class PilotTestRoutes
                         controller = seat.ControllerInfo?.ControllingIdentityId ?? 0,
                         health = seat.Pilot?.StatComp?.HealthRatio ?? 0,
                         integrity = seat.SlimBlock.Integrity,
+                        functional = seat.IsFunctional,
                     };
                 })
                 .ToArray(),
