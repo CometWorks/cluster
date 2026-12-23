@@ -24,12 +24,12 @@ public static class MyEntitySeams
         /// <summary>
         /// Cumulative Stopwatch ticks this entity's Update*/Simulate calls have held (game thread and
         /// parallel workers alike; written with Interlocked.Add from the update orchestrator). The
-        /// cluster plugin reads deltas per partition as the balancer's CPU-cost proxy. Monotonic for
+        /// cluster plugin reads deltas per grid as the units' CPU cost (NodeLoad). Monotonic for
         /// the entity's lifetime; never reset.
         ///
         /// The writer was MyParallelEntityUpdateOrchestrator (batch E1-handover-engine): its dispatch
         /// loops charge each entity with chained timestamps. Until that writer is ported the value is 0
-        /// and PartitionManager.SampleSimLoad sees only the physics share.
+        /// and NodeLoad.SampleSimLoad sees only the physics share.
         /// Writers must use <see cref="AddSimCostTicks"/>: a ConditionalWeakTable cell cannot be passed
         /// by ref, so <c>Interlocked.Add(ref entity.SimCostTicks, ...)</c> has no equivalent here.
         /// </summary>

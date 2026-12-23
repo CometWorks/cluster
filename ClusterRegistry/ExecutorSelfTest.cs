@@ -54,9 +54,10 @@ internal static partial class SelfTest
                     ],
                 };
                 registry.PollExecutor(request);
-                registry.ClaimPartition(1, node.Node, node.Epoch, 0); // a commit point of its own
+                registry.Flush();
                 long before = registry.StoreCommits;
-                ReportCharacterHome(registry, 1, 1, 1, 1, node.Node); // Unrelated coalesced mutation.
+                // Unrelated coalesced mutation.
+                registry.PutNodeSlot("slot-3", "host-3", NodeRole.Regular, NodeDesiredState.Wanted);
                 registry.PollExecutor(request with { Sequence = 3 });
                 if (GatewayRegistry.PersistInterval > TimeSpan.Zero)
                     Assert(registry.StoreCommits == before);
@@ -285,7 +286,6 @@ internal static partial class SelfTest
                     registry.Heartbeat(
                         node.Node,
                         node.Epoch,
-                        [],
                         serving: true,
                         deploymentRevision: deployment.Revision,
                         configurationVerified: true
@@ -308,7 +308,6 @@ internal static partial class SelfTest
                     registry.Heartbeat(
                         node.Node,
                         node.Epoch,
-                        [],
                         serving: true,
                         deploymentRevision: deployment.Revision,
                         configurationVerified: true
@@ -359,9 +358,9 @@ internal static partial class SelfTest
         }
     }
 
-    // #1195: a managed spec designates hot spare slots. They register holding nothing, a spare replaces a dead
-    // node and recovers its partitions, the dead node's slot comes back as the spare (the slot pool is fixed),
-    // node control reports the split, and every new generation starts from the approved designation again.
+    // #1195: a managed spec designates hot spare slots. They register holding nothing, node control reports the
+    // split, the designation survives a registry restart, and every new generation starts from the approved
+    // designation again. (A spare replacing a dead node to recover its partitions went with the partitions, SE-2946.)
     private static void TestManagedHotSpares()
     {
         string root = Path.Combine(Path.GetTempPath(), "cluster-managed-spares-" + Guid.NewGuid());
@@ -436,7 +435,6 @@ internal static partial class SelfTest
                     registry.Heartbeat(
                         node.Node,
                         node.Epoch,
-                        [],
                         serving: true,
                         deploymentRevision: deployment.Revision,
                         configurationVerified: true
@@ -457,125 +455,6 @@ internal static partial class SelfTest
                             == Admin.OperatorNodeState.Spare
                 );
                 Assert(registry.ClaimRecoveries(s1.Node, s1.Epoch, []).Length == 0);
-                foreach (ulong partition in new ulong[] { 1, 2 })
-                {
-                    PartitionOwnership owned = registry.ClaimPartition(
-                        partition,
-                        r1.Node,
-                        r1.Epoch,
-                        0
-                    );
-                    registry.RegisterSave(
-                        new SaveId(partition, owned.Generation, 1),
-                        r1.Node,
-                        r1.Epoch,
-                        SaveKind.Periodic,
-                        1,
-                        "c" + partition,
-                        1,
-                        "r1/" + partition,
-                        entities: 3
-                    );
-                }
-                // r1 dies; the others keep heartbeating.
-                now += TimeSpan.FromSeconds(6);
-                foreach (var node in new[] { r2, s1, wa })
-                    registry.Heartbeat(
-                        node.Node,
-                        node.Epoch,
-                        [],
-                        serving: true,
-                        deploymentRevision: deployment.Revision,
-                        configurationVerified: true
-                    );
-                now += TimeSpan.FromSeconds(5);
-                Assert(registry.ExpireLeases() == 2);
-                NodeRegistration promoted = registry.Nodes().Single(x => x.Node == "s1");
-                Assert(!promoted.Spare && promoted.Activated == now);
-                Assert(registry.ClaimRecoveries(r2.Node, r2.Epoch, []).Length == 0);
-                Assert(
-                    registry
-                        .ClaimRecoveries(s1.Node, s1.Epoch, [])
-                        .Select(x => x.Ownership.Partition)
-                        .Order()
-                        .SequenceEqual([1UL, 2UL])
-                );
-                // The dead slot is the spare now: its next incarnation registers holding nothing.
-                NodeRegistration reborn = Register(
-                    registry,
-                    "r1",
-                    "127.0.0.1:28417",
-                    Guid.NewGuid()
-                );
-                Assert(reborn.Spare && reborn.Activated == null && reborn.Epoch == r1.Epoch + 1);
-                Assert(registry.ClaimRecoveries(reborn.Node, reborn.Epoch, []).Length == 0);
-                host = registry
-                    .NodeControlView(null, null, "host-1", 1)
-                    .Hosts.Single(x => x.Host == "host-1");
-                Assert(host.Serving.Target == 2 && host.Spares.Target == 1);
-                // A crashed slot that Host relaunches before its lease ran out: the new process registers while the old
-                // incarnation still owns its partitions. The spare (r1 now) takes them over and r2 comes back as the spare.
-                foreach (ulong partition in new ulong[] { 5, 6 })
-                {
-                    PartitionOwnership owned = registry.ClaimPartition(
-                        partition,
-                        r2.Node,
-                        r2.Epoch,
-                        0
-                    );
-                    registry.RegisterSave(
-                        new SaveId(partition, owned.Generation, 1),
-                        r2.Node,
-                        r2.Epoch,
-                        SaveKind.Periodic,
-                        1,
-                        "c" + partition,
-                        1,
-                        "r2/" + partition,
-                        entities: 3
-                    );
-                }
-                NodeRegistration restarted = Register(
-                    registry,
-                    "r2",
-                    "127.0.0.1:28418",
-                    Guid.NewGuid()
-                );
-                Assert(
-                    restarted.Spare
-                        && restarted.Epoch == r2.Epoch + 1
-                        && !registry.Nodes().Single(x => x.Node == "r1").Spare
-                );
-                // #1206: a survivor's claim poll lands before the next lease-expiry pass. Its reservation prune must not
-                // read the dead incarnation's rows as recovered and drop them: on sirius the survivor took one of two.
-                Assert(registry.ClaimRecoveries(s1.Node, s1.Epoch, []).Length == 0);
-                registry.ExpireLeases();
-                Assert(registry.ClaimRecoveries(s1.Node, s1.Epoch, []).Length == 0);
-                Assert(
-                    registry
-                        .ClaimRecoveries(reborn.Node, reborn.Epoch, [])
-                        .Select(x => x.Ownership.Partition)
-                        .Order()
-                        .SequenceEqual([5UL, 6UL])
-                );
-                host = registry
-                    .NodeControlView(null, null, "host-1", 1)
-                    .Hosts.Single(x => x.Host == "host-1");
-                Assert(host.Serving.Target == 2 && host.Spares.Target == 1);
-                foreach (ulong partition in new ulong[] { 5, 6 })
-                    registry.ReleasePartition(
-                        partition,
-                        reborn.Node,
-                        reborn.Epoch,
-                        registry.GetPartitionOwner(partition).Generation
-                    );
-                foreach (ulong partition in new ulong[] { 1, 2 })
-                    registry.ReleasePartition(
-                        partition,
-                        s1.Node,
-                        s1.Epoch,
-                        registry.GetPartitionOwner(partition).Generation
-                    );
                 registry.Flush();
             }
             using (
@@ -588,9 +467,9 @@ internal static partial class SelfTest
                 )
             )
                 Assert(
-                    replay.Nodes().Single(x => x.Node == "r2").Spare
+                    !replay.Nodes().Single(x => x.Node == "r2").Spare
                         && !replay.Nodes().Single(x => x.Node == "r1").Spare
-                        && !replay.Nodes().Single(x => x.Node == "s1").Spare
+                        && replay.Nodes().Single(x => x.Node == "s1").Spare
                 );
             // A new generation after a clean Down starts from the approved designation again.
             using (
@@ -607,7 +486,6 @@ internal static partial class SelfTest
                     registry.Heartbeat(
                         node.Node,
                         node.Epoch,
-                        [],
                         serving: true,
                         deploymentRevision: deployment.Revision,
                         configurationVerified: true
@@ -739,7 +617,6 @@ internal static partial class SelfTest
                     registry.Heartbeat(
                         node.Node,
                         node.Epoch,
-                        [],
                         serving: true,
                         deploymentRevision: deployment.Revision,
                         configurationVerified: true
@@ -764,28 +641,6 @@ internal static partial class SelfTest
                 }
                 return null;
             }
-            void Own(ulong partition, string node)
-            {
-                NodeRegistration owner = Live(node);
-                PartitionOwnership owned = registry!.ClaimPartition(
-                    partition,
-                    node,
-                    owner.Epoch,
-                    registry.Partitions().FirstOrDefault(x => x.Partition == partition)?.Generation
-                        ?? 0
-                );
-                registry.RegisterSave(
-                    new SaveId(partition, owned.Generation, 1),
-                    node,
-                    owner.Epoch,
-                    SaveKind.Periodic,
-                    1,
-                    "c" + partition,
-                    1,
-                    node + "/" + partition,
-                    entities: 3
-                );
-            }
             (int Serving, int Spares) Counts() =>
                 (
                     registry!
@@ -799,30 +654,13 @@ internal static partial class SelfTest
                             x.Role == NodeRole.Regular && x.State == NodeState.Active && x.Spare
                         )
                 );
-            // The drain of a recycled node as ScaleInPass and the node carry it out: its partitions move to the receiver,
-            // it is closed and reports Empty; Host kills it, reports Gone, and the respawned slot registers.
+            // The drain of a recycled node as ScaleInPass and the node carry it out: it is closed and reports Empty;
+            // Host kills it, reports Gone, and the respawned slot registers.
             void Drain(string node, string receiver, bool closed = false)
             {
-                NodeRegistration from = Live(node),
-                    to = Live(receiver);
-                foreach (
-                    ulong partition in registry!
-                        .Partitions()
-                        .Where(x => x.Node == node)
-                        .Select(x => x.Partition)
-                        .ToArray()
-                )
-                {
-                    registry.ReleasePartition(
-                        partition,
-                        node,
-                        from.Epoch,
-                        registry.GetPartitionOwner(partition).Generation
-                    );
-                    Own(partition, receiver);
-                }
+                NodeRegistration from = Live(node);
                 if (!closed)
-                    registry.CloseNode(node, from.Epoch, TimeSpan.FromSeconds(60));
+                    registry!.CloseNode(node, from.Epoch, TimeSpan.FromSeconds(60));
                 registry.MarkEmpty(node, from.Epoch);
                 Check(
                     registry.AdminNodePlan().Single(x => x.SlotKey == node).IncumbentAction
@@ -868,17 +706,6 @@ internal static partial class SelfTest
 
             Beat();
             Check(registry.Lifecycle().Phase == ClusterPhase.Serving, "the cluster serves");
-            foreach (
-                (ulong partition, string node) in new[]
-                {
-                    (1UL, "r1"),
-                    (2UL, "r1"),
-                    (3UL, "r2"),
-                    (4UL, "r3"),
-                    (5UL, "r4"),
-                }
-            )
-                Own(partition, node);
             registry.SetHandoverConfig(
                 new Dictionary<string, string?> { [GatewayRegistry.RotationLifetimeKey] = "0" }
             );
@@ -993,38 +820,335 @@ internal static partial class SelfTest
                     .All(x => x.Second.At - x.First.At >= TimeSpan.FromSeconds(100)),
                 "at most one recycle per lifetime / 4"
             );
-            Check(registry.Partitions().Count(x => x.Node != null) == 5, "no partition is lost");
-
-            // SE-2248: the oldest node holds a player on a HandoverBlocked partition. Its drain could not move it and the
-            // drain timeout would close the node under the player, so the next oldest goes first; once the block clears,
-            // the passed-over node is recycled next. Red before SE-2248: the oldest was recycled and closed regardless.
-            string due = registry
-                .AdminNodes()
-                .Where(x => x.RotationDue != null)
-                .MinBy(x => x.RotationDue)!
-                .Node;
-            Own(9, due);
-            registry.RouteClient(76561198000000009, 9);
-            for (int abort = 0; abort < GatewayRegistry.HandoverValidationAborts; abort++)
-                registry.RecordValidationAbort(9, "ede83ada4f400c72", "residuals=1");
-            string? passed = Tick(300);
-            Check(
-                passed != null && passed != due,
-                $"a node with a player on a blocked partition is passed over: {due} blocked, {passed} recycled"
-            );
-            Drain(passed!, spare);
-            spare = passed!;
-            Check(
-                Live(due).State == NodeState.Active
-                    && registry.Partitions().Single(x => x.Partition == 9).Node == due,
-                "the passed-over node keeps serving the player's partition"
-            );
-            registry.ClearHandoverBlock(9);
-            Check(Tick(300) == due, "once the block clears, the passed-over node is recycled next");
             registry.Flush();
         }
         finally
         {
+            registry?.Dispose();
+            Directory.Delete(root, true);
+        }
+    }
+
+    /// <summary>
+    /// SE-2931: two regions, eu (host-1, home) and us (region host host-us). Rotation never drains a node into a spare
+    /// of the other region; without a ready spare of its own region it waits.
+    /// <list type="bullet">
+    /// <item>Hosts file style: each region has a spare and eu's is not ready; the due eu node waits, then takes eu's
+    /// spare once it is ready. Red before SE-2931: the us spare was taken.</item>
+    /// <item>Quasar: every node registers the same machine name (two Quasar hosts on one machine, no
+    /// CLUSTER_NODE_HOST), no region link hosts, and the regions come only from the Gateway's hostRegions lookup. us has
+    /// no spare and its node is due first: it waits instead of draining into eu's spare. Red before the second SE-2931
+    /// fix: the node host was the machine name, so all nodes were one host and the us node drained into eu's spare
+    /// (two-region rehearsal 2026-12-20, 0.3.101).</item>
+    /// </list>
+    /// </summary>
+    private static void TestManagedRotationRegion()
+    {
+        RotationRegionCase(quasar: false);
+        RotationRegionCase(quasar: true);
+    }
+
+    private static void RotationRegionCase(bool quasar)
+    {
+        void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException(
+                    $"managed-rotation-region ({(quasar ? "quasar" : "hosts")}): {what}"
+                );
+        }
+        string root = Path.Combine(
+            Path.GetTempPath(),
+            "cluster-managed-rotation-region-" + Guid.NewGuid()
+        );
+        DateTimeOffset now = DateTimeOffset.UnixEpoch;
+        // Registration order is serving age: the Quasar case registers us first, so its node is due first.
+        (string Node, string Host, bool Spare)[] slots = quasar
+            ?
+            [
+                ("u1", "host-us", false),
+                ("u2", "host-us", false),
+                ("r1", "host-1", false),
+                ("r2", "host-1", false),
+                ("s1", "host-1", true),
+            ]
+            :
+            [
+                ("r1", "host-1", false),
+                ("r2", "host-1", false),
+                ("s1", "host-1", true),
+                ("u1", "host-us", false),
+                ("su", "host-us", true),
+            ];
+        string Endpoint(string node) =>
+            "127.0.0.1:" + (28440 + Array.FindIndex(slots, x => x.Node == node));
+        var deployment = new ManagedDeployment(
+            "deployment-1",
+            Guid.NewGuid(),
+            [
+                .. slots.Select(x => new ManagedSlot(
+                    x.Node,
+                    x.Host,
+                    x.Node,
+                    Endpoint(x.Node),
+                    NodeRole.Regular,
+                    Spare: x.Spare
+                )),
+                new("wa", "host-1", "wa", "127.0.0.1:28449", NodeRole.WA),
+            ]
+        );
+        GatewayRegistry? registry = null;
+        try
+        {
+            registry = new GatewayRegistry(
+                root,
+                Admission,
+                () => now,
+                TimeSpan.FromSeconds(10),
+                managedDeployment: deployment
+            );
+            if (quasar)
+            {
+                GatewayRegistry regions = registry;
+                // As DirectGateway.RegionOfNode: the region relays' hostRegions, else the main relay's region.
+                regions.NodeRegion = node => regions.HostOf(node) == "host-us" ? "us" : "eu";
+            }
+            else
+                registry.RegionLinkHosts = new Dictionary<string, double>(
+                    StringComparer.OrdinalIgnoreCase
+                )
+                {
+                    ["host-us"] = 240,
+                };
+            var requests = new[] { "host-1", "host-us" }
+                .Select(host => new Admin.ExecutorPollRequest(
+                    host,
+                    "executor-" + host,
+                    Guid.NewGuid(),
+                    null,
+                    1,
+                    []
+                )
+                {
+                    DeploymentRevision = deployment.Revision,
+                })
+                .ToArray();
+            for (int i = 0; i < requests.Length; i++)
+                requests[i] = requests[i] with { Lease = registry.PollExecutor(requests[i]).Lease };
+            foreach ((string node, _, _) in slots)
+            {
+                registry.RegisterNode(
+                    Join(node, Endpoint(node), Guid.NewGuid()) with
+                    {
+                        Host = quasar ? "ai" : null,
+                    }
+                );
+                now = now.AddSeconds(1);
+            }
+            registry.RegisterNode(
+                Join("wa", "127.0.0.1:28449", Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                    Host = quasar ? "ai" : null,
+                }
+            );
+            bool s1Ready = true;
+            string? Tick(int seconds)
+            {
+                for (int second = 0; second < seconds; second++)
+                {
+                    now = now.AddSeconds(1);
+                    foreach (
+                        NodeRegistration node in registry!
+                            .Nodes()
+                            .Where(x => x.State is NodeState.Active or NodeState.Closed)
+                    )
+                        registry.Heartbeat(
+                            node.Node,
+                            node.Epoch,
+                            serving: node.Node != "s1" || s1Ready,
+                            deploymentRevision: deployment.Revision,
+                            configurationVerified: true
+                        );
+                    if (second % 5 == 0)
+                        for (int i = 0; i < requests.Length; i++)
+                        {
+                            requests[i] = requests[i] with
+                            {
+                                Sequence = requests[i].Sequence + 1,
+                                Reports = [],
+                            };
+                            registry.PollExecutor(requests[i]);
+                        }
+                    bool idle = registry.RetiringNodes().Length == 0;
+                    registry.NodeControlPass();
+                    if (idle && registry.RetiringNodes() is [string started])
+                        return started;
+                }
+                return null;
+            }
+            Tick(1);
+            Check(
+                registry.Lifecycle().Phase == ClusterPhase.Serving,
+                "the cluster serves: " + registry.Lifecycle().Phase
+            );
+            if (quasar)
+                Check(
+                    registry.HostOf("u1") == "host-us" && registry.HostOf("r1") == "host-1",
+                    $"a node's host is its slot's host, not its machine name: u1 {registry.HostOf("u1")}, r1 {registry.HostOf("r1")}"
+                );
+            else
+            {
+                // eu's spare stops reporting itself serving (as a spare still loading its world does).
+                s1Ready = false;
+                Tick(1);
+            }
+            registry.SetHandoverConfig(
+                new Dictionary<string, string?> { [GatewayRegistry.RotationLifetimeKey] = "300" }
+            );
+            string? recycled = Tick(400);
+            Check(
+                recycled == null && registry.Nodes().Single(x => x.Node == "s1").Spare,
+                $"no recycle onto the other region's spare: {recycled} recycled, spare s1 "
+                    + (registry.Nodes().Single(x => x.Node == "s1").Spare ? "kept" : "taken")
+            );
+            if (!quasar)
+            {
+                s1Ready = true;
+                recycled = Tick(10);
+                Check(
+                    recycled is "r1" or "r2"
+                        && registry.PreferredDrainReceiver(recycled) == "s1"
+                        && registry.Nodes().Single(x => x.Node == "su").Spare,
+                    $"once eu's spare is ready, it takes the eu node's place: {recycled} recycled"
+                );
+            }
+            registry.Flush();
+        }
+        finally
+        {
+            registry?.Dispose();
+            Directory.Delete(root, true);
+        }
+    }
+
+    /// <summary>
+    /// SE-2934: the region link-loss hold under Quasar. Every node registers the same machine name (two Quasar hosts on
+    /// one machine, no CLUSTER_NODE_HOST); the region host id host-us comes only from the slots and the region relay.
+    /// A cut of host-us holds its nodes' leases inside the window and the Gateway holds their clients, while the eu
+    /// nodes keep heartbeating. Red before SE-2934: the window was looked up by the registered machine name, so none
+    /// opened, the us nodes were declared Dead and their partitions recovered on eu (two-region rehearsal 2026-12-20).
+    /// </summary>
+    private static void TestManagedRegionLinkLoss()
+    {
+        static void Check(bool value, string what)
+        {
+            if (!value)
+                throw new InvalidOperationException("managed-region-link-loss: " + what);
+        }
+        string root = Path.Combine(
+            Path.GetTempPath(),
+            "cluster-managed-region-link-loss-" + Guid.NewGuid()
+        );
+        DateTimeOffset now = DateTimeOffset.UnixEpoch;
+        (string Node, string Host)[] slots =
+        [
+            ("r1", "host-1"),
+            ("r2", "host-1"),
+            ("u1", "host-us"),
+            ("u2", "host-us"),
+        ];
+        string Endpoint(string node) =>
+            "127.0.0.1:" + (28460 + Array.FindIndex(slots, x => x.Node == node));
+        var deployment = new ManagedDeployment(
+            "deployment-1",
+            Guid.NewGuid(),
+            [
+                .. slots.Select(x => new ManagedSlot(
+                    x.Node,
+                    x.Host,
+                    x.Node,
+                    Endpoint(x.Node),
+                    NodeRole.Regular
+                )),
+                new("wa", "host-1", "wa", "127.0.0.1:28469", NodeRole.WA),
+            ]
+        );
+        TextWriter console = Console.Out;
+        Console.SetOut(TextWriter.Null);
+        GatewayRegistry? registry = null;
+        try
+        {
+            registry = new GatewayRegistry(
+                root,
+                Admission,
+                () => now,
+                TimeSpan.FromSeconds(10),
+                managedDeployment: deployment
+            );
+            // As the us region relay's id: the Quasar host id, never the machine name its nodes register.
+            registry.RegionLinkHosts = new Dictionary<string, double>(
+                StringComparer.OrdinalIgnoreCase
+            )
+            {
+                ["host-us"] = 240,
+            };
+            foreach ((string node, _) in slots)
+                registry.RegisterNode(
+                    Join(node, Endpoint(node), Guid.NewGuid()) with
+                    {
+                        Host = "ai",
+                    }
+                );
+            registry.RegisterNode(
+                Join("wa", "127.0.0.1:28469", Guid.NewGuid()) with
+                {
+                    Role = NodeRole.WA,
+                    Host = "ai",
+                }
+            );
+            // The us link is cut: only the eu nodes heartbeat, for well past the lease TTL.
+            for (int second = 0; second < 60; second++)
+            {
+                now = now.AddSeconds(1);
+                foreach (
+                    NodeRegistration node in registry
+                        .Nodes()
+                        .Where(x =>
+                            x.Node is not ("u1" or "u2")
+                            && x.State is NodeState.Active or NodeState.Closed
+                        )
+                )
+                    registry.Heartbeat(node.Node, node.Epoch);
+                registry.ExpireLeases();
+            }
+            Check(
+                Active(registry, "u1") && Active(registry, "u2"),
+                "the us nodes keep their leases inside host-us's window: "
+                    + string.Join(", ", registry.Nodes().Select(x => $"{x.Node} {x.State}"))
+            );
+            RegionLinkState link = registry.LinkLossStatus().Single();
+            Check(link is { Host: "host-us", State: "held" }, "host-us's window holds: " + link);
+            Check(
+                registry.LapsedHeldNodes().Order().SequenceEqual(["u1", "u2"]),
+                "exactly the us nodes are held: " + string.Join(", ", registry.LapsedHeldNodes())
+            );
+            Check(
+                registry.LinkLossHoldAt(Endpoint("u1")) == TimeSpan.FromSeconds(240)
+                    && registry.LinkLossHoldAt(Endpoint("r1")) == null,
+                "the Gateway holds the clients of a us node, not of an eu node"
+            );
+            NodeRegistration u1 = registry.Nodes().Single(x => x.Node == "u1");
+            Check(
+                registry.RegionHostOf(u1) == "host-us"
+                    && registry.RegionHostHoldSecondsFor(registry.RegionHostOf(u1)) == 240,
+                "a us node's heartbeat answer carries its region host's window"
+            );
+            registry.Flush();
+        }
+        finally
+        {
+            Console.SetOut(console);
             registry?.Dispose();
             Directory.Delete(root, true);
         }
@@ -1131,7 +1255,6 @@ internal static partial class SelfTest
                 registry.Heartbeat(
                     wa.Node,
                     wa.Epoch,
-                    [],
                     serving: true,
                     deploymentRevision: deployment.Revision,
                     configurationVerified: true
@@ -1282,11 +1405,8 @@ internal static partial class SelfTest
     }
 
     // #1210: a new generation whose inventory drops slots (2 hot spares -> 0). Their rows are gone holders: the release
-    // pass drops a row once nothing names it, a proxy serves a dropped slot's files until then, and every row of a slot
-    // still in the inventory stays. Red: without the managed rule nothing is gone, the dropped rows stay Empty forever.
-    // An archived save that names a dropped slot does not keep its row (the live 2 -> 0 check: the archive is never
-    // rewritten, so it would forever): the row goes as in store mode, its host frozen in the alias map, and a live node
-    // of that host serves the archived copy when it comes back. Red: asking the archive keeps the row.
+    // pass drops a row once nothing names it, its host frozen in the alias map, and every row of a slot still in the
+    // inventory stays. Red: without the managed rule nothing is gone, the dropped rows stay Empty forever.
     private static void TestManagedRemovedSlots()
     {
         static void Check(bool value, string what)
@@ -1332,7 +1452,6 @@ internal static partial class SelfTest
             registry.Heartbeat(
                 node.Node,
                 node.Epoch,
-                [],
                 serving: true,
                 deploymentRevision: managed.Revision,
                 configurationVerified: true
@@ -1340,9 +1459,8 @@ internal static partial class SelfTest
             return node;
         }
 
-        // The first generation: r1 saves partition 1 and spare s2 holds the only other copy; a retired partition's save,
-        // with a copy on s2 too, is archived; then a clean Down.
-        (SaveId Save, SaveId Archived, ulong Output) FirstGeneration(string root)
+        // The first generation serves, then a clean Down.
+        void FirstGeneration(string root)
         {
             using var registry = new GatewayRegistry(
                 root,
@@ -1354,88 +1472,7 @@ internal static partial class SelfTest
                 .. deployment.Slots.Select(slot => Start(registry, deployment, slot)),
             ];
             Check(registry.AdmissionOpen, "the first generation serves");
-            NodeRegistration r1 = nodes[0],
-                s2 = nodes[3],
-                authority = nodes[4];
-            PartitionOwnership owned = registry.ClaimPartition(1, r1.Node, r1.Epoch, 0);
-            var save = new SaveId(1, owned.Generation, 1);
-            registry.RegisterSave(
-                save,
-                r1.Node,
-                r1.Epoch,
-                SaveKind.Periodic,
-                1,
-                "c1",
-                1,
-                "r1/1",
-                r1.ControlEndpoint!,
-                entities: 3
-            );
-            registry.RegisterHolder(save, s2.Node, s2.Epoch, 1, "c1", "s2/1", s2.ControlEndpoint!);
-            registry.ReleasePartition(
-                1,
-                r1.Node,
-                r1.Epoch,
-                registry.GetPartitionOwner(1).Generation
-            );
-            ulong parent = registry.AllocatePartitionIds(r1.Node, r1.Epoch, 1)[0];
-            registry.ClaimPartition(parent, r1.Node, r1.Epoch, null);
-            var archived = new SaveId(parent, registry.GetPartitionOwner(parent).Generation, 1);
-            registry.RegisterSave(
-                archived,
-                r1.Node,
-                r1.Epoch,
-                SaveKind.Final,
-                1,
-                "c2",
-                1,
-                "r1/2",
-                r1.ControlEndpoint!,
-                entities: 3
-            );
-            registry.RegisterHolder(
-                archived,
-                s2.Node,
-                s2.Epoch,
-                1,
-                "c2",
-                "s2/2",
-                s2.ControlEndpoint!
-            );
-            ulong[] outputs = registry.AllocatePartitionIds(r1.Node, r1.Epoch, 2);
-            registry.ApplyLineage(
-                "split-" + parent,
-                LineageKind.Split,
-                r1.Node,
-                r1.Epoch,
-                [new(parent, archived.Generation)],
-                outputs,
-                new() { [outputs[0]] = [1], [outputs[1]] = [2] },
-                5
-            );
-            foreach (ulong output in outputs)
-            {
-                long generation = registry.GetPartitionOwner(output).Generation;
-                registry.RegisterSave(
-                    new SaveId(output, generation, 1),
-                    r1.Node,
-                    r1.Epoch,
-                    SaveKind.Final,
-                    1,
-                    "c" + output,
-                    1,
-                    "r1/o" + output,
-                    r1.ControlEndpoint!
-                );
-                registry.ReleasePartition(output, r1.Node, r1.Epoch, generation);
-            }
-            registry.PlanRetention();
-            registry.PlanRetention();
-            Check(
-                registry.ArchivedPartitionCount == 1
-                    && registry.Saves().All(x => x.SaveId != archived),
-                "the retired partition's save is archived"
-            );
+            NodeRegistration authority = nodes[4];
             registry.BeginShutdown(false, TimeSpan.FromMinutes(1));
             registry.RegisterGlobalSave(
                 new(authority.AuthorityGeneration, 1),
@@ -1450,7 +1487,6 @@ internal static partial class SelfTest
             foreach (var node in registry.Nodes())
                 registry.MarkEmpty(node.Node, node.Epoch);
             registry.CompleteShutdown(false);
-            return (save, archived, outputs[0]);
         }
 
         bool rule = GatewayRegistry.ManagedRemovedSlotsGone;
@@ -1473,56 +1509,16 @@ internal static partial class SelfTest
             }
             GatewayRegistry.ManagedRemovedSlotsGone = rule;
 
-            (SaveId save, SaveId archived, ulong output) = FirstGeneration(root);
+            FirstGeneration(root);
             using (var registry = new GatewayRegistry(root, Admission, managedDeployment: smaller))
             {
-                // Before any node of the new generation registers: s1 goes, s2 stays for the copy only it and r1 hold.
                 Check(
-                    registry.ReleaseGoneRowsNow().SequenceEqual(["s1"]),
-                    "the pass releases the unnamed dropped slot"
+                    registry.ReleaseGoneRowsNow().SequenceEqual(["s1", "s2"]),
+                    "the pass releases the dropped slots"
                 );
                 Check(
-                    Rows(registry) == "r1,r2,s2,wa",
+                    Rows(registry) == "r1,r2,wa",
                     "the rows of slots still in the inventory stay: " + Rows(registry)
-                );
-                NodeRegistration[] nodes =
-                [
-                    .. smaller.Slots.Select(slot => Start(registry, smaller, slot)),
-                ];
-                Check(registry.AdmissionOpen, "the new generation serves");
-                Check(
-                    registry.ServedForTest(save).HolderProxies?.GetValueOrDefault("s2") is { } proxy
-                        && proxy.Node is "r1" or "r2",
-                    "a live node of s2's host serves its copy"
-                );
-                Check(
-                    registry.ReleaseGoneRowsNow().Length == 0 && Rows(registry) == "r1,r2,s2,wa",
-                    "s2 stays while its copy is needed"
-                );
-                // r2 takes a copy: r1 and r2 cover the save, s2's location is dropped and its row released.
-                NodeRegistration r2 = nodes[1];
-                registry.RegisterHolder(
-                    save,
-                    r2.Node,
-                    r2.Epoch,
-                    1,
-                    "c1",
-                    "r2/1",
-                    r2.ControlEndpoint!
-                );
-                GatewayRegistry.ManagedReleaseChecksArchive = true;
-                Check(
-                    registry.ReleaseGoneRowsNow().Length == 0 && Rows(registry) == "r1,r2,s2,wa",
-                    "RED expected: while the pass asks the archive, the archived copy keeps s2: "
-                        + Rows(registry)
-                );
-                GatewayRegistry.ManagedReleaseChecksArchive = false;
-                Check(
-                    registry.ReleaseGoneRowsNow().SequenceEqual(["s2"])
-                        && Rows(registry) == "r1,r2,wa"
-                        && registry.LastReleaseScannedIds == 0,
-                    "s2 goes once nothing in memory needs it, without an archive scan: "
-                        + Rows(registry)
                 );
                 Check(
                     registry.HostStoreAliases() is var aliases
@@ -1530,50 +1526,21 @@ internal static partial class SelfTest
                         && aliases.GetValueOrDefault("s2") == "host-1",
                     "the released rows leave their host in the alias map"
                 );
-                Check(
-                    registry.SaveReachable(save)
-                        && registry
-                            .Saves()
-                            .Single(x => x.SaveId == save)
-                            .LocationHolders.Values.Order()
-                            .SequenceEqual(["r1", "r2"]),
-                    "the save keeps its live copies"
-                );
-                // An output's only copy turns out corrupt: its cover falls back to the archived parent, and s2's copy of
-                // it is served through a live node of s2's host.
-                SaveId lost = registry.Saves().Single(x => x.SaveId.Partition == output).SaveId;
-                registry.ReportCorruption(lost, "r1", r2.Node, r2.Epoch);
-                Check(
-                    registry.ResolveCover(output).Any(x => x.Save.SaveId == archived)
-                        && registry.SaveReachable(archived),
-                    "the archived parent comes back as the cover"
-                );
-                Check(
-                    registry.ServedForTest(archived).HolderProxies?.GetValueOrDefault("s2")
-                        is { Node: "r1" or "r2" },
-                    "a live node of the released slot's host serves its archived copy"
-                );
-                GatewayRegistry.ServeReleasedHolders = false;
-                Check(
-                    registry.ServedForTest(archived).HolderProxies?.ContainsKey("s2") != true,
-                    "RED expected: without the released-holder rule the released slot's copy has no proxy"
-                );
-                GatewayRegistry.ServeReleasedHolders = true;
+                foreach (ManagedSlot slot in smaller.Slots)
+                    Start(registry, smaller, slot);
+                Check(registry.AdmissionOpen, "the new generation serves");
                 registry.Flush();
             }
             using (var replay = new GatewayRegistry(root, Admission, managedDeployment: smaller))
                 Check(Rows(replay) == "r1,r2,wa", "the release is persisted: " + Rows(replay));
             Console.WriteLine(
-                "managed-removed-slots: a generation without the 2 spare slots releases their rows (s1 at once, s2 once r2 "
-                    + "holds its copy, served through a live node until then; an archived copy on s2 does not keep it, and is served through "
-                    + "its host when it comes back); the inventory's rows stay; without the rule both stay"
+                "managed-removed-slots: a generation without the 2 spare slots releases their rows; the inventory's rows "
+                    + "stay; without the rule both stay"
             );
         }
         finally
         {
             GatewayRegistry.ManagedRemovedSlotsGone = rule;
-            GatewayRegistry.ManagedReleaseChecksArchive = false;
-            GatewayRegistry.ServeReleasedHolders = true;
             foreach (string directory in new[] { root, redRoot })
                 if (Directory.Exists(directory))
                     Directory.Delete(directory, true);
@@ -1601,7 +1568,6 @@ internal static partial class SelfTest
                 registry.Heartbeat(
                     node.Node,
                     node.Epoch,
-                    [],
                     serving: true,
                     deploymentRevision: deployment.Revision,
                     configurationVerified: true
@@ -1609,7 +1575,6 @@ internal static partial class SelfTest
                 registry.Heartbeat(
                     node.Node,
                     node.Epoch,
-                    [],
                     serving: true,
                     deploymentRevision: deployment.Revision,
                     configurationVerified: false,
@@ -1679,7 +1644,6 @@ internal static partial class SelfTest
                         registry.Heartbeat(
                             node.Node,
                             node.Epoch,
-                            [],
                             serving: true,
                             deploymentRevision: deployment.Revision,
                             configurationVerified: true
@@ -1690,8 +1654,6 @@ internal static partial class SelfTest
                                 is ClusterPhase.Serving
                                     or ClusterPhase.Degraded
                     );
-                    registry.ClaimPartition(42, regular.Node, regular.Epoch, 0);
-                    ReportCharacterHome(registry, 1, 2, 3, 42, regular.Node);
                     var read = new PluginRequest
                     {
                         Plugin = "example",
@@ -1772,7 +1734,6 @@ internal static partial class SelfTest
                         !registry.AdmissionOpen
                             && registry.Nodes().All(n => n.State == NodeState.Dead)
                     );
-                    Assert(registry.GetCharacterHome(1)?.Partition == 42);
                     Assert(registry.NodePlan().All(s => s.Desired == NodeDesiredState.Wanted));
                     var old = new PluginRequest
                     {
@@ -1787,7 +1748,6 @@ internal static partial class SelfTest
                     registry.Heartbeat(
                         regular.Node,
                         regular.Epoch,
-                        [],
                         serving: true,
                         deploymentRevision: deployment.Revision,
                         configurationVerified: true
@@ -1869,13 +1829,10 @@ internal static partial class SelfTest
                     registry.Heartbeat(
                         node.Node,
                         node.Epoch,
-                        [],
                         serving: true,
                         deploymentRevision: deployment.Revision,
                         configurationVerified: true
                     );
-                registry.ClaimPartition(42, regular.Node, regular.Epoch, 0);
-                ReportCharacterHome(registry, 1, 2, 3, 42, regular.Node);
                 registry.BeginShutdown(false, TimeSpan.FromMinutes(1));
                 registry.CompleteShutdown(true);
                 registry.Flush();
@@ -1931,7 +1888,6 @@ internal static partial class SelfTest
                 Assert(
                     !registry.AdmissionOpen && registry.Nodes().All(n => n.State == NodeState.Dead)
                 );
-                Assert(registry.GetCharacterHome(1)?.Partition == 42);
                 Assert(
                     registry
                         .NodePlan()
@@ -1944,7 +1900,6 @@ internal static partial class SelfTest
                 registry.Heartbeat(
                     regular.Node,
                     regular.Epoch,
-                    [],
                     serving: true,
                     deploymentRevision: "after",
                     configurationVerified: true
@@ -1978,7 +1933,6 @@ internal static partial class SelfTest
             )
             {
                 var node = Register(registry, "regular", "127.0.0.1:28417", Guid.NewGuid());
-                registry.ClaimPartition(42, node.Node, node.Epoch, 0);
                 registry.Flush();
             }
             Guid restoreId = Guid.NewGuid();

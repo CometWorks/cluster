@@ -24,9 +24,9 @@ namespace ClusterPlugin;
 /// Vanilla keeps them in <see cref="MySessionComponentContractSystem"/>, which is per node and filled
 /// from the world at load. A posted contract therefore stayed on the node it was posted on: a handover
 /// or a restart of that node dropped it, and with it the reward a player-made one had already taken from
-/// the poster. Like a store block's items (WorldAuthority.md §6.2), the offers are partition state, so
+/// the poster. Like a store block's items (WorldAuthority.md §6.2), the offers are unit state, so
 /// they are written into the block's builder as a mod storage entry (<see cref="Key"/>, through
-/// <see cref="BlockBuilderEntry"/>). Handover, partition saves, offline partitions and recovery all move
+/// <see cref="BlockBuilderEntry"/>). Flips, unit saves, offline units and recovery all move
 /// the builder, so they all carry the offers with no change to any of them.
 /// </para>
 /// <para>
@@ -86,6 +86,30 @@ internal static class ContractOffers
         var system = MySession.Static.GetComponent<MySessionComponentContractSystem>();
         if (state.Adopted || block.MarkedForClose || system == null)
             return;
+        // SE-2941: a ghost or shadow of another node's unit keeps the unit's entity ids, so it adopted the unit's offers
+        // here too, and a player could take one offer on two nodes. Only the node that simulates the block offers them;
+        // a copy adopts once it is simulated here (a flip keeps the entity), see Update.
+        if (UnitCopy(block))
+        {
+            // The node simulated the unit until a flip away: the cluster close of its grid kept the offers here, and
+            // the new owner offers them now. Without this the old owner's ghost offered them a second time.
+            int dropped = 0;
+            foreach (long id in LocalIds(system, block.EntityId))
+                if (system.m_inactiveContracts.ContainsKey(id) && system.RemoveContract(id))
+                    dropped++;
+            if (dropped > 0)
+                Console.WriteLine(
+                    "[ClusterPlugin] contract offers left with the unit block="
+                        + block.EntityId
+                        + " dropped="
+                        + dropped
+                );
+            Copies.Add(block);
+            return;
+        }
+        // Every adopted block, not only a unit's: a grid that becomes a unit later (it is not added to the scene again)
+        // must still drop its offers when its unit flips away.
+        UnitBlocks.Add(block);
         try
         {
             Adopt(system, block, state);
@@ -128,7 +152,7 @@ internal static class ContractOffers
             {
                 if (system.m_inactiveContracts.ContainsKey(contract.Id))
                     continue;
-                // An entry from before the acceptance (a partition rolled back to an older save, F30): the offer is
+                // An entry from before the acceptance (a unit rolled back to an older save, F30): the offer is
                 // accepted or settled already, and the entry is rewritten without it below.
                 bool active = system.m_activeContracts.ContainsKey(contract.Id);
                 if (active || ContractLedger.IsSettled(contract.Id))
@@ -166,6 +190,81 @@ internal static class ContractOffers
                     + " skipped="
                     + skipped
             );
+    }
+
+    // SE-2941: contract blocks of units: copies waiting to be simulated here, and adopted ones whose unit may flip away.
+    private static readonly HashSet<MyContractBlock> Copies = new HashSet<MyContractBlock>();
+    private static readonly HashSet<MyContractBlock> UnitBlocks = new HashSet<MyContractBlock>();
+    private static double m_nextUnitPass;
+
+    private static bool UnitCopy(MyContractBlock block) => UnitHolders.IsCopy(block.CubeGrid);
+
+    /// <summary>
+    /// SE-2941, game thread, once a second: a unit's contract block follows its unit. A copy that is now simulated here
+    /// adopts the newest entry the shadow received (<see cref="AdoptStarted"/>), and a block whose unit flipped away
+    /// drops its offers here after writing them into its entry, since the new owner offers them now. Accepted
+    /// contracts stay: the contract ledger has them.
+    /// </summary>
+    internal static void Update()
+    {
+        if (!Active || (Copies.Count == 0 && UnitBlocks.Count == 0))
+            return;
+        if (ClusterRuntime.LocalMilliseconds < m_nextUnitPass || MySession.Static?.Ready != true)
+            return;
+        m_nextUnitPass = ClusterRuntime.LocalMilliseconds + 1000;
+        var system = MySession.Static.GetComponent<MySessionComponentContractSystem>();
+        if (system == null)
+            return;
+        Copies.RemoveWhere(block => block.Closed || block.MarkedForClose);
+        UnitBlocks.RemoveWhere(block => block.Closed || block.MarkedForClose);
+        AdoptStarted();
+        foreach (MyContractBlock block in UnitBlocks.Where(UnitCopy).ToArray())
+        {
+            UnitBlocks.Remove(block);
+            Copies.Add(block);
+            if (!States.TryGetValue(block, out State state) || !state.Adopted)
+                continue;
+            state.Value = Serialize(system, block.EntityId);
+            state.Ids = LocalIds(system, block.EntityId);
+            int dropped = 0;
+            foreach (long id in state.Ids)
+                if (system.m_inactiveContracts.ContainsKey(id) && system.RemoveContract(id))
+                    dropped++;
+            state.Adopted = false;
+            Console.WriteLine(
+                "[ClusterPlugin] contract offers handed on with the unit block="
+                    + block.EntityId
+                    + " dropped="
+                    + dropped
+            );
+        }
+    }
+
+    /// <summary>
+    /// Game thread: the copies simulated here now adopt what the last owner offered. At the start of a unit in its
+    /// ghost's entity (<see cref="GhostGrids"/> SimulateKept) this has to come before any request: a contract posted
+    /// before the adoption isn't in the arrived entry, so it was taken for a stale offer and removed without a refund
+    /// (SE-2849).
+    /// </summary>
+    internal static void AdoptStarted()
+    {
+        if (!Active || Copies.Count == 0)
+            return;
+        foreach (MyContractBlock block in Copies.Where(block => !UnitCopy(block)).ToArray())
+        {
+            Copies.Remove(block);
+            if (block.Closed || block.MarkedForClose)
+                continue;
+            State state = States.GetOrCreateValue(block);
+            // The shadow's applier writes the owner's entry into the block's storage.
+            if (block.Storage != null && block.Storage.TryGetValue(Key, out string arrived))
+            {
+                state.Value = arrived;
+                BlockBuilderEntry.Forget(block, Key);
+            }
+            state.Adopted = false;
+            AddedToScene(block);
+        }
     }
 
     /// <summary>MyContractBlock.GetObjectBuilderCubeBlock postfix: write the entry into the builder.</summary>

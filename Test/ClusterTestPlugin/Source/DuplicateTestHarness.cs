@@ -15,11 +15,9 @@ namespace ClusterTestPlugin;
 /// T-0169 / P2-CHR-03 test seam: a stale duplicate of a live character. POST
 /// /duplicate-test?entity=E&amp;op=capture keeps the character's object builder in memory; op=plant
 /// re-creates it later with the same entity id and no owning identity - the shape of the w32 Pilot-018
-/// copy recovered from an old save - once this node no longer holds that id, and lets the topology
-/// sweep give it a partition of its own.
+/// copy recovered from an old save - once this node no longer holds that id.
 /// #1286 / P1-REC-16: op=lift keeps any entity's object builder and closes the entity; op=drop re-creates it with
-/// the same id, offset by dx metres, once this node no longer holds the id - an entity that left its partition
-/// without a lineage record and lands in a new partition with no save yet.
+/// the same id, offset by dx metres, once this node no longer holds the id.
 /// </summary>
 internal static class DuplicateTestHarness
 {
@@ -76,10 +74,9 @@ internal static class DuplicateTestHarness
     {
         if (!MyEntities.TryGetEntityById(entityId, out MyEntity entity))
             throw new ArgumentException("Unknown entity " + entityId);
-        ulong partition = PartitionOfEntity(entityId);
         s_lifted[entityId] = entity.GetObjectBuilder(copy: true);
         entity.Close();
-        return JsonSerializer.Serialize(new { lifted = entityId, partition });
+        return JsonSerializer.Serialize(new { lifted = entityId });
     }
 
     private static string Drop(long entityId, double dx)
@@ -100,10 +97,7 @@ internal static class DuplicateTestHarness
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false)
             ?? throw new InvalidOperationException("Entity creation failed");
         s_lifted.Remove(entityId);
-        m_partitions.Evaluate();
-        return JsonSerializer.Serialize(
-            new { dropped = dropped.EntityId, partition = PartitionOfEntity(dropped.EntityId) }
-        );
+        return JsonSerializer.Serialize(new { dropped = dropped.EntityId });
     }
 
     private static string Plant(long entityId)
@@ -118,9 +112,6 @@ internal static class DuplicateTestHarness
         MyEntity planted =
             MyEntities.CreateFromObjectBuilderAndAdd(builder, fadeIn: false)
             ?? throw new InvalidOperationException("Character creation failed");
-        m_partitions.Evaluate();
-        return JsonSerializer.Serialize(
-            new { planted = planted.EntityId, partition = PartitionOfEntity(planted.EntityId) }
-        );
+        return JsonSerializer.Serialize(new { planted = planted.EntityId });
     }
 }

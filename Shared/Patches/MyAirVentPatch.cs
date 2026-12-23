@@ -12,7 +12,7 @@ namespace Shared.Patches;
 /// <summary>
 /// CLUSTER-AIRTIGHTNESS-FIX / -TRACE on <see cref="MyAirVent"/> (findings/the-depressurisation-was-the-client-not-the-world.md). A client renders its air-vent readout
 /// from <c>m_blockRoomInfo</c> alone, the server writes that value only in UpdateAfterSimulation100, and
-/// Sync suppresses a write that does not change the value. When the cluster hands a partition to another
+/// Sync suppresses a write that does not change the value. When the cluster hands a unit to another
 /// node the target rebuilds the grid's rooms in ~167 ms while the freshly replicated block still holds the
 /// default - not airtight, oxygen 0 - and every client renders "Not pressurized" on a full box until the
 /// next tick. The grid never lost its air; only the readout did.

@@ -17,14 +17,14 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// SE-1595, World Authority: voxel reset of mined voxels. A planet's 64-voxel cube, or a whole asteroid, that nobody
-/// has edited for <c>voxelReset.ageSeconds</c> goes back to its generated shape and ore, unless a partition member
-/// (grid or character, on any node or in an offline partition) is within <c>voxelReset.gridMeters</c> or an online
+/// has edited for <c>voxelReset.ageSeconds</c> goes back to its generated shape and ore, unless a unit
+/// (on any node or offline) or a character is within <c>voxelReset.gridMeters</c> or an online
 /// player within <c>voxelReset.playerMeters</c>. The World Authority deletes the edits and journals the reset
 /// so each node can remove its own edits in the same order. SE-2728: loose members (floating objects, meteors,
 /// missiles) hold no reset back; each node removes its floating objects near a reset as it applies it (RemoveLoose).
 /// <para>
 /// Vanilla's voxel revert stays off in a cluster (MySessionComponentTrashPatch): it runs per node on that node's
-/// own entities and clock, so it can't see grids on other nodes or in offline partitions.
+/// own entities and clock, so it can't see grids on other nodes or in offline units.
 /// </para>
 /// </summary>
 internal static class VoxelResetService
@@ -53,7 +53,6 @@ internal static class VoxelResetService
         double ReceivedMs,
         bool Complete,
         string Reason,
-        double AgeSeconds,
         double[][] Spheres,
         int Remembered,
         int Memberless
@@ -180,7 +179,7 @@ internal static class VoxelResetService
         Console.WriteLine(
             string.Format(
                 CultureInfo.InvariantCulture,
-                "[ClusterPlugin] voxel_reset status edited_cubes={0} due={1} blocked={2} nearest_blocker={3} resets={4} queued={5} skip={6} occupancy_age_s={7:0} remembered={8} memberless={9}",
+                "[ClusterPlugin] voxel_reset status edited_cubes={0} due={1} blocked={2} nearest_blocker={3} resets={4} queued={5} skip={6} remembered={7} memberless={8}",
                 ledger.EditedCubes(),
                 m_due,
                 m_blocked,
@@ -188,7 +187,6 @@ internal static class VoxelResetService
                 m_resets,
                 m_queue.Count,
                 skip == null ? "-" : "\"" + skip + "\"",
-                occupancy?.AgeSeconds ?? -1,
                 occupancy?.Remembered ?? 0,
                 occupancy?.Memberless ?? 0
             )
@@ -223,7 +221,7 @@ internal static class VoxelResetService
         });
     }
 
-    /// <summary>Background: every member sphere in the cluster, from the Gateway's last complete partition report pass and its offline table.</summary>
+    /// <summary>Background: every unit sphere in the cluster, from the Gateway's occupancy of the units (SE-2941).</summary>
     private static void FetchOccupancy()
     {
         lock (Sync)
@@ -262,7 +260,6 @@ internal static class VoxelResetService
                     && reason.ValueKind == JsonValueKind.String
                         ? reason.GetString()
                         : null,
-                    root.GetProperty("ageSeconds").GetDouble(),
                     spheres,
                     root.TryGetProperty("remembered", out JsonElement remembered)
                         ? remembered.GetInt32()
@@ -310,12 +307,6 @@ internal static class VoxelResetService
             Skip("occupancy incomplete: " + occupancy.Reason);
         else if (ClusterRuntime.LocalMilliseconds - occupancy.ReceivedMs > 3 * scanMs + 10_000)
             Skip("occupancy stale");
-        else if (occupancy.AgeSeconds > 120)
-            Skip(
-                "partition report pass "
-                    + occupancy.AgeSeconds.ToString("0", CultureInfo.InvariantCulture)
-                    + " s old"
-            );
         else
         {
             lock (Sync)
@@ -339,7 +330,7 @@ internal static class VoxelResetService
     /// <summary>
     /// SE-2728, game thread, every node as a reset reaches it (the World Authority when it resets): removes the
     /// floating objects this node holds within <c>voxelReset.gridMeters</c> of the reset's box (<see cref="ResetBox"/>).
-    /// Loose ore, stone and items don't hold a reset back (PartitionManager.IsLoose), so they would otherwise end up
+    /// Loose ore, stone and items don't hold a reset back (SE-2728), so they would otherwise end up
     /// inside the restored voxels.
     /// </summary>
     internal static void RemoveLoose(MyVoxelBase voxel, long cube)
@@ -356,14 +347,8 @@ internal static class VoxelResetService
         {
             if (entity is not MyFloatingObject || entity.MarkedForClose || entity.Closed)
                 continue;
-            (ulong partition, bool owned) = ClusterRuntime.PluginEntityPartition(entity.EntityId);
-            // Only what this node owns and no transfer is moving: another node removes its own.
-            if (
-                !owned
-                || ClusterRuntime.PartitionClaimPending(partition)
-                || ClusterRuntime.PartitionOfflining(partition)
-            )
-                continue;
+            // SE-2941: a loose object rides a unit this node simulates or is held here unsaved (GhostGrids.AdoptLoose).
+            // Loose entities have no copies on other nodes, so it is this node's to remove.
             BoundingSphereD sphere = BoundingSphereD.CreateFromBoundingBox(
                 entity.PositionComp.WorldAABB
             );

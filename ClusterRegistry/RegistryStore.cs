@@ -330,14 +330,13 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
     public long RowsWritten { get; private set; }
 
     /// <summary>
-    /// Saves moved out of memory (see GatewayRegistry's archive): same row bytes as the Saves table,
-    /// plus the partition, the generation and whether the save had a location, so the registry can
-    /// answer "does this partition have a durable save" from a small in-memory summary.
+    /// Partition saves moved out of memory: same row bytes as the Saves table, plus the partition, the generation and
+    /// whether the save had a location. Since SE-2946 only the unit converter writes it (the partition saves it
+    /// retires); the registry counts its rows for status and reads nothing else.
     /// </summary>
     public const string ArchiveTable = "ArchivedSaves";
     private SqliteCommand _archiveInsert = null!,
-        _archiveDelete = null!,
-        _archiveSelect = null!;
+        _archiveDelete = null!;
 
     /// <summary>Archive changes for the next <see cref="Write"/>, in order: (partition, key, row) inserts one
     /// save, (partition, null, null) removes every archived save of that partition.</summary>
@@ -350,8 +349,8 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
     /// T-0400: when each archived partition was archived (unix ms), and whether archive retention has swept its files
     /// (Swept: no store file of it is left to delete; Legacy: how many locations it still names that a stopped node's
     /// dir holds, which retention does not hand out). One row per archived partition, exactly: the row is written with
-    /// the archive move (<see cref="Stamp"/>, same transaction), and removed with the partition's rows when it is
-    /// rehydrated (<see cref="Unarchive"/>). Its own table, not a column of ArchivedSaves: the stamp is per partition,
+    /// the archive move (<see cref="Stamp"/>, same transaction). Since SE-2946 only the unit converter writes the
+    /// archive and its stamps; nothing reads them back. Its own table, not a column of ArchivedSaves: the stamp is per partition,
     /// and the first-sight stamp of an existing archive is one small row per partition rather than a rewrite of every
     /// archived save row.
     /// </summary>
@@ -362,9 +361,7 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
     /// <summary>Stamp changes for the next <see cref="Write"/>, in order (null: the stamp is removed).</summary>
     private readonly List<(ulong Partition, ArchiveStamp? Stamp)> _stampOps = [];
     private SqliteCommand _stampUpsert = null!,
-        _stampDelete = null!,
-        _stampDue = null!,
-        _stampRead = null!;
+        _stampDelete = null!;
 
     private sealed class Statements(
         SqliteCommand upsert,
@@ -452,10 +449,6 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
             $"DELETE FROM \"{ArchiveTable}\" WHERE p = $p",
             ("$p", SqliteType.Integer)
         );
-        _archiveSelect = PrepareTyped(
-            $"SELECT k, g, l, v FROM \"{ArchiveTable}\" WHERE p = $p ORDER BY rowid",
-            ("$p", SqliteType.Integer)
-        );
         using SqliteCommand count = _db.CreateCommand();
         count.CommandText = $"SELECT COUNT(*) FROM \"{ArchiveTable}\"";
         ArchivedRows = (long)count.ExecuteScalar()!;
@@ -478,207 +471,11 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
             $"DELETE FROM \"{StampTable}\" WHERE p = $p",
             ("$p", SqliteType.Integer)
         );
-        _stampDue = PrepareTyped(
-            $"SELECT p, a FROM \"{StampTable}\" WHERE s = 0 AND a <= $cutoff AND (a, p) > ($a, $p) ORDER BY a, p LIMIT $limit",
-            ("$cutoff", SqliteType.Integer),
-            ("$a", SqliteType.Integer),
-            ("$p", SqliteType.Integer),
-            ("$limit", SqliteType.Integer)
-        );
-        _stampRead = PrepareTyped(
-            $"SELECT a, s, n FROM \"{StampTable}\" WHERE p = $p",
-            ("$p", SqliteType.Integer)
-        );
     }
 
     /// <summary>T-0400: stamps the partition archived at <paramref name="archivedMs"/> (not swept) with the next write.</summary>
     public void Stamp(ulong partition, long archivedMs) =>
         _stampOps.Add((partition, new ArchiveStamp(archivedMs, false, 0)));
-
-    /// <summary>T-0400: records with the next write that retention swept the partition's files.</summary>
-    public void MarkSwept(ulong partition, long archivedMs, int legacy) =>
-        _stampOps.Add((partition, new ArchiveStamp(archivedMs, true, legacy)));
-
-    /// <summary>T-0400: the partition's stamp as the next write will leave it (committed, then queued), or null.</summary>
-    public ArchiveStamp? ReadStamp(ulong partition)
-    {
-        ArchiveStamp? stamp = null;
-        _stampRead.Transaction = null;
-        _stampRead.Parameters[0].Value = (long)partition;
-        using (SqliteDataReader reader = _stampRead.ExecuteReader())
-            if (reader.Read())
-                stamp = new ArchiveStamp(
-                    reader.GetInt64(0),
-                    reader.GetInt64(1) != 0,
-                    (int)reader.GetInt64(2)
-                );
-        foreach ((ulong opPartition, ArchiveStamp? queued) in _stampOps)
-            if (opPartition == partition)
-                stamp = queued;
-        return stamp;
-    }
-
-    /// <summary>T-0400: the stamp changes not yet written, last one per partition (null: removed). The pass overlays these
-    /// on what <see cref="DueStamps"/> reads, which sees committed rows only.</summary>
-    public Dictionary<ulong, ArchiveStamp?> QueuedStamps()
-    {
-        var result = new Dictionary<ulong, ArchiveStamp?>();
-        foreach ((ulong partition, ArchiveStamp? stamp) in _stampOps)
-            result[partition] = stamp;
-        return result;
-    }
-
-    /// <summary>T-0400: up to <paramref name="limit"/> committed unswept stamps archived at or before
-    /// <paramref name="cutoffMs"/>, in (archived, partition) order after <paramref name="after"/>. An index range read.</summary>
-    public List<(ulong Partition, long ArchivedMs)> DueStamps(
-        long cutoffMs,
-        (long ArchivedMs, ulong Partition) after,
-        int limit
-    )
-    {
-        var result = new List<(ulong, long)>();
-        _stampDue.Transaction = null;
-        _stampDue.Parameters[0].Value = cutoffMs;
-        _stampDue.Parameters[1].Value = after.ArchivedMs;
-        _stampDue.Parameters[2].Value = (long)after.Partition;
-        _stampDue.Parameters[3].Value = (long)limit;
-        using SqliteDataReader reader = _stampDue.ExecuteReader();
-        while (reader.Read())
-            result.Add(((ulong)reader.GetInt64(0), reader.GetInt64(1)));
-        return result;
-    }
-
-    /// <summary>T-0400: how many committed unswept stamps are due (archived at or before <paramref name="cutoffMs"/>).
-    /// Its own read-only connection (WAL: no writer is blocked), so the caller does NOT hold the registry lock.</summary>
-    public long CountDueReadOnly(long cutoffMs)
-    {
-        using var connection = new SqliteConnection(
-            new SqliteConnectionStringBuilder
-            {
-                DataSource = _path,
-                Mode = SqliteOpenMode.ReadOnly,
-                Pooling = false,
-            }.ToString()
-        );
-        connection.Open();
-        using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = $"SELECT COUNT(*) FROM \"{StampTable}\" WHERE s = 0 AND a <= $cutoff";
-        command.Parameters.AddWithValue("$cutoff", cutoffMs);
-        return (long)command.ExecuteScalar()!;
-    }
-
-    /// <summary>T-0400: the swept partitions' legacy locations, summed (the status counter's start value).</summary>
-    public long SweptLegacyLocations()
-    {
-        using SqliteCommand command = _db.CreateCommand();
-        command.CommandText = $"SELECT COALESCE(SUM(n), 0) FROM \"{StampTable}\" WHERE s <> 0";
-        return (long)command.ExecuteScalar()!;
-    }
-
-    /// <summary>T-0400: every archived save row of one partition as the next write will leave it, WITHOUT taking the
-    /// partition out of the archive (retention reads; <see cref="Unarchive"/> brings back). Caller holds the registry lock.</summary>
-    public List<(string Key, ArchivedRow Row)> ReadArchivedPartition(ulong partition)
-    {
-        var rows = new Dictionary<string, ArchivedRow>(StringComparer.Ordinal);
-        _archiveSelect.Transaction = null;
-        _archiveSelect.Parameters[0].Value = (long)partition;
-        using (SqliteDataReader reader = _archiveSelect.ExecuteReader())
-            while (reader.Read())
-                rows[reader.GetString(0)] = new ArchivedRow(
-                    reader.GetInt64(1),
-                    reader.GetInt64(2) != 0,
-                    (byte[])reader.GetValue(3)
-                );
-        foreach ((ulong opPartition, string? key, ArchivedRow? row) in _archiveOps)
-        {
-            if (opPartition != partition)
-                continue;
-            if (key == null)
-                rows.Clear();
-            else
-                rows[key] = row!;
-        }
-        return rows.Select(x => (x.Key, x.Value)).ToList();
-    }
-
-    /// <summary>
-    /// T-0400: the archive retention state at load. Partitions archived before this build have no stamp: each gets one
-    /// now, at <paramref name="nowMs"/> (first sight - their files go a full retention period after this build first
-    /// loads them, never earlier), and a stamp whose partition is no longer archived (an older build rehydrated it and
-    /// knows nothing of this table) is dropped. Written at once, in its own transaction, before the registry serves.
-    /// Returns the partitions stamped and, read-only for the log, per newly stamped partition its newest save's
-    /// Created and ClusterTime (the age proxy; never used to delete).
-    /// </summary>
-    public (
-        int Stamped,
-        int Dropped,
-        List<(ulong Partition, DateTimeOffset? Created, long? ClusterTime)> Legacy
-    ) StampUnstamped(long nowMs)
-    {
-        var legacy = new List<(ulong, DateTimeOffset?, long?)>();
-        using SqliteTransaction transaction = _db.BeginTransaction();
-        using (SqliteCommand command = _db.CreateCommand())
-        {
-            command.Transaction = transaction;
-            // SQLite returns the bare columns of the row holding the MAX (its ClusterTime with its Created). The row
-            // JSON is a BLOB: CAST makes json_extract read it as text, not as JSONB.
-            command.CommandText =
-                $"SELECT p, MAX(json_extract(CAST(v AS TEXT), '$.Created')), json_extract(CAST(v AS TEXT), '$.ClusterTime') "
-                + $"FROM \"{ArchiveTable}\" WHERE p NOT IN (SELECT p FROM \"{StampTable}\") GROUP BY p";
-            using SqliteDataReader reader = command.ExecuteReader();
-            while (reader.Read())
-            {
-                DateTimeOffset? created =
-                    !reader.IsDBNull(1)
-                    && DateTimeOffset.TryParse(
-                        reader.GetString(1),
-                        CultureInfo.InvariantCulture,
-                        DateTimeStyles.AssumeUniversal,
-                        out DateTimeOffset parsed
-                    )
-                        ? parsed
-                        : null;
-                long? clusterTime = reader.IsDBNull(2) ? null : reader.GetInt64(2);
-                legacy.Add(((ulong)reader.GetInt64(0), created, clusterTime));
-            }
-        }
-        int dropped;
-        using (SqliteCommand command = _db.CreateCommand())
-        {
-            command.Transaction = transaction;
-            command.CommandText =
-                $"DELETE FROM \"{StampTable}\" WHERE p NOT IN (SELECT p FROM \"{ArchiveTable}\")";
-            dropped = command.ExecuteNonQuery();
-        }
-        _stampUpsert.Transaction = transaction;
-        foreach ((ulong partition, _, _) in legacy)
-        {
-            _stampUpsert.Parameters[0].Value = (long)partition;
-            _stampUpsert.Parameters[1].Value = nowMs;
-            _stampUpsert.Parameters[2].Value = 0L;
-            _stampUpsert.Parameters[3].Value = 0L;
-            _stampUpsert.ExecuteNonQuery();
-        }
-        transaction.Commit();
-        _stampUpsert.Transaction = null;
-        return (legacy.Count, dropped, legacy);
-    }
-
-    /// <summary>A second read of the stamps (the self-test's check): partition -> stamp.</summary>
-    public Dictionary<ulong, ArchiveStamp> StampsFresh()
-    {
-        var result = new Dictionary<ulong, ArchiveStamp>();
-        using SqliteCommand command = _db.CreateCommand();
-        command.CommandText = $"SELECT p, a, s, n FROM \"{StampTable}\"";
-        using SqliteDataReader reader = command.ExecuteReader();
-        while (reader.Read())
-            result[(ulong)reader.GetInt64(0)] = new ArchiveStamp(
-                reader.GetInt64(1),
-                reader.GetInt64(2) != 0,
-                (int)reader.GetInt64(3)
-            );
-        return result;
-    }
 
     private SqliteCommand PrepareTyped(
         string sql,
@@ -691,19 +488,6 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
             command.Parameters.Add(name, type);
         command.Prepare();
         return command;
-    }
-
-    /// <summary>Per archived partition: the newest generation among its saves that had a location (-1: none).</summary>
-    public Dictionary<ulong, long> ArchivedPartitions()
-    {
-        var result = new Dictionary<ulong, long>();
-        using SqliteCommand command = _db.CreateCommand();
-        command.CommandText =
-            $"SELECT p, MAX(CASE WHEN l <> 0 THEN g ELSE -1 END) FROM \"{ArchiveTable}\" GROUP BY p";
-        using SqliteDataReader reader = command.ExecuteReader();
-        while (reader.Read())
-            result[(ulong)reader.GetInt64(0)] = reader.GetInt64(1);
-        return result;
     }
 
     /// <summary>Queues one save row into the archive; it lands in the same transaction as the rest of the next write.</summary>
@@ -730,142 +514,8 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
         ArchivedRows++;
     }
 
-    /// <summary>
-    /// Takes every archived save of <paramref name="partition"/> back out: the rows stored plus any
-    /// still queued, and queues their removal from the archive for the next write.
-    /// </summary>
-    public List<(string Key, byte[] Value)> Unarchive(ulong partition)
-    {
-        var rows = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        _archiveSelect.Transaction = null;
-        _archiveSelect.Parameters[0].Value = (long)partition;
-        using (SqliteDataReader reader = _archiveSelect.ExecuteReader())
-            while (reader.Read())
-                rows[reader.GetString(0)] = (byte[])reader.GetValue(3);
-        // Only ops queued after the partition's last queued removal are still in the archive.
-        for (int index = 0; index < _archiveOps.Count; index++)
-        {
-            (ulong opPartition, string? key, ArchivedRow? row) = _archiveOps[index];
-            if (opPartition != partition)
-                continue;
-            if (key == null)
-                rows.Clear();
-            else
-                rows[key] = row!.Value;
-        }
-        _archiveOps.Add((partition, null, null));
-        // T-0400: back in memory, no longer archived: the stamp goes too (a re-archive stamps it afresh).
-        _stampOps.Add((partition, null));
-        ArchivedRows -= rows.Count;
-        return rows.Select(x => (x.Key, x.Value)).ToList();
-    }
-
-    /// <summary>
-    /// T-0340 step 7: one archived save row as the next write will leave it - the committed row, then the archive
-    /// writes still queued for its partition, in order - or null when the archive does not hold it. Caller holds the
-    /// registry lock.
-    /// </summary>
-    public ArchivedRow? ReadArchived(ulong partition, string key)
-    {
-        ArchivedRow? row = null;
-        using (SqliteCommand command = _db.CreateCommand())
-        {
-            command.CommandText = $"SELECT g, l, v FROM \"{ArchiveTable}\" WHERE k = $k AND p = $p";
-            command.Parameters.AddWithValue("$k", key);
-            command.Parameters.AddWithValue("$p", (long)partition);
-            using SqliteDataReader reader = command.ExecuteReader();
-            if (reader.Read())
-                row = new ArchivedRow(
-                    reader.GetInt64(0),
-                    reader.GetInt64(1) != 0,
-                    (byte[])reader.GetValue(2)
-                );
-        }
-        foreach ((ulong opPartition, string? opKey, ArchivedRow? queued) in _archiveOps)
-        {
-            if (opPartition != partition)
-                continue;
-            if (opKey == null)
-                row = null;
-            else if (opKey == key)
-                row = queued;
-        }
-        return row;
-    }
-
-    /// <summary>T-0340 step 7: rewrites one archived save row in place with the next write (the upsert of
-    /// <see cref="Archive"/>, without counting a new row). Caller holds the registry lock.</summary>
-    public void Rearchive(
-        ulong partition,
-        string key,
-        long generation,
-        bool located,
-        object row,
-        Type rowType
-    ) =>
-        _archiveOps.Add(
-            (
-                partition,
-                key,
-                new ArchivedRow(
-                    generation,
-                    located,
-                    JsonSerializer.SerializeToUtf8Bytes(row, rowType)
-                )
-            )
-        );
-
-    /// <summary>
-    /// T-0323: which of <paramref name="ids"/> any COMMITTED archived save row names, as a quoted JSON string anywhere in
-    /// the row (a holder, the writer - which a rehydrate turns into the holder of a location without one - or anything
-    /// else: a false positive only keeps a row). Its own read-only connection (WAL: no writer is blocked), so the caller
-    /// does NOT hold the registry lock. One scan per id, stopping at the first match: about 0.3 s for an id no row names
-    /// on w33's 260k archived saves. Archive writes still queued are <see cref="QueuedArchiveMentions"/>.
-    /// </summary>
-    public HashSet<string> ArchiveMentionsReadOnly(IReadOnlyCollection<string> ids)
-    {
-        var found = new HashSet<string>(StringComparer.Ordinal);
-        using var connection = new SqliteConnection(
-            new SqliteConnectionStringBuilder
-            {
-                DataSource = _path,
-                Mode = SqliteOpenMode.ReadOnly,
-                Pooling = false,
-            }.ToString()
-        );
-        connection.Open();
-        using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = $"SELECT 1 FROM \"{ArchiveTable}\" WHERE instr(v, $n) > 0 LIMIT 1";
-        SqliteParameter needle = command.Parameters.Add("$n", SqliteType.Blob);
-        foreach (string id in ids)
-        {
-            needle.Value = Quoted(id);
-            if (command.ExecuteScalar() != null)
-                found.Add(id);
-        }
-        return found;
-    }
-
-    /// <summary>T-0323: which of <paramref name="ids"/> an archive insert still queued for the next write names. Caller holds the registry lock.</summary>
-    public HashSet<string> QueuedArchiveMentions(IReadOnlyCollection<string> ids)
-    {
-        var found = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string id in ids)
-        {
-            byte[] quoted = Quoted(id);
-            if (_archiveOps.Any(op => op.Row != null && op.Row.Value.AsSpan().IndexOf(quoted) >= 0))
-                found.Add(id);
-        }
-        return found;
-    }
-
-    /// <summary>T-0296: a partition's archived rows are queued for removal (rehydrated) but still committed, so a read-only scan
-    /// can still see them. Caller holds the registry lock.</summary>
-    public bool ArchiveRemovalsQueued => _archiveOps.Any(op => op.Key == null);
-
-    private static byte[] Quoted(string id) => System.Text.Encoding.UTF8.GetBytes("\"" + id + "\"");
-
-    /// <summary>A second read of the archive (the self-test's check): key -> row bytes.</summary>
+    /// <summary>A read of the archive, key -> row bytes: the converter's cleanup lists the files of the archived
+    /// partition saves (UnitConverterCleanup.cs).</summary>
     public Dictionary<string, byte[]> ArchivedRowsFresh()
     {
         var result = new Dictionary<string, byte[]>(StringComparer.Ordinal);
@@ -1288,11 +938,8 @@ internal sealed class RegistryStore : IRegistryChangeSink, IDisposable
         }
         _archiveInsert?.Dispose();
         _archiveDelete?.Dispose();
-        _archiveSelect?.Dispose();
         _stampUpsert?.Dispose();
         _stampDelete?.Dispose();
-        _stampDue?.Dispose();
-        _stampRead?.Dispose();
         _db.Dispose();
         SqliteConnection.ClearAllPools();
     }

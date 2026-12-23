@@ -48,10 +48,10 @@ internal static partial class SelfTest
                     "127.0.0.1:2710" + node[^1],
                     Guid.NewGuid()
                 );
-                registry.Heartbeat(row.Node, row.Epoch, []);
+                registry.Heartbeat(row.Node, row.Epoch);
             }
             registry.BeginRetiring(["node-3"], "rotation");
-            // ScaleInPass: nodes whose report lists partitions, plus those a client is still loading on.
+            // ScaleInPass: the nodes a client is still loading on.
             HashSet<string> owning = [];
             owning.UnionWith(
                 DirectGateway.LoadingClientsByNode([(aether, false, three)], retiring).Keys

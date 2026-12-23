@@ -3,10 +3,10 @@
 
 A fleet names each pilot's ship after the pilot ('Ion Pilot-N'). Ships of recycled or killed clients stay
 where they stopped and block the corridors the next pilots fly. This sweep reads every node's
-GET /cluster/partitions, picks the grids whose name matches --pattern and whose number is not an active
+GET /cluster/lifecycle-test-units (requires ClusterTestPlugin on the load-test nodes), picks the grids whose name matches --pattern and whose number is not an active
 pilot, and asks the node that holds each one to remove it (POST /cluster/grid-delete?entityId= with the name in the body).
 The node refuses a grid that has a seated pilot, a player controlling it, mechanical links, a handover in
-progress or an import grace running; refusals are counted, not retried. Grids in offline partitions are
+progress or an import grace running; refusals are counted, not retried. Grids in offline units are
 on no node and are not seen.
 
     CLUSTER_ADMIN_TOKEN=... python3 Tools/leftover-ship-sweep.py \\
@@ -70,14 +70,14 @@ def main() -> int:
     deleted = []
     for control in controls(args.controls):
         try:
-            report = call(control, "partitions", token)
+            units = call(control, "lifecycle-test-units", token)
         except OSError as error:
             unreadable.append(f"{control}: {error}")
             continue
-        for partition in report.get("partitions", []):
-            for member in partition.get("members") or []:
+        for unit in units:
+            for member in unit["members"]:
                 match = pattern.fullmatch(member.get("name") or "")
-                if member.get("type") != "MyCubeGrid" or not match:
+                if not match:
                     continue
                 summary["matched"] += 1
                 if int(match.group(1)) in active:

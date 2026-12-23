@@ -17,7 +17,7 @@ namespace ClusterPlugin;
 /// changed without a player changing them.
 /// <para>
 /// The block's builders carry the settings as a second <see cref="BlockBuilderEntry"/> (<see cref="SettingsKey"/>),
-/// so they pass through handover, partition saves, offline partitions, recovery and a keep-world deploy. Unlike the
+/// so they pass through flips, unit saves, offline units, recovery and a keep-world deploy. Unlike the
 /// zone entry and vanilla's <c>SafeZoneOb</c>, which are rewritten from the live zone on every save, this one changes
 /// only when a client's request changed the zone (<see cref="Editing"/>, <see cref="Edited"/>). A block that has none
 /// yet takes the live zone's settings.
@@ -110,6 +110,7 @@ internal static partial class BlockSafeZones
             && MyEntities.TryGetEntityById(zoneId, out zone, false)
             && zone.SafeZoneBlockId != 0
             && MyEntities.TryGetEntityById(zone.SafeZoneBlockId, out MySafeZoneBlock block, false)
+            && !GhostGrids.IsGhost(block.CubeGrid)
             ? block
             : null;
     }
@@ -168,11 +169,7 @@ internal static partial class BlockSafeZones
                 apply.SafeZoneBlockId = block.EntityId;
                 apply.Enabled = zone.Enabled;
                 apply.PositionAndOrientation = null;
-                zone.InitInternal(apply);
-                MyMultiplayer.RaiseStaticEvent(
-                    (IMyEventOwner x) => MySessionComponentSafeZones.UpdateSafeZone_Broadcast,
-                    apply
-                );
+                BlockZoneReplicas.Apply(zone, apply);
                 MyLog.Default?.WriteLineAndConsole(
                     "[ClusterPlugin] safe zone settings reapplied block="
                         + block.EntityId
@@ -201,6 +198,7 @@ internal static partial class BlockSafeZones
                     out MySafeZoneBlock block,
                     false
                 )
+                && !GhostGrids.IsGhost(block.CubeGrid)
             )
                 CheckSettings(block, zone, (MyObjectBuilder_SafeZone)zone.GetObjectBuilder(), at);
     }

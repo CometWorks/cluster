@@ -77,11 +77,11 @@ only can gate itself on the role (or be placed `wa-only`, Docs/ModCompat.md). A 
 
 The plugin finds the owner by asking each active regular node in turn, the last known owner first; the WA owns no
 grids and is never asked. `to-owner` is delivered to the one node that owns the grid at that moment, and only once
-(per operation, deduplicated on the receiver). While the grid is frozen in a handover, only copies of it are
-seen or a node cannot be asked, the search repeats for up to 10 s, then faults (`no node owns entity N within 10 s`); a grid that no node
+(per operation, deduplicated on the receiver). While the grid's unit is stopped or parked in a flip, only copies of it
+are seen or a node cannot be asked, the search repeats for up to 10 s, then faults (`no node owns entity N within 10 s`); a grid that no node
 holds at all faults at once. A fault whose error starts with `no node owns` was not delivered
-anywhere: retry it (a grid made a moment ago is owned only once its partition claim is answered, which can take
-longer than 10 s on a loaded node). A request that timed out after it left (the outcome is unknown, the error starts
+anywhere: retry it (a grid made a moment ago is owned only once the node's unit pass has given it a unit and the
+Registry has taken the regroup). A request that timed out after it left (the outcome is unknown, the error starts
 with `delivery outcome unknown`) faults instead of
 being offered to the next node, so a move during a timeout cannot make it land twice. `to-owner` and `owner-of`
 are not ordered with each other or with the other kinds.
@@ -96,6 +96,10 @@ notifications) only reaches players attached to the node that sends it, so send 
 `to-node` and let the mod there deliver it.
 
 ## Handover hooks
+
+These hooks fired on partition handovers, which SE-2946 removed. A unit flip calls no plugin handover hook
+(`PluginHandoverService` has no caller), so the messages below are not sent; mapping them onto flips is SE-2945. A
+channel can still ask for them, and `handover-state` is still checked.
 
 A grid that moves to another node is rebuilt there from its object builder, so a game-logic component's fields
 start over (B4). A mod that keeps per-grid state in memory sends `handover-hooks` once (every node, from its

@@ -11,9 +11,11 @@ partition node-1 owns; the test plugin arms a NullReferenceException in that gri
 
 * ``P2-SAV-FAULT``     - GridDeleteFaultGuard on (the default): the fault is thrown and logged with its probe,
   node-1 still drains to Empty, the shutdown's Dirty list is empty, every process exits 0.
-* ``P2-SAV-FAULT-RED`` - the same with CLUSTER_GRID_DELETE_GUARD=0: node-1 dies in the drain and the shutdown
-  lists node:node-1 dirty, which is the live failure. It proves the fixture reaches the fault and the oracle
-  can see it.
+* ``P2-SAV-FAULT-RED`` - the same with CLUSTER_GRID_DELETE_GUARD=0: the fault reaches the drain's final pass
+  unguarded. It proves the fixture reaches the fault. With partitions the node died there and the shutdown listed
+  node:node-1 dirty, the live failure. A unit's final pass has taken the unit's state before it closes the grids,
+  so it logs the fault and saves that state (SE-2947): node-1 drains to Empty and nothing is dirty. Before SE-2947
+  the pass ended at the fault, node-1 stayed Closed for its 120 s patience and the shutdown answered 409.
 
 SE-1491, octahedron-test 2026-11-14: a drain died the same way one physics step after its close, with a
 NullReferenceException in MyPhysics.ProcessCollisionFilterRefreshes. The same fixture arms a stale entry in the
@@ -32,8 +34,9 @@ fixture adds a gyro and throws from a MyEntities.OnEntityRemove handler (at=remo
 * ``P2-SAV-REMOVE``     - the guard finishes the unregister: node-1 drains to Empty, nothing is dirty, every
   process exits 0, no NullReferenceException in the gyro system, and the guard's line keeps the frame that
   threw (the T-0404 timer finalizer on MyEntities.Remove used to cut it to "MyEntities.Remove_Patch1").
-* ``P2-SAV-REMOVE-RED`` - the same with CLUSTER_GRID_DELETE_FINISH=0 (the guard as before SE-1964): node-1 dies
-  in MyGridGyroSystem.GridOnOnPhysicsChanged and the shutdown lists node:node-1 dirty.
+* ``P2-SAV-REMOVE-RED`` - the same with CLUSTER_GRID_DELETE_FINISH=0 (the guard as before SE-1964): the close
+  throws in MyGridGyroSystem.GridOnOnPhysicsChanged, the live stack. The final pass logs it and saves the unit's
+  state as above (SE-2947): node-1 drains to Empty and nothing is dirty.
 """
 
 from __future__ import annotations
@@ -42,8 +45,8 @@ import json
 import time
 
 from cluster import ClusterError, wait_until
-from scenarios import _all_partitions
-from scenarios_core import _lines, _partitions
+from scenarios import _all_partitions, _partition_of
+from scenarios_core import _lines
 from scenarios_recovery import RECOVERY_TIMEOUT
 
 NODE = "node-1"
@@ -59,12 +62,9 @@ def _require(bench, label: str, passed, detail: str = "") -> None:
 
 
 def _home(bench, grid: int) -> int | None:
-    """The id of the node-1 partition that holds the grid, once the registry says node-1 owns it."""
-    for row in _partitions(bench, NODE):
-        if any(member.get("id") == grid for member in row.get("members") or []):
-            pid = int(row["id"])
-            return pid if _all_partitions(bench).get(pid) == NODE else None
-    return None
+    """The unit that holds the grid, once node-1 simulates it and the Registry says node-1 owns it."""
+    unit = _partition_of(bench, NODE, grid)
+    return unit if unit and _all_partitions(bench).get(unit) == NODE else None
 
 
 def _alive(bench, name: str) -> bool:
@@ -138,12 +138,24 @@ def _fault_run(bench, guard_on: bool, fault: str = "delete") -> dict:
         and bool(_lines(bench, NODE, thrown_line.format(grid=grid))),
         "guarded": _lines(bench, NODE, guard_line.format(grid=grid)),
         "crashed": bool(
-            _lines(bench, NODE, r"at Sandbox\.Engine\.Physics\.MyPhysics\.ProcessCollisionFilterRefreshes")
+            _lines(
+                bench,
+                NODE,
+                r"at Sandbox\.Engine\.Physics\.MyPhysics\.ProcessCollisionFilterRefreshes",
+            )
         ),
         "gyro_nre": bool(_lines(bench, NODE, GYRO_NRE)),
         "thrower_frame": bool(_lines(bench, NODE, r"at ClusterTestPlugin\.GridDeleteFaultRoutes\.")),
-        "unloaded": bool(_lines(bench, NODE, rf"drain final registered and partition unloaded: {partition}\b")),
+        "unloaded": bool(
+            _lines(
+                bench,
+                NODE,
+                rf"final state of unit {partition} taken at epoch .*its grids closed",
+            )
+        )
+        and bool(_lines(bench, NODE, rf"final state of unit {partition} saved ")),
         "empty": bool(_lines(bench, NODE, r"drain finals registered; node Empty")),
+        "close_fault": _lines(bench, NODE, rf"final pass: closing unit {partition} failed, its final state is saved"),
     }
     bench.record("result", result)
     bench.check("the shutdown completed (phase Down)", result["phase"] == 4, json.dumps(shutdown)[:300])
@@ -156,7 +168,9 @@ def p2_sav_filter(bench) -> None:
     bench.check("the guard dropped the stale refresh and logged it", bool(r["guarded"]), "no guard line")
     bench.check("no NullReferenceException in ProcessCollisionFilterRefreshes", not r["crashed"])
     bench.check(
-        f"{NODE} unloaded the faulted partition and drained to Empty", r["unloaded"] and r["empty"], json.dumps(r)[:300]
+        f"{NODE} unloaded the faulted unit and drained to Empty",
+        r["unloaded"] and r["empty"],
+        json.dumps(r)[:300],
     )
     bench.check("the shutdown left nothing dirty", r["dirty"] == [], json.dumps(r["dirty"]))
     for name, code in r["codes"].items():
@@ -184,7 +198,9 @@ def p2_sav_fault(bench) -> None:
         (r["guarded"] or ["no guard line"])[0][:400],
     )
     bench.check(
-        f"{NODE} unloaded the faulted partition and drained to Empty", r["unloaded"] and r["empty"], json.dumps(r)[:300]
+        f"{NODE} unloaded the faulted unit and drained to Empty",
+        r["unloaded"] and r["empty"],
+        json.dumps(r)[:300],
     )
     bench.check("the shutdown left nothing dirty", r["dirty"] == [], json.dumps(r["dirty"]))
     for name, code in r["codes"].items():
@@ -192,17 +208,28 @@ def p2_sav_fault(bench) -> None:
     bench.exercised(guard="on", grid=r["grid"], partition=r["partition"], dirty=r["dirty"])
 
 
+def _check_final_pass_kept(bench, r: dict, off: str) -> None:
+    """SE-2947: the close threw in the final pass, which logged it, saved the unit's state and let the node drain."""
+    bench.check(
+        f"{off}: the final pass logged the fault of the close and went on",
+        bool(r["close_fault"]),
+        "no 'final pass: closing unit' line",
+    )
+    bench.check(
+        f"{off}: {NODE} saved the faulted unit's final state and drained to Empty",
+        r["unloaded"] and r["empty"],
+        json.dumps(r)[:300],
+    )
+    bench.check(f"{off}: the shutdown left nothing dirty", r["dirty"] == [], json.dumps(r["dirty"]))
+    for name, code in r["codes"].items():
+        bench.check(f"{off}: {name} exited 0", code == 0, f"exit {code}")
+
+
 def p2_sav_fault_red(bench) -> None:
-    """The earned red: with the guard off the same fault must end node-1 and leave it dirty (the live failure)."""
+    """The fixture's proof: with the guard off the fault reaches the final pass, which keeps the unit's save."""
     r = _fault_run(bench, guard_on=False)
     bench.check("guard OFF: no guard line", not r["guarded"])
-    bench.check(f"guard OFF: {NODE} never drained to Empty", not r["empty"])
-    bench.check(
-        f"guard OFF: the shutdown lists node:{NODE} dirty", f"node:{NODE}" in (r["dirty"] or []), json.dumps(r["dirty"])
-    )
-    bench.check(
-        f"guard OFF: {NODE} exited non-zero", r["codes"].get(NODE) not in (0, None), f"exit {r['codes'].get(NODE)}"
-    )
+    _check_final_pass_kept(bench, r, "guard OFF")
     bench.exercised(guard="off", grid=r["grid"], partition=r["partition"], dirty=r["dirty"])
 
 
@@ -214,7 +241,9 @@ def p2_sav_remove(bench) -> None:
     )
     bench.check("no NullReferenceException in MyGridGyroSystem.GridOnOnPhysicsChanged", not r["gyro_nre"])
     bench.check(
-        f"{NODE} unloaded the faulted partition and drained to Empty", r["unloaded"] and r["empty"], json.dumps(r)[:300]
+        f"{NODE} unloaded the faulted unit and drained to Empty",
+        r["unloaded"] and r["empty"],
+        json.dumps(r)[:300],
     )
     bench.check("the shutdown left nothing dirty", r["dirty"] == [], json.dumps(r["dirty"]))
     for name, code in r["codes"].items():
@@ -223,16 +252,13 @@ def p2_sav_remove(bench) -> None:
 
 
 def p2_sav_remove_red(bench) -> None:
-    """The earned red: without the finish the gyro system ends node-1 with the live stack and leaves it dirty."""
+    """The fixture's proof: without the finish the close throws in the gyro system; the final pass keeps the save."""
     r = _fault_run(bench, guard_on=False, fault="remove")
     bench.check("finish OFF: the guard still logged the fault", bool(r["guarded"]), "no guard line")
-    bench.check("finish OFF: node-1 died in MyGridGyroSystem.GridOnOnPhysicsChanged (the live stack)", r["gyro_nre"])
-    bench.check(f"finish OFF: {NODE} never drained to Empty", not r["empty"])
     bench.check(
-        f"finish OFF: the shutdown lists node:{NODE} dirty",
-        f"node:{NODE}" in (r["dirty"] or []),
-        json.dumps(r["dirty"]),
+        "finish OFF: the close threw in MyGridGyroSystem.GridOnOnPhysicsChanged (the live stack)", r["gyro_nre"]
     )
+    _check_final_pass_kept(bench, r, "finish OFF")
     bench.exercised(finish="off", fault="remove", grid=r["grid"], partition=r["partition"], dirty=r["dirty"])
 
 
@@ -242,7 +268,11 @@ SCENARIOS_DELETE_FAULT = {
         "#1295: a graceful stop ends clean although a drained grid's BeforeDelete throws",
         "3",
     ),
-    "P2-SAV-FAULT-RED": (p2_sav_fault_red, "#1295: the same with the guard off leaves the node dirty", "3"),
+    "P2-SAV-FAULT-RED": (
+        p2_sav_fault_red,
+        "#1295, SE-2947: the same with the guard off: the final pass keeps the unit's save",
+        "3",
+    ),
     "P2-SAV-FILTER": (
         p2_sav_filter,
         "SE-1491: a graceful stop ends clean although a drain's close leaves a stale collision filter refresh",
@@ -256,7 +286,7 @@ SCENARIOS_DELETE_FAULT = {
     ),
     "P2-SAV-REMOVE-RED": (
         p2_sav_remove_red,
-        "SE-1964: the same without the guard's finish leaves the node dead in the gyro system",
+        "SE-1964, SE-2947: the same without the guard's finish: the final pass keeps the unit's save",
         "3",
     ),
 }

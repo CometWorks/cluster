@@ -698,7 +698,11 @@ def spare_restart(bench) -> None:
             "node-3 registered again as the spare",
             interval=0.5,
         )
-        owned = [r["Partition"] for r in cluster.get("/registry/partitions") if r.get("Node") == "node-3"]
+        owned = [
+            r["Unit"]
+            for r in cluster.get("/registry/units")
+            if not r.get("Offline") and (r.get("Owner") or {}).get("Node") == "node-3"
+        ]
         ready: list[float] = []
 
         def watch():  # when node-3 has loaded the world again, while the swap runs
@@ -729,7 +733,7 @@ def spare_restart(bench) -> None:
         "spare-restart: the swap succeeded", (result or {}).get("state") == "Succeeded", json.dumps(result)[:300]
     )
     bench.check(
-        "spare-restart: node-3 came back as a spare holding no partition",
+        "spare-restart: node-3 came back as a spare holding no unit",
         spare.get("Spare") is True and not owned,
         json.dumps({"spare": spare.get("Spare"), "owned": owned}),
     )

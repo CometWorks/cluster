@@ -2,20 +2,21 @@
 
 The server picks a jump's arrival in vanilla's FindSuitableJumpLocation, which moves it off every entity in a box
 around the target. On a cluster node that box held only the node's own entities, so a jump onto a grid on another
-node or in an offline partition ended inside it. P2-JUMP-OBSTACLES aims five jumps at the middle of a static
+node or in an offline unit ended inside it. P2-JUMP-OBSTACLES aims five jumps at the middle of a static
 station, each station somewhere else:
 
-* in the ship's own partition (a relay grid 3 km out links ship and station 6 km away),
-* in another partition on the ship's node,
-* in a partition on the other node,
-* in an offline partition the ship's node took offline,
-* in an offline partition the other node took offline.
+* 6 km away with a third grid midway, all on the ship's node,
+* 25 km away in a separate unit on the ship's node,
+* in a unit on the other node,
+* in an offline unit the ship's node took offline,
+* in an offline unit the other node took offline.
 
 Each jump is started on the server through the test plugin's /jump-test (the request a client sends, no client
 needed) and lands after vanilla's 10 s charge. Every arrival must stay about 1 km off its station, as on a single
 server (vanilla inflates each obstacle by the ship's bounds plus 1 km). Without SE-1871 the last three land on the
 station. About 4 minutes.
 """
+
 from __future__ import annotations
 
 import base64
@@ -26,8 +27,8 @@ import urllib.parse
 from pathlib import Path
 
 from cluster import ClusterError, wait_until
-from scenarios_core import _lines
-from scenarios_offline import _put_config
+from scenarios import _partition_of
+from scenarios_core import _lines, _offline_grids
 
 STARTED = ["wa-1", "node-1", "node-2"]
 BLOCK = (
@@ -65,11 +66,27 @@ OFF_STATION_M = 900.0
 
 # Each case: where the ship starts, the station's node and offset from the ship, and how it is held
 CASES = {
-    "same-partition": dict(start=(100_000.0, 0.0, 0.0), node="node-1", offset=(0.0, 0.0, 6_000.0), relay=True),
-    "same-node": dict(start=(200_000.0, 0.0, 0.0), node="node-1", offset=(0.0, 0.0, 25_000.0)),
-    "other-node": dict(start=(300_000.0, 0.0, 0.0), node="node-2", offset=(0.0, 0.0, 25_000.0)),
-    "offline-node-1": dict(start=(400_000.0, 0.0, 0.0), node="node-1", offset=(0.0, 0.0, 25_000.0), offline=True),
-    "offline-node-2": dict(start=(500_000.0, 0.0, 0.0), node="node-2", offset=(0.0, 0.0, 25_000.0), offline=True),
+    "nearby": dict(
+        start=(100_000.0, 0.0, 0.0), node="node-1", offset=(0.0, 0.0, 6_000.0)
+    ),
+    "same-node": dict(
+        start=(200_000.0, 0.0, 0.0), node="node-1", offset=(0.0, 0.0, 25_000.0)
+    ),
+    "other-node": dict(
+        start=(300_000.0, 0.0, 0.0), node="node-2", offset=(0.0, 0.0, 25_000.0)
+    ),
+    "offline-node-1": dict(
+        start=(400_000.0, 0.0, 0.0),
+        node="node-1",
+        offset=(0.0, 0.0, 25_000.0),
+        offline=True,
+    ),
+    "offline-node-2": dict(
+        start=(500_000.0, 0.0, 0.0),
+        node="node-2",
+        offset=(0.0, 0.0, 25_000.0),
+        offline=True,
+    ),
 }
 
 
@@ -99,22 +116,8 @@ def _position(bench, entity: int) -> tuple[str | None, list[float] | None]:
     return None, None
 
 
-def _partition_of(bench, node: str, entity: int) -> int | None:
-    rows = bench.cluster.node(node, "/partitions")["partitions"]
-    return next((row["id"] for row in rows if any(m.get("id") == entity for m in row.get("members") or [])), None)
-
-
-def _offline_members(bench) -> set[int]:
-    table = bench.cluster.get("/registry/partitions/offline")
-    rows = table.get("Partitions") or table.get("partitions") or []
-    return {int(member) for row in rows for member in (row.get("Members") or row.get("members") or [])}
-
-
 def _offline(bench, on: bool) -> None:
-    values = ({"offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0",
-               "offline.settleFrames": "0"} if on else {"offline.enabled": "false"})
-    for node in ("node-1", "node-2"):
-        _put_config(bench, node, values)
+    bench.cluster.handover_config({"unit.idleSeconds": "5" if on else "3600"})
 
 
 def p2_jump_obstacles(bench) -> None:
@@ -136,18 +139,30 @@ def p2_jump_obstacles(bench) -> None:
         place(case)
     _offline(bench, True)
     offline_ids = {stations[c][0] for c in ("offline-node-1", "offline-node-2")}
-    went = wait_until(lambda: offline_ids <= _offline_members(bench) or None, 180, "the two stations offline")
+    went = wait_until(
+        lambda: offline_ids
+        <= {grid for ids in _offline_grids(bench).values() for grid in ids}
+        or None,
+        180,
+        "the two stations offline",
+    )
     _offline(bench, False)
     bench.check("both offline stations are in the offline table", bool(went), str(sorted(offline_ids)))
 
-    for case in ("same-partition", "same-node", "other-node"):
+    for case in ("nearby", "same-node", "other-node"):
         place(case)
-    relay_spec = CASES["same-partition"]
-    _spawn(bench, "node-1", station_path,
-           tuple(s + o / 2 for s, o in zip(relay_spec["start"], relay_spec["offset"])), "Relay-same-partition", True)
+    relay_spec = CASES["nearby"]
+    relay = _spawn(
+        bench,
+        "node-1",
+        station_path,
+        tuple(s + o / 2 for s, o in zip(relay_spec["start"], relay_spec["offset"])),
+        "Relay-nearby",
+        True,
+    )
 
     ships = {case: _spawn(bench, "node-1", ship_path, spec["start"], f"Ship-{case}", False) for case, spec in CASES.items()}
-    time.sleep(8)  # membership settles: the same-partition station joins the ship's partition through the relay
+    time.sleep(8)  # let placement settle before checking every obstacle
     layout = {}
     for case, ship in ships.items():
         station = stations[case][0]
@@ -158,12 +173,23 @@ def p2_jump_obstacles(bench) -> None:
             "stationPartition": _partition_of(bench, "node-1", station) or _partition_of(bench, "node-2", station),
         }
     bench.record("layout", layout)
-    same = layout["same-partition"]
-    bench.check("the same-partition station shares the ship's partition",
-                same["shipPartition"] is not None and same["shipPartition"] == same["stationPartition"], str(same))
-    bench.check("the same-node station is another partition on node-1",
-                layout["same-node"]["stationNode"] == "node-1"
-                and layout["same-node"]["stationPartition"] != layout["same-node"]["shipPartition"], str(layout["same-node"]))
+    same = layout["nearby"]
+    relay_unit = _partition_of(bench, "node-1", relay)
+    nearby = [same["shipPartition"], relay_unit, same["stationPartition"]]
+    bench.check(
+        "the ship, midpoint relay and nearby obstacle are independent units on node-1",
+        same["shipNode"] == same["stationNode"] == "node-1"
+        and all(nearby)
+        and len(set(nearby)) == 3,
+        str(nearby),
+    )
+    bench.check(
+        "the same-node station is another unit on node-1",
+        layout["same-node"]["stationNode"] == "node-1"
+        and layout["same-node"]["stationPartition"]
+        != layout["same-node"]["shipPartition"],
+        str(layout["same-node"]),
+    )
     bench.check("the other-node station is on node-2", layout["other-node"]["stationNode"] == "node-2",
                 str(layout["other-node"]))
     bench.check("the offline stations are on no node",
@@ -287,10 +313,16 @@ def p2_jump_path(bench) -> None:
 
 
 SCENARIOS_JUMP = {
-    "P2-JUMP-OBSTACLES": (p2_jump_obstacles,
-                          "SE-1871: a jump onto a grid lands off it, in the same partition, another partition, on the "
-                          "other node and in offline partitions of either node", "3"),
-    "P2-JUMP-PATH": (p2_jump_path,
-                     "SE-2258: the departure node stops a jump short of an asteroid in its path, which the client may "
-                     "not have loaded; a clear path jumps the whole way", "3"),
+    "P2-JUMP-OBSTACLES": (
+        p2_jump_obstacles,
+        "SE-1871: a jump onto a grid lands off it, nearby, on either node, "
+        "and in offline units of either node",
+        "3",
+    ),
+    "P2-JUMP-PATH": (
+        p2_jump_path,
+        "SE-2258: the departure node stops a jump short of an asteroid in its path, which the client may "
+        "not have loaded; a clear path jumps the whole way",
+        "3",
+    ),
 }

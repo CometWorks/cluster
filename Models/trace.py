@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prints the counterexample of a TLC log as one line per step plus the variables that step changed.
 
-    Models/trace.py $MODELS_STATE_DIR/Handover/MainLateImport/tlc.log [--hide resps,msgs]
+    Models/trace.py $MODELS_STATE_DIR/GhostFlip/PlanRow/tlc.log [--hide seen,refused]
 
 TLC prints every variable of every state; a trace of 15 steps is then a thousand lines.
 """

@@ -22,8 +22,7 @@ import shutil
 from pathlib import Path
 
 from cluster import ClusterError
-from scenarios_chat_names import _medbay_to_node2
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _handover_url, _join, _nodes, _partitions
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _move_unit, _join, _nodes, _partitions
 from scenarios_wa import CLIENT2_ID, start_second_client
 from scenarios_wa_ops import _poll, _require, _session
 
@@ -141,7 +140,7 @@ def _change_reputation(
 def p2_adm_economy(bench) -> None:
     bench.cluster.config.world_template = _economy_template(bench)
     api1 = _join(bench)
-    _medbay_to_node2(bench)
+    bench.cluster.post("/automatic/pause")
     api2 = start_second_client(bench, route_node="node-2")
     id1, id2 = _identity(bench, "node-1", CLIENT_ID), _identity(bench, "node-2", CLIENT2_ID)
     for owner, node in ((id1, "node-1"), (id2, "node-2")):
@@ -240,9 +239,7 @@ def p2_adm_economy(bench) -> None:
     _require(bench, "SETUP: node-1 reports client 1's partition", partition is not None)
     bench.record(
         "handover",
-        bench.cluster.post(
-            _handover_url(bench, partition, source="node-1", target="node-2", client=CLIENT_ID), timeout=300
-        ),
+        _move_unit(bench, partition, "node-2", timeout=300),
     )
     arrived = _poll(
         lambda: (_session(bench, CLIENT_ID) or {}).get("backend") == nodes["node-2"].backend or None, HANDOVER_TIMEOUT

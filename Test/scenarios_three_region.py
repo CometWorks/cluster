@@ -24,7 +24,7 @@ import threading
 import time
 
 from cluster import ClusterError, wait_until
-from scenarios_core import _handover_url, _lines
+from scenarios_core import _put_client_on, _lines
 from scenarios_region_link_loss import in_game
 
 import netem
@@ -64,29 +64,27 @@ def p2_three_region(bench) -> None:
     def character(client_id):
         return place(bench._server_character(client_id))
 
-    seen = {row["TransferId"] for row in bench.cluster.get("/registry/handovers/history") or []}
     legs: dict[str, list[float]] = {}
     failed = []
 
     def move(client_id: int, target: str, label: str | None = None) -> None:
-        nonlocal seen
-        source, partition = wait_until(lambda: character(client_id), 120, f"client {client_id}'s character owner")
+        source, _ = wait_until(
+            lambda: character(client_id), 120, f"client {client_id}'s character owner"
+        )
         if source == target:
             return
         try:
-            bench.cluster.post(_handover_url(bench, partition, source=source, target=target, client=client_id),
-                               timeout=300)
+            started = time.monotonic()
+            _put_client_on(bench, client_id, target, timeout=300)
             wait_until(lambda: (character(client_id) or ("",))[0] == target or None, 120,
                        f"client {client_id}'s character on {target}")
         except Exception as error:  # noqa: BLE001 - recorded and checked below
             failed.append({"client": client_id, "source": source, "target": target, "error": str(error)[:300]})
             return
-        history = bench.cluster.get("/registry/handovers/history") or []
-        new = [row for row in history if row["TransferId"] not in seen and row.get("Partition") == partition]
-        seen |= {row["TransferId"] for row in history}
-        if label and new:
-            states = dict((s["State"], s["AtMs"]) for s in new[-1]["States"])
-            legs.setdefault(label, []).append(states.get("released", max(states.values())))
+        if label:
+            legs.setdefault(label, []).append(
+                round((time.monotonic() - started) * 1000)
+            )
 
     # Each client's character in its own region.
     for client_id, region in enumerate(regions, start=1):
@@ -108,6 +106,7 @@ def p2_three_region(bench) -> None:
     bench.check("far <-> west measured both ways", {"far-west", "west-far"} <= set(summary), json.dumps(summary))
 
     # 2. Cut far while west plays.
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
     probes = {}
     for node, x in (("node-1", 820000), ("node-2", 700000), ("node-3", 760000)):
         grid = bench.cluster.node(node, f"/trash-test-spawn?x={x}&y=0&z=0&builtBy=0&static=true&blocks=20",
@@ -117,7 +116,9 @@ def p2_three_region(bench) -> None:
     bench.quiesce(timeout=120)
     owners = lambda: {node: (place(grid) or ("",))[0] for node, grid in probes.items()}  # noqa: E731
     before = owners()
-    expired = lambda: len(_lines(bench, "gateway", r"lease expired partition="))  # noqa: E731
+    expired = lambda: len(
+        _lines(bench, "gateway", r"Declaring node-\S+ epoch \d+ dead")
+    )  # noqa: E731
     expired_before = expired()
     bench.assert_move_probe(3, "client 3 before the far cut")
     started = time.time()

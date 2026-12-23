@@ -54,8 +54,8 @@ public static class EmptyPlacementHullPatch
     [ThreadStatic]
     private static List<HkShape> m_scratch;
 
-    internal static readonly bool Enabled =
-        Environment.GetEnvironmentVariable("CLUSTER_EMPTY_HULL_FIX") != "0";
+    /// <summary>The fix's switch, which EmptyModelHullPatch owns: one variable turns both patches off.</summary>
+    internal static bool Enabled => EmptyModelHullPatch.Enabled;
 
     private static bool Prepare() => Enabled;
 
@@ -91,7 +91,7 @@ public static class EmptyPlacementHullPatch
         if (m_rebuilding)
             return;
         for (int i = __state; i < shapes.Count; i++)
-            if (IsEmptyHull(shapes[i]))
+            if (EmptyModelHullPatch.IsEmptyHull(shapes[i]))
             {
                 Replace(min, def, orientation, gridSize, shapes, __state, i);
                 return;
@@ -123,7 +123,7 @@ public static class EmptyPlacementHullPatch
         {
             m_rebuilding = false;
         }
-        bool usable = rebuilt.Count > 0 && !rebuilt.Exists(IsEmptyHull);
+        bool usable = rebuilt.Count > 0 && !rebuilt.Exists(EmptyModelHullPatch.IsEmptyHull);
 
         Release(shapes, first);
         if (usable)
@@ -161,19 +161,6 @@ public static class EmptyPlacementHullPatch
         for (int i = first; i < shapes.Count; i++)
             shapes[i].RemoveReference();
         shapes.RemoveRange(first, shapes.Count - first);
-    }
-
-    /// <summary>A convex hull without vertices, or with a bounding box that is not a box (the crashed nodes' hulls
-    /// had -inf half extents).</summary>
-    internal static bool IsEmptyHull(HkShape shape)
-    {
-        if (!shape.IsValid || shape.ShapeType != HkShapeType.ConvexVertices)
-            return false;
-        if (((HkConvexVerticesShape)shape).VertexCount == 0)
-            return true;
-        shape.GetLocalAABB(0f, out Vector4 min, out Vector4 max);
-        return !(min.X <= max.X && min.Y <= max.Y && min.Z <= max.Z)
-            || !float.IsFinite(min.X + min.Y + min.Z + max.X + max.Y + max.Z);
     }
 
     /// <summary>The cell at min as a box, where the hull would be.</summary>

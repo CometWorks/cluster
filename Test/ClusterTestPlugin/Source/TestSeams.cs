@@ -76,12 +76,6 @@ internal static class TestSeams
         return new { exists = true, authorship = grid.IdentityAuthorshipBlockCount };
     }
 
-    /// <summary>Keep this node from recovering unowned partitions (recovery-ordering scenarios).</summary>
-    public static void SuppressRecovery(PartitionPersistence persistence)
-    {
-        persistence.m_recoveryAfter = DateTime.MaxValue;
-    }
-
     // ---- State behind ClusterSeams (T-0171). These used to be fields of the cluster plugins; the
     // product now only reads the seam, and a deployment without this plugin leaves it null. ----
 

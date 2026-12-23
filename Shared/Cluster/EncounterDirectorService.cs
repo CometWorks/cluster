@@ -19,8 +19,8 @@ namespace ClusterPlugin;
 /// <para>
 /// Vanilla's spawn tick returns early when <c>Sync.Players.GetOnlineHumanPlayerCount()</c> is zero. Only the World
 /// Authority may run a global spawner and it hosts no clients, so that count is always zero there and a cluster
-/// never spawned an encounter. The WA also owns no partitions, so it cannot hold one: an encounter's grids,
-/// voxels, GPS and removal timer all need a node that owns a partition.
+/// never spawned an encounter. The WA also owns no units, so it cannot hold one: an encounter's grids,
+/// voxels, GPS and removal timer all need a node that simulates units.
 /// </para>
 /// <para>
 /// The WA therefore decides only <em>which</em> encounter is due and <em>near whom</em>, and the owning node runs
@@ -174,7 +174,7 @@ public static class EncounterDirectorService
             }
             catch (Exception exception)
             {
-                // A player between partitions has no route yet. The next sweep retries.
+                // A player between nodes has no route yet. The next sweep retries.
                 Console.WriteLine(
                     "[ClusterPlugin] encounter dispatch failed client="
                         + target.ClientId
@@ -187,7 +187,7 @@ public static class EncounterDirectorService
 
     /// <summary>
     /// SE-1921: the encounters that hold a slot. One whose removal deadline passed no longer does: it sits in a
-    /// partition frozen at a cluster stop, where vanilla's timer cannot run, and its node removes it on the wake.
+    /// unit frozen at a cluster stop, where vanilla's timer cannot run, and its node removes it on the wake.
     /// </summary>
     internal static IEnumerable<long> Counted(Dictionary<long, long> encounters, long nowUnix) =>
         encounters.Where(pair => pair.Value == 0 || pair.Value > nowUnix).Select(pair => pair.Key);
@@ -464,7 +464,8 @@ public static class EncounterDirectorService
         return deadlines;
     }
 
-    /// <summary>SE-1921: the encounters among the members of a partition going offline, with their deadlines.</summary>
+    /// <summary>SE-1921: the encounters among <paramref name="entities"/>, with their deadlines. SE-2946: the offline
+    /// partitions were the caller; kept for an offline unit's capture.</summary>
     internal static Dictionary<long, long> DeadlinesIn(IEnumerable<MyEntity> entities)
     {
         var generator = MySession.Static?.GetComponent<MyGlobalEncountersGenerator>();
@@ -507,7 +508,7 @@ public static class EncounterDirectorService
     internal static int RemainingMinutes(long deadline, long nowUnix) =>
         (int)Math.Min(int.MaxValue, Math.Max(0, (deadline - nowUnix + 59) / 60));
 
-    /// <summary>Reports the executing node's encounter grids so a lane can probe their partitions.</summary>
+    /// <summary>Reports the executing node's encounter grids so a lane can probe their units.</summary>
     public static object EncounterGrids()
     {
         MyGlobalEncountersGenerator generator =
@@ -707,7 +708,7 @@ public static class EncounterDirectorService
             }
             if (now < due)
                 continue;
-            // Asked again in 10 s unless the wave spawns: a player between partitions has no route yet.
+            // Asked again in 10 s unless the wave spawns: a player between nodes has no route yet.
             m_meteorDue[player.IdentityId] = now + 10000;
             Lane.Run(() =>
             {

@@ -21,7 +21,7 @@ namespace ClusterPlugin;
 /// the last sliver of a cap can still both pass - the same window vanilla accepts between check and build. The
 /// ledger bounds the error to one cycle of building instead of letting the caps diverge without bound.
 /// <para>
-/// SE-2021: grids in offline partitions are loaded on no node, and the game took their blocks off the limits when they
+/// SE-2021: grids in offline units are loaded on no node, and the game took their blocks off the limits when they
 /// closed for the freeze. The World Authority adds the usage the offline rows recorded at the freeze as one more origin,
 /// <see cref="OfflineOrigin"/>, until a load drops the row. While the loading node already reports the grids and the row has
 /// not dropped yet, they count twice for a few seconds: a verdict errs strict, never lets a player past the cap.
@@ -45,11 +45,10 @@ public static class PcuLedgerService
     private static readonly string Node =
         Environment.GetEnvironmentVariable("CLUSTER_NODE_ID") ?? string.Empty;
 
-    /// <summary>The origin of the offline partitions' usage in the merge. Never a node id: those are node names.</summary>
+    /// <summary>The origin of the offline units' usage in the merge (the value is a wire name). Never a node id: those are node names.</summary>
     internal const string OfflineOrigin = "offline:partitions";
 
     private static PcuUsageEntry[] m_offline = Array.Empty<PcuUsageEntry>();
-    private static int m_offlineUnknown;
 
     private sealed record StampedReport(double Received, PcuUsageEntry[] Pools);
 
@@ -90,10 +89,9 @@ public static class PcuLedgerService
         m_nextReport = ClusterRuntime.LocalMilliseconds + 1000;
         if (ClusterRuntime.IsWorldAuthority)
         {
-            // The World Authority loads no grids, so it contributes no usage of its own.
-            (OfflinePartitionService.BuilderUsage[] usage, int unknown) =
-                OfflinePartitionService.Usage();
-            PcuUsageEntry[] offline = Pools(usage);
+            // The World Authority loads no grids, so it contributes no usage of its own. SE-2941: the offline units'
+            // grids are loaded on no node either.
+            PcuUsageEntry[] offline = Pools(OfflineUnitService.Usage());
             lock (Sync)
             {
                 Reports[Node] = new StampedReport(
@@ -101,15 +99,100 @@ public static class PcuLedgerService
                     Array.Empty<PcuUsageEntry>()
                 );
                 m_offline = offline;
-                m_offlineUnknown = unknown;
             }
             PublishMerged();
         }
         else
+        {
+            PcuUsageEntry[] copies = Pools(CopyUsage());
+            lock (Sync)
+                m_copies = copies.ToDictionary(pool => pool.Key);
             GlobalStateChannel.SendRequest(
                 Subsystem,
-                JsonSerializer.Serialize(new PcuNodeUsage(Node, CaptureLocal()))
+                JsonSerializer.Serialize(new PcuNodeUsage(Node, Subtract(CaptureLocal(), copies)))
             );
+        }
+    }
+
+    /// <summary>
+    /// SE-2941: the blocks of the grids this node shows but doesn't simulate: ghosts and shadows of another node's units,
+    /// and a unit stopped or parked here. The game counts their blocks against the builders' limits like any other grid's
+    /// when it builds them, so the node's limits held them once more than the node that simulates them: every verdict
+    /// counted a ghosted ship twice. The node's report leaves them out, and its own verdicts take them off the remote
+    /// usage. Game thread; a grid's usage is computed again only when its block count changes.
+    /// </summary>
+    private static IEnumerable<OfflineUnitService.BuilderUsage> CopyUsage()
+    {
+        var seen = new HashSet<long>();
+        var usage = new List<OfflineUnitService.BuilderUsage>();
+        foreach (
+            Sandbox.Game.Entities.MyCubeGrid grid in Sandbox
+                .Game.Entities.MyEntities.GetEntities()
+                .OfType<Sandbox.Game.Entities.MyCubeGrid>()
+        )
+        {
+            if (grid.MarkedForClose || !UnitHolders.IsCopy(grid))
+                continue;
+            seen.Add(grid.EntityId);
+            if (
+                !m_copyUsage.TryGetValue(grid.EntityId, out var cached)
+                || cached.Blocks != grid.BlocksCount
+            )
+                m_copyUsage[grid.EntityId] = cached = (
+                    grid.BlocksCount,
+                    JsonSerializer.Deserialize<OfflineUnitService.BuilderUsage[]>(
+                        JsonSerializer.Serialize(
+                            OfflineGridRows.Usage(
+                                grid.GetBlocks()
+                                    .Select(block =>
+                                        (
+                                            block.BuiltBy,
+                                            block.BlockDefinition,
+                                            block.ComponentStack.IsFunctional
+                                        )
+                                    )
+                            )
+                        )
+                    )
+                );
+            usage.AddRange(cached.Usage);
+        }
+        foreach (long gone in m_copyUsage.Keys.Where(id => !seen.Contains(id)).ToArray())
+            m_copyUsage.Remove(gone);
+        return usage;
+    }
+
+    private static readonly Dictionary<
+        long,
+        (int Blocks, OfflineUnitService.BuilderUsage[] Usage)
+    > m_copyUsage = new();
+
+    /// <summary>This node's copies' usage per pool, taken off the remote usage of its verdicts.</summary>
+    private static Dictionary<long, PcuUsageEntry> m_copies = new();
+
+    private static PcuUsageEntry[] Subtract(PcuUsageEntry[] pools, PcuUsageEntry[] copies)
+    {
+        Dictionary<long, PcuUsageEntry> byKey = copies.ToDictionary(pool => pool.Key);
+        return pools
+            .Select(pool =>
+                byKey.TryGetValue(pool.Key, out PcuUsageEntry copy)
+                    ? pool with
+                    {
+                        PcuBuilt = Math.Max(0, pool.PcuBuilt - copy.PcuBuilt),
+                        BlocksBuilt = Math.Max(0, pool.BlocksBuilt - copy.BlocksBuilt),
+                        TypeBuilt = pool.TypeBuilt.ToDictionary(
+                            type => type.Key,
+                            type =>
+                                Math.Max(
+                                    0,
+                                    type.Value - copy.TypeBuilt.GetValueOrDefault(type.Key)
+                                ),
+                            StringComparer.Ordinal
+                        ),
+                    }
+                    : pool
+            )
+            .ToArray();
     }
 
     /// <summary>PCU and block count built for this owner's pool on every node except this one.</summary>
@@ -120,6 +203,13 @@ public static class PcuLedgerService
         int pcu = 0,
             blocks = 0;
         lock (Sync)
+        {
+            // SE-2941: this node's limits hold its copies of other nodes' grids, which their nodes report.
+            if (m_copies.TryGetValue(key, out PcuUsageEntry copy))
+            {
+                pcu -= copy.PcuBuilt;
+                blocks -= copy.BlocksBuilt;
+            }
             foreach ((string origin, PcuUsageEntry[] pools) in m_merged)
             {
                 if (string.Equals(origin, Node, StringComparison.Ordinal))
@@ -131,6 +221,7 @@ public static class PcuLedgerService
                         blocks += pool.BlocksBuilt;
                     }
             }
+        }
         return (pcu, blocks);
     }
 
@@ -140,6 +231,12 @@ public static class PcuLedgerService
             return 0;
         int built = 0;
         lock (Sync)
+        {
+            if (
+                m_copies.TryGetValue(key, out PcuUsageEntry copy)
+                && copy.TypeBuilt.TryGetValue(blockPairName, out int copies)
+            )
+                built -= copies;
             foreach ((string origin, PcuUsageEntry[] pools) in m_merged)
             {
                 if (string.Equals(origin, Node, StringComparison.Ordinal))
@@ -152,6 +249,7 @@ public static class PcuLedgerService
                     )
                         built += count;
             }
+        }
         return built;
     }
 
@@ -167,7 +265,6 @@ public static class PcuLedgerService
                 key,
                 remotePcuBuilt = remotePcu,
                 remoteBlocksBuilt = remoteBlocks,
-                offlineRowsWithoutUsage = m_offlineUnknown,
                 nodes = m_merged
                     .Select(entry => new
                     {
@@ -188,10 +285,10 @@ public static class PcuLedgerService
     /// read factions and identities. Usage of a builder whose pool is node-local (an NPC) or unknown counts nowhere, as for a
     /// loaded grid.
     /// </summary>
-    internal static PcuUsageEntry[] Pools(IEnumerable<OfflinePartitionService.BuilderUsage> usage)
+    internal static PcuUsageEntry[] Pools(IEnumerable<OfflineUnitService.BuilderUsage> usage)
     {
         var pools = new Dictionary<long, PcuUsageEntry>();
-        foreach (OfflinePartitionService.BuilderUsage builder in usage)
+        foreach (OfflineUnitService.BuilderUsage builder in usage)
         {
             if (!TryResolveKey(builder.Builder, out long key))
                 continue;

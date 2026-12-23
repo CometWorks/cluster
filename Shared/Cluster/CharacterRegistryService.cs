@@ -93,7 +93,7 @@ public static class CharacterRegistryService
         double StableSince = 0
     );
 
-    // SE-1976: the bodies a handover brings in, until this node first sees them. Their builder carries
+    // SE-1976: the bodies a unit flip or character send brings in, until this node first sees them. Their builder carries
     // the live helmet from the source node, and the owner's client keeps its own copy of the body through
     // the transfer, so the record (a report or more behind) has nothing to correct and may be stale. A
     // record that said "open" flipped a closed helmet in vacuum and killed the player. Game thread only;
@@ -141,7 +141,15 @@ public static class CharacterRegistryService
         long SpawnGeneration
     );
 
-    public sealed record DespawnOrder(string Node, long EntityId, long IdentityId, string Reason);
+    /// <param name="OnlyCopy">No other node reports this entity, so its items exist once and stay in a bag
+    /// (<see cref="AbandonedBody"/>). Defaults false: an order of an older build closes the body with its items.</param>
+    public sealed record DespawnOrder(
+        string Node,
+        long EntityId,
+        long IdentityId,
+        string Reason,
+        bool OnlyCopy = false
+    );
 
     public sealed record Snapshot(Instance[] Instances, DespawnOrder[] Despawn, Settings[] Record);
 
@@ -223,9 +231,6 @@ public static class CharacterRegistryService
             .Where(player => player.Identity != null)
             .Select(player => player.Identity.IdentityId)
             .ToHashSet();
-        // One member -> partition map for the whole capture: asking per character walked every partition
-        // per character, which is O(characters x partitions) once a second on the game thread.
-        Dictionary<long, ulong> holders = ClusterControlServer.StandingPartitionsOfEntities();
         // A body neither list names still belongs to somebody: its own owner module says which
         // identity (MyCharacter.GetPlayerIdentityId). That is the seated copy a grid save carries
         // after a fork - loaded with the ship on a node where the identity's SavedCharacters never
@@ -242,30 +247,30 @@ public static class CharacterRegistryService
         // and only RemovePilot adds it back. Enumerating MyEntities alone therefore never reported a
         // pilot in a seat - the live player's while flying, and the ghost copy forever - which is
         // how the seated ghost stayed outside the election even once it had an owner. Walk the
-        // cockpits too; a seated body's partition is its grid's (no standing-layout row of its own).
+        // cockpits too.
         IEnumerable<MyCharacter> seated = MyEntities
             .GetEntities()
             .OfType<MyCubeGrid>()
+            // A ghost's seats are its source node's (SE-2849); walking them cost a fat block scan per ghost.
+            .Where(grid => !GhostGrids.IsGhost(grid))
             .SelectMany(grid => grid.GetFatBlocks<MyCockpit>())
             .Select(cockpit => cockpit.Pilot)
             .Where(pilot => pilot != null);
-        ulong PartitionOf(MyCharacter character) =>
-            holders.TryGetValue(character.EntityId, out ulong holder) ? holder
-            : character.GetTopMostParent() is { } top
-            && top != character
-            && holders.TryGetValue(top.EntityId, out ulong grid)
-                ? grid
-            : 0;
         return MyEntities
             .GetEntities()
             .OfType<MyCharacter>()
             .Concat(seated)
             .Distinct()
-            .Where(character => !character.MarkedForClose && OwnerOf(character) != 0)
+            // SE-3032: a ghost character is another node's body, and carries its owner's identity.
+            .Where(character =>
+                !character.MarkedForClose
+                && OwnerOf(character) != 0
+                && !GhostCharacters.IsGhost(character)
+            )
             .Select(character => new Entry(
                 OwnerOf(character),
                 character.EntityId,
-                PartitionOf(character),
+                0, // SE-2946: a body is in no partition any more
                 character.IsDead,
                 online.Contains(OwnerOf(character)),
                 Capture(OwnerOf(character), character),
@@ -306,7 +311,7 @@ public static class CharacterRegistryService
     private static readonly Dictionary<long, string> m_despawnLogged =
         new Dictionary<long, string>();
 
-    /// <summary>Game thread, at the start of a handover import: the characters it brings in keep their helmet.</summary>
+    /// <summary>Game thread, at a unit flip or character send: the characters it brings in keep their helmet.</summary>
     internal static void NoteHandedOver(IEnumerable<MyObjectBuilder_EntityBase> entities)
     {
         if (entities == null)
@@ -335,7 +340,11 @@ public static class CharacterRegistryService
         {
             if (!string.Equals(order.Node, Node, StringComparison.Ordinal))
                 continue;
-            object result = PlayerStateService.CloseUnclaimedCharacter(order.EntityId, force: true);
+            object result = PlayerStateService.CloseUnclaimedCharacter(
+                order.EntityId,
+                force: true,
+                leaveItems: order.OnlyCopy
+            );
             // The CLOSE is still attempted every pass - it succeeds occasionally (139 times
             // against 346,439 failures on 2026-09-04), so giving up would lose those. Only the
             // ALARM is throttled, to the first attempt and to any change in the result.
@@ -362,11 +371,9 @@ public static class CharacterRegistryService
         Dictionary<long, Settings> record = cluster.Record.ToDictionary(entry => entry.IdentityId);
         foreach (MyCharacter character in MyEntities.GetEntities().OfType<MyCharacter>().ToArray())
         {
-            // T-0392: a body whose sliced import activation is open is not "seen" yet - helmet, light and
-            // broadcasting are round-trip fields; first-seen runs on the first pass after the guard.
             if (
                 character.MarkedForClose
-                || ImportActivationGuard.IsOpenFor(GuardUser.CharacterSeed, character)
+                || GhostCharacters.IsGhost(character)
                 || !Seeded.Add(character.EntityId)
             )
                 continue;
@@ -416,8 +423,6 @@ public static class CharacterRegistryService
                 Settling.Remove(entityId);
                 continue;
             }
-            if (ImportActivationGuard.IsOpenFor(GuardUser.CharacterSettle, body))
-                continue; // T-0392: settle after the sliced activation
             // Stability, not first agreement: the broadcaster's own initialisation can land AFTER the
             // values first match, and stopping there leaves the default overwritten. Require the body
             // to read back what it was asked for continuously, then stop - with the window as a cap so
@@ -600,7 +605,13 @@ public static class CharacterRegistryService
                 Record[identityId] = elected.Entry.Settings;
             foreach (CharacterElection.Body duplicate in duplicates)
                 despawn.Add(
-                    new DespawnOrder(duplicate.Node, duplicate.EntityId, identityId, "duplicate")
+                    new DespawnOrder(
+                        duplicate.Node,
+                        duplicate.EntityId,
+                        identityId,
+                        "duplicate",
+                        OnlyCopy: duplicates.Count(x => x.EntityId == duplicate.EntityId) == 1
+                    )
                 );
         }
         foreach (

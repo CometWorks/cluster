@@ -49,7 +49,7 @@ internal static partial class SelfTest
             NodeRegistration r1 = registry.RegisterNode(Join("r1", "r1-ep", Guid.NewGuid()));
             Check(!Refuses("r1", r1.Epoch), "a live epoch's entries are accepted");
             now += TimeSpan.FromSeconds(15); // r1 stops heartbeating (behind a cut, or hung)
-            registry.Heartbeat(m1.Node, m1.Epoch, []);
+            registry.Heartbeat(m1.Node, m1.Epoch);
             registry.ExpireLeases();
             Check(
                 registry.Nodes().Single(x => x.Node == "r1").State == NodeState.Dead,
@@ -73,7 +73,7 @@ internal static partial class SelfTest
                 "a restarted process replays the Dead epoch's entries: refused"
             );
             Check(!Refuses("r1", r1b.Epoch), "the restarted epoch's own entries are accepted");
-            registry.Heartbeat(r1b.Node, r1b.Epoch, []);
+            registry.Heartbeat(r1b.Node, r1b.Epoch);
             registry.CloseNode(r1b.Node, r1b.Epoch);
             NodeRegistration r1c = registry.RegisterNode(Join("r1", "r1-ep", Guid.NewGuid()));
             Check(

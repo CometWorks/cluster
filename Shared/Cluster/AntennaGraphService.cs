@@ -148,7 +148,7 @@ public static class AntennaGraphService
             return;
         lock (Sync)
             Local[broadcaster.AntennaEntityId] = broadcaster;
-        // T-0166: a broadcaster arriving with an imported partition is a handover the rest of the cluster
+        // T-0166: a broadcaster arriving with a unit is a handover the rest of the cluster
         // is waiting on (its proxies elsewhere point at the old origin); report it on the next update
         // instead of up to ReportMilliseconds later.
         m_nextReport = 0;
@@ -173,7 +173,7 @@ public static class AntennaGraphService
                 && ReferenceEquals(current, broadcaster)
             )
                 Local.Remove(broadcaster.AntennaEntityId);
-        // T-0166: the partition left (or the antenna died). The graph this node last applied may already
+        // T-0166: the unit left (or the antenna died). The graph this node last applied may already
         // name the new origin - it was skipped only because the antenna was still local - so apply it again
         // on the next update (not inside the entity close that called us), and tell the authority now.
         m_reapply = true;
@@ -206,7 +206,10 @@ public static class AntennaGraphService
             TryApplyEntries(latest);
         }
         if (!ClusterRuntime.IsWorldAuthority)
+        {
+            PublishUnitSpheres();
             HideColocationProxies();
+        }
         AntennaGraphEntry[] applied = null;
         lock (Sync)
             if (m_pointBackRevision != m_revision)
@@ -278,7 +281,7 @@ public static class AntennaGraphService
 
     /// <summary>
     /// SE1-0235: the far half of vanilla's <c>ConnectTo</c> for links made on another node. A laser there,
-    /// on a live (not offline) partition, newly linking to a laser hosted here gets this one pointed back
+    /// on a live (not offline) unit, newly linking to a laser hosted here gets this one pointed back
     /// through <see cref="MyLaserAntennaSeams.PointBack"/>, which takes only an idle one.
     /// Every node remembers every pair with both ends online, not only the target's node, so a laser
     /// handed over to another node is not pointed back again there. A pair with an offline end waits
@@ -289,7 +292,7 @@ public static class AntennaGraphService
         var linking = new HashSet<(long, long)>();
         var online = new HashSet<long>(
             entries
-                .Where(x => !OfflinePartitionService.IsOfflineOrigin(x.Origin))
+                .Where(x => !OfflineUnitService.IsOffline(x.Origin))
                 .Select(x => x.AntennaEntityId)
         );
         foreach (AntennaGraphEntry caller in entries.OrderBy(x => x.AntennaEntityId))
@@ -306,7 +309,7 @@ public static class AntennaGraphService
             lock (Sync)
                 Local.TryGetValue(caller.LaserTargetId, out target);
             if (
-                OfflinePartitionService.IsOfflineOrigin(caller.Origin)
+                OfflineUnitService.IsOffline(caller.Origin)
                 || target == null && !online.Contains(caller.LaserTargetId)
                 || !m_pointBackSeen.Add(pair)
                 // A local caller is vanilla's, and one already connected was answered before this node saw it.
@@ -388,6 +391,9 @@ public static class AntennaGraphService
             if (
                 !IsLocal(broadcaster)
                 || broadcaster.Entity.MarkedForClose
+                // A ghost's antenna is its source node's to report (SE-2849), a stopped unit's this node's until
+                // the target started (SE-2963).
+                || GhostGrids.OwnedElsewhere(broadcaster.Entity as VRage.Game.Entity.MyEntity)
                 || broadcaster is MyRadioBroadcaster radio && !radio.Enabled
                 // A disabled laser antenna must drop out of the graph like a disabled radio antenna does:
                 // its proxy would otherwise keep answering relay reachability on every other node long after
@@ -594,11 +600,9 @@ public static class AntennaGraphService
             )
                 Reports.Remove(origin);
             var next = new Dictionary<long, AntennaGraphEntry>();
-            // A durable offline row is authoritative over the source's retained bridge
-            // report. Only its admitted load target may replace it with a live report.
-            var offline = OfflinePartitionService.AntennaEntries(out var loadTargets);
-            foreach (AntennaGraphEntry entry in offline)
-                next[entry.AntennaEntityId] = entry;
+            // SE-2941: an offline unit's antennas. A live report of the same antenna (the node that loaded the unit) wins.
+            foreach (AntennaGraphEntry entry in OfflineUnitService.AntennaEntries())
+                next.TryAdd(entry.AntennaEntityId, entry);
             // A later report wins an antenna id two nodes both claim (the moment of a handover): the
             // order of Reports, by receipt then by node, is what settles that, as it always has.
             foreach (
@@ -607,11 +611,7 @@ public static class AntennaGraphService
                     .ThenBy(x => x.Key, StringComparer.Ordinal)
                     .SelectMany(x => x.Value.Antennas.Values)
             )
-                if (
-                    !loadTargets.TryGetValue(entry.AntennaEntityId, out string target)
-                    || target == entry.Origin
-                )
-                    next[entry.AntennaEntityId] = entry;
+                next[entry.AntennaEntityId] = entry;
             Diff(
                 m_entries.ToDictionary(x => x.AntennaEntityId),
                 next,
@@ -819,7 +819,7 @@ public static class AntennaGraphService
         // Installing or closing a proxy replaces the broadcaster a client's HUD signal marker hangs off,
         // and the far-broadcaster replicable behind the old one dies with it. The server would otherwise
         // only notice on the outermost update layer's 960-frame timer, leaving the marker dark for ~16 s
-        // after a partition arrives on this node and its proxy is dropped.
+        // after a unit arrives on this node and its proxy is dropped.
         if (closed.Count > 0 || installed.Count > 0)
         {
             // NOT part of the log line - see ClusterControlServer's copy of this note. The invalidation is
@@ -1030,7 +1030,8 @@ public static class AntennaGraphService
     private const double ColocationCheckMilliseconds = 2000;
 
     /// <summary>
-    /// SE-2294: a remote antenna within SyncDistance of a partition this node holds belongs to a grid that should be on
+    /// SE-2294: a remote antenna within SyncDistance of this node's content (MyProxyAntennaScanPatch's spheres, none
+    /// published since SE-2946) belongs to a grid that should be on
     /// this node (the co-location invariant). A client here does not get that grid streamed, so its proxy is a HUD
     /// signal marker over empty space: on the live octahedron-test (2026-12-05) "LRD Drone" 116.5 m from Viktor, the
     /// drone itself on another node because co-location was blocked on both sides (SE-2291). Such a proxy is closed
@@ -1039,6 +1040,28 @@ public static class AntennaGraphService
     /// proxy anyway, so only a stuck one is hidden. While hidden it also relays nothing here; the grid is in direct
     /// reach of everything near it, on its own node.
     /// </summary>
+    private static double m_nextUnitSpheres;
+
+    /// <summary>
+    /// SE-2941: the proxy scan throttle (T-0138) and the co-location hide (SE-2294) measure a proxy's distance to this
+    /// node's content: the places of the units this node simulates (the placement pass's spheres, one per unit),
+    /// published here once a second.
+    /// </summary>
+    private static void PublishUnitSpheres()
+    {
+        double now = ClusterRuntime.LocalMilliseconds;
+        if (now < m_nextUnitSpheres)
+            return;
+        m_nextUnitSpheres = now + 1000;
+        var spheres = new List<BoundingSphereD>();
+        foreach ((long unit, long _) in UnitService.Owned())
+            if (GhostGrids.PlaceOf(unit) is { } place)
+                spheres.Add(
+                    new BoundingSphereD(new Vector3D(place.X, place.Y, place.Z), place.Radius)
+                );
+        Shared.Patches.MyProxyAntennaScanPatch.PublishUnitSpheres(spheres.ToArray());
+    }
+
     private static void HideColocationProxies()
     {
         double now = ClusterRuntime.LocalMilliseconds;
@@ -1149,6 +1172,7 @@ public static class AntennaGraphService
         return new
         {
             node = Node,
+            scan = Shared.Patches.MyProxyAntennaScanPatch.Describe(),
             entries = entries
                 .Select(entry =>
                 {
@@ -1265,14 +1289,15 @@ public static class AntennaGraphService
     }
 
     /// <summary>
-    /// T-0193 requirement 6: the antenna state a partition goes offline with - exactly the entries this
-    /// node's report carries for those grids at the moment of the freeze.
+    /// T-0193 requirement 6: the antenna state a unit goes offline with - exactly the entries this
+    /// node's report carries for its grids at the moment of the freeze, by grid. One capture reads every antenna of
+    /// the node, so take it once for all units: once per unit stopped a node with 437 units for 5 s in every 5.
     /// </summary>
-    internal static AntennaGraphEntry[] CaptureFor(HashSet<long> gridEntityIds) =>
-        CaptureLocal().Where(entry => gridEntityIds.Contains(entry.GridEntityId)).ToArray();
+    internal static ILookup<long, AntennaGraphEntry> CaptureByGrid() =>
+        CaptureLocal().ToLookup(entry => entry.GridEntityId);
 
-    /// <summary>Entries of a partition this node just took offline, still reported until the World Authority
-    /// has had time to pick the same entries up from the offline table (see OfflinePartitionService): the
+    /// <summary>Entries of a unit this node just took offline, still reported until the World Authority
+    /// has had time to pick the same entries up from the offline table (see OfflineUnitService): the
     /// authority's merge then swaps the origin without the entry ever leaving the graph, so no node's proxy
     /// - and no client's HUD marker - blinks across the switch.</summary>
     private static readonly Dictionary<
@@ -1281,7 +1306,7 @@ public static class AntennaGraphService
     > m_retainedOffline = new Dictionary<long, (AntennaGraphEntry, double)>();
     private const double RetainedOfflineMilliseconds = 20000;
 
-    internal static void RetainOffline(ulong partition, AntennaGraphEntry[] entries)
+    internal static void RetainOffline(AntennaGraphEntry[] entries)
     {
         if (entries == null || entries.Length == 0)
             return;

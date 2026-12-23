@@ -16,18 +16,15 @@ internal sealed partial class DirectGateway
     /// self-test asserts its command registry maps 1:1 onto the same list.</summary>
     internal static string[] AdminOperations => Admin.AdminProtocol.Operations;
 
-    /// <summary>Stable trigger vocabulary (Orchestration.md §11.2); unknown tasks are refused.</summary>
+    /// <summary>Stable trigger vocabulary (Orchestration.md §11.2); unknown tasks are refused. <c>save</c> and
+    /// <c>compact</c> run on the nodes (MaintenanceTriggers), the rest on the Gateway (RunTrigger).</summary>
     internal static readonly string[] AdminTriggerTasks =
     [
         "balance",
         "save",
-        "split-sweep",
-        "membership-eval",
-        "conceal-eval",
         "compact",
         "catalog-gc",
         "rotation-check",
-        "profile",
     ];
 
     private static readonly IReadOnlyDictionary<string, string> AdminFeatures = new Dictionary<
@@ -47,10 +44,12 @@ internal sealed partial class DirectGateway
         ["playerAccessLobby"] = "v1",
         ["lobbyAnchor"] = "v1",
         ["lobbyMove"] = "v1",
-        ["lobbyPartition"] = "v1",
+        ["lobbyPartition"] = "v1", // wire: Quasar reads this until SE-2957
         ["lobbySpawn"] = "v1",
-        ["offlinePartitions"] = "v1",
         ["partitionAt"] = "v1",
+        ["units"] = "v1",
+        ["lobbyUnit"] = "v1",
+        ["characterReset"] = "v1",
         ["roll"] = "v1",
         ["regions"] = "v1",
         ["gatewaySwap"] = "v1",
@@ -81,6 +80,13 @@ internal sealed partial class DirectGateway
                     : status.Health,
         };
     }
+
+    /// <summary>units=v1: the status with the unit counts.</summary>
+    private Admin.ClusterStatus WithUnitCounts(Admin.ClusterStatus status) =>
+        status with
+        {
+            Counts = status.Counts with { Units = AdminUnitCounts() },
+        };
 
     /// <summary>
     /// Who is calling the admin contract, or null for 401. A loopback bind is the
@@ -250,11 +256,13 @@ internal sealed partial class DirectGateway
         {
             WriteAdminEnvelope(
                 context,
-                WithSteamLogon(_registry.AdminStatus(_clients.Count, _paused), SteamLogon())
+                WithUnitCounts(
+                    WithSteamLogon(_registry.AdminStatus(_clients.Count, _paused), SteamLogon())
+                )
             );
             return;
         }
-        if (HandleAdminOfflineRead(context, path))
+        if (HandleAdminUnitRead(context, path))
             return;
         if (
             path.Equals(
@@ -283,7 +291,8 @@ internal sealed partial class DirectGateway
             )
         )
         {
-            WriteAdminEnvelope(context, _registry.AdminPartitions());
+            // wire: Quasar's partitions panel still polls this; there are none (SE-2946).
+            WriteAdminEnvelope(context, Array.Empty<Admin.PartitionSummary>());
             return;
         }
         if (
@@ -511,7 +520,7 @@ internal sealed partial class DirectGateway
             )
         )
         {
-            WriteAdminEnvelope(context, NodeControlView());
+            WriteAdminEnvelope(context, WithUnits(NodeControlView()));
             return;
         }
         if (

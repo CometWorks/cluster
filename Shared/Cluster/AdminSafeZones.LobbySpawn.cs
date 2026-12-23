@@ -18,7 +18,8 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// lobbySpawn=v1, regular node, game thread: the respawn block on the lobby station that guests land at
-/// (<see cref="LobbySpawnPolicy"/>). The node that owns the lobby station's partition watches the station's respawn
+/// (<see cref="LobbySpawnPolicy"/>). The node that simulates the lobby station's unit
+/// (lobbyUnit=v1) watches the station's respawn
 /// blocks (Custom Data, working state, blocks added or removed) and re-evaluates the choice only when one of them
 /// changes. The current state reaches the Gateway with every liveness heartbeat (<see cref="LobbySpawn"/>).
 /// </summary>
@@ -55,7 +56,7 @@ internal static partial class AdminSafeZones
 
     /// <summary>
     /// Follows the lobby station while this node owns it: attaches to a newly bound or arriving station and detaches
-    /// when the lobby moves, is replaced, or its partition is handed over or closed.
+    /// when the lobby moves, is replaced, or its unit is handed over or closed.
     /// </summary>
     private static void TrackLobbySpawn(Lobby lobby)
     {
@@ -64,10 +65,7 @@ internal static partial class AdminSafeZones
             lobby != null
             && MyEntities.TryGetEntityById(lobby.Grid, out MyCubeGrid found)
             && !found.MarkedForClose
-            && !ClusterRuntime.IsFrozen(found.EntityId)
-            && ClusterControlServer.OwnedGeneration(
-                ClusterControlServer.StandingPartitionOfEntity(found.EntityId)
-            ) != 0
+            && ClusterControlServer.OwnsLobbyStation(found)
         )
             grid = found;
         if (grid != s_spawnGrid)

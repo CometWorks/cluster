@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Linq;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Cube;
 using VRage;
 using VRage.Game;
 using VRage.ObjectBuilders;
@@ -11,7 +12,7 @@ using VRageMath;
 namespace ClusterTestPlugin;
 
 /// <summary>
-/// T-0401 bench: paste a ship blueprint (bp.sbc on the node's host) as the live pilots' ships are, parked: dynamic
+/// T-0401 bench: paste a ship blueprint (bp.sbc on the node's host, or a prefab file) as the live pilots' ships are, parked: dynamic
 /// unless static=true, zero velocity, every block owned by <c>owner</c> (0 = unowned), no AI switched on, nobody
 /// seated. The live cluster's ships are 'Visitor Ion' pastes (40 blocks); the bench handover-imports K of them to
 /// time MyEntities.Add on a realistic grid. /ai-route-test-spawn reads the same file format but puts its ship on an
@@ -53,6 +54,55 @@ internal static class BlueprintTestRoutes
                 );
             }
         );
+        // POST /rover-test-drive?grid=&propulsion=[&speed=] (SE-3033): every suspension of the grid drives the grid
+        // forward at this propulsion override (0..1) up to speed m/s; 0 sets the parking brake.
+        TestRoutes.Add(
+            "POST",
+            "/rover-test-drive",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "grid");
+                float propulsion = (float)TestRoutes.Double(context, "propulsion");
+                float speed = float.Parse(
+                    TestRoutes.Query(context, "speed", "10"),
+                    CultureInfo.InvariantCulture
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => Drive(id, propulsion, speed))
+                );
+            }
+        );
+    }
+
+    private static object Drive(long id, float propulsion, float speed)
+    {
+        var grid =
+            MyEntities.GetEntityById(id) as MyCubeGrid
+            ?? throw new ArgumentException("No grid " + id);
+        MyMotorSuspension[] wheels = grid.GetFatBlocks<MyMotorSuspension>().ToArray();
+        foreach (MyMotorSuspension wheel in wheels)
+        {
+            // The wheels of the two sides turn about opposite axes.
+            float side = Math.Sign(Vector3D.Dot(wheel.WorldMatrix.Up, grid.WorldMatrix.Right));
+            wheel.IsParkingEnabled = propulsion == 0;
+            wheel.SpeedLimit = speed * 3.6f;
+            wheel.PropulsionOverride = side * propulsion;
+        }
+        grid.GridSystems.WheelSystem.HandBrake = propulsion == 0;
+        return new
+        {
+            wheels = wheels.Length,
+            attached = wheels.Count(wheel => wheel.TopGrid != null),
+            working = wheels.Count(wheel => wheel.IsWorking),
+            forward = new[]
+            {
+                grid.WorldMatrix.Forward.X,
+                grid.WorldMatrix.Forward.Y,
+                grid.WorldMatrix.Forward.Z,
+            },
+        };
     }
 
     private static object Spawn(
@@ -68,11 +118,15 @@ internal static class BlueprintTestRoutes
                 path,
                 out MyObjectBuilder_Definitions definitions
             )
-            || definitions?.ShipBlueprints == null
-            || definitions.ShipBlueprints.Length == 0
+            || (definitions?.ShipBlueprints?.Length ?? 0) == 0
+                && (definitions?.Prefabs?.Length ?? 0) == 0
         )
             throw new InvalidOperationException("Could not read blueprint " + path);
-        MyObjectBuilder_CubeGrid[] grids = definitions.ShipBlueprints[0].CubeGrids;
+        // SE-2849: a prefab file (the game's Content/Data/Prefabs) works too.
+        MyObjectBuilder_CubeGrid[] grids =
+            definitions.ShipBlueprints?.Length > 0
+                ? definitions.ShipBlueprints[0].CubeGrids
+                : definitions.Prefabs[0].CubeGrids;
         if (grids == null || grids.Length == 0)
             throw new InvalidOperationException("Blueprint " + path + " has no grid");
         Vector3D origin = grids[0].PositionAndOrientation?.Position ?? Vector3D.Zero;

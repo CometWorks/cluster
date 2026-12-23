@@ -4,9 +4,11 @@
 Every one of them boots node-1, node-2 and wa-1 on a split world and joins one headless client on
 node-1 (``_join``):
 
-* ``P2-WA-04``  - remote-control arbitration: a cross-partition take through the antenna chain, a take
-  into a frozen (paused) transfer denied by the game-layer gate, the on-demand partition pull after
+* ``P2-WA-04``  - remote-control arbitration: a cross-unit take through the antenna chain,
+  the on-demand unit pull after
   the station moves to node-2, the far-broadcaster HUD signal and the remote terminal across nodes;
+* ``P2-RESPAWN-LATE`` - respawn requests that arrive when the player already controls its new body are ignored, and the
+  client keeps its controls (SE-3034);
 * ``P2-WA-06b`` - pod respawn with least-loaded placement on a Survival world: a fresh partition on
   node-2, the registry and client route follow it, it is capturable, the respawn cooldown
   replicates, the WA's own drop schedule fires, and an inventory-full purchase refunds;
@@ -19,7 +21,7 @@ node-1 (``_join``):
 * ``P2-DROP-CAP`` - at most ``drops.maxActive`` container drops are active cluster-wide (#1443): skipped, not queued,
   at the cap; replaced when one despawns; the knob live; an offline drop counted until its vanilla deadline; 0 = no cap;
 * ``P2-WA-06c`` - the WA is SIGKILLed holding a cross-node respawn arbitration: the respawn fails
-  cleanly into a pending retry and completes on node-2 once a replacement WA is designated;
+  cleanly into a pending retry and summons the medbay once a replacement WA is designated;
 * ``P2-REC-01`` - the WA is SIGKILLed inside a held banking and faction mutation under continuous
   traffic: conservation, exactly-once retries by operation id, exactly-once encounter dispatch
   across the replacement, and a node-to-WA network partition (P2-WA-02 is asserted here too).
@@ -30,6 +32,7 @@ The two chaos scenarios share ``_wa_failover``: WA kill -> lease fence -> replac
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import shutil
@@ -38,11 +41,29 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
+from scenarios_wa import _medbays
 from bench import survival_template
 from cluster import ClusterError, wait_until
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _grid_ops, _handover_url, _join, \
-    _lines, _log_files, _no_reconnect, _nodes, _owners, _partitions
+from scenarios_core import (
+    _character_rows,
+    _unpin,
+    _offline_grids,
+    CLIENT_ID,
+    HANDOVER_TIMEOUT,
+    _client_partition,
+    _grid_ops,
+    _move_unit,
+    _join,
+    _lines,
+    _log_files,
+    _no_reconnect,
+    _nodes,
+    _owners,
+    _partitions,
+)
+from scenarios_saves import capture_units, unit_stamp
 from scenarios_recovery import RECOVERY_TIMEOUT
 
 SERVER_TIMEOUT = 180  # the replacement WA's world load
@@ -134,7 +155,7 @@ def _authority(bench) -> dict:
 
 
 def _owned_by(bench, partition: int, node_id: str) -> bool:
-    return any(row["Partition"] == partition and row["Node"] == node_id for row in _owners(bench))
+    return any(row["Unit"] == partition and row["Node"] == node_id for row in _owners(bench))
 
 
 def _medical_click(bench, api, row_text: str, timeout: float = HANDOVER_TIMEOUT) -> int:
@@ -156,11 +177,23 @@ def _medical_click(bench, api, row_text: str, timeout: float = HANDOVER_TIMEOUT)
     return found[1]
 
 
-def _kill_player(bench) -> None:
-    killed = bench.cluster.node("node-1", f"/respawn-test-kill?userId={CLIENT_ID}", "POST")
+def _kill_player(bench, client_id: int = CLIENT_ID) -> None:
+    killed = bench.cluster.node(
+        "node-1", f"/respawn-test-kill?userId={client_id}", "POST"
+    )
     _require(bench, "node-1 applied lethal damage to the client character", killed.get("killed") is True, json.dumps(killed))
-    dead = _poll(lambda: (lambda p: isinstance(p, dict) and p.get("attached") and p.get("dead") is True)(
-        _try(bench.cluster.node, "node-1", f"/respawn-test-player?userId={CLIENT_ID}")), HANDOVER_TIMEOUT)
+    dead = _poll(
+        lambda: (
+            lambda p: isinstance(p, dict)
+            and p.get("attached")
+            and p.get("dead") is True
+        )(
+            _try(
+                bench.cluster.node, "node-1", f"/respawn-test-player?userId={client_id}"
+            )
+        ),
+        HANDOVER_TIMEOUT,
+    )
     _require(bench, "node-1 observed the client character death", bool(dead))
 
 
@@ -218,8 +251,7 @@ def _wa_failover(bench, generation: int, *, killed: str = "wa-1", replacement: s
 
 
 def _rc_ready(bench):
-    """Joins, builds the remote control station in its own clientless partition on node-1 with a relay
-    in the client's partition, and switches the suit radio on: everything a remote take needs."""
+    """The player, an antenna relay and a separate remote-control station on node-1."""
     api = _join(bench)
     identity = _client_identity(bench)
     client_partition = _client_partition(_partitions(bench, "node-1"))
@@ -229,22 +261,30 @@ def _rc_ready(bench):
     bench.record("rc-control-ensure", rc)
     grid, block, relay = rc.get("grid"), rc.get("block"), rc.get("relay")
     _require(bench, "rc-test-ensure returned the station grid, block and relay", bool(grid and block and relay), json.dumps(rc))
-    # The scenario moves the station itself; a balance migration that moves it first leaves the paused
-    # handover with "Source did not report partition" (run 20260917-120159Z, 14:09:56).
     bench.cluster.post("/automatic/pause")
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
 
-    # The station must claim its own clientless partition; the relay joins the client's.
     def settled():
         station = _try(bench.cluster.node, "node-1", f"/partition-of?entity={grid}")
         relayed = _try(bench.cluster.node, "node-1", f"/partition-of?entity={relay}")
-        partition = station.get("partition")
-        return partition if partition and relayed.get("partition") == client_partition else None
+        partition = station.get("unit")
+        return (
+            partition
+            if partition
+            and relayed.get("unit")
+            and _owned_by(bench, relayed["unit"], "node-1")
+            and _owned_by(bench, partition, "node-1")
+            else None
+        )
 
     rc_partition = _poll(settled, RECOVERY_TIMEOUT)
-    _require(bench, "the rc station partition settled and the relay merged into the client partition",
-             rc_partition is not None,
-             f"station={_try(bench.cluster.node, 'node-1', f'/partition-of?entity={grid}')} "
-             f"relay={_try(bench.cluster.node, 'node-1', f'/partition-of?entity={relay}')} client={client_partition}")
+    _require(
+        bench,
+        "node-1 simulates both the station and its relay",
+        rc_partition is not None,
+        f"station={_try(bench.cluster.node, 'node-1', f'/partition-of?entity={grid}')} "
+        f"relay={_try(bench.cluster.node, 'node-1', f'/partition-of?entity={relay}')} client={client_partition}",
+    )
     _require(bench, "the rc station claimed its own partition, not the client's", rc_partition != client_partition)
 
     # MyRemoteControl.CanControl walks the antenna graph to the CHARACTER, and §5.5 settles a fresh
@@ -293,7 +333,7 @@ def p2_wa_rc_home(bench) -> None:
         rows = {p["id"]: p for p in _partitions(bench, "node-1")}
         body, remote = rows.get(client_partition, {}), rows.get(rc_partition, {})
         if CLIENT_ID in (body.get("clients") or []) or CLIENT_ID in (remote.get("clients") or []):
-            return {"body": body.get("clients"), "remote": remote.get("clients"), "remoteUsers": remote.get("remoteUsers")}
+            return {"body": body.get("clients"), "remote": remote.get("clients")}
         return None
 
     # A route refresh is one report cycle away; read until the node has placed the client somewhere.
@@ -303,21 +343,13 @@ def p2_wa_rc_home(bench) -> None:
                 CLIENT_ID in (where.get("body") or []), json.dumps(where))
     bench.check("the remote grid's partition does not carry the client",
                 CLIENT_ID not in (where.get("remote") or []), json.dumps(where))
-    bench.check("the remote grid's partition reports the client as a remote user",
-                CLIENT_ID in (where.get("remoteUsers") or []), json.dumps(where))
-
-    # The body's partition must not move without its client: the old placement let a clientless
-    # handover close the body under a player who was flying the remote grid.
-    body_move = _try(bench.cluster.post, _handover_url(bench, client_partition, clientless=True), timeout=120)
-    bench.record("rc-home-body-move", body_move)
-    bench.check("a clientless handover of the body's partition is refused",
-                isinstance(body_move, dict) and "error" in body_move, json.dumps(body_move)[:300])
-    bench.check("the body's partition stayed on node-1", _owned_by(bench, client_partition, "node-1"))
-
-    # Co-location's move of the remote grid while it is controlled (allowRemoteUse, as the gateway's
-    # co-location sends it). The session stays with the body and control returns to it.
-    moved = _try(bench.cluster.post, _handover_url(bench, rc_partition, clientless=True) + "&allowRemoteUse=true",
-                 timeout=300)
+    status = bench.cluster.node("node-1", f"/rc-test-status?block={block}")
+    bench.check(
+        "the remote control is still taken on the station",
+        status.get("controlled") is True,
+        json.dumps(status),
+    )
+    moved = _try(_move_unit, bench, rc_partition, "node-2", timeout=300)
     bench.record("rc-home-remote-move", moved)
     _require(bench, "the remote grid's partition moved to node-2",
              _poll(lambda: _owned_by(bench, rc_partition, "node-2"), HANDOVER_TIMEOUT) is not None, json.dumps(moved)[:300])
@@ -329,9 +361,27 @@ def p2_wa_rc_home(bench) -> None:
 
     view = _poll(back_in_body, 60)
     bench.record("rc-home-view", view or _try(api.get_view))
+    sent = _lines(
+        bench,
+        "node-1",
+        rf"character of client {CLIENT_ID} (seated in|standing on) unit {rc_partition} sent to ",
+    )
+    bench.check(
+        "the operator's body stayed behind when the remote grid moved",
+        not sent,
+        str(sent),
+    )
+    reconnects = _lines(bench, "gateway", rf"Force reconnect client {CLIENT_ID}:")
+    bench.check(
+        "the operator kept the same connection", not reconnects, str(reconnects)
+    )
     bench.record("rc-home-characters", _try(bench.cluster.node, "node-1", "/characters"))
-    bench.check("node-1 released the remote control before closing the departing grid",
-                bool(_lines(bench, "node-1", rf"remote control released before handover close: block={block}\b")))
+    status = bench.cluster.node("node-2", f"/rc-test-status?block={block}")
+    bench.check(
+        "the station arrived without a controller",
+        status.get("controlled") is False,
+        json.dumps(status),
+    )
     bench.check("the client controls its own body again, not spectator", view is not None,
                 json.dumps(_try(api.get_view))[:300])
     bench.check("the client is still placed on its body's partition on node-1",
@@ -342,13 +392,12 @@ def p2_wa_rc_home(bench) -> None:
 def p2_wa_04(bench) -> None:
     """WA-6 remote-control arbitration and WA-4 remote terminal across nodes.
 
-    A vanilla cross-partition (same-node) remote control take works through on-demand replication and
-    the mutual antenna chain (suit -> relay -> station); a take against a grid frozen for a partition
-    transfer is refused through the vanilla failure path - the RPC layer lets exactly this event
-    through (rpc_allow) so the game-layer gate can deny it clearly instead of the silent frozen-root
-    drop; after the transfer the grid lives on another node, and the absent-replicable demand pulls it
-    back."""
+    A local remote-control take works through the antenna chain. After a flip, the absent-replicable
+    demand summons the station back to the player's node for the take or terminal request.
+    CLUSTER_TEST_KEEP_CONTROL=false is the red run of SE-3034: its fixes switched off.
+    """
     api, identity, client_partition, grid, block, rc_partition = _rc_ready(bench)
+    _keep_control_switch(bench)
 
     def status() -> dict:
         return bench.cluster.node("node-1", f"/rc-test-status?block={block}")
@@ -400,133 +449,143 @@ def p2_wa_04(bench) -> None:
 
     _require(bench, "the release settled on both sides", bool(_poll(released, 30)), json.dumps(views)[:300])
 
-    # Freeze the station partition deterministically: paused clientless handover.
-    denied_before = _game_count(bench, "node-1", r"remote control denied")
-    allow_before = _game_count(bench, "node-1", r"rpc_allow reason=frozen-control-denial")
-    # The client still pins the station for a few seconds after the release (vanilla drops the pin when the
-    # release reaches it), and a pinned partition is remote-used: move it as co-location does, at once, while
-    # the client still has the grid to send the frozen-window take against (DIS-0205).
-    url = _handover_url(bench, rc_partition, clientless=True) + "&pauseAfterCapture=true&allowRemoteUse=true"
-    request: dict = {}
+    moved = _move_unit(bench, rc_partition, "node-2", timeout=300)
+    bench.record("rc-control-handover", moved)
+    remote = bench.cluster.node("node-2", f"/rc-test-status?block={block}")
+    bench.check(
+        "the station remains released on the receiver",
+        remote.get("controlled") is False,
+        json.dumps(remote),
+    )
 
-    def fire():
-        request["result"] = _try(bench.cluster.post, url, timeout=300)
-
-    def paused():
-        rows = _try(bench.cluster.get, "/handover/paused")
-        return next((row for row in rows if row.get("partition") == rc_partition and row.get("paused")), None) \
-            if isinstance(rows, list) else None
-
-    # Fire-and-retry: a single POST can die on a transient Gateway 500 (its 10 s node-call timeout
-    # against a saturated game thread). Re-firing a failed fenced clientless request is safe - the
-    # pause poll is the arbiter of what actually started.
-    pause, handover = None, None
-    for _ in range(3):
-        handover = threading.Thread(target=fire, daemon=True)
-        handover.start()
-        deadline = time.time() + HANDOVER_TIMEOUT
-        while time.time() < deadline:
-            pause = paused()
-            if pause or not handover.is_alive():
-                break
-            time.sleep(1)
-        if pause or handover.is_alive():
-            break
-        time.sleep(2)
-    bench.record("rc-control-handover", request)
-    _require(bench, "the rc-control handover reached the capture pause", pause is not None, json.dumps(request)[:300])
-    transfer = pause["transferId"]
-
-    # A real client RPC into the frozen window: allowed through the RPC layer, denied clearly by the
-    # game-layer gate, and never a silent frozen-root drop.
-    frozen = _try(api.take_remote_control, grid, block, timeout=8)
-    bench.record("rc-control-frozen-take", frozen)
-    bench.check("the frozen-window take was refused", frozen.get("controlledByMe") is False, json.dumps(frozen))
-    allow_frozen = _game_count(bench, "node-1", r"rpc_allow reason=frozen-control-denial")
-    bench.check("the RPC layer allowlisted the frozen remote control use request", allow_frozen > allow_before,
-                f"{allow_before} -> {allow_frozen}")
-    denied_frozen = _game_count(bench, "node-1", r"remote control denied")
-    bench.check("the game-layer gate denied the frozen client take", denied_frozen > denied_before,
-                f"{denied_before} -> {denied_frozen}")
-    dropped = [line for line in _game_log(bench, "node-1").splitlines()
-               if f"rpc_drop reason=frozen-root root={grid}" in line and "RequestUseMessage" in line]
-    bench.check("the use request was not silently dropped at the RPC layer", not dropped, "\n".join(dropped[:3]))
-
-    # The locally-invoked branch of the same gate: a server-side use request.
-    local = bench.cluster.node("node-1", f"/rc-test-use?block={block}&client={CLIENT_ID}", "POST")
-    bench.check("the server-side frozen use request was issued", local.get("requested") is True, json.dumps(local))
-    denied_local = _game_count(bench, "node-1", r"remote control denied")
-    bench.check("the game-layer gate denied the locally-invoked frozen take", denied_local > denied_frozen,
-                f"{denied_frozen} -> {denied_local}")
-    bench.check("no frozen-window take gained control", status().get("controlled") is False)
-
-    # Release the pause; the transfer completes and the station moves to node-2.
-    bench.cluster.post(f"/handover/release?transferId={transfer}")
-    handover.join(timeout=300)
-    bench.record("rc-control-handover", request)
-    _require(bench, "the released rc-control handover completed",
-             not handover.is_alive() and "error" not in (request.get("result") if isinstance(request.get("result"), dict) else {}),
-             json.dumps(request)[:300])
-    _require(bench, "the rc station partition arrived on node-2", _owned_by(bench, rc_partition, "node-2"))
-
-    # Cross-node take: the grid left this node, so the first take finds nothing - but the
-    # absent-replicable demand triggers the on-demand partition PULL: the Gateway hands the station
-    # partition back to the client's node, and a retried take succeeds through plain vanilla
-    # replication. First wait for node-1's replication destroy to reach the client: while the stale
-    # local entity lingers, the take's presence check short-circuits and no replication request (hence
-    # no pull demand) is ever sent.
+    # Cross-node take: the grid left this node, so the click asks for a grid that is not there, and node-1 demands
+    # its unit back. First wait for node-1's replication destroy to reach the client: while the stale local entity
+    # lingers, the take's presence check short-circuits and no replication request is ever sent.
     def stale_gone():
         return _try(api.get_remote_control, block).get("found") is False
 
     _require(bench, "the client dropped the departed rc block after the transfer", bool(_poll(stale_gone, HANDOVER_TIMEOUT)))
-    cross = _try(api.take_remote_control, grid, block, timeout=8)
-    bench.record("rc-control-cross-take", cross)
-    bench.check("the cross-node take sent the replication request", cross.get("replicationRequested") is True, json.dumps(cross))
-    bench.check("the cross-node take did not reach the departed grid without winning it through the pull",
-                cross.get("found") is False or cross.get("controlledByMe") is True, json.dumps(cross))
-    bench.check("the cross-node take produced no node-1 denial",
-                _game_count(bench, "node-1", r"remote control denied") == denied_local)
+    def accepted_pulls():
+        return len(
+            _lines(
+                bench,
+                "node-1",
+                rf"remote pull grid={grid} .*unit={rc_partition} .* summoned",
+            )
+        )
 
-    pull_pattern = rf"remote pull grid={grid} .*accepted="
-    pull = _poll(lambda: _lines(bench, "node-1", pull_pattern), HANDOVER_TIMEOUT)
-    _require(bench, f"node-1 reported the pull demand for grid {grid}", bool(pull),
-             "\n".join(_lines(bench, "node-1", r"remote pull")[-5:]))
-    bench.check("the Gateway accepted the pull demand",
-                any("accepted=True" in line for line in _lines(bench, "node-1", rf"remote pull grid={grid}\b")),
-                "\n".join(_lines(bench, "node-1", rf"remote pull grid={grid}\b")[-3:]))
-    bench.check("the Gateway logged the pull demand",
-                bool(_lines(bench, "gateway", rf"Pull demand partition {rc_partition} node-2 -> node-1")))
-    _require(bench, "the station partition returned to node-1 after the pull demand",
-             bool(_poll(lambda: _owned_by(bench, rc_partition, "node-1"), HANDOVER_TIMEOUT)))
+    # One click, held as the game holds the request while the terminal is open. The unit stays pinned to node-2 until
+    # the click's own pull is logged, so an older summons cannot bring it back; then the same click has to work.
+    # Repeating the click here once hid a first click that did nothing. node-1's antenna graph can name the old node
+    # for a report cycle (5 to 12 s) after the flip, and the demand outlasts that.
+    def one_click(action, label):
+        before, clicked = accepted_pulls(), time.time()
+        with ThreadPoolExecutor(1) as pool:
+            click = pool.submit(_try, action)
+            pulled = _poll(lambda: click.done() or accepted_pulls() > before, 45)
+            after = round(time.time() - clicked, 1)
+            held = (
+                not click.done()
+                and _owned_by(bench, rc_partition, "node-2")
+                and stale_gone()
+            )
+            asked = accepted_pulls() - before
+            _unpin(bench, rc_partition)
+            # SE-3034: the node summons a unit in remote use again while it lasts. On purpose here once a second, before,
+            # during and after the flip: none of these summons may cost the client the control it takes.
+            summons = 0
+            while not click.done() and time.time() - clicked < 90:
+                bench.cluster.post(
+                    f"/registry/units/summon?unit={rc_partition}&node=node-1",
+                    body="remote use",
+                )
+                summons += 1
+                time.sleep(1)
+            result = click.result()
+        bench.record(
+            label,
+            {
+                "pullAfterSeconds": after,
+                "pulls": accepted_pulls() - before,
+                "summons": summons,
+                "result": result,
+            },
+        )
+        _require(
+            bench,
+            f"{label}: one click requested a fresh remote pull",
+            bool(pulled) and asked == 1,
+            f"{asked} pulls after {after} s: {json.dumps(result)[:300]}",
+        )
+        bench.check(
+            f"{label}: the click waited while the station was pinned to node-2", held
+        )
+        _require(
+            bench,
+            f"{label}: the station partition returned to node-1",
+            bool(
+                _poll(
+                    lambda: _owned_by(bench, rc_partition, "node-1"), HANDOVER_TIMEOUT
+                )
+            ),
+        )
+        return result
 
-    pulled = take(10, 10)
-    bench.record("rc-control-pulled-take", pulled)
-    _require(bench, "the retried take succeeded after the pull", pulled.get("controlledByMe") is True,
-             f"client={json.dumps(pulled)[:200]} server={_try(status)}")
+    pulled = one_click(
+        lambda: api.take_remote_control(grid, block, timeout=90),
+        "rc-control-cross-take",
+    )
+    bench.check(
+        "the cross-node take sent the replication request",
+        pulled.get("replicationRequested") is True,
+        json.dumps(pulled),
+    )
+    bench.check(
+        "the Gateway logged the pull demand",
+        bool(
+            _lines(
+                bench, "gateway", rf"unit {rc_partition} summoned to node-1 for remote"
+            )
+        ),
+    )
+    _require(
+        bench,
+        "the first take after the flip took control",
+        pulled.get("controlledByMe") is True,
+        f"client={json.dumps(pulled)[:200]} server={_try(status)}",
+    )
     current = status()
     bench.check("node-1 reports the client controlling the pulled block",
                 current.get("controlled") is True and current.get("controllingIdentity") == identity, json.dumps(current))
-    bench.cluster.node("node-1", f"/rc-test-release?block={block}", "POST")
 
-    # WA-4 exit criterion: the remote terminal opens across nodes. Move the station away again (plain
-    # clientless handover, no pause), wait for the stale client entity to drop, then open the terminal
-    # through the vanilla remote access flow - the client re-requests replication until the second
-    # pull (gated by the Gateway's 60 s per-partition cooldown) brings the grid back and the REAL
-    # terminal screen opens on the remote antenna.
-    # The release above clears the client's control, but the client's pin on the station outlives it by a
-    # few seconds ("remote-use"), and a stale route to the station refuses the move until the next route
-    # refresh ("routed to a connected client", bench run 20260917-055254Z). Retry only those refusals.
-    def terminal_handover():
-        try:
-            # Wrapped: an empty answer must not read as "not yet" and trigger a second handover.
-            return {"response": bench.cluster.post(_handover_url(bench, rc_partition, clientless=True), timeout=300)}
-        except ClusterError as error:
-            # "remote-use": the client's pin on the station outlives the release by a few seconds (DIS-0205).
-            if "routed to a connected client" in str(error) or "remote-use" in str(error):
-                return None
-            raise
-    moved = _poll(terminal_handover, 60, interval=2)
-    _require(bench, "the pre-terminal transfer to node-2 was accepted", moved is not None)
+    # SE-3034: another summons for the unit that is already here changes neither the unit nor the control.
+    def row() -> dict:
+        return next((r for r in _owners(bench) if r["Unit"] == rc_partition), {})
+
+    epoch = row().get("Epoch")
+    bench.cluster.post(
+        f"/registry/units/summon?unit={rc_partition}&node=node-1",
+        body="remote use",
+    )
+    time.sleep(5)
+    after = {
+        "row": row(),
+        "server": status(),
+        "client": _try(api.get_remote_control, block),
+    }
+    bench.record("rc-control-summoned-again", after)
+    bench.check(
+        "a summons for the station already on node-1 leaves its epoch and the control alone",
+        after["row"].get("Epoch") == epoch
+        and after["server"].get("controllingIdentity") == identity
+        and after["client"].get("controlledByMe") is True,
+        json.dumps(after)[:400],
+    )
+    bench.cluster.node("node-1", f"/rc-test-release?block={block}", "POST")
+    _take_waits(bench, block, identity)
+
+    # A second flip forces the terminal to use a fresh pull.
+    moved = _move_unit(bench, rc_partition, "node-2", timeout=300)
     bench.record("rc-control-terminal-handover", moved)
     _require(bench, "the rc station partition moved to node-2 before the terminal leg", _owned_by(bench, rc_partition, "node-2"))
     _require(bench, "the client dropped the departed rc block before the terminal leg", bool(_poll(stale_gone, HANDOVER_TIMEOUT)))
@@ -544,26 +603,39 @@ def p2_wa_04(bench) -> None:
     bench.record("rc-control-hud-signals", signals.get("last"))
     bench.check("the cross-node station is in the client HUD signal set", bool(seen), json.dumps(signals.get("last"))[:300])
 
-    def accepted_pulls() -> int:
-        return sum("accepted=True" in line for line in _lines(bench, "node-1", rf"remote pull grid={grid}\b"))
-
-    accepted_before = accepted_pulls()
-    # Short open attempts in a loop that outlasts the Gateway's 60 s pull cooldown from the take leg:
-    # each attempt re-requests replication.
-    terminal = {}
-    for attempt in range(12):
-        terminal = _try(api.open_remote_terminal, grid, timeout=10)
+    # The open checks the antenna connection once, right when the grid streams in; a player's ships table shows the
+    # ship connected a moment later, so only an open that found the grid is repeated.
+    terminal = one_click(
+        lambda: api.open_remote_terminal(grid, timeout=90), "rc-terminal-demand"
+    )
+    _require(
+        bench,
+        "the first terminal open after the flip streamed the station",
+        terminal.get("found") is True,
+        json.dumps(terminal)[:300],
+    )
+    for _ in range(5):
         if terminal.get("screenOpen") is True:
             break
-        if attempt < 11:
-            time.sleep(2)
+        time.sleep(2)
+        terminal = _try(api.open_remote_terminal, grid, timeout=10)
     bench.record("rc-control-remote-terminal", terminal)
-    _require(bench, "the remote terminal opened across nodes", terminal.get("screenOpen") is True, json.dumps(terminal)[:300])
-    bench.check("the remote terminal opened on a streamed, antenna-connected grid",
-                terminal.get("found") is True and terminal.get("connected") is True, json.dumps(terminal)[:300])
-    bench.check("the terminal leg went through a second accepted pull", accepted_pulls() > accepted_before,
-                f"{accepted_before} -> {accepted_pulls()}")
-    bench.check("the station partition is back on node-1 after the terminal pull", _owned_by(bench, rc_partition, "node-1"))
+    _require(
+        bench,
+        "the remote terminal opened across nodes",
+        terminal.get("screenOpen") is True,
+        json.dumps(terminal)[:300],
+    )
+    bench.check(
+        "the remote terminal opened on a streamed, antenna-connected grid",
+        terminal.get("found") is True and terminal.get("connected") is True,
+        json.dumps(terminal)[:300],
+    )
+    bench.check(
+        "the station partition is back on node-1 after the terminal pull",
+        _owned_by(bench, rc_partition, "node-1"),
+    )
+
     def terminal_visible():
         screens = _try(api.list_screens)
         return isinstance(screens, list) and any(s.get("type") == "MyGuiScreenTerminal" and s.get("visible") is True
@@ -575,14 +647,433 @@ def p2_wa_04(bench) -> None:
     closed = _try(api.close_remote_terminal)
     bench.check("the remote terminal screen was open at close time", closed.get("wasOpen") is True, json.dumps(closed))
 
+    # SE-3034: the pulled grid was sent without a layer, and the next state sync wanted to remove it from the client
+    # again. When the client had it by then, it was removed and created once more, without its controller. The line shows
+    # the attempt, also in a run in which the client was not ready and kept the first copy.
+    removals = _lines(
+        bench,
+        "node-1",
+        r"Trying to remove entity with name cluster-rc-host.* not yet replicated",
+    )
+    bench.check(
+        "node-1 never tried to remove the pulled station from the client",
+        not removals,
+        str(removals)[:300],
+    )
     bench.check("the client never disconnected", not _lines(bench, "gateway", rf"Client {CLIENT_ID} disconnected"))
     bench.check("the client process is alive", bench.clients[CLIENT_ID].alive())
     bench.check("the client's character is alive", bench.living_character(CLIENT_ID) is not None)
-    bench.exercised(grid=grid, block=block, partition=rc_partition, transfer=transfer,
-                    allowlisted=[allow_before, allow_frozen], denied=[denied_before, denied_frozen, denied_local])
+    bench.exercised(grid=grid, block=block, unit=rc_partition, pulls=accepted_pulls())
 
 
-# -- P2-WA-06b pod-spawn --------------------------------------------------------------------
+def _take_waits(bench, block: int, identity: int) -> None:
+    """SE-3034: a take the block can't grant yet waits for control.takeWaitSeconds. The suit radio stands in for the
+    antenna link that a grid pulled a moment ago may lack. CLUSTER_TEST_TAKE_WAIT=0 is the red run."""
+
+    def request(release: bool = False) -> None:
+        query = f"block={block}&client={CLIENT_ID}&release={str(release).lower()}"
+        bench.cluster.node("node-1", f"/rc-test-client-request?{query}", "POST")
+
+    def radio(on: bool) -> None:
+        bench.cluster.node(
+            "node-1",
+            f"/rc-test-radio?client={CLIENT_ID}&on={str(on).lower()}",
+            "POST",
+        )
+        time.sleep(1)  # the receivers scan every 10 frames
+
+    def controller() -> int:
+        return bench.cluster.node("node-1", f"/rc-test-status?block={block}").get(
+            "controllingIdentity"
+        )
+
+    seen = {}
+    radio(False)
+    request()
+    seen["no link"] = controller()
+    radio(True)
+    seen["link in time"] = controller()
+    bench.cluster.node("node-1", f"/rc-test-release?block={block}", "POST")
+    radio(False)
+    request()
+    request(release=True)
+    radio(True)
+    seen["released meanwhile"] = controller()
+    radio(False)
+    request()
+    time.sleep(4)
+    radio(True)
+    seen["link too late"] = controller()
+    bench.record("rc-control-take-waits", seen)
+    bench.check(
+        "a take waits for the antenna link, and no longer than its time or the player's release",
+        seen
+        == {
+            "no link": 0,
+            "link in time": identity,
+            "released meanwhile": 0,
+            "link too late": 0,
+        },
+        json.dumps(seen),
+    )
+
+
+def _keep_control_switch(bench) -> None:
+    """SE-3034: CLUSTER_TEST_KEEP_CONTROL=false switches the fixes off, for a red run. CLUSTER_TEST_TAKE_WAIT=0 refuses a
+    take at once that the block can't grant yet."""
+    value = os.environ.get("CLUSTER_TEST_KEEP_CONTROL")
+    wait = os.environ.get("CLUSTER_TEST_TAKE_WAIT")
+    config = {}
+    if value is not None:
+        config = {"control.ignoreLateRespawn": value, "control.pullInLayer": value}
+    if wait is not None:
+        config["control.takeWaitSeconds"] = wait
+    if config:
+        bench.record("keep-control-switch", bench.cluster.handover_config(config))
+        time.sleep(10)  # every node applies the document with a heartbeat
+
+
+def p2_respawn_late(bench) -> None:
+    """SE-3034: a respawn request that arrives when the player already controls its new body costs no control.
+
+    The respawn screen stays open while the room's unit is summoned, loaded and streamed, so a second click on Respawn
+    can reach the node after the body exists. Vanilla assigned the body once more, and the client, which held it
+    already, reported from then on that it controls nothing. The request goes in through the node's route here, at a
+    time when the client surely holds its body. CLUSTER_TEST_KEEP_CONTROL=false is the red run."""
+    api = _join(bench)
+    _keep_control_switch(bench)
+    node = "node-1"
+
+    def row() -> dict:
+        rows = bench.cluster.node(node, "/characters").get("characters") or []
+        return next(
+            (
+                {
+                    key: r.get(key)
+                    for key in ("entityId", "clientGate", "framesSinceControls")
+                }
+                for r in rows
+                if r.get("controllingSteamId") == CLIENT_ID
+            ),
+            {},
+        )
+
+    def steers() -> bool:
+        return "gate=applied" in str(row().get("clientGate"))
+
+    _require(
+        bench,
+        "node-1 applies the client's controls after the spawn",
+        bool(_poll(steers, 30)),
+        json.dumps(row()),
+    )
+    before = row()
+    for _ in range(3):
+        bench.cluster.node(
+            node, f"/respawn-test-request?userId={CLIENT_ID}&respawnEntityId=0", "POST"
+        )
+        time.sleep(2)
+    ignored = _lines(bench, node, rf"respawn request ignored client={CLIENT_ID} ")
+    bench.check(
+        "node-1 ignored the three late requests", len(ignored) == 3, str(ignored)[:300]
+    )
+    # The loss shows at the client's next state packet. Five looks, so one packet in between cannot hide it.
+    seen = []
+    for _ in range(5):
+        time.sleep(1)
+        seen.append(row())
+    bench.record("respawn-late", {"before": before, "after": seen})
+    bench.check(
+        "node-1 still applies the client's controls",
+        all("gate=applied" in str(r.get("clientGate")) for r in seen),
+        json.dumps(seen)[:400],
+    )
+    bench.check(
+        "the client keeps the same body",
+        all(r.get("entityId") == before.get("entityId") for r in seen),
+        json.dumps(seen)[:400],
+    )
+    view = _try(api.get_view)
+    bench.check(
+        "the client controls its body",
+        view.get("controlledEntityId") == before.get("entityId"),
+        json.dumps(view)[:300],
+    )
+    repaired = _lines(bench, node, rf"control_map_repaired client={CLIENT_ID} ")
+    bench.check(
+        "node-1's own control map never lost the body", not repaired, str(repaired)[:300]
+    )
+    bench.assert_move_probe(CLIENT_ID, "after-late-respawn", legs=("jetpack",))
+    bench.exercised(requests=3, ignored=len(ignored))
+
+
+def p2_wa_04_flip(bench) -> None:
+    """A remote-control take while the station's unit is in flight between two nodes.
+
+    The owner stops the unit at T and the target starts it on the owner's end marker. Dropping the marker holds the
+    unit in between: node-1 keeps the frozen station, and the player beside it still has it streamed. The take must not
+    get control of that copy, the control would be lost with it. After the flip the station has no controller, and the
+    player's next take works. Fails on SE-2964."""
+    api, identity, _, grid, block, unit = _rc_ready(bench)
+    nodes = ("node-1", "node-2")
+
+    def controllers() -> dict:
+        # A node without the block answers with an error: it controls nothing.
+        return {
+            n: status
+            for n in nodes
+            if (
+                status := _try(bench.cluster.node, n, f"/rc-test-status?block={block}")
+            ).get("controlled")
+        }
+
+    # Beside the station, so the client has it streamed on its own account and its take is a plain use request.
+    x, y, z = bench.cluster.node("node-1", f"/rc-test-status?block={block}")["position"]
+    bench.cluster.node(
+        "node-1", f"/teleport?client={CLIENT_ID}&x={x}&y={y + 60}&z={z}", "POST"
+    )
+    _require(
+        bench,
+        "the client has the station streamed",
+        _poll(
+            lambda: _try(api.get_remote_control, block).get("found"), HANDOVER_TIMEOUT
+        ),
+    )
+    # The take works before: a refusal in the frozen window is then the window's.
+    _require(
+        bench,
+        "the client takes the station before the flip",
+        _poll(
+            lambda: _try(api.take_remote_control, grid, block, timeout=10).get(
+                "controlledByMe"
+            ),
+            90,
+        ),
+    )
+    bench.cluster.node("node-1", f"/rc-test-release?block={block}", "POST")
+    _require(
+        bench,
+        "the release settled",
+        _poll(
+            lambda: not controllers()
+            and _try(api.get_remote_control, block).get("controlledByMe") is False,
+            30,
+        ),
+    )
+
+    bench.cluster.handover_config({"flip.queryMs": "120000"})
+    bench.cluster.node("node-1", "/unit-fault?end=1000000", "POST")
+    try:
+        bench.cluster.post(f"/registry/units/pin?unit={unit}&node=node-2")
+        _require(
+            bench,
+            "the station's unit stopped at T",
+            _poll(
+                lambda: _lines(
+                    bench, "node-1", rf"unit {unit} stopped at T for node-2 "
+                ),
+                HANDOVER_TIMEOUT,
+                interval=0.1,
+            ),
+        )
+        taken = _try(api.take_remote_control, grid, block, timeout=8)
+        time.sleep(1)
+        held = controllers()
+        view = _try(api.get_remote_control, block)
+        roles = {n: bench.node_units(n).get(unit, {}).get("role") for n in nodes}
+    finally:
+        bench.cluster.node("node-1", "/unit-fault?end=0", "POST")
+    bench.record(
+        "rc-flip-take",
+        {"take": taken, "controllers": held, "view": view, "roles": roles},
+    )
+    _require(
+        bench,
+        "no node simulated the station during the takes",
+        "sim" not in roles.values(),
+        json.dumps(roles),
+    )
+    _require(
+        bench,
+        "the client still had the station streamed",
+        taken.get("found"),
+        json.dumps(taken),
+    )
+    bench.check(
+        "a take gained no control while the station was in flight",
+        taken.get("controlledByMe") is False
+        and not held
+        and view.get("controlledByMe") is not True,
+        json.dumps([taken, held, view])[:600],
+    )
+
+    _move_unit(bench, unit, "node-2")
+    status = bench.cluster.node("node-2", f"/rc-test-status?block={block}")
+    bench.check(
+        "the station arrived without a controller",
+        status.get("controlled") is False,
+        json.dumps(status),
+    )
+    character = _try(api.get_view)
+    bench.check(
+        "the client still controls its own body",
+        bool(character.get("localCharacterId"))
+        and character.get("controlledEntityId") == character.get("localCharacterId"),
+        json.dumps(character)[:300],
+    )
+    _unpin(bench, unit)
+    taken = _try(api.take_remote_control, grid, block, timeout=90)
+    status = _try(bench.cluster.node, "node-1", f"/rc-test-status?block={block}")
+    bench.check(
+        "one take after the flip gets the station back under control",
+        taken.get("controlledByMe") is True
+        and status.get("controllingIdentity") == identity,
+        json.dumps([taken, status])[:500],
+    )
+    bench.check(
+        "the client never disconnected",
+        not _lines(bench, "gateway", rf"Client {CLIENT_ID} disconnected"),
+    )
+    bench.exercised(grid=grid, block=block, unit=unit)
+
+
+def p2_wa_04_back(bench) -> None:
+    """Client requests on a station whose flip is given back.
+
+    The owner stops the unit at T; with the end marker dropped the target never starts, the Registry's query binds it
+    to that and the owner resumes its final state. While the station is stopped, a remote-control take and a terminal
+    change (the block's name) must leave it as it was: the take refused, the change dropped. After the resume both
+    work again. Regression for SE-2964."""
+    api, identity, _, grid, block, unit = _rc_ready(bench)
+    nodes = ("node-1", "node-2")
+    place = (2, 0, 0)  # the remote control's cell on the rc-test station
+
+    def status() -> dict:
+        return _try(bench.cluster.node, "node-1", f"/rc-test-status?block={block}")
+
+    def refused() -> int:
+        return bench.cluster.node("node-1", "/unit-flips").get("stoppedRequests") or 0
+
+    # Beside the station, so the client has it streamed on its own account and its requests are plain ones.
+    x, y, z = status()["position"]
+    bench.cluster.node(
+        "node-1", f"/teleport?client={CLIENT_ID}&x={x}&y={y + 60}&z={z}", "POST"
+    )
+    _require(
+        bench,
+        "the client has the station streamed",
+        _poll(
+            lambda: _try(api.get_remote_control, block).get("found"), HANDOVER_TIMEOUT
+        ),
+    )
+    name = status().get("name")
+    counted = refused()
+
+    bench.cluster.handover_config({"flip.queryMs": "120000"})
+    bench.cluster.node("node-1", "/unit-fault?end=1000000", "POST")
+    try:
+        bench.cluster.post(f"/registry/units/pin?unit={unit}&node=node-2")
+        _require(
+            bench,
+            "the station's unit stopped at T",
+            _poll(
+                lambda: _lines(
+                    bench, "node-1", rf"unit {unit} stopped at T for node-2 "
+                ),
+                HANDOVER_TIMEOUT,
+                interval=0.1,
+            ),
+        )
+        # Placement must not grant the unit to node-2 again once it is back.
+        _unpin(bench, unit)
+        taken = _try(api.take_remote_control, grid, block, timeout=5)
+        renamed = _try(api.set_custom_name, grid, place, "renamed-in-flight")
+        # The rename is a client request on its way: wait for node-1 to answer both, then read the station.
+        _poll(lambda: refused() - counted >= 2, 5, interval=0.2)
+        held = status()
+        roles = {n: bench.node_units(n).get(unit, {}).get("role") for n in nodes}
+        dropped = refused() - counted
+        bench.record(
+            "rc-back-stopped",
+            {
+                "take": taken,
+                "rename": renamed,
+                "station": held,
+                "roles": roles,
+                "refused": dropped,
+            },
+        )
+        _require(
+            bench,
+            "no node simulated the station during the requests",
+            "sim" not in roles.values(),
+            json.dumps(roles),
+        )
+        bench.check(
+            "a take gained no control while the station was stopped",
+            taken.get("found")
+            and taken.get("controlledByMe") is False
+            and held.get("controlled") is False,
+            json.dumps([taken, held])[:600],
+        )
+        bench.check(
+            "a terminal change did not reach the stopped station",
+            bool(name) and held.get("name") == name,
+            json.dumps([name, held.get("name"), renamed]),
+        )
+        bench.check(
+            "node-1 refused both requests",
+            dropped >= 2,
+            f"{dropped} refused",
+        )
+        # The target never starts: the query resolves the flip for the owner.
+        bench.cluster.handover_config({"flip.queryMs": "1000"})
+        back = _poll(
+            lambda: _owned_by(bench, unit, "node-1")
+            and not next(r for r in _owners(bench) if r["Unit"] == unit)["Grant"]
+            and bench.node_units("node-1").get(unit, {}).get("role") == "sim",
+            HANDOVER_TIMEOUT,
+        )
+    finally:
+        bench.cluster.node("node-1", "/unit-fault?end=0", "POST")
+    _require(
+        bench,
+        "the flip was given back: node-1 simulates the station again",
+        back,
+        json.dumps({n: bench.node_units(n).get(unit) for n in nodes})[:600],
+    )
+    bench.check(
+        "the station came back without a controller, under its old name",
+        status().get("controlled") is False and status().get("name") == name,
+        json.dumps(status()),
+    )
+
+    def rename() -> bool:
+        _try(api.set_custom_name, grid, place, "renamed-after")
+        time.sleep(1)
+        return status().get("name") == "renamed-after"
+
+    bench.check(
+        "a terminal change reaches the station again",
+        _poll(rename, 60),
+        json.dumps(status()),
+    )
+    bench.check(
+        "a take gets the station under control again",
+        _poll(
+            lambda: _try(api.take_remote_control, grid, block, timeout=10).get(
+                "controlledByMe"
+            )
+            and status().get("controllingIdentity") == identity,
+            90,
+        ),
+        json.dumps(status()),
+    )
+    bench.check(
+        "the client never disconnected",
+        not _lines(bench, "gateway", rf"Client {CLIENT_ID} disconnected"),
+    )
+    bench.exercised(grid=grid, block=block, unit=unit, refused=dropped)
 
 
 def _pod_world(bench):
@@ -626,11 +1117,18 @@ def p2_wa_06b(bench) -> None:
     before = _partitions(bench, "node-1")
     bench.record("pod-spawn-partitions-before", before)
     old_partition = _client_partition(before)
-    _require(bench, "node-1 reports the client partition", old_partition is not None)
-    known = {row["Partition"] for row in _owners(bench)}
-    # Count only arbitration DECISION lines (target=/partition=); the shared switch-completion line
+    _require(
+        bench,
+        "node-1 holds the live character",
+        _poll(
+            lambda: _character_rows(bench).get(CLIENT_ID, {}).get("Node") == "node-1",
+            HANDOVER_TIMEOUT,
+        ),
+    )
+    known = {row["Unit"] for row in _owners(bench)}
+    # Count only arbitration DECISION lines (target=); the shared switch-completion line
     # (success=) is emitted for pod spawns too and is not arbitration.
-    route_pattern = r"respawn route operation=.* partition="
+    route_pattern = r"respawn route operation=\S+ target="
     routes_before = len(_lines(bench, "node-1", route_pattern))
 
     # Placement's client tiebreak needs the registry to actually map the client - the live route and
@@ -669,7 +1167,7 @@ def p2_wa_06b(bench) -> None:
         after["partitions"] = _try(_partitions, bench, target)
         rows = after["partitions"] if isinstance(after["partitions"], list) else []
         new = _client_partition(rows)
-        count = next((p.get("memberCount", 0) for p in rows if p["id"] == new), 0)
+        count = next((len(p["members"]) for p in rows if p["id"] == new), 0)
         return new if new and new != old_partition and new not in known and count >= 1 else None
 
     new_partition = _poll(fresh, RECOVERY_TIMEOUT)
@@ -680,11 +1178,15 @@ def p2_wa_06b(bench) -> None:
     # Registry follows: the executing node owns the fresh partition and the client route points at it.
     def followed():
         route = _try(bench.cluster.get, f"/registry/client-routes?client={CLIENT_ID}")
-        return _owned_by(bench, new_partition, target) and route.get("Partition") == new_partition \
+        return (
+            _owned_by(bench, new_partition, target)
+            and _character_rows(bench).get(CLIENT_ID, {}).get("Carrier")
+            == new_partition
             and route.get("Node") == target
+        )
 
     _require(bench, "the registry and the client route followed the pod spawn", bool(_poll(followed, RECOVERY_TIMEOUT)),
-             json.dumps({"owners": [r for r in _owners(bench) if r["Partition"] == new_partition],
+             json.dumps({"owners": [r for r in _owners(bench) if r["Unit"] == new_partition],
                          "route": _try(bench.cluster.get, f"/registry/client-routes?client={CLIENT_ID}")})[:400])
 
     # The pod grid itself is there with the character (client-visible evidence).
@@ -700,18 +1202,15 @@ def p2_wa_06b(bench) -> None:
     bench.record("pod-spawn-grids", grids.get("last"))
     _require(bench, "the client sees the pod grid", pod_grid is not None)
     membership = bench.cluster.node(target, f"/partition-of?entity={pod_grid}")
-    bench.check("the pod grid is a member of the fresh partition", membership.get("partition") == new_partition,
+    bench.check("the pod grid is a member of the fresh partition", membership.get("unit") == new_partition,
                 json.dumps(membership))
 
-    # The fresh partition is capturable into the catalog like any other.
-    def sequence() -> int:
-        newest = _try(bench.cluster.get, f"/registry/saves/newest?partition={new_partition}")
-        return ((newest.get("SaveId") or {}).get("Sequence") or 0) if isinstance(newest, dict) else 0
-
-    sequence_before = sequence()
-    bench.cluster.node(target, f"/save-capture?partition={new_partition}", "POST")
-    bench.check("the fresh pod partition capture was catalogued",
-                bool(_poll(lambda: sequence() > sequence_before, HANDOVER_TIMEOUT)), f"sequence {sequence_before} -> {sequence()}")
+    before_stamp = unit_stamp(bench, new_partition)
+    capture_units(bench, target, [new_partition], HANDOVER_TIMEOUT)
+    bench.check(
+        "the Registry saved the fresh pod unit",
+        unit_stamp(bench, new_partition) > before_stamp,
+    )
 
     # WA-1: the pod cooldown must replicate. Vanilla keeps it only in the executing node's map and
     # serves the client's cooldown sync from whatever node the NEXT join lands on - so node-1, which
@@ -813,7 +1312,7 @@ def p2_wa_06c(bench) -> None:
     # move it to node-2 so the respawn is cross-node.
     def converged():
         points = _points(bench, "wa-1")
-        mine = [p for p in points.get("points") or [] if p.get("Origin") == "node-1" and p.get("Working")]
+        mine = _medbays(bench, points.get("points") or [], "node-1")
         return min(mine, key=lambda p: p["RespawnEntityId"]) if points.get("count", 0) > 0 and mine else None
 
     point = _poll(converged, HANDOVER_TIMEOUT)
@@ -829,24 +1328,32 @@ def p2_wa_06c(bench) -> None:
     def separated():
         rows = _try(_partitions, bench, "node-1")
         rows = rows if isinstance(rows, list) else []
-        medbay = (_point(_points(bench, "wa-1"), entity, "node-1") or {}).get("PartitionId")
+        medbay = (_point(_points(bench, "wa-1"), entity, point["Origin"]) or {}).get(
+            "PartitionId"
+        )
         client = _client_partition(rows)
         clientless = any(p["id"] == medbay and not p.get("clients") for p in rows)
-        return medbay if medbay and client and medbay != client and clientless else None
+        return medbay if medbay and medbay != client and clientless else None
 
     medbay_partition = _poll(separated, HANDOVER_TIMEOUT)
     _require(bench, "the medbay partition became clientless after the separation move", medbay_partition is not None)
-    bench.record("respawn-chaos-handover", bench.cluster.post(_handover_url(bench, medbay_partition, clientless=True), timeout=300))
-    _require(bench, "the respawn registry followed the medbay to node-2",
-             bool(_poll(lambda: _point(_points(bench, "wa-1"), entity, "node-2"), HANDOVER_TIMEOUT)))
+    bench.record("respawn-chaos-handover", _move_unit(bench, medbay_partition, "node-2", timeout=300))
+    _require(
+        bench,
+        "the respawn registry followed the medbay to node-2",
+        bool(
+            _poll(
+                lambda: _point(_points(bench, "wa-1"), entity, point["Origin"]),
+                HANDOVER_TIMEOUT,
+            )
+        ),
+    )
 
     # Hold every arbitration for 8 s on the WA game thread (the node-side command timeout is 5 s, so
     # the in-flight arbitration can never sneak to success).
     armed = bench.cluster.node("wa-1", "/respawn-test-delay?ms=8000", "POST")
     _require(bench, "the respawn arbitration delay knob armed", armed.get("delayMs") == 8000, json.dumps(armed))
     session_before = _session(bench) or {}
-    # SE1-0122: the respawn screen's preview usually moves the dead client to node-2 before the click, and the
-    # held arbitration then fails there instead; the pending retry is the same on either node.
     def node_lines(pattern):
         return _lines(bench, "node-1", pattern) + _lines(bench, "node-2", pattern)
 
@@ -859,6 +1366,7 @@ def p2_wa_06c(bench) -> None:
     failures_before = len(node_lines(failure))
     generation = _authority(bench)["Generation"]
 
+    _unpin(bench, medbay_partition)
     _kill_player(bench)
     # Click the remote medbay respawn; the arbitration lands in the held window.
     screen = _medical_click(bench, api, name)
@@ -906,37 +1414,56 @@ def p2_wa_06c(bench) -> None:
 
         def recovered():
             points["wa"], points["node1"] = _points(bench, "wa-2"), _points(bench, "node-1")
-            return _point(points["wa"], entity, "node-2", working=True) and _point(points["node1"], entity, "node-2", working=True)
+            return _point(
+                points["wa"], entity, point["Origin"], working=True
+            ) and _point(points["node1"], entity, point["Origin"], working=True)
 
         ok = _poll(recovered, HANDOVER_TIMEOUT)
         bench.record("respawn-chaos-recovered-points", points)
         _require(bench, "the moved medbay point recovered on the replacement WA and the node-1 replica", bool(ok))
 
         # The PENDING respawn completes AUTONOMOUSLY - the node retries the same operation against the
-        # replacement WA and finishes the cross-node switch without any further client input.
+        # replacement WA and summons the medbay without any further client input.
         final = {}
 
         def completed():
-            final["target"] = _try(bench.cluster.node, "node-2", f"/respawn-test-player?userId={CLIENT_ID}")
+            final["target"] = _try(
+                bench.cluster.node, "node-1", f"/respawn-test-player?userId={CLIENT_ID}"
+            )
             final["session"] = _try(_session, bench) or {}
             target, session = final["target"], final["session"]
-            return target.get("attached") and target.get("dead") is False and (target.get("character") or 0) > 0 \
-                and session.get("backend") == nodes["node-2"].backend and session.get("admissionState") == "Ready" \
+            return (
+                _owned_by(bench, medbay_partition, "node-1")
+                and target.get("attached")
+                and target.get("dead") is False
+                and (target.get("character") or 0) > 0
+                and session.get("backend") == nodes["node-1"].backend
+                and session.get("admissionState") == "Ready"
                 and session.get("connectedAt") == session_before.get("connectedAt")
+            )
 
         done = _poll(completed, HANDOVER_TIMEOUT)
     finally:
         stop.set()
         if poller.is_alive():
             poller.join(timeout=5)
-    _require(bench, "the pending respawn completed autonomously on node-2 with the original session", bool(done),
-             json.dumps({**final, "pending": _lines(bench, "node-1", r"respawn pending")[-3:]})[:500])
+    _require(
+        bench,
+        "the pending respawn completed autonomously on node-1 with the original session",
+        bool(done),
+        json.dumps(
+            {**final, "pending": _lines(bench, "node-1", r"respawn pending")[-3:]}
+        )[:500],
+    )
     bench.check("a node logged the pending respawn completion", bool(node_lines(r"respawn pending completed")))
 
-    # Exactly-once: the character lives on node-2 only; one accepted session, no disconnect, alive.
-    source = bench.cluster.node("node-1", f"/respawn-test-player?userId={CLIENT_ID}")
-    bench.check("node-1 holds no character after the cross-node respawn",
-                source.get("attached") is False or (source.get("character") or 0) == 0, json.dumps(source))
+    # Exactly-once: the character lives on node-1 only; one accepted session, no disconnect, alive.
+    source = bench.cluster.node("node-2", f"/respawn-test-player?userId={CLIENT_ID}")
+    bench.check(
+        "node-2 holds no character after the cross-node respawn",
+        source.get("attached") is False or (source.get("character") or 0) == 0,
+        json.dumps(source),
+    )
     _no_reconnect(bench, "respawn chaos")
     bench.check("the client process is alive", bench.clients[CLIENT_ID].alive())
     bench.check("the client's character is alive", bench.living_character(CLIENT_ID) is not None)
@@ -1222,176 +1749,84 @@ def p2_rec_01(bench) -> None:
 
 
 def p2_chr_04(bench) -> None:
-    """T-0169: a stale, uncontrolled copy of a character arriving at the node where a connected client
-    controls the live body is dropped, and the handover completes, instead of every attempt aborting
-    as a duplicate incarnation (w32 2026-09-17: Pilot-018's old copy, refused every ~3 min).
-
-    The client joins on node-1; the test seam captures its character's object builder; the client's
-    partition moves to node-2; the seam re-creates the captured body on node-1 (same entity id, no
-    owner) in a partition of its own; that partition is handed to node-2. One incarnation must remain:
-    the live one, still controlled, and node-1 must no longer hold the id."""
+    """A delayed copy of a character must not replace the controlled body at the destination."""
     _join(bench)
     bench.cluster.post("/automatic/pause")
-    entity = bench._server_character(CLIENT_ID)
-    _require(bench, "the server reports the client's character", entity is not None)
-    client_partition = _client_partition(_partitions(bench, "node-1"))
-    _require(bench, "node-1 reports the client partition", client_partition is not None)
-    bench.record("duplicate-capture", bench.cluster.node("node-1", f"/duplicate-test?entity={entity}&op=capture", "POST"))
-
-    moved = _try(bench.cluster.post, _handover_url(bench, client_partition), timeout=300)
-    bench.record("client-handover", moved)
-    _require(bench, "the client partition moved to node-2",
-             bool(_poll(lambda: _owned_by(bench, client_partition, "node-2"), HANDOVER_TIMEOUT)), json.dumps(moved)[:300])
-
-    planted: dict = {}
-
-    def plant():
-        planted.update(_try(bench.cluster.node, "node-1", f"/duplicate-test?entity={entity}&op=plant", "POST"))
-        return planted.get("partition")
-
-    stale = _poll(plant, 60, interval=2)
-    bench.record("duplicate-plant", planted)
-    _require(bench, "node-1 holds a stale copy of the character in a partition of its own",
-             bool(stale) and stale != client_partition, json.dumps(planted)[:300])
-    _require(bench, "the registry assigns the stale copy's partition to node-1",
-             bool(_poll(lambda: _owned_by(bench, stale, "node-1"), 60)))
-
-    duplicates_before = _game_count(bench, "node-2", r"Duplicate incarnation")
-    handover = _try(bench.cluster.post, _handover_url(bench, stale, clientless=True), timeout=300)
-    bench.record("stale-handover", handover)
-    bench.check("the stale copy's handover completes", "error" not in handover, json.dumps(handover)[:300])
-    bench.check("node-2 dropped the arriving stale copy",
-                bool(_poll(lambda: _lines(bench, "node-2", rf"import dropped stale duplicate of live client-controlled character {entity}\b"), 30)))
-    bench.check("node-2 raised no duplicate incarnation", _game_count(bench, "node-2", r"Duplicate incarnation") == duplicates_before)
-    # The commit moves the live body into the arriving partition, and the next pass usually merges it
-    # straight back into the client's partition (the two are metres apart): retired is as good as owned.
-    def settled():
-        row = next((r for r in _owners(bench) if r["Partition"] == stale), None)
-        return row is not None and (row.get("Retired") or row.get("Node") == "node-2")
-
-    bench.check("the stale copy's partition left node-1 (owned by node-2 or retired)",
-                bool(_poll(settled, 60)),
-                json.dumps(next((r for r in _owners(bench) if r["Partition"] == stale), None)))
-    node1 = _poll(lambda: _try(bench.cluster.node, "node-1", f"/partition-of?entity={entity}").get("partition") == 0, 30)
-    bench.check("node-1 no longer holds the character", bool(node1))
-    held = _try(bench.cluster.node, "node-2", f"/partition-of?entity={entity}")
-    bench.check("node-2 holds the character", bool(held.get("partition")), json.dumps(held))
-    bench.check("the client still controls the same character", bench._server_character(CLIENT_ID) == entity,
-                f"{entity} -> {bench._server_character(CLIENT_ID)}")
-    _no_reconnect(bench, "stale duplicate")
-    bench.exercised(character=entity, clientPartition=client_partition, stalePartition=stale)
-
-
-
-# -- P2-DROP-REMOVAL drop removal across a handover (#1391) ----------------------------------------
-
-
-DROP_DEADLINE = 120  # seconds the lane leaves on the drop before its handover
-
-
-def _drop_removal(bench, carried: bool) -> None:
-    """A drop container's vanilla removal deadline travels with the grid (#1391). Vanilla registers the
-    15-minute removal on the server that spawned the drop and, at the deadline, closes the grid only if
-    that server still holds it. A drop handed over to another node never despawned. The lane spawns a
-    real drop through the WA director, sets its deadline to DROP_DEADLINE s on the spawning node, hands
-    its partition to the other node and waits: the target's own vanilla removal must close it at the
-    carried deadline, with no knob on the target. CARRIED false (CLUSTER_DROP_REMOVAL_HANDOVER=0) is
-    the red run: the target holds no deadline and the drop outlives it."""
-    if not carried:
-        bench.cluster.config.node_env["CLUSTER_DROP_REMOVAL_HANDOVER"] = "0"
-    bench.cluster.config.world_template = _pod_world(bench)
-    _join(bench)
     identity = _client_identity(bench)
-    mapped = _poll(lambda: "error" not in _try(bench.cluster.get, f"/registry/client-routes?client={CLIENT_ID}"),
-                   HANDOVER_TIMEOUT)
-    _require(bench, "the registry mapped the client before the drop", bool(mapped))
-
-    def grids(node: str) -> set | None:
-        answer = _try(bench.cluster.node, node, "/drop-container-grids")
-        return None if "error" in answer else set(answer.get("grids") or [])
-
-    def entry(node: str) -> dict | None:
-        rows = _try(bench.cluster.node, node, "/drop-container-removals").get("removals") or []
-        return next((row for row in rows if row.get("grid") == grid), None)
-
-    before = {node: grids(node) or set() for node in ("node-1", "node-2")}
-    dispatch = bench.cluster.node("wa-1", f"/drop-container-dispatch?identity={identity}", "POST")
-    bench.record("drop-removal-dispatch", dispatch)
-    _require(bench, "the WA drop container dispatch was accepted", dispatch.get("Spawned") is True, json.dumps(dispatch))
-    found: dict = {}
-
-    def spawned() -> bool:
-        for node in ("node-1", "node-2"):
-            new = (grids(node) or set()) - before[node]
-            if new:
-                found.update(node=node, grid=min(new))
-                return True
-        return False
-
-    _require(bench, "the drop container materialised on a regular node", bool(_poll(spawned, 40)))
-    source, grid = found["node"], found["grid"]
+    before = wait_until(
+        lambda: _character_rows(bench).get(CLIENT_ID), 60, "the player's body"
+    )
+    source, entity, unit = before["Node"], before["Character"], before["Carrier"]
+    _require(
+        bench, "the player rides a unit", bool(entity and unit), json.dumps(before)
+    )
     target = "node-2" if source == "node-1" else "node-1"
-    initial = _poll(lambda: entry(source), 30)
-    _require(bench, "the spawning node holds vanilla's removal entry for the drop",
-             initial is not None and 0 < initial["seconds"] <= 900, json.dumps(initial))
-    bench.cluster.node(source, f"/drop-test-deadline?grid={grid}&seconds={DROP_DEADLINE}", "POST")
-    armed = time.time()
+    stale = bench.cluster.node(source, f"/character-test-builder?entity={entity}")[
+        "body"
+    ]
+    bench.record("client-flip", _move_unit(bench, unit, target, timeout=300))
 
-    # The move itself is the production handover; the drop may share the client's partition.
-    partition = bench.cluster.node(source, f"/partition-of?entity={grid}").get("partition")
-    _require(bench, "the drop grid is in a partition", bool(partition))
-    clientless = partition != _client_partition(_partitions(bench, source))
-    bench.record("drop-removal-handover", bench.cluster.post(
-        _handover_url(bench, partition, clientless=clientless, source=source, target=target), timeout=300))
-    def held(node: str):
-        return _try(bench.cluster.node, node, f"/partition-of?entity={grid}").get("partition")
+    def live():
+        return next(
+            (
+                row
+                for row in bench.cluster.node(target, "/characters")["characters"]
+                if row["entityId"] == entity
+                and row["controllingIdentity"] == identity
+                and not row["dead"]
+            ),
+            None,
+        )
 
-    moved = _poll(lambda: _owned_by(bench, partition, target) and held(target), HANDOVER_TIMEOUT)
-    views = {node: {"partition": held(node), "dropGrids": sorted(grids(node) or [])} for node in (source, target)}
-    bench.record("drop-removal-moved", views)
-    _require(bench, f"the drop grid's partition moved from {source} to {target}", bool(moved), json.dumps(views))
-    bench.check(f"{target} holds the drop container component", grid in (grids(target) or set()), json.dumps(views))
-    arrived = _poll(lambda: entry(target), 10) if carried else entry(target)
-    left = time.time() - armed
-    bench.record("drop-removal-entries", {"source": entry(source), "target": arrived, "elapsed": left, "initial": initial})
-    if carried:
-        bench.check("the source dropped its removal entry with the grid", entry(source) is None)
-        bench.check("the target holds the deadline the drop carried, not a restarted one",
-                    arrived is not None and DROP_DEADLINE - left - 15 <= arrived["seconds"] <= DROP_DEADLINE,
-                    f"entry={arrived} elapsed={left:.0f}s")
-    else:
-        bench.check("red: the source kept its entry for a grid it no longer holds", entry(source) is not None)
-        bench.check("red: the target holds no carried deadline", arrived is None or arrived["seconds"] > DROP_DEADLINE,
-                    f"entry={arrived}")
+    arrived = wait_until(live, 90, "the same player controlling the body on the target")
+    # Change the body after the capture so replacing it with the original builder is observable.
+    x, y, z = arrived["position"]
+    bench.cluster.node(
+        target, f"/teleport?client={CLIENT_ID}&x={x+1000}&y={y}&z={z}", "POST"
+    )
 
-    def closed() -> bool:
-        rows = [_try(bench.cluster.node, node, f"/partition-of?entity={grid}") for node in (target, source)]
-        listed = grids(target)
-        return all("error" not in row and not row.get("partition") for row in rows) and listed is not None and grid not in listed
+    def moved():
+        row = live()
+        return row if row and row["position"][0] > x + 900 else None
 
-    wait = max(0.0, DROP_DEADLINE + 45 - (time.time() - armed))
-    gone = _poll(closed, wait, interval=3)
-    despawned_after = time.time() - armed
-    bench.record("drop-removal-outcome", {"gone": bool(gone), "secondsAfterArm": despawned_after,
-                                          "partitionOf": {n: _try(bench.cluster.node, n, f"/partition-of?entity={grid}") for n in (source, target)},
-                                          "target": entry(target), "grids": {n: sorted(grids(n) or []) for n in (source, target)}})
-    if carried:
-        bench.check(f"the drop despawned on {target} at its carried deadline", bool(gone), f"{despawned_after:.0f}s after arming")
-        bench.check("not before the deadline", despawned_after >= DROP_DEADLINE - 10, f"{despawned_after:.0f}s")
-    else:
-        bench.check("red: the drop outlived its deadline on the target", not gone, f"{despawned_after:.0f}s after arming")
-    _no_reconnect(bench, "drop removal")
-    bench.exercised(grid=grid, source=source, target=target, partition=partition, clientless=clientless)
+    marked = wait_until(moved, 30, "the live body clear of the stale copy's position")
+    duplicates = _game_count(bench, target, r"Duplicate incarnation")
+    control = next(n.control for n in bench.cluster.config.nodes if n.node_id == target)
+    request = urllib.request.Request(
+        f"http://{control}/cluster/character-arrive?client={CLIENT_ID}",
+        data=stale.encode(),
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        reply = json.load(response)
+    bench.check(
+        "the duplicate arrival acknowledged the same entity",
+        reply.get("entity") == entity,
+        json.dumps(reply),
+    )
+    kept = moved()
+    bench.record("duplicate-arrival", {"before": marked, "after": kept, "reply": reply})
+    bench.check(
+        "the stale arrival left the controlled body at its new position", bool(kept)
+    )
+    bench.check(
+        "the target raised no duplicate incarnation",
+        _game_count(bench, target, r"Duplicate incarnation") == duplicates,
+    )
 
+    def copies(node):
+        return [
+            r
+            for r in bench.cluster.node(node, "/character-units")["bodies"]
+            if r["entity"] == entity and not r["closing"]
+        ]
 
-def p2_drop_removal(bench) -> None:
-    """#1391: a handed-over drop container despawns at its vanilla deadline on the node that holds it."""
-    _drop_removal(bench, carried=True)
-
-
-def p2_drop_removal_red(bench) -> None:
-    """#1391 falsifier: the same with CLUSTER_DROP_REMOVAL_HANDOVER=0 - the drop outlives its deadline."""
-    _drop_removal(bench, carried=False)
+    bench.check(
+        "the source released the character", bool(_poll(lambda: not copies(source), 30))
+    )
+    bench.check("the target holds exactly one copy", len(copies(target)) == 1)
+    _no_reconnect(bench, "stale duplicate")
+    bench.exercised(character=entity, unit=unit, source=source, target=target)
 
 
 # -- P2-DROP-GPS drop markers leave with their drops (SE-1146) -------------------------------------
@@ -1481,11 +1916,9 @@ def p2_drop_gps(bench) -> None:
     # 2. A strong drop handed over to the other node despawns there.
     source, grid, marker = strong_drop("leg2")
     target = "node-2" if source == "node-1" else "node-1"
-    partition = bench.cluster.node(source, f"/partition-of?entity={grid}").get("partition")
+    partition = bench.cluster.node(source, f"/partition-of?entity={grid}").get("unit")
     _require(bench, "leg2: the drop grid is in a partition", bool(partition))
-    clientless = partition != _client_partition(_partitions(bench, source))
-    bench.record("leg2-handover", bench.cluster.post(
-        _handover_url(bench, partition, clientless=clientless, source=source, target=target), timeout=300))
+    bench.record("leg2-handover", _move_unit(bench, partition, target, timeout=300))
     moved = _poll(lambda: _owned_by(bench, partition, target) and grid in grids(target), HANDOVER_TIMEOUT)
     _require(bench, f"leg2: the drop moved from {source} to {target}", bool(moved))
     entry = _poll(lambda: next((row for row in _try(bench.cluster.node, target, "/drop-container-removals").get("removals") or []
@@ -1744,8 +2177,18 @@ def p2_drop_cap(bench) -> None:
     _require(bench, "a drop moved away to a partition of its own", moved.get("moved") is True, json.dumps(moved))
     bench.cluster.node(holder, f"/drop-test-deadline?grid={parked}&seconds=150", "POST")
     deadline = time.time() + 150
-    bench.record("config-offline", bench.cluster.handover_config({
-        "offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0"}))
+    # Some drop prefabs carry a timer block, a programmable block or a connector. The node observes those for
+    # offline.observeSeconds (180 by default) before it parks the unit, longer than the wait below.
+    bench.record(
+        "config-offline",
+        bench.cluster.handover_config(
+            {
+                "offline.enabled": "true",
+                "unit.idleSeconds": "5",
+                "offline.observeSeconds": "5",
+            }
+        ),
+    )
     arm()
     went = _poll(lambda: (_census_drops(bench).get(parked) or {}).get("o") is True, 120, interval=2)
     _require(bench, "the parked drop's partition went offline, the census lists it as offline with its deadline",
@@ -1763,15 +2206,27 @@ def p2_drop_cap(bench) -> None:
     bench.check("offline: past its deadline the offline drop no longer counts and a new drop replaced it",
                 bool(set(after["last"]["online"]) - before), json.dumps(after["last"]))
     bench.check("offline: never more than 3 drops active (lane and WA)", after["max"] <= 3 and after["waMax"] <= 3, f"lane {after['max']}, WA {after['waMax']}")
-    bench.record("config-offline-off", bench.cluster.handover_config({"offline.enabled": "false"}))
-    partition = next((row["Partition"] for row in bench.cluster.get("/registry/partitions/offline").get("Partitions", [])
-                      if parked in (row.get("Members") or [])), None)
+    # The idle unload goes back to its default: a loaded drop stays at least 30 s (its unit's first save, SE-2947),
+    # and with the 5 s above the unit was unloaded again before that.
+    bench.record("config-offline-off", bench.cluster.handover_config({"offline.enabled": "false", "unit.idleSeconds": "120"}))
+    partition = next(
+        (unit for unit, ids in _offline_grids(bench).items() if parked in ids), None
+    )
     _require(bench, "the parked drop's offline partition is in the offline table", partition is not None)
-    bench.record("load-parked", bench.cluster.post(f"/registry/partitions/offline/load?partition={partition}&node=node-1&reason=tm-1443"))
-    gone = _poll(lambda: _lines(bench, "node-1", rf"drop_container removal registered grid={parked} .*reason=census-deadline")
-                 and parked not in _held_drops(bench), 180, interval=3)
-    bench.check("offline: loaded again, the expired drop got its census deadline and left the world", bool(gone),
-                json.dumps(_lines(bench, "node-1", rf"drop_container removal registered grid={parked}")[-3:]))
+    bench.record(
+        "load-parked",
+        bench.cluster.post(f"/registry/units/load?unit={partition}&node=node-1"),
+    )
+    # The unit's save carries the drop's removal deadline (SE-2949), so the node logs no census deadline for it. The
+    # drop must leave the world and its unit must end: removed before node-1's first save of the unit, the Registry
+    # refused the end and took the unit offline from its old save again, at every load (the end guard, SE-2943).
+    gone = _poll(lambda: parked not in _held_drops(bench)
+                 and _lines(bench, "gateway", rf"Unit {partition}: ended by node-1"), 180, interval=3)
+    rows = _lines(bench, "gateway", rf"Unit {partition}: ")[-3:]
+    bench.check("offline: loaded again, the expired drop left the world and its unit ended", bool(gone), json.dumps(rows))
+    bench.check("offline: the Registry did not take the expired drop's unit offline again",
+                not _lines(bench, "gateway", rf"Unit {partition}: offline .* never saved it")
+                and not any(parked in ids for ids in _offline_grids(bench).values()), json.dumps(rows))
 
     # 5. Cap 0 = no cap: the drops pile up past 3 (the lane's counter sees an excess when there is one).
     bench.record("config-cap0", bench.cluster.handover_config({"drops.maxActive": "0"}))
@@ -2056,12 +2511,13 @@ def p2_store_settle_restart(bench) -> None:
     bench.exercised(before=before, after=after, final=final)
 
 SCENARIOS_WA_OPS = {
+    "P2-WA-04-FLIP": (p2_wa_04_flip, "no remote-control take while the station's unit is in flight, a normal one after", "3"),
+    "P2-WA-04-BACK": (p2_wa_04_back, "SE-2964: a take and a terminal change on a stopped station are refused, and work after the flip is given back", "3"),
     "P2-WA-04": (p2_wa_04, "antenna relay chain, remote terminal, on-demand pull", "3"),
+    "P2-RESPAWN-LATE": (p2_respawn_late, "SE-3034: a second respawn request of a living player costs no control", "3"),
     "P2-WA-RC-HOME": (p2_wa_rc_home, "DIS-0205: a remote-controlling client stays with its body", "3"),
     "P2-WA-06b": (p2_wa_06b, "cross-node pod respawn with least-loaded placement", "3"),
     "P2-WA-06c": (p2_wa_06c, "WA killed holding a cross-node respawn arbitration", "4"),
-    "P2-DROP-REMOVAL": (p2_drop_removal, "#1391: a handed-over drop container despawns at its carried deadline", "3"),
-    "P2-DROP-REMOVAL-RED": (p2_drop_removal_red, "#1391: the same with CLUSTER_DROP_REMOVAL_HANDOVER=0 outlives it", "3"),
     "P2-DROP-GPS": (p2_drop_gps, "SE-1146: a drop's GPS marker leaves the WA and every node with the drop; drops.maxActive caps markers", "3"),
     "P2-GPS-BIND": (p2_gps_bind, "SE-2387: a node's GPS tables from the WA never pile handlers on an entity GPS's entity", "3"),
     "P2-DROP-CAP": (p2_drop_cap, "#1443: at most drops.maxActive container drops active cluster-wide, offline ones included", "3"),

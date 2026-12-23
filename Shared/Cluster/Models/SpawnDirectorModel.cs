@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace ClusterPlugin;
 
 /// <summary>
-/// A spawn decided at the World Authority and executed on the node that owns the target player's partition.
+/// A spawn decided at the World Authority and executed on the node that holds the target player.
 /// <paramref name="OperationId"/> is the exactly-once key: the executing node replays the recorded result
 /// instead of spawning twice, which is what keeps an encounter from appearing once per node.
 /// </summary>

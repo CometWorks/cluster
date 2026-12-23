@@ -1,0 +1,475 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Threading;
+using Sandbox.Common.ObjectBuilders;
+using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Blocks;
+using Sandbox.Game.Entities.Character;
+using Sandbox.Game.Entities.Cube;
+using VRage.Game;
+using VRage.Game.Entity;
+using VRage.Game.ObjectBuilders.ComponentSystem;
+using VRage.ObjectBuilders;
+using VRageMath;
+
+namespace ClusterPlugin;
+
+/// <summary>
+/// Game-thread appliers that patch an entity to a newer builder (HandoverDelta.md §3; a ghost's shadow update in
+/// GhostGrids.Shadow.cs). Each call reproduces the new builder's state for the paths the classifier assigned to its
+/// tier; anything it cannot do throws, and the caller rebuilds the entity. The engine's own Deserialize paths are
+/// what a fresh Init would run.
+/// </summary>
+internal static class DeltaAppliers
+{
+    internal static void Apply(
+        MyEntity entity,
+        MyObjectBuilder_EntityBase oldBuilder,
+        MyObjectBuilder_EntityBase newBuilder,
+        List<string> paths,
+        HashSet<string> enabled
+    )
+    {
+        bool pose = false,
+            components = false;
+        HashSet<long> blockComponents = new HashSet<long>();
+        List<string> scalars = new List<string>();
+        foreach (string residual in paths)
+        {
+            switch (DeltaClassifier.Classify(residual))
+            {
+                case DeltaClassifier.Tier.Pose:
+                    pose = true;
+                    break;
+                case DeltaClassifier.Tier.Derived:
+                    break;
+                case DeltaClassifier.Tier.Component:
+                    long block = BlockIdOf(residual);
+                    if (block == 0)
+                        components = true;
+                    else
+                        blockComponents.Add(block);
+                    break;
+                case DeltaClassifier.Tier.Scalar:
+                    scalars.Add(residual);
+                    break;
+                default:
+                    throw new InvalidOperationException("path is not appliable: " + residual);
+            }
+        }
+        if (pose)
+            ApplyPose(entity, newBuilder);
+        if (components)
+            ApplyComponents(
+                (VRage.Game.Components.MyComponentContainer)entity.Components,
+                newBuilder.ComponentContainer,
+                "entity " + entity.EntityId
+            );
+        if (blockComponents.Count > 0)
+        {
+            MyCubeGrid grid =
+                entity as MyCubeGrid
+                ?? throw new InvalidOperationException("block component on a non-grid");
+            MyObjectBuilder_CubeGrid gridBuilder = (MyObjectBuilder_CubeGrid)newBuilder;
+            foreach (long blockId in blockComponents)
+            {
+                MyObjectBuilder_CubeBlock blockBuilder =
+                    gridBuilder.CubeBlocks.FirstOrDefault(b => b.EntityId == blockId)
+                    ?? throw new InvalidOperationException(
+                        "block " + blockId + " missing from the new builder"
+                    );
+                MyCubeBlock block = FindBlock(grid, blockId);
+                ApplyComponents(
+                    (VRage.Game.Components.MyComponentContainer)block.Components,
+                    blockBuilder.ComponentContainer,
+                    "block " + blockId
+                );
+            }
+        }
+        foreach (string residual in scalars)
+            ApplyScalar(entity, newBuilder, residual);
+    }
+
+    /// <summary>
+    /// Re-applies component state to the EXISTING component instances only. The engine's own
+    /// MyComponentContainer.Deserialize is an init path, not a re-apply: a missing or differently
+    /// typed component is created and Add-ed (replacing what the block's Init wired up), and
+    /// MyInventoryAggregate.Deserialize ADDS its child inventories again - a production block ended
+    /// up with four inventories and InventoryIdx walked into GetInventoryBase(2) →
+    /// InvalidBranchException on every import of partition 6458 (w22, 2026-08-21 20:42). So only
+    /// components whose Deserialize is idempotent are re-applied in place (MyTimerComponent assigns
+    /// fields; MyInventory.Init clears first); an aggregate is applied child by child in order;
+    /// anything else throws and the entity is rebuilt.
+    /// </summary>
+    private static void ApplyComponents(
+        VRage.Game.Components.MyComponentContainer container,
+        MyObjectBuilder_ComponentContainer builder,
+        string what
+    )
+    {
+        if (builder?.Components == null)
+            return;
+        foreach (MyObjectBuilder_ComponentContainer.ComponentData data in builder.Components)
+        {
+            if (data.Component == null)
+                continue;
+            Type instanceType = data.Component is MyObjectBuilder_ModCustomComponent custom
+                ? VRage.Game.Components.MyComponentTypeFactory.Static.GetType(custom.ComponentType)
+                : VRage.Game.Components.MyComponentFactory.Static.GetCreatedInstanceType(
+                    data.Component.TypeId
+                );
+            if (instanceType == null)
+                throw new InvalidOperationException(what + ": unknown component " + data.TypeId);
+            Type keyType = VRage.Game.Components.MyComponentTypeFactory.Static.GetType(data.TypeId);
+            Type registered = VRage.Game.Components.MyComponentTypeFactory.Static.GetComponentType(
+                instanceType
+            );
+            if (registered != null)
+                keyType = registered;
+            bool found =
+                typeof(VRage.Game.Components.Interfaces.IMySubtypedComponent).IsAssignableFrom(
+                    keyType
+                )
+                    ? container.TryGet(
+                        keyType,
+                        VRage.Utils.MyStringHash.GetOrCompute(data.Component.SubtypeName),
+                        out VRage.Game.Components.MyComponentBase component
+                    )
+                    : container.TryGet(keyType, out component);
+            // SE-2916: a block's first custom data or mod storage adds the component; a new one takes the builder.
+            if (
+                !found
+                && data.Component is MyObjectBuilder_ModStorageComponent
+                && container
+                    is VRage.Game.Components.MyEntityComponentContainer { Entity: MyEntity holder }
+            )
+            {
+                Sandbox.Game.EntityComponents.MyModStorageComponent storage = new();
+                holder.Storage = storage;
+                storage.Deserialize(data.Component);
+                continue;
+            }
+            if (!found)
+                throw new InvalidOperationException(
+                    what + ": component " + data.TypeId + " is not on the live entity"
+                );
+            if (component.GetType() != instanceType)
+                throw new InvalidOperationException(
+                    what
+                        + ": component "
+                        + data.TypeId
+                        + " is a "
+                        + component.GetType().Name
+                        + " live, "
+                        + instanceType.Name
+                        + " in the builder"
+                );
+            ApplyComponent(component, data.Component, what);
+        }
+    }
+
+    private static void ApplyComponent(
+        VRage.Game.Components.MyComponentBase component,
+        MyObjectBuilder_ComponentBase builder,
+        string what
+    )
+    {
+        switch (component)
+        {
+            case Sandbox.Game.Entities.Inventory.MyInventoryAggregate aggregate:
+            {
+                MyObjectBuilder_InventoryAggregate aggregateBuilder =
+                    builder as MyObjectBuilder_InventoryAggregate
+                    ?? throw new InvalidOperationException(
+                        what + ": aggregate builder is " + builder.GetType().Name
+                    );
+                VRage.Collections.ListReader<VRage.Game.Components.MyComponentBase> children =
+                    aggregate.ChildList.Reader;
+                int count = aggregateBuilder.Inventories?.Count ?? 0;
+                if (count != children.Count)
+                    throw new InvalidOperationException(
+                        what
+                            + ": aggregate has "
+                            + children.Count
+                            + " inventories live, "
+                            + count
+                            + " in the builder"
+                    );
+                for (int i = 0; i < count; i++)
+                    ApplyComponent(children[i], aggregateBuilder.Inventories[i], what);
+                return;
+            }
+            case Sandbox.Game.MyInventory inventory:
+                if (builder is not MyObjectBuilder_Inventory inventoryBuilder)
+                    throw new InvalidOperationException(
+                        what + ": inventory builder is " + builder.GetType().Name
+                    );
+                inventory.Init(inventoryBuilder);
+                return;
+            case Sandbox.Game.Components.MyUseObjectsComponent useObjects:
+                // Deserialize only stores the builder; the detectors are built in OnAddedToScene,
+                // which has not run for a dormant entity (and is ContainsKey-guarded anyway).
+                if (builder is not MyObjectBuilder_UseObjectsComponent)
+                    throw new InvalidOperationException(
+                        what + ": use-objects builder is " + builder.GetType().Name
+                    );
+                useObjects.Deserialize(builder);
+                return;
+            case Sandbox.Game.EntityComponents.MyModStorageComponent modStorage:
+                // SE-2851: a terminal block's custom data and the mods' storage; Deserialize replaces the dictionary.
+                if (builder is not MyObjectBuilder_ModStorageComponent)
+                    throw new InvalidOperationException(
+                        what + ": mod storage builder is " + builder.GetType().Name
+                    );
+                modStorage.Deserialize(builder);
+                return;
+            case Sandbox.Game.EntityComponents.MyMultiTextPanelComponent panels:
+                // SE-2851: the screens of a block (text, images, script); SetPanelData is the load path of each.
+                if (builder is not MyObjectBuilder_MultiTextPanelComponent panelsBuilder)
+                    throw new InvalidOperationException(
+                        what + ": text panel builder is " + builder.GetType().Name
+                    );
+                int screens = panelsBuilder.TextPanelsContents?.Count ?? 0;
+                if (screens != panels.SurfaceCount)
+                    throw new InvalidOperationException(
+                        what
+                            + ": "
+                            + panels.SurfaceCount
+                            + " screens live, "
+                            + screens
+                            + " in the builder"
+                    );
+                for (int i = 0; i < screens; i++)
+                {
+                    panels.GetPanelComponent(i)?.SelectedTexturesToDraw.Clear();
+                    panels.SetPanelData(panelsBuilder.TextPanelsContents[i], i);
+                }
+                return;
+            case Sandbox.Game.Components.MyTimerComponent timer:
+                if (builder is not MyObjectBuilder_TimerComponent)
+                    throw new InvalidOperationException(
+                        what + ": timer builder is " + builder.GetType().Name
+                    );
+                timer.Deserialize(builder);
+                return;
+            default:
+                throw new InvalidOperationException(
+                    what + ": no in-place applier for " + component.GetType().Name
+                );
+        }
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex EntityIdRef =
+        new System.Text.RegularExpressions.Regex(
+            @"#-?\d+",
+            System.Text.RegularExpressions.RegexOptions.Compiled
+        );
+
+    internal static string Shorten(string residual, int max)
+    {
+        string text = EntityIdRef.Replace(
+            residual.Replace("MyObjectBuilder_Sector/SectorObjects/", ""),
+            ""
+        );
+        return text.Length <= max ? text : text.Substring(0, max) + "…";
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex BlockRef =
+        new System.Text.RegularExpressions.Regex(
+            @"/CubeBlocks/MyObjectBuilder_CubeBlock#(-?\d+)/",
+            System.Text.RegularExpressions.RegexOptions.Compiled
+        );
+    private static readonly System.Text.RegularExpressions.Regex PilotRef =
+        new System.Text.RegularExpressions.Regex(
+            @"/Pilot/",
+            System.Text.RegularExpressions.RegexOptions.Compiled
+        );
+
+    private static long BlockIdOf(string residual)
+    {
+        System.Text.RegularExpressions.Match m = BlockRef.Match(residual);
+        return m.Success ? long.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : 0;
+    }
+
+    private static MyCubeBlock FindBlock(MyCubeGrid grid, long blockId)
+    {
+        foreach (MyCubeBlock block in grid.GetFatBlocks())
+            if (block.EntityId == blockId)
+                return block;
+        throw new InvalidOperationException(
+            "block " + blockId + " not on grid " + grid.EntityId + " (armour blocks have no entity)"
+        );
+    }
+
+    private static void ApplyPose(MyEntity entity, MyObjectBuilder_EntityBase builder)
+    {
+        if (builder.PositionAndOrientation.HasValue)
+        {
+            MatrixD matrix = builder.PositionAndOrientation.Value.GetMatrix();
+            entity.PositionComp.SetWorldMatrix(ref matrix, null, forceUpdate: true);
+        }
+        if (entity.Physics == null)
+            return;
+        switch (builder)
+        {
+            case MyObjectBuilder_CubeGrid grid:
+                entity.Physics.LinearVelocity = grid.LinearVelocity;
+                entity.Physics.AngularVelocity = grid.AngularVelocity;
+                break;
+            case MyObjectBuilder_Character character:
+                entity.Physics.LinearVelocity = character.LinearVelocity;
+                break;
+            case MyObjectBuilder_FloatingObject:
+                break;
+        }
+    }
+
+    private static void ApplyScalar(
+        MyEntity entity,
+        MyObjectBuilder_EntityBase newBuilder,
+        string residual
+    )
+    {
+        int split = residual.IndexOf(": ", StringComparison.Ordinal);
+        string path = split < 0 ? residual : residual.Substring(0, split);
+        string leaf = DeltaClassifier.Leaf(path);
+        long blockId = BlockIdOf(path);
+        if (PilotRef.IsMatch(path))
+            throw new InvalidOperationException("pilot scalar not appliable yet: " + leaf);
+        if (blockId != 0)
+        {
+            MyCubeGrid grid =
+                entity as MyCubeGrid
+                ?? throw new InvalidOperationException("block scalar on a non-grid");
+            MyObjectBuilder_CubeBlock blockBuilder =
+                ((MyObjectBuilder_CubeGrid)newBuilder).CubeBlocks.FirstOrDefault(b =>
+                    b.EntityId == blockId
+                )
+                ?? throw new InvalidOperationException(
+                    "block " + blockId + " missing from the new builder"
+                );
+            MyCubeBlock block = FindBlock(grid, blockId);
+            ApplyBlockScalar(block, blockBuilder, leaf);
+            return;
+        }
+        switch (entity, newBuilder, leaf)
+        {
+            case (MyCharacter character, MyObjectBuilder_Character cb, "MovementState"):
+                character.SetCurrentMovementState(cb.MovementState);
+                return;
+            case (MyCharacter character, MyObjectBuilder_Character cb, "EnvironmentOxygenLevel"):
+                character.EnvironmentOxygenLevelSync.SetLocalValue(cb.EnvironmentOxygenLevel);
+                return;
+            case (_, _, "DisplayName"):
+                entity.DisplayName = newBuilder.Name;
+                return;
+            case (_, _, "Name"):
+                entity.Name = newBuilder.Name;
+                return;
+        }
+        throw new InvalidOperationException(
+            "entity scalar not appliable: " + leaf + " on " + entity.GetType().Name
+        );
+    }
+
+    private static readonly HarmonyLib.AccessTools.FieldRef<
+        Sandbox.Game.Entities.Blocks.MyProgrammableBlock,
+        string
+    > PbStorage = HarmonyLib.AccessTools.FieldRefAccess<
+        Sandbox.Game.Entities.Blocks.MyProgrammableBlock,
+        string
+    >("m_storageData");
+    private static readonly HarmonyLib.AccessTools.FieldRef<
+        Sandbox.Game.Entities.Blocks.MyProgrammableBlock,
+        string
+    > PbProgram = HarmonyLib.AccessTools.FieldRefAccess<
+        Sandbox.Game.Entities.Blocks.MyProgrammableBlock,
+        string
+    >("m_programData");
+    private static readonly HarmonyLib.AccessTools.FieldRef<
+        Sandbox.Game.Entities.Blocks.MyProgrammableBlock,
+        string
+    > PbEditor = HarmonyLib.AccessTools.FieldRefAccess<
+        Sandbox.Game.Entities.Blocks.MyProgrammableBlock,
+        string
+    >("m_editorData");
+    private static readonly HarmonyLib.AccessTools.FieldRef<
+        Sandbox.Game.Entities.Blocks.MyProgrammableBlock,
+        string
+    > PbArgument = HarmonyLib.AccessTools.FieldRefAccess<
+        Sandbox.Game.Entities.Blocks.MyProgrammableBlock,
+        string
+    >("m_terminalRunArgument");
+
+    private static void ApplyBlockScalar(
+        MyCubeBlock block,
+        MyObjectBuilder_CubeBlock builder,
+        string leaf
+    )
+    {
+        switch (block, builder, leaf)
+        {
+            case (MyGasTank tank, MyObjectBuilder_GasTank gb, "FilledRatio"):
+                ((Sandbox.ModAPI.IMyGasTank)tank).ChangeFilledRatio(gb.FilledRatio, false);
+                return;
+            case (MyBatteryBlock battery, MyObjectBuilder_BatteryBlock bb, "CurrentStoredPower"):
+                battery.CurrentStoredPower = bb.CurrentStoredPower;
+                return;
+            case (MyTerminalBlock terminal, MyObjectBuilder_TerminalBlock tb, "CustomName"):
+                terminal.SetCustomName(tb.CustomName ?? string.Empty);
+                return;
+            case (MyTerminalBlock terminal, MyObjectBuilder_TerminalBlock tb, "ShowOnHUD"):
+                terminal.ShowOnHUD = tb.ShowOnHUD;
+                return;
+            case (MyTerminalBlock terminal, MyObjectBuilder_TerminalBlock tb, "ShowInTerminal"):
+                terminal.ShowInTerminal = tb.ShowInTerminal;
+                return;
+            case (
+                MyTerminalBlock terminal,
+                MyObjectBuilder_TerminalBlock tb,
+                "ShowInToolbarConfig"
+            ):
+                terminal.ShowInToolbarConfig = tb.ShowInToolbarConfig;
+                return;
+            case (MyTerminalBlock terminal, MyObjectBuilder_TerminalBlock tb, "ShowInInventory"):
+                terminal.ShowInInventory = tb.ShowInInventory;
+                return;
+            case (MyFunctionalBlock functional, MyObjectBuilder_FunctionalBlock fb, "Enabled"):
+                functional.Enabled = fb.Enabled;
+                return;
+            // SE-2851: the script fields as Init sets them. The block holds no script instance yet (it is made in its
+            // first update, which a dormant import or a shadow does not get), so GetObjectBuilder reads them back.
+            case (
+                Sandbox.Game.Entities.Blocks.MyProgrammableBlock pb,
+                MyObjectBuilder_MyProgrammableBlock pbb,
+                "Storage"
+            ):
+                PbStorage(pb) = pbb.Storage;
+                return;
+            case (
+                Sandbox.Game.Entities.Blocks.MyProgrammableBlock pb,
+                MyObjectBuilder_MyProgrammableBlock pbb,
+                "Program"
+            ):
+                PbProgram(pb) = pbb.Program;
+                PbEditor(pb) = pbb.Program;
+                return;
+            case (
+                Sandbox.Game.Entities.Blocks.MyProgrammableBlock pb,
+                MyObjectBuilder_MyProgrammableBlock pbb,
+                "DefaultRunArgument"
+            ):
+                PbArgument(pb) = pbb.DefaultRunArgument;
+                return;
+        }
+        throw new InvalidOperationException(
+            "block scalar not appliable: " + leaf + " on " + block.GetType().Name
+        );
+    }
+}

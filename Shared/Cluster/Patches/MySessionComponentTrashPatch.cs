@@ -21,7 +21,7 @@ public static class MySessionComponentTrashPatch
     ///     -> RaiseControlledEntityUsed -> MyReplicationLayer.DispatchEvent
     ///     -> MyCockpit.RemovePilot  ->  NullReferenceException
     /// The node exited 1 instead of the clean 143, which risks an incomplete final flush on a node
-    /// that may still hold partitions.
+    /// that may still hold units.
     /// </summary>
     private static volatile bool s_unloading;
     private static IDisposable s_handoverRegistration;
@@ -43,8 +43,8 @@ public static class MySessionComponentTrashPatch
                 ? null
                 : PluginHandoverService.Register("cluster.trash-grace", GraceHandover);
         MySessionComponentTrashSeams.ClusterIsCloseToPlayer = SeamIsCloseToPlayer;
-        // Grid, voxel, and forageable trash act on partition-owned state: regular nodes only. The World
-        // Authority loads no partition entities, and what it does host (proxy antennas, previews) it does
+        // Grid, voxel, and forageable trash act on unit-owned state: regular nodes only. The World
+        // Authority loads no unit grids, and what it does host (proxy antennas, previews) it does
         // not own - its sweep must never close anything. Identity cleanup is the opposite: identities are
         // WA-owned global state, and a regular node's partial player view would remove identities that are
         // merely on another node.
@@ -73,17 +73,9 @@ public static class MySessionComponentTrashPatch
     // applies once the link exists. Victims include Earth-base P517 members ('PDC Custom Turret' 14:27:07.843,
     // 'Small Grid 6178' and 'Large Grid 997' 12:33:26.301, the latter at the import before 'Constructor mk.1' broke
     // apart). An arriving grid counts as close to a player - the trash keeps it - from its creation until
-    // ImportGraceSeconds after the partition's commit or recovery load. A single server never trashes a grid mid-load.
+    // ImportGraceSeconds after the unit's commit or recovery load. A single server never trashes a grid mid-load.
     private const double ImportGraceSeconds = 60;
 
-    // A recovery load follows a node death, and the death is what took the partition's players away: the
-    // gateway ends their sessions, and they come back through the menu and a rejoin. 60 s was not enough.
-    // On 2026-09-27 node-1 recovery-loaded the Earth base (258 grids) at 02:56:09 after node-5 was killed;
-    // the grace ended at 02:57:09.77, and 67 ms later the sweep removed 32 grids under 20 blocks with no
-    // player within 500 m. Viktor, the only player there, was back at 02:57:52, 103 s after the load. 300 s
-    // covers that with margin. A player who does not come back leaves the grids to the world's own trash
-    // settings, as a single server would.
-    public const double RecoveryGraceSeconds = 300;
     private static readonly object s_graceLock = new object();
     private static readonly Dictionary<long, DateTime> s_graceUntil =
         new Dictionary<long, DateTime>();
@@ -91,14 +83,15 @@ public static class MySessionComponentTrashPatch
     // SE-1317: when an arrival's links are re-formed, for the admin grid-delete. The trash grace is longer than that
     // after a recovery load, because it waits for the displaced players: an offline wake is a recovery load, and the
     // woken partition went offline again (offline.minOnlineSeconds 60 + graceSeconds 180) before its 300 s ended, so
-    // grid-delete refused its grids on every wake. Set to the link part only, overwritten (not extended) by each arrival.
+    // grid-delete refused its grids on every wake (partitions, before SE-2946). Set to the link part only, overwritten
+    // (not extended) by each arrival.
     private static readonly Dictionary<long, DateTime> s_settleUntil =
         new Dictionary<long, DateTime>();
     internal static readonly IPluginGridHandover GraceHandover = new TrashGraceHandover();
 
     // T-0303: carry the absolute expiry through the existing per-grid handover hooks. Restarting the
     // 300 s interval on every move would let balancing keep debris protected indefinitely.
-    private sealed class TrashGraceHandover : IPluginGridHandover
+    private sealed class TrashGraceHandover : PluginHandoverService.IGridTimer
     {
         public byte[] Leaving(long gridId)
         {

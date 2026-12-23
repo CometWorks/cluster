@@ -16,8 +16,8 @@ using VRage.ObjectBuilders;
 namespace ClusterPlugin;
 
 /// <summary>
-/// SE-810: the grids of a partition going offline, for the registry's offline row (ClusterRegistry/OfflineGrids.cs), so plugins
-/// can tell a player's grids in offline partitions without loading any. The row's fields: id, n(ame), l(arge), s(tatic),
+/// SE-810: the grids of a unit going offline, for the registry's offline row (ClusterRegistry/OfflineGrids.cs), so plugins
+/// can tell a player's grids in offline units without loading any. The row's fields: id, n(ame), l(arge), s(tatic),
 /// b(locks), x, y, z, o(wners: the big owners), g (physical group) and mg (mechanical group, SE-2492): their smallest entity
 /// ids, u(sage: what the blocks count against their builders' block limits, SE-2021), sz (safe zone blocks whose zone is on,
 /// SE-2477: i(d), o(wner), b(uilder)).

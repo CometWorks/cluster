@@ -64,7 +64,7 @@ internal static class VoxelResetPolicy
 
     /// <summary>
     /// Why a unit with this world box must not reset now (its nearest blocker), or null when it may. <paramref name="spheres"/> are
-    /// [x,y,z,r] rows of every partition member (grids and characters, online or offline); a member closer than
+    /// [x,y,z,r] rows of every unit and its riders (online or offline); one closer than
     /// <paramref name="gridMeters"/> blocks. An online player closer than <paramref name="playerMeters"/> blocks.
     /// </summary>
     public static string Blocked(

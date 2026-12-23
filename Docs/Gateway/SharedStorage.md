@@ -152,7 +152,7 @@ If the Registry declared the node Dead meanwhile, the service refuses what it wr
 ## A node the Registry declared dead
 
 Compare-and-set stops lost updates. It does not stop a write from a timeline the cluster rolled
-back. A region node behind a cut link is declared Dead and its partitions are recovered from their
+back. A region node behind a cut link is declared Dead and its units are reassigned from their
 saves elsewhere. When the link returns, the node's storage connection is back about three seconds
 before its heartbeat brings it the 409 that ends it, and a home, a hangar entry or a grid backup it
 stores in that time describes a world that no longer exists (SE-2446).
@@ -200,7 +200,7 @@ Why this lets no dead node write: the Registry declares a node dead for silence 
 time after it last heard from it, and a node cut off from the main host reaches neither the Registry
 nor the service, so its last verdict is older than the lease time when it is declared dead, and older
 still when its link returns. What remains is a node the Registry declares dead while its storage
-connection is alive (a hung node, a handover target the Gateway gave up on) when the Gateway process
+connection is alive (a hung node, for example) when the Gateway process
 goes away within 2 seconds of that, before the next ping: its writes pass for up to 8 seconds.
 
 ## Tests

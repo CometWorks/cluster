@@ -62,17 +62,26 @@ internal static class TestRoutes
                 )
         );
         TrashRoutes.Register();
+        TrashArrivalWatch.Register(); // SE-2961 the trash's view of a unit's grids as they start
+        GhostBenchRoutes.Register();
         LooseRoutes.Register();
         ShipAntennaTestRoutes.Register();
         MovedRoutes.Register();
         CommandFloodRoutes.Register();
         PbTestHarness.Register();
+        ShadowTestHarness.Register();
+        PenetrationProbeRoutes.Register(); // SE-2906 penetration queries, empty model and placement hulls
+        GhostHitTestHarness.Register();
+        CharacterDamageRoutes.Register(); // SE-3032 what hurt the characters simulated here
+        GhostCharacterTestRoutes.Register();
+        SeatRequestTestRoutes.Register(); // SE-3032 a client's request for a ghost's seat
+        GhostMoneyTestRoutes.Register(); // SE-2849 money and items at a ghost
+        BodyBlastTestRoutes.Register(); // SE-3032 blasts at a client's body on foot
         GpsTestRoutes.Register(); // #1405 GPS requests and table digests per node
         DuplicateTestHarness.Register();
         PluginStorageRoutes.Register();
         PluginStoreRoutes.Register(); // SE-2282 the shared store through the storage service
         PluginBroadcastRoutes.Register();
-        PartitionFreezeRoutes.Register();
         PluginViewRoutes.Register();
         PluginHandoverRoutes.Register();
         PluginOfflineRoutes.Register();
@@ -92,6 +101,10 @@ internal static class TestRoutes
         PanelTestRoutes.Register(); // SE-1133 maintenance panels open across a handover
         DriftTestRoutes.Register(); // SE-1152..1155 benign drift the round-trip gate rejected
         BotShipTestRoutes.Register(); // SE-1316 bot identities and a seated pilot for the bot ship cleanup
+        UnitRespawnTestRoutes.Register(); // SE-2911 a respawn at a unit's medical room
+        UnitLifecycleTestRoutes.Register(); // SE-2939 grids made by the game's own paths, and their units
+        PilotTestRoutes.Register(); // SE-3032 a ship of seats and who sits in them
+        OverlapTestRoutes.Register(); // SE-3029 a seated body and rows of thin blocks for the takeover guard
         BlueprintTestRoutes.Register(); // T-0401 parked ship pastes (Visitor Ion) for the Add bench
         BlockCoverageHarness.Register(); // SE1-0163 one fixture per vanilla functional block type
         ContractConfirmHoldRoutes.Register();
@@ -100,9 +113,7 @@ internal static class TestRoutes
         ContractTestRoutes.Register(); // SE1-0232 contract offers across handover and restart
         GridDeleteFaultRoutes.Register(); // #1295 a grid whose BeforeDelete throws in a cluster close
         CollisionFilterFaultRoutes.Register(); // SE-1491 a stale collision filter refresh left by a drain's close
-        PinVanishRoutes.Register(); // SE-1552 a member gone when its handover commits (a pinned member)
-        EmptyReleaseStallRoutes.Register(); // SE-897 a slow frame right after an admin delete empties a partition
-        VoxelBehindRoutes.Register(); // SE-2412 recovery claims see a voxel replica that is behind
+        GlobalBytesRoutes.Register(); // SE-2947 bytes of global state sent, per subsystem
         CommandResponseDropRoutes.Register(); // #1271 World Authority answers lost on the way back
         SettleTransitionHoldRoutes.Register(); // SE-2209 a slow transition after an async settlement was queued
         EarlyMirrorPassHarness.Register(); // SE-732 a member message sent before the world request
@@ -116,8 +127,6 @@ internal static class TestRoutes
         HandDrillTestRoutes.Register(); // SE-1940 a character holding a hand drill across a handover
         JumpTestRoutes.Register(); // SE-1871 a jump started on the server, no client
         OfflineTestRoutes.Register(); // SE-347 shared LoadRecovery apply/crash boundary and real production
-        RespawnFaultRoutes.Register(); // SE-1124 a split or a refusal at a respawn switch target
-        RespawnSwitchFaultRoutes.Register(); // SE-1189 a held or refused spawn preview switch at its source
         StaleMemberRoutes.Register(); // SE-1156 a member with no session, injected or through the leave-before-login race
         AccountingInterlockObserver.Register();
         GameThreadLoadRoutes.Register(); // SE-1134 real game-thread time: a busy node, a single hitch
@@ -127,6 +136,7 @@ internal static class TestRoutes
         StoreBulkBuyRoutes.Register(); // SE-1892 a bulk store purchase's item adds, per unit or batched
         ReputationBurstRoutes.Register(); // SE-1280 a MES-style burst of reputation writes in one frame
         EntitlementRoutes.Register(); // SE-1158 DLC and skin ownership as the game checks it
+        SleepStatsRoutes.Register(); // SE-3029 what KeepAsleep costs the game thread
         AsleepTestRoutes.Register(); // SE-1272 Havok sleep state of grids across a handover
         AdminMenuRoutes.Register(); // SE-1596 the cluster-wide Alt-F10 Entity List and PCU tab
         MirrorTransitRoutes.Register(); // SE-1476 a member taken off a client between its export and its release
@@ -134,7 +144,7 @@ internal static class TestRoutes
         AdminSyncRoutes.Register(); // SE-1596 Alt-F10 trash settings and admin weather changes made on a node
         HelmetTestRoutes.Register(); // SE-1976 the server's copy of a client's helmet
         VoxelFenceRoutes.Register(); // SE-2263 a grid in a fresh pit under a planet surface across a handover
-        PartitionPlanetRoutes.Register(); // SE-2580 the partition world terrain gate around an edited planet
+        VoxelFlipWatch.Register(); // SE-2849 the rock under a mining ship at a flip
         DockHandoverRoutes.Register(); // SE-2432 docked, gear-locked and resting grids in a planet pit across a handover
         PlacementHullRoutes.Register(); // SE-2906 / SE-3027 an empty armor hull in a block placement check
         AddAsyncResultRoute(); // SE-2096 the outcome of a route started with async=1

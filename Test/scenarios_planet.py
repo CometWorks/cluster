@@ -65,9 +65,10 @@ from bench import HOST
 from clients import REMOTE_PASSWORD, REMOTE_USER, Client
 from cluster import CRASH_ENV, MAGNETAR_GITHUB_CACHE, ClusterError, port_open, share_github_cache, split_endpoint, \
     wait_until
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _grid_ops, _handover_url, _join, _lines, _nodes, _owners, \
-    _partitions, _wait_line
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _grid_ops, _join, _lines, _nodes, \
+    _partitions, _put_client_on, _wait_line
 from scenarios_recovery import RECOVERY_TIMEOUT
+from unit_rebuild_scenario import import_unit_copies
 from se_remote import RemoteAPI
 
 CLIENT2_ID = 1234567891
@@ -201,6 +202,34 @@ def _graceful_shutdown(bench, label: str) -> dict:
              shutdown.get("Phase") == 4 and last.get("Dirty") == [] and last.get("GlobalRef") is not None,
              json.dumps(shutdown))
     return shutdown
+
+
+def _allow_world_export(bench, nodes: tuple[str, ...] = ("node-1", "node-2", "wa-1")) -> None:
+    """Before the cluster starts: gives the Gateway what POST /admin/v1/world-exports needs."""
+    config = bench.cluster.config
+    config.gateway_args += [
+        "--world", str(config.split_world), "--export-root", str(config.root / "exports"),
+        "--export-data-roots", ",".join(str(config.root / f"{node}-data") for node in nodes)]
+    config.gateway_env["MAGNETAR_WORLD_TOOL"] = str(config.world_tool)
+
+
+def _world_export(bench, label: str) -> tuple[dict, Path | None]:
+    """The Gateway's world export, as the admin API runs it: the Registry's unit saves go to the tool with
+    ``to-vanilla --units`` (a unit's state is its auto-save in the Registry, in no save store the tool reads).
+    The Gateway exits after a graceful shutdown, so it is started alone again on its registry folder first.
+    Returns the finished operation and the exported world's folder, None when the export failed."""
+    control = bench.cluster.config.gateway_control
+    if _try(lambda: bench.cluster.get("/registry/units")) is None:
+        bench.cluster.restart_gateway()
+        _require(bench, f"the Gateway serves again for the export ({label})",
+                 _poll(lambda: _try(lambda: bench.cluster.get("/registry/units")) is not None or None, 120))
+    op = bench.cluster._request("POST", "/admin/v1/world-exports", control, 60, body={"ttlHours": 1},
+                                headers={"Idempotency-Key": f"world-export-{label}"})["data"]
+    done = _poll(lambda: (lambda d: d if d["state"] in ("Succeeded", "Failed") else None)(
+        bench.cluster._request("GET", f"/admin/v1/operations/{op['operationId']}", control)["data"]), 600, interval=3)
+    bench.record(f"{label}-world-export", done or op)
+    path = ((done or {}).get("result") or {}).get("localPath")
+    return done or op, Path(path) if path else None
 
 
 def _wait_exited(bench, names: list[str], label: str) -> None:
@@ -480,36 +509,23 @@ def _join_first(bench, **client) -> tuple[RemoteAPI, dict]:
     return api, character
 
 
-def _start_second_client(bench, spawn: bool, route_node: str = "node-2", partition: int | None = None,
-                         **client) -> RemoteAPI:
-    """Client 2 on a registry route to ``route_node``. ``spawn=False`` stops at chat-ready."""
+def _start_second_client(bench, spawn: bool, route_node: str = "node-2", **client) -> RemoteAPI:
+    """Client 2 on ``route_node``. It joins where the Gateway puts a player without a body; when that is not
+    ``route_node``, it spawns and its body moves there (_put_client_on). ``spawn=False`` on the join node stops at
+    chat-ready."""
     backend = _nodes(bench)[route_node].backend
-    if partition is None:
-        partition = next((row["Partition"] for row in _owners(bench) if row["Node"] == route_node), None)
-    if partition is None:
-        if route_node != "node-2":
-            raise ClusterError(f"{route_node} has no partition for the second client route")
-        seed = next((p["id"] for p in _partitions(bench, "node-1") if not p.get("clients")), None)
-        if seed is None:
-            raise ClusterError("node 1 has no clientless partition to seed node 2")
-        bench.record("client2-seed-handover", bench.cluster.post(_handover_url(bench, seed, clientless=True), timeout=300))
-        partition = next((row["Partition"] for row in _owners(bench)
-                          if row["Partition"] == seed and row["Node"] == "node-2"), None)
-    if partition is None:
-        raise ClusterError(f"{route_node} has no partition for the second client route")
-    bench.record("client2-route", bench.cluster.post(f"/registry/client-routes?client={CLIENT2_ID}&partition={partition}"))
     api = _start_client(bench, CLIENT2_ID, 24159, **client)
-    _wait_line(bench, "gateway", rf"Resolved client {CLIENT2_ID} partition {partition} to {route_node} .* at {re.escape(backend)}",
-               CLIENT_TIMEOUT)
-    _wait_line(bench, route_node, rf"Accepted client {CLIENT2_ID} through cluster node link", CLIENT_TIMEOUT)
-    if not spawn:
-        def chat_ready():
-            session = next((s for s in bench.cluster.get("/transport/status").get("sessions") or []
-                            if s.get("client") == CLIENT2_ID), {})
-            return (session.get("backend") == backend and session.get("admissionState") == "Ready"
-                    and (session.get("identityId") or 0) > 0 and _try(lambda: api.get_chat_messages(0)) is not None)
 
-        _require(bench, f"the second client became chat-ready on {route_node}", _poll(lambda: _try(chat_ready), CLIENT_TIMEOUT))
+    def chat_ready():
+        session = next((s for s in bench.cluster.get("/transport/status").get("sessions") or []
+                        if s.get("client") == CLIENT2_ID), {})
+        ready = (session.get("admissionState") == "Ready" and (session.get("identityId") or 0) > 0
+                 and _try(lambda: api.get_chat_messages(0)) is not None)
+        return session if ready else None
+
+    session = _poll(lambda: _try(chat_ready), CLIENT_TIMEOUT)
+    _require(bench, "the second client became chat-ready", session)
+    if not spawn and session.get("backend") == backend:
         return api
     bench.wait_spawned(CLIENT2_ID)
     # A respawn screen left behind the living character is closed; a loading screen is waited out,
@@ -522,6 +538,7 @@ def _start_second_client(bench, spawn: bool, route_node: str = "node-2", partiti
         return not stale and not any(s.get("type") == "MyGuiScreenLoading" for s in screens)
 
     _require(bench, "the second client is not behind a loading or respawn screen", _poll(lambda: _try(clear), 15))
+    bench.record("client2-on-node", _put_client_on(bench, CLIENT2_ID, route_node))
     return api
 
 
@@ -998,7 +1015,7 @@ def _asteroid_and_rebuild(bench, storage: str, size: int, journal: dict) -> None
                    HANDOVER_TIMEOUT), asteroid_hash)
     bench.record("p2-vox-asteroid", {"spawn": spawn, "hash": asteroid_hash})
 
-    # P2-REC-04 tail: the voxel base/journal catalog is rebuilt with the rest of the registry. Compact so a
+    # Registry rebuild tail: the voxel base/journal catalog is rebuilt with the rest of the registry. Compact so a
     # catalogued base exists, land two post-compaction writes so the journal tail sits above the base, drain
     # gracefully, destroy the registry, scan the surviving roots (bases are named by their storage-name.txt
     # manifest since the directory name is a one-way hash; the tail comes from the WA-retained .vjr entries),
@@ -1036,11 +1053,24 @@ def _asteroid_and_rebuild(bench, storage: str, size: int, journal: dict) -> None
         return {key: rows[-1].get(key) for key in ("BaseVersion", "TailSequence", "SizeBytes", "Checksum", "Location")} if rows else None
 
     newest_before = newest(bases_before)
-    shutdown = _graceful_shutdown(bench, "voxel-rebuild")
+    manifest = {
+        row["Unit"] for row in bench.cluster.get("/registry/unit-copies/index")["Units"]
+    }
+    _require(bench, "the voxel test includes durable units", bool(manifest))
+    _graceful_shutdown(bench, "voxel-rebuild")
     _wait_exited(bench, ["node-1", "node-2", wa, "gateway"], "the voxel rebuild wipe")
     bench.kill_client(CLIENT_ID)
     bench.kill_client(CLIENT2_ID)
-    shutil.rmtree(config.root / "gateway-registry", ignore_errors=True)
+    registry = config.root / "gateway-registry"
+    shutil.rmtree(registry)
+    registry.mkdir()
+    imported = import_unit_copies(bench, registry)
+    _require(
+        bench,
+        "the unit copies restore the index before the voxel rebuild",
+        imported.returncode == 0,
+        (imported.stdout + imported.stderr)[-300:],
+    )
 
     # The planet lane's history (fenced captures, retention lag) leaves stale same-id save files on the roots;
     # the operator resolves them by cluster time.
@@ -1121,23 +1151,18 @@ def _asteroid_and_rebuild(bench, storage: str, size: int, journal: dict) -> None
     _require(bench, "the World Authority re-materialized the asteroid from the rebuilt voxel base catalog",
              _lines(bench, wa, r"voxel_catalog asteroid_installed=true"))
 
-    # The rebuilt partition catalog recovers on the same run: every manifest partition comes back owned,
-    # proving the voxel catalog rides the ordinary rebuild flow. Owned-or-retired per manifest partition and
-    # nothing recoverable left unowned - not an owned-row COUNT equal to the manifest: a post-restart
-    # co-location merge retires a manifest partition (its content lives on in the output).
-    manifest = sorted({row["Partition"] for row in shutdown["LastShutdown"].get("Manifest") or []})
-    owners = []
+    def recovered():
+        index = bench.cluster.get("/registry/unit-copies/index")
+        return manifest <= {row["Unit"] for row in index["Units"]} | set(
+            map(int, index["Ended"])
+        )
 
-    def owned():
-        nonlocal owners
-        owners = _try(lambda: bench.cluster.get("/registry/partitions"), []) or []
-        dangling = [r for r in owners if (r.get("Node") is None or r.get("Recovering") is True) and r.get("Retired") is False]
-        return not dangling and all(any(r["Partition"] == p and ((r.get("Node") is not None and r.get("Recovering") is False)
-                                                                  or r.get("Retired") is True) for r in owners)
-                                    for p in manifest)
-
-    _require(bench, "the rebuilt cluster recovered every partition alongside the voxel catalog",
-             _poll(owned, RECOVERY_TIMEOUT), json.dumps(owners))
+    _require(
+        bench,
+        "the cluster rebuilt the unit index alongside the voxel catalog",
+        _poll(recovered, RECOVERY_TIMEOUT),
+        json.dumps(sorted(manifest)),
+    )
     bench.record("p2-rebuild-voxel-catalog", {"compaction": compact, "tail": registered_tail, "basesBefore": bases_before,
                                               "basesAfter": bases_after, "journalsAfter": journals_after,
                                               "rebuilt": summary, "regionHash": rebuild_hash,
@@ -1190,8 +1215,20 @@ def _cross(a, b):
     return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 
 
+# How far from the eye a basic hand drill still cuts: a 0.35 m ball 1 m ahead of the drill, which is held about half a
+# meter in front of the eye. Measured: cuts went on with the rock at up to 1.89 m. The server's ray is 2.7 m long, the
+# drill's own sensor, which hits rock that the drill never cuts.
+DRILL_REACH_M = 1.9
+# Where site 1 may lie around site 2. Some slopes give no stance to drill from.
+SITE1_AZIMUTHS = (0, 90, 180, 270, 45, 135, 225, 315)
+
+
 def _voxel_hits(state: dict | None) -> int:
-    return len([t for t in (state or {}).get("drillHitTypes") or [] if t and VOXEL_HIT.search(str(t))])
+    """The rock under the player's drill, as far as the drill cuts."""
+    state = state or {}
+    eye = state.get("logicalPosition")
+    return sum(bool(kind and VOXEL_HIT.search(str(kind)) and eye and math.dist(eye, at) <= DRILL_REACH_M)
+               for kind, at in zip(state.get("drillHitTypes") or [], state.get("drillHitPositions") or []))
 
 
 def _place(bench, node_id: str, client_id: int, storage: str, direction, align: bool) -> dict:
@@ -1249,18 +1286,44 @@ def _fly_leg(api, point, reach: float, timeout: float) -> dict:
         return {"requestFailed": str(error)}
 
 
-def _fly_route(api, start, end, center) -> dict:
+def _surface_radius(bench, storage: str, center, direction) -> float:
+    """How far the planet's surface is from its center along a direction."""
+    x, y, z = direction
+    site = _node(bench, "node-1", f"/voxel-fence-test-site?storage={urllib.parse.quote(storage, safe='')}"
+                                  f"&depth=0&size=2&dx={x}&dy={y}&dz={z}")
+    return _norm(_sub(site["surface"], center))
+
+
+def _fly_route(bench, api, client_id: int, start, end, center, storage: str) -> dict:
     """Lift radially to the cruise radius, cruise level to above the destination, land - terrain never blocks it.
     Leg budgets sized for a loaded box: movement input hangs off the client's render loop, and a leg that
     lands 300 m short of a 2 km lift at 120 s is slow, not lost. The property is arrival, not pace."""
-    # Climb to one cruise radius above BOTH sites, fly level, descend. A single chord 180 m over each end went
-    # into terrain on the 15 km arc: the sites sit at radii 2.6 km apart and the chord also dips chord^2 / 8R
-    # below the sphere (runs 20261002-130805Z / -134305Z: ~100 m/s for 28 s, then wedged until the timeout).
+    # Climb to one cruise radius above the sites AND the terrain between them, fly level, descend. A single chord
+    # 180 m over each end went into terrain on the 15 km arc: the sites sit at radii 2.6 km apart and the chord
+    # also dips chord^2 / 8R below the sphere (runs 20261002-130805Z / -134305Z: ~100 m/s for 28 s, then wedged
+    # until the timeout). A cruise radius taken from the two sites alone did the same once site 1 sat on a
+    # mountain side: the ridge 3.6 km on was 670 m above the cruise (SE-2947, run 20261222-094546Z: wedged 2.1 km
+    # into the cruise). So the surface is sampled every 150 m or so along the arc.
     chord = _norm(_sub(end, start))
-    radius = max(_norm(_sub(start, center)), _norm(_sub(end, center))) + 180 + chord ** 2 / (8 * _norm(_sub(start, center)))
-    lift = _add(center, _scale(_unit(_sub(start, center)), radius))
-    cruise = _add(center, _scale(_unit(_sub(end, center)), radius))
-    return {"lift": _fly_leg(api, lift, 25, 480), "cruise": _fly_leg(api, cruise, 25, 1200),
+    u, v = _unit(_sub(start, center)), _unit(_sub(end, center))
+    angle = math.acos(max(-1.0, min(1.0, sum(a * b for a, b in zip(u, v)))))
+    steps = max(2, math.ceil(chord / 150))
+    arc = [[(math.sin((1 - k / steps) * angle) * a + math.sin(k / steps * angle) * b) / math.sin(angle)
+            for a, b in zip(u, v)] for k in range(steps + 1)] if angle > 1e-6 else [u]
+    terrain = max(_surface_radius(bench, storage, center, direction) for direction in arc)
+    radius = (max(_norm(_sub(start, center)), _norm(_sub(end, center)), terrain) + 180
+              + chord ** 2 / (8 * _norm(_sub(start, center))))
+    lift = _add(center, _scale(u, radius))
+    cruise = _add(center, _scale(v, radius))
+    # A driller ends at the bottom of its own cut, and on a steep site that is under an overhang: the lift then
+    # pushed into the roof for its whole budget (SE-2947, run 20261222-095543Z: 0.45 m of voxel overhead, 0 m in
+    # 280 s). The flight is the property here, not the climb out, so the body starts 15 m above its stance.
+    x, y, z = _add(start, _scale(u, 15))
+    out = _try(lambda: _node(bench, _client_node(bench, client_id), f"/teleport?client={client_id}&x={x}&y={y}&z={z}",
+                             "POST"))
+    time.sleep(3)
+    return {"terrainRadius": terrain, "cruiseRadius": radius, "out": out,
+            "lift": _fly_leg(api, lift, 25, 480), "cruise": _fly_leg(api, cruise, 25, 1200),
             "land": _fly_leg(api, end, 6, 600)}
 
 
@@ -1290,22 +1353,23 @@ def p2_vox_01(bench) -> None:
 
     client2_node = _client_node(bench, CLIENT2_ID)
     _require(bench, "a cluster node owns the second client character", client2_node)
-    # Site 2 sits at the surface projection of the base area's partition anchor; site 1 is rotated 7.5 km
-    # along the surface - far enough that it clears the anchored zone's ~2.5 km envelope by more than
-    # sync+margin (4 km), so the sites sit in DISTINCT partitions, yet close enough that the flights are minutes.
+    # Site 2 sits at the surface projection of the base on the planet, which is the unit nearest to the surface
+    # (the Registry's unit rows carry each unit's sphere, simulated or offline); site 1 is rotated 7.5 km along
+    # the surface, more than the sync distance and its margin (4 km) away, yet close enough that the flights are
+    # minutes.
     owner1 = _client_node(bench, CLIENT_ID)
     _require(bench, "a cluster node owns the first client character", owner1)
-    other = "node-1" if owner1 == "node-2" else "node-2"
     pre = api1.get_character()["position"]
-    other_partitions = _partitions(bench, other)
-    bench.record("p2-vox-travel-other-partitions", other_partitions)
+    units = [row for row in bench.cluster.get("/registry/units") if row.get("Sphere")]
+    bench.record("p2-vox-travel-units", units)
     radius = _norm(_sub(pre, center))
-    spheres = [{**p["sphere"], "altitude": _norm(_sub([p["sphere"]["x"], p["sphere"]["y"], p["sphere"]["z"]], center)) - radius}
-               for p in other_partitions]
+    spheres = [{"unit": row["Unit"], "x": row["Sphere"][0], "y": row["Sphere"][1], "z": row["Sphere"][2],
+                "radius": row["Sphere"][3], "altitude": _norm(_sub(row["Sphere"][:3], center)) - radius}
+               for row in units]
     anchor = min(spheres, key=lambda s: abs(s["altitude"]), default=None)
-    _require(bench, f"the other node ({other}) anchors a partition near the planet", anchor is not None)
+    _require(bench, "a unit sits near the planet", anchor is not None)
     bench.record("p2-vox-travel-anchor", anchor)
-    _require(bench, "the other node's nearest partition anchor is near the surface", abs(anchor["altitude"]) < 2500,
+    _require(bench, "the nearest unit to the surface is near the surface", abs(anchor["altitude"]) < 2500,
              json.dumps(anchor))
     anchor_direction = _unit(_sub([anchor["x"], anchor["y"], anchor["z"]], center))
     site2 = anchor_direction
@@ -1332,10 +1396,8 @@ def p2_vox_01(bench) -> None:
     # the partition merges and splits the sites exercise are node-local and keep running.
     bench.cluster.post("/automatic/pause")
     bench.record("p2-vox-client1-placement", _place(bench, owner1, CLIENT_ID, storage, site1, False))
-    # Site 2 sits under the anchor inside the base area's anchored partition zone, so a client arriving there
-    # deterministically MERGES into that partition and a client departing deterministically SPLITS out - real
-    # movement-driven route switches at the registry (this world's geometry keeps both sites node-1-owned
-    # because the only node-2 surface anchor sits inside the anchored base zone).
+    # Site 2 sits under the base's unit. A character on foot is a body alone and rides no unit, so the flights
+    # below move bodies between the sites and no unit changes owner.
     bench.record("p2-vox-client2-placement", _place(bench, client2_node, CLIENT2_ID, storage, site2, False))
     time.sleep(3)
     before1, query1, drill_state1 = _prepare_drill_region(bench, api1, "client 1", center, coord, storage, False)
@@ -1356,8 +1418,9 @@ def p2_vox_01(bench) -> None:
     # client the server says has no voxel under its drill, and only fire once both do.
     prefire = {}
     ready = False
-    for azimuth in (0, 90, 180, 270):
-        if azimuth:
+    azimuths = iter(SITE1_AZIMUTHS)
+    for azimuth in azimuths:
+        if azimuth != SITE1_AZIMUTHS[0]:
             # This azimuth's terrain would not take a drill stance - rotate site 1 to a fresh direction (same
             # 7.5 km arc, so all geometry asserts hold) and retry.
             site1 = site1_direction(azimuth)
@@ -1384,7 +1447,8 @@ def p2_vox_01(bench) -> None:
     # The pre-fire placement moved the characters after prepare_drill_region measured its 64^3 region, so a
     # cut could land outside it. Re-measure the region and its baseline from where each character is now.
     drill_before = {}
-    for site, (state, record) in enumerate(((drill_state1, before1), (drill_state2, before2)), 1):
+
+    def measure(site: int, state: dict, record: dict) -> None:
         query = _drill_region(bench, state["position"], coord, storage)
         hashes = {node: _hash(bench, node, query) for node in ("node-1", "node-2", "wa-1")}
         _require(bench, f"site {site} drill region was consistent before drilling", len(set(hashes.values())) == 1,
@@ -1392,7 +1456,9 @@ def p2_vox_01(bench) -> None:
         record.update(query=query, before=hashes, remeasured=True)
         bench.record(f"p2-vox-client{site}-before", record)
         drill_before[site] = (query, hashes["node-1"])
-    query1, query2 = drill_before[1][0], drill_before[2][0]
+
+    measure(1, drill_state1, before1)
+    measure(2, drill_state2, before2)
 
     def refire():
         _try(api1.clear_input_state)
@@ -1409,29 +1475,51 @@ def p2_vox_01(bench) -> None:
     _require(bench, "the node-1 WA partition knob armed during the client drill",
              _node(bench, "node-1", "/test-wa-partition?ms=15000", "POST").get("active") is True)
     biting = lambda: _voxel_hits(_try(lambda: _node(bench, "node-1", f"/voxel-test-player-state?client={CLIENT_ID}"), {})) > 0  # noqa: E731
-    # The prefire gate can pass and the character still settle off-target before the trigger lands (steeper
-    # terrain drifts consistently). Watch the drill ray WHILE firing and re-align until it bites INSIDE the
-    # outage window, so live edits land in the outbox.
-    for _ in range(6):
-        time.sleep(1)
-        if biting():
-            break
-        refire()
-    # ACTIVE poll: the drill can exhaust its reachable material within seconds, so keep the outage window
-    # armed and the drill cutting (re-align on bite loss) until an entry actually queues in the outbox.
     outage_state = {}
-    held = False
-    for second in range(30):
-        if second % 10 == 0:
-            _try(lambda: _node(bench, "node-1", "/test-wa-partition?ms=15000", "POST"))
-        outage_state = _journal(bench, "node-1")
-        if outage_state.get("outboundQueued", 0) >= 1 and outage_state.get("outboxDrops") == 0:
-            held = True
+
+    def keep_outage():
+        _try(lambda: _node(bench, "node-1", "/test-wa-partition?ms=15000", "POST"))
+
+    def drill_through_outage() -> bool:
+        """Whether an entry of the live drill queued in the outbox. The drill can exhaust the rock in its reach within
+        seconds and the character can settle off its target before the trigger lands, so the outage stays armed and
+        the client is aligned again whenever its drill has no rock."""
+        nonlocal outage_state
+        for _ in range(30):
+            keep_outage()
+            outage_state = _journal(bench, "node-1")
+            if outage_state.get("outboundQueued", 0) >= 1 and outage_state.get("outboxDrops") == 0:
+                return True
+            if not biting():
+                refire()
+            time.sleep(1)
+        return False
+
+    # A slope where the client slides away from the rock it aimed at takes no cut in the whole window (azimuth 0 of
+    # this world, every time): node-1's rock is as before, so the outbox had nothing to hold. The next site then.
+    # Changed rock with an empty outbox is the fault this looks for, and stays a failure.
+    outage_sites = []
+    while True:
+        held = drill_through_outage()
+        uncut = _hash(bench, "node-1", drill_before[1][0]) == drill_before[1][1]
+        outage_sites.append({"site": site1, "held": held, "uncut": uncut, "outbox": _outbox(outage_state)})
+        azimuth = next(azimuths, None) if uncut and not held else None
+        if azimuth is None:
             break
-        if not biting():
-            refire()
+        _try(api1.clear_input_state)
+        site1 = site1_direction(azimuth)
+        _place(bench, "node-1", CLIENT_ID, storage, site1, False)
+        time.sleep(3)
+        keep_outage()
+        _place(bench, "node-1", CLIENT_ID, storage, site1, True)
         time.sleep(1)
-    _require(bench, "the outbox held the live drill edits during the outage", held, json.dumps(_outbox(outage_state)))
+        state = _node(bench, "node-1", f"/voxel-test-player-state?client={CLIENT_ID}")
+        drill_state1 = {**drill_state1, "position": state["position"]}
+        measure(1, drill_state1, before1)
+        refire()
+    query1, query2 = drill_before[1][0], drill_before[2][0]
+    bench.record("p2-vox-outage-sites", outage_sites)
+    _require(bench, "the outbox held the live drill edits during the outage", held, json.dumps(outage_sites))
     # Deepen the site-1 tunnel: 15 more seconds of sustained cutting (re-aim only on bite loss) so the cut is
     # unambiguously deep for the later rendered-cut observation.
     for _ in range(15):
@@ -1527,15 +1615,11 @@ def p2_vox_01(bench) -> None:
     # flight crosses the partition boundary), the cluster re-routes each client to the other owner, and each
     # RENDERED client then observes the other site's tunnel with its own client-side raycast.
     def census(client_id):
-        node_id = _client_node(bench, client_id)
-        if node_id is None:
-            return None
-        return next((p["id"] for p in _try(lambda: _partitions(bench, node_id), []) or []
-                     if client_id in (p.get("clients") or [])), None)
+        return _client_node(bench, client_id)
 
     route1_before, route2_before = census(CLIENT_ID), census(CLIENT2_ID)
-    _require(bench, "the clients start in distinct partitions",
-             route1_before is not None and route2_before is not None and route1_before != route2_before,
+    _require(bench, "a node owns each client's body before the flights",
+             route1_before is not None and route2_before is not None,
              f"client1 {route1_before}, client2 {route2_before}")
     # The drill stances are wherever the drillers ENDED after the re-aligned cutting, not the original
     # placement ray - read them live so the flights and the rendered-cut observation target the deep cuts.
@@ -1545,33 +1629,32 @@ def p2_vox_01(bench) -> None:
     for api in (api1, api2):
         _try(api.clear_input_state)
         _try(lambda: api.character_primary_action(False))
-    # SEQUENCED: client 1 flies first while client 2 holds its site. The arrival inside sync distance merges
-    # the two client partitions - a movement-driven handover that switches a real client route. Client 2 then
-    # flies to site 1, splitting back out of the merged partition on the way.
-    flight1 = _fly_route(api1, s1, s2, center)
+    # SEQUENCED: client 1 flies first while client 2 holds its site, then client 2 flies to site 1. Each body
+    # must still have its node after the flight.
+    flight1 = _fly_route(bench, api1, CLIENT_ID, s1, s2, center, storage)
     bench.record("p2-vox-travel-client1", flight1)
     _require(bench, "client 1 flew to the opposite drill site", flight1["land"].get("reached") is True, json.dumps(flight1))
     routes = {}
 
     def merged():
         routes.update(client1=census(CLIENT_ID), client2=census(CLIENT2_ID))
-        return routes["client1"] is not None and routes["client1"] != route1_before and routes["client1"] == routes["client2"]
+        return routes["client1"] is not None and routes["client2"] is not None
 
-    _require(bench, "client 1's flight switched its route into the destination partition", _poll(merged, HANDOVER_TIMEOUT),
+    _require(bench, "a node owns both bodies after client 1's flight", _poll(merged, HANDOVER_TIMEOUT),
              f"route {route1_before} -> {routes}")
     bench.record("p2-vox-travel-client2-prefly", {
         "character": _try(api2.get_character), "screens": _try(api2.list_screens),
         "server": _try(lambda: _node(bench, _client_node(bench, CLIENT2_ID) or "node-1",
                                      f"/voxel-test-player-state?client={CLIENT2_ID}"))})
-    flight2 = _fly_route(api2, s2, s1, center)
+    flight2 = _fly_route(bench, api2, CLIENT2_ID, s2, s1, center, storage)
     bench.record("p2-vox-travel-client2", flight2)
     _require(bench, "client 2 flew to the opposite drill site", flight2["land"].get("reached") is True, json.dumps(flight2))
 
     def split():
         routes.update(client1=census(CLIENT_ID), client2=census(CLIENT2_ID))
-        return routes["client1"] is not None and routes["client2"] is not None and routes["client1"] != routes["client2"]
+        return routes["client1"] is not None and routes["client2"] is not None
 
-    _require(bench, "client 2's departure split it back into its own partition", _poll(split, HANDOVER_TIMEOUT), json.dumps(routes))
+    _require(bench, "a node owns both bodies after client 2's flight", _poll(split, HANDOVER_TIMEOUT), json.dumps(routes))
 
     def place_observer(client_id, direction) -> bool:
         # Try the placement on BOTH nodes: this leg runs right after the flights switched the clients'
@@ -1714,7 +1797,9 @@ def p2_cnv_01(bench) -> None:
     Leg 1 proves pure tool fidelity: converting the split world straight back (no cluster state) is
     semantically identical to the source for every partitioned entity. Leg 2 proves the live path: a real
     client mutation and the run's identity bindings survive graceful shutdown, newest-generation reassembly
-    across the node/WA data roots, and a stock (non-clustered) server load of the converted world."""
+    across the node/WA data roots, and a stock (non-clustered) server load of the converted world. The live
+    path is the Gateway's world export, which hands the units' saves to the tool (to-vanilla --units)."""
+    _allow_world_export(bench)
     api = _join(bench)
     config = bench.cluster.config
     template = Path(config.world_template)
@@ -1739,15 +1824,12 @@ def p2_cnv_01(bench) -> None:
 
     shutdown = _graceful_shutdown(bench, "conversion")
     _wait_exited(bench, ["node-1", "node-2", "wa-1"], "conversion")
-    nodes = _nodes(bench)
-    vanilla = config.root / "vanilla-world"
-    shutil.rmtree(vanilla, ignore_errors=True)
-    converted = _world_tool(bench, "to-vanilla", config.split_world, vanilla,
-                            *(config.node_data(nodes[node]) for node in ("node-1", "node-2", "wa-1")))
-    bench.record("conversion-to-vanilla.txt", converted.stdout + converted.stderr)
-    _require(bench, "to-vanilla converted the live cluster state", converted.returncode == 0, converted.stderr[-300:])
-    bench.check("the conversion took the checkpoint from a global save",
-                "checkpoint from global save" in converted.stdout + converted.stderr)
+    exported, vanilla = _world_export(bench, "conversion")
+    _require(bench, "to-vanilla converted the live cluster state",
+             exported.get("state") == "Succeeded" and vanilla is not None and (vanilla / "Sandbox.sbc").is_file(),
+             json.dumps(exported)[:400])
+    units = [row["Unit"] for row in _try(lambda: bench.cluster.get("/registry/units")) or []]
+    bench.check("the Registry still lists the units whose saves the export read", bool(units), str(units))
     # Identity round trip: the run's client identity binding must be in the converted checkpoint. Every
     # original GRID must survive; the premade character may legitimately be replaced by a fresh one when the
     # client spawns through the respawn screen instead of attaching, so characters are asserted by presence.
@@ -1774,7 +1856,7 @@ def p2_cnv_01(bench) -> None:
 
     # Stock load: a server without any cluster plugin loads the converted world to Game ready.
     _stock_load_check(bench, vanilla, template / "SANDBOX_0_0_0_.sbs", "converted", ("Session loaded", "Game ready"))
-    bench.record("conversion", {"shutdown": shutdown, "roundtripDiff": diff.stdout, "toVanilla": converted.stdout})
+    bench.record("conversion", {"shutdown": shutdown, "roundtripDiff": diff.stdout, "export": exported})
     bench.exercised(kitGrid=kit["gridId"], grids=len(grids), characters=len(characters))
 
 

@@ -21,7 +21,7 @@ namespace ClusterPlugin;
 /// </para>
 /// <para>
 /// Not covered: a payment none of whose legs reached the World Authority. Nothing moved at the World Authority then;
-/// the trade itself is in the dead node's partition, which goes back to its last save.
+/// the trade itself is in the dead node's unit, which goes back to its last save.
 /// </para>
 /// Game thread of the World Authority only, like the banking commands.
 /// </summary>

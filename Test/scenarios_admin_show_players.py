@@ -21,8 +21,8 @@ import math
 import time
 from urllib.parse import quote
 
-from scenarios_chat_names import _medbay_to_node2, _name
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _handover_url, _join, _nodes, _partitions
+from scenarios_chat_names import _name
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _client_partition, _move_unit, _join, _nodes, _partitions
 from scenarios_wa import CLIENT2_ID, start_second_client
 from scenarios_wa_ops import _poll, _require, _session
 
@@ -64,9 +64,7 @@ def _on(bench, client_id: int, node_id: str) -> bool:
 def _hand(bench, source: str, target: str) -> dict:
     partition = _client_partition(_partitions(bench, source))
     _require(bench, f"SETUP: {source} reports client 1's partition", partition is not None)
-    result = bench.cluster.post(
-        _handover_url(bench, partition, source=source, target=target, client=CLIENT_ID), timeout=300
-    )
+    result = _move_unit(bench, partition, target, timeout=300)
     _require(
         bench,
         f"SETUP: client 1 was handed over {source} -> {target}",
@@ -78,7 +76,7 @@ def _hand(bench, source: str, target: str) -> dict:
 
 def p2_adm_showplayers(bench) -> None:
     api1 = _join(bench)
-    _medbay_to_node2(bench)
+    bench.cluster.post("/automatic/pause")
     api2 = start_second_client(bench, route_node="node-2", spawn=True)
     _require(bench, "SETUP: client 1 is on node-1", _on(bench, CLIENT_ID, "node-1"))
     _require(bench, "SETUP: client 2 is on node-2", _on(bench, CLIENT2_ID, "node-2"))

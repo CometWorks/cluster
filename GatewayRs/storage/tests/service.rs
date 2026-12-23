@@ -530,7 +530,7 @@ fn a_node_epoch_the_registry_declared_dead_cannot_write() {
     let home = node.put("plugins/e/Homes/1.xml", Condition::Absent, b"<Homes at='7'/>").unwrap().expect("a member writes");
     assert_eq!(registry.asked.load(Ordering::Relaxed), 1, "one question per write, none for the identification");
 
-    // The link is cut, the Registry declares the epoch dead and its partitions are recovered elsewhere.
+    // The link is cut, the Registry declares the epoch dead and its units go to other nodes.
     // The link returns: the storage connection works again, the node has not heard its 409 yet.
     registry.dead.lock().unwrap().push("node=node%202&epoch=7 ".to_string());
     assert!(fenced(node.put("plugins/e/Homes/1.xml", Condition::Version(home), b"<Homes rolled-back='1'/>").map(|r| r.map(|_| ()))), "put");

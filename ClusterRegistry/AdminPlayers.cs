@@ -280,6 +280,7 @@ internal sealed partial class DirectGateway
                     WriteOperation(context, record);
                     return;
                 }
+                bool homeRemoved = _registry!.ForgetCharacter(userId);
                 var result = JsonSerializer.Deserialize<NodeForgetResult>(
                     PlayerPromotionCommand(
                         "player-forget",
@@ -291,8 +292,7 @@ internal sealed partial class DirectGateway
                     throw new InvalidDataException(
                         "World Authority forget acknowledgement does not match the player."
                     );
-                bool homeRemoved = _registry!.ForgetCharacterHome(userId);
-                _registry.CompleteAdminOperation(
+                _registry!.CompleteAdminOperation(
                     record.OperationId,
                     new Dictionary<string, string>
                     {
@@ -301,6 +301,8 @@ internal sealed partial class DirectGateway
                         ["identityRemoved"] = result.IdentityRemoved.ToString(),
                         ["promotionRemoved"] = result.PromotionRemoved.ToString(),
                         ["recordRemoved"] = result.RecordRemoved.ToString(),
+                        // The character row (and a lone body's save) of the forgotten player (SE-2946: was its
+                        // partition character home).
                         ["homeRemoved"] = homeRemoved.ToString(),
                     }
                 );

@@ -5,16 +5,16 @@ namespace ClusterRegistry;
 /// <summary>
 /// SE-2197 (Plan/MultiRegion.md §11): link loss to a region host freezes it and resumes it. When no node of a region host
 /// has heartbeated for a lease TTL, a link-loss window opens for that host. Inside it the host's nodes keep their leases
-/// and partitions (no recovery, no Dead), no handover touches them and balancing pauses cluster-wide. A heartbeat inside
-/// the window closes it: nothing was lost. When the window runs out the nodes' leases lapse as usual, they are declared
-/// Dead and the main host recovers their partitions from the save copies it keeps (<see cref="MainCopyMissing"/>); a node
+/// and units (no Dead) and the unit region tier pauses. A heartbeat inside the window closes it: nothing was lost. When
+/// the window runs out the nodes' leases lapse as usual and they are declared Dead (<see cref="MainCopyMissing"/>); a node
 /// that comes back later gets 409 on its heartbeat and fences, as before. The network windows of T-0321 do the same
 /// inside fixed clock windows; this window is opened by detection.
 /// </summary>
 internal sealed partial class GatewayRegistry
 {
     /// <summary>
-    /// The region hosts (hosts-file names, as nodes report them in <c>Host</c>) and their hold windows in seconds: the
+    /// The region hosts (hosts-file names, as nodes report them in <c>Host</c>; Quasar host ids, as the slots name them,
+    /// in a managed deployment: <see cref="HostOfRow"/>) and their hold windows in seconds: the
     /// region relays' hosts with their <c>holdSeconds</c>, and <c>CLUSTER_REGION_LINK_HOSTS</c>. Empty: no link-loss hold.
     /// </summary>
     internal IReadOnlyDictionary<string, double> RegionLinkHosts { get; set; } =
@@ -122,7 +122,7 @@ internal sealed partial class GatewayRegistry
     private bool LinkLossHeld(NodeRegistration node, DateTimeOffset now)
     {
         if (
-            node.Host is not { } host
+            HostOfRow(node) is not { } host
             || !RegionLinkHosts.TryGetValue(host, out double hold)
             || node.State is not (NodeState.Active or NodeState.Closed)
         )
@@ -138,10 +138,9 @@ internal sealed partial class GatewayRegistry
                 PersistLinkLoss();
                 Console.WriteLine(
                     $"link-loss: region host {host} stayed silent for the whole {hold:0.#} s window (opened {window.Opened:O}); "
-                        + "its nodes' leases lapse now, they are declared Dead and the main host recovers their partitions from saves"
+                        + "its nodes' leases lapse now and they are declared Dead"
                 );
             }
-            DiedOfLinkLossForLateSaveHold(node);
             if (_state.LinkLossDead.Add(new LinkLossDeadNode(node.Node, node.Epoch)))
             {
                 // Only epochs still registered matter (a handover in flight); older ones are dropped here.
@@ -166,7 +165,7 @@ internal sealed partial class GatewayRegistry
         if (
             _state.Nodes.Values.Any(x =>
                 x.State is NodeState.Active or NodeState.Closed
-                && string.Equals(x.Host, host, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(HostOfRow(x), host, StringComparison.OrdinalIgnoreCase)
                 && x.LeaseExpires - _leaseTtl > now - _leaseTtl / 2
             )
         )
@@ -196,9 +195,9 @@ internal sealed partial class GatewayRegistry
         PersistLinkLoss();
         Console.WriteLine(
             $"link-loss: no heartbeat from any node of region host {host} for a lease TTL; holding their leases and "
-                + $"partitions for {hold:0.#} s from {opened:O}"
+                + $"units for {hold:0.#} s from {opened:O}"
                 + (opened != node.LeaseExpires ? " (the link flapped: the window continues)" : "")
-                + "; balancing paused, no handover into or out of the host"
+                + "; placement paused, no unit moves into or out of the host"
         );
         return LinkLossHeld(node, now);
     }
@@ -244,31 +243,6 @@ internal sealed partial class GatewayRegistry
     }
 
     /// <summary>
-    /// A node's own heartbeat and its partition heartbeat are separate, so a cut lapses a region node's partition leases
-    /// up to a heartbeat before the node's lease, while the window cannot open yet. Such a partition waits one more TTL
-    /// for its node: lapsed by then, the window decides; still heartbeating, the partition expires as before. Caller
-    /// holds _lock.
-    /// </summary>
-    /// SE-2199 (v-ll3): the same after a return. The window closes on the node's own heartbeat, and a partition that
-    /// lapsed inside the window waits one TTL from the return for the node's partition heartbeat, as the node itself does
-    /// (<see cref="LinkLossHeld"/>).
-    private bool RegionPartitionGrace(
-        NodeRegistration holder,
-        PartitionOwnership owner,
-        DateTimeOffset now
-    ) =>
-        IsRegionHost(holder.Host)
-        && holder.State is NodeState.Active or NodeState.Closed
-        && holder.LeaseExpires > now
-        && (
-            now < owner.LeaseExpires + _leaseTtl
-            || _state.LinkLoss.TryGetValue(holder.Host!, out LinkLossWindow? window)
-                && window is { Resumed: { } back, Expired: false }
-                && owner.LeaseExpires <= back
-                && now < back + _leaseTtl
-        );
-
-    /// <summary>
     /// SE-2444: a window opening, resuming or running out, and an epoch it declares Dead, are commit points. Left to
     /// the interval flush, a Gateway crash in the next minute would lose them, and the new process would open a full
     /// window again. They are rare, so the flush costs nothing. Caller holds _lock.
@@ -289,7 +263,7 @@ internal sealed partial class GatewayRegistry
     private void LinkLossHeard(NodeRegistration node, DateTimeOffset now)
     {
         if (
-            node.Host is not { } host
+            HostOfRow(node) is not { } host
             || !_state.LinkLoss.TryGetValue(host, out LinkLossWindow? window)
             || window.Resumed != null
         )
@@ -354,7 +328,8 @@ internal sealed partial class GatewayRegistry
                 )
             );
             return
-                node is { Host: { } host, State: NodeState.Active or NodeState.Closed }
+                node is { State: NodeState.Active or NodeState.Closed }
+                && HostOfRow(node) is { } host
                 && RegionLinkHosts.TryGetValue(host, out double hold)
                 ? TimeSpan.FromSeconds(hold)
                 : null;

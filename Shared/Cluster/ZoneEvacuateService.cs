@@ -99,6 +99,8 @@ public static class ZoneEvacuateService
                 if (
                     !character.IsDead
                     && character.Parent == null
+                    // SE-3032: a ghost character is another node's body.
+                    && !GhostCharacters.IsGhost(character)
                     && zone.Contains(character.PositionComp.GetPosition())
                 )
                     characters.Add(character);
@@ -217,19 +219,6 @@ public static class ZoneEvacuateService
                     continue;
                 }
                 group = MyCubeGridGroups.Static.Mechanical.GetGroupNodes(ship);
-            }
-            if (group.Any(g => ClusterRuntime.IsFrozen(g.EntityId)))
-            {
-                ships.Add(
-                    new
-                    {
-                        entityId = ship.EntityId,
-                        name = ship.DisplayName,
-                        moved = false,
-                        reason = "frozen for a handover in progress",
-                    }
-                );
-                continue;
             }
             BoundingBoxD box = BoundingBoxD.CreateInvalid();
             foreach (MyCubeGrid grid in group)

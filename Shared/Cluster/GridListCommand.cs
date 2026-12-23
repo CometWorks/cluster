@@ -21,11 +21,11 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// SE-810: !ess grids list for a cluster, in place of Essentials' own, which sees neither other nodes' grids nor offline
-/// partitions unless it knows the cluster. A plugin registering a command later wins, so this registers once the session is
+/// units unless it knows the cluster. A plugin registering a command later wins, so this registers once the session is
 /// up, only where Essentials is loaded, and says the same thing under the same options, read from Essentials.cfg:
 /// MarkerShowPosition for the GPS markers, UtilityShowPosition for the positions. Every node lists the player's grids it
-/// owns; the gateway has those in offline partitions, from the freeze, so nothing is loaded. !grids list is the same command
-/// under the name players know from Torch's Essentials.
+/// simulates; the Registry has the offline units' grids (SE-2945, OfflineUnitGrids), so nothing is loaded. !grids list is
+/// the same command under the name players know from Torch's Essentials.
 /// </summary>
 [CommandRoot("ess", "Essentials", "Essentials server commands")]
 public sealed class GridListCommand : CommandModule
@@ -110,7 +110,7 @@ public sealed class GridListCommand : CommandModule
                     note = "Grids in areas nobody is near could not be listed. Try again.";
                 else if (grids != null)
                 {
-                    // A node's report wins: a partition that just woke can still have its offline row
+                    // A node's report wins: a unit that just loaded can still have its offline rows
                     HashSet<long> seen = grids.Select(grid => grid.Id).ToHashSet();
                     grids.AddRange(offline.Result.Grids.Where(grid => !seen.Contains(grid.Id)));
                     if (offline.Result.Unknown > 0)
@@ -179,15 +179,13 @@ public sealed class GridListCommand : CommandModule
                 PluginEntityPlacement placement = PluginServices.Instance.LocateEntity(
                     grid.EntityId
                 );
-                // Unowned also covers a layout this node just made, a new grid's or a split's, until the registry answers its claim
                 if (
-                    placement.Residence is PluginEntityResidence.Absent
-                    || placement.Residence is PluginEntityResidence.Unowned
-                        && !ClusterRuntime.PartitionClaimPending(placement.Partition)
+                    placement.Residence
+                    is PluginEntityResidence.Absent
+                        or PluginEntityResidence.Unowned
                 )
                     continue;
                 Vector3D position = grid.PositionComp.GetPosition();
-                // Going offline, frozen for its Final: its row can be there before the entities close, and this report would win over it
                 lines.Add(
                     new Line(
                         grid.EntityId,
@@ -196,8 +194,7 @@ public sealed class GridListCommand : CommandModule
                         grid.BlocksCount,
                         position.X,
                         position.Y,
-                        position.Z,
-                        ClusterRuntime.PartitionOfflining(placement.Partition)
+                        position.Z
                     )
                 );
             }
@@ -208,33 +205,25 @@ public sealed class GridListCommand : CommandModule
     {
         using HttpClient client = ClusterHttp.Client(Timeout);
         ClusterRuntime.AuthorizeRegistryClient(client);
-        string root = Environment.GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")?.TrimEnd('/');
-        string text = await client
-            .GetStringAsync(
-                root
-                    + "/registry/partitions/offline/grids?owner="
-                    + identity.ToString(CultureInfo.InvariantCulture)
-            )
+        // SE-2945: the offline units' grids.
+        AdminMenuService.OfflineGrids answer = await OfflineUnitGrids
+            .FetchAsync(client, identity)
             .ConfigureAwait(false);
-        using JsonDocument document = JsonDocument.Parse(text);
-        var grids = new List<Line>();
-        foreach (JsonElement row in document.RootElement.GetProperty("grids").EnumerateArray())
-        {
-            JsonElement grid = row.GetProperty("grid");
-            grids.Add(
-                new Line(
-                    grid.GetProperty("id").GetInt64(),
-                    grid.GetProperty("n").GetString(),
-                    grid.GetProperty("l").GetBoolean() ? "Large" : "Small",
-                    grid.GetProperty("b").GetInt32(),
-                    grid.GetProperty("x").GetDouble(),
-                    grid.GetProperty("y").GetDouble(),
-                    grid.GetProperty("z").GetDouble(),
+        return (
+            answer
+                .Grids.Select(grid => new Line(
+                    grid.Id,
+                    grid.Name,
+                    grid.Large ? "Large" : "Small",
+                    grid.Blocks,
+                    grid.X,
+                    grid.Y,
+                    grid.Z,
                     true
-                )
-            );
-        }
-        return (grids, document.RootElement.GetProperty("unknown").GetInt32());
+                ))
+                .ToList(),
+            answer.Unknown
+        );
     }
 
     private static string Format(long identity, string caller, List<Line> grids, bool complete)

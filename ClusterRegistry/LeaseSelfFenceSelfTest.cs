@@ -5,12 +5,10 @@ namespace ClusterRegistry;
 internal static partial class SelfTest
 {
     /// <summary>
-    /// SE-2340: the NodeLifecycle model's MainTwoCopies trace against the real Registry and the node's LeaseSelfFence.
-    /// A node owns a partition, heartbeats, and is then cut off. The Registry's sweep releases the partition after the
-    /// lease, another node claims it. The cut node must hold its simulation before that release, on its own clock, and
-    /// run again after an answered heartbeat. A node whose answer names no lease (an older Gateway, or main before
-    /// SE-2340) never holds: that is the defect, kept here as the control. Also the frame-gap recheck that covers the
-    /// stall kill, and the longer lease a network-window hold gives a remote node.
+    /// SE-2340: the node's LeaseSelfFence policy: a cut node holds its simulation before its lease lapses, on its own
+    /// clock, and runs again after an answered heartbeat; an answer that names no lease never holds. Also the frame-gap
+    /// recheck that covers the stall kill, and the longer lease a network-window hold gives a remote node. (The
+    /// partition-based MainTwoCopies traces went with the partitions, SE-2946.)
     /// </summary>
     private static void TestLeaseSelfFence()
     {
@@ -53,18 +51,6 @@ internal static partial class SelfTest
         Assert(!hold.HoldDue(1_000_000));
         hold.Answered(10_000, 10_000);
         Assert(!hold.HoldDue(14_999) && hold.HoldDue(15_000));
-        Assert(HoldLateTrace(halfLease: true) == null);
-        string? late = HoldLateTrace(halfLease: false);
-        Assert(late != null);
-        Console.WriteLine(
-            "lease-self-fence: the hold by the heartbeat's HTTP timeout alone (main): " + late
-        );
-
-        Assert(TwoCopiesTrace(nameLease: true) == null);
-        string? control = TwoCopiesTrace(nameLease: false);
-        Assert(control != null);
-        Console.WriteLine("lease-self-fence: without a lease in the answer (main): " + control);
-
         // A remote node inside a network window: its lease is held to the window's end, and the answer says so.
         string directory = Directory.CreateTempSubdirectory("gw-selffence-").FullName;
         try
@@ -99,123 +85,6 @@ internal static partial class SelfTest
             // A region host's node gets the TTL: its link-loss window opens only when its whole host is silent.
             registry.RegionLinkHosts = new Dictionary<string, double> { ["far-host"] = 180 };
             Assert(registry.LeaseGuarantee(remote.Node) == ttl);
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    /// <summary>
-    /// SE-2344, the model's HoldLate trace: a node on a link that drops packets, against GatewayRegistry's own default
-    /// lease of 10 s. Its last answered heartbeat was sent at 0; the next one goes out 1 s later and times out after
-    /// the client's 10 s, which is when main set the hold. Returns null when the hold is set before the Registry
-    /// releases the partition, otherwise when each happened.
-    /// </summary>
-    private static string? HoldLateTrace(bool halfLease)
-    {
-        string directory = Directory.CreateTempSubdirectory("gw-selffence-").FullName;
-        try
-        {
-            DateTimeOffset start = DateTimeOffset.UnixEpoch + TimeSpan.FromDays(1);
-            DateTimeOffset now = start;
-            TimeSpan ttl = TimeSpan.FromSeconds(10);
-            using var registry = new GatewayRegistry(directory, Admission, () => now, ttl);
-            NodeRegistration one = Register(registry, "one", "host", Guid.NewGuid());
-            PartitionOwnership owner = registry.ClaimPartition(1, one.Node, one.Epoch, 0);
-            var fence = new LeaseSelfFence();
-            registry.Heartbeat(one.Node, one.Epoch, [new(1, owner.Generation)]);
-            fence.Answered(0, (long)registry.LeaseGuarantee(one.Node).TotalMilliseconds);
-            const long TimedOut = 1_000 + 10_000; // RegistryLoop's next send, plus ClusterHttp.Client(10 s)
-            for (long node = 0; node <= 20_000; node += 100)
-            {
-                now = start + TimeSpan.FromMilliseconds(node);
-                bool held = halfLease ? fence.HoldDue(node) : node >= TimedOut;
-                registry.ExpireLeases();
-                if (registry.GetPartitionOwner(1).Node != one.Node)
-                    return held
-                        ? null
-                        : $"released at +{node} ms, hold not set (it sets at +{TimedOut} ms)";
-            }
-            return "the Registry never released partition 1";
-        }
-        finally
-        {
-            Directory.Delete(directory, true);
-        }
-    }
-
-    /// <summary>
-    /// MainTwoCopies: "one" owns partition 1 and is cut off after a heartbeat; the sweep releases the partition at the
-    /// lease, for any node to claim. Returns null when "one" holds its simulation before the release and while "two" owns
-    /// the partition, otherwise what went wrong. The node's clock is the registry's here; on a host the node's
-    /// monotonic clock runs at the same rate.
-    /// </summary>
-    private static string? TwoCopiesTrace(bool nameLease)
-    {
-        string directory = Directory.CreateTempSubdirectory("gw-selffence-").FullName;
-        try
-        {
-            DateTimeOffset start = DateTimeOffset.UnixEpoch + TimeSpan.FromDays(1);
-            DateTimeOffset now = start;
-            long NodeClock() => (long)(now - start).TotalMilliseconds;
-            TimeSpan ttl = TimeSpan.FromSeconds(15);
-            using var registry = new GatewayRegistry(directory, Admission, () => now, ttl);
-            NodeRegistration one = Register(registry, "one", "host", Guid.NewGuid());
-            NodeRegistration two = Register(registry, "two", "host", Guid.NewGuid());
-            PartitionOwnership owner = registry.ClaimPartition(1, one.Node, one.Epoch, 0);
-            var fence = new LeaseSelfFence();
-            void Beat(NodeRegistration node, PartitionVersion[] ownerships)
-            {
-                long sent = NodeClock();
-                now += TimeSpan.FromMilliseconds(40); // the request on its way
-                registry.Heartbeat(node.Node, node.Epoch, ownerships);
-                long lease = nameLease
-                    ? (long)registry.LeaseGuarantee(node.Node).TotalMilliseconds
-                    : 0;
-                now += TimeSpan.FromMilliseconds(40);
-                if (node == one)
-                    fence.Answered(sent, lease);
-            }
-            for (int i = 0; i < 5; i++)
-            {
-                Beat(one, [new(1, owner.Generation)]);
-                Beat(two, []);
-                fence.Frame(NodeClock());
-                if (fence.Held(NodeClock()) != null)
-                    return "held while its heartbeats were answered";
-                now += TimeSpan.FromMilliseconds(920);
-                registry.ExpireLeases();
-            }
-            // The link of "one" is cut: no more answers. "two" heartbeats on and claims what the sweep releases.
-            bool heldBeforeRelease = false;
-            for (int step = 0; step < 400; step++)
-            {
-                now += TimeSpan.FromMilliseconds(100);
-                fence.Frame(NodeClock());
-                bool held = fence.Held(NodeClock()) != null;
-                if (step % 10 == 0)
-                    Beat(two, []);
-                registry.ExpireLeases();
-                PartitionOwnership row = registry.GetPartitionOwner(1);
-                if (row.Node == one.Node)
-                {
-                    heldBeforeRelease |= held;
-                    continue;
-                }
-                // Released: from here any node may claim and load it.
-                if (!heldBeforeRelease)
-                    return $"'one' still simulated when the Registry released partition 1 at +{NodeClock()} ms";
-                if (!held)
-                    return "'one' simulated after the Registry released partition 1";
-            }
-            if (!heldBeforeRelease)
-                return "the Registry never released partition 1";
-            // The cut heals: the next heartbeat of "one" is refused (Dead), so it exits and never runs again.
-            AssertConflict(() =>
-                registry.Heartbeat(one.Node, one.Epoch, [new(1, owner.Generation)])
-            );
-            return fence.Held(NodeClock()) != null ? null : "'one' ran again";
         }
         finally
         {

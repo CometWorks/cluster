@@ -138,15 +138,18 @@ internal sealed partial class GatewayRegistry
                 generation = wa.Generation;
                 break;
             default:
+                // SE-2891: a unit id in the partition slot (unit ids are grid entity ids). Its owner simulates it at
+                // the unit epoch; there is none while it is offline or flipping.
                 if (
-                    !_state.Partitions.TryGetValue(target.Partition, out var partition)
-                    || partition.Recovering
-                    || partition.LeaseExpires <= _clock()
+                    target.Partition > long.MaxValue
+                    || !_state.Units.TryGetValue((long)target.Partition, out UnitRow? unit)
+                    || unit.Offline
+                    || unit.Grant is not null
                 )
                     return PluginResult.Failure(PluginResultCode.Unavailable);
-                node = partition.Node;
-                epoch = partition.Epoch;
-                generation = partition.Generation;
+                node = unit.Owner.Node;
+                epoch = unit.Owner.Epoch;
+                generation = unit.Epoch;
                 break;
         }
         if (!PluginNodeReady(node, epoch))
@@ -217,11 +220,6 @@ internal sealed partial class GatewayRegistry
             && _state.WorldAuthority.LeaseExpires < expires
         )
             expires = _state.WorldAuthority.LeaseExpires;
-        if (
-            fence.Target.Kind == PluginTargetKind.Partition
-            && _state.Partitions[fence.Target.Partition].LeaseExpires < expires
-        )
-            expires = _state.Partitions[fence.Target.Partition].LeaseExpires;
         return new PluginResult
         {
             Code = PluginResultCode.Success,

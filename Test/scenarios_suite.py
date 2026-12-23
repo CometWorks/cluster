@@ -65,16 +65,20 @@ def route_state(bench, node_id: str, method: str, path: str) -> tuple[str, str]:
 
 
 def some_entity(bench, timeout: float = 90) -> int:
-    """Any entity node-1 hosts. Its partitions load a moment after "Game ready" (the registry
-    assigns them), so an empty report right after startup means "not yet"."""
+    """A grid node-1 simulates: a unit is named by the entity id of a grid it was made from. With no player near, a
+    unit stays offline, so the fixture's Start Beacon is pinned to node-1 first."""
+    from scenarios_core import _move_unit
+    from scenarios_saves import START_BEACON
+
+    _move_unit(bench, START_BEACON, "node-1")
     deadline = time.monotonic() + timeout
     while True:
-        partitions = bench.cluster.node("node-1", "/partitions")
-        for partition in partitions if isinstance(partitions, list) else partitions.get("partitions", []):
-            for member in partition.get("members") or partition.get("entities") or []:
-                return int(member["id"] if isinstance(member, dict) else member)
+        units = bench.cluster.node("node-1", "/units")
+        for row in units or []:
+            if row.get("role") == "sim":
+                return int(row["unit"])
         if time.monotonic() >= deadline:
-            raise ClusterError("node-1 hosts no entity: " + json.dumps(partitions)[:300])
+            raise ClusterError("node-1 simulates no unit: " + json.dumps(units)[:300])
         time.sleep(2)
 
 
@@ -96,7 +100,13 @@ def suite_tpl_01(bench) -> None:
                 len(moved.get("node-1") or []) > 50, str(len(moved.get("node-1") or [])))
 
     entity = some_entity(bench)
-    state, detail = route_state(bench, "node-1", "POST", f"/test-position?entity={entity}&relativeTo={entity}")
+    # The unit's role is "sim" before its grids have loaded.
+    deadline = time.monotonic() + 30
+    while True:
+        state, detail = route_state(bench, "node-1", "POST", f"/test-position?entity={entity}&relativeTo={entity}")
+        if "Unknown entity" not in detail and "ArgumentExcept" not in detail or time.monotonic() >= deadline:
+            break
+        time.sleep(1)
     bench.check("a moved route runs: /test-position with a zero offset answers 'positioned'",
                 state == "ok" and "positioned" in detail, detail)
     state, detail = route_state(bench, "node-1", "POST", "/test-position?entity=1&relativeTo=2")
@@ -320,17 +330,17 @@ def suite_sdk_12(bench) -> None:
 
 
 VIEW_CLIENT_ID = 76561199500009256
-VIEW_REMOTE_PORT = 24158 + 56
+VIEW_REMOTE_PORT = 24158
 
 
 def suite_sdk_03(bench) -> None:
     """T-0256: PluginSdk cluster views - online players, positions, entity placement - agree on two nodes and the WA.
 
-        CONTROL: before the client joins, every process lists NO players (an empty list, not null) - the view
-        reflects the cluster, not a constant. After it spawns, all three list the same player on the same node
-        and its character at its position; LocateEntity says Local on the hosting node, with a partition whose
-        ResolveOwnerAsync owner is that node, and Absent on the other node and the WA. A grid spawned there
-        places the same way.
+    CONTROL: before the client joins, every process lists NO players (an empty list, not null) - the view
+    reflects the cluster, not a constant. After it spawns, all three list the same player on the same node
+    and its character at its position. A standing character and a floating object are Local on the node that
+    holds them (SE-2995).
+    A newly simulated grid has an ownership fence, and ResolveOwnerAsync must confirm it from the other node.
     """
     bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
     _plugin_services_ready(bench, ["node-1", "node-2", "wa-1"])
@@ -366,112 +376,61 @@ def suite_sdk_03(bench) -> None:
     placed = {n: views(n, f"?entity={body}").get("placement") for n in processes}
     bench.record("views-placement", placed)
     hosted = placed.get(host) or {}
-    bench.check(f"LocateEntity: the client's body is Local on {host} with a partition",
-                hosted.get("residence") == "Local" and hosted.get("partition") not in (None, "0") and hosted.get("Node") == host,
-                json.dumps(placed)[:500])
+    bench.check(
+        f"LocateEntity: the standing body is Local on {host}, which holds it (SE-2995)",
+        hosted.get("residence") == "Local"
+        and hosted.get("EntityId") == body
+        and hosted.get("Node") == host,
+        json.dumps(placed)[:500],
+    )
     bench.check("LocateEntity: Absent on the other node and the WA",
                 all((placed.get(n) or {}).get("residence") == "Absent" for n in processes if n != host), json.dumps(placed)[:500])
     other = next(n for n in ("node-1", "node-2") if n != host)
-    owner = views(other, f"?resolve={hosted.get('partition')}").get("owner") or {}
-    bench.check(f"ResolveOwnerAsync from {other}: that partition's owner is {host}",
-                owner.get("code") == "Success" and owner.get("node") == host, json.dumps(owner))
     x, y, z = (positions.get(host) or {}).get("position") or [0, 0, 0]
+    # SE-2995: a floating object is Local on the node it is on, and nowhere else.
+    before_ore = set(bench.cluster.node(host, f"/test-floating?x={x + 12}&y={y}&z={z}&radius=10").get("floating") or [])
+    bench.cluster.node(host, f"/test-spawn-floating?x={x + 12}&y={y}&z={z}", method="POST")
+    ore = wait_until(
+        lambda: next(iter(set(bench.cluster.node(host, f"/test-floating?x={x + 12}&y={y}&z={z}&radius=10").get("floating") or []) - before_ore), None),
+        30,
+        "the floating object to appear",
+    )
+    ore_placed = {n: views(n, f"?entity={ore}").get("placement") for n in processes}
+    bench.record("views-floating", ore_placed)
+    bench.check(
+        f"LocateEntity: the floating object is Local on {host} and Absent elsewhere (SE-2995)",
+        (ore_placed.get(host) or {}).get("residence") == "Local"
+        and (ore_placed.get(host) or {}).get("EntityId") == ore
+        and all((ore_placed.get(n) or {}).get("residence") == "Absent" for n in processes if n != host),
+        json.dumps(ore_placed)[:500],
+    )
     grid = bench.cluster.node(host, f"/trash-test-spawn?x={x + 30}&y={y}&z={z}&blocks=27", method="POST").get("grid")
-    # A new grid joins a partition at the next membership sweep; Unowned until then.
-    deadline = time.time() + 15
-    while (views(host, f"?entity={grid}").get("placement") or {}).get("residence") != "Local" and time.time() < deadline:
-        time.sleep(1)
+    wait_until(
+        lambda: (views(host, f"?entity={grid}").get("placement") or {}).get("residence")
+        == "Local",
+        60,
+        "the host to simulate the new grid",
+    )
     grid_placed = {n: views(n, f"?entity={grid}").get("placement") for n in processes}
     bench.record("views-grid", grid_placed)
-    bench.check(f"LocateEntity: a grid spawned on {host} is Local there and Absent elsewhere",
-                (grid_placed.get(host) or {}).get("residence") == "Local"
-                and all((grid_placed.get(n) or {}).get("residence") == "Absent" for n in processes if n != host),
-                json.dumps(grid_placed)[:500])
-    bench.exercised(host=host, body=body, partition=hosted.get("partition"), grid=grid, api=bool(api))
-
-
-def suite_sdk_04(bench) -> None:
-    """T-0256: PluginSdk grid handover hooks and per-grid plugin state across a node-1 -> node-2 handover.
-
-        Two grids share one node-1 partition; the plugin gives node-1's Leaving a state for the first only.
-        An ABORTED capture (direct /capture then /thaw on node-1) must call Leaving then Stayed and leave both
-        grids Local on node-1. The committed clientless handover must call Leaving + Left on node-1 and
-        Arrived on node-2 with the first grid's state and NO state for the second - the CONTROL that the
-        state is per grid, not a constant. Every hook runs on the game thread; the WA sees none.
-    """
-    import urllib.request
-    from scenarios_core import _handover_url, _nodes, _wait_line, _owners
-    from scenarios_recovery import _node_request
-
-    bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
-    _plugin_services_ready(bench, ["node-1", "node-2", "wa-1"])
-    for node_id in ("node-1", "node-2", "wa-1"):
-        reg = bench.cluster.node(node_id, "/plugin-handover")
-        bench.check(f"{node_id} registers the grid handover hooks", reg.get("registered") is True, json.dumps(reg)[:300])
-    # Far from the world's content, and 27 blocks: over BlockCountThreshold (20), so the trash sweep keeps them.
-    x, y, z = 640000.0, 0.0, 0.0
-    first = bench.cluster.node("node-1", f"/trash-test-spawn?x={x}&y={y}&z={z}&blocks=27", method="POST").get("grid")
-    second = bench.cluster.node("node-1", f"/trash-test-spawn?x={x + 25}&y={y}&z={z}&blocks=27", method="POST").get("grid")
-    deadline, placed = time.time() + 120, {}
-    while time.time() < deadline:
-        placed = {g: bench.cluster.node("node-1", f"/plugin-views?entity={g}").get("placement") or {} for g in (first, second)}
-        if all(p.get("residence") == "Local" for p in placed.values()) and placed[first].get("partition") == placed[second].get("partition"):
-            break
-        time.sleep(1)
-    bench.record("handover-placed", placed)
-    partition = int((placed.get(first) or {}).get("partition") or 0)
-    bench.check("both grids are Local on node-1 in one partition", partition != 0
-                and (placed.get(second) or {}).get("partition") == str(partition), json.dumps(placed))
-    token = "state-" + uuid.uuid4().hex[:12]
-    bench.cluster.node("node-1", f"/plugin-handover?grid={first}&state={token}")
-
-    def events(node_id: str) -> list[dict]:
-        return [e for e in bench.cluster.node(node_id, "/plugin-handover").get("events") or [] if e.get("grid") in (first, second)]
-
-    generation = next(row["Generation"] for row in _owners(bench) if row["Partition"] == partition and row["Node"] == "node-1")
-    control = _nodes(bench)["node-1"].control
-    aborted = str(uuid.uuid4())
-    query = f"partition={partition}&transferId={aborted}&generation={generation}"
-    with urllib.request.urlopen(_node_request(bench, f"http://{control}/cluster/capture?clientless=true&{query}"),
-                                timeout=120) as response:
-        captured = len(response.read())
-    bench.cluster.node("node-1", f"/thaw?{query}", method="POST", timeout=60)
-    after_abort = events("node-1")
-    bench.record("handover-abort-events", after_abort)
-    bench.check("ABORT: node-1 saw Leaving then Stayed for both grids, never Left",
-                sorted((e["hook"], e["grid"]) for e in after_abort) == sorted(
-                    [("Leaving", first), ("Leaving", second), ("Stayed", first), ("Stayed", second)]),
-                json.dumps(after_abort)[:500])
-    bench.check("ABORT: Leaving carried the first grid's state", any(e["hook"] == "Leaving" and e["grid"] == first
-                and e.get("state") == token for e in after_abort), json.dumps(after_abort)[:500])
-    still = bench.cluster.node("node-1", f"/plugin-views?entity={first}").get("placement") or {}
-    bench.check("ABORT: the grid is still Local on node-1", still.get("residence") == "Local", json.dumps(still))
-
-    bench.record("clientless-handover", bench.cluster.post(_handover_url(bench, partition, clientless=True), timeout=300))
-    _wait_line(bench, "gateway", rf"partition={partition} state=committed")
-    _wait_line(bench, "gateway", rf"partition={partition} state=released")
-    deadline = time.time() + 20
-    while time.time() < deadline and len(events("node-1")) < len(after_abort) + 4:
-        time.sleep(1)
-    source = events("node-1")[len(after_abort):]
-    target = events("node-2")
-    bench.record("handover-source-events", source)
-    bench.record("handover-target-events", target)
-    bench.check("COMMIT: node-1 saw Leaving + Left for both grids, no Stayed",
-                sorted((e["hook"], e["grid"]) for e in source) == sorted(
-                    [("Leaving", first), ("Leaving", second), ("Left", first), ("Left", second)]), json.dumps(source)[:500])
-    arrived = {e["grid"]: e.get("state") for e in target if e["hook"] == "Arrived"}
-    bench.check("COMMIT: node-2 saw Arrived for both grids and nothing else",
-                sorted(e["hook"] for e in target) == ["Arrived", "Arrived"] and set(arrived) == {first, second}, json.dumps(target)[:500])
-    bench.check("COMMIT: the first grid arrived with its state", arrived.get(first) == token, json.dumps(arrived))
-    bench.check("CONTROL: the second grid arrived with no state", second in arrived and arrived[second] is None, json.dumps(arrived))
-    every = after_abort + source + target
-    bench.check("every hook ran on the game thread", every and all(e.get("gameThread") is True for e in every), json.dumps(every)[:500])
-    wa = events("wa-1")
-    bench.check("the WA saw no hook", wa == [], json.dumps(wa)[:300])
-    moved = bench.cluster.node("node-2", f"/plugin-views?entity={first}").get("placement") or {}
-    bench.check("the grid is Local on node-2 now", moved.get("residence") == "Local", json.dumps(moved))
-    bench.exercised(partition=partition, grids=[first, second], captureBytes=captured, token=token)
+    local = grid_placed[host]
+    unit = int(local["partition"])
+    bench.check(
+        f"LocateEntity: only {host} may change the new grid",
+        local["residence"] == "Local"
+        and local["Node"] == host
+        and unit == grid
+        and grid_placed[other]["residence"] in ("Absent", "Unowned")
+        and grid_placed["wa-1"]["residence"] == "Absent",
+        json.dumps(grid_placed)[:500],
+    )
+    owner = views(other, f"?resolve={unit}").get("owner") or {}
+    bench.check(
+        f"ResolveOwnerAsync from {other}: the grid's owner is {host}",
+        owner.get("code") == "Success" and owner.get("node") == host,
+        json.dumps(owner),
+    )
+    bench.exercised(host=host, body=body, unit=unit, grid=grid, api=bool(api))
 
 
 def suite_sdk_05(bench) -> None:
@@ -520,7 +479,7 @@ def suite_sdk_06(bench) -> None:
         CONTROL: after subscribing and the seeding poll, a quiet cluster raises NO node events (the seed is
         silent) - so the later NodeDown/NodeUp are the restart, not the subscription.
     """
-    from scenarios_core import _handover_url, _wait_line
+    from scenarios_core import _move_unit
 
     bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
     _plugin_services_ready(bench, ["node-1", "node-2", "wa-1"])
@@ -543,8 +502,7 @@ def suite_sdk_06(bench) -> None:
     acquired = wait_until(lambda: next((e for e in events("node-1")["events"] if e["kind"] == "PartitionAcquired"
                                         and e["partition"] == str(partition)), None), 30, "PartitionAcquired on node-1")
     bench.check("node-1 raised PartitionAcquired for the new partition", acquired["node"] == "node-1", json.dumps(acquired))
-    bench.record("clientless-handover", bench.cluster.post(_handover_url(bench, partition, clientless=True), timeout=300))
-    _wait_line(bench, "gateway", rf"partition={partition} state=released")
+    bench.record("clientless-handover", _move_unit(bench, partition, "node-2", timeout=300))
     lost = wait_until(lambda: next((e for e in events("node-1")["events"] if e["kind"] == "PartitionLost"
                                     and e["partition"] == str(partition)), None), 30, "PartitionLost on node-1")
     gained = wait_until(lambda: next((e for e in events("node-2")["events"] if e["kind"] == "PartitionAcquired"
@@ -563,237 +521,6 @@ def suite_sdk_06(bench) -> None:
     bench.record("events-node-1", every)
     bench.check("every event was raised on the game thread", all(e["gameThread"] is True for e in every), json.dumps(every)[:400])
     bench.exercised(partition=partition, grid=grid, incarnations=[before, up["incarnation"]])
-
-
-def suite_sdk_10(bench) -> None:
-    """SE-903: a plugin's offline blocker keeps a partition online with no player near, and letting go lets it go.
-
-        Static grids in partitions of their own, far from everything, go offline at once (grace 0). Each has a job:
-        KEPT is blocked through a handover and a node restart, RELEASED is blocked and then answered null, THROWS
-        has a blocker that throws, CONTROL is never blocked on a node with a blocker, and NEVER sits on a node whose
-        plugin never registered one: those two say the sweep works and that a plugin that doesn't call this changes
-        nothing. The cluster keeps nothing: after a restart LOST, blocked before it, goes offline because the plugin
-        didn't say so again, and KEPT stays because it did. A move asks the blocker of the node holding the grid.
-    """
-    from scenarios_core import _handover_url, _log, _wait_line
-    from scenarios_saves import _newest
-
-    regular = ["node-1", "node-2"]
-    bench.start_cluster(nodes=regular + ["wa-1"])
-    _plugin_services_ready(bench, regular + ["wa-1"])
-    off = {"offline.enabled": "false"}
-    on = {"offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0"}
-    bench.record("config-off", bench.cluster.handover_config(off))
-
-    def spawn(node: str, offset: int) -> int:
-        return bench.cluster.node(node, f"/trash-test-spawn?x={640000 + offset}&y=0&z=0&blocks=27&static=true", method="POST").get("grid")
-
-    def placement(node: str, grid: int) -> dict:
-        return bench.cluster.node(node, f"/plugin-views?entity={grid}").get("placement") or {}
-
-    def where(grid: int) -> str | None:
-        return next((node for node in regular if placement(node, grid).get("residence") == "Local"), None)
-
-    def offline(grid: int) -> bool:
-        table = bench.cluster.get("/registry/partitions/offline")
-        return any(grid in (row.get("Members") or []) for row in table.get("Partitions", []))
-
-    def blocker(node: str, **query) -> dict:
-        return bench.cluster.node(node, "/plugin-offline?" + "&".join(f"{k}={v}" for k, v in query.items()))
-
-    def reasons_on(node: str) -> dict:
-        return (bench.cluster.node(node, "/offline").get("owner") or {}).get("blockers") or {}
-
-    def went(grid: int, timeout: float = 120) -> bool:
-        try:
-            return bool(wait_until(lambda: offline(grid) or None, timeout, f"grid {grid} offline"))
-        except ClusterError:
-            return False
-
-    def holds(grid: int, seconds: float = 15) -> bool:
-        """Three sweeps, 5 s apart, with the grid never offline."""
-        deadline = time.time() + seconds
-        while time.time() < deadline:
-            if offline(grid):
-                return False
-            time.sleep(1)
-        return True
-
-    grids = {"KEPT": spawn("node-1", 0), "RELEASED": spawn("node-1", 40000), "THROWS": spawn("node-1", 80000),
-             "CONTROL": spawn("node-1", 120000), "NEVER": spawn("node-2", 160000)}
-    bench.record("grids", grids)
-    wait_until(lambda: all(where(grid) for grid in grids.values()) or None, 120, "the grids placed")
-    first = blocker("node-1", register=1)
-    bench.record("register-node-1", first)
-    bench.check("node-1 registers a blocker", first.get("registered") is True, json.dumps(first))
-    bench.check("a second blocker of the plugin is refused while the first is live", first.get("second") == "refused", json.dumps(first))
-    wa = blocker("wa-1", register=1)
-    bench.check("the WA registers one too", wa.get("registered") is True, json.dumps(wa))
-    for key in ("KEPT", "RELEASED"):
-        blocker("node-1", block=grids[key])
-    blocker("node-1", **{"throw": grids["THROWS"]})
-    bench.record("config-on", bench.cluster.handover_config(on))
-
-    bench.check("CONTROL: a grid the blocker answers null about goes offline", went(grids["CONTROL"]))
-    bench.check("NEVER: a grid on a node whose plugin never registered a blocker goes offline", went(grids["NEVER"]))
-    for key in ("KEPT", "RELEASED", "THROWS"):
-        bench.check(f"{key} stays online with no player near", holds(grids[key], 15 if key == "KEPT" else 5), str(grids[key]))
-    blockers = reasons_on("node-1")
-    bench.record("offline-blockers", blockers)
-    reasons = {key.split("/", 1)[1] for key in blockers if "/" in key}
-    bench.check("/offline names the plugin's reason and the throw", {"rig", "error"} <= reasons, json.dumps(blockers))
-    bench.check("the throw is logged once", _log(bench, "node-1").read_text(errors="replace").count("threw, keeping partitions online") == 1)
-    seen = blocker("node-1")
-    bench.check("the blocker ran on the game thread", seen.get("asked", 0) > 0 and seen.get("offThread") is False, json.dumps(seen))
-
-    # Letting go: null from the blocker, then the throw gone.
-    blocker("node-1", unblock=grids["RELEASED"])
-    bench.check("RELEASED: answered null, it goes offline", went(grids["RELEASED"]))
-    blocker("node-1", nothrow=grids["THROWS"])
-    bench.check("THROWS: no longer throwing, it goes offline", went(grids["THROWS"]))
-
-    # A move: the new node's blocker is the one asked, and it must know the job.
-    second = blocker("node-2", register=1, block=grids["KEPT"])
-    bench.check("node-2 registers a blocker", second.get("registered") is True, json.dumps(second))
-    partition = int(placement("node-1", grids["KEPT"]).get("partition") or 0)
-    if not partition:
-        bench.check("KEPT is still online to move", False, str(where(grids["KEPT"])))
-        return
-    bench.record("handover", bench.cluster.post(_handover_url(bench, partition, clientless=True), timeout=300))
-    _wait_line(bench, "gateway", rf"partition={partition} state=released")
-    bench.check("MOVE: KEPT is on node-2", where(grids["KEPT"]) == "node-2", str(where(grids["KEPT"])))
-    bench.check("MOVE: node-2's blocker keeps it online", holds(grids["KEPT"]))
-    moved = reasons_on("node-2")
-    bench.check("MOVE: node-2 says why", any(key.endswith("/rig") for key in moved), json.dumps(moved))
-    asked = blocker("wa-1")
-    bench.check("WA: its blocker is never asked", asked.get("asked") == 0, json.dumps(asked))
-
-    # A restart: the registration and the plugin's memory are gone. LOST is not said again, KEPT is.
-    bench.record("config-off-restart", bench.cluster.handover_config(off))
-    grids["LOST"] = spawn("node-2", 200000)
-    wait_until(lambda: where(grids["LOST"]) or None, 120, "LOST placed")
-    blocker("node-2", block=grids["LOST"])
-    for key in ("KEPT", "LOST"):
-        id_ = int(placement("node-2", grids[key]).get("partition") or 0)
-        before = (_newest(bench, id_) or {}).get("SaveId")
-        bench.cluster.node("node-2", f"/save-capture?partition={id_}", "POST")
-        wait_until(lambda: (_newest(bench, id_) or {}).get("SaveId") != before or None, 180, f"a fresh save of {key}")
-    bench.cluster.restart_node("node-2")
-
-    def reloaded():
-        try:
-            bench.cluster.post("/registry/leases/expire")
-            return blocker("node-2") and all(where(grids[key]) for key in ("KEPT", "LOST")) or None
-        except (ClusterError, OSError):  # not up yet
-            return None
-
-    wait_until(reloaded, 420, "node-2 back, and KEPT and LOST loaded again")
-    holders = {key: where(grids[key]) for key in ("KEPT", "LOST")}
-    bench.record("after-restart", holders)
-    restarted = blocker("node-2")
-    bench.check("RESTART: node-2's plugin has no blocker until it registers again", restarted.get("registered") is False, json.dumps(restarted))
-    blocker(holders["KEPT"], register=1, block=grids["KEPT"])
-    bench.record("config-on-restart", bench.cluster.handover_config(on))
-    bench.check("RESTART: LOST, not said again, goes offline", went(grids["LOST"], 180))
-    bench.check("RESTART: KEPT, said again, stays online", holds(grids["KEPT"]))
-
-    # Dispose lets it go too.
-    blocker(holders["KEPT"], unregister=1)
-    bench.check("DISPOSE: KEPT goes offline", went(grids["KEPT"], 180))
-    bench.exercised(grids=grids, partition=partition, holders=holders)
-
-
-def suite_sdk_11(bench) -> None:
-    """SE-904: a cluster stop keeps a partition a plugin's blocker holds out of the offline table, so the start loads it.
-
-        Static grids in partitions of their own, far from everything and with nobody connected. KEPT has a reason at
-        the stop, CONTROL on the same node and NEVER on a node with no blocker have none. After the stop and the start
-        KEPT is online, in the same lineage and with no demand on it, the other two are offline and stay there, and
-        the stop took no longer than one without a reason. Letting go after the start still lets KEPT go offline.
-    """
-    from scenarios_saves import _newest
-
-    regular = ["node-1", "node-2"]
-    processes = regular + ["wa-1"]
-    bench.start_cluster(nodes=processes)
-    _plugin_services_ready(bench, processes)
-    bench.record("config-off", bench.cluster.handover_config({"offline.enabled": "false"}))
-
-    def spawn(node: str, offset: int) -> int:
-        return bench.cluster.node(node, f"/trash-test-spawn?x={640000 + offset}&y=0&z=0&blocks=27&static=true", method="POST").get("grid")
-
-    def placement(node: str, grid: int) -> dict:
-        return bench.cluster.node(node, f"/plugin-views?entity={grid}").get("placement") or {}
-
-    def where(grid: int) -> str | None:
-        for node in regular:
-            try:
-                if placement(node, grid).get("residence") == "Local":
-                    return node
-            except ClusterError:
-                pass  # not up yet
-        return None
-
-    def offline(grid: int) -> bool:
-        table = bench.cluster.get("/registry/partitions/offline")
-        return any(grid in (row.get("Members") or []) for row in table.get("Partitions", []))
-
-    def blocker(node: str, **query) -> dict:
-        return bench.cluster.node(node, "/plugin-offline?" + "&".join(f"{k}={v}" for k, v in query.items()))
-
-    def saved(grid: int, node: str) -> int:
-        partition = int(placement(node, grid).get("partition") or 0)
-        before = (_newest(bench, partition) or {}).get("SaveId")
-        bench.cluster.node(node, f"/save-capture?partition={partition}", "POST")
-        wait_until(lambda: (_newest(bench, partition) or {}).get("SaveId") != before or None, 180, f"a fresh save of {grid}")
-        return partition
-
-    grids = {"KEPT": spawn("node-1", 0), "CONTROL": spawn("node-1", 40000), "NEVER": spawn("node-2", 80000)}
-    bench.record("grids", grids)
-    wait_until(lambda: all(where(grid) for grid in grids.values()) or None, 120, "the grids placed")
-    bench.check("the grids are where the test put them",
-                where(grids["KEPT"]) == where(grids["CONTROL"]) == "node-1" and where(grids["NEVER"]) == "node-2",
-                json.dumps({key: where(grid) for key, grid in grids.items()}))
-    partition = saved(grids["KEPT"], "node-1")
-    for key, node in (("CONTROL", "node-1"), ("NEVER", "node-2")):
-        saved(grids[key], node)
-    first = blocker("node-1", register=1, block=grids["KEPT"])
-    bench.check("node-1 has a blocker with a reason for KEPT", first.get("registered") is True, json.dumps(first))
-    bench.record("config-on", bench.cluster.handover_config({"offline.enabled": "true"}))
-
-    started = time.time()
-    graceful = bench.cluster.stop(grace=240)
-    seconds = time.time() - started
-    bench.record("stop", {"graceful": graceful, "seconds": round(seconds, 1)})
-    bench.check("the stop is graceful, every process left on its own", graceful, f"{seconds:.0f} s")
-    bench.check("the stop is as fast as one without a reason: under a minute", seconds < 60, f"{seconds:.0f} s")
-
-    bench.cluster.start(processes)
-    bench.cluster.wait_ready(nodes=processes)
-    _plugin_services_ready(bench, processes)
-    try:
-        back = wait_until(lambda: where(grids["KEPT"]), 180, "KEPT loaded")
-    except ClusterError:
-        back = None
-    bench.check("KEPT: the start loads it, with nobody connected", back, f"offline: {offline(grids['KEPT'])}")
-    bench.check("KEPT: not in the offline table", not offline(grids["KEPT"]))
-    for key in ("CONTROL", "NEVER"):
-        bench.check(f"{key}: no reason, it stays offline after the start", offline(grids[key]) and where(grids[key]) is None,
-                    f"online on {where(grids[key])}")
-    if not back:
-        return
-    bench.check("KEPT: the same partition", int(placement(back, grids["KEPT"]).get("partition") or 0) == partition)
-
-    # The start's ordinary rules from here on: the plugin says it again, or lets it go.
-    bench.record("config-on-after", bench.cluster.handover_config(
-        {"offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0"}))
-    try:
-        wait_until(lambda: offline(grids["KEPT"]) or None, 180, "KEPT offline")
-        gone = True
-    except ClusterError:
-        gone = False
-    bench.check("KEPT: no reason after the start, it goes offline", gone)
-    bench.exercised(grids=grids, partition=partition, stop_seconds=round(seconds, 1))
 
 
 def suite_sdk_07(bench) -> None:
@@ -963,13 +690,10 @@ SCENARIOS_SUITE = {
     "SUITE-TPL-01": (suite_tpl_01, "test utility plugin: test routes installed, product surface intact without it", "1"),
     "SUITE-SDK-01": (suite_sdk_01, "PluginSdk shared directory: one folder seen by two nodes and the WA (T-0256)", "1"),
     "SUITE-SDK-03": (suite_sdk_03, "PluginSdk cluster views: players, positions, entity placement on two nodes and the WA (T-0256)", "1"),
-    "SUITE-SDK-04": (suite_sdk_04, "PluginSdk grid handover hooks + per-grid state: abort and commit node-1 -> node-2 (T-0256)", "1"),
     "SUITE-SDK-05": (suite_sdk_05, "PluginSdk cluster clock: one clock and game time on two nodes and the WA (T-0256)", "1"),
     "SUITE-SDK-06": (suite_sdk_06, "PluginSdk cluster events: partition acquired/lost, node down/up (T-0256)", "1"),
     "SUITE-SDK-07": (suite_sdk_07, "PluginSdk idempotent global command: once on the WA from two nodes (T-0256)", "1"),
     "SUITE-SDK-02": (suite_sdk_02, "PluginSdk broadcast: one message to the topic handler on two nodes and the WA (T-0256)", "1"),
-    "SUITE-SDK-10": (suite_sdk_10, "PluginSdk offline blocker: a plugin keeps a partition online with no player near, across a move and a restart (SE-903)", "1"),
-    "SUITE-SDK-11": (suite_sdk_11, "PluginSdk offline blocker: a cluster stop keeps its partition out of the offline table, so the start loads it (SE-904)", "1"),
     "SUITE-SDK-09": (suite_sdk_09, "plugin global command cluster.global-save: answered only when a recoverable global save holds what came before (SE-865)", "1"),
     "SUITE-SDK-12": (suite_sdk_12, "plugin bus: a burst of messages near the payload limit is answered Success, every one (SE-1853)", "1"),
     "SUITE-SDK-08": (suite_sdk_08, "plugin bus: no Fenced answer from a healthy node, at any point of its update, in a burst, in a long frame (SE-852)", "1"),

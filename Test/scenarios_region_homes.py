@@ -66,7 +66,7 @@ def p2_region_homes(bench) -> None:
     import remote as multiregion
     from cluster import ClusterError, wait_until
     from rigconfig import load
-    from scenarios_core import _handover_url
+    from scenarios_core import _move_unit
 
     ready = (
         multiregion.enabled()
@@ -118,10 +118,7 @@ def p2_region_homes(bench) -> None:
     def move_to(node: str) -> bool:
         where = wait_until(character_place, 120, "the character's owner")
         if where[0] != node:
-            cluster.post(
-                _handover_url(bench, where[1], source=where[0], target=node, client=1),
-                timeout=300,
-            )
+            _move_unit(bench, where[1], node, timeout=300)
             wait_until(
                 lambda: (character_place() or ("",))[0] == node or None,
                 300,

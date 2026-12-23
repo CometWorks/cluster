@@ -8,7 +8,8 @@
   2. handover: client 1's partition goes to the other node and back. Each client it brings back arrives by a
      vanilla join, so the node's third member is an arrival this time.
 
-The other node refuses spawn preview switches (SE-1124's test knob), so the unspawned clients 2 and 3 stay put.
+A spawn preview summons the medbay's unit instead of switching the client (SE-2946), so the unspawned clients 2 and
+3 stay put.
 No timers: the waits end on the Gateway's session state and the node's member list.
 """
 
@@ -16,7 +17,7 @@ from __future__ import annotations
 
 import json
 
-from scenarios_core import CLIENT_ID, _handover_url, _join, _lines, _nodes, _partitions
+from scenarios_core import CLIENT_ID, _move_unit, _join, _lines, _nodes, _partitions
 from scenarios_wa import CLIENT2_ID, CLIENT3_ID, CLIENT3_PORT, CLIENT_TIMEOUT, start_second_client
 from scenarios_wa_ops import _poll, _require, _session, _try
 
@@ -45,16 +46,8 @@ def _ready_on(bench, client: int, node: str):
 
 
 def _handover(bench, partition: int, source: str, target: str):
-    """The handover's answer. The Gateway refuses one while a client placed in the partition joined under 10 s ago
-    (PostReadySettle), and the lane asks right after its clients joined: asked again until it settles."""
-    url = _handover_url(bench, partition, source=source, target=target, client=CLIENT_ID)
-    answers = []
-
-    def answered():
-        answers.append(_try(bench.cluster.post, url, timeout=300))
-        return None if "still joining" in str(answers[-1]) else (answers[-1] or "answered")
-
-    return _poll(answered, 60, 2) or answers[-1]
+    """The move's answer: the unit's Registry row once `target` simulates it, or the error."""
+    return _try(_move_unit, bench, partition, target, timeout=300)
 
 
 def p2_member_limit(bench) -> None:
@@ -72,16 +65,15 @@ def p2_member_limit(bench) -> None:
         start.get("memberLimit", 0) > start["maxPlayers"],
         json.dumps(start),
     )
-    bench.record("preview-refusal", bench.cluster.node(other, "/respawn-execute-fault?mode=refuse&count=1000", "POST"))
     # node-1 starts with one partition, client 1's: the other clients are routed into it, as P2-PRS-01 does.
     home = next((p["id"] for p in _partitions(bench, node) if CLIENT_ID in (p.get("clients") or [])), None)
     _require(bench, "SETUP: client 1's partition is known", home is not None, json.dumps(_partitions(bench, node)))
     clients = (CLIENT_ID, CLIENT2_ID, CLIENT3_ID)
 
     # -- leg 1: the third login --
-    start_second_client(bench, route_node=node, partition=home)
+    start_second_client(bench, route_node=node)
     third = _try(
-        start_second_client, bench, route_node=node, partition=home, client_id=CLIENT3_ID, remote_port=CLIENT3_PORT
+        start_second_client, bench, route_node=node, client_id=CLIENT3_ID, remote_port=CLIENT3_PORT
     )
     members = _members(bench, node)
     refused = _refused(bench, node, CLIENT3_ID)

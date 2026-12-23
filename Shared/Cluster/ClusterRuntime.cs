@@ -32,32 +32,13 @@ public static class ClusterRuntime
         "CLUSTER_PROJECTILE_DISTANCE_CAP";
     private static ClusterControlServer m_control;
     private static PartitionPersistence m_persistence;
-    private static PartitionManager m_partitions;
-    private static readonly CoalescedRequest m_gatewayPass = new CoalescedRequest(
-        PostGatewayPass,
-        GatewayPassFailed
-    );
-
-    /// <summary>SE1-0084: report-now requests go out at most this often; a member that keeps flipping would otherwise
-    /// keep the Gateway pulling every node's report back to back.</summary>
-    private const int GatewayPassGapMilliseconds = 250;
-    private static long m_lastGatewayPass = -GatewayPassGapMilliseconds;
-    private static long m_nextTickError,
-        m_nextGatewayPassError;
+    private static NodeLoad m_load;
+    private static readonly long[] NextTickError = new long[5];
     private static WorldAuthorityPersistence m_worldAuthorityPersistence;
     private static Timer m_updateTimer;
     private static bool m_storePaymentReconcileStarted;
     private static int m_updatePending;
 
-    /// <summary>
-    /// Frozen top-level entities by the transfer that froze them. Concurrent rather than a locked
-    /// <see cref="Dictionary{TKey,TValue}"/> because <see cref="IsFrozen"/> is a read on hot paths and the
-    /// lock made it a blocking one: all 27 sampled appearances of IsFrozen in a 30 s node-3 trace were inside
-    /// Monitor.Enter_Slowpath, contending with a handover's MarkFrozen/ClearFrozen on another thread.
-    /// Each mutator below has an exactly equivalent atomic form, so this loses no check that the lock made.
-    /// </summary>
-    private static readonly ConcurrentDictionary<long, Guid> m_frozenEntities =
-        new ConcurrentDictionary<long, Guid>();
     private static readonly ClusterClock m_clock = new ClusterClock();
     private static readonly HttpClient m_registryClient = ClusterHttp.Client(
         TimeSpan.FromSeconds(10)
@@ -109,7 +90,7 @@ public static class ClusterRuntime
 
     /// <summary>
     /// T-0350: the registry does not answer. Set and cleared ONLY by PartitionPersistence.NoteRegistryReachable, together
-    /// with PartitionManager.RegistryHold: any thread that gets no answer sets it, the first answered heartbeat clears
+    /// with its RegistryHeld: any thread that gets no answer sets it, the first answered heartbeat clears
     /// it. While set, nothing on the game thread may make a registry request - each site takes its failure path at once.
     /// Never set on the World Authority (it runs no persistence heartbeat) nor with CLUSTER_REGISTRY_HOLD=0.
     /// </summary>
@@ -218,6 +199,7 @@ public static class ClusterRuntime
                 ClusterConfig.GetBool("dormant.enabled")
                 && m_persistence != null
                 && m_persistence.DormantEligible()
+                && !UnitService.KeepsAwake
                 && (
                     Sandbox.Game.Multiplayer.Sync.Clients == null
                     || Sandbox.Game.Multiplayer.Sync.Clients.Count <= 1
@@ -285,7 +267,7 @@ public static class ClusterRuntime
             // Environment.Exit runs the process exit handlers, and the dedicated server's shutdown
             // handler performs a FULL graceful session unload - on a fenced node that took 20
             // minutes (node-4, w14, 2026-08-18 09:33-09:53), which is 20 minutes of a dead-to-the-
-            // registry node still simulating its partitions while their recoveries wait. The
+            // registry node still simulating its units while their recoveries wait. The
             // watchdog exists to bound exactly that, so it has to bound its own exit path too:
             // if Exit has not killed the process shortly, bypass the handlers outright.
             new Thread(() =>
@@ -479,11 +461,6 @@ public static class ClusterRuntime
     public static bool IsAuthorityFenced => Volatile.Read(ref m_authorityFenced) != 0;
     public static long AuthorityGeneration { get; private set; }
 
-    private static long m_lobbyPartition;
-
-    /// <summary>SE-2413: the dedicated lobby partition as the last heartbeat answer named it, or 0. The Gateway refuses
-    /// its offline offer, so the offline sweep does not freeze and save it for nothing.</summary>
-    public static ulong LobbyPartition => (ulong)Interlocked.Read(ref m_lobbyPartition);
     public static bool HasAuthorityClock => m_clock.IsInitialized;
 
     /// <summary>The authority clock's last step, once - see ClusterClock.TakeStep.</summary>
@@ -493,11 +470,10 @@ public static class ClusterRuntime
         Stopwatch.GetTimestamp() * 1000d / Stopwatch.Frequency;
 
     /// <summary>
-    /// Cluster time for durable catalog records (saves, topology). Before the first gateway clock
-    /// sample, ClusterMilliseconds falls back to the host uptime clock - stamping that into the
-    /// catalog places the record days into the cluster's future, and lineage resolution
-    /// (ClusterTime-before-split/merge cuts) then hides the partition's real anchor save. A zero
-    /// stamp is always in the past, which is the safe direction for every causality comparison.
+    /// Cluster time for durable records (global saves, contract grants). Before the first gateway clock sample,
+    /// ClusterMilliseconds falls back to the host uptime clock - stamping that places the record days into the cluster's
+    /// future, ahead of every record stamped with the real clock. A zero stamp is always in the past, which is the safe
+    /// direction for every causality comparison.
     /// </summary>
     public static long CatalogClusterMilliseconds() =>
         m_clock.IsInitialized ? checked((long)ClusterMilliseconds()) : 0;
@@ -573,67 +549,6 @@ public static class ClusterRuntime
         );
     }
 
-    public static bool IsFrozen(long topLevelEntityId) =>
-        m_frozenEntities.ContainsKey(topLevelEntityId);
-
-    internal static void MarkFrozen(long entityId, Guid transferId)
-    {
-        // GetOrAdd is the locked body exactly: absent -> ours; present and ours -> the assignment was a no-op;
-        // present and another transfer's -> throw. Atomic, where the read-then-write needed the lock to be.
-        if (m_frozenEntities.GetOrAdd(entityId, transferId) != transferId)
-        {
-            throw new InvalidOperationException(
-                "Entity " + entityId + " is frozen by another transfer"
-            );
-        }
-        // Drop the entire island's sleep hold before capture. The transfer owns the body's activation state.
-        if (
-            AppDomain.CurrentDomain.GetData("Performance.ForcedSleep.ReleaseForTransfer")
-            is Action<long> release
-        )
-        {
-            try
-            {
-                release(entityId);
-            }
-            catch (Exception e)
-            {
-                Console.WriteLine(
-                    $"[ClusterPlugin] Releasing forced sleep on {entityId} failed: {e}"
-                );
-            }
-        }
-    }
-
-    internal static void ClearFrozen(long entityId, Guid transferId)
-        // Remove only if the value still matches - the compare-and-remove overload, which is what the
-        // TryGetValue-then-Remove pair inside the lock was.
-        =>
-        ((ICollection<KeyValuePair<long, Guid>>)m_frozenEntities).Remove(
-            new KeyValuePair<long, Guid>(entityId, transferId)
-        );
-
-    internal static void ClearFrozen(long entityId) => m_frozenEntities.TryRemove(entityId, out _);
-
-    /// <summary>T-0256 plugin views: the partition holding a top-level entity here, and whether this node owns it. Game thread.</summary>
-    internal static (ulong Partition, bool Owned) PluginEntityPartition(long topLevelEntityId)
-    {
-        ulong partition = m_persistence?.Holder(topLevelEntityId) ?? 0;
-        return (partition, partition != 0 && m_persistence.OwnsPartition(partition));
-    }
-
-    internal static bool PartitionClaimPending(ulong partition) =>
-        m_persistence?.ClaimPending(partition) ?? false;
-
-    internal static bool CanProfile(ulong partition, uint generation = 0) =>
-        m_persistence?.CanProfile(partition, generation) == true;
-
-    internal static bool PartitionOfflining(ulong partition) =>
-        m_persistence?.Offlining(partition) ?? false;
-
-    internal static Dictionary<ulong, long> PluginOwnershipSnapshot() =>
-        m_persistence?.PluginOwnershipSnapshot() ?? new Dictionary<ulong, long>();
-
     internal static bool PluginFenceCurrent(PluginSdk.Clustering.OwnerFence fence)
     {
         if (
@@ -648,8 +563,10 @@ public static class ClusterRuntime
             PluginSdk.Clustering.PluginTargetKind.Node => true,
             PluginSdk.Clustering.PluginTargetKind.WorldAuthority => IsWorldAuthority
                 && fence.Generation == AuthorityGeneration,
-            PluginSdk.Clustering.PluginTargetKind.Partition => m_persistence != null
-                && m_persistence.OwnedGeneration(fence.Target.Partition) == fence.Generation,
+            // SE-2891: a unit this node simulates at the fence's generation (its epoch)
+            PluginSdk.Clustering.PluginTargetKind.Partition => UnitService.StateOf(
+                (long)fence.Target.Partition
+            ) == (UnitNodeState.Sim, fence.Generation),
             _ => false,
         };
     }
@@ -676,7 +593,7 @@ public static class ClusterRuntime
         PlayerEntitlements.Install();
         GridAddTrace.Install();
         AntennaGraphService.Install();
-        OfflinePartitionService.Install();
+        OfflineUnitService.Install(); // SE-2941
         if (IsClustered)
             NpcCensusService.Install(); // #1354: the census slots for mod-mes; unset on a plain server
         RemotePullService.Install();
@@ -729,16 +646,18 @@ public static class ClusterRuntime
         // Coordinate-system ids are per-process in vanilla and every node loads the same base world,
         // so without this every node issues the same first id and a handover crashes the client (T-0046).
         CoordinateSystemIdPatch.IsClustered = () => IsClustered;
-        AppDomain.CurrentDomain.SetData("CometWorks.Cluster.IsFrozen", (Func<long, bool>)IsFrozen);
-        ProgrammableBlockFreezePatch.IsFrozen = IsFrozen;
-        FrozenRootIncomingRpcPatch.IsFrozen = IsFrozen;
-        RemoteControlGatePatch.IsFrozen = IsFrozen;
-        RemoteControlGatePatch.Install();
-        FrozenUpdatePatch.IsFrozen = IsFrozen;
-        FrozenUpdatePatch.Install();
+        // SE-2996: the mark plugins read before they store, remove, move or put to sleep a grid (Hangar, the
+        // Performance plugin's forced sleep and terrain wake, Octahedron's BridgeMoves). True for a grid this node only
+        // shows or holds a final state of, and for one a flip is about to take.
+        AppDomain.CurrentDomain.SetData(
+            "CometWorks.Cluster.IsFrozen",
+            (Func<long, bool>)UnitService.Frozen
+        );
         ReplicationTypeTablePatch.Enabled = true;
         MyMultiplayerServerBaseSeams.ClusterAdjustUpdateTime = vanilla =>
             MyTimeSpan.FromMilliseconds(ClusterMilliseconds(vanilla.Milliseconds));
+        MyMultiplayerServerBaseSeams.ClusterBeforeWorldRequest =
+            RemotePlayerMirrorService.BeforeWorldRequest;
         MySessionSeams.ClusterAdjustElapsedGameTime = session =>
         {
             if (Maintenance.Held == null)
@@ -751,7 +670,7 @@ public static class ClusterRuntime
         };
         // The control server binds BEFORE registration (Orchestration §4.2): it must stay responsive
         // through any registration failure, so a Failed node is diagnosable from one /cluster/node-state
-        // probe instead of from a wedged half-dead process. Routes needing the partition services answer
+        // probe instead of from a wedged half-dead process. Routes needing the unit services answer
         // 503 until Attach below.
         m_control = new ClusterControlServer(null, null, null);
         m_control.Start(port);
@@ -767,17 +686,12 @@ public static class ClusterRuntime
             )
         )
             VoxelJournalService.Start();
-        PartitionManager partitions = new PartitionManager(() =>
-            EntityIdAllocator.CurrentRangeIndex
-        );
-        // SE-2039: tells a destroyed member from one the cluster moved out
-        Sandbox.Game.Entities.MyEntities.OnEntityDelete += partitions.NoteDeleted;
+        NodeLoad load = new NodeLoad();
         if (IsClustered)
-            partitions.InstallSlots(); // SE-2483: per-grid cost and bridge members for the Octahedron plugin
-        m_persistence = new PartitionPersistence(partitions);
-        m_partitions = partitions;
-        ConcealableContentService.Persistence = m_persistence;
-        RespawnRegistryService.Install(partitions, m_persistence);
+            load.InstallSlots(); // SE-2483: per-grid cost for the Octahedron plugin and placement
+        m_persistence = new PartitionPersistence();
+        m_load = load;
+        RespawnRegistryService.Install();
         IgcEndpointRegistryService.Install();
         IgcDeliveryService.Install();
         ClusterModChannelService.Install();
@@ -797,7 +711,6 @@ public static class ClusterRuntime
         TimeOfDayService.Install();
         TrashSettingsService.Install();
         WeatherAuthorityService.Install();
-        ConcealableContentService.Install();
         AsteroidSpawnService.Install();
         // The premade cluster world is the single source of the cluster-wide game rules; the per-node
         // auto-generated dedicated config must not overwrite them at load.
@@ -805,7 +718,7 @@ public static class ClusterRuntime
         MySandboxGameSeams.ClusterSaveFolder = () =>
             Environment.GetEnvironmentVariable("CLUSTER_SAVE_FOLDER");
         // T-0345: nothing reads the vanilla world save back. Every role starts with -ignorelastsession from the
-        // premade world; partitions come from the cluster saves, the World Authority from its catalogued global
+        // premade world; units come from the cluster saves, the World Authority from its catalogued global
         // save, voxels from the journal. The autosave still rewrote Saves/<world> every 5 min on every node
         // (46-68 MB plus a Backup copy: ~330 kB/s per serving node, the top disk writer on r85).
         // CLUSTER_VANILLA_AUTOSAVE=1 keeps it.
@@ -849,7 +762,7 @@ public static class ClusterRuntime
             0,
             250
         );
-        ClusterControlServer.Attach(partitions, m_persistence, m_worldAuthorityPersistence);
+        ClusterControlServer.Attach(load, m_persistence, m_worldAuthorityPersistence);
         // The test utility plugin's session-init hook (null in every release deployment): the first
         // point where MySession.Static and MyAPIUtilities.Static exist, which is what a mod-side
         // harness needs and plugin Init cannot offer.
@@ -1151,12 +1064,28 @@ public static class ClusterRuntime
         }
     }
 
+    private static readonly AutoResetEvent HeartbeatWake = new(false);
+    private static long m_hastenUntilMs;
+
+    /// <summary>
+    /// Any thread: a unit stands still until the Registry has asked its target who runs it. That takes a heartbeat of the
+    /// source, two of the target and another of the source, up to 4 s at the usual pace. Both nodes send theirs every
+    /// 150 ms for the next 3 s.
+    /// </summary>
+    internal static void HastenHeartbeats()
+    {
+        Volatile.Write(ref m_hastenUntilMs, Environment.TickCount64 + 3000);
+        HeartbeatWake.Set();
+    }
+
     private static void RegistrationHeartbeat(string gateway, string node, long epoch)
     {
         while (true)
         {
             var beat = Stopwatch.StartNew();
             long posted = 0;
+            // SE-2943: read before the unit and body reports below are sampled (MaintenancePause.Acknowledgment).
+            long hold = Maintenance.Frozen;
             try
             {
                 double clockSend = LocalMilliseconds;
@@ -1169,7 +1098,9 @@ public static class ClusterRuntime
                             Epoch = epoch,
                             Ownerships = Array.Empty<object>(),
                             Liveness = true,
-                            MaintenanceId = Maintenance.Held,
+                            MaintenanceId = Maintenance.Acknowledgment(
+                                IsWorldAuthority || GhostGrids.RegistryWritesSettled
+                            ),
                             MaintenancePulse = Maintenance.Pulse,
                             // SE-2509: the frame too, so the Registry's stall clock reads the game thread from any
                             // heartbeat that gets through. Only the persistence heartbeat carried it, and that one
@@ -1196,6 +1127,14 @@ public static class ClusterRuntime
                             && MySession.Static?.Ready == true
                                 ? AuthorityClockMilliseconds
                                 : (double?)null,
+                            // SE-2851: the node's unit states (the Registry's UnitReport); its answer's Units below.
+                            Units = IsWorldAuthority ? null : UnitService.Reports(),
+                            // SE-2940: the bodies here (CharacterUnits).
+                            Characters = IsWorldAuthority ? null : CharacterUnits.Post(),
+                            CharactersAsOf = IsWorldAuthority
+                                ? (long?)null
+                                : CharacterUnits.PostedAsOf,
+                            SilentGrids = GhostGrids.TakeSilent(),
                         }
                     ),
                     System.Text.Encoding.UTF8,
@@ -1206,9 +1145,40 @@ public static class ClusterRuntime
                     .GetAwaiter()
                     .GetResult();
                 response.EnsureSuccessStatusCode();
+                Maintenance.Answered(hold);
+                // SE-2940: the Registry answers after committing the body saves of this heartbeat.
+                if (!IsWorldAuthority)
+                    CharacterUnits.Acknowledge();
                 posted = beat.ElapsedMilliseconds;
                 double clockReceive = LocalMilliseconds;
                 using JsonDocument heartbeat = JsonDocument.Parse(response.Content.ReadAsStream());
+                if (heartbeat.RootElement.TryGetProperty("RegistryMilliseconds", out var registry))
+                    CharacterUnits.OnRegistryTime(registry.GetInt64());
+                if (!IsWorldAuthority)
+                    UnitService.OnMessages(
+                        heartbeat.RootElement.TryGetProperty("Units", out JsonElement unitMessages)
+                            ? unitMessages
+                            : default
+                    );
+                if (
+                    !IsWorldAuthority
+                    && heartbeat.RootElement.TryGetProperty("NearbyGrids", out JsonElement nearby)
+                )
+                    GhostGrids.Discover(nearby);
+                if (!IsWorldAuthority)
+                    GhostCharacters.Discover(
+                        heartbeat.RootElement.TryGetProperty(
+                            "NearbyCharacters",
+                            out JsonElement near
+                        )
+                            ? near
+                            : default
+                    );
+                if (
+                    !IsWorldAuthority
+                    && heartbeat.RootElement.TryGetProperty("GridsGone", out JsonElement gone)
+                )
+                    GhostGrids.DropGone(gone);
                 long worldGeneration = heartbeat
                     .RootElement.GetProperty("WorldAuthorityGeneration")
                     .GetInt64();
@@ -1244,16 +1214,6 @@ public static class ClusterRuntime
                             + SecretRedactor.Redact(exception.Message)
                     );
                 }
-                Interlocked.Exchange(
-                    ref m_lobbyPartition,
-                    heartbeat.RootElement.TryGetProperty(
-                        "LobbyPartition",
-                        out JsonElement lobbyPartition
-                    )
-                    && lobbyPartition.ValueKind == JsonValueKind.Number
-                        ? (long)lobbyPartition.GetUInt64()
-                        : 0
-                );
                 if (
                     heartbeat.RootElement.TryGetProperty(
                         "AccountingClock",
@@ -1380,7 +1340,9 @@ public static class ClusterRuntime
                         + " postMs="
                         + posted
                 );
-            Thread.Sleep(1000);
+            HeartbeatWake.WaitOne(
+                Environment.TickCount64 < Volatile.Read(ref m_hastenUntilMs) ? 150 : 1000
+            );
         }
     }
 
@@ -1810,86 +1772,46 @@ public static class ClusterRuntime
     ) => state == "Registered" && sessionReady && checkpointRestored && !fenced;
 
     /// <summary>
-    /// SE1-0084: every game frame (the plugin's Update), on a regular node with a loaded session. Runs the fast tick detector
-    /// (<see cref="PartitionManager.Tick"/>); when a member entered or left the fast state, asks the Gateway for a
-    /// partition pass now. Never throws: an exception from the plugin's Update stops it for good.
+    /// SE-2849: every game frame (the plugin's Update), on a regular node with a loaded session: the ghost grids' tick.
+    /// Never throws: an exception from the plugin's Update stops it for good.
     /// </summary>
     public static void Tick()
     {
         if (
-            m_partitions == null
+            m_load == null
             || m_isWorldAuthority
             || Maintenance.Held != null
             || IsAuthorityFenced
             || MySession.Static?.Ready != true
         )
             return;
+        TickStep(0, "ghost grids", GhostGrids.Tick);
+        TickStep(1, "ghost characters", GhostCharacters.Tick);
+        TickStep(2, "seated ghost characters", GhostCharacters.TickPilots);
+        TickStep(3, "sent bodies", CharacterUnits.HoldSent);
+        TickStep(4, "deaths", CharacterUnits.ApplyDeaths);
+    }
+
+    /// <summary>One part of <see cref="Tick"/>: when it fails, the parts after it still run.</summary>
+    private static void TickStep(int index, string name, Action step)
+    {
         try
         {
-            if (m_partitions.Tick())
-                RequestGatewayPass();
-            PartitionPhysics.Update(m_partitions);
+            step();
         }
         catch (Exception exception)
         {
             long now = Environment.TickCount64;
-            if (now < m_nextTickError)
+            if (now < NextTickError[index])
                 return;
-            m_nextTickError = now + 60_000;
+            NextTickError[index] = now + 60_000;
             MyLog.Default?.WriteLineAndConsole(
-                "[ClusterPlugin] fast tick failed (logged once a minute): " + exception
+                "[ClusterPlugin] fast tick failed at "
+                    + name
+                    + " (logged once a minute): "
+                    + exception
             );
         }
-    }
-
-    /// <summary>
-    /// SE1-0084: POST /registry/report-now. The Gateway's pass loop then pulls every node's partition report at once
-    /// rather than within the next second, so the wake pass, co-location and the World Authority see a fast transition
-    /// right away. One request in flight, at most one per <see cref="GatewayPassGapMilliseconds"/>; a transition while one
-    /// is out or waiting sends one more after it (<see cref="CoalescedRequest"/>). A failed request costs the second the
-    /// loop waits anyway.
-    /// </summary>
-    private static void RequestGatewayPass()
-    {
-        if (
-            string.IsNullOrWhiteSpace(
-                Environment.GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
-            ) || RegistryUnreachable
-        )
-            return;
-        m_gatewayPass.Request();
-    }
-
-    private static void PostGatewayPass()
-    {
-        string gateway = Environment
-            .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
-            .TrimEnd('/');
-        long wait =
-            Interlocked.Read(ref m_lastGatewayPass)
-            + GatewayPassGapMilliseconds
-            - Environment.TickCount64;
-        if (wait > 0)
-            Thread.Sleep((int)wait);
-        Interlocked.Exchange(ref m_lastGatewayPass, Environment.TickCount64);
-        using HttpResponseMessage response = m_registryClient
-            .PostAsync(gateway + "/registry/report-now", null)
-            .GetAwaiter()
-            .GetResult();
-        if (!response.IsSuccessStatusCode)
-            throw new HttpRequestException("answered " + (int)response.StatusCode);
-    }
-
-    private static void GatewayPassFailed(Exception exception)
-    {
-        long now = Environment.TickCount64;
-        if (now < Interlocked.Read(ref m_nextGatewayPassError))
-            return;
-        Interlocked.Exchange(ref m_nextGatewayPassError, now + 60_000);
-        MyLog.Default?.WriteLineAndConsole(
-            "[ClusterPlugin] Gateway pass request failed (logged once a minute): "
-                + SecretRedactor.Redact(exception.Message)
-        );
     }
 
     public static void Update()
@@ -1910,7 +1832,7 @@ public static class ClusterRuntime
             return;
         if (MySession.Static?.Ready == true)
         {
-            // WA has no partition loader to announce Serving. Its checkpoint/ledger restore
+            // WA has no unit loader to announce Serving. Its checkpoint/ledger restore
             // completes before vanilla session readiness; registration alone is insufficient.
             // #1318: and not before the commands journaled since its restored save are replayed (GlobalStateChannel.Update).
             if (
@@ -1943,13 +1865,16 @@ public static class ClusterRuntime
         MyBankingSystemPatch.Update();
         StorePaymentHolds.Update(); // SE-1525
         ContractLedger.Update();
+        ContractOffers.Update(); // SE-2941: a unit's contract offers follow the node that simulates it
         StationContractOffers.Update();
         MyFactionCollectionPatch.Update();
         EconomyStations.Update();
         ResearchAuthority.Update();
         PositionRegistryService.Update();
-        OfflinePartitionService.Update(); // T-0193: the World Authority's offline table poll and player wake pass
+        OfflineUnitService.Update(); // SE-2941: offline units' ledgers, reported by their owners, read by the World Authority
+        OfflineUnitGrids.Update(); // SE-2945: the offline units' grid rows a park didn't report, read from their saves
         NpcCensusService.Update(); // #1354: the cluster-wide NPC census, polled every 5 s
+        OfflineUnitNpc.Update(); // SE-2941: census rows of offline units nobody reported, read from their saves
         UnknownOwnerGuard.Update(); // #1365: grids owned by an identity this node does not know, one walk a minute
         // Measurement only, throttled to one walk per 3600 frames. See PhysicsBodyCensus.
         PhysicsBodyCensus.Update();
@@ -1960,20 +1885,17 @@ public static class ClusterRuntime
         }
         if (IsClustered && IsServing && !IsWorldAuthority)
         {
-            UnvisitedNpcSweeper.Update(m_partitions, m_persistence); // #1354: unvisited/gap NPC removal; npc.sweepSeconds (default 60, 0 = off)
-            BridgeCleanup.Update(m_partitions, m_persistence); // SE-2484: bridge grids of overloaded partitions; bridge.removeSeconds (default 60, 0 = off)
-            WreckageCleaner.Update(m_partitions, m_persistence); // #1390: small cheap wreckage; cleanup.wreckSeconds (default 0 = off)
-            BotShipCleaner.Update(m_partitions, m_persistence); // SE-1316: ships bots left, after each backup; cleanup.botShips (default off)
-            DropContainerRemovalService.Update(m_partitions, m_persistence); // #1391: drops with no removal deadline get vanilla's
+            UnvisitedNpcSweeper.Update(); // #1354: unvisited/gap NPC removal; npc.sweepSeconds (default 60, 0 = off)
+            WreckageCleaner.Update(); // #1390: small cheap wreckage; cleanup.wreckSeconds (default 0 = off)
+            BotShipCleaner.Update(); // SE-1316: ships bots left, after each backup; cleanup.botShips (default off)
+            DropContainerRemovalService.Update(); // #1391: drops with no removal deadline get vanilla's
         }
         GroupPoolScrubber.Update(); // T-0147, drops pooled grid groups that pin closed grids; CLUSTER_GROUP_SCRUB_SECONDS (default 60)
         ClientChildRepair.Update(); // T-0225, re-sends block child replicables a client lacks; CLUSTER_CHILD_REPAIR_SECONDS (default 5)
         VoxelRegionService.Update(); // SE-2534, edited planet regions for clients with OctahedronMod
-        ClientLayerRefresh.Update(); // T-0300, early update-layer refresh on motion (CLUSTER_LAYER_REFRESH_METERS, default 500) and partition import
-        ClusterControlServer.SweepFinishedTransfers(); // T-0147, drops payloads of finished handovers; CLUSTER_TRANSFER_PAYLOAD_SECONDS (default 600)
-        // Measurement only, one ratio read per tick while an import is recovering. See ImportRecoveryProbe.
-        ImportRecoveryProbe.Update();
+        ClientLayerRefresh.Update(); // T-0300, early update-layer refresh on motion (CLUSTER_LAYER_REFRESH_METERS, default 500)
         AntennaGraphService.Update();
+        RemoteTakes.Update(); // SE-3034
         LaserCallUpService.Update();
         OfflineRateCache.Update();
         OfflineCompensation.UpdateObservations();
@@ -1996,11 +1918,9 @@ public static class ClusterRuntime
         BroadcasterLatchProbe.Update();
         ControlReassertService.Update();
         JetpackResyncService.Update();
-        CharacterHomeService.Update();
         TimeOfDayService.Update();
         TrashSettingsService.Update();
         WeatherAuthorityService.Update();
-        ConcealableContentService.Update();
         AsteroidSpawnService.Update();
         AsteroidStorageWarmup.Update(); // once per node process: procedural asteroid storages cached off the game thread
         SpawnDirectorService.Update();

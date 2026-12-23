@@ -6,8 +6,8 @@ It prints one ``PASS``/``FAIL``/``SKIP`` line per check and exits 1 if any check
 
 - ``world-mods``: every mod of the world is in each node slot's ``data/Mods/<id>.sbm``. A node never downloads
   world mods (LocalWorldModsPatch), so a missing folder fails its load ("N of N mod folder(s) missing").
-- ``empty-saves``: no partition save file on this host is shorter than a valid one. Live had partitions whose only
-  save was 0 bytes on both holders after a host crash; after a restore no node can recover them.
+- ``empty-saves``: no save file on this host is shorter than a valid one. Live had saves that were 0 bytes on both
+  holders after a host crash; after a restore no node can load them.
 """
 from __future__ import annotations
 

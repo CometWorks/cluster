@@ -188,7 +188,7 @@ public static class RemotePullService
                     {
                         var server = (MyReplicationServer)MyMultiplayer.Static.ReplicationLayer;
                         if (
-                            ClusterRuntime.IsFrozen(demand.Entity)
+                            (demand.Medical == 0 && GhostGrids.IsGhostGrid(demand.Entity))
                             || server.m_callback.GetReplicableByEntityId(demand.Entity) == null
                         )
                             return 0;
@@ -235,48 +235,15 @@ public static class RemotePullService
                                 && MaySpawnAt(x, demand.Sender.Id.Value)
                             )
                     );
+                    // SE-2936: a unit's room is previewed where the client is. Summon the unit here, like a respawn
+                    // there does, and replay the demand once it is simulated here.
                     if (
                         point != null
-                        && !OfflinePartitionService.IsOfflineOrigin(point.Origin)
-                        && point.Origin != Node
+                        && UnitRespawns.UnitOfOrigin(point.Origin) is var unit and not 0
                     )
-                    {
-                        await OnGame(
-                            demand,
-                            () =>
-                            {
-                                RespawnRegistryService.SwitchForPreview(
-                                    demand.Sender.Id.Value,
-                                    demand.Medical,
-                                    point
-                                );
-                                return true;
-                            }
-                        );
-                        return;
-                    }
-                    if (
-                        point != null
-                        && OfflinePartitionService.IsOfflineOrigin(point.Origin)
-                        && Environment.TickCount64 >= nextLoad
-                    )
-                    {
-                        await OnGame(
-                            demand,
-                            () =>
-                            {
-                                OfflinePartitionService.RequestLoad(
-                                    point.PartitionId,
-                                    Node,
-                                    "spawn"
-                                );
-                                return true;
-                            }
-                        );
-                        nextLoad = Environment.TickCount64 + 15000;
-                    }
+                        UnitRespawns.Summon(unit);
                 }
-                else if (entry != null && OfflinePartitionService.IsOfflineOrigin(entry.Origin))
+                else if (entry != null && OfflineUnitService.IsOffline(entry.Origin))
                 {
                     if (!demand.Offline)
                     {
@@ -305,11 +272,8 @@ public static class RemotePullService
                             demand,
                             () =>
                             {
-                                OfflinePartitionService.RequestLoad(
-                                    OfflinePartitionService.PartitionOfOrigin(entry.Origin),
-                                    Node,
-                                    "remote"
-                                );
+                                // SE-2941: an offline unit's antenna loads the unit here.
+                                OfflineUnitService.RequestLoad(entry.Origin, Node, "remote");
                                 return true;
                             }
                         );
@@ -475,38 +439,18 @@ public static class RemotePullService
         string payload = await Gateway.GetStringAsync(
             control.TrimEnd('/') + "/cluster/partition-of?entity=" + demand.Entity
         );
-        ulong partition = JsonSerializer.Deserialize<PartitionOf>(payload)?.partition ?? 0;
-        if (partition == 0)
-            return "partition-unknown";
-        // Cancellation can stop before dispatch. A handover already accepted by the gateway completes normally.
+        GridUnit of = JsonSerializer.Deserialize<GridUnit>(payload);
+        // SE-2941: a unit grid comes by its unit: placement grants the unit to this node and flips it, and the demand's
+        // replay succeeds once it is simulated here. The demand waits for that like for an offline load.
+        long unit = of?.unit ?? 0;
+        if (unit <= 0)
+            return "unit-unknown";
         await OnGame(demand, () => true);
-        string registry = Environment
-            .GetEnvironmentVariable("CLUSTER_GATEWAY_REGISTRY")
-            ?.TrimEnd('/');
-        using var empty = new StringContent(string.Empty);
-        using var response = await Gateway.PostAsync(
-            registry
-                + "/registry/pull-demands?partition="
-                + partition
-                + "&source="
-                + Uri.EscapeDataString(origin)
-                + "&target="
-                + Uri.EscapeDataString(Node)
-                + "&grid="
-                + demand.Entity
-                + "&client="
-                + demand.Sender.Id.Value,
-            empty
-        );
-        using JsonDocument answer = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        bool accepted =
-            response.IsSuccessStatusCode && answer.RootElement.GetProperty("accepted").GetBoolean();
+        OfflineUnitService.Summon(unit, Node, "remote");
         Console.WriteLine(
-            $"[ClusterPlugin] remote pull grid={demand.Entity} origin={origin} via=antenna partition={partition} client={demand.Sender.Id.Value} accepted={accepted}"
+            $"[ClusterPlugin] remote pull grid={demand.Entity} origin={origin} via=antenna unit={unit} client={demand.Sender.Id.Value} summoned"
         );
-        return accepted ? null
-            : answer.RootElement.TryGetProperty("reason", out var reason) ? reason.GetString()
-            : "refused";
+        return null;
     }
 
     private static bool MaySpawnAt(ClusterRespawnPoint point, ulong user)
@@ -529,5 +473,5 @@ public static class RemotePullService
                 .IsFriendly();
     }
 
-    private sealed record PartitionOf(ulong partition);
+    private sealed record GridUnit(long unit = 0);
 }

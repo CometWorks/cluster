@@ -3,8 +3,8 @@
 #
 #   Models/check.sh                 every run marked "ci" in Models/*/runs.txt
 #   Models/check.sh --all           the "manual" runs too (larger, slower)
-#   Models/check.sh Handover        only that model's runs (add --all for its manual ones)
-#   Models/check.sh Handover/Fenced.cfg   one configuration, whatever its mark
+#   Models/check.sh GhostFlip       only that model's runs (add --all for its manual ones)
+#   Models/check.sh GhostFlip/Validated.cfg   one configuration, whatever its mark
 #   Models/check.sh -j 4 --all      four runs at a time (each with MODELS_HEAP and MODELS_WORKERS)
 #
 # runs.txt: one run per line, "<configuration> <module> <expectation> <ci|manual>". The expectation is

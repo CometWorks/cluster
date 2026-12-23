@@ -15,7 +15,7 @@ namespace ClusterPlugin;
 /// The procedural generator builds each asteroid from prefab storages (MyCompositeShapes.FillSpan ->
 /// CreateAsteroidStorage -> MyStorageBase.LoadFromFile), loaded and parsed lazily, once per process, into an LRU
 /// cache (512 entries) - on the GAME thread, the first time a region is generated. A hot spare generates nothing
-/// while idle, so the frame that first generates asteroids around its first imported partitions pays for all of
+/// while idle, so the frame that first generates asteroids around its first units pays for all of
 /// them: w32 2026-09-25 18:55:48.8-53.2, node-3 (spare activated for node-2's rotation) 4349 ms, 99% of the game
 /// thread in MyProceduralAsteroidCellGenerator -> CreateAsteroidShape -> LoadFromFile -> MySparseOctree.ReadFrom.
 /// Every rotation activates a cold spare, which is why the ~4 s freeze recurred every ~30 min.

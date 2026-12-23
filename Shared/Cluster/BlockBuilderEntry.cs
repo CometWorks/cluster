@@ -12,8 +12,8 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// Cluster state of a block kept in the block's own object builder, as a mod storage entry under a key of the
-/// caller's. Whatever moves the builder carries it: handover (full and delta), partition saves, offline
-/// partitions, recovery. SE1-0232. The usual shape: a GetObjectBuilderCubeBlock postfix calls
+/// caller's. Whatever moves the builder carries it: flips (full and delta), unit saves, offline
+/// units, recovery. SE1-0232. The usual shape: a GetObjectBuilderCubeBlock postfix calls
 /// <see cref="Write"/>, an Init postfix calls <see cref="Read"/> and then <see cref="Forget"/>.
 /// The entry stays out of the block's runtime storage component, where vanilla would log the unregistered
 /// key on every save and drop it; the postfix writes it again each time, so a builder written before and

@@ -41,18 +41,21 @@ from __future__ import annotations
 
 import json
 import random
+import threading
 import time
 
 from cluster import wait_until
 from scenarios import _all_partitions, _force_handover
 from scenarios_blocks import _identity
-from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _handover_url, _lines, _nodes, _partitions
+from scenarios_core import CLIENT_ID, HANDOVER_TIMEOUT, _move_unit, _lines, _owners, _put_client_on, _nodes, _partitions
 from scenarios_ext import _wait_arrival, _wait_partition
 from scenarios_recovery import RECOVERY_TIMEOUT
-from scenarios_redeliver import CLIENT2_ID, CLIENT2_PORT
+from scenarios_saves import capture_units, wait_served
 from scenarios_wa_ops import _poll, _require, _try, _wa_failover
 
 REGULAR = ("node-1", "node-2")
+#: The second client of the two-client scenario.
+CLIENT2_ID, CLIENT2_PORT = 1234567891, 24160
 #: Rewards and collaterals of the contracts, small enough that no balance runs out.
 REWARD, COLLATERAL = 1000, 200
 FUNDS = 100000
@@ -124,6 +127,7 @@ class _Ledger:
 
 
 def _block_grid(bench, ledger: _Ledger, owner: int, x: float, node: str = "node-1", anyone: bool = False) -> tuple[int, int, int]:
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
     spawned = ledger.node(node, f"/contract-test-block?owner={owner}&x={x}&y=0&z=0&anyone={int(anyone)}", "POST")
     bench.record(f"contract-block-{x:.0f}", spawned)
     grid, block = int(spawned["grid"]), int(spawned["block"])
@@ -137,23 +141,42 @@ def _hand_over(bench, partition: int, target: str, client: int | None = None) ->
     if client is None:
         _force_handover(bench, source, target, partition)
     else:
-        bench.cluster.post(_handover_url(bench, partition, source=source, target=target, client=client), timeout=300)
+        _move_unit(bench, partition, target, timeout=300)
     _wait_arrival(bench, partition, target)
 
 
-def _restart(bench, node: str, partition: int) -> None:
-    """SIGKILL and restart a regular node, and wait until the block's partition is served again."""
-    generation = next((int(row.get("Generation") or 0) for row in bench.cluster.get("/registry/partitions")
-                       if int(row["Partition"]) == partition), 0)
-    bench.cluster.restart_node(node)
-    bench.cluster.wait_node_log(node, "Game ready", RECOVERY_TIMEOUT)
+def _post_at_start(ledger: _Ledger, node: str, block: int, answer: dict) -> None:
+    """Post a mod contract at the block as soon as the node simulates it."""
+    deadline = time.monotonic() + HANDOVER_TIMEOUT
+    while time.monotonic() < deadline:
+        if _try(lambda: ledger.node(node, f"/contract-test-offers?block={block}")).get("simulated"):
+            answer.update(_try(lambda: ledger.node(node, f"/contract-test-post-custom?block={block}&reward={REWARD}", "POST")))
+            return
+        time.sleep(0.02)
 
-    def served():
-        _try(lambda: bench.cluster.post("/registry/leases/expire"))
-        rows = {int(row["Partition"]): row for row in bench.cluster.get("/registry/partitions")}
-        row = rows.get(partition) or {}
-        return row.get("Node") if row.get("Node") and int(row.get("Generation") or 0) > generation else None
-    wait_until(served, RECOVERY_TIMEOUT, f"partition {partition} served again after the restart of {node}")
+
+def _steady_holder(bench, ledger: _Ledger, unit: int, block: int) -> str:
+    """The node that owns the unit and simulates the block, seen twice 3 s apart. After a restart the Registry can
+    name the node the unit is about to leave (it is pinned elsewhere): a post there meets a ghost and is refused."""
+    def holder() -> str | None:
+        row = next((r for r in _owners(bench) if r["Unit"] == unit), {})
+        node = row.get("Node")
+        if not node or row.get("Grant"):
+            return None
+        return node if _try(lambda: ledger.node(node, f"/contract-test-offers?block={block}")).get("simulated") else None
+
+    def steady() -> str | None:
+        first = holder()
+        time.sleep(3)
+        return first if first and holder() == first else None
+    return wait_until(steady, RECOVERY_TIMEOUT, f"unit {unit} at rest on one node")
+
+
+def _restart(bench, node: str, unit: int, fresh: bool = False) -> None:
+    """Restart a regular node, then wait for the unit to be simulated again."""
+    bench.cluster.restart_node(node, fresh=fresh)
+    bench.cluster.wait_ready(nodes=[node], serving=True, timeout=RECOVERY_TIMEOUT)
+    wait_served(bench, unit, RECOVERY_TIMEOUT)
 
 
 def p3_con_ledger(bench) -> None:
@@ -177,7 +200,7 @@ def p3_con_ledger(bench) -> None:
     try:
         grid, block, partition = _block_grid(bench, ledger, poster, 890000)
         finished = ledger.post("node-1", block)
-        timed = ledger.post("node-1", block, minutes=1)
+        timed = ledger.post("node-1", block, minutes=2)  # not before the money checks around the handover
         expect("posted", -2 * REWARD, 0)
 
         # -- accepted on node-1: every node and the World Authority list it --
@@ -189,8 +212,27 @@ def p3_con_ledger(bench) -> None:
         ledger.wait_callbacks("accept: node-1, where the mod posted, got OnContractAcquired once", "node-1", finished, [acceptor], 0, 0)
 
         # -- the block moves to node-2; the World Authority times the second contract out away from the block --
+        # SE-2849: a post in the first moments of node-2's ownership. The block took the offers of node-1 over up to a
+        # second after the unit had started, so the new offer was dropped as stale and the reward with it.
+        first: dict = {}
+        watcher = threading.Thread(target=_post_at_start, args=(ledger, "node-2", block, first), daemon=True)
+        watcher.start()
         _hand_over(bench, partition, "node-2")
-        timed_out = _poll(lambda: not ledger.active(ledger.wa, timed, acceptor).get("active") or None, 150, interval=3)
+        watcher.join(30)
+        # SE-2849: node-1 keeps the block as a ghost for a while. A post there took the reward, then dropped the offer.
+        late = _try(lambda: ledger.node("node-1", f"/contract-test-post-custom?block={block}&reward={REWARD}", "POST"))
+        bench.record("post-at-the-ghost", {**late, "offers": ledger.node("node-1", f"/contract-test-offers?block={block}")})
+        bench.check("ghost: node-1, which the block has left, takes no post", not late.get("success"), json.dumps(late))
+        time.sleep(3)
+        kept = ledger.node("node-2", f"/contract-test-offers?block={block}")
+        in_place = _node_line(bench, "node-2", f"unit {partition} simulated here from its shadow at the end marker, in place", 5)
+        bench.record("post-at-the-start", {**first, "offers": kept, "inPlace": in_place})
+        _require(bench, "start: node-2 took the post right after it started the unit in place",
+                 bool(first.get("success")) and in_place is not None, json.dumps(first))
+        bench.check("start: node-2 still offers it 3 s later", int(first.get("contractId") or 0) in (kept.get("contracts") or []),
+                    json.dumps({"posted": first, "offers": kept}))
+        expect("start and ghost: only node-2's post was charged, once", -REWARD, 0)
+        timed_out = _poll(lambda: not ledger.active(ledger.wa, timed, acceptor).get("active") or None, 210, interval=3)
         bench.check("timeout: the World Authority failed the time-limited contract", timed_out is not None,
                     json.dumps(ledger.everywhere(timed, acceptor))[:400])
         ledger.wait_listed("timeout: no node lists the failed contract any more", timed, acceptor, False)
@@ -217,8 +259,7 @@ def p3_con_ledger(bench) -> None:
         ledger.accept("node-2", restarted, acceptor, block)
         expect("accepted on node-2", 0, -COLLATERAL)
         ledger.wait_listed("restart: the contract accepted on node-2 is listed everywhere", restarted, acceptor, True)
-        bench.cluster.node("node-2", f"/save-capture?partition={partition}", "POST")
-        time.sleep(5)
+        capture_units(bench, "node-2", [partition])
         _restart(bench, "node-2", partition)
         ledger.wait_listed("restart: after node-2's restart every node still lists the contract", restarted, acceptor, True)
         answer = ledger.node("node-1", f"/contract-test-abandon?contract={restarted}&identity={acceptor}", "POST")
@@ -231,7 +272,7 @@ def p3_con_ledger(bench) -> None:
         expect("abandon replay", 0, 0)
 
         # -- accepted, the global save taken, the World Authority killed and replaced; abandoned on a node --
-        holder = _all_partitions(bench).get(partition) or "node-1"
+        holder = _steady_holder(bench, ledger, partition, block)
         failover = ledger.post(holder, block)
         expect("posted before the failover", -REWARD, 0)
         ledger.accept(holder, failover, acceptor, block)
@@ -270,7 +311,7 @@ def p3_con_ledger(bench) -> None:
         # Blocking (wa.asyncCommands=false): that attempt withdraws its own acceptance. SE-2201, asynchronous: a mod's or
         # station's acceptance answers at once and the outbox retries the same operation until the WA answers, so it ends
         # accepted exactly once.
-        holder = _all_partitions(bench).get(partition) or "node-1"
+        holder = _steady_holder(bench, ledger, partition, block)
         asynchronous = ledger.node(holder, "/config")["values"].get("wa.asyncCommands") == "true"
         lost = ledger.post(holder, block)
         expect("posted for the lost acceptance", -REWARD, 0)
@@ -407,8 +448,7 @@ def p3_con_rollback(bench) -> None:
         copy = ledger.node("node-1", f"/contract-test-offer-copy?contract={contract}")["offer"]
 
         # -- S0 holds the offer in the block's entry; the acceptance comes after it, and node-1 dies before the next save --
-        ledger.node("node-1", f"/save-capture?partition={partition}", "POST")
-        time.sleep(5)
+        capture_units(bench, "node-1", [partition])
         ledger.accept("node-1", contract, acceptor, block)
         expect("accepted", 0, -COLLATERAL)
         ledger.wait_listed("accept: every node and the World Authority list the contract", contract, acceptor, True)
@@ -504,13 +544,23 @@ def p3_con_lost(bench) -> None:
         ledger.wait_balance(f"{label}: the poster's balance is {paid[poster]}", poster, paid[poster])
         ledger.wait_balance(f"{label}: the acceptor's balance is {paid[acceptor]}", acceptor, paid[acceptor])
 
-    def lost(label: str, contract: int, route: str) -> dict:
+    def lost(label: str, contract: int, kind: str, route: str, asynchronous: bool) -> dict:
         """Runs the settlement on node-1 with its next two contract answers dropped; the fault must have fired."""
         ledger.node("node-1", "/test-drop-command-responses?subsystem=contracts&count=2", "POST")
         answer = ledger.node("node-1", route, "POST")
         bench.record(f"{label}-{contract}", answer)
-        dropped = ledger.node("node-1", "/test-drop-command-responses")
+
+        def drops() -> dict:
+            return ledger.node("node-1", "/test-drop-command-responses")
+
+        # SE-2209: the outbox asks after the route has answered, 5 s per attempt, so its two answers are still to come.
+        if asynchronous:
+            _poll(lambda: drops().get("dropped") == 2 or None, 30)
+        dropped = drops()
         _require(bench, f"{label}: both answers to node-1's settlement were dropped", dropped.get("dropped") == 2, json.dumps(dropped))
+        if asynchronous:
+            line = _node_line(bench, "node-1", rf"contract_settle_answered id={contract} kind={kind} success=True async=true", 60)
+            bench.check(f"{label}: node-1 asked again and got the admission", line is not None, line or "")
         return answer
 
     def once(label: str) -> None:
@@ -520,37 +570,51 @@ def p3_con_lost(bench) -> None:
             bench.check(f"{label}: the {name} was paid once", ledger.balance(who) == paid[who],
                         f"balance {ledger.balance(who)}, expected {paid[who]}")
 
-    try:
-        grid, block, partition = _block_grid(bench, ledger, poster, 891000)
+    def settle(block: int, asynchronous: bool) -> list[int]:
+        mode = "async" if asynchronous else "blocking"
         finished = ledger.post("node-1", block)
         abandoned = ledger.post("node-1", block)
-        expect("posted", -2 * REWARD, 0)
+        expect(f"{mode}: posted", -2 * REWARD, 0)
         ledger.accept("node-1", finished, acceptor, block)
         ledger.accept("node-1", abandoned, acceptor, block)
-        expect("accepted", 0, -2 * COLLATERAL)
-        ledger.wait_listed("accept: every node and the World Authority list the contract", finished, acceptor, True)
-        ledger.wait_listed("accept: the second contract is listed everywhere too", abandoned, acceptor, True)
+        expect(f"{mode}: accepted", 0, -2 * COLLATERAL)
+        ledger.wait_listed(f"{mode} accept: every node and the World Authority list the contract", finished, acceptor, True)
+        ledger.wait_listed(f"{mode} accept: the second contract is listed everywhere too", abandoned, acceptor, True)
 
         # -- finish: admitted at the World Authority, both answers lost --
-        answer = lost("finish", finished, f"/contract-test-finish-custom?contract={finished}")
-        bench.check("finish: node-1 got no answer, so its finish did not complete there", answer.get("finished") is False,
-                    json.dumps(answer))
-        expect("finish with both answers lost", 0, REWARD + COLLATERAL)
-        ledger.wait_listed("finish: no node lists the finished contract any more", finished, acceptor, False)
-        ledger.wait_callbacks("finish: node-1, where the mod posted, got OnContractSucceeded once", "node-1", finished,
+        answer = lost(f"{mode} finish", finished, "Finish", f"/contract-test-finish-custom?contract={finished}", asynchronous)
+        # Blocking, a finish without an answer does not complete. Asynchronous (SE-2209), it completes here at once and
+        # only its payments wait for the admission.
+        bench.check(f"{mode} finish: " + ("node-1 completed it before any answer" if asynchronous
+                                          else "node-1 got no answer, so its finish did not complete there"),
+                    answer.get("finished") is asynchronous, json.dumps(answer))
+        expect(f"{mode} finish with both answers lost", 0, REWARD + COLLATERAL)
+        ledger.wait_listed(f"{mode} finish: no node lists the finished contract any more", finished, acceptor, False)
+        ledger.wait_callbacks(f"{mode} finish: node-1, where the mod posted, got OnContractSucceeded once", "node-1", finished,
                               [acceptor], 1, 0)
-        once("finish")
+        once(f"{mode} finish")
 
         # -- abandon: the refund of the block owner (on node-1, with the block) --
-        answer = lost("abandon", abandoned, f"/contract-test-abandon?contract={abandoned}&identity={acceptor}")
-        bench.record("abandon-answer", answer)
-        expect("abandon with both answers lost", REWARD + COLLATERAL, 0)
-        ledger.wait_listed("abandon: no node lists the abandoned contract any more", abandoned, acceptor, False)
-        ledger.wait_callbacks("abandon: node-1 got OnContractFailed once", "node-1", abandoned, [acceptor], 0, 1)
-        once("abandon")
+        lost(f"{mode} abandon", abandoned, "Fail", f"/contract-test-abandon?contract={abandoned}&identity={acceptor}", asynchronous)
+        expect(f"{mode} abandon with both answers lost", REWARD + COLLATERAL, 0)
+        ledger.wait_listed(f"{mode} abandon: no node lists the abandoned contract any more", abandoned, acceptor, False)
+        ledger.wait_callbacks(f"{mode} abandon: node-1 got OnContractFailed once", "node-1", abandoned, [acceptor], 0, 1)
+        once(f"{mode} abandon")
+        return [finished, abandoned]
+
+    try:
+        grid, block, partition = _block_grid(bench, ledger, poster, 891000)
+        contracts = []
+        for asynchronous in (True, False):
+            wanted = str(asynchronous).lower()
+            bench.record(f"config-{wanted}", bench.cluster.handover_config({"wa.asyncCommands": wanted}))
+            _require(bench, f"node-1 runs with wa.asyncCommands={wanted}",
+                     _poll(lambda: ((_try(lambda: ledger.node("node-1", "/config")) or {}).get("values") or {})
+                           .get("wa.asyncCommands") == wanted or None, 30) is not None)
+            contracts += settle(block, asynchronous)
     finally:
         _try(lambda: bench.cluster.post("/automatic/resume"))
-    bench.exercised(block=block, contracts=[finished, abandoned], legs="finish and abandon, both answers lost")
+    bench.exercised(block=block, contracts=contracts, legs="finish and abandon, both answers lost, async and blocking")
 
 
 def p3_con_owner(bench) -> None:
@@ -822,24 +886,19 @@ def p3_con_clients(bench) -> None:
     ledger = _Ledger(bench)
     bench.start_client(CLIENT_ID)
     bench.wait_spawned(CLIENT_ID)
-    api_b = bench.start_client(CLIENT2_ID, remote_port=CLIENT2_PORT, render=False)
+    bench.start_client(CLIENT2_ID, remote_port=CLIENT2_PORT, render=False)
     bench.wait_spawned(CLIENT2_ID)
-    # B far from A, so the two ride partitions of their own once the automatic loop has split them; then
-    # everything stays where the scenario puts it.
-    position = (api_b.get_character() or {}).get("position") or {}
-    x, y, z = (position.get(axis, 0.0) for axis in ("x", "y", "z")) if isinstance(position, dict) else position
-    api_b.character_teleport(x + 20000, y, z)
-    where = _poll(lambda: (lambda a, b: {"a": a, "b": b} if a and b and a[1] != b[1] else None)(
-        _client_partition(bench, CLIENT_ID), _client_partition(bench, CLIENT2_ID)), HANDOVER_TIMEOUT, interval=3)
-    _require(bench, "A and B ride partitions of their own", where is not None,
-             json.dumps({"a": _client_partition(bench, CLIENT_ID), "b": _client_partition(bench, CLIENT2_ID)}))
+    # A character on foot is a body alone: it rides no unit that could be handed over. _put_client_on gives a
+    # body a carrier unit of its own (a one-block station far out) and moves it with that; then everything stays
+    # where the scenario puts it.
+    node_a = _poll(lambda: _client_node(bench, CLIENT_ID), HANDOVER_TIMEOUT)
+    _require(bench, "a node owns A's body", node_a is not None)
     bench.cluster.post("/automatic/pause")
     contract = 0
     try:
         _disable_contract_fixture_trash(ledger)
-        node_a = where["a"][0]
         node_b = _other(node_a)
-        _hand_over(bench, where["b"][1], node_b, client=CLIENT2_ID)
+        where = {"b": _put_client_on(bench, CLIENT2_ID, node_b)}
         _require(bench, "A and B are attached to different nodes", _poll(lambda: _client_node(bench, CLIENT_ID) == node_a
                  and _client_node(bench, CLIENT2_ID) == node_b or None, HANDOVER_TIMEOUT) is not None,
                  json.dumps({"a": _client_node(bench, CLIENT_ID), "b": _client_node(bench, CLIENT2_ID)}))
@@ -870,10 +929,10 @@ def p3_con_clients(bench) -> None:
         ledger.wait_listed(f"accept: {node_b}'s contract screen lists A's contract before A gets there", contract, a, True)
         ledger.wait_callbacks(f"accept: {node_a}, where the contract was posted, got OnContractAcquired once", node_a, contract, [a], 0, 0)
 
-        # The delivery block goes to B's node, and A follows with its partition, the package in its inventory.
+        # The delivery block goes to B's node, and A follows with its carrier unit, the package in its inventory.
         for partition in {start_partition, end_partition}:
             _hand_over(bench, partition, node_b)
-        _hand_over(bench, where["a"][1], node_b, client=CLIENT_ID)
+        where["a"] = _put_client_on(bench, CLIENT_ID, node_b)
         _require(bench, f"A is attached to {node_b}", _poll(lambda: _client_node(bench, CLIENT_ID) == node_b or None, HANDOVER_TIMEOUT) is not None)
 
         def delivered():

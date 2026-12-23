@@ -30,8 +30,18 @@ public static class ReplicationServerPatch
         return state;
     }
 
-    public static ClientHandoverState ExportDetached(ulong clientId) =>
-        ReplicationClientViewPatch.ExportDetached(Server(), Endpoint(clientId));
+    public static ClientHandoverState ExportDetached(
+        ulong clientId,
+        List<IMyReplicable> carried = null
+    ) => ReplicationClientViewPatch.ExportDetached(Server(), Endpoint(clientId), carried);
+
+    /// <summary>SE-3032: takes a replicable and all below it out of the client's view and doesn't tell the client.</summary>
+    public static void LetGo(ulong clientId, IMyReplicable root)
+    {
+        MyReplicationServer server = Server();
+        if (server.m_clientStates.TryGetValue(Endpoint(clientId), out MyClient client))
+            server.RemoveForClient(root, client, false);
+    }
 
     public static int Prune(ulong clientId, ClientHandoverState state) =>
         ReplicationClientViewPatch.Prune(Server(), Endpoint(clientId), state);
@@ -41,9 +51,6 @@ public static class ReplicationServerPatch
 
     public static void Finish(ulong clientId) =>
         ReplicationClientViewPatch.Finish(Server(), Endpoint(clientId));
-
-    public static string ExportNetworkIds(HashSet<long> entityIds) =>
-        ReplicationNetworkIdPatch.Export(Server(), entityIds);
 
     /// <summary>Human-readable identity of a network object, for pending-replicable diagnostics.</summary>
     public static string DescribeNetworkObject(uint networkId)
@@ -72,16 +79,6 @@ public static class ReplicationServerPatch
             return "<describe failed: " + exception.Message + ">";
         }
     }
-
-    public static void PrepareNetworkIds(string state) =>
-        ReplicationNetworkIdPatch.Prepare(Server(), state);
-
-    public static void FinalizeNetworkIds() => ReplicationNetworkIdPatch.Finalize(Server());
-
-    public static void FinalizeNetworkIds(HashSet<long> entityIds) =>
-        ReplicationNetworkIdPatch.FinalizeEntities(Server(), entityIds);
-
-    public static void DiscardNetworkIds() => ReplicationNetworkIdPatch.Discard(Server());
 
     /// <param name="ownBindings">Take the controlled and character bindings the client has here instead of the exported
     /// ones: a client a node takes back after a failed switch (SE-1189).</param>
@@ -212,13 +209,10 @@ public static class ReplicationServerPatch
     }
 
     /// <summary>
-    /// SE-1876: a client on the respawn screen carries no character, so nothing above could create its player here, and
-    /// both the target of a handover and the source taking it back after an abort refused it as "Target player is not
-    /// ready". A scale-in drain of the partition holding a dead player's home then force-reconnected the player
-    /// (octahedron 2026-11-22 07:08Z, partition 50571). Create the player from the client's binding instead, as the node
-    /// a cross-node respawn switches to does (RespawnRegistryService.AdoptSwitchedClient), so the client moves with the
-    /// partition and stays on its respawn screen. Null for a client without an identity yet (a first join), which is in
-    /// no partition, so no handover carries it.
+    /// SE-1876: a client on the respawn screen carries no character, so nothing above could create its player here.
+    /// Create the player from the client's binding instead, as the node a cross-node respawn switches to does
+    /// (RespawnRegistryService.AdoptSwitchedClient), so the client stays on its respawn screen. Null for a client without
+    /// an identity yet (a first join).
     /// </summary>
     private static MyPlayer CreateBodylessPlayer(ulong clientId, MyNetworkClient networkClient)
     {
@@ -260,6 +254,17 @@ public static class ReplicationServerPatch
             out MyClient client
         ) == true
         && client.IsReady;
+
+    /// <summary>SE-2940: this node's network id of an entity's replicable, 0 for none. A unit's flip doesn't keep network
+    /// ids, so a client that follows its body takes its bindings from the target.</summary>
+    public static uint NetworkIdOf(long entityId)
+    {
+        if (entityId == 0)
+            return 0;
+        MyReplicationServer server = Server();
+        IMyReplicable replicable = server.m_callback.GetReplicableByEntityId(entityId);
+        return replicable == null ? 0 : server.GetNetworkIdByObject(replicable).Value;
+    }
 
     private static MyReplicationServer Server() =>
         MyMultiplayer.Static?.ReplicationLayer as MyReplicationServer

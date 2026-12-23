@@ -16,10 +16,11 @@ namespace Shared.Patches;
 /// client never derives them from a member-list diff, so suppressing them is entirely a
 /// server-side job and needs no client plugin and no protocol change.
 ///
-/// The node already knows a traversal is under way before either vanilla event fires: the
-/// Gateway records the transfer at /capture on the source and /prepare-import on the target,
-/// both strictly before the detach and the replayed CLIENT_CONNECTED. So the marker is simply
-/// read back here.
+/// The node already knows a traversal is under way before either vanilla event fires: a body's
+/// follow, hop or send marks the client leaving on the source at its release and arriving on the
+/// target at its bind (CharacterUnits, SE-2940), both before the detach and the replayed
+/// CLIENT_CONNECTED. So the marker is simply read back here. SE-2946: the partition handover's
+/// marker went with the partitions.
 ///
 /// BOTH PATCHES FAIL SAFE. If the marker is absent the vanilla behaviour stands. Announcing a
 /// traversal is cosmetic; silently swallowing a real login or logout misrepresents who is in the
@@ -59,7 +60,8 @@ public static class TraversalAnnouncementPatch
             if (!msg.Join)
                 return;
             ulong client = msg.ClientId.Value;
-            if (!ClusterControlServer.IsArrivingByHandover(client))
+            // SE-2940: a body's follow, hop or send moves the session (CharacterUnits).
+            if (!CharacterUnits.IsArriving(client))
                 return;
             msg.Join = false;
             MyLog.Default?.WriteLineAndConsole(
@@ -106,7 +108,7 @@ public static class TraversalAnnouncementPatch
             if (
                 arg2 == MyChatMemberStateChangeEnum.Kicked
                 || arg2 == MyChatMemberStateChangeEnum.Banned
-                || !ClusterControlServer.IsLeavingByHandover(user)
+                || !CharacterUnits.IsLeaving(user)
             )
             {
                 RemotePlayerMirrorService.NoteMemberGone(user);
@@ -124,8 +126,8 @@ public static class TraversalAnnouncementPatch
         }
 
         /// <summary>
-        /// SE-1476: vanilla's disconnect broadcast also reached the clients riding a handover out of this node, which
-        /// the next node trusts to hold this member (they were exported holding it). Give it back to them.
+        /// SE-1476: vanilla's disconnect broadcast also reaches the clients exported holding this member, which the
+        /// next node trusts to hold it. Give it back to them.
         /// </summary>
         [HarmonyPostfix]
         private static void Postfix(System.Action __state) => __state?.Invoke();

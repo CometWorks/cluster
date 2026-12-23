@@ -33,8 +33,7 @@ import time
 from pathlib import Path
 
 from cluster import ClusterError, wait_until
-from scenarios_core import CLIENT_ID, _handover_url, _lines
-from scenarios_grid_delete import _capture, _newest_entities
+from scenarios_core import CLIENT_ID, _move_unit, _lines, _offline_grids, _partitions
 from scenarios_planet import _earthlike, _hash, _node, _query, _write, planet_template
 
 NODES = ["node-1", "node-2", "wa-1"]
@@ -52,8 +51,7 @@ def _hashes(bench, query: str) -> dict[str, str | None]:
 
 
 def _offline_members(bench) -> set[int]:
-    return {int(x) for row in bench.cluster.get("/registry/partitions/offline").get("Partitions", [])
-            for x in row.get("Members") or []}
+    return {grid for ids in _offline_grids(bench).values() for grid in ids}
 
 
 def _ore_site(bench):
@@ -209,7 +207,9 @@ def p2_vox_reset(bench) -> None:
 
     bench.record("config-reset", bench.cluster.handover_config({
         "offline.enabled": "false", "voxelReset.enabled": "true", "voxelReset.ageSeconds": "5",
-        "voxelReset.scanSeconds": "2", "voxelReset.gridMeters": "300", "voxelReset.playerMeters": "1000"}))
+        "voxelReset.scanSeconds": "2", "voxelReset.gridMeters": "300", "voxelReset.playerMeters": "1000",
+        # A unit's sphere grows by unit.looseMeters (1000 m) before gridMeters applies; these legs measure gridMeters.
+        "unit.looseMeters": "0"}))
     started = time.time()
     try:
         wait_until(
@@ -241,8 +241,12 @@ def p2_vox_reset(bench) -> None:
     bench.check("B and C keep the edit while a grid is online 100 m away",
                 all(set(held[k].values()) == {edited[k]} for k in held), json.dumps(held))
 
-    bench.record("config-offline", bench.cluster.handover_config({
-        "offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0"}))
+    bench.record(
+        "config-offline",
+        bench.cluster.handover_config(
+            {"offline.enabled": "true", "unit.idleSeconds": "5"}
+        ),
+    )
     try:
         wait_until(lambda: set(grids.values()) <= _offline_members(bench), 180, "both grids offline")
         offline = True
@@ -256,10 +260,20 @@ def p2_vox_reset(bench) -> None:
     bench.check("B and C keep the edit while their grids are in offline partitions",
                 all(set(held[k].values()) == {edited[k]} for k in held), json.dumps(held))
 
-    bench.record("config-near", bench.cluster.handover_config({
-        "offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0",
-        "voxelReset.enabled": "true", "voxelReset.ageSeconds": "5", "voxelReset.scanSeconds": "2",
-        "voxelReset.gridMeters": "50"}))
+    bench.record(
+        "config-near",
+        bench.cluster.handover_config(
+            {
+                "offline.enabled": "true",
+                "unit.idleSeconds": "5",
+                "voxelReset.enabled": "true",
+                "voxelReset.ageSeconds": "5",
+                "voxelReset.scanSeconds": "2",
+                "voxelReset.gridMeters": "50",
+                "unit.looseMeters": "0",
+            }
+        ),
+    )
     try:
         wait_until(lambda: all(set(_hashes(bench, queries[k]).values()) == {pristine[k]["node-1"]} for k in ("B", "C")),
                    90, "B and C reset")
@@ -271,18 +285,13 @@ def p2_vox_reset(bench) -> None:
     lines = _lines(bench, "wa-1", r"voxel_reset ")
     bench.record("wa-voxel-reset-lines", lines[-20:])
     bench.check("the WA logged each reset", len([x for x in lines if "storage=" in x]) >= 3, "\n".join(lines[-5:]))
-    # Load the saved partition beside B, then hand it to the other node.
     partition = next(
-        int(row["Partition"])
-        for row in bench.cluster.get("/registry/partitions/offline")["Partitions"]
-        if grids["B"] in row["Members"]
+        unit for unit, ids in _offline_grids(bench).items() if grids["B"] in ids
     )
-    bench.cluster.handover_config({"offline.minOnlineSeconds": "120"})
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
     bench.record(
         "wake",
-        bench.cluster.post(
-            f"/registry/partitions/offline/load?partition={partition}&node=node-1&reason=remote"
-        ),
+        bench.cluster.post(f"/registry/units/load?unit={partition}&node=node-1"),
     )
 
     def check_grid(node):
@@ -299,12 +308,9 @@ def p2_vox_reset(bench) -> None:
         )
 
     check_grid("node-1")
-    bench.cluster.post("/automatic/pause")
     bench.record(
         "handover",
-        bench.cluster.post(
-            _handover_url(bench, partition, clientless=True), timeout=120
-        ),
+        _move_unit(bench, partition, "node-2", timeout=120),
     )
     check_grid("node-2")
     bench.exercised(
@@ -312,146 +318,10 @@ def p2_vox_reset(bench) -> None:
     )
 
 
-def _registry_rows(bench) -> dict[int, dict]:
-    return {int(row["Partition"]): row for row in bench.cluster.get("/registry/partitions")}
-
-
 def _node_partitions(bench, node: str) -> dict[int, list[int]]:
-    """partition id -> member ids, as the node reports them."""
-    return {int(row["id"]): [int(m["id"]) for m in (row.get("members") or [])]
-            for row in _node(bench, node, "/partitions")["partitions"]}
-
-
-def p2_vox_reset_memberless(bench) -> None:
-    planet_template(bench)
-    bench.start_cluster(nodes=NODES)
-    # recovery.releaseDestroyed off: since SE-2039 a partition a plain close empties is released at once, and this lane
-    # needs the memberless row such a close used to leave (a recovery whose empty Final failed still leaves one).
-    bench.record("config-setup", bench.cluster.handover_config({"offline.enabled": "false", "voxelReset.enabled": "false",
-                                                                "recovery.releaseDestroyed": "false"}))
-    storage, center, size = _earthlike(bench)
-    corner = [c - size / 2 for c in center]
-    base = (size // 2 // CUBE) * CUBE + 30
-    spots = {"A": (base, base, base), "B": (base + 2 * SPACING, base, base)}
-    queries = {k: _query(storage, x, y, z, 4) for k, (x, y, z) in spots.items()}
-
-    # A WA-dispatched asteroid far from the planet: every role materializes the same one.
-    spawn = _node(bench, "wa-1", "/voxel-test-spawn-asteroid?x=2000000&y=2000000&z=2000000&radius=60&seed=7", "POST")
-    bench.record("asteroid", spawn)
-    asteroid = spawn.get("name")
-    _require(bench, "setup: the asteroid spawn dispatch succeeded", asteroid, json.dumps(spawn))
-    queries["rock"] = _query(asteroid, 40, 40, 40, 4)
-    _require(bench, "setup: the asteroid materialized identically on every role",
-             wait_until(lambda: (lambda h: None not in h.values() and len(set(h.values())) == 1)(_hashes(bench, queries["rock"])),
-                        120, "asteroid everywhere"), json.dumps(_hashes(bench, queries["rock"])))
-    pristine = {k: _hashes(bench, q) for k, q in queries.items()}
-    bench.record("pristine", pristine)
-    _require(bench, "setup: every node reads the same untouched voxels",
-             all(len(set(h.values())) == 1 and None not in h.values() for h in pristine.values()), json.dumps(pristine))
-    edited = {k: _write(bench, "node-1", q, 0, 1)["hash"] for k, q in queries.items()}
-    _require(bench, "setup: the edits reached node-2 and the WA",
-             wait_until(lambda: all(set(_hashes(bench, queries[k]).values()) == {edited[k]} for k in queries), 120,
-                        "edits converged"))
-
-    # Grid E, alone in its partition 100 m past the +x face of B's cube, with a catalogued save holding it.
-    x, y, z = spots["B"]
-    face = corner[0] + (x // CUBE + 1) * CUBE
-    spawned = _node(bench, "node-1", f"/trash-test-spawn?x={face + 100}&y={corner[1] + y}&z={corner[2] + z}"
-                    "&static=true&blocks=8", "POST")
-    bench.record("grid-e", spawned)
-    grid = int(spawned["grid"])
-    home = wait_until(lambda: next((p for p, members in _node_partitions(bench, "node-1").items() if grid in members), None),
-                      120, "E in a node-1 partition")
-    _capture(bench, home)
-    _require(bench, "setup: E's partition has a catalogued save holding it",
-             wait_until(lambda: (_newest_entities(bench, home) or 0) >= 1 or None, 90, "a save of E"))
-
-    def occupancy(predicate):
-        def ready():
-            state = bench.cluster.get("/registry/voxel-reset-occupancy")
-            return state if predicate(state) else None
-        return ready
-
-    bench.record("occupancy-before-close",
-                 wait_until(occupancy(lambda s: s.get("complete")), 120, "a complete occupancy with E reported"))
-
-    # The live state: E closed the way trash, MES or combat closes a grid. Its row and lease stay on node-1, which
-    # no longer lists the partition.
-    bench.record("close-e", _node(bench, "node-1", f"/test-close-entity?entity={grid}", "POST"))
-    try:
-        wait_until(lambda: home not in _node_partitions(bench, "node-1")
-                   and _registry_rows(bench).get(home, {}).get("Node") == "node-1", 60, "E's row memberless on node-1")
-        memberless = True
-    except ClusterError:
-        memberless = False
-    row = _registry_rows(bench).get(home)
-    bench.record("memberless-row", {"partition": home, "row": row})
-    _require(bench, "setup: E's partition keeps its node-1 row and lease while node-1 no longer reports it", memberless,
-             json.dumps(row))
-
-    bench.record("config-reset", bench.cluster.handover_config({
-        "offline.enabled": "false", "voxelReset.enabled": "true", "voxelReset.ageSeconds": "5",
-        "voxelReset.scanSeconds": "2", "voxelReset.gridMeters": "300", "voxelReset.playerMeters": "1000"}))
-    try:
-        bench.record("config-status", bench.cluster.handover_config({"voxelReset.statusSeconds": "5"}))
-    except ClusterError as error:  # a build before SE-1706 has no such knob
-        bench.record("config-status", str(error))
-    started = time.time()
-    try:
-        wait_until(lambda: all(set(_hashes(bench, queries[k]).values()) == {pristine[k]["node-1"]} for k in ("A", "rock")),
-                   120, "A and the asteroid reset")
-        reset = round(time.time() - started, 1)
-    except ClusterError:
-        reset = None
-    state = bench.cluster.get("/registry/voxel-reset-occupancy")
-    after = {k: _hashes(bench, q) for k, q in queries.items()}
-    bench.record("after-reset", {"seconds": reset, "hashes": after,
-                                 "occupancy": {k: v for k, v in state.items() if k != "spheres"}})
-    bench.check("the occupancy is complete although E's row is memberless", state.get("complete") is True,
-                json.dumps({k: v for k, v in state.items() if k != "spheres"}))
-    bench.check("E's memberless row is judged by the sphere E was last reported with", state.get("remembered", 0) >= 1,
-                json.dumps({k: v for k, v in state.items() if k != "spheres"}))
-    bench.check("A (nothing near) is back to the generated voxels on node-1, node-2 and the WA",
-                set(after["A"].values()) == {pristine["A"]["node-1"]}, json.dumps(after["A"]))
-    bench.check("the whole asteroid is back to the generated voxels on node-1, node-2 and the WA",
-                set(after["rock"].values()) == {pristine["rock"]["node-1"]}, json.dumps(after["rock"]))
-    published = {}
-
-    def listed():
-        published.update(bench.cluster.get("/registry/voxel-resets"))
-        return published.get(asteroid, 0) >= int(started) - 1
-
-    try:
-        wait_until(listed, 30, "the asteroid's reset published")
-    except ClusterError:
-        pass
-    bench.record("voxel-resets", published)
-    bench.check("GET /registry/voxel-resets lists the asteroid's reset time (unix seconds)",
-                published.get(asteroid, 0) >= int(started) - 1 and published.get(asteroid, 0) <= time.time() + 5,
-                json.dumps(published))
-    time.sleep(10)
-    held = _hashes(bench, queries["B"])
-    bench.check("B keeps the edit: E's save could bring it back 100 m away", set(held.values()) == {edited["B"]},
-                json.dumps(held))
-
-    bench.record("config-near", bench.cluster.handover_config({
-        "offline.enabled": "false", "voxelReset.enabled": "true", "voxelReset.ageSeconds": "5",
-        "voxelReset.scanSeconds": "2", "voxelReset.gridMeters": "50"}))
-    try:
-        wait_until(lambda: set(_hashes(bench, queries["B"]).values()) == {pristine["B"]["node-1"]}, 90, "B reset")
-        released = True
-    except ClusterError:
-        released = False
-    bench.check("with gridMeters 50, E's last sphere 100 m away no longer holds B: it resets everywhere", released,
-                json.dumps(_hashes(bench, queries["B"])))
-    lines = _lines(bench, "wa-1", r"voxel_reset ")
-    bench.record("wa-voxel-reset-lines", lines[-30:])
-    bench.check("the WA logged the resets of A, the asteroid and B",
-                any(asteroid in x and "storage=" in x for x in lines) and len([x for x in lines if "storage=" in x]) >= 3,
-                "\n".join(lines[-5:]))
-    bench.check("the WA logged periodic voxel_reset status lines", len([x for x in lines if "voxel_reset status" in x]) >= 2,
-                "\n".join(lines[-5:]))
-    bench.exercised(storage=storage, asteroid=asteroid, memberless_partition=home, reset_seconds=reset)
+    return {
+        row["id"]: [m["id"] for m in row["members"]] for row in _partitions(bench, node)
+    }
 
 
 def p2_vox_reset_loose(bench) -> None:
@@ -492,9 +362,16 @@ def p2_vox_reset_loose(bench) -> None:
     ids = {name: wait_until(lambda n=name: floating(n) or None, 60, f"ore {name}") for name in spots}
     bench.record("ore", ids)
     every = {i for v in ids.values() for i in v}
-    _require(bench, "setup: node-1 holds every piece of ore in a partition",
-             wait_until(lambda: every <= {m for members in _node_partitions(bench, "node-1").values() for m in members} or None,
-                        120, "ore in partitions"), json.dumps(ids))
+    found = _node(
+        bench, "node-1", "/lifecycle-test-state?ids=" + ",".join(map(str, every))
+    )
+    _require(
+        bench,
+        "setup: node-1 still holds all three ore samples",
+        len(every) == 3
+        and every == {row["id"] for row in found["entities"] if row["exists"]},
+        json.dumps(found["entities"]),
+    )
 
     bench.record("config-reset", bench.cluster.handover_config({
         "offline.enabled": "false", "voxelReset.enabled": "true", "voxelReset.ageSeconds": "5",
@@ -531,7 +408,5 @@ def p2_vox_reset_loose(bench) -> None:
 
 SCENARIOS_VOXEL_RESET = {
     "P2-VOX-RESET": (p2_vox_reset, "Voxel reset: ore, connected client, offline reload and handover", "3"),
-    "P2-VOX-RESET-MEMBERLESS": (p2_vox_reset_memberless,
-                                "SE-1706 voxel reset past a memberless partition row, planet cube and asteroid", "3"),
     "P2-VOX-RESET-LOOSE": (p2_vox_reset_loose, "SE-2728 voxel reset past loose ore, which it removes", "3"),
 }

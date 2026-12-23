@@ -20,21 +20,21 @@ namespace ClusterPlugin;
 /// <summary>
 /// #1354: the cluster-wide NPC census, node side.
 ///
-/// Every node reports the NPC grids of each partition with its partition report (<see cref="RowsJson"/>) and with an
-/// offline offer (<see cref="Rows"/>); the registry merges the last complete report pass with the rows of the offline
-/// partitions (ClusterRegistry/NpcCensus.cs) and every node polls the result every <see cref="PollMilliseconds"/> into
-/// a local snapshot. NPC grid = a top-level grid (the root of its mechanical hierarchy) whose big owners are non-empty
+/// Nodes reported the NPC grids of each partition with its partition report and with an offline offer
+/// (<see cref="Rows"/>); the registry merges them (ClusterRegistry/NpcCensus.cs) and every node polls the result every
+/// <see cref="PollMilliseconds"/> into a local snapshot. SE-2946: the partitions are gone and units report no rows
+/// yet, so the census is empty until they do. NPC grid = a top-level grid (the root of its mechanical hierarchy) whose big owners are non-empty
 /// and all NPC identities. #1379: the census also holds the top-level grids with no big owner (kind "unowned"), so the
 /// cleanup rule's unvisited count survives a handover and an offline cycle too; mod-mes's Count never counts them.
 ///
 /// The snapshot is published for the mod-mes MES plugin (#1321) in-process, with no assembly reference either way,
 /// as BCL delegates in AppDomain data slots (interface v1, #1354):
 ///   * <see cref="CountSlot"/>: <c>Func&lt;double,double,double,double,int&gt;</c> Count(x, y, z, radius) = the NPC
-///     grids, online on any node or in an offline partition, whose position lies within radius metres of (x,y,z);
+///     grids, online on any node or offline, whose position lies within radius metres of (x,y,z);
 ///     -1 while unknown (no snapshot yet, or one older than <see cref="MaxAgeSeconds"/>): mod-mes then refuses the spawn;
 ///   * <see cref="AgeSlot"/>: <c>Func&lt;double&gt;</c> the snapshot age in seconds, -1 without one;
 ///   * <see cref="OnlineCountSlot"/> (DF-712): the same signature and -1 rule as Count, but only the NPC grids online on a
-///     node. Offline partitions' NPC grids are never cleaned (no node runs MES on them), so a cluster-wide cap that counts
+///     node. Offline NPC grids are never cleaned (no node runs MES on them), so a cluster-wide cap that counts
 ///     them fills up as the players move on and stops every spawn; the Octahedron plugin's cap uses this count.
 /// Both run on the game thread inside an MES spawn decision: a read of the immutable snapshot, no I/O.
 /// </summary>
@@ -61,7 +61,7 @@ public static class NpcCensusService
     /// <summary>One census answer. Never mutated after construction, so the game thread reads it without a lock.</summary>
     internal sealed class Snapshot
     {
-        /// <summary>The NPC grids' positions (the kinds keep and npc), for Count, and whether each is in an offline partition.</summary>
+        /// <summary>The NPC grids' positions (the kinds keep and npc), for Count, and whether each is offline.</summary>
         public double[] X,
             Y,
             Z;
@@ -362,7 +362,7 @@ public static class NpcCensusService
     private static double m_keepAt = double.NaN;
 
     /// <summary>npc.sweepKeepFactions and, with cleanup.keepTradeStations, the faction trade stations' grid ids; rebuilt
-    /// at most once a second (a report pass asks once per partition). Game thread.</summary>
+    /// at most once a second (a report pass asks once per unit). Game thread.</summary>
     private static (HashSet<string> Tags, HashSet<long> Stations) Keep()
     {
         double now = ClusterRuntime.LocalMilliseconds;
@@ -392,12 +392,14 @@ public static class NpcCensusService
     /// in a protected faction (custom, has human members, or explicitly kept). Npc: other NPC-owned grids, MES spawned
     /// or not. Unowned: no big owner at all (container drops, debris, cut-off pieces).
     /// </summary>
-    internal static GridKind KindOf(MyCubeGrid grid)
+    internal static GridKind KindOf(MyCubeGrid grid) => KindOf(grid.EntityId, grid.BigOwners);
+
+    /// <summary>The kind of a grid with these big owners (a saved grid's, see <see cref="SavedRows"/>).</summary>
+    internal static GridKind KindOf(long entityId, List<long> owners)
     {
         (HashSet<string> tags, HashSet<long> stations) = Keep();
-        if (stations.Contains(grid.EntityId))
+        if (stations.Contains(entityId))
             return GridKind.Keep;
-        List<long> owners = grid.BigOwners;
         if (owners == null || owners.Count == 0)
             return GridKind.Unowned;
         foreach (long owner in owners)
@@ -438,53 +440,10 @@ public static class NpcCensusService
     public static bool IsNpcGrid(MyCubeGrid grid) =>
         TopLevelKind(grid) is GridKind.Keep or GridKind.Npc;
 
-    /// <summary>The census grids (every kind but Player) among a partition's members as report JSON rows (PartitionReport's
-    /// "npc"). Game thread.</summary>
-    internal static string RowsJson(IEnumerable<long> members)
-    {
-        StringBuilder rows = null;
-        foreach (long member in members)
-        {
-            if (
-                !MyEntities.TryGetEntityById(member, out MyEntity entity)
-                || entity is not MyCubeGrid grid
-            )
-                continue;
-            GridKind kind = TopLevelKind(grid);
-            if (kind == GridKind.Player)
-                continue;
-            Vector3D position = grid.PositionComp.WorldAABB.Center;
-            (rows ??= new StringBuilder())
-                .Append(rows.Length == 0 ? "" : ",")
-                .AppendFormat(
-                    CultureInfo.InvariantCulture,
-                    "{{\"id\":{0},\"x\":{1:F0},\"y\":{2:F0},\"z\":{3:F0},\"u\":{4:F0},\"k\":\"{5}\"",
-                    grid.EntityId,
-                    position.X,
-                    position.Y,
-                    position.Z,
-                    UnvisitedNpcSweeper.UnvisitedSeconds(grid.EntityId),
-                    Name(kind)
-                );
-            if (UnvisitedNpcSweeper.CloseSeconds(grid.EntityId) is double close)
-                rows.Append(",\"c\":")
-                    .Append(Math.Round(close).ToString(CultureInfo.InvariantCulture));
-            if (IsDrop(grid, kind, out long expires))
-                rows.Append(",\"d\":true")
-                    .Append(
-                        expires > 0
-                            ? ",\"e\":" + expires.ToString(CultureInfo.InvariantCulture)
-                            : ""
-                    );
-            rows.Append('}');
-        }
-        return rows?.ToString() ?? string.Empty;
-    }
-
     /// <summary>
     /// #1443: an unopened container drop - vanilla spawns drops ownerless and NPC-flagged and takes the component away when a
     /// player opens the container - and the unix second its vanilla removal is due: this node's, else the census's (a drop
-    /// just loaded from an offline partition, before the removal sweep gives it that deadline), 0 = none. Game thread.
+    /// just loaded from an offline save, before the removal sweep gives it that deadline), 0 = none. Game thread.
     /// </summary>
     internal static bool IsDrop(MyCubeGrid grid, GridKind kind, out long expires)
     {
@@ -501,7 +460,8 @@ public static class NpcCensusService
         return true;
     }
 
-    /// <summary>The census grids among the members of an offline offer (OfflineRequest.Npc). Game thread.</summary>
+    /// <summary>The census grids among <paramref name="members"/> as census rows. SE-2946: the offline partitions' offer
+    /// was the caller; kept for units to report theirs. Game thread.</summary>
     internal static object[] Rows(IEnumerable<MyEntity> members)
     {
         var rows = new List<object>();

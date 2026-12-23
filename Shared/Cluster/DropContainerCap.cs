@@ -11,10 +11,10 @@ namespace ClusterPlugin;
 /// that dispatches drops (<see cref="DropContainerDirectorService"/>), so the cap holds there and no node can race past it.
 /// <para>
 /// Active = an unopened drop container still in the world: a census row with the drop flag (<see cref="NpcCensusService"/>),
-/// online on any node or in an offline partition, until its vanilla removal deadline (an offline row keeps the one it had at
-/// the freeze, and the drop leaves the world at it when its partition loads, DropContainerRemovalService). Opening a drop
+/// online on any node or in an offline unit, until its vanilla removal deadline (an offline row keeps the one it had at
+/// the freeze, and the drop leaves the world at it when its unit loads, DropContainerRemovalService). Opening a drop
 /// takes its component away, so a collected drop stops counting. Two lags are covered, both towards counting more: a drop
-/// the census no longer lists counts for <see cref="SeenHoldMilliseconds"/> more (a partition between two nodes' reports), and
+/// the census no longer lists counts for <see cref="SeenHoldMilliseconds"/> more (a unit between two nodes' reports), and
 /// a drop the WA dispatched counts as pending until a census pass <see cref="PendingSlackMilliseconds"/> after the dispatch
 /// (the prefab spawn finishes after vanilla's answer) or until the census first lists a new drop (<see cref="Merge"/>). With no census, or one older than 60 s, the count is unknown and every
 /// due drop is skipped.
@@ -262,10 +262,10 @@ internal static class DropContainerCap
         )]
         public int Active { get; set; }
 
-        [Gauge("Active drops in online partitions", OverTime = TimeAggregation.Max)]
+        [Gauge("Active drops in online units", OverTime = TimeAggregation.Max)]
         public int Online { get; set; }
 
-        [Gauge("Active drops in offline partitions", OverTime = TimeAggregation.Max)]
+        [Gauge("Active drops in offline units", OverTime = TimeAggregation.Max)]
         public int Offline { get; set; }
 
         [Gauge("Spawned drops the census does not list yet", OverTime = TimeAggregation.Max)]

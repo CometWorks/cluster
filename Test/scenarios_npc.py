@@ -33,9 +33,9 @@ One regular node + WA, no client. Probes far out, each alone in its partition (t
   standing 100 m from it) goes after 120 s and BOT_DROP (ownerless, dynamic, a bot 50 m from it) after 60 s, while
   HUMAN_NPC (SPRT's founder, a player of another Steam ID 100 m from it) stays; before SE-2481 the bots kept both
   BOT_ probes. The people are the test plugin's /bot-ship-test-person (a Steam ID at a position, no client). SE-2487,
-  installations (static NPC grids within npc.installationVisitRadius=300 of each other), npc.installationMinutes=1: INST_A
+  installations (static NPC grids within npc.installationVisitRadius=300 of each other), npc.installationMinutes=2: INST_A
   and INST_A2 (SPRT's founder, static, 200 m apart, a human 1500 m from INST_A: inside the sync distance) both go after
-  60 s by the installation rule, while INST_NEAR (a human 100 m from it) and INST_LINKED (250 m from INST_NEAR, 350 m
+  120 s by the installation rule, while INST_NEAR (a human 100 m from it) and INST_LINKED (250 m from INST_NEAR, 350 m
   from the human: unvisited on its own, but one installation with INST_NEAR) stay, and so does DYN_FAR (dynamic, a
   human 1500 m away: no installation). The census carries the installation count ("c") of the static NPC grids only.
   Before SE-2487 the human within the sync distance kept INST_A and INST_A2. After 15 s: DEBRIS (ownerless, built by the player identity, inside the gap band). Never
@@ -53,11 +53,8 @@ One regular node + WA, no client. Probes far out, each alone in its partition (t
   grid with a charged one go after 30 s with nobody within the sync distance; wreckage 1500 m from a viewed camera (a
   player position) stays. Aggressive (sim ratio 0.5): that wreckage goes too, "near a player"; never removed in either:
   a player grid with a charged battery (functional and powered, far and near), 60 blocks, 3 batteries (not cheap), a
-  static grid, a kept faction's grid, armor 20 m from the camera (cleanup.wreckTouchMeters). Before offline
-  (wreckSeconds 0, wreckBeforeOffline): a wreck beside a powered player grid is removed by the offline sweep's hook and
-  the partition goes offline holding only the player grid; a wreck alone is removed and its emptied partition released;
-  no offline row holds a wreck probe. Before the drain: a graceful cluster stop removes a wreck from the partition it
-  drains into an offline Final; after a warm restart no offline save holds a wreck probe and every kept grid is in one.
+  static grid, a kept faction's grid, armor 20 m from the camera (cleanup.wreckTouchMeters). The unit save and a graceful restart must preserve
+  protected grids and never bring back wrecks removed by the timed sweep.
 
 #1381, a meteor's vanilla lifetime (~111 s at rest) across loads (MeteorLifetime). Handovers are the path that
 matters: a meteor's body never sleeps, so its partition never goes offline while the meteor lives.
@@ -82,6 +79,7 @@ Octahedron template. A probe mod (a made-up Workshop id, staged into every proce
      the founder-owned grid is not.
   3. A fresh cluster with node-1 up first: its load waits for the WA's first global save, then takes the same set.
 """
+
 from __future__ import annotations
 
 import json
@@ -94,7 +92,7 @@ import bench as benchmod
 
 from cluster import ClusterError, wait_until
 from scenarios import _all_partitions
-from scenarios_core import _lines, _partitions
+from scenarios_core import _lines, _partitions, _offline_grids
 
 NODE = "node-1"
 STARTED = [NODE, "wa-1"]
@@ -146,7 +144,16 @@ def p2_npc_census(bench) -> None:
     bench.check("node self-test npc-census (census parse, Count and its 60 s limit, removal limits, knobs, slots)",
                 selftest.get("ok") is True and selftest.get("ran") == ["npc-census"], json.dumps(selftest)[:300])
     # No removals and no offline transitions while the fixture is built.
-    bench.record("config-setup", bench.cluster.handover_config({"npc.sweepSeconds": "0", "offline.enabled": "false"}))
+    bench.record(
+        "config-setup",
+        bench.cluster.handover_config(
+            {
+                "npc.sweepSeconds": "0",
+                "offline.enabled": "false",
+                "unit.idleSeconds": "3600",
+            }
+        ),
+    )
 
     # 1. Offline: A is counted while offline and keeps its unvisited count across the offline/online cycle.
     a = _spawn(bench, FAR, npc=True)
@@ -157,12 +164,21 @@ def p2_npc_census(bench) -> None:
     online = wait_until(lambda: (lambda r: r if r.get(grid_a, {}).get("u", 0) >= 10 else None)(_grid_rows(bench)), 90,
                         "A in the registry census with >= 10 s unvisited")
     bench.check("A is in the census online, the non-NPC world is not", _census(bench)["online"] == 1, json.dumps(online)[:300])
-    bench.record("config-offline", bench.cluster.handover_config({
-        "offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0"}))
+    bench.record(
+        "config-offline",
+        bench.cluster.handover_config(
+            {"offline.enabled": "true", "unit.idleSeconds": "5"}
+        ),
+    )
     offline = wait_until(lambda: (lambda c: c if c["offline"] == 1 and c["online"] == 0 else None)(_census(bench)), 120,
                          "A counted as offline")
     bench.record("census-offline", offline)
-    bench.record("config-offline-off", bench.cluster.handover_config({"offline.enabled": "false"}))
+    bench.record(
+        "config-offline-off",
+        bench.cluster.handover_config(
+            {"offline.enabled": "false", "unit.idleSeconds": "3600"}
+        ),
+    )
     row_a = next((row for row in offline["grids"] if row["id"] == grid_a), {})
     u_offline = row_a.get("u", 0)
     bench.check("the census keeps the offline partition's NPC grid with its position, unvisited count and offline flag",
@@ -173,7 +189,7 @@ def p2_npc_census(bench) -> None:
                 counted.get("published") and counted["count"] == 1 and 0 <= counted["ageSeconds"] <= 15, json.dumps(counted))
     empty = _count(bench, FAR + 200_000)
     bench.check("Count is 0 where there is no NPC grid", empty.get("count") == 0, json.dumps(empty))
-    asked = bench.cluster.post(f"/registry/partitions/offline/load?partition={home_a}&node={NODE}&reason=tm-1354")
+    asked = bench.cluster.post(f"/registry/units/load?unit={home_a}&node={NODE}")
     bench.record("load-a", asked)
     back = wait_until(lambda: (lambda c: c if c["online"] == 1 and c["offline"] == 0 else None)(_census(bench)), 180,
                       "A back online in the census")
@@ -219,8 +235,14 @@ def p2_npc_census(bench) -> None:
         dropped = False
     bench.check("the census drops the removed grids", dropped)
     try:
-        wait_until(lambda: not ({homes["B"], homes["C"]} & {int(r["Partition"]) for r in bench.cluster.get("/registry/partitions")}),
-                   120, "B's and C's emptied partitions reaped")
+        wait_until(
+            lambda: not (
+                {homes["B"], homes["C"]}
+                & {r["Unit"] for r in bench.cluster.get("/registry/units")}
+            ),
+            120,
+            "B's and C's emptied partitions reaped",
+        )
         reaped = True
     except ClusterError:
         reaped = False
@@ -236,34 +258,85 @@ CLEANUP_X = 1_200_000.0
 CLEANUP_SPACING = 40_000.0
 # name: (class, removal limit in s or None = never, spawn query)
 CLEANUP_PROBES = {
-    "KEEP": ("keep faction (OCT stand-in), static", None, "static=true&npc=true&owner={FCTM}"),
+    "KEEP": (
+        "keep faction (OCT stand-in), static",
+        None,
+        "static=true&npc=true&owner={FCTM}",
+    ),
     "PLAYER": ("player-owned", None, "npc=true&owner={player}"),
-    "LANE": ("ownerless, static, a block of unownedStaticKeepBlocks (trade lane computer)", None,
-             "static=true&builtBy=0&batteries=1&charge=0"),
+    "LANE": (
+        "ownerless, static, a block of unownedStaticKeepBlocks (trade lane computer)",
+        None,
+        "static=true&builtBy=0&batteries=1&charge=0",
+    ),
     # SE-2480: ownerless static scrap goes, a player's armor-only wall stays.
-    "SCRAP": ("ownerless, static, built by nobody (scrap)", 60, "static=true&builtBy=0"),
-    "SCRAP_NPC": ("ownerless, static, built by an NPC (scrap of an NPC grid)", 60, "static=true&builtBy={SPRT}"),
-    "WALL": ("ownerless, static, built by the player (armor-only wall)", None, "static=true&builtBy={player}"),
+    "SCRAP": (
+        "ownerless, static, built by nobody (scrap)",
+        60,
+        "static=true&builtBy=0",
+    ),
+    "SCRAP_NPC": (
+        "ownerless, static, built by an NPC (scrap of an NPC grid)",
+        60,
+        "static=true&builtBy={SPRT}",
+    ),
+    "WALL": (
+        "ownerless, static, built by the player (armor-only wall)",
+        None,
+        "static=true&builtBy={player}",
+    ),
     # SE-2487: installations (static NPC grids within 300 m of each other) with a human inside the sync distance.
-    "INST_A": ("static NPC installation, a human 1500 m away", 60, "static=true&npc=true&owner={SPRT}"),
-    "INST_A2": ("INST_A's second grid, 200 m from it", 60, "static=true&npc=true&owner={SPRT}"),
-    "INST_NEAR": ("static NPC installation, a human 100 m away", None, "static=true&npc=true&owner={SPRT}"),
-    "INST_LINKED": ("INST_NEAR's second grid, 250 m from it, 350 m from the human", None, "static=true&npc=true&owner={SPRT}"),
+    "INST_A": (
+        "static NPC installation, a human 1500 m away",
+        120,
+        "static=true&npc=true&owner={SPRT}",
+    ),
+    "INST_A2": (
+        "INST_A's second grid, 200 m from it",
+        120,
+        "static=true&npc=true&owner={SPRT}",
+    ),
+    "INST_NEAR": (
+        "static NPC installation, a human 100 m away",
+        None,
+        "static=true&npc=true&owner={SPRT}",
+    ),
+    "INST_LINKED": (
+        "INST_NEAR's second grid, 250 m from it, 350 m from the human",
+        None,
+        "static=true&npc=true&owner={SPRT}",
+    ),
     "DYN_FAR": ("dynamic NPC grid, a human 1500 m away", None, "npc=true&owner={SPRT}"),
     "MES": ("MES-spawned (storage key)", 120, "npc=true&owner={SPRT}&mesKey=true"),
     "NOKEY": ("MES faction, no key (split-off piece)", 120, "npc=true&owner={SPRT}"),
     "FOREIGN": ("non-default NPC faction", None, "npc=true&owner={GCMU}"),
     "DROP": ("ownerless, dynamic (container drop)", 60, "builtBy=0"),
     # SE-2481: someone stands beside these (CLEANUP_PEOPLE); only a human is a visit.
-    "BOT_NPC": ("MES faction, a bot 100 m from it", 120, "npc=true&owner={SPRT}&mesKey=true"),
-    "HUMAN_NPC": ("MES faction, a human 100 m from it", None, "npc=true&owner={SPRT}&mesKey=true"),
+    "BOT_NPC": (
+        "MES faction, a bot 100 m from it",
+        120,
+        "npc=true&owner={SPRT}&mesKey=true",
+    ),
+    "HUMAN_NPC": (
+        "MES faction, a human 100 m from it",
+        None,
+        "npc=true&owner={SPRT}&mesKey=true",
+    ),
     "BOT_DROP": ("ownerless, dynamic, a bot 50 m from it", 60, "builtBy=0"),
     "DEBRIS": ("ownerless, built by the player, in a gap band", 15, "builtBy={player}"),
     # SE-2152: the two grids of one global encounter, in the gap band: a Factorum station and its Prototech Module.
-    "GE_STATION": ("global encounter, NPC-owned", None, "npc=true&owner={SPRT}&encounter=-1"),
+    "GE_STATION": (
+        "global encounter, NPC-owned",
+        None,
+        "npc=true&owner={SPRT}&encounter=-1",
+    ),
     # Built by the NPC owner, unowned (armor): vanilla spawns encounters with SetAuthorship, and a grid flagged NPC-spawned
     # with no NPC-built block loses the flag at load, which drops it from the NPC claim system and strips its encounter.
-    "GE_MODULE": ("global encounter, ownerless, dynamic", None, "builtBy={SPRT}&encounter={encounter}"),
+    "GE_MODULE": (
+        "global encounter, ownerless, dynamic",
+        None,
+        "builtBy={SPRT}&encounter={encounter}",
+    ),
 }
 CLEANUP_BOTS = "76561190000000001-76561190000000099"
 # SE-2481: probe -> (Steam ID of the person beside it, metres from it along y).
@@ -283,7 +356,16 @@ def p2_grid_cleanup(bench) -> None:
     bench.start_cluster(nodes=STARTED)
     selftest = bench.cluster.node(NODE, "/self-test?section=npc-census")
     bench.check("node self-test npc-census (kinds, removal rules, cleanup.* knobs)", selftest.get("ok") is True, json.dumps(selftest)[:300])
-    bench.record("config-setup", bench.cluster.handover_config({"npc.sweepSeconds": "0", "offline.enabled": "false"}))
+    bench.record(
+        "config-setup",
+        bench.cluster.handover_config(
+            {
+                "npc.sweepSeconds": "0",
+                "offline.enabled": "false",
+                "unit.idleSeconds": "3600",
+            }
+        ),
+    )
     owners = {tag: bench.cluster.node(NODE, f"/faction-test-status?tag={tag}").get("founderId") for tag in ("SPRT", "GCMU", "FCTM")}
     owners["player"] = bench.cluster.node(NODE, "/identity-test-create?name=cluster-1379-player", "POST").get("identityId")
     bench.record("owners", owners)
@@ -295,11 +377,23 @@ def p2_grid_cleanup(bench) -> None:
     gap_min_x = xs["DEBRIS"] - CLEANUP_SPACING / 2
     bench.record("gap", bench.cluster.node(NODE, f"/npc-test-gap?minX={gap_min_x}", "POST"))
     # The rules are live before the first spawn, so each grid's unvisited count starts at its spawn.
-    bench.record("config-sweep", bench.cluster.handover_config({
-        "npc.sweepSeconds": "5", "npc.unvisitedMinutes": "2", "npc.gapRemovalFactor": "4", "npc.sweepKeepFactions": "OCT,FCTM",
-        "cleanup.unownedMinutes": "1", "cleanup.botSteamIds": CLEANUP_BOTS, "cleanup.unownedStatic": "true",
-        "cleanup.unownedStaticKeepBlocks": "LargeBlockBatteryBlock", "npc.installationMinutes": "1",
-        "npc.installationVisitRadius": "300"}))
+    bench.record(
+        "config-sweep",
+        bench.cluster.handover_config(
+            {
+                "npc.sweepSeconds": "5",
+                "npc.unvisitedMinutes": "2",
+                "npc.gapRemovalFactor": "4",
+                "npc.sweepKeepFactions": "OCT,FCTM",
+                "cleanup.unownedMinutes": "1",
+                "cleanup.botSteamIds": CLEANUP_BOTS,
+                "cleanup.unownedStatic": "true",
+                "cleanup.unownedStaticKeepBlocks": "LargeBlockBatteryBlock",
+                "npc.installationMinutes": "2",
+                "npc.installationVisitRadius": "300",
+            }
+        ),
+    )
     # The gateway's fan-out can reach the node tens of seconds later; a count that starts before the sweep runs makes
     # every gap removal late.
     wait_until(lambda: bench.cluster.node(NODE, "/config")["values"].get("npc.sweepSeconds") == "5" or None, 120,
@@ -341,8 +435,17 @@ def p2_grid_cleanup(bench) -> None:
     bench.check("the census carries each grid with its kind, the player's grid not at all",
                 all(kinds[n] == k for n, k in CLEANUP_KINDS.items() if n != "DEBRIS") and grids["PLAYER"] not in seen, json.dumps(kinds))
     try:
-        close = wait_until(lambda: (lambda r: r if all("c" in r.get(grids[n], {}) for n in ("INST_A", "INST_NEAR")) else None)(
-            _grid_rows(bench)), 60, "the installation counts in the census")
+        close = wait_until(
+            lambda: (
+                lambda r: (
+                    r
+                    if all("c" in r.get(grids[n], {}) for n in ("INST_A", "INST_NEAR"))
+                    else None
+                )
+            )(_grid_rows(bench)),
+            100,
+            "the installation counts in the census",
+        )
     except ClusterError:
         close = _grid_rows(bench)
     carried = {name: close.get(grids[name], {}).get("c") for name in ("INST_A", "INST_A2", "INST_NEAR", "INST_LINKED", "DYN_FAR", "MES")}
@@ -442,29 +545,37 @@ def _wreck_removals(bench) -> dict[int, dict]:
     """grid id -> its first removal line: cause, regime, clear seconds."""
     removed = {}
     for line in _lines(bench, NODE, r"wreck cleanup removed grid "):
-        m = re.search(r"removed grid (-?\d+) .* in partition (\d+): (.+?), regime (\w+), clear (\d+)s", line)
+        m = re.search(
+            r"removed grid (-?\d+) .* in unit (\d+): (.+?), regime (\w+), clear (\d+)s",
+            line,
+        )
         if m and int(m.group(1)) not in removed:
-            removed[int(m.group(1))] = {"partition": int(m.group(2)), "cause": m.group(3), "regime": m.group(4), "clear": int(m.group(5))}
+            removed[int(m.group(1))] = {
+                "unit": int(m.group(2)),
+                "cause": m.group(3),
+                "regime": m.group(4),
+                "clear": int(m.group(5)),
+            }
     return removed
-
-
-def _offline_members(bench) -> dict[int, list[int]]:
-    return {int(row["Partition"]): [int(x) for x in row.get("Members") or []]
-            for row in bench.cluster.get("/registry/partitions/offline").get("Partitions", [])}
 
 
 def p2_wreck_cleanup(bench) -> None:
     bench.start_cluster(nodes=STARTED)
-    # Nothing is spawned before node-1 has loaded and claimed the world's saves: a camera spawned inside that window
-    # was gone a moment later (20261021-230710Z).
-    loaded = _poll(lambda: (lambda n: n if n and len(_lines(bench, NODE, r"startup partition claimed: ")) >= n else None)(
-        len(_lines(bench, NODE, r"assigned save loaded: "))), 120)
-    _require(bench, "setup: node-1 claimed every save it loaded at startup", loaded)
+    bench.cluster.wait_ready(nodes=STARTED, serving=True)
     selftest = bench.cluster.node(NODE, "/self-test?section=wreck-cleanup")
     bench.check("node self-test wreck-cleanup (regime hysteresis, wreck shape, due rule, cleanup.wreck* knobs)",
                 selftest.get("ok") is True, json.dumps(selftest)[:300])
     # The #1379 sweep and offlining off while the fixture is built; the node's sim ratio pinned at 1.0 (normal regime).
-    bench.record("config-setup", bench.cluster.handover_config({"npc.sweepSeconds": "0", "offline.enabled": "false"}))
+    bench.record(
+        "config-setup",
+        bench.cluster.handover_config(
+            {
+                "npc.sweepSeconds": "0",
+                "offline.enabled": "false",
+                "unit.idleSeconds": "3600",
+            }
+        ),
+    )
     bench.cluster.node(NODE, "/save-test?simRatio=1.0", "POST")
     owners = {tag: bench.cluster.node(NODE, f"/faction-test-status?tag={tag}").get("founderId") for tag in ("SPRT", "FCTM")}
     owners["player"] = bench.cluster.node(NODE, "/identity-test-create?name=cluster-1390-player", "POST").get("identityId")
@@ -549,9 +660,13 @@ def p2_wreck_cleanup(bench) -> None:
     left = _poll_line(bench, r"wreck cleanup regime normal", 90)
     bench.check("the regime returns to normal within 90 s of sim speed 1.0", left is not None, left or "")
 
-    # C: before offline. No periodic removal any more (wreckSeconds 0), so only the hook can take these: D (a wreck
-    # beside a protected grid) and E (a wreck alone: its partition is emptied and released, never offlined).
-    bench.record("config-offline-hook", bench.cluster.handover_config({"cleanup.wreckSeconds": "0", "cleanup.wreckBeforeOffline": "true"}))
+    # The timed sweep replaces the old partition hooks. Exercise its effect on saves and a warm restart.
+    bench.record(
+        "config-offline",
+        bench.cluster.handover_config(
+            {"cleanup.wreckSeconds": "5", "offline.observeSeconds": "5"}
+        ),
+    )
     offline_probes = {
         "D_WRECK": bench.cluster.node(NODE, f"/trash-test-spawn?x={WRECK_X}&y=-200000&z=0&blocks=8&builtBy=0", "POST"),
         "D_POWERED": bench.cluster.node(NODE, f"/trash-test-spawn?x={WRECK_X + 60}&y=-200000&z=0&blocks=8&npc=true&owner={owners['player']}&charge=1", "POST"),
@@ -559,63 +674,99 @@ def p2_wreck_cleanup(bench) -> None:
     }
     bench.record("offline-probes", offline_probes)
     grids.update({name: int(probe["grid"]) for name, probe in offline_probes.items()})
-    home_d = _home(bench, grids["D_WRECK"])
-    _require(bench, "setup: D_WRECK and D_POWERED share a partition", _members(bench).get(grids["D_POWERED"]) == home_d,
-             json.dumps({"D_WRECK": home_d, "D_POWERED": _members(bench).get(grids["D_POWERED"])}))
-    home_e = _home(bench, grids["E_WRECK"])
-    bench.record("config-offline", bench.cluster.handover_config({
-        "offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0"}))
-    table = wait_until(lambda: (lambda t: t if home_d in t else None)(_offline_members(bench)), 180, "D's partition offline")
-    released = _poll_line(bench, rf"partition {home_e} generation \d+ is empty after", 60)
-    time.sleep(10)
-    table = _offline_members(bench)
+    home_d = _home(bench, grids["D_POWERED"])
+    removed = {"D_WRECK", "E_WRECK"}
+    _require(
+        bench,
+        "the timed sweep removed both wrecks before parking",
+        _poll(lambda: removed.isdisjoint(present()), 120),
+    )
     removed_c = _wreck_removals(bench)
-    bench.record("phase-c", {"offline": {str(k): v for k, v in table.items()}, "removed": {n: removed_c.get(g) for n, g in grids.items()}})
-    rd, re_ = removed_c.get(grids["D_WRECK"]), removed_c.get(grids["E_WRECK"])
-    bench.check("before offline: D_WRECK is removed by the hook (no periodic rule is on)",
-                rd is not None and rd["cause"] == "before offline" and rd["partition"] == home_d, json.dumps(rd))
-    bench.check("before offline: D's partition goes offline holding D_POWERED and not D_WRECK",
-                grids["D_POWERED"] in table.get(home_d, []) and grids["D_WRECK"] not in table.get(home_d, []), json.dumps(table.get(home_d)))
-    bench.check("before offline: E_WRECK, alone, is removed and its emptied partition released instead of offlined",
-                re_ is not None and re_["cause"] == "before offline" and released is not None and home_e not in table,
-                json.dumps({"removed": re_, "released": released, "offline": home_e in table}))
-    wreck_ids = {grids[n] for n in grids if n.startswith("W_") or n.endswith("_WRECK")}
+    for name in removed:
+        event = removed_c.get(grids[name])
+        bench.check(
+            f"{name} was swept away from players",
+            event and event["cause"] == "away from players",
+            json.dumps(event),
+        )
+    bench.cluster.post(f"/registry/units/unload?unit={home_d}")
+    table = wait_until(
+        lambda: (t := _offline_grids(bench))
+        and grids["D_POWERED"] in t.get(home_d, [])
+        and t,
+        120,
+        "the protected grid in its offline unit",
+    )
+    bench.record("phase-c", {"offline": table, "removed": removed_c})
+    wreck_ids = {grids[n] for n in due_a | due_b | removed}
     offline_ids = {member for members in table.values() for member in members}
-    bench.check("no offline partition carries a wreck probe in its save", not (wreck_ids & offline_ids),
-                json.dumps(sorted(wreck_ids & offline_ids)))
-    kept_ids = {grids[n] for n in never} | {grids["D_POWERED"]}
-    online_ids = set(_members(bench))
-    bench.check("every protected and kept grid still exists, online or in an offline save",
-                kept_ids <= offline_ids | online_ids, json.dumps(sorted(kept_ids - offline_ids - online_ids)))
+    bench.check(
+        "no offline save contains a removed wreck",
+        wreck_ids.isdisjoint(offline_ids),
+        str(wreck_ids & offline_ids),
+    )
 
-    # D: before the drain. The quiet sweep can no longer take F (minOnline 1 h); a graceful cluster stop drains every
-    # partition into an offline Final, and F's must not hold F_WRECK. The warm restart's offline table shows the Finals.
-    bench.record("config-drain", bench.cluster.handover_config({"offline.minOnlineSeconds": "3600"}))
     drain_probes = {
         "F_WRECK": bench.cluster.node(NODE, f"/trash-test-spawn?x={WRECK_X}&y=0&z=300000&blocks=8&builtBy=0", "POST"),
         "F_POWERED": bench.cluster.node(NODE, f"/trash-test-spawn?x={WRECK_X + 60}&y=0&z=300000&blocks=8&npc=true&owner={owners['player']}&charge=1", "POST"),
     }
     bench.record("drain-probes", drain_probes)
     grids.update({name: int(probe["grid"]) for name, probe in drain_probes.items()})
-    home_f = _home(bench, grids["F_WRECK"])
-    graceful = bench.cluster.stop(grace=240)
+    home_f = _home(bench, grids["F_POWERED"])
+    _require(
+        bench,
+        "the timed sweep removed the last wreck before the drain",
+        _poll(lambda: "F_WRECK" not in present(), 120),
+    )
     removed_d = _wreck_removals(bench).get(grids["F_WRECK"])
-    drained = _lines(bench, NODE, rf"drain took partition {home_f} OFFLINE")
+    bench.check(
+        "the last wreck was swept away from players",
+        removed_d and removed_d["cause"] == "away from players",
+        json.dumps(removed_d),
+    )
+    graceful = bench.cluster.stop(grace=240)
+    drained = _lines(bench, NODE, rf"final state of unit {home_f} saved ")
+    bench.check(
+        "the graceful stop saved the protected grid's unit",
+        graceful and bool(drained),
+        str(drained),
+    )
     bench.cluster.start(STARTED)
-    bench.cluster.wait_ready(nodes=STARTED)
-    table = _offline_members(bench)
-    bench.record("phase-d", {"graceful": graceful, "removed": removed_d, "drained": drained, "offline": table.get(home_f)})
-    bench.check("before the drain: F_WRECK is removed by the drain's hook at the cluster stop",
-                removed_d is not None and removed_d["cause"] == "before drain" and removed_d["partition"] == home_f, json.dumps(removed_d))
-    bench.check("the drained partition went offline with F_POWERED and without F_WRECK (offline table after the restart)",
-                graceful and bool(drained) and grids["F_POWERED"] in table.get(home_f, []) and grids["F_WRECK"] not in table.get(home_f, []),
-                json.dumps({"graceful": graceful, "drained": drained[:1], "members": table.get(home_f)}))
-    offline_ids = {member for members in table.values() for member in members}
-    wrecks_saved = {grids[n] for n in grids if n.startswith("W_") or n.endswith("_WRECK")} & offline_ids
-    kept_missing = ({grids[n] for n in never} | {grids["D_POWERED"], grids["F_POWERED"]}) - offline_ids
-    bench.check("after the stop no offline save holds a wreck probe, and every kept grid is in one",
-                not wrecks_saved and not kept_missing, json.dumps({"wrecks": sorted(wrecks_saved), "keptMissing": sorted(kept_missing)}))
-    bench.exercised(grids=grids, removed={n: _wreck_removals(bench).get(g) for n, g in grids.items()}, spawnedAt=spawned_at)
+    bench.cluster.wait_ready(nodes=STARTED, serving=True)
+    protected = {grids[n] for n in never | {"D_POWERED", "F_POWERED"}}
+
+    def restored():
+        # Serving precedes the game thread resuming the units from their saves.
+        offline = _offline_grids(bench)
+        live = _members(bench)
+        saved = set(live) | {grid for members in offline.values() for grid in members}
+        return (offline, live, saved) if protected <= saved else None
+
+    table, live, saved_ids = wait_until(
+        restored, 60, "all protected grids restored or accounted for offline"
+    )
+    unit_ids = {row["Unit"] for row in bench.cluster.get("/registry/units")}
+    bench.record(
+        "phase-d",
+        {
+            "graceful": graceful,
+            "removed": removed_d,
+            "drained": drained,
+            "offline": table,
+            "live": live,
+        },
+    )
+    wrecks_saved = (wreck_ids | {grids["F_WRECK"]}) & (saved_ids | unit_ids)
+    bench.check(
+        "after the restart no swept wreck returned and every protected grid remains",
+        not wrecks_saved,
+        json.dumps({"wrecks": sorted(wrecks_saved), "protected": sorted(protected)}),
+    )
+    bench.exercised(
+        grids=grids,
+        removed={n: _wreck_removals(bench).get(g) for n, g in grids.items()},
+        spawnedAt=spawned_at,
+    )
 
 
 def _poll(predicate, timeout: float):
@@ -726,7 +877,16 @@ def p2_npc_factions(bench) -> None:
     template = _faction_template(bench)
     # 1. WA first
     _boot_factions(bench, processes, template, node_first=False)
-    bench.record("config-setup", bench.cluster.handover_config({"npc.sweepSeconds": "0", "offline.enabled": "false"}))
+    bench.record(
+        "config-setup",
+        bench.cluster.handover_config(
+            {
+                "npc.sweepSeconds": "0",
+                "offline.enabled": "false",
+                "unit.idleSeconds": "3600",
+            }
+        ),
+    )
     _adoption_checks(bench, "wa first")
     before = _same_factions(bench, "wa first, at load")
     # The WA publishes its faction snapshot about once a second; give node-1 a few to apply.
@@ -766,89 +926,29 @@ def p2_npc_factions(bench) -> None:
     bench.exercised(factions=before, guard=guard[0][-200:], waited=waited[:1])
 
 
-METEOR_LIFE = 10000 / 90          # s, vanilla MyMeteor at rest (MAX_TRAJECTORY_LENGTH / SPEED)
-METEOR_GRACE = 30                 # s, MeteorLifetime.LoadGraceMilliseconds
-METEOR_SLACK = 12                 # s, UpdateBeforeSimulation100 cadence, polling and sim speed
-METEOR_HOPS = ((20, "node-2"), (55, "node-1"), (95, "node-2"))   # (age in s, target) of HOP's handovers
-
-
 def _meteor(bench, node: str, entity: int) -> dict:
     return bench.cluster.node(node, f"/meteor-test-state?entityId={entity}")
 
 
-def _meteor_gone(bench, node: str, entity: int, deadline: float) -> float | None:
-    """When the meteor was first seen gone from ``node``, None if it was still there at ``deadline``."""
-    while time.time() < deadline:
-        if not _meteor(bench, node, entity).get("exists"):
-            return time.time()
-        time.sleep(1)
-    return None
-
-
-def p2_meteor_lifetime(bench) -> None:
-    from scenarios import _force_handover
-    from scenarios_ext import _gate_residuals, _wait_arrival
-
-    bench.start_cluster(nodes=["node-1", "node-2", "wa-1"])
-    bench.cluster.post("/automatic/pause")   # only the scenario's own handovers move a partition
-    loaded = _poll(lambda: (lambda n: n if n and len(_lines(bench, NODE, r"startup partition claimed: ")) >= n else None)(
-        len(_lines(bench, NODE, r"assigned save loaded: "))), 120)
-    _require(bench, "setup: node-1 claimed every save it loaded at startup", loaded)
-    selftest = bench.cluster.node(NODE, "/self-test?section=meteor-lifetime")
-    bench.check("node self-test meteor-lifetime (vanilla lifetime by speed, carried age, load grace, builder entry)",
-                selftest.get("ok") is True and selftest.get("ran") == ["meteor-lifetime"], json.dumps(selftest)[:300])
-    bench.record("config-setup", bench.cluster.handover_config({"npc.sweepSeconds": "0", "offline.enabled": "false"}))
-
-    spawned, probes = {}, {}
-    for name, x in (("HOP", FAR), ("STAY", FAR + 50_000)):
-        probes[name] = bench.cluster.node(NODE, f"/meteor-test-spawn?x={x}&y=0&z=0&speed=0", "POST")
-        spawned[name] = time.time()
-    bench.record("probes", probes)
-    _require(bench, "setup: both probes are meteors", all(p.get("meteor") and p.get("entityId") for p in probes.values()), json.dumps(probes))
-    ids = {name: int(p["entityId"]) for name, p in probes.items()}
-    births = {name: _meteor(bench, NODE, entity).get("birth") for name, entity in ids.items()}
-    bench.record("births", births)
-    homes = {name: _home(bench, entity) for name, entity in ids.items()}
-    _require(bench, "setup: each meteor alone in its own partition", len(set(homes.values())) == 2, json.dumps(homes))
-
-    hop, holder, loaded_at, hops = homes["HOP"], NODE, None, []
-    for age, target in METEOR_HOPS:
-        wait = spawned["HOP"] + age - time.time()
-        if wait > 0:
-            time.sleep(wait)
-        _force_handover(bench, holder, target, hop)
-        _wait_arrival(bench, hop, target, 60)
-        loaded_at, holder = time.time(), target
-        state = _meteor(bench, holder, ids["HOP"])
-        hops.append({"target": target, "ageAtLoad": round(loaded_at - spawned["HOP"], 1), "residuals": _gate_residuals(bench, target, hop),
-                     "state": state})
-        bench.record("hops", hops)
-    bench.check("HOP: every handover passed the round-trip gate with no residual",
-                all(h["residuals"] == 0 for h in hops), json.dumps(hops))
-    bench.check("HOP is there after every load, with the birth it was spawned with",
-                all(h["state"].get("exists") is True and h["state"].get("birth") == births["HOP"] is not None for h in hops), json.dumps(hops))
-
-    due = {"HOP": max(spawned["HOP"] + METEOR_LIFE, loaded_at + METEOR_GRACE), "STAY": spawned["STAY"] + METEOR_LIFE}
-    where = {"HOP": holder, "STAY": NODE}
-    gone = {}
-    for name in sorted(due, key=due.get):
-        gone[name] = _meteor_gone(bench, where[name], ids[name], due[name] + METEOR_SLACK)
-    bench.record("gone", {name: {"sinceSpawn": gone[name] and round(gone[name] - spawned[name], 1),
-                                 "due": round(due[name] - spawned[name], 1)} for name in gone})
-    for name, label in (("STAY", f"STAY (never moved, the control) closes {METEOR_LIFE:.0f} s after its spawn"),
-                        ("HOP", f"HOP closes at max(spawn + {METEOR_LIFE:.0f} s, last load + {METEOR_GRACE} s), not {METEOR_LIFE:.0f} s after its last load")):
-        bench.check(label + f" (+-{METEOR_SLACK} s)", gone[name] is not None and gone[name] >= due[name] - METEOR_SLACK,
-                    f"gone {gone[name] - spawned[name]:.0f} s after spawn, due {due[name] - spawned[name]:.0f} s" if gone[name]
-                    else f"still there {due[name] + METEOR_SLACK - spawned[name]:.0f} s after spawn")
-    bench.exercised(meteors=ids, homes=homes, hops=len(hops))
-
-
-p2_meteor_lifetime.regular_nodes = 2
-
 SCENARIOS_NPC = {
-    "P2-NPC-FACTIONS": (p2_npc_factions, "#1365: a node takes the mods' NPC factions from the WA at load and founds none itself; grids of unknown owners are reported", "3"),
-    "P2-NPC-CENSUS": (p2_npc_census, "#1354: the NPC census counts offline partitions, and the sweep removes unvisited and gap-band NPC grids", "3"),
-    "P2-GRID-CLEANUP": (p2_grid_cleanup, "#1379: the cleanup policy keeps OCT, player and static ownerless grids and removes NPC and ownerless grids on their own timers", "3"),
-    "P2-METEOR-LIFETIME": (p2_meteor_lifetime, "#1381: a meteor keeps its vanilla lifetime across handovers instead of starting it over at every load", "3"),
-    "P2-WRECK-CLEANUP": (p2_wreck_cleanup, "#1390: small cheap wreckage goes away from players, near them under low sim speed, and before its partition is saved offline; working player grids never", "3"),
+    "P2-NPC-FACTIONS": (
+        p2_npc_factions,
+        "#1365: a node takes the mods' NPC factions from the WA at load and founds none itself; grids of unknown owners are reported",
+        "3",
+    ),
+    "P2-NPC-CENSUS": (
+        p2_npc_census,
+        "#1354: the NPC census counts offline partitions, and the sweep removes unvisited and gap-band NPC grids",
+        "3",
+    ),
+    "P2-GRID-CLEANUP": (
+        p2_grid_cleanup,
+        "#1379: the cleanup policy keeps OCT, player and static ownerless grids and removes NPC and ownerless grids on their own timers",
+        "3",
+    ),
+    "P2-WRECK-CLEANUP": (
+        p2_wreck_cleanup,
+        "#1390: small cheap wreckage goes away from players, near them under low sim speed, and stays gone across a warm restart; working player grids never",
+        "3",
+    ),
 }

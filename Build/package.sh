@@ -124,7 +124,7 @@ done
 for doc in Magnetar.md ClusterManager.md; do
     [[ -f "$CLUSTER_REPO/Docs/$doc" ]] && cp -a "$CLUSTER_REPO/Docs/$doc" "$STAGING/docs/"
 done
-# A ready-made two-partition test world so the cluster can be exercised without game scenarios.
+# A ready-made test world so the cluster can be exercised without game scenarios.
 cp -a "$CLUSTER_REPO/Test/Saves/Cluster-Simple" "$STAGING/examples/Cluster-Simple"
 
 echo "== Verifying no game binaries are staged"

@@ -1,5 +1,7 @@
 # Co-location ping-pong: the pairwise pass disagrees with itself about the component
 
+> Historical: describes the partition code removed in SE-2946 (last commit f8be0742).
+
 Date: 2026-08-24, w23. Measured across four gateway processes on the live regression cluster.
 
 ## What happens

@@ -1,11 +1,10 @@
-"""SE-810: !ess grids list on a cluster, the plugin's own in place of Essentials', and its alias !grids list: grids on two nodes and in offline partitions.
+"""SE-810: !ess grids list on a cluster, the plugin's own in place of Essentials', and its alias !grids list: grids on two nodes and in offline units.
 
     python Test/grid_list_scenario.py ESSENTIALS_REPO     (with Test/'s virtualenv python, its host.env done)
 
 ESSENTIALS_REPO is a CometWorks/essentials checkout, built here against MAGNETAR_HOME. WA + 2 regular nodes + one client
 without rights, on the package's example world, MarkerShowPosition on. The grids are spawned on the node they should
-live on. The last part takes far grids offline, one row as an older node would leave it (read back from its Final), one
-with the grids in its offer, and wakes one. The end hangs a node for one list.
+live on. The last part parks the units of two far grids and wakes one. The end hangs a node for one list.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ from scenarios_offline import _put_config  # noqa: E402
 from scenarios_core import (  # noqa: E402
     CLIENT_ID,
     _client_partition,
-    _handover_url,
+    _move_unit,
     _partitions,
 )
 
@@ -104,7 +103,7 @@ def run(bench) -> None:
         )
     cluster.start(PROCESSES)
     cluster.wait_ready(nodes=PROCESSES)
-    # Off until the last part: the far grids would go offline at once
+    # Off: the far grids would go offline at once. The last part parks them itself.
     for node in NODES:
         _put_config(bench, node, {"offline.enabled": "false"})
     api = bench.start_client(CLIENT_ID)
@@ -137,16 +136,17 @@ def run(bench) -> None:
         )
         grid = reply["grids"][0]
         wait_until(
-            lambda: cluster.node(node, f"/partition-of?entity={grid}").get("partition"),
+            lambda: cluster.node(node, f"/partition-of?entity={grid}").get("unit"),
             60,
             f"{name} in a partition of {node}",
         )
         return grid, position
 
     def hud() -> set:
+        # What the client received: a headless client has no chat HUD
         return {
-            (m.get("sender"), m.get("text"), m.get("timestamp"))
-            for m in api.get_chat_messages().get("hud") or []
+            (m.get("Sender"), m.get("Text"), m.get("Sequence"))
+            for m in api.get_chat_messages().get("messages") or []
         }
 
     def grids_list(command: str = "!ess grids list") -> str:
@@ -238,9 +238,7 @@ def run(bench) -> None:
     partition = _client_partition(_partitions(bench, home))
     bench.record(
         "handover",
-        cluster.post(
-            _handover_url(bench, partition, source=home, target=other), timeout=300
-        ),
+        _move_unit(bench, partition, other, timeout=300),
     )
     wait_until(lambda: client_node() == other, 120, f"the client on {other}")
     markers, ok = settle(expected)
@@ -266,50 +264,37 @@ def run(bench) -> None:
         f"{markers}\n{reply}",
     )
 
-    # A partition that went offline without its grids in the offer, as from an older node
-    # A PUT replaces all that an earlier one set
-    settings = {"offline.enabled": "false"}
-
-    def configure(**values) -> None:
-        settings.update({k.replace("_", "."): v for k, v in values.items()})
-        for node in NODES:
-            _put_config(bench, node, settings)
-
+    # Grids in offline units (SE-2945): the owner reports a unit's grids with the save it parks it with
     def offline_grid(grid: int) -> dict | None:
-        answer = cluster.get(f"/registry/partitions/offline/grids?owner={identity}")
+        answer = cluster.get(f"/registry/units/offline/grids?owner={identity}")
         return next((r for r in answer["grids"] if r["grid"]["id"] == grid), None)
 
-    def wait_offline(grid: int, what: str) -> dict:
-        return wait_until(lambda: offline_grid(grid), 240, what)
+    def unit_of(grid: int) -> int:
+        def found() -> int | None:
+            for node in NODES:
+                unit = cluster.node(node, f"/partition-of?entity={grid}").get("unit")
+                if unit:
+                    return unit
+            return None
 
-    configure(offline_offerGrids="false")
+        return wait_until(found, 120, f"the unit of grid {grid}")
+
+    def park(grid: int, name: str) -> tuple[int, dict]:
+        unit = unit_of(grid)
+        cluster.post(f"/registry/units/unload?unit={unit}")
+        return unit, wait_until(lambda: offline_grid(grid), 240, f"{name} parked")
+
     old_grid, old_position = spawn(other, OLD, 80_000)
-    configure(
-        offline_enabled="true", offline_minOnlineSeconds="0", offline_graceSeconds="0"
-    )
-    row = wait_offline(old_grid, f"{OLD} read from its Final")
+    _, row = park(old_grid, OLD)
     bench.check(
-        "a row without grids is read from its Final, what it can't tell unknown",
-        row["grid"]["o"] == [identity]
-        and "p" not in row["grid"]
-        and "f" not in row["grid"],
+        "a parked station's row names its owner",
+        row["grid"]["n"] == OLD and row["grid"]["o"] == [identity] and row["unit"] > 0,
         str(row),
     )
-    logs = "".join(
-        p.read_text(errors="replace")
-        for node in NODES
-        for p in (bench.run_root / f"{node}-data").glob("SpaceEngineersDedicated_*.log")
-    )
-    bench.check(
-        "the backfill read it",
-        f"offline grids of partition {row['partition']} read" in logs,
-    )
-
-    configure(offline_offerGrids="true")
     new_grid, new_position = spawn(other, NEW, 90_000, static="false")
-    row = wait_offline(new_grid, f"{NEW} from the offline offer")
+    new_unit, row = park(new_grid, NEW)
     bench.check(
-        "an offer carries the grids and their facts",
+        "a parked grid's row carries its facts",
         row["grid"]["n"] == NEW
         and row["grid"]["o"] == [identity]
         and row["grid"]["g"] == new_grid
@@ -322,7 +307,7 @@ def run(bench) -> None:
 
     reply = grids_list()
     bench.check(
-        "the list has the grids in offline partitions, marked",
+        "the list has the grids in offline units, marked",
         f"{OLD} - Large - 1 block(s) - Position Unknown - Offline" in reply
         and f"{NEW} - Large - 1 block(s) - Position Unknown - Offline" in reply
         and f"{NEAR} - Large - 1 block(s) - Position Unknown\n" in reply + "\n",
@@ -335,21 +320,12 @@ def run(bench) -> None:
     bench.check("!grids list has the offline grids too", alias == reply, alias)
 
     # Woken: a node has it, and it is listed once
-    configure(offline_enabled="false")
-    partition = offline_grid(new_grid)["partition"]
-    cluster.post(
-        f"/registry/partitions/offline/load?partition={partition}&node={home}&reason=test"
-    )
-    # On any node: the gateway can aim the load elsewhere
-    wait_until(
-        lambda: any(
-            cluster.node(node, f"/partition-of?entity={new_grid}").get("partition")
-            for node in NODES
-        ),
-        120,
-        f"{NEW} loaded",
-    )
-    reply = grids_list()
+    cluster.post(f"/registry/units/load?unit={new_unit}&node={home}")
+    wait_until(lambda: offline_grid(new_grid) is None, 120, f"{NEW} loaded")
+    # The Registry drops the offline row about a second before the node simulates the unit: neither has it meanwhile
+    deadline = time.monotonic() + 10
+    while NEW not in (reply := grids_list()) and time.monotonic() < deadline:
+        pass
     bench.check(
         "a woken grid is listed once, not as offline",
         reply.count(NEW) == 1
@@ -375,6 +351,7 @@ def run(bench) -> None:
         "did not answer" in reply and LAST not in reply and LAST in markers,
         f"{markers}\n{reply}",
     )
+
     # The node catches up within seconds, and the list is whole again
     def whole_list() -> str | None:
         answer = grids_list()

@@ -24,7 +24,12 @@ public static class MyReplicationServerSeams
         Endpoint clientEndpoint
     ) => self.ReplayRequest(gridEntityId, medicalRoomId, 0, 0, clientEndpoint);
 
-    /// <summary>Replay the original request, including rights, endpoint and permanent pin flags.</summary>
+    /// <summary>Replay the original request, including rights, endpoint and permanent pin flags.
+    /// SE-3034: the grid goes to the client through vanilla's <c>RefreshReplicable</c>, which also puts a pinned
+    /// replicable into the client's first update layer. Forced without a layer, a grid far from the client was
+    /// removed again by the next state sync (<c>ScheduleStateGroupSync</c> destroys a ready replicable that is in no
+    /// layer) and created once more by the layer's next refresh. A remote control taken on the first copy was lost
+    /// with it: on a dedicated server the block's builder does not say which character controls it.</summary>
     public static bool ReplayRequest(
         this MyReplicationServer self,
         long gridEntityId,
@@ -34,8 +39,6 @@ public static class MyReplicationServerSeams
         Endpoint clientEndpoint
     )
     {
-        if (ClusterRuntime.IsFrozen(gridEntityId))
-            return false;
         IMyReplicable replicable = self.m_callback.GetReplicableByEntityId(gridEntityId);
         if (
             replicable == null
@@ -48,7 +51,10 @@ public static class MyReplicationServerSeams
         )
             return false;
         client.PermanentReplicables[replicable] = flags;
-        self.ForceReplicable(replicable, clientEndpoint);
+        if (ClusterConfig.GetBool("control.pullInLayer"))
+            self.RefreshReplicable(replicable, clientEndpoint, client, force: true);
+        else
+            self.ForceReplicable(replicable, clientEndpoint);
         return true;
     }
 }

@@ -37,7 +37,7 @@ internal sealed class WorldAuthorityPersistence
 
     //: The World Authority holds the voxel journal replication target, so it must OUTLIVE the
     //: regular nodes that replicate into it. It used to exit the moment its own global Final
-    //: landed, which is early: the WA owns no partitions and drains in a second, while regular
+    //: landed, which is early: the WA owns no units and drains in a second, while regular
     //: nodes are still writing drain finals. Measured on both of w29's deploy stops (T-0048):
     //:
     //:   stop 1, 00:00      wa-1 Final 23:58:08, exit 69 ms later; drain records: node-2 only

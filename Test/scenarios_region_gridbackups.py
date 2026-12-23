@@ -92,7 +92,7 @@ def p2_region_gridbackups(bench) -> None:
     import remote as multiregion
     from cluster import ClusterError, wait_until
     from rigconfig import load
-    from scenarios_core import CLIENT_ID, _handover_url, _partitions
+    from scenarios_core import CLIENT_ID, _move_unit, _partitions
 
     hold = int(os.environ.get("CLUSTER_MR_HOLD_SECONDS", "0"))
     extra = os.environ.get("CLUSTER_EXTRA_PLUGINS", "")
@@ -163,7 +163,7 @@ def p2_region_gridbackups(bench) -> None:
     cluster.post("/automatic/pause")
     where = wait_until(character_place, 120, "the character's owner")
     if where[0] != "node-2":
-        cluster.post(_handover_url(bench, where[1], source=where[0], target="node-2", client=CLIENT_ID), timeout=300)
+        _move_unit(bench, where[1], "node-2", timeout=300)
         wait_until(lambda: (character_place() or ("",))[0] == "node-2" or None, 300, "the character on node-2")
     bench.quiesce(timeout=120)
     bench.check("the admin plays on node-2, on the remote host", (character_place() or ("",))[0] == "node-2")

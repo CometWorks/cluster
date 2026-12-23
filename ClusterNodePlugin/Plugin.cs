@@ -13,16 +13,16 @@ using VRage.Plugins;
 #if !LOCAL_BUILD
 using System.Reflection;
 
-[assembly: AssemblyVersion("0.3.88.0")]
-[assembly: AssemblyFileVersion("0.3.88.0")]
+[assembly: AssemblyVersion("0.4.39.0")]
+[assembly: AssemblyFileVersion("0.4.39.0")]
 
 #endif
 
 namespace ClusterNodePlugin;
 
 /// <summary>
-/// Magnetar plugin turning this dedicated server into a regular cluster node: it hosts partitions
-/// handed to it by the Gateway, serves the loopback control endpoint and follows the World Authority.
+/// Magnetar plugin turning this dedicated server into a regular cluster node: it simulates the units
+/// the Gateway grants it, serves the loopback control endpoint and follows the World Authority.
 /// </summary>
 // ReSharper disable once UnusedType.Global
 public class Plugin : IPlugin, ICommonPlugin

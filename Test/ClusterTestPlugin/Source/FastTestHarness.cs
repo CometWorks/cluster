@@ -186,6 +186,79 @@ internal static class FastTestHarness
                 );
             }
         );
+        // POST /fast-test-aboard?ship=&carrier=&entity=[&x=&y=&z=]&vx=&vy=&vz= (SE-3032): in one frame gives every grid of
+        // the ship's physical group and the body on it that velocity, without a spin, so the body notices nothing. With
+        // x, y, z it first puts the body at that place of the carrier (a grid of the ship). loose= names a crate, a grid
+        // of one large block, that gets the velocity too and is put under the body.
+        TestRoutes.Add(
+            "POST",
+            "/fast-test-aboard",
+            context =>
+            {
+                long ship = TestRoutes.Long(context, "ship");
+                long carrier = TestRoutes.Long(context, "carrier");
+                long entity = TestRoutes.Long(context, "entity");
+                long loose = long.Parse(TestRoutes.Query(context, "loose", "0"));
+                Vector3D? at =
+                    TestRoutes.Query(context, "x", "") == ""
+                        ? null
+                        : new Vector3D(
+                            TestRoutes.Double(context, "x"),
+                            TestRoutes.Double(context, "y"),
+                            TestRoutes.Double(context, "z")
+                        );
+                Vector3 velocity = new Vector3(
+                    (float)TestRoutes.Double(context, "vx"),
+                    (float)TestRoutes.Double(context, "vy"),
+                    (float)TestRoutes.Double(context, "vz")
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        MyEntity body = MyEntities.GetEntityById(entity);
+                        foreach (
+                            var node in MyCubeGridGroups
+                                .Static.Physical.GetGroup(
+                                    (MyCubeGrid)MyEntities.GetEntityById(ship)
+                                )
+                                .Nodes
+                        )
+                        {
+                            node.NodeData.Physics.LinearVelocity = velocity;
+                            node.NodeData.Physics.AngularVelocity = Vector3.Zero;
+                        }
+                        if (at is Vector3D place)
+                        {
+                            MatrixD on = MyEntities.GetEntityById(carrier).WorldMatrix;
+                            MatrixD world = MatrixD.CreateWorld(
+                                Vector3D.Transform(place, on),
+                                on.Forward,
+                                on.Up
+                            );
+                            body.PositionComp.SetWorldMatrix(ref world);
+                            if (loose != 0)
+                            {
+                                MatrixD under = on;
+                                under.Translation = world.Translation - on.Up * 1.3;
+                                MyEntities
+                                    .GetEntityById(loose)
+                                    .PositionComp.SetWorldMatrix(ref under);
+                            }
+                        }
+                        if (loose != 0)
+                        {
+                            MyEntity crate = MyEntities.GetEntityById(loose);
+                            crate.Physics.LinearVelocity = velocity;
+                            crate.Physics.AngularVelocity = Vector3.Zero;
+                        }
+                        body.Physics.LinearVelocity = velocity;
+                        return Place(entity, carrier);
+                    })
+                );
+            }
+        );
         // POST /fast-test-dampeners?grid=&enabled= - T-0401 velocity gate: switch a grid's inertial dampeners (vanilla
         // MyCubeGrid.EnableDampingInternal, internal: by reflection) so a written velocity is not braked away by the grid's
         // own thrusters; the state is in the grid's builder (DampenersEnabled), so it travels with a handover.
@@ -267,7 +340,18 @@ internal static class FastTestHarness
                     TestRoutes.Query(context, "entity"),
                     CultureInfo.InvariantCulture
                 );
-                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => Motion(entity)));
+                // relativeTo=: its place in that entity's axes instead (SE-3032: a body on a ship under way), -1 in the world's.
+                long carrier = long.Parse(
+                    TestRoutes.Query(context, "relativeTo", "0"),
+                    CultureInfo.InvariantCulture
+                );
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                        carrier == 0 ? Motion(entity) : Place(entity, carrier)
+                    )
+                );
             }
         );
         // GET /world-name-test - the name the session and its multiplayer server carry (SE-788).
@@ -342,7 +426,37 @@ internal static class FastTestHarness
     private static float Optional(System.Net.HttpListenerContext context, string name) =>
         float.Parse(TestRoutes.Query(context, name, "0"), CultureInfo.InvariantCulture);
 
+    /// <summary>In place of a carrier: the place in the world, for a carrier the other node may not have.</summary>
+    private const long World = -1;
+
     /// <summary>Game thread. T-0361: where an entity is and how it moves, read from its physics body.</summary>
+    private static object Place(long entity, long carrier)
+    {
+        MyEntity ship = null;
+        if (
+            !MyEntities.TryGetEntityById(entity, out MyEntity body)
+            || carrier != World && !MyEntities.TryGetEntityById(carrier, out ship)
+        )
+            return new { found = false };
+        Vector3D at = body.PositionComp.GetPosition();
+        return new
+        {
+            found = true,
+            place = Vec(
+                ship == null
+                    ? at
+                    : Vector3D.Transform(at, ship.PositionComp.WorldMatrixNormalizedInv)
+            ),
+            ghostBody = body is Sandbox.Game.Entities.Character.MyCharacter character
+                && ClusterPlugin.GhostCharacters.IsGhost(character),
+            ghostShip = ship is MyCubeGrid grid && ClusterPlugin.GhostGrids.IsGhost(grid),
+            health = (body as Sandbox.Game.Entities.Character.MyCharacter)?.StatComp?.Health?.Value
+                ?? 0f,
+            bodySpeed = Vec(body.Physics?.LinearVelocity ?? Vector3.Zero),
+            shipSpeed = Vec(ship?.Physics?.LinearVelocity ?? Vector3.Zero),
+        };
+    }
+
     private static object Motion(long entity)
     {
         if (!MyEntities.TryGetEntityById(entity, out MyEntity found))

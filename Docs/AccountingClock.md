@@ -46,7 +46,7 @@ end: their offsets are excluded from recorded non-admin progression and are not 
 over the unpaid interval.
 
 Durable runs are append-only in the registry's existing tracked row store. They are not
-evicted by a rolling 72-hour window: an older sleeping partition can still need its first
+evicted by a rolling 72-hour window: an older offline unit can still need its first
 capped interval. At worst there is one two-int64 run per completed native update; ordinary
 native stretches share a run. Persistent cost therefore follows actual discontinuities,
 not the configured bin count or number of offline groups. Reads use an ordered binary

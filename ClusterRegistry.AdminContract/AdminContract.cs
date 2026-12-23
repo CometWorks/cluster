@@ -23,14 +23,12 @@ public static class AdminProtocol
         "GET /admin/v1/world-authority",
         "GET /admin/v1/partitions",
         "GET /admin/v1/partitions/at",
+        "GET /admin/v1/units",
+        "GET /admin/v1/units/at",
+        "GET /admin/v1/units/{unit}",
         "GET /admin/v1/lobby",
         "PUT /admin/v1/lobby",
         "GET /admin/v1/lobby/site",
-        "GET /admin/v1/offline/partitions",
-        "GET /admin/v1/offline/details",
-        "GET /admin/v1/offline/cache",
-        "GET /admin/v1/offline/prediction",
-        "POST /admin/v1/offline/cache/clear",
         "GET /admin/v1/snapshots",
         "GET /admin/v1/events",
         "GET /admin/v1/operations",
@@ -62,6 +60,7 @@ public static class AdminProtocol
         "DELETE /admin/v1/players/{userId}",
         "DELETE /admin/v1/admission/kicks/{userId}",
         "POST /admin/v1/clients/{id}/kick",
+        "POST /admin/v1/characters/{client}/reset",
         "GET /admin/v1/admission/bans",
         "POST /admin/v1/admission/bans",
         "DELETE /admin/v1/admission/bans/{userId}",
@@ -244,8 +243,8 @@ public sealed record AdminConfigUpdate(long ExpectedRevision, AdminSlotSpec[] Sl
 
 /// <summary>
 /// One connected player session as the operator sees it: identity, admission state, and
-/// the authoritative route (node/partition) when the Registry knows it. The cluster is
-/// one server - node placement is informational, not a management handle.
+/// the node that serves it when the Registry knows it. The cluster is one server - node
+/// placement is informational, not a management handle.
 /// </summary>
 public sealed record ClientSummary(
     ulong ClientId,
@@ -254,9 +253,13 @@ public sealed record ClientSummary(
     string AdmissionState,
     bool? IsAdmin,
     string? Node,
-    ulong? Partition,
+    ulong? Partition, // wire: the route's partition; 0 or null since SE-2946
     DateTimeOffset ConnectedAt,
-    DateTimeOffset LastClientActivity
+    DateTimeOffset LastClientActivity,
+    // units=v1: the player's character (its body's entity id) and the unit it rides, 0 when alone; null when the
+    // Gateway has no character unit row for the player.
+    long? Character = null,
+    long? CarrierUnit = null
 );
 
 /// <summary>Kick with cooldown, or a punitive-free forced reconnect when <c>Reconnect</c>.</summary>
@@ -431,6 +434,7 @@ public enum AdminHealth
 public sealed record ClusterCounts(
     int ConnectedClients,
     int Nodes,
+    // wire: Partitions, Saves, Handovers and IncompleteHandovers are always 0 since SE-2946.
     int Partitions,
     int Saves,
     int Handovers,
@@ -440,7 +444,9 @@ public sealed record ClusterCounts(
     int VoxelJournals,
     int PendingDeletes,
     long WalRecords,
-    long WalBytes
+    long WalBytes,
+    // units=v1: the unit owner rows; null from a Gateway before units=v1.
+    UnitCounts? Units = null
 );
 
 public sealed record WorldAuthorityStatus(
@@ -464,7 +470,7 @@ public sealed record NodeStatus(
     DateTimeOffset Registered,
     DateTimeOffset LeaseExpires,
     long SimulationFrame,
-    int QuarantinedPartitions,
+    int QuarantinedPartitions, // wire: always 0 since SE-2946
     string? Host,
     bool LeaseFresh,
     bool Spare = false,
@@ -472,6 +478,7 @@ public sealed record NodeStatus(
     DateTimeOffset? RotationDue = null
 );
 
+/// <summary>wire: the rows of <c>GET /admin/v1/partitions</c>, which answers an empty list since SE-2946.</summary>
 public sealed record PartitionSummary(
     ulong Partition,
     string? Node,
@@ -489,14 +496,14 @@ public sealed record PartitionSummary(
     bool Lobby = false
 );
 
-/// <summary>partitionAt=v1: <c>GET /admin/v1/partitions/at?x=&amp;y=&amp;z=</c>, the partition whose neighbourhood holds
-/// a world position. <c>Covered</c>: the position is within <c>Envelope</c> metres of one of the partition's member
-/// spheres (D + m with a row in the report pass, D otherwise). Otherwise <c>Partition</c> is the nearest one, or null.
-/// <c>Distance</c> is metres from the position to the envelope's edge, negative inside. <c>Node</c> is the node that
-/// reported the partition (for one the pass does not list, its owner when that node reported), null otherwise.
-/// <c>Complete</c> false: a live partition has no known position (<c>Reason</c> names it), so an uncovered answer does not
-/// prove the space empty. <c>Partial</c>: why the newest pass was partial, while the answer comes from an older complete
-/// one; null when the newest pass was complete. See Docs/Gateway/AdminAPI.md "Partition at a position".</summary>
+/// <summary>partitionAt=v1: <c>GET /admin/v1/partitions/at?x=&amp;y=&amp;z=</c>, the unit whose neighborhood holds a
+/// world position (the route and the type keep their partition names for older consumers). <c>Covered</c>: the position
+/// is within <c>Envelope</c> meters (the sync distance D) of one of the unit's spheres. Otherwise <c>Unit</c> is the
+/// nearest unit, or null when there is none. <c>Distance</c> is meters from the position to the envelope's edge,
+/// negative inside. <c>Node</c> is the unit's owner, null while it is offline. <c>Complete</c> false: a unit has no
+/// known position yet (<c>Reason</c> names it), so an uncovered answer does not prove the space empty.
+/// <c>Offline</c>: the unit found is parked. <c>Partition</c> and <c>Partial</c> are always null since SE-2946.
+/// See Docs/Gateway/AdminAPI.md "Partition at a position".</summary>
 public sealed record PartitionAtPosition(
     bool Covered,
     ulong? Partition,
@@ -507,7 +514,11 @@ public sealed record PartitionAtPosition(
     double AgeSeconds,
     bool Complete,
     string? Reason,
-    string? Partial
+    string? Partial,
+    // Left out while null: no unit at all.
+    [property: System.Text.Json.Serialization.JsonIgnore(
+        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+    )] long? Unit = null
 );
 
 public enum AdminSnapshotKind
@@ -521,7 +532,7 @@ public sealed record SnapshotSummary(
     string SnapshotId,
     AdminSnapshotKind Kind,
     long ClusterTime,
-    int Partitions,
+    int Partitions, // wire: always 0 since SE-2946
     bool HasGlobal,
     int VoxelMaps,
     string[] Dirty
@@ -553,10 +564,10 @@ public sealed record NodePlan(
 public sealed record RecoveryReadiness(
     RecoveryReadinessState State,
     RecoveryPoint? LatestPoint,
-    long? MaxPartitionSaveAgeSeconds,
+    long? MaxPartitionSaveAgeSeconds, // wire: null since SE-2946
     long? GlobalSaveAgeSeconds,
     long? MaxVoxelJournalAgeSeconds,
-    ArtifactCoverage PartitionSaves,
+    ArtifactCoverage PartitionSaves, // wire: always empty since SE-2946
     ArtifactCoverage GlobalState,
     ArtifactCoverage Voxels,
     RegistryDurability Registry,
@@ -705,15 +716,17 @@ public sealed record OperatorNode(
     DateTimeOffset? ServingSince,
     double? AgeSeconds,
     OperatorNodeState State,
-    int Partitions,
+    int Partitions, // wire: always 0 since SE-2946
     int Clients,
     OperatorNodeStop? Stop,
     string? Replaces,
-    string? ReplacedBy
+    string? ReplacedBy,
+    // units=v1: the units the node simulates; null from a Gateway before units=v1.
+    int? Units = null
 );
 
 /// <summary>A stop request: kind remove|recycle|decrease|failed, who (admin actor + free-text requestedBy), why, and
-/// when the graceful drain is forced (<c>Deadline</c>; it moves out while partitions recover).</summary>
+/// when the graceful drain is forced (<c>Deadline</c>).</summary>
 public sealed record OperatorNodeStop(
     string Kind,
     string Actor,
@@ -769,7 +782,7 @@ public sealed record NodeHistoryEntry(
     string Why,
     bool Forced,
     string? ReplacedBy,
-    int PartitionsAtStop
+    int PartitionsAtStop // wire: always 0 since SE-2946
 );
 
 /// <summary>GET /admin/v1/node-control/history?limit&amp;cursor&amp;host, newest first; pass <c>NextCursor</c> as <c>cursor</c> for the next page.</summary>

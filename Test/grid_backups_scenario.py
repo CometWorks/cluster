@@ -36,7 +36,7 @@ sys.path[:0] = [str(TEST_DIR), str(TEST_DIR.parent / "Cli")]
 
 import bench as bench_module  # noqa: E402  (loads host.env, sets MAGNETAR_HOME)
 from cluster import ClusterError, wait_until  # noqa: E402
-from scenarios_core import _handover_url, _lines  # noqa: E402
+from scenarios_core import _move_unit, _lines  # noqa: E402
 from scenarios_recovery import _epoch, _wait_exit  # noqa: E402
 
 _TEST_ROOT = bench_module.HOST.test_root
@@ -167,22 +167,35 @@ def run(bench) -> None:
         done.set()
     bench.record("serving", serving)
     # Far grids would go offline at once
-    cluster.handover_config({"offline.enabled": "false"})
+    cluster.handover_config({"unit.idleSeconds": "3600"})
+
+    for index, row in enumerate(cluster.get("/registry/units")):
+        if row["Offline"]:
+            cluster.post(
+                f"/registry/units/load?unit={row['Unit']}&node={NODES[index%len(NODES)]}"
+            )
 
     def spawn(node: str, x: float) -> int:
         reply = cluster.node(
             node, f"/blueprint-test-spawn?path={BLUEPRINT}&x={x}&y=0&z=0&owner=0&static=true&name=Gb1999-{node}", "POST"
         )
         grid = reply["grids"][0]
-        wait_until(lambda: cluster.node(node, f"/partition-of?entity={grid}").get("partition"), 60,
+        wait_until(lambda: cluster.node(node, f"/partition-of?entity={grid}").get("unit"), 60,
                    f"the grid in a partition of {node}")  # fmt: skip
         return grid
 
     a = spawn("node-1", 60_000)
     b = spawn("node-2", -60_000)
     bench.record("grids", {"a": a, "b": b})
-    wait_until(lambda: of(backups(bench), a, "node-1") and of(backups(bench), b, "node-2"), SETTLE + 60,
-               "backups of both grids by their nodes")  # fmt: skip
+    def backed_up():
+        rows = backups(bench)
+        return (
+            of(rows, a, "node-1")
+            and of(rows, b, "node-2")
+            and any(row["gridId"] not in (a, b) for row in rows)
+        )
+
+    wait_until(backed_up, SETTLE + 60, "both probe grids and a seed grid backed up")
 
     # -- start -----------------------------------------------------------------------------------
     found = backups(bench)
@@ -217,11 +230,11 @@ def run(bench) -> None:
                 nodes_of.get(a) == {"node-1"} and nodes_of.get(b) == {"node-2"}, str(nodes_of))  # fmt: skip
 
     # -- handover --------------------------------------------------------------------------------
-    partition = cluster.node("node-1", f"/partition-of?entity={a}")["partition"]
+    partition = cluster.node("node-1", f"/partition-of?entity={a}")["unit"]
     t0 = time.time()
-    bench.record("handover", cluster.post(_handover_url(bench, partition, clientless=True), timeout=300))
+    bench.record("handover", _move_unit(bench, partition, "node-2", timeout=300))
     t1 = time.time()
-    wait_until(lambda: cluster.node("node-2", f"/partition-of?entity={a}").get("partition"), 60, "A on node-2")
+    wait_until(lambda: cluster.node("node-2", f"/partition-of?entity={a}").get("unit"), 60, "A on node-2")
     wait_until(lambda: of(backups(bench), a, "node-2"), SETTLE + 60, "node-2's first backup of A")
     time.sleep(3)
     found = backups(bench)
@@ -244,19 +257,24 @@ def run(bench) -> None:
                 str(sorted(map(str, folders))))  # fmt: skip
 
     # -- drain -----------------------------------------------------------------------------------
-    partitions = {name: cluster.node("node-2", f"/partition-of?entity={grid}")["partition"] for name, grid in (("A", a), ("B", b))}
+    partitions = {name: cluster.node("node-2", f"/partition-of?entity={grid}")["unit"] for name, grid in (("A", a), ("B", b))}
     t2 = time.time()
     bench.record("close", cluster.post(f"/registry/nodes/close?node=node-2&epoch={_epoch(bench, 'node-2')}"
                                        "&forceAfterSeconds=0"))  # fmt: skip
-    _wait_exit(bench, "node-2")
+    _wait_exit(bench, "node-2", timeout=240)
     # Log stamps are this host's local time
     released = {}
-    for line in _lines(bench, "node-2", r"drain released partition [0-9]+ "):
-        match = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+): .*drain released partition (\d+) ", line)
+    for line in _lines(bench, "node-2", r"final state of unit [0-9]+ taken at epoch "):
+        match = re.search(
+            r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+): .*final state of unit (\d+) taken at epoch ",
+            line,
+        )
         if match is None:
             continue  # the same line without a stamp, from the process' console log
         stamp, partition = match.groups()
-        released[int(partition)] = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S.%f").timestamp()
+        stopped = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S.%f").timestamp()
+        if stopped >= t2:
+            released[int(partition)] = stopped
     wait_until(lambda: of(backups(bench), a, "node-1", after=t2) and of(backups(bench), b, "node-1", after=t2),
                SETTLE + 120, "node-1 backing up both grids again")  # fmt: skip
     found = backups(bench)
@@ -265,7 +283,7 @@ def run(bench) -> None:
         out = released.get(partitions[name])
         late = of(found, grid, "node-2", after=(out or t2))
         bench.check(f"drain: node-2 backed {name} up no more once the drain released its partition",
-                    out is not None and not late, f"released {out and out - t2:.1f} s after the close, {len(late)} later")  # fmt: skip
+                    out is not None and not late, f"released {out}, close {t2}, {len(late)} later")  # fmt: skip
         back = of(found, grid, "node-1", after=t2)
         bench.check(
             f"drain: node-1 backed {name} up {SETTLE} s after the drain released it or later",

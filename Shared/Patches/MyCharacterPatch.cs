@@ -8,6 +8,7 @@ using HarmonyLib;
 using Sandbox.Game.Entities.Character;
 using Sandbox.Game.Replication.ClientStates;
 using VRage.Game;
+using VRage.Game.ModAPI;
 using VRage.Library.Collections;
 using VRage.ObjectBuilders;
 using VRageMath;
@@ -39,6 +40,24 @@ public static class MyCharacterPatch
             (objectBuilder as MyObjectBuilder_Character)?.OwningPlayerIdentityId ?? 0L
         );
     }
+
+    // SE-2849: the game names a body's owner to the clients in its first frame.
+    [HarmonyPostfix]
+    [HarmonyPatch(nameof(MyCharacter.UpdateOnceBeforeFrame), new Type[0])]
+    private static void UpdateOnceBeforeFramePostfix(MyCharacter __instance) =>
+        SecondBody.NameNoPlayer(__instance);
+
+    // SE-2966: a body on its way to another node dies where it ends. DoDamage goes on to credit the killer after Kill,
+    // so a second lethal hit must not reach it.
+    [HarmonyPrefix]
+    [HarmonyPatch(nameof(MyCharacter.Kill), new[] { typeof(bool), typeof(MyDamageInformation) })]
+    private static bool KillPrefix(MyCharacter __instance, MyDamageInformation damageInfo) =>
+        !CharacterUnits.DefersDeath(__instance, damageInfo);
+
+    [HarmonyPrefix]
+    [HarmonyPatch(nameof(MyCharacter.DoDamage))]
+    private static bool DoDamagePrefix(MyCharacter __instance) =>
+        !CharacterUnits.DefersDeath(__instance);
 
     // ClusterLastControlsFrame / ClusterLastControlsMove: stamp the arrival of a controls payload right after
     // vanilla constructed the client state from the stream (before the out-of-order check).

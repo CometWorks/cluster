@@ -154,6 +154,49 @@ class WarmUpSeedTest(Fixture):
         self.assertTrue(any("no hub snapshot on this host" in str(call) for call in printed.call_args_list))
 
 
+class UnitsSeedTest(Fixture):
+    """SE-2946: a freshly split world's registry is made from the split's units-seed/ before the first start."""
+
+    def test_the_registry_is_made_from_the_seed(self):
+        instance = self.make(regular=1, spares=0)
+        seed = instance.config.split_world / "units-seed"
+        seed.mkdir(parents=True)
+        with patch.dict(os.environ, {"MAGNETAR_GATEWAY_DLL": "/package/registry/ClusterRegistry.dll"}), \
+                patch.object(cluster.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            instance.seed_registry()
+        self.assertEqual(["dotnet", "/package/registry/ClusterRegistry.dll", "--convert-units", "apply", "--fresh",
+                          str(self.root / "gateway-registry"), str(seed)], run.call_args.args[0])
+
+    def test_the_first_start_takes_the_seeded_registry(self):
+        instance = self.make(regular=1, spares=0)
+        (instance.config.split_world / "units-seed").mkdir(parents=True)
+        registry = self.root / "gateway-registry"
+        with patch.object(cluster.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            instance.seed_registry()
+        (registry / "registry.db").write_bytes(b"seeded")
+        instance.require_clean_run_root()  # no node data, but the registry is the seed's, not a previous session's
+        (registry / cluster.FRESH_SEED_MARKER).unlink()
+        with self.assertRaisesRegex(cluster.ClusterError, "previous session's registry"):
+            instance.require_clean_run_root()
+
+    def test_a_split_without_a_seed_refuses_to_start(self):
+        instance = self.make(regular=1, spares=0)
+        with patch.object(cluster.subprocess, "run") as run, \
+                self.assertRaisesRegex(cluster.ClusterError, "no units-seed"):
+            instance.seed_registry()
+        run.assert_not_called()
+
+    def test_a_failed_seed_says_why(self):
+        instance = self.make(regular=1, spares=0)
+        (instance.config.split_world / "units-seed").mkdir(parents=True)
+        with patch.object(cluster.subprocess, "run") as run, \
+                self.assertRaisesRegex(cluster.ClusterError, "refused: not empty"):
+            run.return_value.returncode, run.return_value.stderr = 1, "refused: not empty"
+            instance.seed_registry()
+
+
 class HostsFileTest(Fixture):
     def test_parse_file_and_request_body(self):
         text = json.dumps({"version": 1, "gateway": HERE, "worldAuthority": HERE,
@@ -243,22 +286,22 @@ class FormatTest(unittest.TestCase):
             "hosts": [host_view(serving=(5, 4, 5), spares=(1, 1, 1))],
             "nodes": [
                 {"node": "node-4", "host": HERE, "position": None, "pid": 39921, "ageSeconds": 5 * 3600 + 60,
-                 "state": "Draining", "partitions": 3, "clients": 0, "startedAt": "2026-10-01T06:59:00Z",
+                 "state": "Draining", "units": 3, "clients": 0, "startedAt": "2026-10-01T06:59:00Z",
                  "stop": {"kind": "remove", "actor": "loopback", "requestedBy": "viktor", "why": "..",
                           "deadline": (now + timedelta(minutes=3, seconds=40)).isoformat(), "forced": False}},
                 {"node": "node-11", "host": HERE, "position": 5, "pid": 60110, "ageSeconds": 4 * 60 + 12,
-                 "state": "Spare", "partitions": 0, "clients": 0},
+                 "state": "Spare", "units": 0, "clients": 0},
                 {"node": "node-3", "host": HERE, "position": 1, "pid": 41233, "ageSeconds": 3 * 3600 + 12 * 60 + 5,
-                 "state": "Serving", "partitions": 12, "clients": 3},
+                 "state": "Serving", "units": 12, "clients": 3},
             ],
             "notCounted": [{"node": "wa-1", "role": "WorldAuthority", "host": HERE, "pid": 38810, "ageSeconds": 5 * 3600 + 20 * 60},
                            {"node": "gateway", "role": "Gateway", "host": HERE, "pid": 38790}],
         }
         self.assertEqual(cluster.format_node_control(view, now.timestamp()), [
             "polaris  serving 5/5 (file 4)  spares 1/1 (file 1)  * runtime differs from hosts file",
-            "  #1 node-3  @polaris pid 41233 age 3h12m Serving  12 partitions 3 clients",
-            "  #5 node-11 @polaris pid 60110 age 4m    Spare     0 partitions",
-            '     node-4  @polaris pid 39921 age 5h01m Draining  3 partitions 0 clients  (remove by viktor: "..", force in 3m40s)',
+            "  #1 node-3  @polaris pid 41233 age 3h12m Serving  12 units 3 clients",
+            "  #5 node-11 @polaris pid 60110 age 4m    Spare     0 units",
+            '     node-4  @polaris pid 39921 age 5h01m Draining  3 units 0 clients  (remove by viktor: "..", force in 3m40s)',
             "  not counted: wa-1 @polaris pid 38810 age 5h20m World Authority; gateway @polaris pid 38790",
         ])
 
@@ -271,8 +314,8 @@ class FormatTest(unittest.TestCase):
     def test_unknown_pid_seconds_and_no_difference_marker(self):
         self.assertEqual(cluster.format_host_line(host_view()), "polaris  serving 4/4 (file 4)  spares 1/1 (file 1)")
         self.assertEqual(cluster.format_node_line({"node": "node-12", "host": "ai", "position": 2, "pid": None,
-                                                   "ageSeconds": 9, "state": "Starting", "partitions": 0, "clients": 0}),
-                         "  #2 node-12 @ai pid ? age 9s    Starting  0 partitions")
+                                                   "ageSeconds": 9, "state": "Starting", "units": 0, "clients": 0}),
+                         "  #2 node-12 @ai pid ? age 9s    Starting  0 units")
 
 
 class ActualizerTest(Fixture):
@@ -540,14 +583,12 @@ class PruneTest(Fixture):
                  "2": {"records": [{"node": "node-4"}, {"node": "node-6"}, {"node": "node-7"}], "nextCursor": None}}
         self.registry.routes[("GET", "/admin/v1/node-control/history")] = lambda body, query: envelope(
             pages[dict(p.split("=") for p in query.split("&")).get("cursor", "")])
-        self.registry.routes[("GET", "/registry/saves")] = [
-            {"SaveId": {"Partition": 7}, "Locations": [str(self.root / "node-2-data/cluster/saves/P-7/7.sbs")],
-             "LocationHolders": {}}]
         self.registry.routes[("GET", "/registry/global-saves")] = [
+            {"Locations": [str(self.root / "node-2-data/cluster/saves/GLOBAL/2.sbs")], "LocationHolders": {}},
             {"Locations": ["/elsewhere/GLOBAL/1.sbs"], "LocationHolders": {"/elsewhere/GLOBAL/1.sbs": "node-3"}}]
         self.registry.routes[("GET", "/registry/voxel-bases")] = [
             {"StorageName": "a", "Location": str(self.root / "node-6-data/voxels/a.vx")}]
-        # T-0323: node-7 is named by nothing /registry/saves lists (an ARCHIVED save names it), so its row stays.
+        # T-0323: node-7 is named by no catalogued save (an ARCHIVED save names it), so its row stays.
         self.registry.routes[("GET", "/registry/nodes")] = [{"Node": "node-1"}, {"Node": "node-7"}, {"Node": "wa-1"}]
         # Not in host-store mode and never was: a released row's leftover save files go with its dir, as before.
         self.registry.routes[("GET", "/registry/status")] = {"hostStore": {"enabled": False, "aliases": 0}}
@@ -579,7 +620,7 @@ class PruneTest(Fixture):
         self.registry.routes[("GET", "/admin/v1/node-control")] = envelope({"hosts": [host_view()], "nodes": []})
         self.registry.routes[("GET", "/admin/v1/node-control/history")] = envelope(
             {"records": [{"node": "node-4"}, {"node": "node-5"}], "nextCursor": None})
-        for route in ("/registry/saves", "/registry/global-saves", "/registry/voxel-bases", "/registry/nodes"):
+        for route in ("/registry/global-saves", "/registry/voxel-bases", "/registry/nodes"):
             self.registry.routes[("GET", route)] = []
         reason = "save files (host-store mode: an archived save may name them)"
         for status in ({"enabled": True, "aliases": 3}, {"enabled": False, "aliases": 3}):   # on, or switched off again
@@ -830,11 +871,11 @@ class ClusterStatusTest(unittest.TestCase):
     def test_node_control_header_and_legend(self):
         captured = "2026-10-01T12:00:00+00:00"
         node = {"node": "node-3", "host": HERE, "position": 1, "pid": 41233, "ageSeconds": 11525, "state": "Serving",
-                "partitions": 12, "clients": 3}
+                "units": 12, "clients": 3}
         diag = {"capturedAt": captured,
                 "nodes": [{"nodeId": "node-3", "role": "Regular", "state": "Active", "section": {}}],
                 "registry": {"status": {"nodes": [{"Node": "node-3", "Role": 0, "State": 0,
-                                                   "Registered": "2026-10-01T08:48:00+00:00"}]}, "partitions": []}}
+                                                   "Registered": "2026-10-01T08:48:00+00:00"}]}}}
         old = self.render(diag)
         self.assertIn("=== node-3  [Regular/Active]  sim", old)
         self.assertNotIn("states:", old)
@@ -846,22 +887,25 @@ class ClusterStatusTest(unittest.TestCase):
         self.assertIn("  states: " + cluster.STATE_LEGEND, text)
         self.assertNotIn("[Regular/Active]", text)
 
-    def test_replica_alarm(self):
-        """The registry's replica capacity alarm (T-0323) is a warning block with its numbers; inactive, nothing."""
-        diag = {"capturedAt": "2026-10-01T12:00:00+00:00", "nodes": [],
-                "registry": {"status": {"nodes": [], "replicaAlarm": {
-                    "active": False, "depth": 3, "copiesPerMinute": 170.0, "etaMinutes": 0.02, "intervalMinutes": 27.0,
-                    "reason": None, "since": None}}, "partitions": []}}
-        self.assertNotIn("REPLICA CAPACITY", self.render(diag))
-        diag["registry"]["status"]["replicaAlarm"].update(
-            active=True, depth=33000, copiesPerMinute=250.4, etaMinutes=131.8,
-            reason="the queue outlasts a recycle interval", since="2026-10-01T11:20:00+00:00")
+    def test_units_and_characters(self):
+        """The Registry's unit counts open the report and each node lists the character bodies it holds, players
+        first; the partition sections are gone with the partitions."""
+        diag = {"capturedAt": "2026-10-01T12:00:00+00:00",
+                "nodes": [{"nodeId": "node-1", "role": "Regular", "state": "Active", "section": {
+                    "clients": [{"clientId": 76561198000000001, "playerName": "Alice", "characterEntityId": 11}],
+                    "characters": {"node": "node-1", "characters": [
+                        {"entityId": 12, "name": "Corpse", "dead": True, "position": [1.0, 2.0, 3.0]},
+                        {"entityId": 11, "name": "Alice", "dead": False, "position": [4.0, 5.0, 6.0]}]}}}],
+                "registry": {"status": {"nodes": []}, "units": {
+                    "Total": 9, "Online": 6, "Flipping": 1, "Unloading": 0, "Offline": 2, "Pinned": 1}}}
         text = self.render(diag)
-        self.assertIn("--- REPLICA CAPACITY BELOW INVALIDATION RATE (for 40m", text)
-        self.assertIn("!! the queue outlasts a recycle interval: 33000 save(s) queued, 250 copies/min, 132 min to clear, "
-                      "recycle interval 27 min\n", text)
-        diag["registry"]["status"]["replicaAlarm"].update(copiesPerMinute=0.0, etaMinutes=None)
-        self.assertIn("0 copies/min, no end in sight, recycle interval", self.render(diag))
+        self.assertIn("Units: 9 (6 online, 1 flipping, 0 unloading, 2 offline, 1 pinned)\n", text)
+        alice, corpse = text.index("CHAR  Alice"), text.index("CHAR  Corpse")
+        self.assertLess(alice, corpse)
+        self.assertIn("player Alice (76561198000000001)  GPS:Alice:4.00:5.00:6.00:", text)
+        self.assertIn("no player  [dead]  GPS:Corpse:1.00:2.00:3.00:", text)
+        self.assertIn("--- in flight ---\n    1 unit(s) flipping\n", text)
+        self.assertNotIn("partition", text)
 
     def test_stopped_rows_get_no_node_section(self):
         """A stopped node keeps its registry row (Empty, a save holder) and diag lists it; under node control it is in
@@ -869,15 +913,15 @@ class ClusterStatusTest(unittest.TestCase):
         with the partitions of the node that took over its port slot). A Failed node is still live: it keeps its own."""
         captured = "2026-10-01T12:00:00+00:00"
         live = {"node": "node-5", "host": HERE, "position": 1, "pid": 41233, "ageSeconds": 60, "state": "Serving",
-                "partitions": 1, "clients": 0}
+                "units": 1, "clients": 0}
         failed = {"node": "node-4", "host": HERE, "position": 2, "pid": 41200, "ageSeconds": 90, "state": "Failed",
-                  "partitions": 0, "clients": 0}
+                  "units": 0, "clients": 0}
         diag = {"capturedAt": captured,
-                "nodes": [{"nodeId": "node-5", "role": "Regular", "state": "Active", "section": {"partitions": [{"partitionId": 7}]}},
+                "nodes": [{"nodeId": "node-5", "role": "Regular", "state": "Active", "section": {}},
                           {"nodeId": "node-1", "role": "Regular", "state": "Empty", "stale": True, "section": None,
                            "sectionError": "node is Empty; not queried"},
                           {"nodeId": "node-4", "role": "Regular", "state": "Dead", "stale": True, "section": None}],
-                "registry": {"status": {"nodes": []}, "partitions": []},
+                "registry": {"status": {"nodes": []}},
                 "nodeControl": {"hosts": [host_view()], "nodes": [live, failed], "notCounted": []}}
         text = self.render(diag)
         self.assertNotIn("=== node-1", text)
@@ -886,46 +930,33 @@ class ClusterStatusTest(unittest.TestCase):
         del diag["nodeControl"]
         self.assertIn("=== node-1  [Regular/Empty]", self.render(diag))   # an older registry: every row as before
 
-    def test_registry_invariant_violations_are_listed(self):
-        """T-0296: the registry's invariant audit verdicts get their own section; none -> no section."""
-        captured = "2026-10-01T12:00:00+00:00"
-        base = {"capturedAt": captured, "nodes": [], "registry": {"status": {"nodes": []}, "partitions": []}}
-        self.assertNotIn("INVARIANT VIOLATIONS", self.render(base))
-        base["registry"]["invariants"] = {"total": 3, "active": [
-            {"kind": "duplicate", "partition": 7, "since": "2026-10-01T11:59:00+00:00",
-             "detail": "reported with members by node-1, node-2; registry owner node-1 epoch=4 generation=9"}]}
-        text = self.render(base)
-        self.assertIn("--- INVARIANT VIOLATIONS (1 active, 3 since the gateway start) ---", text)
-        self.assertIn("!! duplicate P7", text)
-        self.assertIn("registry owner node-1 epoch=4 generation=9", text)
-
     def test_every_host_gets_a_load_line_and_a_paths_line(self):
-        """T-0321 P6: one block per host from the node-control placement: node count, effective sim-load, sim speed,
+        """T-0321 P6: one block per host from the node-control placement: node count, sim speed,
         and the calls its nodes made per channel from the diag `transport` section (served requests left out)."""
         def transport(local, lan, p99=None, served=0):
             return {"channels": {"R2": {"local": {"n": local, "bytes": 1, "p50Ms": 0.1, "p99Ms": 0.2},
                                         "lan": {"n": lan, "bytes": 1, "p50Ms": 1.0, "p99Ms": p99}, "fallback": 0,
                                         "served": {"local": {"n": served}, "lan": {"n": served}}},
                                  "N3": {"local": {"n": 0}, "lan": {"n": 0}, "fallback": 0}}}
-        def row(node, sim, load, section_host, channels):
-            return {"nodeId": node, "role": "Regular", "state": "Active", "balanceLoadUs": load,
+        def row(node, sim, section_host, channels):
+            return {"nodeId": node, "role": "Regular", "state": "Active",
                     "section": {"host": section_host, "health": {"simSpeed": sim}, "transport": channels}}
         captured = "2026-10-01T12:00:00+00:00"
         control = [{"node": node, "host": host, "position": i, "pid": 40000 + i, "ageSeconds": 60, "state": "Serving",
-                    "partitions": 1, "clients": 0}
+                    "units": 1, "clients": 0}
                    for i, (node, host) in enumerate((("node-2", HERE), ("node-3", "ai"), ("node-4", "ai")), 1)]
         diag = {"capturedAt": captured,
                 # node-4's own diag names no host yet: the node-control placement decides.
-                "nodes": [row("node-2", 1.0, 3000, HERE, transport(5, 0, served=99)),
-                          row("node-3", 0.8, 5000, "ai", transport(1, 7, p99=2.0)),
-                          row("node-4", 0.6, 1000, None, transport(0, 3, p99=4.0))],
-                "registry": {"status": {"nodes": []}, "partitions": []},
+                "nodes": [row("node-2", 1.0, HERE, transport(5, 0, served=99)),
+                          row("node-3", 0.8, "ai", transport(1, 7, p99=2.0)),
+                          row("node-4", 0.6, None, transport(0, 3, p99=4.0))],
+                "registry": {"status": {"nodes": []}},
                 "nodeControl": {"hosts": [host_view(), host_view(host="ai")], "nodes": control, "notCounted": []}}
         text = self.render(diag)
         self.assertIn("--- hosts (2) ---", text)
-        self.assertIn(f"\n  {HERE}: 1 node(s), 1 balanceable  |  effective sim-load 3.0ms/s (mean 3.0ms/s)"
+        self.assertIn(f"\n  {HERE}: 1 node(s), 1 balanceable"
                       "  |  sim min 1.00x mean 1.00x\n    paths: R2 local 5 / lan 0\n", text)
-        self.assertIn("\n  ai: 2 node(s), 2 balanceable  |  effective sim-load 6.0ms/s (mean 3.0ms/s)"
+        self.assertIn("\n  ai: 2 node(s), 2 balanceable"
                       "  |  sim min 0.60x mean 0.70x\n    paths: R2 local 1 / lan 10 (lan p99 <=4ms)\n", text)
         for node in diag["nodes"]:
             del node["section"]["transport"]
@@ -975,7 +1006,6 @@ class FakeCatalogue:
         self.rows: set[str] = set()
         self.live: set[str] = set()
         self.known: dict[str, str] = {}
-        self.archived: set[int] = set()
         self.store = True
         self.on_commit = None
         self.rekeyed: list[tuple] = []
@@ -991,8 +1021,6 @@ class FakeCatalogue:
     def nodes(self):
         return set(self.rows), set(self.live)
 
-    def archived_partitions(self):
-        return set(self.archived)
 
     def adopt(self, host, commit, files):
         self.calls.append((commit, len(files)))
@@ -1300,8 +1328,6 @@ class StoreSweepTest(unittest.TestCase):
             with self.assertRaisesRegex(cluster_hostd.BackupRefused, why):
                 self.sweep(apply=True, delete_unnamed=True, backup=bad)
             self.assertEqual(snapshot(self.root), before, f"{why}: nothing touched")
-        with self.assertRaisesRegex(cluster_hostd.BackupRefused, "needs --backup-verified"):
-            self.sweep(apply=True, retention_days=10)
 
     def test_a_backup_older_than_a_file_or_missing_one_deletes_no_unnamed_dir(self):
         self.unnamed_dir()
@@ -1360,32 +1386,6 @@ class StoreSweepTest(unittest.TestCase):
         with self.assertRaisesRegex(cluster.ClusterError, "not in host-store mode"):
             self.sweep(apply=True)
         self.assertFalse(self.sweep(apply=False)["storeMode"], "a dry run still reports")
-
-    def test_archive_retention_is_off_by_default_and_counts_from_first_seen(self):
-        self.save("node-3", 1, holders={"node-3"})
-        self.save("node-3", 2, holders={"node-3"})
-        self.catalogue.archived = {1}
-        self.sweep(apply=True)
-        self.assertTrue(self.store(1).exists(), "off by default: nothing is deleted for retention")
-        self.save("node-4", 1, sequence=2, holders={"node-4"})
-        record = self.root / "saves" / HERE / ".archive-seen.json"
-        dry = self.sweep(apply=False, retention_days=10)
-        self.assertFalse(record.exists(), "a dry run does not start the clock")
-        self.assertNotIn("retentionWouldDelete", dry["counts"])
-        backup = self.backup(created=self.now + 1)
-        self.sweep(apply=True, retention_days=10, backup=backup)
-        self.assertEqual(json.loads(record.read_text()), {"1": self.now})
-        self.assertTrue(self.store(1).exists() and self.store(1, 2).exists(), "seen archived today: kept")
-        self.now += 11 * 86400
-        self.save("node-5", 1, sequence=3, holders={"node-5"})
-        dry = self.sweep(apply=False, retention_days=10)
-        self.assertEqual(dry["counts"]["retentionWouldDelete"]["files"], 3)
-        result = self.sweep(apply=True, retention_days=10, backup=backup)
-        self.assertEqual(result["counts"]["retentionDeleted"]["files"], 3)
-        self.assertFalse((self.root / "saves" / HERE / "P-0000000000000001").exists())
-        self.assertFalse(legacy_path(self.root, "node-5", 1, sequence=3).exists())
-        self.assertTrue(self.store(2).exists(), "a partition that is not archived is kept")
-        self.assertIn(f"host:{HERE}", self.catalogue.saves[(False, 1, 1, 1)]["holders"], "the rows are kept")
 
     def test_disk_report_counts_a_linked_file_once(self):
         self.save("node-3", 1, holders={"node-3"})

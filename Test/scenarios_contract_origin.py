@@ -1,9 +1,10 @@
 """Crash a regular node on either side of its real player's courier grant."""
 
 import json
+import time
 from uuid import UUID
 
-from cluster import ClusterHttpError, wait_until
+from cluster import wait_until
 from scenarios_blocks import _identity
 import scenarios_contracts
 from scenarios_contracts import (
@@ -20,34 +21,14 @@ from scenarios_contracts import (
     _node_line,
     _restart,
 )
-from scenarios_recovery import RECOVERY_TIMEOUT, _nodes
-from scenarios_saves import _newest
+from scenarios_core import _nodes
+from scenarios_recovery import RECOVERY_TIMEOUT
+from scenarios_saves import capture_units
 from scenarios_wa_ops import _require
 
 
-def _capture(bench, origin, partition):
-    def sequence():
-        return ((_newest(bench, partition) or {}).get("SaveId") or {}).get(
-            "Sequence", 0
-        )
-
-    def queue():
-        try:
-            bench.cluster.node(origin, f"/save-capture?partition={partition}", "POST")
-            return True
-        except ClusterHttpError as error:
-            if error.status == 409:
-                return False
-            raise
-
-    # The next registered save could already be in flight when the observation was made.
-    # The following one must contain a capture from after that observation.
-    for _ in range(2):
-        before = sequence()
-        wait_until(queue, RECOVERY_TIMEOUT, f"queue a save of {partition}")
-        wait_until(
-            lambda: sequence() > before, RECOVERY_TIMEOUT, f"new save of {partition}"
-        )
+def _capture(bench, origin, unit):
+    capture_units(bench, origin, [unit], RECOVERY_TIMEOUT)
 
 
 def _intent(folder, contract):
@@ -264,10 +245,13 @@ def _run(bench, committed):
             and after["packagesAfter"] == expected_packages,
             str(after),
         )
-        _require(
-            bench,
+        # The World Authority settles what a gone node left 30 s after it last saw it, so the balance is read once that
+        # has had its chance, and what follows is checked even if it is wrong.
+        time.sleep(45)
+        bench.check(
             "recovery preserved the payer's exact balance",
             ledger.balance(payer) == expected_balance,
+            f"balance {ledger.balance(payer)}, expected {expected_balance}",
         )
         _require(
             bench,

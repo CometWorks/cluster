@@ -41,6 +41,10 @@ public class Plugin : IPlugin
         StorePaymentBurstRoutes.Update(); // SE-1883
         RemoteWorkloadRoutes.Update(); // SE-2193
         PluginStoreRoutes.Update(); // SE-2282 frame times
+        GhostBenchRoutes.Update(); // SE-2849 ghost cost bench
+        PenetrationProbeRoutes.Update(); // SE-2906
+        TrashArrivalWatch.Update(); // SE-2961
+        VoxelFlipWatch.Update(); // SE-2849 the rock at a flip
     }
 
     public void Dispose() { }

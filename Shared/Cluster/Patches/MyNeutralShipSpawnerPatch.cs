@@ -47,7 +47,7 @@ public static class MyNeutralShipSpawnerPatch
             }
             catch (Exception exception)
             {
-                // A player between partitions has no route yet; vanilla's own retry cadence covers it.
+                // A player between nodes has no route yet; vanilla's own retry cadence covers it.
                 Console.WriteLine(
                     "[ClusterPlugin] cargo dispatch failed client="
                         + target.ClientId

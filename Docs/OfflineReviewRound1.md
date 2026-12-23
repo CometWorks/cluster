@@ -1,5 +1,7 @@
 # Review round 1 response — repairs and earned proof
 
+> Historical: describes the partition code removed in SE-2946 (last commit f8be0742).
+
 PR https://github.com/CometWorks/cluster/pull/180, feature/se-346-347-offline-wake.
 Original review remains immutable at `review-round1.md`, reviewed head
 `f4e4128814654b9aa11d0e9aaae304c71c65d222`. All R1–R8 repairs are implemented;

@@ -39,9 +39,8 @@ sys.path[:0] = [str(TEST_DIR), str(TEST_DIR.parent / "Cli")]
 import pb_quota_first_run_scenario as pbq  # noqa: E402  (sets CLUSTER_EXTRA_PLUGINS from PBQ_PERFORMANCE)
 import bench as bench_module  # noqa: E402
 from cluster import ClusterError  # noqa: E402
-from pb_offline_scenario import set_offline  # noqa: E402
 from scenarios_ai import _post_json  # noqa: E402
-from scenarios_pb_worker import NODES, partition_of  # noqa: E402
+from scenarios_pb_worker import NODES, set_offline, partition_of  # noqa: E402
 from scenarios_wa import _founder  # noqa: E402
 
 pbq.CONFIG = pbq.CONFIG.replace(

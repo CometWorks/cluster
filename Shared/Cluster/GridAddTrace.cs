@@ -20,8 +20,7 @@ namespace ClusterPlugin;
 /// This hook turns the next occurrence into a solved case: the add of the second copy will be
 /// in the log with the stack that performed it. Ten blocks is the floor so grid-split debris
 /// and missiles stay out; a handover import legitimately logs its members once per transfer,
-/// which is cheap and self-labelling (the stack says Import). T-0401: the staged import's activation
-/// adds are no longer traced by default (diag.gridAddTraceImports).
+/// which is cheap and self-labelling (the stack says Import).
 /// </para>
 /// </summary>
 internal static class GridAddTrace
@@ -38,8 +37,6 @@ internal static class GridAddTrace
         try
         {
             if (entity is not MyCubeGrid grid || grid.BlocksCount < MinBlocks)
-                return;
-            if (Skips(entity, ClusterConfig.GetBool("diag.gridAddTraceImports")))
                 return;
             // One line per add; the stack is flattened so a grep for the entity id returns the
             // whole story. Skip the two outermost frames (this method and the event invoker).
@@ -60,12 +57,4 @@ internal static class GridAddTrace
             // Diagnostics never break entity creation.
         }
     }
-
-    /// <summary>
-    /// T-0401: a handover import's activation Add (ClusterControlServer.ActivateEntities, marked by ImportAddDiag)
-    /// is already logged by the import path, and the stack walk cost it on the game thread mid-activation. Skipped
-    /// unless diag.gridAddTraceImports is true (the old behaviour, for an A/B). Every other add is traced as before.
-    /// </summary>
-    internal static bool Skips(object entity, bool traceImports) =>
-        !traceImports && ImportAddDiag.IsImportAdd(entity);
 }

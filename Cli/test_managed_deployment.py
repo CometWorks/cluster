@@ -181,6 +181,9 @@ class ManagedPreparationTest(unittest.TestCase):
                 "<InventorySizeMultiplier>10</InventorySizeMultiplier><BlocksInventorySizeMultiplier>3</BlocksInventorySizeMultiplier>"
                 "<AssemblerSpeedMultiplier>3</AssemblerSpeedMultiplier><RefinerySpeedMultiplier>3.5</RefinerySpeedMultiplier>"
                 "<SyncDistance>3000</SyncDistance></Settings></MyObjectBuilder_Checkpoint>")
+            # SE-2946: the split writes the seed of the new cluster's units registry beside the world.
+            (world / "units-seed").mkdir()
+            (world / "units-seed/units.jsonl").write_text("")
             spec = {"schemaVersion": 1, "clusterId": "test", "worldId": "world-1", "serverName": "Test",
                 "worldName": "Test World", "messageOfTheDay": "Welcome to %worldname%",
                 "binaryVersion": "fixture", "memberLimit": 16, "administrators": ["76561199500000001", 76561199500000002],
@@ -203,9 +206,27 @@ class ManagedPreparationTest(unittest.TestCase):
             with patch.dict("os.environ", {"CLUSTER_HUB_PLUGINS": ""}), \
                  patch.object(managed.subprocess, "run") as check:
                 check.return_value.returncode = 0
+
+                def run(command, *args, **kwargs):
+                    if "--fresh" in command:
+                        registry = Path(command[command.index("--fresh") + 1])
+                        registry.mkdir(parents=True)
+                        (registry / "registry.db").write_text("units")
+                    return check.return_value
+
+                check.side_effect = run
                 results = [managed.prepare(root, spec_path, sha, host, world, base / (host + "-config"))
                            for host in ("host-1", "host-2")]
-                self.assertIn("--check-plugin-sdk", check.call_args.args[0])
+                self.assertIn("--check-plugin-sdk", check.call_args_list[0].args[0])
+                # SE-2946: the Gateway host's bundle seeds the runtime's registry, made from the world's units-seed/.
+                fresh = [call.args[0] for call in check.call_args_list if "--fresh" in call.args[0]]
+                self.assertEqual(1, len(fresh))
+                self.assertEqual(["--convert-units", "apply", "--fresh"], fresh[0][2:5])
+                self.assertTrue(fresh[0][-1].endswith("seed/world/units-seed"))
+                seeded = [managed.read_json(Path(result["manifest"]))["initialDirectories"] for result in results]
+                self.assertEqual("seed/registry", seeded[0]["gateway/registry"])
+                self.assertNotIn("gateway/registry", seeded[1])
+                self.assertTrue((Path(results[0]["manifest"]).parent / "seed/registry/registry.db").is_file())
                 self.assertEqual(results[0]["revision"], results[1]["revision"])
                 roles = set()
                 for host, result in zip(("host-1", "host-2"), results):
@@ -766,11 +787,6 @@ class ManagedPreparationTest(unittest.TestCase):
                 slots = managed.read_json(Path(spared["manifest"]).parent / "managed.json")["slots"]
                 self.assertEqual({"node-2"}, {slot["node"] for slot in slots if slot.get("spare")})
                 self.assertEqual(2, len(managed.read_json(Path(spared["manifest"]))["nodes"]))
-                low = json.loads(json.dumps(spare_spec))
-                low["nodes"][2]["catalogSlot"], low["nodes"][0]["catalogSlot"] = 1, 3
-                managed.write_json(base / "spare-low.json", low)
-                with self.assertRaisesRegex(ValueError, "catalog slots after"):
-                    managed.prepare(root, base / "spare-low.json", managed.digest(base / "spare-low.json"), "host-1", world, base / "spare-low-config")
                 for index, change, error in ((1, {"spare": True}, "only regular nodes"), (0, {"spare": "yes"}, "only regular nodes"),
                                              (0, {"spare": True}, "not a hot spare")):
                     invalid = json.loads(json.dumps(spec))
@@ -796,6 +812,19 @@ class ManagedPreparationTest(unittest.TestCase):
                 self.assertEqual(restored_results[0]["revision"], restored_results[1]["revision"])
                 self.assertEqual(restored_results[0], managed.prepare(root, restored_path,
                     restored_sha, "host-1", world, base / "host-1-restore-config"))
+                # A runtime that has its registry keeps it: an update's bundle seeds none.
+                (base / "host-1-run/gateway/registry").mkdir(parents=True)
+                kept = managed.prepare(root, spec_path, sha, "host-1", world, base / "kept-registry")
+                self.assertNotIn("gateway/registry", managed.read_json(Path(kept["manifest"]))["initialDirectories"])
+                shutil.rmtree(base / "host-1-run")
+                # A world split before SE-2946 has no units-seed/, and a cluster starts only on units.
+                old_world = base / "old-world"
+                shutil.copytree(world, old_world, ignore=shutil.ignore_patterns("units-seed"))
+                old_spec = {**spec, "worldFiles": managed.inventory(old_world)}
+                managed.write_json(base / "old.json", old_spec)
+                with self.assertRaisesRegex(ValueError, "no units-seed"):
+                    managed.prepare(root, base / "old.json", managed.digest(base / "old.json"), "host-1", old_world,
+                                    base / "old-config")
                 check.return_value.returncode = 2
                 check.return_value.stderr = "upgrade required"
                 with self.assertRaisesRegex(ValueError, "SDK is incompatible"):

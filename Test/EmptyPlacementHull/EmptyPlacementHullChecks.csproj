@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- SE-2906: EmptyPlacementHullPatch applies to the game's static MyCubeBlockCollector.AddConvexShape and to
        nothing else; the log gate. Needs the dedicated server's assemblies, no game and no Havok: the replacement
-       of an empty hull itself is tested in a node (scenario P2-PLACEMENT-HULL). -->
+       of an empty hull itself is tested in a node (scenario P2-PLACEMENT-HULL, flip_scenario.py shadow-storm). -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>

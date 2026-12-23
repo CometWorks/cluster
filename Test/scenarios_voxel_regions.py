@@ -29,7 +29,7 @@ from pathlib import Path
 
 from cluster import wait_until
 from hostenv import HOST
-from scenarios_core import _handover_url, _lines, _partitions
+from scenarios_core import _move_unit, _lines, _partitions
 from scenarios_offline import _put_config
 from scenarios_planet import (
     _earthlike,
@@ -276,9 +276,7 @@ def _run(bench) -> None:
     reports_before = len(_lines(bench, "node-2", rf"voxel_regions client={CLIENT_ID} "))
     bench.record(
         "handover",
-        bench.cluster.post(
-            _handover_url(bench, partition, client=CLIENT_ID), timeout=300
-        ),
+        _move_unit(bench, partition, "node-2", timeout=300),
     )
     served = _try(
         lambda: wait_until(

@@ -17,6 +17,19 @@ namespace ClusterPlugin;
 /// </summary>
 internal static class PluginHandoverService
 {
+    // Only the built-in timer handlers can be sampled without announcing a transfer.
+    internal interface IGridTimer : IPluginGridHandover { }
+
+    internal static string Checkpoint(IEnumerable<long> grids)
+    {
+        string timers = Capture(
+            grids.ToHashSet(),
+            Snapshot().Where(pair => pair.Value is IGridTimer).ToArray(),
+            new()
+        );
+        return timers == null ? null : "timers:" + timers;
+    }
+
     private const char Separator = '\n';
 
     /// <summary>All plugins' states for one capture; beyond it the remaining states are dropped (logged).</summary>
@@ -88,28 +101,17 @@ internal static class PluginHandoverService
     /// </summary>
     public const string AsleepKey = "cluster.asleep";
 
-    /// <summary>
-    /// SE-2263: the source's voxel fence (VoxelJournalService.CaptureFence), under entity id 0, which no grid has. The
-    /// target waits for it after the import. A build without the key ignores it: no member has id 0.
-    /// </summary>
-    public const string VoxelFenceKey = "cluster.voxelFence";
-
-    private const string FenceHolder = "0";
-
     /// <summary>Source, at capture: every plugin's state per grid as JSON {grid: {plugin: base64}}, or null.
-    /// FAST adds the cluster's fast-member entries (<see cref="FastKey"/>), ASLEEP the sleeping grids (<see cref="AsleepKey"/>),
-    /// VOXELFENCE the voxel fence (<see cref="VoxelFenceKey"/>).</summary>
+    /// FAST adds the cluster's fast-member entries (<see cref="FastKey"/>), ASLEEP the sleeping grids (<see cref="AsleepKey"/>).
+    /// </summary>
     public static string Leaving(
         HashSet<long> grids,
         IReadOnlyDictionary<long, double> fast = null,
-        IEnumerable<long> asleep = null,
-        byte[] voxelFence = null
+        IEnumerable<long> asleep = null
     )
     {
         var handlers = Snapshot();
         var states = new Dictionary<string, Dictionary<string, byte[]>>();
-        if (voxelFence != null)
-            states[FenceHolder] = new Dictionary<string, byte[]> { [VoxelFenceKey] = voxelFence };
         foreach ((long id, double speed) in fast ?? new Dictionary<long, double>())
             states[id.ToString()] = new Dictionary<string, byte[]>
             {
@@ -121,6 +123,15 @@ internal static class PluginHandoverService
                 states[id.ToString()] = own = new Dictionary<string, byte[]>();
             own[AsleepKey] = new byte[] { 1 };
         }
+        return Capture(grids, handlers, states);
+    }
+
+    private static string Capture(
+        HashSet<long> grids,
+        KeyValuePair<string, IPluginGridHandover>[] handlers,
+        Dictionary<string, Dictionary<string, byte[]>> states
+    )
+    {
         if (handlers.Length == 0 || grids.Count == 0)
             return states.Count == 0 ? null : JsonSerializer.Serialize(states);
         long total = 0;
@@ -194,31 +205,6 @@ internal static class PluginHandoverService
         return fast;
     }
 
-    /// <summary>Target: the source's voxel fence (<see cref="VoxelFenceKey"/>), or null.</summary>
-    public static byte[] VoxelFence(string pluginStates)
-    {
-        if (string.IsNullOrEmpty(pluginStates))
-            return null;
-        try
-        {
-            var states = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, byte[]>>>(
-                pluginStates
-            );
-            return
-                states != null
-                && states.TryGetValue(FenceHolder, out var own)
-                && own != null
-                && own.TryGetValue(VoxelFenceKey, out byte[] fence)
-                ? fence
-                : null;
-        }
-        catch (Exception error)
-        {
-            Console.WriteLine("[ClusterPlugin] voxel fence unreadable: " + error.Message);
-            return null;
-        }
-    }
-
     /// <summary>Target: the grids the source had asleep (<see cref="AsleepKey"/>).</summary>
     public static HashSet<long> AsleepArrivals(string pluginStates)
     {
@@ -272,6 +258,11 @@ internal static class PluginHandoverService
         var handlers = Snapshot();
         if (handlers.Length == 0)
             return;
+        if (pluginStates?.StartsWith("timers:", StringComparison.Ordinal) == true)
+        {
+            pluginStates = pluginStates.Substring("timers:".Length);
+            handlers = handlers.Where(pair => pair.Value is IGridTimer).ToArray();
+        }
         Dictionary<string, Dictionary<string, byte[]>> states = null;
         if (!string.IsNullOrEmpty(pluginStates))
             try

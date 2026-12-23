@@ -227,14 +227,6 @@ def p1_server_details(bench) -> None:
     bench.exercised(mod=PROBE_ID, steam=config.steam_listen, rules=len(rules))
 
 
-def p1_mod_storage_00(bench) -> None:
-    """Tier 1: the handover gate's normalisation self-test, incl. the mod storage key (w33 2026-09-29):
-    a mod storage component keyed by its base type on the source and by its own type after the import is
-    no residual; changed storage data still is."""
-    from scenarios_ext import assert_node_sections
-    assert_node_sections(bench, "round-trip normalisation incl. the mod storage key", "round-trip-normalize")
-
-
 # T-0242 (#260): mod classification, placement and the per-mod load record. Three probe mods with made-up
 # Workshop ids, staged like the T-0290 probe, and an admin placement file in every process's Mods folder.
 COMPAT_PROBES = {
@@ -441,9 +433,14 @@ def _world_name_template(bench) -> Path:
 
 
 def _world_name_start(bench, processes: list[str], seed: dict[str, str] | None = None) -> None:
-    """A fresh cluster with the mods staged and, as Quasar's ModStorageSeed does, the seed in Saves/<world id>."""
+    """A fresh cluster with the mods staged and, as Quasar's ModStorageSeed does, the seed in both Storage folders of
+    a node: the one of the world it loads (each start copies that from the split world) and Saves/<world id>."""
     bench.cluster.kill()
     bench.cluster.prepare(wipe=True)
+    for relative, content in (seed or {}).items():
+        path = bench.cluster.config.split_world / "Storage" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
     for process in processes:
         data = bench.run_root / f"{process}-data"
         folder = data / "Mods" / f"{STORAGE_PROBE_ID}.sbm" / "Data" / "Scripts" / "StorageProbe"
@@ -465,20 +462,25 @@ def _rts_limit(bench, process: str) -> float:
 
 
 def p1_world_name_save_folder(bench) -> None:
-    """SE-788: a world name other than the world id. Unset CLUSTER_SAVE_FOLDER shows the defect: the save follows
-    the name and the mods write their defaults there. Set, as managed deployments do, the save stays in
-    Saves/<world id>, the mods run with the configs seeded there and players still see the world's name."""
+    """SE-788: a world name other than the world id. With CLUSTER_SAVE_FOLDER unset the save follows the name. Set, as
+    managed deployments do, it stays in Saves/<world id>, the mods run with the seeded configs and players still see
+    the world's name. The mods' world storage is in the folder the world is loaded from, whatever its name: Bugfixes'
+    WorldStorageInWorldFolder (SE1-0207), on by default. Vanilla put it under the name."""
     bench.cluster.config.world_template = _world_name_template(bench)
     processes = ["wa-1", "node-1", "node-2"]
     _world_name_start(bench, processes)
     # The scanner places the storage-writing probe on the WA only; Relative Top Speed runs everywhere.
-    probe = bench.run_root / "wa-1-data" / "Saves" / WORLD_NAME / "Storage" / STORAGE_PROBE_CONFIG
-    bench.check("no save folder set: the mods write their defaults under the world's name",
-                probe.exists() and probe.read_text() == "140", str(probe))
-    storage = bench.run_root / "node-1-data" / "Saves" / WORLD_NAME / "Storage"
+    def storage(process: str) -> Path:
+        return bench.run_root / f"{process}-data" / "premade-world" / "Storage"
+
+    named = bench.run_root / "wa-1-data" / "Saves" / WORLD_NAME
+    bench.check("no save folder set: the save is under the world's name", (named / "Sandbox.sbc").exists(), str(named))
+    probe = storage("wa-1") / STORAGE_PROBE_CONFIG
+    bench.check("no save folder set: the mods write their defaults to the loaded world's folder, none under the name",
+                probe.exists() and probe.read_text() == "140" and not (named / "Storage").exists(), str(probe))
     seed = {STORAGE_PROBE_CONFIG: "360"}
     if RTS_SOURCE.is_dir():
-        default = (storage / RTS_CONFIG).read_text()
+        default = (storage("node-1") / RTS_CONFIG).read_text()
         bench.check("no save folder set: Relative Top Speed runs at its default", _rts_limit(bench, "node-1") == 140)
         seed[RTS_CONFIG] = default.replace("<SpeedLimit>140<", "<SpeedLimit>360<").replace(
             "<RemoteControlSpeedLimit>100<", "<RemoteControlSpeedLimit>360<")
@@ -501,7 +503,7 @@ def p1_world_name_save_folder(bench) -> None:
         if RTS_SOURCE.is_dir():
             bench.check(f"{process}: Relative Top Speed runs with the seeded limit", _rts_limit(bench, process) == 360)
             bench.check(f"{process}: the mod left the seeded config in place", "<SpeedLimit>360<" in (
-                saves / WORLD_ID / "Storage" / RTS_CONFIG).read_text())
+                storage(process) / RTS_CONFIG).read_text())
     bench.exercised(mods=[STORAGE_PROBE_ID], processes=processes, relativeTopSpeed=RTS_SOURCE.is_dir())
 
 
@@ -570,7 +572,7 @@ def p2_mod_v1(bench) -> None:
     the node the player is attached to (player-nodes, to-node); a reset when node-2 restarts. Its #260 record says
     D adapted on every process."""
     from scenarios import _partition_of
-    from scenarios_core import CLIENT_ID, _handover_url
+    from scenarios_core import CLIENT_ID, _move_unit
     from scenarios_wa import SERVER_TIMEOUT, _poll, _post, _q, _require
 
     processes = ["wa-1", "node-1", "node-2"]
@@ -651,9 +653,9 @@ def p2_mod_v1(bench) -> None:
     # WA's ping lands on node-2 only, where the state is.
     grid = grids["node-1"]
     op = next(e["op"] for e in events("act") if e["grid"] == grid)
-    partition = _partition_of(bench.sections(bench.diag("entities"))["node-1"], int(grid))
+    partition = _partition_of(bench, "node-1", int(grid))
     _require(bench, f"station {grid} has a node-1 partition", partition, str(partition))
-    bench.record("handover", bench.cluster.post(_handover_url(bench, partition, clientless=True), timeout=300))
+    bench.record("handover", _move_unit(bench, partition, "node-2", timeout=300))
 
     def moved():
         names = {(e["process"], e["event"]) for e in events() if e.get("grid") == grid}
@@ -712,7 +714,6 @@ def p2_mod_v1(bench) -> None:
 
 
 SCENARIOS_MODS = {
-    "P1-MOD-STORAGE-00": (p1_mod_storage_00, "T-0290: handover gate - mod storage key base/own type is no residual, data is", "1"),
     "P1-MOD-LOCAL": (p1_mod_local, "T-0290: world mods load from each process's staged folder, no download", "3"),
     "P1-MOD-LOCAL-RED": (p1_mod_local_red, "T-0290: a process whose mod folder is missing fails its load, no download", "3"),
     "P1-MOD-COMPAT": (p1_mod_compat, "T-0242: per-mod class/placement record on every process, WA-only skip, overrides, write counters", "3"),

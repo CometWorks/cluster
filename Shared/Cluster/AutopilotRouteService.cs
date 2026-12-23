@@ -57,13 +57,6 @@ public static class AutopilotRouteService
                 entityId = gridEntityId,
                 reason = "grid is closing",
             };
-        if (ClusterRuntime.IsFrozen(grid.EntityId))
-            return new
-            {
-                replaced = false,
-                entityId = gridEntityId,
-                reason = "frozen for a handover in progress",
-            };
         MyBasicMissionAutopilot basic = grid.GetFatBlocks()
             .Select(block => block.Components.Get<MyBasicMissionAutopilot>())
             .FirstOrDefault(found => found != null);

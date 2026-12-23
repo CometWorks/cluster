@@ -28,20 +28,24 @@ internal static class Compatibility
         new("registry-api", 2, 1, 2),
         // Gateway to node link: connect key SE-ClusterNodeLink-v2 and the NodeLinkMessage kinds.
         new("node-link", 2, 2, 2),
-        // Node control server routes the Gateway and peer nodes call: capture, import, adopt, snapshot.
+        // Node control server routes the Gateway and peer nodes call: unit flips, ghost feeds and shadows, adopt.
         new("node-control", 2, 1, 2),
-        // Handover capture frame (HandoverCapture.Format).
+        // The partition handover capture frame. Nothing writes or reads it since SE-2946; the entry stays so a build that
+        // still declares the surface matches this one (a surface the other side writes and this build does not know is
+        // a mismatch, Docs/Compatibility.md).
         new("handover-capture", 2, 2, 2),
         // Client state inside a handover (ClientHandoverCodec, magic CHV1).
         new("handover-client", 1, 1, 1),
-        // Plugin states carried by a handover (PluginHandoverService).
+        // Plugin states carried by a partition handover (PluginHandoverService); nothing carries them since SE-2946.
         new("handover-plugins", 1, 1, 1),
         // Partition save container (PartitionSaveFile: LegacyVersion 1, ProfileVersion 2), also the handover sector.
         new("partition-save", 2, 1, 2),
-        // Delta body of a partition snapshot (DeltaCodec, magic MPSD).
+        // The delta body of a partition snapshot (magic MPSD). Nothing writes or reads it since SE-2946; kept like
+        // handover-capture.
         new("partition-delta", 1, 1, 1),
         // Global state envelope and the payloads of the cluster's own subsystems, commands included.
-        new("global-state", 1, 1, 1),
+        // 2: the safe zone reports carry only what changed (SE-2947).
+        new("global-state", 2, 2, 2),
         // Optional gateway compression, only for nodes advertising a reader.
         new("global-brotli", 0, 1, 1),
         // Global command journal entries held by the Gateway.

@@ -443,7 +443,7 @@ class LocalStopTest(Fixture):
     def test_every_node_is_asked_once_on_its_own_control_port(self):
         node = FakeRegistry()
         self.addCleanup(node.close)
-        node.routes[("POST", "/cluster/local-stop")] = {"accepted": True, "already": False, "owned": 4, "registryHeld": True}
+        node.routes[("POST", "/cluster/local-stop")] = {"accepted": True, "already": False, "registryHeld": True}
         port = node.endpoint.rpartition(":")[2]
         # The launch wrapper and its dotnet child share one environment: one request. A node whose port is dead: an
         # error. The World Authority is not asked (it would answer on the same fake port here).
@@ -452,7 +452,7 @@ class LocalStopTest(Fixture):
         with self.pgrep(pids):
             asked = cluster.local_stop_nodes(self.root, 100)
         self.assertEqual([path for path, _, _ in node.sent("POST", "/cluster/local-stop")], ["/cluster/local-stop?budget=100"])
-        self.assertEqual([(entry["node"], entry.get("owned")) for entry in asked], [("node-7", 4), ("node-8", None)])
+        self.assertEqual([(entry["node"], entry.get("accepted")) for entry in asked], [("node-7", True), ("node-8", None)])
         self.assertIn("error", asked[1])
         self.assertNotIn("never-read", json.dumps(asked))
 
@@ -460,7 +460,7 @@ class LocalStopTest(Fixture):
         instance = self.make("polaris", gateway_control="127.0.0.1:1")
         order = []
         with patch.object(cluster, "local_stop_nodes", side_effect=lambda root, budget: order.append(("ask", budget))
-                          or [{"node": "node-1", "pid": 1, "owned": 3}]), \
+                          or [{"node": "node-1", "pid": 1, "accepted": True}]), \
                 patch.object(cluster, "regular_node_processes", side_effect=lambda root: order.append(("poll",)) or []), \
                 patch.object(instance, "kill", side_effect=lambda: order.append(("kill",)) or []):
             self.assertFalse(instance.stop(120))
@@ -1123,7 +1123,6 @@ class StoreKeeperTest(Fixture):
         self.registry.routes[("GET", "/registry/nodes")] = [{"Node": "node-3", "State": 3}, {"Node": "node-4", "State": 0}]
         self.registry.routes[("GET", "/admin/v1/node-control")] = envelope({"nodes": [{"node": "node-7"}], "notCounted": [{"node": "node-8"}]})
         self.registry.routes[("GET", "/registry/status")] = {"hostStore": {"enabled": True}}
-        self.registry.routes[("GET", "/registry/host-store/archived-partitions")] = {"partitions": [5, 7]}
         view = cluster_hostd.registry_view(self.root)
         files, _ = cluster_hostd.scan_legacy(self.root / "node-3-data", "node-3")
         self.assertEqual(view.adopt("ai", False, files), [{"status": "adopt", "archived": True, "sizeBytes": 1, "checksum": "C"}])
@@ -1134,7 +1133,6 @@ class StoreKeeperTest(Fixture):
              "sizeBytes": self.source.stat().st_size, "checksum": "0000000000001234"}]})
         self.assertEqual(view.nodes(), ({"node-3", "node-4"}, {"node-4", "node-7", "node-8"}))
         self.assertTrue(view.store_mode())
-        self.assertEqual(view.archived_partitions(), {5, 7})
 
     def test_the_cli_dry_run_and_its_refusals(self):
         import contextlib
@@ -1173,22 +1171,20 @@ class StoreKeeperTest(Fixture):
         self.assertEqual(snapshot(self.root), before)
         self.assertEqual(self.catalogue.calls, [], "not even a question was asked")
 
-    def test_the_keeper_never_deletes_unnamed_files_or_runs_retention(self):
+    def test_the_keeper_never_deletes_unnamed_files(self):
         from test_cluster_nodes import legacy_path, write_mps
         unnamed = legacy_path(self.root, "node-4", 2)
         write_mps(unnamed, 2, 1, 1)
         self.catalogue.add(2, {"node-7"}, "0000000000001234", unnamed.stat().st_size)
         old = time.time() - 400 * 86400
         os.utime(unnamed, (old, old))
-        self.catalogue.archived = {1}
         self.agent.store_mode = True
-        with patch.object(cluster_hostd, "SWEEP_SECONDS", 60), patch.object(cluster_hostd, "ARCHIVE_RETENTION_DAYS", 1), \
-                patch.object(cluster_hostd, "KEEP_DIRS", 0), patch.object(cluster_hostd, "KEEP_HOURS", 0):
+        with patch.object(cluster_hostd, "SWEEP_SECONDS", 60), patch.object(cluster_hostd, "KEEP_DIRS", 0), patch.object(cluster_hostd, "KEEP_HOURS", 0):
             keeper = self.keeper()
             keeper.tick()
         self.assertNotIn("error", keeper.status["lastSweep"], keeper.status)
         self.assertTrue(unnamed.exists() and (self.root / "node-4-data").exists())
-        self.assertTrue((self.root / "saves" / "ai" / "P-0000000000000001" / "g00000001-s00000001.mps").exists(), "no retention")
+        self.assertTrue((self.root / "saves" / "ai" / "P-0000000000000001" / "g00000001-s00000001.mps").exists())
 
 
 if __name__ == "__main__":

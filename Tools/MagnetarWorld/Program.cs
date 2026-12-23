@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.IO.Compression;
 using System.Reflection;
 using System.Text.Json;
 using System.Xml.Linq;
@@ -28,6 +30,14 @@ internal static class Tool
     // whole to verify its checksums, and a new array per file would churn the large-object heap.
     static byte[] HeaderBuffer = new byte[1 << 20];
 
+    // SE-2941: a unit's auto-save as the Gateway's world export writes it (WorldExports.cs WriteUnitSaves).
+    static readonly System.Text.RegularExpressions.Regex UnitSaveFile = new(
+        @"^U-(-?\d+)-s(-?\d+)-g(\d+)\.gz$"
+    );
+
+    static string UnitSaveName(long unit, long stamp, int grids) =>
+        string.Create(CultureInfo.InvariantCulture, $"U-{unit}-s{stamp}-g{grids}.gz");
+
     public static int Run(string[] args)
     {
         const double Proximity = 4000;
@@ -39,10 +49,7 @@ internal static class Tool
                     args.Length == 3
                     && args[0]
                         is "to-split"
-                            or "to-handover"
                             or "to-proximity"
-                            or "to-clientless"
-                            or "to-counters"
                             or "to-fidelity"
                             or "sector-to-b5"
                             or "b5-to-sector"
@@ -50,7 +57,12 @@ internal static class Tool
                             or "global-to-checkpoint"
                 )
                 || (args.Length >= 3 && args[0] is "to-vanilla" or "catalog-scan")
-                || (args.Length == 5 && args[0] is "to-bulk")
+                || (
+                    args.Length >= 3
+                    && args[0] == "to-units"
+                    && (args[1] != "--split" || args.Length >= 4)
+                )
+                || (args.Length is 5 or 6 && args[0] is "to-bulk")
                 || (
                     args.Length == 4
                     && args[0]
@@ -59,12 +71,11 @@ internal static class Tool
                             or "patch-b5-poses"
                             or "patch-mps-poses"
                 )
-                || (args.Length == 6 && args[0] is "sector-to-mps")
             )
         )
         {
             Console.Error.WriteLine(
-                "usage: MagnetarWorld patch-b5-poses B5 EDIT_XML NEW_B5 | patch-mps-poses MPS EDIT_XML NEW_MPS | b5-to-sector B5 NEW_XML | sector-to-b5 XML NEW_B5 | verify-mps FILE | verify-fidelity XML | mps-to-sector FILE OUTPUT_XML | sector-to-mps XML OUTPUT_MPS PARTITION GENERATION SEQUENCE | global-to-checkpoint FILE OUTPUT_XML | semantic-diff BEFORE_XML AFTER_XML ENTITY_IDS | to-fidelity VANILLA OUTPUT | to-handover VANILLA SPLIT | to-split VANILLA SPLIT | to-proximity VANILLA SPLIT | to-clientless VANILLA SPLIT | to-counters VANILLA SPLIT | materialize SPLIT SLOT OUTPUT | to-vanilla SPLIT VANILLA [DATA_ROOT...] | to-bulk SPLIT GRIDS GRIDS_PER_PARTITION BLOCKS | catalog-scan OUTPUT_JSON NODE=DATA_ROOT [NODE=DATA_ROOT...] [--prefer-newest] | subtypes NEW_SBC"
+                "usage: MagnetarWorld patch-b5-poses B5 EDIT_XML NEW_B5 | patch-mps-poses MPS EDIT_XML NEW_MPS | b5-to-sector B5 NEW_XML | sector-to-b5 XML NEW_B5 | verify-mps FILE | verify-fidelity XML | mps-to-sector FILE OUTPUT_XML | global-to-checkpoint FILE OUTPUT_XML | semantic-diff BEFORE_XML AFTER_XML ENTITY_IDS | to-fidelity VANILLA OUTPUT | to-split VANILLA SPLIT | to-proximity VANILLA SPLIT | materialize SPLIT SLOT OUTPUT | to-vanilla SPLIT VANILLA [--units UNIT_SAVES] [DATA_ROOT...] | to-bulk SPLIT GRIDS GRIDS_PER_PARTITION BLOCKS [UNIT_SAVES] | catalog-scan OUTPUT_JSON NODE=DATA_ROOT [NODE=DATA_ROOT...] [--prefer-newest] | to-units PLAN_JSON OUTPUT_DIR [--dry-run] | to-units --split SPLIT OUTPUT_DIR [--dry-run] | subtypes NEW_SBC"
             );
             return 2;
         }
@@ -211,15 +222,6 @@ internal static class Tool
             case "mps-to-sector":
                 MpsToSector(args[1], args[2]);
                 break;
-            case "sector-to-mps":
-                SectorToMps(
-                    args[1],
-                    args[2],
-                    ulong.Parse(args[3]),
-                    uint.Parse(args[4]),
-                    uint.Parse(args[5])
-                );
-                break;
             case "global-to-checkpoint":
                 GlobalToCheckpoint(args[1], args[2]);
                 break;
@@ -229,17 +231,8 @@ internal static class Tool
             case "to-split":
                 ToSplit(args[1], args[2]);
                 break;
-            case "to-handover":
-                ToHandover(args[1], args[2]);
-                break;
             case "to-proximity":
                 ToProximity(args[1], args[2]);
-                break;
-            case "to-clientless":
-                ToClientless(args[1], args[2]);
-                break;
-            case "to-counters":
-                ToCounters(args[1], args[2]);
                 break;
             case "to-fidelity":
                 ToFidelity(args[1], args[2]);
@@ -248,7 +241,19 @@ internal static class Tool
                 Materialize(args[1], int.Parse(args[2]), args[3]);
                 break;
             case "to-bulk":
-                ToBulk(args[1], int.Parse(args[2]), int.Parse(args[3]), int.Parse(args[4]));
+                ToBulk(
+                    args[1],
+                    int.Parse(args[2]),
+                    int.Parse(args[3]),
+                    int.Parse(args[4]),
+                    args.ElementAtOrDefault(5)
+                );
+                break;
+            case "to-units":
+                exitCode =
+                    args[1] == "--split"
+                        ? ToUnits.RunSplit(args[2], args[3], args.Contains("--dry-run"))
+                        : ToUnits.Run(args[1], args[2], args.Contains("--dry-run"));
                 break;
             case "to-vanilla":
                 exitCode = ToVanilla(args[1], args[2], args.Skip(3).ToArray());
@@ -350,57 +355,6 @@ internal static class Tool
             if (!MyObjectBuilderSerializerKeen.SerializeXML(output, false, sector))
                 throw new IOException("Cannot write " + output);
         }
-
-        static void SectorToMps(
-            string xmlPath,
-            string output,
-            ulong partition,
-            uint generation,
-            uint sequence
-        )
-        {
-            // P2-REC-03 poison repair: re-import an exported (and possibly hand-edited) sector XML as a
-            // valid Final partition save. The quarantine-repair endpoint validates the id and adopts it.
-            if (
-                !MyObjectBuilderSerializerKeen.DeserializeXML(
-                    xmlPath,
-                    out MyObjectBuilder_Sector sector
-                )
-                || sector == null
-            )
-                throw new InvalidDataException("Cannot read " + xmlPath);
-            List<MyObjectBuilder_EntityBase> entities = sector.SectorObjects ?? new();
-            if (entities.Count == 0)
-                throw new InvalidDataException("Sector has no entities to import");
-            BoundingSphereD sphere = Sphere(entities);
-            bool anchored = entities.Any(x => x is MyObjectBuilder_CubeGrid grid && grid.IsStatic);
-            byte[] file = PartitionSaveFile.Write(
-                partition,
-                generation,
-                sequence,
-                2,
-                sphere,
-                anchored,
-                entities.Count,
-                PartitionSaveFile.SerializeEntities(entities),
-                0
-            );
-            PartitionSaveFile.WriteFile(output, file);
-            VerifyPartition(output, entities.Select(x => x.EntityId));
-            Console.WriteLine(
-                JsonSerializer.Serialize(
-                    new
-                    {
-                        partition,
-                        generation,
-                        sequence,
-                        entities = entities.Count,
-                        output = Path.GetFullPath(output),
-                    }
-                )
-            );
-        }
-
         static void GlobalToCheckpoint(string path, string output)
         {
             PartitionSaveFile.Parsed save = PartitionSaveFile.ReadFile(path);
@@ -1112,129 +1066,6 @@ internal static class Tool
             }
         }
 
-        static void ToHandover(string source, string output)
-        {
-            string staged = Path.Combine(
-                Path.GetTempPath(),
-                "MagnetarWorld-handover-" + Guid.NewGuid().ToString("N")
-            );
-            try
-            {
-                PrepareOutput(source, staged);
-                MyObjectBuilder_Sector sector = LoadSector(source);
-                MyObjectBuilder_CubeGrid transport = (sector.SectorObjects ?? new())
-                    .OfType<MyObjectBuilder_CubeGrid>()
-                    .Single(x => x.DisplayName == "Cluster Transport");
-                MyObjectBuilder_MyProgrammableBlock pb =
-                    MyObjectBuilderSerializerKeen.CreateNewObject<MyObjectBuilder_MyProgrammableBlock>(
-                        "LargeProgrammableBlock"
-                    );
-                pb.EntityId = 128014564749527630;
-                pb.Name = pb.EntityId.ToString();
-                pb.Min = new Vector3I(1, 0, 2);
-                pb.Owner = 144115188075855895;
-                pb.BuiltBy = 144115188075855895;
-                pb.ShareMode = MyOwnershipShareModeEnum.All;
-                pb.CustomName = "P1 HND 01 State";
-                pb.Program = "public void Save() { Storage = \"P1-HND-01/saved\"; }\n";
-                pb.Storage = "P1-HND-01/initial";
-                pb.DefaultRunArgument = "P1-HND-01/default";
-                pb.Enabled = false;
-                transport.CubeBlocks.Add(pb);
-                WriteSector(staged, sector);
-                ToSplit(staged, output);
-            }
-            finally
-            {
-                if (Directory.Exists(staged))
-                    Directory.Delete(staged, true);
-            }
-        }
-
-        static void ToClientless(string source, string output)
-        {
-            string staged = Path.Combine(
-                Path.GetTempPath(),
-                "MagnetarWorld-clientless-" + Guid.NewGuid().ToString("N")
-            );
-            try
-            {
-                PrepareOutput(source, staged);
-                MyObjectBuilder_Sector sector = LoadSector(source);
-                List<MyObjectBuilder_CubeGrid> grids = (sector.SectorObjects ?? new())
-                    .OfType<MyObjectBuilder_CubeGrid>()
-                    .ToList();
-                MyObjectBuilder_CubeGrid transport = grids.Single(x =>
-                    x.DisplayName == "Cluster Transport"
-                );
-                MyObjectBuilder_CubeGrid[] anchors = grids
-                    .Where(x => x.IsStatic)
-                    .OrderBy(x => Vector3D.DistanceSquared(Position(x), Position(transport)))
-                    .ToArray();
-                if (anchors.Length != 2)
-                    throw new InvalidDataException(
-                        "Clientless fixture requires exactly two static anchors"
-                    );
-                Vector3D origin = Position(transport);
-                anchors[0].PositionAndOrientation = new MyPositionAndOrientation(
-                    origin + new Vector3D(0, 0, 8000),
-                    Vector3.Forward,
-                    Vector3.Up
-                );
-                anchors[1].PositionAndOrientation = new MyPositionAndOrientation(
-                    origin + new Vector3D(0, 0, -20000),
-                    Vector3.Forward,
-                    Vector3.Up
-                );
-                WriteSector(staged, sector);
-                ToSplit(staged, output);
-            }
-            finally
-            {
-                if (Directory.Exists(staged))
-                    Directory.Delete(staged, true);
-            }
-        }
-
-        static void ToCounters(string source, string output)
-        {
-            string staged = Path.Combine(
-                Path.GetTempPath(),
-                "MagnetarWorld-counters-" + Guid.NewGuid().ToString("N")
-            );
-            try
-            {
-                PrepareOutput(source, staged);
-                MyObjectBuilder_Sector sector = LoadSector(source);
-                MyObjectBuilder_CubeGrid transport = (sector.SectorObjects ?? new())
-                    .OfType<MyObjectBuilder_CubeGrid>()
-                    .Single(x => x.DisplayName == "Cluster Transport");
-                transport.CubeBlocks.Add(
-                    CounterContainer(
-                        128014564749527620,
-                        new Vector3I(-1, 0, 2),
-                        "Counters Source",
-                        64
-                    )
-                );
-                transport.CubeBlocks.Add(
-                    CounterContainer(
-                        128014564749527621,
-                        new Vector3I(1, 0, 2),
-                        "Counters Destination",
-                        0
-                    )
-                );
-                WriteSector(staged, sector);
-                ToSplit(staged, output);
-            }
-            finally
-            {
-                if (Directory.Exists(staged))
-                    Directory.Delete(staged, true);
-            }
-        }
-
         static MyObjectBuilder_CargoContainer CounterContainer(
             long id,
             Vector3I min,
@@ -1365,9 +1196,51 @@ internal static class Tool
                 return false;
             }
             foreach (string file in definitions)
+                AddSubtypes(File.ReadAllText(file)); // SE-2882: a modded world's saves hold the mods' subtypes too. MAGNETAR_WORLD_MODS lists mod folders,
+            // .sbm files or folders of them (a node's data/Mods), separated like PATH.
+            foreach (
+                string mods in (
+                    Environment.GetEnvironmentVariable("MAGNETAR_WORLD_MODS") ?? ""
+                ).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            )
+            {
+                IEnumerable<string> archives = File.Exists(mods)
+                    ? [mods]
+                    : Directory.GetFiles(mods, "*.sbm", SearchOption.AllDirectories);
+                foreach (string archive in archives)
+                {
+                    using var zip = System.IO.Compression.ZipFile.OpenRead(archive);
+                    foreach (
+                        var entry in zip.Entries.Where(x =>
+                            x.FullName.EndsWith(".sbc", StringComparison.OrdinalIgnoreCase)
+                        )
+                    )
+                    {
+                        using var reader = new StreamReader(entry.Open());
+                        AddSubtypes(reader.ReadToEnd());
+                    }
+                }
+                if (Directory.Exists(mods))
+                    foreach (
+                        string file in Directory.GetFiles(
+                            mods,
+                            "*.sbc",
+                            SearchOption.AllDirectories
+                        )
+                    )
+                        AddSubtypes(File.ReadAllText(file));
+            }
+            foreach (string subtype in Subtypes)
+                MyStringHash.GetOrCompute(subtype);
+            return true;
+        }
+
+        static void AddSubtypes(string definitions)
+        {
+            RespawnRooms.AddDefinitions(definitions);
             foreach (
                 System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
-                    File.ReadAllText(file),
+                    definitions,
                     // Both forms: <SubtypeId>Welder2</SubtypeId> and <Id Type="..." Subtype="Welder2" />
                     "<Subtype(?:Id|Name)>([^<]+)</Subtype(?:Id|Name)>|\\bSubtype(?:Id|Name)?=\"([^\"]+)\""
                 )
@@ -1375,9 +1248,6 @@ internal static class Tool
                 Subtypes.Add(
                     (match.Groups[1].Success ? match.Groups[1] : match.Groups[2]).Value.Trim()
                 );
-            foreach (string subtype in Subtypes)
-                MyStringHash.GetOrCompute(subtype);
-            return true;
         }
 
         static void ToSplit(string source, string output)
@@ -1484,6 +1354,13 @@ internal static class Tool
                 $"wrote {partitions.Count} partitions ({partitionEntities.Count} entities), {environment.Count} environment entities, and the initial global save to {output}"
                     + (blockZones > 0 ? $"; moved {blockZones} safe zone(s) into their blocks" : "")
             );
+
+            // SE-2946: the cluster runs units only, and a node loads no partition save. The seed's units, in the
+            // layout to-units writes, for ClusterRegistry --convert-units apply --fresh.
+            if (ToUnits.RunSplit(output, Path.Combine(output, "units-seed"), false) != 0)
+                throw new InvalidDataException(
+                    "The split's units could not be written: see the problems above"
+                );
         }
 
         // SE1-0253: a safe zone block's zone is no partition member, and a node drops the block zones its world file
@@ -1534,8 +1411,10 @@ internal static class Tool
         // SE-2277 fixture for the to-vanilla memory check (Test/to_vanilla_memory.py): adds GRIDS
         // ships of BLOCKS armor blocks to a split world's save store, GRIDS_PER_PARTITION to a
         // partition. Each partition is saved once more under another id with an earlier capture
-        // time: the stale copy a dissolved partition leaves behind.
-        static void ToBulk(string split, int grids, int perPartition, int blocks)
+        // time: the stale copy a dissolved partition leaves behind. SE-2941 (Test/to_vanilla_units.py):
+        // with UNIT_SAVES, grid 0 is also written there as a unit's auto-save, renamed "Unit 0" and
+        // 1 km away: the newer copy a unit holds while its old partition's save still has the grid.
+        static void ToBulk(string split, int grids, int perPartition, int blocks, string unitSaves)
         {
             string saves = Path.Combine(split, "saves");
             int side = Math.Max(1, (int)Math.Ceiling(Math.Cbrt(blocks)));
@@ -1573,6 +1452,24 @@ internal static class Tool
             Console.WriteLine(
                 $"added {grids} grid(s) of {blocks} block(s) in {partitions} partition saves to {Path.GetFullPath(split)}"
             );
+            if (unitSaves != null)
+            {
+                MyObjectBuilder_CubeGrid unit = BulkGrid(0);
+                unit.DisplayName = "Unit 0";
+                unit.PositionAndOrientation = new MyPositionAndOrientation(
+                    new Vector3D(10_000, 1_000, 0),
+                    Vector3.Forward,
+                    Vector3.Up
+                );
+                Directory.CreateDirectory(unitSaves);
+                File.WriteAllBytes(
+                    Path.Combine(unitSaves, UnitSaveName(unit.EntityId, 1, 1)),
+                    ToUnits.Zip(PartitionSaveFile.SerializeEntities([unit]))
+                );
+                Console.WriteLine(
+                    $"wrote grid {unit.EntityId} as a unit save to {Path.GetFullPath(unitSaves)}"
+                );
+            }
 
             MyObjectBuilder_CubeGrid BulkGrid(int index)
             {
@@ -1617,8 +1514,17 @@ internal static class Tool
             );
         }
 
-        static int ToVanilla(string split, string output, string[] dataRoots)
+        static int ToVanilla(string split, string output, string[] arguments)
         {
+            string unitSaves = null;
+            var dataRoots = new List<string>();
+            for (int i = 0; i < arguments.Length; i++)
+                if (arguments[i] == "--units" && i + 1 < arguments.Length)
+                    unitSaves = arguments[++i];
+                else if (arguments[i].StartsWith("--"))
+                    throw new ArgumentException("Unknown to-vanilla option " + arguments[i]);
+                else
+                    dataRoots.Add(arguments[i]);
             // P2-CNV-02: reassemble a vanilla world from the NEWEST catalogued state, not the
             // static seed. Save stores are the split world's own saves plus any node/WA data
             // roots (each contributes <root>[/cluster]/saves); every partition directory found
@@ -1631,7 +1537,7 @@ internal static class Tool
             // partition's newest valid save; the second reads one save at a time and appends its
             // entities to the output, so memory holds one partition and the entity ids, not the
             // world (the live Octahedron world took over 50 GB the other way).
-            List<string> stores = SaveStores(split, dataRoots);
+            List<string> stores = SaveStores(split, dataRoots.ToArray());
             var skipped = new SkippedSaves();
             var chosen = new List<(ulong Id, string Path, long ClusterTime)>();
             foreach (
@@ -1655,7 +1561,34 @@ internal static class Tool
                 if (newest != null)
                     chosen.Add((id, path, newest.ClusterTime));
             }
-            if (chosen.Count == 0)
+            // SE-2941: a unit's state is its auto-save in the Registry, which the Gateway's export
+            // writes to UNIT_SAVES (WorldExports.cs WriteUnitSaves). Newest stamp first.
+            var units = (
+                unitSaves == null
+                    ? []
+                    : Directory
+                        .EnumerateFiles(unitSaves, "U-*.gz")
+                        .Select(path =>
+                            (Path: path, Match: UnitSaveFile.Match(Path.GetFileName(path)))
+                        )
+                        .Where(x => x.Match.Success)
+                        .Select(x =>
+                            (
+                                x.Path,
+                                Stamp: long.Parse(
+                                    x.Match.Groups[2].Value,
+                                    CultureInfo.InvariantCulture
+                                ),
+                                Grids: int.Parse(
+                                    x.Match.Groups[3].Value,
+                                    CultureInfo.InvariantCulture
+                                )
+                            )
+                        )
+                        .OrderByDescending(x => x.Stamp)
+                        .ToList()
+            );
+            if (chosen.Count == 0 && units.Count == 0)
                 throw new InvalidDataException(
                     "No readable partition saves found in any save store"
                 );
@@ -1692,8 +1625,36 @@ internal static class Tool
             var written = new Dictionary<long, (ulong Partition, long ClusterTime)>();
             long duplicates = 0;
             int replaced = 0;
+            // SE-2941: unit grids go first and win. A grid leaves its partition when its unit is made,
+            // but the partition's save keeps the old copy until the partition saves again.
+            var unitGrids = new HashSet<long>();
+            int unitsRead = 0;
+            long staleUnitCopies = 0;
             IEnumerable<MyObjectBuilder_EntityBase> Owned()
             {
+                foreach ((string path, long _, int grids) in units)
+                {
+                    MyObjectBuilder_EntityBase[] entities;
+                    try
+                    {
+                        entities = PartitionSaveFile.DeserializeEntities(
+                            Gunzip(File.ReadAllBytes(path)),
+                            grids
+                        );
+                    }
+                    catch (InvalidDataException error)
+                    {
+                        // Like a torn partition save (SE-2278): an older partition copy, if any, stands in.
+                        skipped.Files++;
+                        Console.WriteLine($"skipping unreadable unit save {path}: {error.Message}");
+                        continue;
+                    }
+                    unitsRead++;
+                    foreach (MyObjectBuilder_EntityBase entity in entities)
+                        // Two units never hold one grid; should they, the newer save's copy stays.
+                        if (unitGrids.Add(entity.EntityId))
+                            yield return entity;
+                }
                 foreach ((ulong id, string chosenPath, long _) in chosen)
                 {
                     PartitionSaveFile.Parsed save;
@@ -1730,6 +1691,11 @@ internal static class Tool
                         )
                     )
                     {
+                        if (unitGrids.Contains(entity.EntityId))
+                        {
+                            staleUnitCopies++;
+                            continue;
+                        }
                         if (written.TryGetValue(entity.EntityId, out var existing))
                         {
                             if (existing.ClusterTime == save.ClusterTime)
@@ -1768,12 +1734,17 @@ internal static class Tool
                     checkpointSource =
                         $"global save g{globalSave.Generation}-s{globalSave.Sequence}";
                 }
+                if (unitSaves != null)
+                    Console.WriteLine(
+                        $"{unitGrids.Count} entities from {unitsRead} of {units.Count} unit save(s) written first;"
+                            + $" {staleUnitCopies} stale cop(ies) of unit grids in partition saves left out"
+                    );
                 if (duplicates > 0)
                     Console.WriteLine(
                         $"{duplicates} stale entity cop(ies) in older saves of other partitions left out"
                     );
                 Console.WriteLine(
-                    $"wrote vanilla XML/PB world with {ids.Count} entities ({written.Count} from {chosen.Count} partitions)"
+                    $"wrote vanilla XML/PB world with {ids.Count} entities ({written.Count} from {chosen.Count} partitions, {unitGrids.Count} from {unitsRead} units)"
                         + $" (newest generations across {stores.Count} save stores) and checkpoint from {checkpointSource} to {Path.GetFullPath(output)}"
                         + (
                             adminZones != null
@@ -1805,6 +1776,24 @@ internal static class Tool
         }
 
         static string PartitionName(ulong id) => "P-" + id.ToString("X16");
+
+        static byte[] Gunzip(byte[] data)
+        {
+            using var zip = new GZipStream(new MemoryStream(data), CompressionMode.Decompress);
+            using var output = new MemoryStream();
+            zip.CopyTo(output);
+            byte[] result = output.ToArray();
+            // GZipStream stops quietly where a file was cut: the trailer's CRC-32 and length catch that.
+            if (
+                data.Length < 8
+                || System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(^8))
+                    != System.IO.Hashing.Crc32.HashToUInt32(result)
+                || System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(^4))
+                    != (uint)result.Length
+            )
+                throw new InvalidDataException("Damaged gzip stream");
+            return result;
+        }
 
         // SE1-0249: on a cluster the stored ships (Services terminal) live in the global save's ship storage section, not
         // in the checkpoint's session component, which still holds the seed world's index, nor as gs- files in a session
@@ -1884,24 +1873,47 @@ internal static class Tool
         static List<string> SaveStores(string split, string[] dataRoots)
         {
             var stores = new List<string> { Path.Combine(Path.GetFullPath(split), "saves") };
-            stores.AddRange(dataRoots.Select(root => ResolveSaveStore(Path.GetFullPath(root))));
+            stores.AddRange(
+                ResolveSaveStores(dataRoots.Select(Path.GetFullPath).ToArray()).Select(x => x.Store)
+            );
             return stores.Where(Directory.Exists).Distinct().ToList();
         }
 
-        static string ResolveSaveStore(string full) =>
-            new[]
+        // SE-2993: a node's data root holds save files only once the node has copied a global save; unit saves are
+        // in the Registry. A root without any is skipped with a note. A root that is no folder, or roots that have
+        // no save between them, are a wrong path and fail.
+        static List<(string Root, string Store)> ResolveSaveStores(string[] roots)
+        {
+            var stores = new List<(string Root, string Store)>();
+            foreach (string root in roots)
             {
-                Path.Combine(full, "cluster", "saves"),
-                Path.Combine(full, "saves"),
-                full,
-            }.FirstOrDefault(x =>
-                Directory.Exists(x)
-                && (
-                    Directory.EnumerateDirectories(x, "P-*").Any()
-                    || Directory.Exists(Path.Combine(x, "GLOBAL"))
-                )
-            )
-            ?? throw new DirectoryNotFoundException("No cluster save store under " + full);
+                if (!Directory.Exists(root))
+                    throw new DirectoryNotFoundException("No data root folder " + root);
+                string store = new[]
+                {
+                    Path.Combine(root, "cluster", "saves"),
+                    Path.Combine(root, "saves"),
+                    root,
+                }.FirstOrDefault(x =>
+                    Directory.Exists(x)
+                    && (
+                        Directory.EnumerateDirectories(x, "P-*").Any()
+                        || Directory.Exists(Path.Combine(x, "GLOBAL"))
+                    )
+                );
+                if (store == null)
+                    Console.WriteLine($"no cluster saves under {root}; nothing read from it");
+                else
+                    stores.Add((root, store));
+            }
+            if (roots.Length > 0 && stores.Count == 0)
+                throw new DirectoryNotFoundException(
+                    "No cluster save store (GLOBAL or P-* under [cluster/]saves) under any of the data roots: "
+                        + string.Join(", ", roots)
+                        + ". Pass the data roots of the World Authority and the nodes."
+                );
+            return stores;
+        }
 
         // Reads a partition save and demands its envelope matches the g<gen>-s<seq>.mps path it
         // was found under; a mismatch means a misplaced or tampered file, never a valid catalog entry.
@@ -1998,14 +2010,13 @@ internal static class Tool
 
         static void CatalogScan(string output, string[] mappings)
         {
-            // P2-REC-04: scan surviving node data roots and emit a /registry/rebuild payload built from
+            // Scan surviving node data roots and emit a /registry/rebuild payload built from
             // save headers alone. Unreadable (poison) files are skipped and listed so a lost partition is
             // visible rather than silent. A partition whose newest save's entities all live on in strictly
             // newer saves of other partitions was dissolved by a topology change (merge, drained handover);
             // cataloguing it would duplicate every entity on recovery, so it is excluded and reported.
             bool preferNewest = mappings.Contains("--prefer-newest");
             mappings = mappings.Where(x => x != "--prefer-newest").ToArray();
-            var stores = new List<(string Node, string Store)>();
             var roots = new List<(string Node, string Root)>();
             foreach (string mapping in mappings)
             {
@@ -2014,10 +2025,13 @@ internal static class Tool
                     throw new ArgumentException(
                         "Catalog scan roots take the form NODE=DATA_ROOT: " + mapping
                     );
-                string full = Path.GetFullPath(mapping[(separator + 1)..]);
-                stores.Add((mapping[..separator], ResolveSaveStore(full)));
-                roots.Add((mapping[..separator], full));
+                roots.Add((mapping[..separator], Path.GetFullPath(mapping[(separator + 1)..])));
             }
+            List<(string Node, string Store)> stores = ResolveSaveStores(
+                    roots.Select(x => x.Root).ToArray()
+                )
+                .Select(x => (roots.First(root => root.Root == x.Root).Node, x.Store))
+                .ToList();
             var files = new List<(string Node, string Path, PartitionSaveFile.Parsed Parsed)>();
             var skipped = new List<object>();
             foreach ((string node, string store) in stores)

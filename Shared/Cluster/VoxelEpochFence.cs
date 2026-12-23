@@ -9,7 +9,7 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// SE-2445, World Authority: refuses voxel journal entries written by a node epoch the Registry has as Dead. Such an
-/// epoch ran on after its partitions were recovered from saves (a region host cut off past its window, a hung node),
+/// epoch ran on after its units were recovered from saves (a region host cut off past its window, a hung node),
 /// and its outbox sends that timeline's edits when it can reach the World Authority again, before its heartbeat gets
 /// the 409, or from a restarted process on the same data root. Its grids were rolled back, so its terrain edits are
 /// too.

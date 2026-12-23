@@ -34,8 +34,8 @@ numbering as index k*256 and the next-free counter moved past them (see Migratio
   of continuous rotation.
 - Uniqueness is by construction: the registry issues each range exactly once, a node
   hands out each offset exactly once. No collision check anywhere, including when
-  restoring old partition saves - a saved entity id was issued once and, unless the
-  same save is imported twice into the world (which handover/recovery must never do),
+  restoring old unit saves - a saved entity id was issued once and, unless the
+  same save is loaded twice into the world (which a flip or a reassignment must never do),
   it cannot meet itself.
 - Ids from `ConstructIdFromString` (hash) are outside the allocator and unchanged.
 
@@ -90,9 +90,6 @@ segments.
   per-id `AllocateId` outside cluster mode). First user: `MyEntityIdRemapHelper`
   (blueprint/projector/paste remapping). This removes ~99 % of the allocator traffic
   from those loops; unused tail ids are abandoned.
-- Partition ids: the registry allocator (`/registry/partition-ids`) stays the primary;
-  the local fallback `PartitionManager.NewId` uses the node's current entity-id range
-  index in the top 24 bits instead of the epoch byte.
 - `CLUSTER_NODE_EPOCH` env override is removed.
 
 ## Verification

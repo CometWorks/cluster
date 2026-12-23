@@ -7,10 +7,8 @@ using VRage.Utils;
 namespace ClusterPlugin;
 
 /// <summary>
-/// SE-903: plugins keeping partitions online (PluginSdk <c>RegisterOfflineBlocker</c>). Asked from
-/// <see cref="PartitionPersistence.OfflineMemberBlocker"/> on the game thread, per member of every partition the
-/// node might take offline. Nothing here outlives the process or follows a partition: each node asks the
-/// blockers of its own plugins, which know their jobs.
+/// A plugin can keep a grid online while it has a job on this node. GhostGrids.UnitBlocker asks each blocker
+/// on the game thread once a second per grid and reports the reason to placement.
 /// </summary>
 internal static class PluginOfflineService
 {

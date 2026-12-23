@@ -50,16 +50,7 @@ public static class MyTimerComponentSystemPatch
         if (!ClusterRuntime.IsClustered)
             return true;
         var entity = timer.Entity;
-        // T-0392: not while the entity's sliced import activation is open - FramesFromLastTrigger is a
-        // round-trip field and the source froze it; advancing it between slices is a residual.
-        return entity == null
-            || (
-                entity.InScene
-                && !ImportActivationGuard.IsOpenFor(
-                    GuardUser.Timer,
-                    entity as VRage.Game.Entity.MyEntity
-                )
-            );
+        return entity == null || entity.InScene;
     }
 
     [HarmonyTranspiler]

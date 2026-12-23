@@ -12,7 +12,7 @@ namespace ClusterPlugin;
 /// <paramref name="OperationId"/> is the exactly-once key and <paramref name="Sequence"/> the per-sender order,
 /// so a retry during handover neither duplicates a message nor delivers it out of order.
 /// <paramref name="TargetNode"/> names the node the sender numbered this stream for: a message buffered through
-/// a handover is forwarded to the partition's new owner still carrying the old stream identity, and without the
+/// a handover is forwarded to the unit's new owner still carrying the old stream identity, and without the
 /// target in the stream key the forwarded sequences would collide with the fresh stream the sender starts
 /// against the new owner.
 /// </summary>
@@ -27,7 +27,7 @@ public sealed record ClusterIgcDelivery(
     int Distance,
     long Sequence,
     string TargetNode = null,
-    // For a broadcast copy held across a partition handover: the single programmable block whose listeners this
+    // For a broadcast copy held across a unit handover: the single programmable block whose listeners this
     // copy may reach. 0 for ordinary deliveries. The original broadcast already reached every other listener, so
     // a forwarded copy that re-fanned would duplicate.
     long ListenerScope = 0

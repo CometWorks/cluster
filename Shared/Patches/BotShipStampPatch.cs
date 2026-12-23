@@ -6,7 +6,7 @@ using VRage.ObjectBuilders;
 namespace Shared.Patches;
 
 /// <summary>
-/// SE-1316: a bot ship's last use travels in the grid's object builder, so handovers, saves and offline partitions keep
+/// SE-1316: a bot ship's last use travels in the grid's object builder, so flips, saves and offline units keep
 /// it. The logic is <see cref="BotShipCleaner"/>; the hooks are inert outside a cluster and while the cleanup is off.
 /// </summary>
 public static class BotShipStampPatch

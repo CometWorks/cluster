@@ -154,15 +154,18 @@ the registry, not the config dirs.
 
 ## Player commands
 
-On a node where Essentials is loaded, the node plugin replaces `!ess grids list` and adds `!grids list`, the name players know from Torch's Essentials. Both do the same, for any player: they list the player's grids on every node and in offline partitions, without loading any. A list that can't reach everything says so and leaves the markers of grids it couldn't see. The markers and positions follow `MarkerShowPosition` and `UtilityShowPosition` in `Essentials.cfg`. Without Essentials, neither command exists.
+On a node where Essentials is loaded, the node plugin replaces `!ess grids list` and adds `!grids list`, the name players know from Torch's Essentials. Both do the same, for any player: they list the player's grids on every node and in offline units, without loading any. A list that can't reach everything says so and leaves the markers of grids it couldn't see. The markers and positions follow `MarkerShowPosition` and `UtilityShowPosition` in `Essentials.cfg`. Without Essentials, neither command exists.
 
 ## Admin screen
 
-The Alt-F10 Entity List and the PCU tab cover the whole cluster. The node the admin is on asks the other nodes over the plugin bus and the Gateway for the grids in offline partitions, then sends the admin one list. Rows from other nodes end in `[node-2]` and the like, offline grids in `[offline]`; the camera jump uses the row's position. Remove, Stop, Depower, Power and Remove owner on another node's entity run on that node, and the admin gets the outcome in chat; an offline grid is skipped with a note. In the PCU tab, offline grids show as `(offline) name` and don't count toward the total, because their PCU isn't known. A node that doesn't answer within 10 seconds is left out, and the chat says which. `CLUSTER_ADMIN_WIDEN=0` turns this off, along with the extra Entity List rows of T-0180.
+The Alt-F10 Entity List and the PCU tab cover the whole cluster. The node the admin is on asks the other nodes over the plugin bus and the Gateway for the grids in offline units, then sends the admin one list. Rows from other nodes end in `[node-2]` and the like, offline grids in `[offline]`; the camera jump uses the row's position. Remove, Stop, Depower, Power and Remove owner on another node's entity run on that node, and the admin gets the outcome in chat; an offline unit's grid makes the unit load on the admin's node, so the admin can try again a few seconds later. In the PCU tab, offline grids show as `(offline) name` and don't count toward the total, because their PCU isn't known. A node that doesn't answer within 10 seconds is left out, and the chat says which. `CLUSTER_ADMIN_WIDEN=0` turns this off, along with the extra Entity List rows of T-0180.
 
 ## World tool
 
-`Tools/MagnetarWorld` builds against the stock DedicatedServer64 assemblies and resolves them at
+`Tools/MagnetarWorld` splits a vanilla world into the cluster form (`to-split VANILLA SPLIT`), which also writes the
+split world's units to `SPLIT/units-seed/` for a new cluster's registry (`to-units --split SPLIT OUTPUT_DIR` writes the
+same), and converts an old partition world into units (`to-units PLAN_JSON OUTPUT_DIR`, see "Converting a world" in
+`Docs/GhostGrids.md`). It builds against the stock DedicatedServer64 assemblies and resolves them at
 run time from `SPACE_ENGINEERS_BIN64` (`SPACE_ENGINEERS_ROOT` names the install whose `Content`
 supplies the subtype names). Two things the stock assemblies do not provide outside the game are
 done in the tool itself: the protobuf type model is created explicitly (the stock platform makes
@@ -194,32 +197,10 @@ version changes. `Build/fetch-linux-dependencies.sh` downloads the Steam pair an
 EOS SDK the Gateway build links against, from the latest `linux-dependencies` release. See
 `Docs/Gateway/DeploymentArchive.md`.
 
-## Partition-based physics placement
+## Idle physics worlds
 
-`physics.partitionWorlds` defaults to `false`. Set it to `true` in the cluster configuration to
-give a fast partition (a ship on a Trade Lanes ride or a warp jump) a Havok world of its own. The
-grids it leaves keep their world and stay asleep, instead of being re-added each time the game
-reorders its worlds around the ship. Once the ship is slow again it moves into the world it
-fits in, or the game's own placement takes over.
-
-While fast, the ship collides only with its own group and with voxels: the placement checks
-asteroids and planets along each move, but not other grids or characters. This is meant for
-travel that checks its own path, like Trade Lanes and warp drives. On a world where ships fly
-faster than the fast threshold under their own thrust, leave it off.
-
-`physics.partitionOrdinaryWorlds` (default `false`, needs `physics.partitionWorlds`) also splits
-ordinary partitions that share a Havok world, keeping the larger group's world. It is
-experimental: grids of one partition can end up in overlapping worlds that never merge (no
-docking or contact between them), and members joining or leaving re-add whole worlds.
-
-A fast world needs clear space: no asteroid, nothing inside a planet's maximum radius, and no
-edited voxels in its box. Edits elsewhere on the planet don't matter, so a station far above an
-edited planet's surface still gets its departures their own worlds at once. When a fast partition
-can't have its own world, the node logs `partition_physics refused partition=<id> reason=<reason>`
-(`planet_radius`, `planet_edits`, `planet_editing`, `asteroid`, `external_constraints`,
-`group_unreadable`, ...), once per partition and reason, then every 10 s while it lasts.
-
-Queries such as raycasts still reach every local world. Groups that need shared voxel collision
-or constraints outside the group use native placement. Clients build their own physics worlds.
-Performance 1.20.0-1.20.2 have a `FixFastClusterMoves` option; keep it off on nodes using
-partition placement. Performance 1.20.3 removed it.
+`physics.skipIdleWorlds` (default `true`, SE-2913) steps a Havok world with no awake island and no character only every
+`physics.idleWorldStepFrames` (default 10) frames, with a one-frame step, so pending adds and wake-ups still run. The
+game steps every world each frame on one job queue and waits for all of them; on a node with one unit the 10 idle
+worlds cost about 2 ms a frame. `GET /cluster/ghosts` counts `physicsWorldsStepped` and `physicsWorldsSkipped`. Rig:
+`Test/idle_worlds_scenario.py`.

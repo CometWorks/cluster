@@ -65,7 +65,7 @@ def p2_region_hangar(bench) -> None:
     import remote as multiregion
     from cluster import ClusterError, wait_until
     from rigconfig import load
-    from scenarios_core import _handover_url, _partitions
+    from scenarios_core import _move_unit, _partitions
 
     hold = int(os.environ.get("CLUSTER_MR_HOLD_SECONDS", "0"))
     ready = (multiregion.enabled() and multiregion.regions() and hold >= 2 * CUT_SECONDS
@@ -109,7 +109,7 @@ def p2_region_hangar(bench) -> None:
     cluster.post("/automatic/pause")
     where = wait_until(character_place, 120, "the character's owner")
     if where[0] != "node-2":
-        cluster.post(_handover_url(bench, where[1], source=where[0], target="node-2", client=1), timeout=300)
+        _move_unit(bench, where[1], "node-2", timeout=300)
         wait_until(lambda: (character_place() or ("",))[0] == "node-2" or None, 300, "the character on node-2")
     bench.quiesce(timeout=120)
     bench.check("the player plays on node-2, on the remote host", (character_place() or ("",))[0] == "node-2",

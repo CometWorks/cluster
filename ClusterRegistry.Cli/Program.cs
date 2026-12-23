@@ -12,11 +12,13 @@ internal static class Program
     private const string Usage = """
         Usage: ClusterRegistry.Cli [--url URL] [--timeout SECONDS] COMMAND
         Reads:     health | capabilities | status | plan | recovery-readiness | nodes
-                   | world-authority | partitions | partition-at X Y Z | snapshots | config | clients | bans | player-moderation
+                   | world-authority | partitions | partition-at X Y Z
+                   | units [--node N] [--state Online|Flipping|Unloading|Offline] | unit ID | unit-at X Y Z
+                   | snapshots | config | clients | bans | player-moderation
                    | lobby | lobby-site
                    | chat-history [--cursor N] [--limit M] | ship-storage-takes | artifacts | artifact ID
                    | events [--cursor N] [--limit M] | operations [--limit M] | operation ID
-                   | diag [--depth D] [--node N] [--partition P] [--player S] [--entity E]
+                   | diag [--depth D] [--node N] [--player S] [--entity E]
                           [--limit M] [--cursor C]
         Mutations (all accept --key IDEMPOTENCY_KEY, generated when omitted):
                    shutdown [--grace N] [--force-after N] [--emergency]
@@ -30,10 +32,11 @@ internal static class Program
                    | lobby-set FILE (LobbyUpdate JSON; '-' reads stdin)
                    | node-close SLOT [--force-after N] | node-kill SLOT NODE EPOCH
                    | wa-move [--force-after N]
-                   | trigger TASK [--node N] [--partition P] [--unthrottled]
+                   | trigger TASK [--node N] [--unthrottled]
                    | kick CLIENTID [--reconnect] | ban USERID | unban USERID
                    | player-promotion USERID None|Scripter|Moderator|SpaceMaster|Admin EXPECTED_REVISION
                    | clear-kick-cooldown USERID
+                   | character-reset CLIENTID (last resort: drop a client's character unit row)
                    | player-forget USERID (remove an offline player, #1487)
                    | chat MESSAGE --sender STEAMID
                    | ship-storage-settle SHIPID TAKEID release|consume (a stranded take, #1316)
@@ -78,11 +81,9 @@ internal static class Program
         ("lobby-site", "GET /admin/v1/lobby/site", []),
         ("partitions", "GET /admin/v1/partitions", []),
         ("partition-at 1 -2 3", "GET /admin/v1/partitions/at", []),
-        ("offline-partitions", "GET /admin/v1/offline/partitions", []),
-        ("offline-details {node} {partition}", "GET /admin/v1/offline/details", []),
-        ("offline-cache", "GET /admin/v1/offline/cache", []),
-        ("offline-prediction {node} {partition} {hours}", "GET /admin/v1/offline/prediction", []),
-        ("offline-cache-clear {cacheKey} {epoch}", "POST /admin/v1/offline/cache/clear", []),
+        ("units", "GET /admin/v1/units", []),
+        ("unit-at 1 -2 3", "GET /admin/v1/units/at", []),
+        ("unit {unit}", "GET /admin/v1/units/{unit}", []),
         ("snapshots", "GET /admin/v1/snapshots", []),
         ("events", "GET /admin/v1/events", []),
         ("operations", "GET /admin/v1/operations", []),
@@ -114,6 +115,7 @@ internal static class Program
         ("clear-kick-cooldown {userId}", "DELETE /admin/v1/admission/kicks/{userId}", []),
         ("player-forget {userId}", "DELETE /admin/v1/players/{userId}", []),
         ("kick {id}", "POST /admin/v1/clients/{id}/kick", []),
+        ("character-reset {client}", "POST /admin/v1/characters/{client}/reset", []),
         ("bans", "GET /admin/v1/admission/bans", []),
         ("ban {userId}", "POST /admin/v1/admission/bans", []),
         ("unban {userId}", "DELETE /admin/v1/admission/bans/{userId}", []),
@@ -282,6 +284,18 @@ internal static class Program
             "--limit",
             "5",
         ]);
+        static bool Refused(string[] args)
+        {
+            try
+            {
+                CliOptions.Parse(["--url", "http://127.0.0.1:28016", .. args]);
+                return false;
+            }
+            catch (ArgumentException)
+            {
+                return true;
+            }
+        }
         bool cursorRefused;
         try
         {
@@ -321,6 +335,24 @@ internal static class Program
                 "3e3",
             ])
                 is not { Command: "partitions/at", Query: "?x=1.5&y=-2&z=3000" }
+            // units=v1 (SE-2945): a negative unit id is a valid entity id; the filters ride the query string.
+            || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "unit-at", "1.5", "-2", "3e3"])
+                is not { Command: "units/at", Query: "?x=1.5&y=-2&z=3000" }
+            || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "unit", "-42"]).Command
+                != "units/-42"
+            || CliOptions.Parse([
+                "--url",
+                "http://127.0.0.1:28016",
+                "units",
+                "--node",
+                "node-2",
+                "--state",
+                "Offline",
+            ])
+                is not { Command: "units", Query: "?node=node-2&state=Offline" }
+            || !Refused(["units", "--partition", "7"])
+            || !Refused(["partitions", "--state", "Online"])
+            || !Refused(["unit", "abc"])
             || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "snapshots"]).Command
                 != "snapshots"
             || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "config"])
@@ -391,6 +423,8 @@ internal static class Program
                 is not { Command: "clients/7/kick", Method: "POST" }
             || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "ban", "9"])
                 is not { Command: "admission/bans", Method: "POST", Body: not null }
+            || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "character-reset", "7"])
+                is not { Command: "characters/7/reset", Method: "POST" }
             || CliOptions.Parse(["--url", "http://127.0.0.1:28016", "unban", "9"])
                 is not { Command: "admission/bans/9", Method: "DELETE" }
             || CliOptions.Parse([
@@ -545,9 +579,8 @@ internal static class Program
             ["{slot}"] = "slot-1",
             ["{node}"] = "node-1",
             ["{epoch}"] = "3",
-            ["{partition}"] = "7",
-            ["{hours}"] = "6",
-            ["{cacheKey}"] = "cache-key",
+            ["{unit}"] = "-7",
+            ["{client}"] = "9",
             ["{task}"] = "save",
             ["{userId}"] = "9",
             ["{message}"] = "hello",
@@ -619,16 +652,15 @@ internal static class Program
                 limit = null;
             double? grace = null,
                 forceAfter = null,
-                ttlHours = null,
-                hours = null;
+                ttlHours = null;
             bool emergency = false,
                 sweep = false,
                 unthrottled = false,
                 reconnect = false;
             ulong? sender = null;
             string? depth = null,
+                state = null,
                 node = null,
-                partition = null,
                 player = null,
                 entity = null;
             string? host = null,
@@ -681,6 +713,8 @@ internal static class Program
                     limit = parsedLimit;
                 else if (args[i] == "--key" && i + 1 < args.Length)
                     key = args[++i];
+                else if (args[i] == "--state" && i + 1 < args.Length)
+                    state = args[++i];
                 else if (
                     args[i] == "--grace"
                     && i + 1 < args.Length
@@ -736,8 +770,6 @@ internal static class Program
                     depth = args[++i];
                 else if (args[i] == "--node" && i + 1 < args.Length)
                     node = args[++i];
-                else if (args[i] == "--partition" && i + 1 < args.Length)
-                    partition = args[++i];
                 else if (args[i] == "--player" && i + 1 < args.Length)
                     player = args[++i];
                 else if (args[i] == "--entity" && i + 1 < args.Length)
@@ -783,19 +815,17 @@ internal static class Program
                             or "capabilities"
                             or "status"
                             or "plan"
-                            or "offline-partitions"
-                            or "offline-details"
                             or "lobby"
                             or "lobby-set"
                             or "lobby-site"
-                            or "offline-cache"
-                            or "offline-prediction"
-                            or "offline-cache-clear"
                             or "recovery-readiness"
                             or "nodes"
                             or "world-authority"
                             or "partitions"
                             or "partition-at"
+                            or "units"
+                            or "unit"
+                            or "unit-at"
                             or "snapshots"
                             or "rotation"
                             or "rotation-set"
@@ -832,6 +862,7 @@ internal static class Program
                             or "player-access-set"
                             or "player-forget"
                             or "clear-kick-cooldown"
+                            or "character-reset"
                             or "chat"
                             or "ship-storage-settle"
                             or "world-export"
@@ -880,8 +911,9 @@ internal static class Program
                 || !stopVerb
                     && command != "node-control-set"
                     && (reason != null || requestedBy != null)
-                || command is not ("diag" or "trigger" or "client-diagnostics") && node != null
-                || command is not ("diag" or "trigger") && partition != null
+                || command is not ("diag" or "trigger" or "client-diagnostics" or "units")
+                    && node != null
+                || command != "units" && state != null
                 || command != "diag" && (depth != null || player != null || entity != null)
                 || command != "trigger" && unthrottled
                 || command != "kick" && reconnect
@@ -994,64 +1026,20 @@ internal static class Program
                         )
                     );
                     break;
-                case "offline-partitions":
-                    command = "offline/partitions";
-                    break;
                 case "lobby-site":
                     command = "lobby/site";
                     break;
                 case "partition-at":
+                case "unit-at":
                     if (positional.Count != 3)
                         throw new ArgumentException(Usage);
                     position = [.. positional.Select(Coordinate)];
-                    command = "partitions/at";
+                    command = command == "unit-at" ? "units/at" : "partitions/at";
                     break;
-                case "offline-cache":
-                    command = "offline/cache";
-                    break;
-                case "offline-details":
-                case "offline-prediction":
-                    if (
-                        positional.Count != (command == "offline-details" ? 2 : 3)
-                        || !ulong.TryParse(positional[1], out ulong offlinePartition)
-                        || offlinePartition == 0
-                    )
+                case "unit":
+                    if (positional.Count != 1 || !long.TryParse(positional[0], out long unit))
                         throw new ArgumentException(Usage);
-                    if (command == "offline-prediction")
-                    {
-                        if (
-                            !double.TryParse(
-                                positional[2],
-                                NumberStyles.Float,
-                                CultureInfo.InvariantCulture,
-                                out double value
-                            )
-                            || !double.IsFinite(value)
-                            || value is < 0 or > 168
-                        )
-                            throw new ArgumentException(Usage);
-                        hours = value;
-                    }
-                    node = positional[0];
-                    partition = positional[1];
-                    command =
-                        command == "offline-details" ? "offline/details" : "offline/prediction";
-                    break;
-                case "offline-cache-clear":
-                    if (
-                        positional.Count != 2
-                        || !int.TryParse(positional[1], out int cacheEpoch)
-                        || cacheEpoch < 0
-                    )
-                        throw new ArgumentException(Usage);
-                    (method, command, body) = (
-                        "POST",
-                        "offline/cache/clear",
-                        JsonSerializer.Serialize(
-                            new Admin.OfflineCacheClearRequest(positional[0], cacheEpoch),
-                            JsonOptions
-                        )
-                    );
+                    command = "units/" + unit.ToString(CultureInfo.InvariantCulture);
                     break;
                 case "trigger":
                     if (positional.Count != 1)
@@ -1116,6 +1104,15 @@ internal static class Program
                         new Admin.KickClientRequest(reconnect),
                         JsonOptions
                     );
+                    break;
+                case "character-reset":
+                    if (
+                        positional.Count != 1
+                        || !ulong.TryParse(positional[0], out ulong resetId)
+                        || resetId == 0
+                    )
+                        throw new ArgumentException(Usage);
+                    (method, command, body) = ("POST", $"characters/{resetId}/reset", "{}");
                     break;
                 case "ban":
                     if (positional.Count != 1 || !ulong.TryParse(positional[0], out ulong banId))
@@ -1258,15 +1255,10 @@ internal static class Program
                 .. limit is { } l ? [$"limit={l}"] : Array.Empty<string>(),
                 .. depth is { } d ? [$"depth={Uri.EscapeDataString(d)}"] : Array.Empty<string>(),
                 .. node is { } n ? [$"node={Uri.EscapeDataString(n)}"] : Array.Empty<string>(),
-                .. partition is { } p
-                    ? [$"partition={Uri.EscapeDataString(p)}"]
-                    : Array.Empty<string>(),
+                .. state is { } st ? [$"state={Uri.EscapeDataString(st)}"] : Array.Empty<string>(),
                 .. player is { } s ? [$"player={Uri.EscapeDataString(s)}"] : Array.Empty<string>(),
                 .. entity is { } e ? [$"entity={Uri.EscapeDataString(e)}"] : Array.Empty<string>(),
                 .. host is { } h ? [$"host={Uri.EscapeDataString(h)}"] : Array.Empty<string>(),
-                .. hours is { } oh
-                    ? [$"hours={oh.ToString("R", CultureInfo.InvariantCulture)}"]
-                    : Array.Empty<string>(),
                 .. unthrottled ? new[] { "unthrottled=true" } : Array.Empty<string>(),
                 .. position is { } at
                     ?

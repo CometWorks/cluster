@@ -64,7 +64,7 @@ public static class IgcEndpointRegistryService
         m_nextReport = ClusterRuntime.LocalMilliseconds + 1000;
         if (ClusterRuntime.IsWorldAuthority)
         {
-            // The World Authority owns no partitions, so it contributes no endpoints of its own.
+            // The World Authority owns no units, so it contributes no endpoints of its own.
             lock (Sync)
                 Reports[Node] = new Report(
                     ClusterRuntime.LocalMilliseconds,
@@ -93,6 +93,9 @@ public static class IgcEndpointRegistryService
             MyProgrammableBlock block in MyEntities
                 .GetEntities()
                 .OfType<MyCubeGrid>()
+                // A ghost's blocks are endpoints of its source node (SE-2849), a stopped unit's of the node that
+                // stopped it until the target started (SE-2963).
+                .Where(grid => !GhostGrids.OwnedElsewhere(grid))
                 .SelectMany(grid => grid.GetFatBlocks().OfType<MyProgrammableBlock>())
         )
         {

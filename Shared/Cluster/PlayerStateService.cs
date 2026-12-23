@@ -216,12 +216,11 @@ public static class PlayerStateService
                             character.PositionComp.GetPosition().Z,
                         },
                         // A character that can be teleported but cannot walk has lost its Havok character
-                        // controller, which is invisible from every other endpoint - the entity is present, in
-                        // the right partition, at the right position, and simply not self-propelled.
+                        // controller, which is invisible from every other endpoint - the entity is present, on
+                        // the right node, at the right position, and simply not self-propelled.
                         physicsEnabled = character.Physics?.Enabled ?? false,
                         hasProxy = character.Physics?.CharacterProxy != null,
                         inWorld = character.Physics?.IsInWorld ?? false,
-                        frozen = ClusterRuntime.IsFrozen(character.EntityId),
                         // The three above were all healthy on a character that could not move a millimetre, so
                         // they do not discriminate. These two do: a proxy can be present and still be absent from
                         // the Havok world, and an entity can be un-frozen and still have had its update
@@ -341,14 +340,20 @@ public static class PlayerStateService
     /// Closes a character body that no identity claims. A rejoining player whose old body is on another
     /// node gets a fresh one - MySpaceRespawnComponent.TryFindExistingCharacter walks SavedCharacters and
     /// resolves through MyEntities.GetEntityById, both node-local - and the abandoned body keeps its owner's
-    /// name and shows up as a GPS marker in a partition the player was never in.
+    /// name and shows up as a GPS marker in a unit the player was never in.
     ///
     /// Every refusal below is deliberate: the caller passes entity ids gathered from a report that may
     /// already be stale, so this decides for itself whether a body is claimed rather than trusting that it
     /// was told the truth. A body that is any identity's current one, is controlled, or is mid-handover
     /// stays, and the reason is returned instead.
     /// </summary>
-    public static object CloseUnclaimedCharacter(long entityId, bool force = false)
+    /// <param name="leaveItems">The player lives in another body: what this one carries stays in a bag
+    /// (<see cref="AbandonedBody"/>).</param>
+    public static object CloseUnclaimedCharacter(
+        long entityId,
+        bool force = false,
+        bool leaveItems = false
+    )
     {
         MySession session = MySession.Static;
         if (session == null)
@@ -400,22 +405,13 @@ public static class PlayerStateService
                 entityId,
                 reason = "belongs to an online player",
             };
-        if (ClusterRuntime.IsFrozen(character.GetTopMostParent()?.EntityId ?? entityId))
-            return new
-            {
-                closed = false,
-                entityId,
-                reason = "frozen for a handover in progress",
-            };
         string name = character.DisplayName;
         // T-0237: a seated body is closed like a standing one (a seat is where a body is, not what it is), but out of
         // its seat first: closing a cockpit's pilot in place leaves the cockpit pointing at a closed character.
-        long unseatedFrom = 0;
+        long unseatedFrom = (character.Parent as MyCockpit)?.EntityId ?? 0;
+        bool bag = leaveItems && AbandonedBody.LeaveItems(character);
         if (character.Parent is MyCockpit seat && seat.Pilot == character)
-        {
             seat.RemovePilot();
-            unseatedFrom = seat.EntityId;
-        }
         long detachedFrom = 0;
         if (owner != null)
         {
@@ -431,6 +427,7 @@ public static class PlayerStateService
             name,
             detachedFrom,
             unseatedFrom,
+            bag,
         };
     }
 

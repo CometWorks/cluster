@@ -494,7 +494,7 @@ internal static class ContractTestRoutes
                 TestRoutes.Text(context, 200, GlobalStateChannel.SendCommand("contracts", payload));
             }
         );
-        // POST /contract-test-rpc?op=accept|queue-accept|finish|abandon|status&userId=&block=&contract= - the contract block's own server
+        // POST /contract-test-rpc?op=accept|queue-accept|finish|abandon|put-away|status&userId=&block=&contract= - the contract block's own server
         // request handler for an attached player, as if the player's client had sent it (the client has no contract
         // screen to drive headless). Finish names the player's character as the delivering entity.
         TestRoutes.Add(
@@ -601,6 +601,8 @@ internal static class ContractTestRoutes
                             {
                                 block,
                                 here = MyEntities.GetEntityById(block) is MyContractBlock,
+                                simulated = MyEntities.GetEntityById(block) is MyContractBlock host
+                                    && !UnitHolders.IsCopy(host.CubeGrid),
                                 contracts = offered,
                             };
                     })
@@ -838,6 +840,20 @@ internal static class ContractTestRoutes
                     break;
                 case "abandon":
                     block.AbandonContract(identity, contractId);
+                    break;
+                case "put-away":
+                    // As if the player had stored or thrown away the package.
+                    foreach (
+                        var item in character
+                            .GetInventory()
+                            .GetItems()
+                            .Where(item =>
+                                item.Content is MyObjectBuilder_Package package
+                                && package.ContractId == contractId
+                            )
+                            .ToArray()
+                    )
+                        character.GetInventory().RemoveItems(item.ItemId);
                     break;
                 case "status":
                     break;

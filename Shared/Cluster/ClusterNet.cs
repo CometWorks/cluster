@@ -98,7 +98,6 @@ public static class ClusterNet
     public enum ControlAccess
     {
         Open,
-        Grant,
         JoinOrAdmin,
         Admin,
     }
@@ -107,7 +106,7 @@ public static class ClusterNet
     /// What a node control request must present. Requests that arrived on the loopback prefix stay open, as every
     /// request was before T-0321 on a loopback-bound node. A request on the LAN prefix needs a credential - whichever
     /// host it came from, because a node always dials a peer's ADVERTISED address, so two nodes of one host
-    /// authenticate each other too. Grant routes carry a one-time registry grant, validated separately.
+    /// authenticate each other too.
     /// </summary>
     public static ControlAccess NodeControlAccess(
         bool arrivedOnLoopback,
@@ -116,31 +115,34 @@ public static class ClusterNet
         string method
     )
     {
-        if (IsGrantRoute(path))
-            return ControlAccess.Grant;
         if (!authConfigured || arrivedOnLoopback)
             return ControlAccess.Open;
         return IsPeerRoute(path, method) ? ControlAccess.JoinOrAdmin : ControlAccess.Admin;
     }
 
-    public static bool IsGrantRoute(string path) =>
-        path.EndsWith("/prepare-import", StringComparison.OrdinalIgnoreCase)
-        || path.EndsWith("/import", StringComparison.OrdinalIgnoreCase)
-        || path.EndsWith("/save-file", StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>The node-to-node routes (CHANNELS.md N2-N11, and the gateway's C5 forward): the join token opens them.</summary>
+    /// <summary>The node-to-node routes (CHANNELS.md N2-N12, and the gateway's C5 forward): the join token opens them.</summary>
     public static bool IsPeerRoute(string path, string method)
     {
         string route = Route(path);
         return route
                 is "global-save-file"
                     or "voxel-base-file"
-                    or "snapshot"
-                    or "capture-result"
                     or "igc-deliver"
                     or "mod-deliver"
                     or "mod-locate"
                     or "partition-of"
+                    or "ghost-feed"
+                    or "ghost-snapshot"
+                    or "ghost-subscribe"
+                    or "ghost-shadow"
+                    or "ghost-shadow-sent"
+                    or "voxel-applied"
+                    or "ghost-announce"
+                    or "ghost-hit"
+                    or "ghost-weapons"
+                    or "ghost-character-feed"
+                    or "ghost-character-snapshot"
+                    or "ghost-character-subscribe"
             || route == "partitions"
                 && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             || route.EndsWith("-execute", StringComparison.Ordinal)
@@ -284,8 +286,6 @@ public static class ClusterNet
                 return "R2";
             if (p == "/registry/handover-config")
                 return "R3";
-            if (p == "/registry/grants/validate")
-                return "R9";
             if (p.StartsWith("/registry/plugins", StringComparison.Ordinal))
                 return "R8";
             if (p.StartsWith("/registry/character-", StringComparison.Ordinal))
@@ -295,31 +295,19 @@ public static class ClusterNet
                 || p.StartsWith("/registry/replicas", StringComparison.Ordinal)
                 || p.StartsWith("/registry/deletions", StringComparison.Ordinal)
                 || p.StartsWith("/registry/global-saves", StringComparison.Ordinal)
+                || p.StartsWith("/registry/unit-copies", StringComparison.Ordinal)
                 || p == "/registry/grants"
             )
                 return "R5";
-            if (
-                p.StartsWith("/registry/claims", StringComparison.Ordinal)
-                || p.StartsWith("/registry/partition-ids", StringComparison.Ordinal)
-                || p.StartsWith("/registry/topology", StringComparison.Ordinal)
-                || p.StartsWith("/registry/partitions/release", StringComparison.Ordinal)
-                || p.StartsWith("/registry/recoveries", StringComparison.Ordinal)
-                || p == "/registry/nodes/empty"
-                || p == "/registry/partitions"
-                    && !string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
-            )
+            if (p == "/registry/nodes/empty")
                 return "R4";
             return "R7";
         }
         string route = Route(p);
         if (fromNode)
         {
-            if (route == "save-file")
-                return "N1";
             if (route == "global-save-file")
                 return "N2";
-            if (route is "snapshot" or "capture-result")
-                return "N4";
             if (route.StartsWith("voxel-journal", StringComparison.Ordinal))
                 return "N5";
             if (route == "voxel-base-file")
@@ -334,6 +322,8 @@ public static class ClusterNet
                 return "N10";
             if (route == "partition-of")
                 return "N11";
+            if (route.StartsWith("ghost-", StringComparison.Ordinal))
+                return "N12";
         }
         if (route == "partitions")
             return "C1";

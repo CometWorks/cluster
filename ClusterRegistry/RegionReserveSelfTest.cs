@@ -308,33 +308,12 @@ internal static partial class SelfTest
         gateway.TestNoticeSink = (_, client, text) => lines.Add((now, client, text));
         CostModel model = CostModel.Deployed();
         DateTime start = new(2026, 12, 3, 0, 0, 0, DateTimeKind.Utc);
-        (PartitionReport Report, string Node)[] At(string euNode) =>
-            [
-                (
-                    new PartitionReport(
-                        3000,
-                        1000,
-                        [RegionPart(1, 0, 1000, euNode == "home-0" ? [101, 201] : [101])],
-                        0,
-                        50
-                    ),
-                    "home-0"
-                ),
-                (
-                    new PartitionReport(
-                        3000,
-                        1000,
-                        euNode == "eu-0" ? [RegionPart(2, 1e6, 1000, [201])] : [],
-                        0,
-                        50
-                    ),
-                    "eu-0"
-                ),
-            ];
+        // Where each player's character is simulated: 201 (eu) moves between home-0 and eu-0.
+        (ulong Client, string Node)[] At(string euNode) => [(101, "home-0"), (201, euNode)];
         void Run(double until, Func<double, string> euNodeAt)
         {
             for (; now < until; now++)
-                gateway.RegionNoticePassForTest(At(euNodeAt(now)), model, start.AddSeconds(now));
+                gateway.RegionNoticeOnceForTest(At(euNodeAt(now)), model, start.AddSeconds(now));
         }
         Run(2, _ => "home-0");
         ReserveCheck(lines.Count == 0, "region-notice: nothing before the delay (3 s)");

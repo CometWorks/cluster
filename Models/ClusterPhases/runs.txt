@@ -8,8 +8,9 @@ NoDirtyCheck.cfg ClusterPhases violates:WarmNeedsCleanMarker ci
 RespawnClears.cfg ClusterPhases violates:ProofKept ci
 Unmanaged.cfg ClusterPhases pass ci
 UnmanagedAdmitsBoot.cfg ClusterPhases violates:AdmitOnlyServing ci
+UnmanagedReplayStanding.cfg ClusterPhases pass ci
 UnmanagedLive.cfg ClusterPhases pass ci
-MainOpenHandover.cfg ClusterPhases violates:CleanMeansNoHandover ci
+MainOpenGrant.cfg ClusterPhases violates:CleanMeansNoGrant ci
 UnmanagedKill.cfg ClusterPhases pass ci
 MainLiveRestart.cfg ClusterPhases pass ci
 MainRegion.cfg ClusterPhases pass ci
@@ -25,3 +26,7 @@ MainSwapLive.cfg ClusterPhases pass ci
 UnmanagedSwap.cfg ClusterPhases pass ci
 MainSwapNoLoss.cfg ClusterPhases pass ci
 MainSwapFailKeeps.cfg ClusterPhases violates:SwapAuthorized ci
+StartFirstRegistered.cfg StartWait violates:StartsInRegion ci
+StartWaits.cfg StartWait pass ci
+StartRegionDown.cfg StartWait pass ci
+StartOtherRegionOnly.cfg StartWait pass ci

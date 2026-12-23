@@ -16,15 +16,11 @@ namespace ClusterPlugin;
 /// </summary>
 public static class MyIGCSystemSessionComponentSeams
 {
-    // ClusterPlugin seam: returns the frozen root of a programmable block's grid, or 0 when it is not frozen.
-    // A broadcast must not be enqueued on a listener whose grid is frozen for a partition handover - the copy
-    // was serialized at capture and dies at release. Skipped listeners are reported through frozenListeners
-    // (block id -> frozen root) so the caller can hold a scoped copy across the handover window.
-    // listenerScope restricts delivery to the listeners of a single block: a held copy forwarded after the
-    // handover must reach only the moved listener, never re-fan to listeners that already received the original.
-    public static Func<long, long> ClusterFrozenRootOf;
+    // listenerScope restricts delivery to the listeners of a single block: a copy forwarded after a handover must
+    // reach only the moved listener, never re-fan to listeners that already received the original. SE-2946: only
+    // nodes before SE-2946 still forward such copies.
 
-    /// <summary>Unscoped delivery: every active listener of the tag, no frozen-listener report.</summary>
+    /// <summary>Unscoped delivery: every active listener of the tag.</summary>
     public static bool ClusterDeliverMessage(
         this MyIGCSystemSessionComponent self,
         long addressee,
@@ -32,16 +28,7 @@ public static class MyIGCSystemSessionComponentSeams
         object data,
         long sourceAddress,
         int transmissionDistance
-    ) =>
-        self.ClusterDeliverMessage(
-            addressee,
-            tag,
-            data,
-            sourceAddress,
-            transmissionDistance,
-            0L,
-            null
-        );
+    ) => self.ClusterDeliverMessage(addressee, tag, data, sourceAddress, transmissionDistance, 0L);
 
     // ClusterPlugin patch point: MyIntergridCommunicationContextPatch.DeliverMessage
     // A message that crossed a node boundary was already checked for reachability on the sending node, where the
@@ -54,8 +41,7 @@ public static class MyIGCSystemSessionComponentSeams
         object data,
         long sourceAddress,
         int transmissionDistance,
-        long listenerScope,
-        IDictionary<long, long> frozenListeners
+        long listenerScope
     )
     {
         MyIGCMessage message = new MyIGCMessage(data, tag, sourceAddress);
@@ -86,18 +72,6 @@ public static class MyIGCSystemSessionComponentSeams
             if (listenerScope != 0L && block != listenerScope)
             {
                 continue;
-            }
-            if (listenerScope == 0L && block != 0L)
-            {
-                long frozenRoot = ClusterFrozenRootOf?.Invoke(block) ?? 0L;
-                if (frozenRoot != 0L)
-                {
-                    if (frozenListeners != null)
-                    {
-                        frozenListeners[block] = frozenRoot;
-                    }
-                    continue;
-                }
             }
             item.EnqueueMessage(message);
             delivered = true;

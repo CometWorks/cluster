@@ -197,7 +197,7 @@ public static class ControlReassertService
     /// </summary>
     /// <remarks>
     /// Scheduling a repair at the adopt site only fixes the handovers that go through the adopt site. A
-    /// player re-attached by any other route - the balancer moving a partition, a player rebind, a
+    /// player re-attached by any other route - placement moving a unit, a player rebind, a
     /// respawn landing on a different node - loses the mapping just as silently, and the symptom is the
     /// same every time: input dropped without a word while the character keeps falling under gravity.
     ///
@@ -256,19 +256,6 @@ public static class ControlReassertService
             // standing still - which is a healthy client, not a stuck one. IsInWorld is the condition
             // invariant 8 actually wants: input reaching a body that no longer has a place to move in.
             MyEntity root = held.GetTopMostParent() ?? held;
-            // A frozen root is a handover in flight: expected, self-resolving unavailability, not the
-            // stuck state invariant 8 hunts. Counting it toward the kick window turned any transfer
-            // slower than the window into a forced reconnect (P1-HND-05 under sweep load: the prune/
-            // re-seed handover ran ~6 s and the watchdog killed the client mid-lane). Frozen is
-            // indeterminate - reset the clock; if the entity comes back genuinely stuck, the clock
-            // starts fresh from the unfreeze, and a wedged transfer is the handover machinery's own
-            // timeout to catch, not this watchdog's.
-            if (ClusterRuntime.IsFrozen(root.EntityId))
-            {
-                UnhealthySince.Remove(player.Id.SteamId);
-                SilentSince.Remove(player.Id.SteamId);
-                continue;
-            }
             bool healthy =
                 MySession.Static.Players.GetControllingPlayer(held) != null
                 && root.Physics != null
@@ -437,7 +424,15 @@ public static class ControlReassertService
                     // cooldown that would keep the stuck player out for minutes (Gateway KickTimeout).
                     Gateway
                         .PostAsync(
-                            gateway + "/admission/kick?reason=reconnect&user=" + client,
+                            gateway
+                                + "/admission/kick?reason=reconnect&user="
+                                + client
+                                // SE-2943: the Gateway ignores the rescue of a client whose session is on another node.
+                                + "&node="
+                                + Uri.EscapeDataString(
+                                    Environment.GetEnvironmentVariable("CLUSTER_NODE_ID")
+                                        ?? string.Empty
+                                ),
                             null
                         )
                         .GetAwaiter()

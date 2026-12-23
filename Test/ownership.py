@@ -1,50 +1,52 @@
-"""SE-2199: who owns a grid in a /diag entities snapshot, and the order of an aborted import's discard and the
-source's thaw. Pure functions, so test_ownership.py can feed them made-up snapshots and log lines."""
+"""Unit simulation intervals and completed flips from the nodes' /units role histories."""
 
-from __future__ import annotations
-
-import re
-from datetime import datetime
-
-LOG_TIME = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+)")
+from itertools import combinations
 
 
-def copies(snapshot: dict, entity_id: int) -> list[tuple[str, int, bool]]:
-    """Every (node, partition, frozen) that lists the entity; nodes reported stale have no section."""
-    return [(node["nodeId"], partition["partitionId"], bool(entity.get("frozen")))
-            for node in snapshot["nodes"] if node.get("section")
-            for partition in node["section"]["partitions"]
-            for entity in partition["entities"] or [] if entity["entityId"] == entity_id]
+def sim_overlap(histories: dict, since_ms: int):
+    """The first moment two nodes were both in role sim, from each node's role changes; None when there is none."""
+    intervals = {}
+    for name, history in histories.items():
+        spans, start = [], None
+        for entry in history:
+            if entry["role"] == "sim" and start is None:
+                start = entry["wallMs"]
+            elif entry["role"] != "sim" and start is not None:
+                spans.append((start, entry["wallMs"]))
+                start = None
+        if start is not None:
+            spans.append((start, 1 << 62))
+        intervals[name] = [(a, b) for a, b in spans if b > since_ms]
+    for left, right in combinations(intervals, 2):
+        for a0, a1 in intervals[left]:
+            for b0, b1 in intervals[right]:
+                if max(a0, b0) < min(a1, b1):
+                    return {left: [a0, a1], right: [b0, b1]}
+    return None
 
 
-def live_owners(found: list[tuple[str, int, bool]]) -> list[tuple[str, int]]:
-    """The copies that are alive. Two or more is a double owner; a frozen copy (an import the target has not
-    committed, or a source held during its handover) owns nothing yet."""
-    return [(node, partition) for node, partition, frozen in found if not frozen]
-
-
-def _at(line: str) -> datetime | None:
-    match = LOG_TIME.match(line)
-    return datetime.strptime(match.group(1)[:23], "%Y-%m-%d %H:%M:%S.%f") if match else None
-
-
-def discard_vs_thaw(target_lines: list[str], source_lines: list[str]) -> list[dict]:
-    """Per transfer that has both a ``phase=discard`` on the target and a ``phase=thaw`` on the source: the times and
-    how many ms the discard came before the thaw (negative: after). Both hosts log local wall time in one time zone,
-    so the difference also carries their clock offset (NTP: a few ms on the LAN). ``noop`` marks a discard of a
-    transfer the target never created (``error=KeyNotFoundException``: the prepare-import never arrived), which has
-    nothing to discard and so no order to keep."""
-    def phases(lines, phase):
-        out = {}
-        for line in lines:
-            match = re.search(rf"handover_phase transferId=(\S+) .*phase={phase}\b", line)
-            if match and (at := _at(line)) and match.group(1) not in out:
-                out[match.group(1)] = (at, "error=KeyNotFoundException" in line)
-        return out
-
-    discards, thaws = phases(target_lines, "discard"), phases(source_lines, "thaw")
-    return [{"transfer": transfer, "discardAt": discards[transfer][0].isoformat(timespec="milliseconds"),
-             "thawAt": thaws[transfer][0].isoformat(timespec="milliseconds"),
-             "discardBeforeThawMs": round((thaws[transfer][0] - discards[transfer][0]).total_seconds() * 1000),
-             "noop": discards[transfer][1]}
-            for transfer in sorted(set(discards) & set(thaws))]
+def flips(histories, since_ms):
+    """Match the receiver's shadow to its first simulation at the grant epoch and the preceding owner."""
+    sources = {}
+    pending = {}
+    for name, changes in histories.items():
+        for change in changes:
+            if change["role"] == "sim":
+                sources[change["epoch"]] = name
+    for name, changes in histories.items():
+        for change in changes:
+            epoch = change["epoch"]
+            if change["role"] == "shadow":
+                pending.setdefault((name, epoch), change["wallMs"])
+                continue
+            start = pending.pop((name, epoch), None)
+            if start is None or start < since_ms or change["role"] != "sim":
+                continue
+            previous = max((value for value in sources if value < epoch), default=None)
+            if previous is not None and sources[previous] != name:
+                yield {
+                    "epoch": epoch,
+                    "source": sources[previous],
+                    "target": name,
+                    "ms": change["wallMs"] - start,
+                }

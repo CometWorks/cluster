@@ -12,10 +12,9 @@ The second cut also continues the Registry's link-loss window, which ends before
 SE-2417 the relay and the Gateway log the seconds left of that window instead; the checks take either line.
 
 ``P2-REGION-LINK-CAP`` (SE-2365, hold 30, lease TTL 60 s): a 3,000-block grid is handed from node-1 to node-2 and
-the link is cut 0.3 s after node-2 claimed the transfer (its grant validation). (a) The link returns at cut+80 s,
-inside the window (about cut+60 to cut+90): the held-source cap waits for the window, node-2 is never declared dead
-for being unreachable, the handover settles and node-2 is not fenced. (b) A 120 s cut: node-2 is declared Dead by the
-window, not by the cap; the next pass aborts and the source thaws; the partition is not HandoverBlocked.
+the link is cut once node-2 holds the target shadow. When the link returns within the window, the grant must
+settle with one live simulation and no fence. After the window expires, the Registry must declare node-2 dead
+and node-1 must simulate the saved grid again.
 
 ``P2-REGION-LINK-RESTART`` (SE-2367, hold 30, lease TTL 10 s): a long cut and a Gateway kill and restart 20 s into
 it. Right after the restart /admin/v1/regions says ``held`` with about 10 to 20 s left (before the fix: ``up``), the
@@ -43,7 +42,8 @@ import threading
 import time
 
 from cluster import wait_until
-from scenarios_core import _handover_url, _lines, _log
+from scenarios_core import _put_client_on, _owners, _lines, _log
+from scenarios_saves import save_region, recovered_on
 from scenarios_region_link_loss import FENCE, in_game
 
 import netem
@@ -55,11 +55,6 @@ WINDOW_S = 30
 DECLARED_DEAD_2 = r"Declaring node-2 epoch \d+ dead"
 SILENT = r"stayed silent for the whole"
 UNREACHABLE_2 = r"Declaring node-2 epoch \d+ dead: unreachable for"
-
-
-def _field(row: dict, name: str):
-    """A field of a Registry record, whatever the casing of its JSON."""
-    return next((value for key, value in row.items() if key.lower() == name.lower()), None)
 
 
 class LogWatch:
@@ -181,7 +176,7 @@ def p2_region_link_flap(bench) -> None:
     bench.cluster.post("/automatic/pause")
     where = wait_until(lambda: _place(bench, bench._server_character(2)), 120, "client 2's character owner")
     if where[0] != "node-2":
-        bench.cluster.post(_handover_url(bench, where[1], source=where[0], target="node-2", client=2), timeout=300)
+        _put_client_on(bench, 2, "node-2", timeout=300)
         wait_until(
             lambda: (_place(bench, bench._server_character(2)) or ("",))[0] == "node-2" or None,
             300,
@@ -267,147 +262,111 @@ def p2_region_link_flap(bench) -> None:
 p2_region_link_flap.regular_nodes = 3
 
 
-def _claimed_cut(bench, config, partition: int, timeout: float = 120) -> dict:
-    """Hand the partition from node-1 to node-2 and cut the link 0.3 s after node-2 claims the transfer."""
-    answers: dict = {}
-
-    def hand():
-        try:
-            answers["ok"] = bench.cluster.post(
-                _handover_url(bench, partition, clientless=True, source="node-1", target="node-2"), timeout=600
-            )
-        except Exception as error:  # noqa: BLE001 - the cut may fail it; recorded
-            answers["error"] = str(error)[:300]
-
-    worker = threading.Thread(target=hand, daemon=True)
-    worker.start()
-    begun = time.time()
-    claimed = None
-    while time.time() - begun < timeout and claimed is None:
-        for row in bench.cluster.get("/registry/handovers") or []:
-            if _field(row, "Partition") == partition and _field(row, "TargetClaimed"):
-                claimed = row
-                break
-        else:
-            time.sleep(0.05)
-    answers["claimedAfterS"] = round(time.time() - begun, 2) if claimed else None
-    answers["transfer"] = _field(claimed, "Id") if claimed else None
-    time.sleep(0.3)
-    netem.cut(config, True)
-    answers["worker"] = worker
-    return answers
-
-
 def p2_region_link_cap(bench) -> None:
-    """SE-2365, see the module docstring."""
+    """Cut the link with a pending grant, then compare recovery inside and beyond the link-loss window."""
     lease = 60
     if not _ready(bench, WINDOW_S, lease):
         return
     config = load()
     host = config.remote.name
     bench.start_cluster()
-    bench.quiesce(timeout=120)
     bench.cluster.post("/automatic/pause")
-    results: dict = {}
+    bench.cluster.handover_config({"unit.idleSeconds": "3600", "flip.leadMs": "5000"})
+    for case in ("return", "loss"):
+        grid = _spawn(bench, "node-1", 640000 if case == "return" else 680000, 3000)
+        _, unit = _place(bench, grid)
+        save_region(bench, {"node-1": unit})
+        dead = len(_lines(bench, "gateway", DECLARED_DEAD_2))
+        grant = bench.cluster.post(f"/registry/units/grant?unit={unit}&target=node-2")[
+            "grant"
+        ]
 
-    for case, cut_s in (("a", 88), ("b", 120)):
-        label = f"case {case} (cut up to {cut_s} s)"
-        time.sleep(35)
-        big = _spawn(bench, "node-1", 640000 + 40000 * (case == "b"), 3000)
-        _, partition = _place(bench, big)
-        bench.quiesce(timeout=120)
-        unreachable0 = len(_lines(bench, "gateway", UNREACHABLE_2))
-        waiting0 = len(_lines(bench, "gateway", r"waiting for the link-loss window of the target's host"))
-        thawed0 = len(_lines(bench, "gateway", rf"partition={partition} state=(source-thawed|restart-abort|\S*abort\S*)"))
-        watch = LogWatch(
-            bench,
-            {
-                "silent": ("gateway", SILENT),
-                "dead": ("gateway", DECLARED_DEAD_2),
-                "unreachable": ("gateway", UNREACHABLE_2),
-            },
-        ).start()
-        answers = _claimed_cut(bench, config, partition)
-        started = time.time()
-        held_seen = []
+        def shadow():
+            target = bench.node_units("node-2").get(unit, {})
+            return (
+                target
+                if target.get("epoch") == grant and target.get("role") == "shadow"
+                else None
+            )
+
+        claimed = wait_until(
+            shadow, 90, "node-2 to hold the shadow of the pending grant", interval=0.1
+        )
+        netem.cut(config, True)
         try:
-            while time.time() - started < cut_s:
-                # Case a returns as soon as the held-source cap is reached (the Gateway either waits for the window,
-                # the fix, or declares node-2 dead): the held clock starts at source-held, some 20 s after the cut,
-                # so the cap lands at about cut+85 s and the window ends at about cut+90 s.
-                if case == "a" and (
-                    len(_lines(bench, "gateway", r"waiting for the link-loss window of the target's host")) > waiting0
-                    or len(_lines(bench, "gateway", UNREACHABLE_2)) > unreachable0
-                ):
-                    break
-                row = _link(bench, host)
-                if row.get("state") == "held":
-                    held_seen.append(round(time.time() - started, 1))
-                time.sleep(1)
+            held = wait_until(
+                lambda: (r := _link(bench, host)).get("state") == "held" and r,
+                lease + 30,
+                "a held region",
+            )
+            wait_until(
+                lambda: 0 < (_link(bench, host).get("holdSecondsLeft") or 0) <= 10,
+                WINDOW_S,
+                "the last ten seconds of the window",
+            )
+            bench.check(
+                f"{case}: node-2 remains live through the hold",
+                len(_lines(bench, "gateway", DECLARED_DEAD_2)) == dead,
+                str(held),
+            )
+            if case == "loss":
+                wait_until(
+                    lambda: _link(bench, host).get("state") == "lost",
+                    45,
+                    "the whole link-loss window to expire",
+                )
         finally:
             netem.cut(config, False)
-        returned = time.time()
-        answers["cutS"] = round(returned - started, 1)
-        answers.pop("worker").join(300)
-        settled = None
-        deadline = returned + 180
-        while time.time() < deadline:
-            pending = [
-                row for row in bench.cluster.get("/registry/handovers") or [] if _field(row, "Partition") == partition
-            ]
-            if not pending:
-                settled = round(time.time() - returned, 1)
-                break
-            time.sleep(2)
-        watch.stop()
-        time.sleep(10)
-        bench.log_mirror and bench.log_mirror.sync()
-        places = bench.entity_owner(bench.diag("entities"), big)
-        waiting = _lines(bench, "gateway", r"waiting for the link-loss window of the target's host")[waiting0:]
-        unreachable = _lines(bench, "gateway", UNREACHABLE_2)[unreachable0:]
-        thawed = _lines(bench, "gateway", rf"partition={partition} state=(source-thawed|restart-abort|\S*abort\S*)")[thawed0:]
-        blocked = [
-            row
-            for row in bench.cluster.get("/registry/handover-blocked") or []
-            if int(_field(row, "Partition") or -1) == partition
-        ]
-        fenced = _lines(bench, "node-2", FENCE)
-        results[label] = {
-            "answers": answers,
-            "heldAtS": held_seen[:1] + held_seen[-1:],
-            "settledAfterReturnS": settled,
-            "places": places,
-            "waiting": waiting[:3],
-            "unreachable": unreachable[:3],
-            "thawed": thawed[:3],
-            "blocked": blocked,
-            "fenced": fenced[:3],
-            "watch": watch.report(started),
-        }
-        detail = json.dumps(results[label])[:2000]
-        bench.check(
-            f"{label}: node-2 claimed the transfer before the cut", answers.get("claimedAfterS") is not None, detail
+
+        def settled():
+            row = next((r for r in _owners(bench) if r["Unit"] == unit), {})
+            node = row.get("Node")
+            if (
+                node
+                and not row["Grant"]
+                and bench.node_units(node).get(unit, {}).get("role") == "sim"
+            ):
+                return row
+
+        final = wait_until(settled, 180, "the pending grant to settle")
+        places = bench.entity_owner(bench.quiesce(), grid)
+        declared = _lines(bench, "gateway", DECLARED_DEAD_2)[dead:]
+        bench.record(
+            f"link-cap-{case}",
+            {
+                "shadow": claimed,
+                "held": held,
+                "final": final,
+                "places": places,
+                "dead": declared,
+            },
         )
-        bench.check(f"{label}: the Gateway waited for the link-loss window instead of the cap", bool(waiting), detail)
-        bench.check(f"{label}: node-2 was never declared dead as unreachable", not unreachable, detail)
-        bench.check(f"{label}: the grid has exactly one owner afterwards", len(places) == 1, json.dumps(places))
-        bench.check(f"{label}: the partition is not HandoverBlocked", not blocked, json.dumps(blocked))
-        if case == "a":
-            bench.check(f"{label}: /admin/v1/regions showed held during the cut", bool(held_seen), detail)
-            bench.check(f"{label}: the handover settled within 180 s of the return", settled is not None, detail)
-            bench.check(f"{label}: node-2 was not declared Dead", "dead" not in watch.seen, detail)
-            bench.check(f"{label}: node-2 is not fenced", not fenced, json.dumps(fenced[:3]))
+        bench.check(
+            f"{case}: exactly one live simulation after the cut",
+            places == [(final["Node"], unit)],
+            str(places),
+        )
+        if case == "return":
+            bench.check(
+                "node-2 stayed live and was not fenced",
+                not declared and not _lines(bench, "node-2", FENCE),
+                str(declared),
+            )
+            wait_until(
+                lambda: _link(bench, host).get("state") == "up",
+                90,
+                "the link to return",
+            )
         else:
             bench.check(
-                f"{label}: node-2 was declared Dead by the window (stayed silent for the whole window)",
-                "silent" in watch.seen,
-                detail,
+                "the window declared node-2 dead",
+                bool(_lines(bench, "gateway", SILENT))
+                and not _lines(bench, "gateway", UNREACHABLE_2),
+                str(declared),
             )
-            bench.check(f"{label}: the next pass aborted and the source thawed", bool(thawed), detail)
             bench.check(
-                f"{label}: the grid stayed on node-1", bool(places) and places[0][0] == "node-1", json.dumps(places)
+                "the grid returned to the source", final["Node"] == "node-1", str(final)
             )
-    bench.record("link-cap", results)
     bench.exercised(holdSeconds=WINDOW_S, leaseTtlSeconds=lease)
 
 
@@ -454,19 +413,11 @@ def p2_region_link_restart(bench) -> None:
     bench.start_cluster()
     bench.quiesce(timeout=120)
     bench.cluster.post("/automatic/pause")
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
     probes = {name: _spawn(bench, name, x) for name, x in (("node-2", 700000), ("node-3", 760000))}
     bench.quiesce(timeout=120)
     region_partitions = {name: _place(bench, grid)[1] for name, grid in probes.items()}
-    for name, partition in region_partitions.items():
-        bench.cluster.node(name, f"/save-capture?partition={partition}", method="POST")
-
-    def main_copy(partition):
-        newest = bench.cluster.get(f"/registry/saves/newest?partition={partition}")
-        holders = set((newest or {}).get("LocationHolders", {}).values())
-        return newest if holders & {"node-1", "wa-1"} else None
-
-    for partition in region_partitions.values():
-        wait_until(lambda p=partition: main_copy(p), 180, f"a main-host copy of partition {partition}")
+    save_region(bench, region_partitions)
     bench.cluster.post("/automatic/resume")
     time.sleep(10)
 
@@ -485,14 +436,14 @@ def p2_region_link_restart(bench) -> None:
         timings["firstStatusAtS"] = round(time.time() - started, 1)
         # No automatic handover into a region node in the first lease TTL after the restart.
         while time.time() - restarted < lease:
-            for row in bench.cluster.get("/registry/handovers") or []:
-                if _field(row, "TargetNode") in REGION_NODES:
+            for row in _owners(bench):
+                if row["Grant"] in REGION_NODES:
                     into_region.append({"atS": round(time.time() - started, 1), "row": row})
             time.sleep(0.5)
         deadline = started + 120
         while time.time() < deadline and recovered is None:
-            owners = {name: _place(bench, grid) for name, grid in probes.items()}
-            if all(o and o[0] not in REGION_NODES for o in owners.values()):
+            owners = recovered_on(bench, region_partitions, "node-1")
+            if owners:
                 recovered = owners
                 timings["recoveredAtS"] = round(time.time() - started, 1)
             else:
@@ -551,7 +502,7 @@ def p2_region_link_window_flap(bench) -> None:
     bench.cluster.post("/automatic/pause")
     where = wait_until(lambda: _place(bench, bench._server_character(2)), 120, "client 2's character owner")
     if where[0] != "node-2":
-        bench.cluster.post(_handover_url(bench, where[1], source=where[0], target="node-2", client=2), timeout=300)
+        _put_client_on(bench, 2, "node-2", timeout=300)
         wait_until(
             lambda: (_place(bench, bench._server_character(2)) or ("",))[0] == "node-2" or None,
             300,
@@ -667,10 +618,14 @@ SCENARIOS_REGION_LINK_MODEL = {
     ),
     "P2-REGION-LINK-CAP": (
         p2_region_link_cap,
-        "SE-2365: the held-source cap waits for the link-loss window of the target's host",
+        "SE-2365: a pending unit grant across a short and long cut of the target's host",
         "2",
     ),
-    "P2-REGION-LINK-RESTART": (p2_region_link_restart, "SE-2367: the link-loss window survives a Gateway restart", "2"),
+    "P2-REGION-LINK-RESTART": (
+        p2_region_link_restart,
+        "SE-2367: the link-loss window survives a Gateway restart",
+        "2",
+    ),
     "P2-REGION-LINK-WINDOW-FLAP": (
         p2_region_link_window_flap,
         "SE-2417: a cut that continues a window the relay never held through ends the relay's hold by its end",

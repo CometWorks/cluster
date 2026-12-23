@@ -18,59 +18,14 @@ public static class ClusterConfig
 {
     private static readonly Dictionary<string, string> Defaults = new Dictionary<string, string>
     {
-        ["tee.async"] = "false",
         // SE-2192 (MultiRegion.md §10): the region link's round trip in ms that cross-host timeouts allow for (LinkRtt
         // takes the larger of it and the measured one). 0 = the measured round trip alone. The Gateway copies the
         // deployment's regionLink.rttMs here, and the value is cluster-wide: every node, main-host ones included, scales
         // its timeouts by it and takes the async handover tee at 50 ms or more. A per-node value is a follow-up.
         ["regionLink.rttMs"] = "0",
-        // SE-2192 (MultiRegion.md §9), read by the GATEWAY per handover: where the target gets the sector. direct = from
-        // the source node (capture-result); via-gateway = the gateway carries it, as before; auto = direct only when both
-        // nodes are on the same host and it is not the gateway's (DirectGateway.DirectFetch).
-        ["handover.fetch"] = "auto",
-        ["import.entitiesPerFrame"] = "0",
-        // §5 staged import: legacy = one game-thread frame as before; staged = deserialise and the
-        // round-trip compare on the handler thread, entity Init on workers, one activate frame.
-        ["import.mode"] = "staged",
-        // staged only: 0 = build the entities on the game thread inside the activate frame (deserialise
-        // and compare still off-thread); N>0 = build them off the game thread, at most N at once on the
-        // node, all imports together. SE-1313: default 1, because Init of game, mod and plugin code
-        // writes statics that overlapping builds corrupt (SE-1230, SE-1231, SE-1313); N>1 overlaps them
-        // as vanilla's parallel world load does (faster for big partitions, not safe for such code).
-        ["import.stageWorkers"] = "1",
-        // SE-2331: how many staged builds of plain grids (only base-game code in their Init, see PlainBuild) may run
-        // at once, beside the one-at-a-time builds of everything else. Up to 1 = off: every build takes its turn.
-        ["import.stagePlainWorkers"] = "1",
         // Harmony ids, comma separated, of plugins whose patches may run on several builders at once. Performance:
         // its patch on MyCubeGrid.AddCubeBlock only invalidates a conveyor cache behind a reader-writer lock.
         ["import.stagePlainTrusted"] = "Performance",
-        // T-0392, staged only: 0 = activate every staged entity in ONE game-thread frame (as before);
-        // N>0 = at most N per frame (whole physical groups: rotor/piston/connector/landing gear never
-        // split, a larger group is one frame), then a final frame for partition adopt, the remaining
-        // network ids and the round-trip builders. Read once per import. The delta import ignores it.
-        // Default 20 (T-0392 live A/B on r116, 2026-10-05: 0 vs 43 game-thread hitches >= 100 ms on 40+ entity
-        // imports, worst activation frame 206 vs 625 ms, client sim not worse, 0 residuals).
-        ["import.activatePerFrame"] = "20",
-        // T-0392 cost budget, sliced activation only (import.activatePerFrame > 0; ignored at 0): a slice also
-        // stops before the group that would take its estimated MyEntities.Add time past this many ms. The
-        // estimate is the previous slice's measured Add ms per cost unit (SE-1908: a block, an entity counting
-        // as 75 blocks), for an import's first slice the node's running average over earlier slices (none yet =
-        // the count cap alone). Only ever SMALLER slices than the count cap; at least one whole group per slice,
-        // so one group that alone exceeds the budget is still one frame (handover_phase overBudgetGroup=1).
-        // Budget = Add time only: init, freeze, reseat and the slice's network ids come on top. Read once per
-        // import. 0 = the count cap alone, the same slices as without this knob. Default 50 since SE-1908: at 0
-        // a 17,373-block grid shared a 20-entity slice with 19 others live (Add 238 ms, frame 291 ms).
-        ["import.activateBudgetMs"] = "50",
-        // T-0392 per-second pacing, sliced activation only (import.activatePerFrame > 0; ignored at 0): the node
-        // spends at most this many ms of activation (measured game-thread ms of the slice and final frames) per
-        // rolling second across all imports in flight on it; a frame that does not fit waits for a later one, a
-        // slice is sized to the remaining allowance through the activateBudgetMs estimate, oldest import first.
-        // An import held back for more than ImportActivatePacer.DefaultForceAfterWaitMs in total goes regardless
-        // (no handover deadline can be reached through pacing). Read once per import. 0 (default) = no frame waits.
-        ["import.activateMsPerSecond"] = "0",
-        // one canned staged import at node start so the first real one is not the JIT-cold one
-        // (390-860 ms wall vs 65-100 ms steady, w22); read once at "Serving", not live-switchable.
-        ["import.warmup"] = "true",
         // T-0397: fsync every global-save replica before registering the holder (today). false = kernel writeback; a
         // torn copy fails its checksum where it is read and the reader takes another holder.
         ["replica.globalFsync"] = "true",
@@ -90,14 +45,227 @@ public static class ClusterConfig
         // live heap the marks are checked against; only without one, or with one past a mark, is a collection forced
         // (at most every 30 s). 0 = force one every 30 s while the counted heap is past a mark, as before.
         ["wa.heapRecentSeconds"] = "300",
-        // HandoverDelta.md: the gateway presyncs the partition onto the target before the freeze and
-        // the capture carries a field-level patch. presync.enabled is read by the GATEWAY (same
-        // document); the nodes read ttlSeconds (baseline / dormant-copy lifetime) and the applier
-        // tiers that may patch a dormant entity instead of rebuilding it.
-        ["presync.enabled"] = "false",
-        ["presync.ttlSeconds"] = "120",
-        ["delta.appliers"] = "pose,component,scalar",
-        ["release.closePerFrame"] = "0",
+        // SE-2849, ghost grids (GhostGrids.cs). The source sends a movement record when the receiver's prediction is off by
+        // feedErrorCm or feedErrorMilliradians, when the thrust (or gyro) acceleration changed by feedAccelDeltaCm per s^2
+        // (a tenth of it in rad/s^2), never more often than feedMinMs and at least every feedMaxMs. A subscription lasts
+        // leaseSeconds unless renewed (the receiver renews every 3 s). The receiver predicts at most maxExtrapolationMs past
+        // the last record and then holds the ghost. Its clients get the pose predicted for each snapshot, while the entity on
+        // the node moves every poseFrames frames (shellPoseFrames for a shell), its blocks that keep their own world matrix
+        // every childrenEvery-th move (each move when it comes to rest). A ghost gets its full block list within
+        // weaponRangeMeters of a player on this node, or with keepEntity within 1.2 times the game's sync distance if that
+        // is more (10 % hysteresis), the shell beyond.
+        // testDelayMs/testJitterMs (one way, a normal sample, 0 in production) hold each received batch back, in order;
+        // sampleGrid records the true and the ghost's position of that source grid id every frame for the bench.
+        ["ghost.feedErrorCm"] = "20",
+        ["ghost.feedErrorMilliradians"] = "5",
+        ["ghost.feedAccelDeltaCm"] = "50",
+        ["ghost.feedMinMs"] = "50",
+        ["ghost.feedMaxMs"] = "2000",
+        ["ghost.leaseSeconds"] = "10",
+        ["ghost.maxExtrapolationMs"] = "3000",
+        ["ghost.poseFrames"] = "10",
+        ["ghost.shellPoseFrames"] = "30",
+        ["ghost.childrenEvery"] = "6",
+        ["ghost.weaponRangeMeters"] = "2000",
+        // SE-2916: a unit's grid keeps its entity through ghost, shadow, sim and stop on a node (GhostGrids.Keep.cs), and
+        // a ghost changes between shell and full only beyond the game's sync distance (SE-3033). False builds it again at
+        // each switch and changes the detail at weaponRangeMeters.
+        ["ghost.keepEntity"] = "true",
+        // SE-3033: a grid built in place of one the clients had (a ghost rebuilt, a unit started from its shadow or its
+        // save), and a ghost that starts to move, is sent at the game's high priority for this many frames, so the
+        // clients' new copy moves after a few frames and not after one to four seconds. 0 = off.
+        ["ghost.replaceBoostFrames"] = "180",
+        // SE-3032: ghost characters (GhostCharacters.cs). enabled=false builds, feeds and accepts none. A character is
+        // sampled every feedFrames frames for each node that shows it; a ghost with no sample for lostMs is closed, and
+        // between samples it moves on by its velocity for at most maxExtrapolationMs.
+        ["ghostCharacter.enabled"] = "true",
+        // The Registry lists a node the bodies of other nodes within this range of its players and units; 0: none.
+        ["ghostCharacter.rangeMeters"] = "3000",
+        ["ghostCharacter.feedFrames"] = "4",
+        ["ghostCharacter.lostMs"] = "2000",
+        ["ghostCharacter.maxExtrapolationMs"] = "500",
+        // The pilot in a ghost's seat (GhostCharacters.Seat.cs); false: a ghost's seats stay empty. A client that has
+        // the ghost when someone sits down must get the pilot as an entity first: it stands at the seat until every
+        // such client has it, at most pilotAttachMs.
+        ["ghostCharacter.pilots"] = "true",
+        ["ghostCharacter.pilotAttachMs"] = "1500",
+        // SE-3032: damage to a ghost character goes to the node that simulates the body (GhostCharacters.Hits.cs).
+        // hitRelay=false: a ghost takes no damage and none is sent or applied. The simulating node refuses a hit whose
+        // victim was shown further than hitToleranceCm from where it was (0: no check), and more than maxHitsPerSecond
+        // hits from one node or on one character (0: no cap).
+        ["ghostCharacter.hitRelay"] = "true",
+        ["ghostCharacter.hitToleranceCm"] = "100",
+        ["ghostCharacter.maxHitsPerSecond"] = "1000",
+        ["ghost.testDelayMs"] = "0",
+        ["ghost.testJitterMs"] = "0",
+        ["ghost.sampleGrid"] = "0",
+        // SE-2916, tests: "x,y,z" puts a viewer there on every node, as a player would be for the detail switches.
+        ["ghost.testViewerAt"] = "",
+        // SE-2853: a hit on a ghost counts as the shooter saw it while the displayed pose was within this distance of the
+        // truth at the hit point; the simulating node keeps this much pose history for the rewind.
+        ["ghost.hitToleranceCm"] = "300",
+        ["ghost.hitHistoryMs"] = "2000",
+        // SE-2860: a missile (rocket, shell, railgun slug, torpedo) on course for a ghost is handed to the node that
+        // simulates it (GhostGrids.Missiles.cs); false leaves every missile on the node that fired it, where it flies
+        // through ghosts. The course counts when it passes a ghost's box within the margin plus the blast radius.
+        ["missile.handover"] = "true",
+        ["missile.courseMarginMeters"] = "10",
+        // SE-2860: an explosion is copied to every node with a ghost within relayMeters of it (GhostGrids.Weapons.cs):
+        // that node damages what it simulates and shows it to its clients. false leaves an explosion on its node.
+        ["explosion.relay"] = "true",
+        ["explosion.relayMeters"] = "3000",
+        // SE-2860: a ghost's blocks shield what is behind them from a blast, as the grid would on its own node; false
+        // leaves a blast's rays to Havok, where a ghost has no body.
+        ["explosion.ghostShield"] = "true",
+        // SE-2860: true makes an explosion take the grids in its sphere nearest first (GhostGrids.BlastOrder), so a
+        // grid's damage does not depend on the order the node's pruning tree returns them in. Off by default: it
+        // changes what every blast at more than one grid does compared with the stock game, where a grid that happens
+        // to be taken before the one in front of it lowers that one's damage (Docs/GhostGrids.md, "The order of the
+        // grids").
+        ["explosion.nearestGridFirst"] = "false",
+        // SE-2860: a node tells the nodes that ghost one of its grids which blocks took damage or are gone, and
+        // their ghosts show it (GhostGrids.Damage.cs); false leaves a ghost as it was built.
+        ["ghost.damageFeed"] = "true",
+        // SE-2860: a ghost's blocks never explode, take no damage as entities and are not removed as destroyed on the
+        // node that only shows them (GhostExplosionPatches.cs); false lets an armed ghost warhead inside any blast
+        // on that node explode there as well.
+        ["ghost.inertBlocks"] = "true",
+        // SE-2851, unit shadows (GhostGrids.Shadow.cs): the owner of a granted unit sends the grant's target a state of
+        // the unit every intervalMs (the headers and changed blocks of its grids). SE-2893: the owner of a unit looks at it
+        // once per unit.saveSeconds or sooner on passenger changes (0 disables both) and writes its auto-save to the
+        // Registry when it changed (blocks, integrity, a move of unit.saveMoveMeters, cargo mass, 5 % of stored energy)
+        // or its last save is unit.saveMaxSeconds old, at most unit.savesPerSecond saves and unit.saveBytesPerSecond
+        // bytes per second per node. Passenger changes save a unit at most every unit.passengerSaveSeconds.
+        ["shadow.intervalMs"] = "1000",
+        ["unit.saveSeconds"] = "120",
+        ["unit.passengerSaveSeconds"] = "5",
+        ["unit.saveMaxSeconds"] = "600",
+        ["unit.saveMoveMeters"] = "10",
+        ["unit.savesPerSecond"] = "4",
+        ["unit.saveBytesPerSecond"] = "2097152",
+        // SE-2961: the trash keeps a unit's grids and loose entities this long after they start on a node, while their
+        // rotor, piston and hinge links form again.
+        ["unit.arrivalGraceSeconds"] = "60",
+        // SE-3016: a node builds the units it resumes (from a save or a copy it holds) for this many milliseconds per
+        // frame, at least one unit, and the rest in the next frames (UnitBuildQueue). 0: no limit, all of them in
+        // the frame they arrive in. The start of a flip's target at T is never held back.
+        ["unit.buildBudgetMs"] = "100",
+        // SE-2852, the flip of a unit (Docs/GhostGrids.md "The flip"): the owner announces a release this far ahead of
+        // the wall time T it stops at (at least the ack's round trip plus jitter), tries this many announcements before
+        // it gives the grant back, and a node holding a unit frozen (stopped without "started", a shadow without states
+        // or an end marker) asks the Registry after flip.queryMs. flip.auto flips every granted unit once its shadow holds a state
+        // (benches); placement asks for each flip otherwise.
+        // 500 covers a cross-region link (SE-2854: 110 ms one way, 35 ms jitter); inside a region 300 is enough.
+        ["flip.leadMs"] = "500",
+        ["flip.attempts"] = "3",
+        ["flip.queryMs"] = "5000",
+        ["flip.auto"] = "false",
+        // SE-3029: a flip's target makes no unit physical inside a grid it simulates (blocks interpenetrating by more than
+        // flip.overlapToleranceCm, GhostGrids.StartOverlap): it holds the ack back while the unit will be inside one at
+        // T, and refuses an end marker whose final state is inside one. false: every takeover starts where it lands.
+        ["flip.overlapGuard"] = "true",
+        ["flip.overlapToleranceCm"] = "25",
+        // SE-3029: a pair at rest is decided by the shapes of the blocks that share cells, in the game's own placement
+        // query (GhostGrids.ShapeOverlap), so a ship stopped inside a station is not taken over and a landed or docked
+        // one is. false: at rest only a full armor cube inside a full armor cube counts.
+        ["flip.overlapShapes"] = "true",
+        // SE-3029: for this long after the target first answered an announcement with "overlap", such answers are not
+        // counted among flip.attempts: the owner announces again at once, and the takeover comes with the first T at
+        // which the unit is clear. 0: every such answer counts, and the grant goes back after flip.attempts.
+        ["flip.overlapWaitSeconds"] = "30",
+        // SE-3029: a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated
+        // (GhostGrids.ResumeInPlace; one grid, ghost.keepEntity on). false: it is built again from its final state.
+        ["flip.resumeInPlace"] = "true",
+        // SE-3029: a ghost is solid for a unit simulated here that moves slower than this against it, m/s
+        // (GhostGrids.Wall.cs): the unit is stopped before its blocks enter the ghost's cells, and one found inside is
+        // put back where it last was free. The speed to turn it on with is the Registry's unit.contactWaitMps (15): faster
+        // pairs are the contact rule's. 0: off, every unit passes through every ghost and the overlap guard alone keeps
+        // a takeover from starting inside a grid. Off by default: the wall also stops or moves ships it should leave
+        // alone (a parked ship that a ghost flies into, a ship docked to a station).
+        ["ghost.softWallMps"] = "0",
+        // SE-2881: the Gateway places units (load near players, follow the nearest player's node, unload when nobody
+        // is near; unit.wakeMeters, unit.idleSeconds); the owners flip what it grants. SE-2946: on by default, since
+        // with the partitions gone nothing else places a unit; "false" stops the placement (tests, emergencies).
+        ["unit.placement"] = "true",
+        ["unit.wakeMeters"] = "3000",
+        ["unit.idleSeconds"] = "120",
+        // SE-2943: placement holds a unit with the living body of a joining or reconnecting player aboard (no idle unload,
+        // no grant away, an offline one loads first) at most this long after the body's last report.
+        ["unit.joinHoldSeconds"] = "300",
+        // SE-2940: how long a join waits for a body alone whose node stopped reporting before it loads the body's save.
+        ["character.lostNodeSeconds"] = "120",
+        // SE-2982: a join waits at most this long for the unit's owner to build the unit its body is aboard.
+        ["character.buildWaitSeconds"] = "900",
+        // SE-2849: the same for a join with no save of the body, which would be refused after CLUSTER_JOIN_HOLD (120 s).
+        // 0: it doesn't wait, and the player can get the respawn screen before the ship is there.
+        ["character.joinBuildSeconds"] = "60",
+        // SE-2940: an online body alone within this many meters of a unit another node simulates moves to that node,
+        // when placement doesn't bring the unit to it within character.hopSeconds.
+        ["character.hopMeters"] = "50",
+        ["character.hopSeconds"] = "3",
+        // SE-3032: true: a body on foot that changes nodes stays on its player's client. false: the client loses it at
+        // the change and gets it streamed again by the new node. The node the body leaves reads it at each change. Turn
+        // it on once every node runs a build with this key.
+        ["character.keepBody"] = "false",
+        // SE-3032: a body standing on a ship, or slow against it, that changes nodes with the ship arrives at its place on
+        // the ship. false: at the place in the world the ship had when it stopped on the old node.
+        ["character.keepPlaceOnGrid"] = "true",
+        // SE-2849: a body that closes because its player lives in another one leaves its items in a bag, as a death does.
+        // false: they are gone with it.
+        ["character.closedBodyBag"] = "true",
+        // SE-2940: a body sent with a unit's flip and not taken over within this is asked for again, and again after it.
+        ["character.followRetrySeconds"] = "15",
+        // SE-2913: placement's grants in flight to one node, and its loads on one node per pass, at most.
+        ["unit.maxPendingMoves"] = "8",
+        ["unit.endedSaveKeepHours"] = "24",
+        // SE-2913: units beyond a player's near range (unit.nearMeters, or its speed times unit.nearSeconds) go to the
+        // node on the player's host with the fewest units; the player's node keeps their ghosts.
+        ["unit.spread"] = "true",
+        ["unit.nearMeters"] = "500",
+        ["unit.nearSeconds"] = "10",
+        // SE-2913: a unit is spread away once it has stayed beyond its player's near range this long.
+        ["unit.spreadSeconds"] = "60",
+        // SE-2913: a player at this speed or more, or aboard a unit that fast, wakes and pulls no unit (SE-2899).
+        ["unit.fastMps"] = "500",
+        // SE-2917: a player's node sends units away only while its measured sim load is over unit.nodeLoadUs, to a
+        // node that stays at 85% of it, and only when a unit's load over unit.moveHorizonSeconds pays for the move's
+        // cost on the receiving node (unit.moveCostUs, times unit.moveCostOtherHost to another host; never to another
+        // region).
+        ["unit.nodeLoadUs"] = "600000",
+        ["unit.moveCostUs"] = "150000",
+        ["unit.moveHorizonSeconds"] = "120",
+        ["unit.moveCostOtherHost"] = "4",
+        // SE-2898: a unit loads without waking resting physics, its own or its neighbors' (GhostGrids.KeepAsleep).
+        ["unit.keepAsleep"] = "true",
+        // SE-2939: every grid is a unit. Once a unit.lifecycleMs the node gives each new grid a unit, merges the units
+        // whose grids docked, splits off a unit for grids that came apart, ends a unit whose last grid is gone, and its
+        // units adopt the loose entities nearest to them (GhostGrids.Lifecycle.cs). false: units only as the converter
+        // and /registry/units/create make them, each the physical group of its first grid.
+        ["unit.lifecycle"] = "true",
+        ["unit.lifecycleMs"] = "1000",
+        // SE-2942 test seam: the node applies a regroup the Registry took this much later (0: at once).
+        ["unit.regroupHoldMs"] = "0",
+        // Review finding 8: a floating object rides the nearest unit only this far outside its sphere, meters; beyond it
+        // the node holds it unsaved. Bags further out still ride it, as far riders.
+        ["unit.looseMeters"] = "1000",
+        // SE-2939 (Viktor): a grid resting on another one is in the same unit, lock or no lock: both at rest (under
+        // unit.restSpeedCms) with their boxes within unit.restJoinMeters. Grids of one unit stay together within
+        // unit.restLeaveMeters, so lifting off or rolling across a pad doesn't flap (GhostGrids.RestJoin).
+        ["unit.restJoinMeters"] = "1",
+        ["unit.restLeaveMeters"] = "5",
+        ["unit.restSpeedCms"] = "50",
+        // SE-2943: an offline unit loads with at most this many units it rests on or that rest on it, the nearest first
+        // (placement, UnitRestPlacement.Neighbors).
+        ["unit.restPullMax"] = "10",
+        // SE-3034: a respawn request of a player who already controls its living body is ignored, and the unit that body
+        // stands on is no remote use. false: vanilla assigns the body again, and the client can lose its controls.
+        ["control.ignoreLateRespawn"] = "true",
+        // SE-3034: a pulled grid goes to the client in its first update layer. false: sent without a layer, it can be
+        // removed from the client and created again, and a remote control taken in between is lost.
+        ["control.pullInLayer"] = "true",
+        // SE-3034: a client's remote control take that the block can't grant yet (the antenna link of a grid pulled here
+        // needs some frames) waits this long before the game refuses it. 0: refused at once.
+        ["control.takeWaitSeconds"] = "3",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a
         // reconnect. The bots of cleanup.botSteamIds are skipped: their packets never name a controlled entity. SE-2953: the
@@ -126,11 +294,11 @@ public static class ClusterConfig
         // long hitch names what it waits on. At most once per 30 min per process (the capture stops it for a moment);
         // Linux only. 0 = off. Read every 0.5 s.
         ["hitch.stackMs"] = "3000",
-        // HotSpareNodes.md dormant spares: a registry-enabled regular node that has never owned
-        // a partition and has no clients throttles the whole main loop to dormant.hz.
+        // HotSpareNodes.md dormant spares: a registry-enabled regular node with no clients throttles the whole main
+        // loop to dormant.hz.
         ["dormant.enabled"] = "true",
         ["dormant.hz"] = "4",
-        // T-0120: charge the whole main thread to the partitions, not just entity-update ticks
+        // T-0120: charge the whole main thread to the node's load, not just entity-update ticks
         // plus the physics share. Default ON because the old behaviour is the bug - the summed
         // load was ANTI-correlated with content and the balancer fed the fullest node. Left
         // switchable because it changes the balancer's only input on a live cluster: if the
@@ -166,153 +334,17 @@ public static class ClusterConfig
         // Kept switchable because it costs two Stopwatch reads per entity-update on the game
         // thread, and the whole point of a cost metric is not to become one.
         ["balance.entityCostSampling"] = "true",
-        // --- T-0126: Margin as a controlled variable -----------------------------------------
-        //
-        // partition.margin IS the old `private const double Margin` in PartitionManager, moved
-        // into the config plane so it can move at all. Nodes read it per membership pass, so a PUT
-        // takes effect without a redeploy.
-        //
-        // OPERATOR-SET ONLY. Viktor 2026-09-12: no dynamic margin. A controller that walked this
-        // knob was built and run against the w30 blob; it worked exactly as designed - it stepped
-        // 500 -> 400 -> ... -> 0 as the node's achieved sim fell - and it accomplished NOTHING,
-        // because a gap rule needs a gap. The single-linkage MST over that 1181-member partition
-        // has its LARGEST edge at 2991 m, nine metres short of D. Zero of 1180 edges reach the
-        // split threshold at ANY Margin >= 0, so no setting of this knob can divide that blob.
-        // See findings/the-balancer-optimum-equals-the-status-quo-on-a-blob.md and T-0134: the
-        // lever that reaches a contiguous blob is a SIZE CAP, not a distance.
-        //
-        // WHAT THE NUMBER MEANS, because the ticket had it wrong for ten hours. The rule lives in
-        // PartitionMembership and it is ASYMMETRIC:
-        //     merge:  nearest member gap <  D              (= SyncDistance, 3000 m; Margin ABSENT)
-        //     split:  every cross-group gap >= D + 2*Margin
-        // So Margin sets ONLY the upper edge of the deadband [D, D+2*Margin]. A step of 100 on
-        // Margin is a step of 200 on the split threshold. Against the w29 blob (566 members):
-        //     Margin 1000 -> 5000 m ->  1 component        Margin  250 -> 3500 m ->  5 components
-        //     Margin  500 -> 4000 m ->  1 component        Margin    0 -> 3000 m -> 10 components
-        // Everything above roughly 240 splits NOTHING, so the useful band is the bottom of the
-        // range, not the middle of it.
-        //
-        // THE FLOOR IS NOT ARBITRARY. At Margin = 0 the split threshold reaches the merge
-        // distance and the deadband closes. Below -(D/2) = -1500 the split threshold falls under
-        // the merge distance and the two rules invert: groups split at one distance and re-merge
-        // at a larger one, which is a guaranteed oscillator rather than aggressive splitting.
-        // Normalize() enforces the floor for free - every knob here is a non-negative integer, so
-        // a negative margin cannot be PUT at all. Lifting that is a deliberate second change with
-        // its own evidence, not a config edit. Note that a negative value here would NOT give the
-        // "lower the merge threshold" behaviour it sounds like: merge never consults Margin, so a
-        // negative Margin lowers only the split threshold and produces the inverted-band
-        // oscillator described above. Measured on the w30 blob, lowering the MERGE side to 2000 m
-        // leaves a 1005-member partition (85% of the original) while creating 110 fragments, 77 of
-        // them singletons - so that edit is not worth making either.
-        //
-        // THE CONTROL IS NOT SYMMETRIC IN ITS EFFECT, and an observer who misses this will misread
-        // the run. Lowering Margin lowers the SPLIT threshold, so the next membership pass splits
-        // what now qualifies - the effect is immediate. Raising it again does NOT put the pieces
-        // back: merge is fixed at D and never consults Margin, so a raise only stops FURTHER
-        // splitting. The knob therefore ratchets the topology finer under load and leaves it there
-        // until the members themselves come within D of each other.
-        //
-        // DEFAULT 1000 (Viktor 2026-09-12). Above ~240 nothing splits on the observed geometry, so
-        // this is deliberately at the quiet end of the range: the knob exists to be lowered by an
-        // operator who has a reason, not to do work on its own.
+        // T-0126/T-0319: the Registry's co-location envelope around a unit is the sync distance plus this, metres. The
+        // node only passes it on in its load report (NodeLoad.ReportJson, "margin"). SE-2946: the name stays from the
+        // partitions, whose split rule also read it, so deployments that set it keep it.
         ["partition.margin"] = "1000",
-        // T-0319 (Viktor 2026-09-30: hysteresis in DISTANCE, not time). Since T-0319 the node's split no
-        // longer reads partition.margin above - that knob is the registry's co-location envelope
-        // (D + margin) and nothing else. The split distance is its own knob:
-        //   "auto" (default) = 4 x the sync distance in use (12000 m at 3000 m); a number = metres,
-        //   floored at the sync distance.
-        // r34 churned 582 topology commits per 10 min cluster-wide at 5000 m: pilots shuttle between
-        // parked groups 6-10 km apart, merging on arrival and splitting on departure, and the [D, split]
-        // band protects only the pair that merged, not the traveller's distance to the group it left.
-        // The replay of the logged trajectories (tools/t0319) predicts -19% commits at 6000 m, -38% at
-        // 8000 m, -51% at 10000 m, -62% at 12000 m; the largest partition grows from 72 to 105 members.
-        // Same asymmetry as margin had: LOWERING it splits on the next pass, RAISING it re-merges nothing
-        // until members come within D again.
-        ["partition.splitDistance"] = "auto",
-        // #1300 (octahedron-1191, 2026-10-21): a partition with more members than this splits at a shorter distance than
-        // partition.splitDistance - the split distance less 1000 m at a time, down to D + partition.margin (4000 m at
-        // the defaults, the registry's co-location envelope; #1305: D + 2 x margin = 5000 m left a 266-member partition
-        // with a 4.9 km widest gap whole), until every piece holds at most this many members. local-node-1 ran at sim 0.40 beside four nodes
-        // at 1.00 on ONE partition of 578 members (parked grids along the lanes, 26 pilots, 77 % of the node's sim load):
-        // its widest member gap was 9.7 km, under the 12 km split distance, so it never split, and the balancer moves a
-        // partition only whole (an estimated 335 s of lag, never worth it). At 5 km it falls into 51 pieces, the largest
-        // 215. A compact base stays whole at any cut. Read every membership pass; a non-negative integer; "0" = off.
-        ["partition.oversizeMembers"] = "150",
-        // SE-2483: the partition report lists each partition's this many costliest members ("cost": id and measured
-        // us/s, members under 1 us/s left out); 0 = no list.
-        ["partition.costTop"] = "10",
-        // SE-2483: a partition over partition.oversizeMembers members or over this many measured sim-us/s gets a
-        // "bridge" in the partition report: the selected members whose removal lets it split. 0 = the load trigger off.
-        ["partition.bridgeLoadUs"] = "300000",
-        // SE-2483: how old a partition's bridge may get before it is computed again, seconds (tests: 1).
-        ["partition.bridgeSeconds"] = "30",
-        // SE-2484 (BridgeCleanup), under load: a partition over partition.oversizeMembers or partition.bridgeLoadUs, or
-        // every partition of a node whose sim speed (a ~30 s mean) is under nodeSimSpeed (0 = never),
-        // tries removable grids (NPC, ownerless and removeFactions). Only movePlayers allows player ships in a cut.
-        // Steady groups with sleeping physics have priority. With moveFragments also on, a partition over its
-        // load or member limit offers grounded fragments (up to cleanup.wreckMaxBlocks) first after triggerSeconds.
-        // For all three triggers the node removes the selected groups every removeSeconds (0 = never), at most
-        // removeMaxGroups a pass (0 = no limit), the longest unvisited first, each with a Grid Backups copy
-        // (needsBackup: none, no removal). CometWorks.Cluster.BridgeMoves.v1 lists eligible groups.
-        // A seated, controlled, kept or transferring grid or a player or camera within playerRadius protects the group.
-        // cleanup = false disables both actions and keeps the reports.
-        ["bridge.cleanup"] = "true",
-        // Off by default, including powered fragments. Abandoned grids follow removeFactions.
-        ["bridge.movePlayers"] = "false",
-        // Additional off-cut candidates can include intentional decoys or damaged utility grids.
-        // This option requires movePlayers as well.
-        ["bridge.moveFragments"] = "false",
-        ["bridge.triggerSeconds"] = "300",
-        ["bridge.nodeSimSpeed"] = "0.9",
-        ["bridge.removeSeconds"] = "60",
-        ["bridge.removeMaxGroups"] = "5",
-        ["bridge.playerRadius"] = "200",
-        // OAB (the abandoned ships' faction) and the wreck faction: non-default NPC factions the NPC sweep keeps.
-        ["bridge.removeFactions"] = "OAB,WRECKS",
-        ["bridge.needsBackup"] = "true",
-        // T-0319: judge a non-atomic merge on the cores (PartitionMembership.CoresHold): two layouts whose
-        // only contact is a piece band-attached to its own core (a traveller between groups) are not
-        // merged, so the split rule never has to undo it seconds later. Touching and attached grids merge
-        // regardless. "false" restores the plain nearest-pair merge.
-        ["partition.coreMerge"] = "true",
-        // T-0339 (design C): a piece that leaves one partition already within merge distance of another moves there in
-        // one topology transfer instead of a split (new id) and a merge (id retired) in the same pass. Takes effect only
-        // on a registry that applies transfers (heartbeat TopologyTransfer). "false" restores the split and the merge.
-        ["partition.transfer"] = "true",
-        // SE-2533: a fast partition (Trade Lanes, warp) gets a Havok world of its own, so the grids it leaves keep
-        // theirs instead of being re-added and woken by the game's reorders.
-        ["physics.partitionWorlds"] = "false",
-        // With physics.partitionWorlds, also split ordinary partitions that share a Havok world. Off: same-partition
-        // grids could end up in overlapping worlds that never merge, and member churn re-adds whole worlds.
-        ["physics.partitionOrdinaryWorlds"] = "false",
-        // T-0339 (design C2): widen that transfer to a band. A piece may also go to a partition whose nearest member is
-        // D <= gap < min(split distance, D + piece speed x transferBandSeconds, its gap to the rest of its source - D/3)
-        // (speed = the largest member speed of the piece, physics, no direction). Needs partition.transfer (and a registry
-        // that applies transfers). Default "true" since the r116 live A/B (2026-10-05, ABAB 1 h at nas 32: short-lived
-        // new ids -35 %, no client/server regression, handovers +12 %); "false" = design C exactly.
-        ["partition.transferBand"] = "true",
-        ["partition.transferBandSeconds"] = "60",
-        // T-0339 (merge hold-off): for this many seconds after a split, the pieces of that split are not merged back with
-        // EACH OTHER unless their nearest members come under D/2 (1500 m at 3000 m); they stay two partitions and are judged
-        // again every pass. Merges with any other partition, atomic links (attached grids), touching grids, splits and
-        // transfers are unaffected. r117: 36 % of the topology-born ids dead within 60 s were a piece re-merged with the
-        // partition it had just split from (median life 25-33 s). Read every membership pass (live-changeable); a
-        // non-negative integer like the other integer knobs (a negative value is refused). "0" (default) = off, the pass
-        // is exactly what it was. Counters: heldMerges (last pass) and heldMergePairs (pairs held at least once since the
-        // node started) in the node's partition report; one "topology merge_holdoff" log line per held pair.
-        ["partition.mergeHoldoffSeconds"] = "0",
-        // T-0339 (split hysteresis): when a split would give a piece a NEW id while that piece is closing on a standing
-        // partition (nearest gap >= D, falling faster than 1 m/s since the last pass, reaching D at that rate before the hold
-        // runs out), the piece stays in its partition for up to this many seconds and is transferred to that partition once
-        // it is within reach; it splits as before once it stops closing or the seconds run out (from the FIRST held pass).
-        // w33 2026-10-06: young split-born ids died merging into a third partition 8-46 s after the split. Needs
-        // partition.transfer. Read every membership pass; a non-negative integer. "0" (default) = off, the pass is exactly
-        // what it was. Counters hysteresisHeld/-HeldTotal/-Transferred/-Expired/-Released in the node's partition report;
-        // one "topology split_hysteresis" log line per hold start and per outcome.
-        ["partition.splitHysteresisSeconds"] = "0",
+        // SE-2913: step a Havok world with no awake island and no character only every physics.idleWorldStepFrames
+        // frames. The game steps and waits for every world each frame; idle worlds cost a node ~2 ms a frame.
+        ["physics.skipIdleWorlds"] = "true",
+        ["physics.idleWorldStepFrames"] = "10",
         // T-0292 - FAST MEMBERS (Viktor 2026-09-29). A grid group or unseated character faster than
-        // fast.enterMps gets a partition of its own that is never merged, adopted into, migrated,
-        // pulled or used as a wake trigger until it slows below fast.exitFraction x the threshold (FastMotionTracker).
+        // fast.enterMps counts as fast for unit placement (GhostGrids.Placement) until it slows below
+        // fast.exitFraction x the threshold (FastMotionTracker).
         // Speed is displacement over time between ~1 s position samples, never physics velocity: a
         // warp drive teleports the grid ahead every tick. enterSamples/exitSamples are the dwell:
         // consecutive samples needed to enter/leave, so one teleport spike never enters.
@@ -325,14 +357,6 @@ public static class ClusterConfig
         ["fast.exitFraction"] = "0.8",
         ["fast.enterSamples"] = "2",
         ["fast.exitSamples"] = "5",
-        // SE1-0084: the samples above come at most every 0.9 s, so a ship that jumps to warp speed is an
-        // ordinary partition for ~2 s and stays fast ~4.5 s after it stopped. The tick detector also enters
-        // when each of the last tickSteps game ticks moved faster than the threshold, and leaves when each of
-        // the last tickSteps moved slower than the exit speed (FastMotionTracker, THE TICK DETECTOR). Keep it
-        // small: the ship covers tickSteps x v / 60 before it counts as fast. 3 rejects a single teleport and
-        // a teleport followed by a correction. tickDetector=false leaves the samples alone.
-        ["fast.tickSteps"] = "3",
-        ["fast.tickDetector"] = "true",
         // T-0138 - PROXY ANTENNA SCAN THROTTLE, banded by distance from this node's own content.
         //
         // WHY. bin/game-thread-profile put UpdateBroadcastersInRange at 56.31% of node wall time on
@@ -341,7 +365,7 @@ public static class ClusterConfig
         // rescanning 6x/s - ~9,000 sphere queries a second for antennas the node does not own. A hot
         // spare owning ZERO entities still carried the full 1893-receiver graph.
         //
-        // THE BANDS (Viktor 2026-09-13). Distance is proxy -> nearest SURFACE of this node's partition
+        // THE BANDS (Viktor 2026-09-13). Distance is proxy -> nearest SURFACE of this node's unit
         // spheres, in multiples of the world SyncDistance D (3000 m). Vanilla scans every 10 frames;
         // a multiplier of N means every N-th of those, so N=1 is stock behaviour.
         //     within  10 x D  ->   6x slower  ->  every  60 frames (~1 s)
@@ -363,15 +387,9 @@ public static class ClusterConfig
         // node holds, where its grid should be co-located here but is not (co-location blocked), and comes back when it
         // leaves. Without it the HUD marks a grid the client cannot see. 0 = off.
         ["antenna.proxyColocationHideSeconds"] = "30",
-        // T-0193 OFFLINE PARTITIONS (Plan/Partitioning.md §3.6). A partition this node owns goes offline -
-        // Final save, registry row unowned, entities closed, no node hosting it -
-        // once, for graceSeconds without a break, it has had no member that is awake or moving, no
-        // character, no client routed to it, no online player's body or controlled grid in it, and no
-        // player or viewed camera (from the cluster position registry) within quietMeters of its sphere. Never within minOnlineSeconds
-        // of the node first holding it, and a refused attempt waits retrySeconds. The gateway then
-        // re-checks the geometry against every node's partitions before it commits.
-        // offline.enabled=false stops NEW offline transitions at once; partitions already offline
-        // still come back on demand (that side needs no switch).
+        // T-0193 offline compensation: what an unloaded unit's grids produce and use while no node simulates them
+        // (OfflineCompensation). SE-2946: the partitions' offline transition and its knobs are gone; units go offline
+        // through their own lifecycle (unit.*).
         ["offline.enabled"] = "true",
         ["offline.compensate"] = "true",
         ["offline.velocityReadiness"] = "true",
@@ -390,28 +408,8 @@ public static class ClusterConfig
         ["offline.callUpSeconds"] = "120",
         ["offline.callUpPerMinute"] = "6",
         ["offline.callUpNoticeSeconds"] = "2",
-        ["offline.graceSeconds"] = "180", // T-0237 (Viktor 2026-09-24): offline after 3 min of inactivity
-        ["offline.minOnlineSeconds"] = "60", // T-0237: covers the route-to-attach window of a join (10-13 s)
         ["offline.quietMeters"] = "8000",
-        ["offline.retrySeconds"] = "300",
-        // SE-1892: a partition recovered within rewakeWindowSeconds of going offline is held online for rewakeHoldSeconds
-        // after the load (blocker "rewoken"): bots and chained merge wakes brought 317 of 1,418 offline partitions
-        // back within 5 min on 2026-11-22/23, each reload a 300-2200 ms load frame. rewakeHoldSeconds 0 = off.
-        ["offline.rewakeWindowSeconds"] = "900",
-        ["offline.rewakeHoldSeconds"] = "1800",
-        ["offline.offerGrids"] = "true", // SE-810: an offline offer carries the partition's grids; false leaves them to the backfill
-        ["offline.gridBackfillSeconds"] = "10", // SE-810: per node, one offline row without grids read from its Final
-        // Read by the GATEWAY and the World Authority from this same document: a client-bearing
-        // partition or a player closer than wakeMeters (sphere gap) loads an offline partition, any
-        // other partition at the co-location envelope D + m; both with a closing-speed lookahead of
-        // leadSeconds plus the expected load time.
-        ["offline.wakeMeters"] = "5000",
-        ["offline.leadSeconds"] = "15",
-        // GATEWAY only: the highest member speed, in m/s, the velocity lookahead of co-location and of the offline wake
-        // counts; a pair's closing speed is capped at twice this. Set it to the world's top speed when a mod raises it
-        // (Relative Top Speed at 360 m/s: 360), or a fast pair gets less warning than the relocation lead. Listed here so
-        // the fan-out of the gateway's document is not refused by the nodes; they never read it.
-        ["lookahead.maxSpeed"] = "100",
+        ["offline.gridBackfillSeconds"] = "10", // SE-2945: per node, one offline unit without a grid list read from its save
         // WA only (SE-1867): a character registry change of only suit gauges (health, energy, oxygen) is published to the
         // nodes at most every gaugePublishSeconds; body, owner, despawn and toggle changes go out at once. 0 = every change.
         ["characters.gaugePublishSeconds"] = "10",
@@ -420,12 +418,14 @@ public static class ClusterConfig
         // A recycle still draining after drainTimeoutSeconds closes the node: its own drain hands out or offlines the rest.
         ["rotation.lifetimeSeconds"] = "7200",
         ["rotation.drainTimeoutSeconds"] = "600",
-        // GATEWAY only (T-0269): a wake whose demander's node is above this multiple of the mean node load
-        // loads on the least-loaded node instead; 0 = always the demander's node.
-        ["offline.wakeOverloadRatio"] = "1.5",
         // WA only (SE-1865): a respawn point change of only positions and oxygen levels (medbays on moving ships) is
         // published to the nodes at most every motionPublishSeconds; other changes go out at once. 0 = every change.
         ["respawns.motionPublishSeconds"] = "10",
+        // Regular nodes (SE-2911): a pending respawn the World Authority keeps refusing ("Respawn point is unavailable",
+        // "not working", ...) is given up after refusalGraceSeconds, one waiting for its unit to come to the node after
+        // unitWaitSeconds; the player is shown the respawn screen again.
+        ["respawns.refusalGraceSeconds"] = "20",
+        ["respawns.unitWaitSeconds"] = "60",
         // WA only (SE-1870): a player's camera settings (per controlled entity) are dropped once no node has reported
         // their entity for cameraRetentionSeconds (0 = never by age), and a player keeps the maxCameras most recently
         // seen. Without this every respawn's character added one, up to 256 per player, all broadcast and saved.
@@ -442,6 +442,9 @@ public static class ClusterConfig
         // planets came after its factions has deep-space stations only, ~1,000 km from anyone). 0 = never.
         ["economy.regenerateStations"] = "0",
         ["npc.sweepSeconds"] = "60",
+        // SE-2941: per node, one offline unit whose NPC census rows are unknown (a converted unit no offline row knew,
+        // or one an older build parked) read from its save; 0 = off.
+        ["npc.censusBackfillSeconds"] = "5",
         ["npc.unvisitedMinutes"] = "30",
         ["npc.visitRadius"] = "auto",
         ["npc.gapRemovalFactor"] = "4",
@@ -477,16 +480,15 @@ public static class ClusterConfig
         // or controlled grid, a grid mid-handover or in its import grace. It goes after wreckSeconds with no player or viewed
         // camera within the sync distance; while the node's sim speed (30 s mean) is below wreckAggressiveSimSpeed (out again
         // at +0.02; 0 = never), after wreckSeconds with none within wreckTouchMeters. wreckSeconds 0 = no periodic removal.
-        // wreckBeforeOffline: the offline sweep and the drain remove a partition's wreckage right before its Final, no wait.
         // Off by default: the regression scenarios' probe grids are cheap armor cubes, wreckage by this rule.
         // SE-1316 (BotShipCleaner): ships the bots of botSteamIds (comma list of Steam IDs, first-last for a range) left
         // behind. botShips: off (default), dryrun (log what would go) or on. A BOT SHIP is a top-level grid whose block
         // owners are all bots; it is IN USE while someone sits in it, controls it, or a human or one of its owner bots stands
         // within botShipUseRadius metres of it (other bots don't count, SE-1528), and the node stamps the time of that use
-        // into the grid's builder, so the stamp moves with handovers and offline partitions (a ship first seen without
+        // into the grid's builder, so the stamp moves with flips and offline units (a ship first seen without
         // one counts as used then). It goes when the newest finished registry backup (the Gateway's NPC census) was taken
         // botShipIdleMinutes or more after that use, so the backup holds it unused: right after each backup, at most
-        // botShipsMaxPerRun per node, and right before its partition goes offline. Never a ship docked or attached to a grid that is not a bot ship, and never while a human player (any
+        // botShipsMaxPerRun per node, and right before its unit goes offline. Never a ship docked or attached to a grid that is not a bot ship, and never while a human player (any
         // player who is no bot, or a viewed camera) is within the sync distance of it.
         ["cleanup.botShips"] = "off",
         ["cleanup.botSteamIds"] = "",
@@ -494,7 +496,6 @@ public static class ClusterConfig
         ["cleanup.botShipUseRadius"] = "50",
         ["cleanup.botShipsMaxPerRun"] = "25",
         ["cleanup.wreckSeconds"] = "0",
-        ["cleanup.wreckBeforeOffline"] = "false",
         ["cleanup.wreckMaxBlocks"] = "50",
         ["cleanup.wreckMaxOtherBlocks"] = "2",
         ["cleanup.wreckCheapComponents"] =
@@ -503,8 +504,8 @@ public static class ClusterConfig
         ["cleanup.wreckTouchMeters"] = "50",
         // #1443 (DropContainerDirectorService), WORLD AUTHORITY: at most maxActive container drops ('Unknown Signal', personal
         // and strong alike) are active cluster-wide; 0 = no cap. Active = an unopened drop container still in the world: online
-        // on any node or in an offline partition (the NPC census rows), until its vanilla removal deadline (an offline drop
-        // keeps the one it had at the freeze and leaves the world at it when its partition loads), plus the drops the WA has
+        // on any node or in an offline unit (the NPC census rows), until its vanilla removal deadline (an offline drop
+        // keeps the one it had at the freeze and leaves the world at it when its unit loads), plus the drops the WA has
         // dispatched that the census does not show yet. A player whose drop falls due while the cluster is at the cap gets
         // none: the drop is skipped, not queued, and the player's next one is due an interval later. While the census is
         // unknown (none yet, or older than 60 s) every due drop is skipped. Read per sweep (5 s). SE-1146: default 5 (was 3), and
@@ -523,8 +524,8 @@ public static class ClusterConfig
         ["gps.cappedNames"] = "Wreck Detector Ping",
         ["gps.maxPerName"] = "5",
         // SE-1595 (VoxelResetService), WORLD AUTHORITY: voxel reset of mined voxels. A planet's 64-voxel cube, or a whole asteroid,
-        // that nobody has edited for ageSeconds goes back to its generated shape and ore, unless a partition member (grid or
-        // character, online or in an offline partition) is within gridMeters of it or an online player within playerMeters.
+        // that nobody has edited for ageSeconds goes back to its generated shape and ore, unless a grid or character
+        // (online or in an offline unit) is within gridMeters of it or an online player within playerMeters.
         // The WA judges every scanSeconds and resets at most cubesPerUpdate cubes per update (4 updates/s). Voxels without a
         // generator (prefab .vx2) and voxel maps players placed never reset. Vanilla's voxel revert stays off in a cluster.
         // SE-1946: game-thread ms per frame a node spends applying the voxel journal entries it fetched from the World
@@ -542,16 +543,12 @@ public static class ClusterConfig
         // tunnel in all); 12-27 MB/s lost 10-35%. A late-day live journal (3.4 GB, about 300 MB compressed) takes a lone
         // starter about a minute. Read per fetch.
         ["voxel.regionFetchBytesPerSecond"] = "5242880",
-        // SE-2326: how long a node whose voxel replica is behind the World Authority (more than 64 entries, a storage not
-        // drained yet, or an asteroid not loaded yet) holds back its recovery claims so a caught-up node takes them.
-        // After this it claims anyway.
-        ["voxel.behindClaimHoldSeconds"] = "120",
-        // SE-2263: a handover target waits up to this many seconds after the import, before the commit thaws the grids,
-        // until its voxel journal holds every edit the source had made or applied in the storages the grids are in
-        // (planets whose sphere and asteroids whose box come within 50 m of a member). Then it commits anyway and logs
-        // what it lacked. Keep it under the Gateway's import deadline (DirectGateway.NodeCallTimeout, 10 s, plus the
-        // body's allowance), or a long wait aborts the handover instead. 0 = no wait, as before. Read per handover.
-        ["voxel.fenceSeconds"] = "5",
+        // SE-2263: units start only where the rock cut near them is there (GhostGrids.HoldsCuts, BeginRecoveryFence).
+        // This is how long a flip's source holds the end marker back at most, and always less than flip.queryMs, until
+        // the target has the last cuts. After that the target refuses the unit and it goes back to the source; no unit
+        // starts because time ran out. 0 = emergency switch: units start without the check, also those that already wait,
+        // and the node logs a warning. That can put a unit in uncut rock, which can destroy it.
+        ["voxel.fenceSeconds"] = "2",
         // SE-1893, WORLD AUTHORITY: the voxel journal compaction. Every day at compactAt (HH:mm, empty = no daily run) on
         // the wall clock of compactTimeZone (an IANA id such as Europe/Stockholm, or UTC) the WA saves each storage that
         // has journal entries as a base, one storage per frame, and deletes the entries every active node has applied.
@@ -602,87 +599,10 @@ public static class ClusterConfig
         ["voxelRegions.enabled"] = "true",
         ["voxelRegions.range"] = "0",
         ["voxelRegions.bytesPerSecond"] = "131072",
-        // T-0388: a recovery that loads none of its saves' entities (all live elsewhere or stale) releases the empty
-        // partition unowned once its empty Final is catalogued, and the registry reaps the row. "false" restores
-        // holding it, unreported, until the node's drain releases it.
-        ["recovery.releaseEmpty"] = "true",
-        // SE-2039: a partition whose last member is destroyed (closed by anything but the cluster: a plugin, the trash,
-        // a grinder) gets an empty Final and is released, and the registry reaps the row. "false" restores keeping the
-        // row, unreported and with the save that still holds the member, until the node's drain releases it.
-        ["recovery.releaseDestroyed"] = "true",
-        // SE-1892: "staged" builds a recovery's entities on the staged import's builders (import.stageWorkers) and Adds
-        // them over frames of at most activatePerFrame entities in whole physical groups; the partition is owned and
-        // its Final captured after the last one. "inline" restores creating every entity in the load frame.
-        ["recovery.mode"] = "staged",
-        ["recovery.activatePerFrame"] = "8",
-        // SE-2432, staged recovery only: "true" freezes each slice's entities as a handover import does and thaws them
-        // together after the last slice, so nothing simulates beside a missing neighbor (a ship on a pad in a later
-        // slice fell, a gear on rock unlocked). "false" restores simulating each slice from its own frame.
-        ["recovery.freeze"] = "true",
         // SE-1317: POST /cluster/grid-delete refuses a grid for this long after its handover commit or recovery load,
         // while its links re-form (T-0254's 60 s). Not the trash's 300 s recovery grace: an offline wake is a recovery
-        // load and the woken partition goes offline again before that ends. A bench sets a few seconds.
+        // load and the woken unit goes offline again before that ends. A bench sets a few seconds.
         ["gridDelete.linkSettleSeconds"] = "60",
-        // SE-1161: a recovery load that keeps failing. quarantineAfter (NODE): after this many failed loads in a row of one
-        // partition, cold or warm recovery alike, the node quarantines it (/cluster/quarantine, repairable in place) and
-        // the registry hands it to nobody while the node reports it; 0 = never. failedBackoffSeconds and
-        // failedBackoffMaxSeconds (GATEWAY): after each failed load the registry holds the partition back from every claim
-        // for failedBackoffSeconds, doubled per failure in a row up to failedBackoffMaxSeconds; 0 = no backoff.
-        ["recovery.quarantineAfter"] = "3",
-        ["recovery.failedBackoffSeconds"] = "5",
-        ["recovery.failedBackoffMaxSeconds"] = "300",
-        // T-0400, GATEWAY only (the registry's retention pass): the files of the saves of a partition ARCHIVED more than
-        // this many days ago are deleted from the per-host stores (the registry rows stay). 0 = off. Listed here so the
-        // fan-out of the gateway's document is not refused by the nodes; they never read it.
-        ["retention.archiveFileDays"] = "7",
-        // T-0401: time the parts of each handover import's MyEntities.Add (OnEntityAdd event, physics activation, the
-        // rest, GC, thread CPU, lock contention) and append them to the activation's handover_phase line (ImportAddDiag).
-        // Also the SOURCE side: the release's close sequence, rel* fields on the release / release_close line. Log-only,
-        // a few clock reads per imported entity / per release frame. "false" = no timing, no extra fields.
-        ["diag.importAddTimers"] = "true",
-        // T-0401: GridAddTrace logs a stack for a staged import's activation adds too. "false" (default) skips them (the
-        // import path already logs them); "true" restores tracing them, for the A/B. Other adds are traced either way.
-        ["diag.gridAddTraceImports"] = "false",
-        // T-0401 fix: a handover import Adds each entity and freezes it at once (physics off until the commit's thaw), so
-        // the cluster-tree work its physics activation did inside the Add - a new HkWorld, or a ReorderClusters that
-        // re-partitions the NEIGHBOURS' clusters (r121e live: 44.3 % of Add ms, 236 objects moved per reorder p50) - was
-        // thrown away by the freeze. "true": a grid without a seated pilot is Added with its physics (and its hierarchy
-        // children's bodies, e.g. a connector's detector) already disabled, and the thaw (RestoreFrozen) enables them as
-        // recorded = the one real cluster placement. "false" = as before. Default "true" since 2026-10-08: live A/B r121i
-        // PASS (WORK/grid 0.670x), injected-fault known positive for the post-thaw state compare, >= 3 h clean live.
-        ["import.deferPhysics"] = "true",
-        // T-0401 follow-up: log one import_add_cluster_op line per Havok cluster create / reorder that happens INSIDE a
-        // timed import Add (diag.importAddTimers), naming the physics body whose activation caused it (its entity type
-        // and id, subpart flag, top-most parent and whether that parent's body is enabled) - to name the bodies a
-        // deferred grid still activates. Log-only, inert outside a timed import Add. "false" (default) = off.
-        ["diag.importAddClusterTrace"] = "false",
-        // T-0404: the commit's thaw (RestoreFrozen) enables each deferred body on its own, and every body whose box is
-        // not inside ONE Havok cluster runs a ReorderClusters that re-partitions the neighbourhood (r121i ON window: the
-        // 34 commits > 100 ms were 98 % reorder, p50 8 reorders moving 2682 objects, worst 1279 ms). "true": one
-        // MyPhysics.EnsurePhysicsSpace over the union box of the bodies the thaw will enable, first, so each enable finds
-        // its box inside a cluster - vanilla's own call for "make this space one cluster". "false" = as before.
-        // Default true since the r140 OFF/ON/OFF read (2026-10-09, prereg t0404b, with thawEnsureGroups): thaw reorders
-        // per class commit 3.1 -> 2.1, commit frames > 100 ms 0.44x, 0 aborts/residuals, no client harm (CH 01:24).
-        ["import.thawEnsureSpace"] = "true",
-        // SE-1272: the commit's thaw enables every imported body awake (Havok adds a body active), so a resting pile woke
-        // on each handover and the target solved all of it until it settled again: live 2026-11-08, Moon Station's 207
-        // leftover trader shuttles (122 touching) took every rotation's target to 0.08-0.15 sim speed for 4.5-7.8 s.
-        // "true": the source names the grids Havok had asleep (PluginHandoverService.AsleepKey); the thaw puts them back to
-        // sleep, and again two frames later the ones the first step woke and that are still at rest. "false" = as before
-        // (keep_asleep_check still logs how many were awake). Read per commit.
-        ["import.keepAsleep"] = "true",
-        // t0404b, with import.thawEnsureSpace: one EnsurePhysicsSpace per spatial GROUP of the bodies (each group's box
-        // below MyClusterTree.MaximumForSplit), each group's bodies enabled right after its ensure. The single union box
-        // cannot be applied once it reaches MaximumForSplit (r139 ON: 54 of 133 eligible commits, 4.89 reorders each).
-        // "true" (default since the r140 read, see import.thawEnsureSpace) = grouped; "false" = the single union box.
-        ["import.thawEnsureGroups"] = "true",
-        // T-0404: prepare_network_ids looked for transferred identities already present on the target by building the
-        // identity string of EVERY replicable on the node (~27 ms per transfer, flat in transfer size). An identity
-        // starts with its root's EntityId, so only roots named by the transfer can match. "scoped" walks those roots
-        // only; "full" is the old walk; "check" runs both, uses the full result and logs prepare_scope_check (the
-        // equivalence guard, with a dropped-root known positive). Default "check" (CH 10:49): scoped goes live by config only
-        // after >= 200 live transfers with 0 mismatches, a KP that went red and no VOID majority.
-        ["import.prepareScope"] = "check",
     };
     private static readonly object m_lock = new object();
     private static Dictionary<string, string> m_values = new Dictionary<string, string>(Defaults);
@@ -708,6 +628,8 @@ public static class ClusterConfig
 
     public static int GetInt(string key) => int.Parse(Get(key), CultureInfo.InvariantCulture);
 
+    public static long GetLong(string key) => long.Parse(Get(key), CultureInfo.InvariantCulture);
+
     /// <summary>
     /// Applies the gateway's document as the desired state: the given keys win, every knob the
     /// document does not mention returns to its default (that is what `config set key=` means, and
@@ -722,6 +644,8 @@ public static class ClusterConfig
             Dictionary<string, string> next = new Dictionary<string, string>(Defaults);
             foreach ((string key, string value) in update)
             {
+                if (Retired.Contains(key))
+                    continue;
                 if (!Defaults.ContainsKey(key))
                     throw new ArgumentException(
                         "Unknown config key: "
@@ -772,14 +696,91 @@ public static class ClusterConfig
         MyLog.Default?.WriteLineAndConsole(line);
     }
 
+    /// <summary>
+    /// SE-2946: the partitions' knobs, gone with them, and the Gateway knobs nothing reads any more. An update that still
+    /// sets one is applied without it rather than refused, so a deployment config written before SE-2946 keeps working.
+    /// wire: Registries before SE-2946 fan out documents that may set these.
+    /// </summary>
+    private static readonly HashSet<string> Retired = new HashSet<string>
+    {
+        "bridge.cleanup",
+        "bridge.moveFragments",
+        "bridge.movePlayers",
+        "bridge.needsBackup",
+        "bridge.nodeSimSpeed",
+        "bridge.playerRadius",
+        "bridge.removeFactions",
+        "bridge.removeMaxGroups",
+        "bridge.removeSeconds",
+        "bridge.triggerSeconds",
+        "cleanup.wreckBeforeOffline",
+        "delta.appliers",
+        "diag.gridAddTraceImports",
+        "diag.importAddClusterTrace",
+        "diag.importAddTimers",
+        "fast.tickDetector",
+        "fast.tickSteps",
+        "handover.fetch",
+        "import.activateBudgetMs",
+        "import.activateMsPerSecond",
+        "import.activatePerFrame",
+        "import.deferPhysics",
+        "import.entitiesPerFrame",
+        "import.keepAsleep",
+        "import.mode",
+        "import.prepareScope",
+        "import.stagePlainWorkers",
+        "import.stageWorkers",
+        "import.thawEnsureGroups",
+        "import.thawEnsureSpace",
+        "import.warmup",
+        // The Registry reads this one for the contact course of two units (SE-3026); the nodes skip it.
+        "lookahead.maxSpeed",
+        "offline.graceSeconds",
+        "offline.leadSeconds",
+        "offline.minOnlineSeconds",
+        "offline.offerGrids",
+        "offline.retrySeconds",
+        "offline.rewakeHoldSeconds",
+        "offline.rewakeWindowSeconds",
+        "offline.wakeMeters",
+        "offline.wakeOverloadRatio",
+        "partition.bridgeLoadUs",
+        "partition.bridgeSeconds",
+        "partition.coreMerge",
+        "partition.costTop",
+        "partition.mergeHoldoffSeconds",
+        "partition.oversizeMembers",
+        "partition.splitDistance",
+        "partition.splitHysteresisSeconds",
+        "partition.transfer",
+        "partition.transferBand",
+        "partition.transferBandSeconds",
+        "partitions.enabled",
+        "physics.partitionOrdinaryWorlds",
+        "physics.partitionWorlds",
+        "presync.enabled",
+        "presync.ttlSeconds",
+        "recovery.activatePerFrame",
+        "recovery.failedBackoffMaxSeconds",
+        "recovery.failedBackoffSeconds",
+        "recovery.freeze",
+        "recovery.mode",
+        "recovery.quarantineAfter",
+        "recovery.releaseDestroyed",
+        "recovery.releaseEmpty",
+        "release.closePerFrame",
+        "retention.archiveFileDays",
+        "roll.maxHandoverAborts",
+        "tee.async",
+        "voxel.behindClaimHoldSeconds",
+    };
+
     private static readonly Dictionary<string, string[]> Enumerations = new Dictionary<
         string,
         string[]
     >
     {
-        ["import.mode"] = new[] { "legacy", "staged" },
-        ["recovery.mode"] = new[] { "inline", "staged" },
-        ["handover.fetch"] = new[] { "auto", "direct", "via-gateway" },
         // T-0120. Without this entry Normalize() has no branch that accepts a word: the key is not a
         // list, not an enumeration, its default is not true/false, so every PUT falls through to the
         // integer branch and throws "expects a non-negative integer, got off". The knob would have
@@ -788,21 +789,13 @@ public static class ClusterConfig
         ["balance.unattributedLoad"] = new[] { "thread", "cpu", "off" },
         ["offline.unknownBlocks"] = new[] { "Freeze", "Mean", "Block" },
         ["offline.longObservation"] = new[] { "Skip", "InPlace" },
-        ["import.prepareScope"] = new[] { "scoped", "full", "check" },
         ["cleanup.botShips"] = new[] { "off", "dryrun", "on" },
         ["players.defaultRole"] = new[] { "None", "Scripter", "Moderator", "SpaceMaster" },
-    };
-
-    // Comma lists: every item must be one of the allowed words; order is kept, blanks dropped.
-    private static readonly Dictionary<string, string[]> Lists = new Dictionary<string, string[]>
-    {
-        ["delta.appliers"] = new[] { "pose", "component", "scalar" },
     };
 
     // Knobs that also accept the word "auto" (derived at use).
     private static readonly HashSet<string> Auto = new HashSet<string>
     {
-        "partition.splitDistance",
         "fast.enterMps",
         "npc.visitRadius",
     };
@@ -816,15 +809,12 @@ public static class ClusterConfig
         "fast.enterMps",
         "fast.enterMarginFraction",
         "fast.exitFraction",
-        "offline.wakeOverloadRatio",
         "npc.visitRadius",
         "npc.gapRemovalFactor",
         "npc.installationVisitRadius",
         "cleanup.unownedVisitRadius",
         "cleanup.wreckAggressiveSimSpeed",
         "cleanup.wreckTouchMeters",
-        "bridge.nodeSimSpeed",
-        "bridge.playerRadius",
     };
 
     // #1379: comma lists of faction tags (letters, digits, '-' and '_'); order is kept, blanks dropped, empty allowed.
@@ -834,7 +824,6 @@ public static class ClusterConfig
         "npc.sweepKeepFactions",
         "cleanup.wreckCheapComponents",
         "cleanup.unownedStaticKeepBlocks",
-        "bridge.removeFactions",
     };
 
     // SE-2331: comma lists of Harmony ids (free text, they often hold dots); trimmed, blanks dropped, empty allowed.
@@ -907,30 +896,6 @@ public static class ClusterConfig
                     .Select(id => id.Trim())
                     .Where(id => id.Length > 0)
             );
-        if (Lists.TryGetValue(key, out string[] words))
-        {
-            List<string> items = new List<string>();
-            foreach (string raw in (value ?? string.Empty).Split(','))
-            {
-                string item = raw.Trim();
-                if (item.Length == 0)
-                    continue;
-                items.Add(
-                    words.FirstOrDefault(x =>
-                        string.Equals(x, item, StringComparison.OrdinalIgnoreCase)
-                    )
-                        ?? throw new ArgumentException(
-                            "Config key "
-                                + key
-                                + " accepts "
-                                + string.Join("/", words)
-                                + ", got "
-                                + item
-                        )
-                );
-            }
-            return string.Join(",", items);
-        }
         if (Enumerations.TryGetValue(key, out string[] allowed))
             return allowed.FirstOrDefault(x =>
                     string.Equals(x, value, StringComparison.OrdinalIgnoreCase)
@@ -1000,6 +965,36 @@ public static class ClusterConfig
                 : throw new ArgumentException(
                     "Config key " + key + " expects true/false, got " + value
                 );
+        // SE-2916, tests: a point "x,y,z", or empty for none.
+        if (key == "ghost.testViewerAt")
+        {
+            string point = (value ?? string.Empty).Trim();
+            string[] parts = point.Split(',');
+            return
+                point.Length == 0
+                || parts.Length == 3
+                    && parts.All(part =>
+                        double.TryParse(
+                            part,
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out _
+                        )
+                    )
+                ? point
+                : throw new ArgumentException(
+                    "Config key " + key + " expects a point x,y,z, got " + value
+                );
+        }
+        // SE-2849: an entity id does not fit an int.
+        if (key == "ghost.sampleGrid")
+            return
+                long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long l)
+                && l >= 0
+                ? l.ToString(CultureInfo.InvariantCulture)
+                : throw new ArgumentException(
+                    "Config key " + key + " expects an entity id, got " + value
+                );
         return
             int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int i)
             && i >= 0
@@ -1063,6 +1058,8 @@ public static class ClusterConfig
         }
         foreach (JsonProperty property in values.EnumerateObject())
         {
+            if (Retired.Contains(property.Name))
+                continue;
             if (!Defaults.ContainsKey(property.Name))
             {
                 unknown.Add(property.Name);

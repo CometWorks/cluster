@@ -18,8 +18,8 @@ protocol 4. See `Docs/Gateway/ClientDiagnostics.md`.
 Package `0.2.0` adds the recovery-readiness DTOs. This is an additive extension
 of wire protocol v1: existing health, status, and plan consumers remain valid.
 
-This branch also adds capability-gated offline partition, compensation cost,
-prediction and cache DTOs while retaining wire protocol v1.
+Package `0.9.0` added capability-gated offline partition, compensation cost,
+prediction and cache DTOs (`offlinePartitions=v1`); SE-2946 removed them again (see below).
 
 Contract 0.12.0 adds `PlayerAccessPolicy`, `PlayerAccessGrant` and
 `PlayerAccessStatus` for `PUT /admin/v1/players/access`. Wire v1 is unchanged;
@@ -50,12 +50,36 @@ capability `rollBack=v1`: `POST /admin/v1/roll/rollback` rolls a recorded round 
 makes the rolled candidate the deployment's revision (SE-2097).
 
 Package `0.19.0` adds capability `partitionAt=v1`: `PartitionAtPosition` for `GET /admin/v1/partitions/at?x=&y=&z=`,
-the partition (online or offline) whose envelope holds a world position, or the nearest one, with its
-node, the distance to the envelope, whether the occupancy it searched is complete, and why the newest report pass was
-partial. See `Docs/Gateway/AdminAPI.md` "Partition at a position".
+the occupant whose neighborhood holds a world position, or the nearest one, with its node, the distance, and whether
+the occupancy it searched is complete. Since SE-2946 the occupant is always a unit. See `Docs/Gateway/AdminAPI.md`
+"Partition at a position".
 
 Package `0.20.0` adds capability `steamLogon=v1`: `SteamLogonStatus`, `SteamLogonMode` and `SteamLogonState`, and the
 optional `ClusterStatus.SteamLogon`, the Gateway's Steam GameServer logon (token or anonymous, connecting, connected or
 failed with the last EResult, whether Steam retries, the server SteamID and when the state changed). The login token is
 never part of it. `GET /admin/v1/status` adds the reason code `steamLogonFailed`. See `Docs/Gateway/AdminAPI.md`
 "Steam logon".
+
+Package `0.21.0` adds capability `units=v1`: `UnitSummary`, `UnitDetails`, `UnitAtPosition`, `UnitCounts`,
+`UnitState`, `UnitPlaceView` and `UnitSaveStamp` for `GET /admin/v1/units`, `/units/{unit}` and `/units/at`, the
+optional `ClusterCounts.Units`, `OperatorNode.Units`, `PartitionAtPosition.Unit`, and `ClientSummary.Character`/`CarrierUnit`. Capability
+`lobbyUnit=v1` adds `LobbyAnchor.Unit`, the unit that holds a dedicated lobby station. See `Docs/Gateway/AdminAPI.md`
+"Units" and `Docs/Gateway/Lobby.md`. Capability `characterReset=v1` adds `POST /admin/v1/characters/{client}/reset`.
+
+
+Package `0.22.0` (SE-2946) deletes the partition code: the cluster runs on units only. The offline partition DTOs
+(`OfflinePartitionCatalog`, `OfflinePartitionSummary`, `OfflinePartitionDetails`, `OfflinePrediction`, the cache and
+compensation result types) and the capability `offlinePartitions=v1` are gone with their routes; `OfflineContract.cs`
+keeps `OfflineGroupSummary` and `OfflineObservation` for `PartitionSummary.ProfileGroups`. The types and fields that
+older consumers such as Quasar still read keep their shape and answer empty values:
+
+- `GET /admin/v1/partitions` answers an empty `PartitionSummary[]`;
+- `ClusterCounts.Partitions`, `Saves`, `Handovers` and `IncompleteHandovers`, `NodeStatus.QuarantinedPartitions`,
+  `SnapshotSummary.Partitions`, `OperatorNode.Partitions` and `NodeHistoryEntry.PartitionsAtStop` are always 0;
+- `RecoveryReadiness.MaxPartitionSaveAgeSeconds` is null and `RecoveryReadiness.PartitionSaves` is empty;
+- `ClientSummary.Partition` and `PartitionAtPosition.Partition` are 0 or null.
+
+Removing public types breaks the build of a consumer that still names them, so the package version moves from
+`0.21.0` to `0.22.0`. The HTTP wire stays at protocol version 1: the removed routes and fields were behind the
+`offlinePartitions=v1` capability, which a Gateway no longer advertises, and a consumer that checks capabilities
+before it calls a route (the rule since package `0.9.0`) sees no change on the wire.

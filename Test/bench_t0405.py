@@ -11,7 +11,7 @@ Two regular nodes + WA, ONE headless client:
   3. checks, timed from the exit_game call:
        (a) the game process ended by itself (Pulsar's kill) within 30 s - else the run is VOID, not red or green
        (b) the Gateway's client list drops the client within GONE_S (default 5 s)
-       (c) the server releases the character: no partition lists the client within GONE_S + 5 s
+       (c) the server releases the character: no node reports the client within GONE_S + 5 s
        (d) the Gateway's 'Client <id> disconnected: <reason>' line names a reason other than Timeout
        (e) the client's DirectTransport log line 'Goodbye (game exit|process exit): sent Disconnect to 1 peer(s)'
 T0405_QUIT=sigterm sends a TERM instead: a KNOWN NEGATIVE. AppDomain.ProcessExit is not raised for a TERM on this
@@ -24,6 +24,7 @@ before the pin moves) inverts (b) and (d): the session must still be there after
 Invocation: cd <tree>/Test && CLUSTER_PACKAGE=<pkg> DIRECT_TRANSPORT_SOURCE=<checkout|hub> PYTHONPATH=$PWD \\
             uv run python bench_t0405.py <label>
 """
+
 import json
 import os
 import re
@@ -35,7 +36,8 @@ from pathlib import Path
 from bench import run_scenario
 from cluster import ClusterError, wait_until
 from scenarios import CLIENT2_ID, _all_partitions
-from scenarios_core import CLIENT_ID, _client_partition, _handover_url, _lines, _partitions
+from scenarios_core import CLIENT_ID, _character_rows, _move_unit, _lines, _nodes
+from scenarios_wa_ops import _session
 
 LABEL = sys.argv[1] if len(sys.argv) > 1 else "run"
 RED = os.environ.get("T0405_EXPECT", "green").lower() == "red"
@@ -54,8 +56,8 @@ RED_HOLD_S = 20.0
 #: The host's Pulsar profile (the template) is never touched.
 DT_CLIENT = os.environ.get("T0405_DT_CLIENT")
 #: T0405_SMOKE=1 runs a short smoke before the quit (CH 2026-10-08 17:35, DT release 1.1.1): a second client joins
-#: through the Gateway, the first client's partition is handed over SMOKE_HANDOVERS times between node-1 and node-2,
-#: and the Gateway/node logs must show >= 5 commits, no abort and zero residuals. Both client logs must show the
+#: through the Gateway, the first client's carrier flips SMOKE_HANDOVERS times between node-1 and node-2,
+#: and both the client and the carrier must cross each time without leaving a stale body. Both client logs must show the
 #: lobby mode (DT 1.1.0, #10) inactive. The second client stays connected through the quit and must survive it.
 SMOKE = os.environ.get("T0405_SMOKE") == "1"
 SMOKE_HANDOVERS = 6
@@ -135,53 +137,75 @@ def smoke(bench) -> None:
     sessions = lambda: {s["clientId"] for s in bench.cluster.get("/diag?depth=cluster")["clients"]}  # noqa: E731
     require(bench, "smoke: both clients hold a Gateway session",
             poll(lambda: {CLIENT_ID, CLIENT2_ID} <= sessions(), 60), str(sessions()))
-    committed_pattern = r"handover transferId=\S+ partition=\d+ state=committed"
-    aborted_pattern = r"handover transferId=\S+ partition=\d+ state=aborted"
-    check_failed = "Automatic handover check failed"
-    before = {pattern: len(_lines(bench, "gateway", pattern)) for pattern in (committed_pattern, aborted_pattern, check_failed)}
-    verified_before = {node: len(_lines(bench, node, r"handover state verified")) for node in ("node-1", "node-2")}
+    row = poll(lambda: _character_rows(bench).get(CLIENT_ID), 60)
+    require(
+        bench, "smoke: the player rides a unit", row and row.get("Carrier"), str(row)
+    )
+    unit, body, source = row["Carrier"], row["Character"], row["Node"]
+    connected = _session(bench)["connectedAt"]
+    nodes = _nodes(bench)
     moves = []
     for index in range(SMOKE_HANDOVERS):
-        owners = _all_partitions(bench)
-        source = next((node for node in ("node-1", "node-2")
-                       if _client_partition(_partitions(bench, node)) is not None), None)
-        if source is None:
-            moves.append({"index": index, "error": "no node lists the client's partition"})
-            break
-        partition = _client_partition(_partitions(bench, source))
         target = "node-2" if source == "node-1" else "node-1"
-        count_before = len(_lines(bench, "gateway", committed_pattern))
-        started = time.time()
-        try:
-            bench.cluster.post(_handover_url(bench, partition, source=source, target=target, client=CLIENT_ID),
-                               timeout=300)
-            error = None
-        except ClusterError as failure:
-            error = str(failure)[:200]
-        arrived = poll(lambda: _all_partitions(bench).get(partition) == target
-                       and len(_lines(bench, "gateway", committed_pattern)) > count_before, 90, 0.5)
-        moves.append({"index": index, "partition": partition, "from": source, "to": target, "owner": owners.get(partition),
-                      "committed": arrived is not None, "seconds": round(time.time() - started, 2), "error": error})
-        print(f"  [INFO] smoke handover {index + 1}: {moves[-1]}")
-        time.sleep(5)
+        started = time.monotonic()
+        after = _move_unit(bench, unit, target, timeout=300)
+
+        def arrived():
+            if _all_partitions(bench).get(unit) != target:
+                return False
+            session = _session(bench) or {}
+            current = _character_rows(bench).get(CLIENT_ID, {})
+            return (
+                session.get("backend") == nodes[target].backend
+                and current.get("Node") == target
+                and current.get("Character") == body
+                and current.get("Carrier") == unit
+                and bench._server_character(CLIENT_ID) == body
+            )
+
+        require(
+            bench,
+            f"flip {index+1}: session and body followed the unit",
+            poll(arrived, 90, 0.5),
+            str(after),
+        )
+
+        def source_clear():
+            return not any(
+                b["entity"] == body and not b["closing"]
+                for b in bench.cluster.node(source, "/character-units")["bodies"]
+            )
+
+        require(
+            bench,
+            f"flip {index+1}: the old node released the body",
+            poll(source_clear, 30),
+        )
+        moves.append(
+            {
+                "from": source,
+                "to": target,
+                "unit": unit,
+                "epoch": after["Epoch"],
+                "seconds": round(time.monotonic() - started, 2),
+            }
+        )
+        source = target
     bench.record("smoke-handovers", moves)
-    committed = len(_lines(bench, "gateway", committed_pattern)) - before[committed_pattern]
-    aborted = len(_lines(bench, "gateway", aborted_pattern)) - before[aborted_pattern]
-    failed = len(_lines(bench, "gateway", check_failed)) - before[check_failed]
-    verified = [line for node in ("node-1", "node-2")
-                for line in _lines(bench, node, r"handover state verified")[verified_before[node]:]]
-    residuals = [int(m.group(1)) for line in verified if (m := re.search(r"residuals=(\d+)", line))]
-    bench.check(f"smoke (1): >= 5 handovers committed through the Gateway", committed >= 5,
-                f"{committed} committed of {len(moves)} requested")
-    bench.check("smoke (2): no aborted transfer and no failed automatic check", aborted == 0 and failed == 0,
-                f"aborted={aborted} checkFailed={failed}")
-    bench.check("smoke (3): every verified handover has zero residuals", bool(residuals) and not any(residuals),
-                f"{len(residuals)} verified, residuals={residuals}")
+    bench.check(
+        "all flips advanced the unit epoch",
+        len(moves) >= 5
+        and all(a["epoch"] < b["epoch"] for a, b in zip(moves, moves[1:])),
+        str(moves),
+    )
+    bench.check(
+        "the same Gateway session survived each flip",
+        _session(bench)["connectedAt"] == connected,
+    )
     lobby = {client_id: lobby_lines(bench.clients[client_id]) for client_id in (CLIENT_ID, CLIENT2_ID)}
     bench.check("smoke (4): the lobby mode stays inactive on both joining clients (no lobby line)",
                 not any(lobby.values()), str(lobby)[:300])
-    bench.record("smoke-summary", {"committed": committed, "aborted": aborted, "checkFailed": failed,
-                                   "residuals": residuals, "lobbyLines": lobby})
+    bench.record("smoke-summary", {"committed": len(moves), "lobbyLines": lobby})
 
 
 def check(bench) -> None:

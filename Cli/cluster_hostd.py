@@ -567,9 +567,6 @@ KEEP_DIRS = int(os.environ.get("CLUSTER_STORE_KEEP_DIRS", "2"))
 KEEP_HOURS = float(os.environ.get("CLUSTER_STORE_KEEP_HOURS", "24"))
 #: A dir with unnamed files goes (with --delete-unnamed only) once nothing in it was written for this many days.
 UNNAMED_DAYS = float(os.environ.get("CLUSTER_STORE_UNNAMED_DAYS", "7"))
-#: Open question 1 (archive retention), default OFF: delete the files of partitions archived at least this many days
-#: ago (counted from when this host's sweep first saw them archived); the registry keeps the rows.
-ARCHIVE_RETENTION_DAYS = float(os.environ.get("CLUSTER_STORE_ARCHIVE_RETENTION_DAYS", "0"))
 #: world-backup's completion marker: a committed part has it, a part still being made has PART_FILE instead.
 BACKUP_MARKER, BACKUP_PART_FILE = "BACKUP.json", ".part.json"
 
@@ -701,9 +698,6 @@ class RegistryView:
         return [{"status": cl._field(entry, "status"), "archived": bool(cl._field(entry, "archived")),
                  "sizeBytes": cl._field(entry, "sizeBytes"), "checksum": cl._field(entry, "checksum")} for entry in cl._field(answer, "files") or []]
 
-    def archived_partitions(self) -> set[int]:
-        return {int(p) for p in cl._field(self._call("GET", "/registry/host-store/archived-partitions"), "partitions") or []}
-
 
 class OfflineRegistry:
     """The same questions answered from a COPY of registry.db, for a dry run on a copied run root with no registry
@@ -746,9 +740,6 @@ class OfflineRegistry:
         live = {node for node, row in self.rows.items()
                 if cl._enum(cl._field(row, "state"), ("Active", "Closed", "Dead", "Empty")) in ("Active", "Closed")}
         return set(self.rows), live | set(self.plan)
-
-    def archived_partitions(self) -> set[int]:
-        return {int(p) for (p,) in self.db.execute("SELECT DISTINCT p FROM ArchivedSaves")}
 
     def adopt(self, host: str, commit: bool, files: list[LegacyFile]) -> list[dict]:
         if commit:
@@ -849,11 +840,11 @@ class StoreSweep:
     OfflineRegistry (dry run only). ``delete_unnamed`` with ``backup``: dirs whose only save files are unnamed go too."""
 
     def __init__(self, root: Path, host: str, registry, apply: bool = False, keep_dirs: int = KEEP_DIRS,
-                 keep_hours: float = KEEP_HOURS, retention_days: float = ARCHIVE_RETENTION_DAYS, batch: int = 500,
+                 keep_hours: float = KEEP_HOURS, batch: int = 500,
                  pause: float = 0.0, running=node_running, now=time.time, log=print, delete_unnamed: bool = False,
                  unnamed_days: float = UNNAMED_DAYS, backup: Path | None = None) -> None:
         self.root, self.host, self.registry, self.apply = root, host, registry, apply
-        self.keep_dirs, self.keep_hours, self.retention_days = keep_dirs, keep_hours, retention_days
+        self.keep_dirs, self.keep_hours = keep_dirs, keep_hours
         self.batch, self.pause, self.running, self.now, self.log = max(1, min(batch, 2000)), pause, running, now, log
         self.delete_unnamed, self.unnamed_days, self.backup = delete_unnamed, unnamed_days, backup
         self.store = store_root(root, host)
@@ -891,13 +882,12 @@ class StoreSweep:
         self.result["storeMode"] = store_mode
         if self.apply and not store_mode:
             raise cl.ClusterError("the registry is not in host-store mode: nothing is moved (dry run works)")
-        if self.apply and (self.delete_unnamed or self.retention_days > 0):
+        if self.apply and self.delete_unnamed:
             # A deletion run names its backup before anything is touched; the per-file check runs once the plan is known.
             if self.backup is None:
-                raise BackupRefused("a run that deletes save files (--delete-unnamed, archive retention) needs --backup-verified PATH")
+                raise BackupRefused("a run that deletes save files (--delete-unnamed) needs --backup-verified PATH")
             backup_marker(self.backup, self.root, self.host)
         rows, live = self.registry.nodes()
-        expired = self._expired_partitions() if self.retention_days > 0 else set()
         stopped: list[tuple[Path, str]] = []
         for data in sorted(self.root.iterdir()) if self.root.is_dir() else []:
             match = NODE_DIR.fullmatch(data.name)
@@ -907,10 +897,8 @@ class StoreSweep:
             if node in live or self.running(self.root, node):
                 self.result["dirs"][data.name] = {"state": "live"}
                 continue
-            self.result["dirs"][data.name] = self._move_dir(data, node, expired)
+            self.result["dirs"][data.name] = self._move_dir(data, node)
             stopped.append((data, node))
-        if expired:
-            self._expire_store(expired)
         self._sweep_store_leftovers()
         self._delete_dirs(stopped, rows)
         self.result["counts"] = self.counts
@@ -925,7 +913,7 @@ class StoreSweep:
 
     # -- the move
 
-    def _move_dir(self, data: Path, node: str, expired: set[int]) -> dict:
+    def _move_dir(self, data: Path, node: str) -> dict:
         record = {"name": data.name, "state": "stopped", "classes": {}, "unnamed": {"files": 0, "bytes": 0, "oldest": None, "newest": None}}
         files, leftovers = scan_legacy(data, node)
         scanned = {f.path for f in files}
@@ -947,12 +935,6 @@ class StoreSweep:
             self.count("leftoversDeleted" if self.apply else "leftoversWouldDelete", size)
             if self.apply:
                 self._unlink(path)
-        expiring = [f for f in files if not f.is_global and f.partition in expired]
-        for f in expiring:
-            self.count("retentionDeleted" if self.apply else "retentionWouldDelete", f.size)
-            if self.apply:
-                self._unlink(f.path)
-        files = [f for f in files if f.is_global or f.partition not in expired]
         journaled = self._journaled(data) if record["pendingJournal"] else set()
         for f in [f for f in files if (f.partition, f.generation, f.sequence) in journaled and not f.is_global]:
             self.classify(record, f, "lateFinal")
@@ -1063,43 +1045,6 @@ class StoreSweep:
                 os.fsync(descriptor)
             finally:
                 os.close(descriptor)
-
-    # -- archive retention (open question 1; off unless retention_days > 0)
-
-    def _expired_partitions(self) -> set[int]:
-        """Archived partitions this host first saw archived at least retention_days ago. The first-seen record is the
-        sweep's own (<store>/.archive-seen.json); a partition that left the archive (read back) leaves it too, so its
-        clock starts again. A dry run reads the record but never writes it."""
-        archived = self.registry.archived_partitions()
-        record_path = self.store / ".archive-seen.json"
-        try:
-            seen = {int(key): float(value) for key, value in json.loads(record_path.read_text()).items()}
-        except (OSError, ValueError):
-            seen = {}
-        now = self.now()
-        seen = {p: seen.get(p, now) for p in archived}
-        if self.apply:
-            self.store.mkdir(parents=True, exist_ok=True)
-            temporary = record_path.with_suffix(".tmp")
-            temporary.write_text(json.dumps({str(p): t for p, t in sorted(seen.items())}))
-            temporary.replace(record_path)
-        return {p for p, t in seen.items() if now - t >= self.retention_days * 86400}
-
-    def _expire_store(self, expired: set[int]) -> None:
-        for p in sorted(expired):
-            directory = self.store / f"P-{p:016X}"
-            if not directory.is_dir():
-                continue
-            for path in directory.iterdir():
-                if path.is_file() and SAVE_NAME.fullmatch(path.name):
-                    self.count("retentionDeleted" if self.apply else "retentionWouldDelete", self._size(path))
-                    if self.apply:
-                        self._unlink(path)
-            if self.apply:
-                try:
-                    directory.rmdir()
-                except OSError:
-                    pass
 
     def _sweep_store_leftovers(self) -> None:
         """Temporary files and partial downloads in the store older than a day: a crashed writer's or an abandoned fetch's
@@ -1313,9 +1258,9 @@ class StoreKeeper(threading.Thread):
         if SWEEP_SECONDS > 0 and now - self.last_sweep >= SWEEP_SECONDS:
             self.last_sweep = now
             try:
-                # Moves, leftovers and dirs with no save file left only: never unnamed files, never archive retention.
+                # Moves, leftovers and dirs with no save file left only: never unnamed files.
                 result = StoreSweep(self.root, self.host, self.registry, apply=True, pause=0.2, log=self.agent.log,
-                                    retention_days=0, delete_unnamed=False).run()
+                                    delete_unnamed=False).run()
                 self._set(lastSweep={"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "counts": result["counts"],
                                      "deleted": result.get("deleted", [])})
                 self.agent.log(f"[hostd] store sweep: {json.dumps(result['counts'])}; deleted {len(result.get('deleted', []))} dir(s)")
@@ -1349,7 +1294,7 @@ def sweep_command(args) -> int:
     backup = Path(args.backup_verified).expanduser() if args.backup_verified else None
     try:
         result = StoreSweep(root, args.host, registry, apply=args.apply, keep_dirs=args.keep_dirs, keep_hours=args.keep_hours,
-                            retention_days=args.archive_retention_days, batch=args.batch, pause=0.2 if args.apply else 0.0,
+                            batch=args.batch, pause=0.2 if args.apply else 0.0,
                             running=running, delete_unnamed=args.delete_unnamed, unnamed_days=args.unnamed_days,
                             backup=backup).run()
     except BackupRefused as error:

@@ -76,6 +76,16 @@ internal sealed partial class DirectGateway
     private RelayIpcServer? RelayServerOf(ClientSession? session) =>
         session?.Relay?.Server ?? _relay;
 
+    /// <summary>
+    /// SE-2943: the relay a client's Attach, Detach or Credit goes through: the one its session came in by
+    /// (<paramref name="session"/>, when the caller has the session), else the one of the session the client has now,
+    /// else <paramref name="main"/>. The detach of an ended session asked by client id alone: the session was gone
+    /// from _clients, so a region relay client's detach went to the main relay, and the node it left kept the player
+    /// (units-only region rig r8: node-4 kept client 1 in a ghost cockpit and force-reconnected it for 10 minutes).
+    /// </summary>
+    internal static T? ClientFrameRelay<T>(T? session, Func<T?> byClient, T? main)
+        where T : class => session ?? byClient() ?? main;
+
     private RelayIpcServer? RelayServerOfClient(ulong clientId) =>
         _clients.TryGetValue(clientId, out ClientSession? session)
             ? RelayServerOf(session)
@@ -505,8 +515,6 @@ internal sealed partial class DirectGateway
             if (_nodes.TryGetValue(endpoint, out NodeLink? connectedLink))
                 ThreadPool.QueueUserWorkItem(_ =>
                 {
-                    // SE-2199: a stale target binding's detach goes out first, through each client's relay.
-                    SendStaleTargetDetaches(connectedLink);
                     foreach (ClientSession session in connectedLink.Clients.Values)
                         if (ReferenceEquals(session.Relay, relay))
                         {

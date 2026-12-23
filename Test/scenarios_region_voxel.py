@@ -30,6 +30,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from scenarios_core import _owners, _move_unit
 from cluster import ClusterError, wait_until
 
 import netem
@@ -272,10 +273,7 @@ def p2_region_voxel(bench) -> None:
             "POST",
         )["grid"]
     )
-    history0 = {
-        row.get("Id") or row.get("TransferId")
-        for row in _try(lambda: bench.cluster.get("/registry/handovers/history"), []) or []
-    }
+    bench.cluster.handover_config({"unit.idleSeconds": "3600"})
     link0, started = link_bytes(config), time.time()
     # The region host's own launcher (hostd) runs node-3, so it is replaced the way a region host replaces a node: a
     # node-control recycle, which starts a new node id on that host with an empty data root. (The bench's
@@ -311,12 +309,19 @@ def p2_region_voxel(bench) -> None:
         bench.cluster.post("/automatic/resume")
         tail = max(int((_status(bench, "wa-1").get("applied") or {}).get(storage, 0)), 0)
         samples: list[dict] = []
+        handed = []
 
         def sample() -> bool:
             row = next(
                 (r for r in _try(lambda: bench.cluster.get("/registry/nodes"), []) or [] if r.get("Node") == replay), {}
             )
             applied = int(((_try(lambda: _status(bench, replay), {}) or {}).get("applied") or {}).get(storage, -1))
+            if applied < tail:
+                handed.extend(
+                    unit
+                    for unit in _owners(bench)
+                    if replay in (unit["Node"], unit["Grant"])
+                )
             samples.append(
                 {"t": round(time.time() - started, 1), "serving": bool(row.get("Serving")), "applied": applied}
             )
@@ -325,11 +330,6 @@ def p2_region_voxel(bench) -> None:
         caught = _try(lambda: wait_until(sample, 1800, f"{replay} applied {tail}", interval=2), False)
         seconds = round(time.time() - started, 1)
         early = [s for s in samples if s["serving"] and s["applied"] < tail - 64]
-        handed = [
-            row
-            for row in _try(lambda: bench.cluster.get("/registry/handovers/history"), []) or []
-            if (row.get("Id") or row.get("TransferId")) not in history0 and row.get("TargetNode") == replay
-        ]
         bench.cluster.post("/automatic/pause")
         diverged = _converged(bench, (replay,), storage, cubes, want)
         phase3 = {
@@ -341,7 +341,7 @@ def p2_region_voxel(bench) -> None:
             "fetch": _fetch(bench, replay),
             "servingAt": next((s["t"] for s in samples if s["serving"]), None),
             "early": early[:5],
-            "handedBeforeCaughtUp": [row.get("Partition") for row in handed],
+            "handedBeforeCaughtUp": [row.get("Unit") for row in handed],
         }
         results["phase3"] = phase3
         bench.check(
@@ -367,14 +367,7 @@ def p2_region_voxel(bench) -> None:
         if probe is not None:
             partition = _try(lambda: wait_until(lambda: _place(bench, probe), 120, "the probe's partition"))
             moved = partition is not None and _try(
-                lambda: bench.cluster.post(
-                    # The replacement is not in the bench's own node list: its endpoints come from the registry.
-                    f"/handover?source={_endpoints(bench, partition[0])[0]}&target={_endpoints(bench, replay)[0]}"
-                    f"&backend={_endpoints(bench, replay)[1]}&partition={partition[1]}&clientless=true",
-                    timeout=300,
-                )
-                or True,
-                False,
+                lambda: _move_unit(bench, partition[1], replay, timeout=300)
             )
             owner = _try(
                 lambda: wait_until(lambda: (_place(bench, probe) or (None,))[0] == replay, 120, "probe on node")

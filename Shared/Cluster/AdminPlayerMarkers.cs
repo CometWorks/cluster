@@ -23,7 +23,7 @@ namespace ClusterPlugin;
 ///
 /// THE MARKERS LIVE ONLY ON THE ADMIN'S CLIENT. They go out as vanilla's <c>AddGpsOnClient</c> and
 /// <c>DeleteGpsOnClient</c> events addressed to that one client and never enter this node's
-/// <c>MyGpsCollection</c>, so no save (partition or World Authority) and no snapshot of the cluster's GPS
+/// <c>MyGpsCollection</c>, so no save (unit or World Authority) and no snapshot of the cluster's GPS
 /// authority can contain them, and no other identity gets them. An edit or delete the admin makes in the G screen
 /// reaches the server as a request for a hash the server does not have, which vanilla ignores.
 ///

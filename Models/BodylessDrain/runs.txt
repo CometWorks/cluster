@@ -1,0 +1,3 @@
+AdoptTRUE.cfg BodylessDrain.tla pass ci
+AdoptFALSE.cfg BodylessDrain.tla violates:CanRespawn ci
+EarlyClose.cfg BodylessDrain.tla violates:CanRespawn ci

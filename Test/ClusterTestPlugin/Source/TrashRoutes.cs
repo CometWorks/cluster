@@ -1,5 +1,8 @@
 using System;
 using System.Globalization;
+using ClusterPlugin;
+using Sandbox.Game.Entities;
+using Sandbox.Game.SessionComponents;
 
 namespace ClusterTestPlugin;
 
@@ -8,6 +11,37 @@ internal static class TrashRoutes
 {
     public static void Register()
     {
+        TestRoutes.Add(
+            "POST",
+            "/trash-test-removal",
+            context =>
+            {
+                long id = TestRoutes.Long(context, "entityId");
+                string phase = TestRoutes.Query(context, "phase");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        var grid = (MyCubeGrid)MyEntities.GetEntityById(id);
+                        if (phase == "arrival")
+                            MySessionComponentTrashPatch.ProtectArrivals(new[] { id }, 2);
+                        bool eligible = CleanupGroup.CanTrash(grid, null);
+                        if (phase != "observe")
+                        {
+                            grid.MarkAsTrash();
+                            MySessionComponentTrash.RemoveGrid(grid);
+                        }
+                        return new
+                        {
+                            eligible,
+                            marked = grid.MarkedAsTrash,
+                            closed = grid.MarkedForClose,
+                        };
+                    })
+                );
+            }
+        );
         // POST /trash-test-spawn?x=&y=&z=[&builtBy=][&static=][&blocks=][&spin=rad/s][&npc=true][&owner=identity id][&cargoOwner=true][&mesKey=true][&batteries=N][&charge=MWh][&batteriesOff=true][&encounter=id, -1 = new]
         TestRoutes.Add(
             "POST",

@@ -180,15 +180,6 @@ internal sealed partial class DirectGateway
             return false;
 
         if (
-            !session.BackendEndpoint.Equals(
-                EndpointParser.Parse(lobby.Route.Endpoint, DirectTransportConstants.DefaultPort)
-            )
-        )
-        {
-            lock (_teleportIntents)
-                _teleportIntents[session.ClientId] = DateTimeOffset.UtcNow;
-        }
-        if (
             session.AccessLobby?.GridId != grid
             || session.AccessLobby.MoveRevision != lobby.Anchor.MoveRevision
         )
@@ -201,9 +192,7 @@ internal sealed partial class DirectGateway
                     point.X,
                     point.Y,
                     point.Z,
-                    awaitCharacter
-                        ?? session.AccessLobby?.AwaitExistingCharacter
-                        ?? _registry.HasAccessLobbyCharacterHome(session.ClientId),
+                    awaitCharacter ?? session.AccessLobby?.AwaitExistingCharacter ?? false,
                     lobby.Anchor.MoveRevision
                 )
             );
@@ -240,8 +229,8 @@ internal sealed partial class DirectGateway
                     mode = "guest-home",
                     probe.Route.Node,
                     probe.Route.Epoch,
-                    probe.Route.Partition,
-                    probe.Route.Generation,
+                    probe.Unit,
+                    probe.UnitEpoch,
                     character = probe.Home.Entity,
                     identity = probe.Home.Identity,
                 }

@@ -48,7 +48,7 @@ internal sealed class PluginServices
             ClusterId = Environment.GetEnvironmentVariable("CLUSTER_ID"),
             Node = node,
             WorldAuthorityGeneration = ClusterRuntime.AuthorityGeneration,
-            OwnedPartitions = ClusterRuntime.PluginOwnershipSnapshot(),
+            OwnedPartitions = PluginOwnership(),
             Incarnation = ClusterRuntime.RegistryNodeEpoch,
             Role = ClusterRuntime.IsWorldAuthority ? "WorldAuthority" : "Regular",
             Available =
@@ -60,6 +60,17 @@ internal sealed class PluginServices
                     || NodeProcessIdentity.Verified
                 ),
         };
+
+    /// <summary>SE-2945: the units this node simulates, a unit by its id at its epoch, so plugins built on the
+    /// partition API see units as owned partitions (PartitionAcquired/PartitionLost, fences).</summary>
+    private static Dictionary<ulong, long> PluginOwnership()
+    {
+        var owned = new Dictionary<ulong, long>();
+        foreach (var (unit, epoch) in UnitService.Owned())
+            owned[(ulong)unit] = epoch;
+        return owned;
+    }
+
     public event Action ContextChanged;
     public event Action<byte[]> MessageReceived;
     public event Action<bool> ConnectionChanged;
@@ -328,19 +339,51 @@ internal sealed class PluginServices
                 Residence = PluginEntityResidence.Absent,
             };
         long top = entity.GetTopMostParent()?.EntityId ?? entity.EntityId;
-        var (partition, owned) = ClusterRuntime.PluginEntityPartition(top);
-        // SE-1155: an import whose sliced activation is still open counts as frozen too. A plugin that writes an
-        // entity it holds as Local between the slices changes what the round-trip gate collects (T-0392).
-        var residence =
-            ClusterRuntime.IsFrozen(top) || ImportActivationGuard.IsOpen(top)
-                ? PluginEntityResidence.Frozen
-            : owned ? PluginEntityResidence.Local
-            : PluginEntityResidence.Unowned;
+        long unit = UnitService.UnitOf(top);
+        if (unit != 0)
+        {
+            // SE-2891: a unit's grid is no partition member. It is local while this node simulates the unit; a
+            // stopped or parked unit holds its final state, so plugins must not write it. The unit id is its scope.
+            string role = UnitService.StateOf(unit).Role;
+            return new PluginEntityPlacement
+            {
+                EntityId = top,
+                Residence =
+                    role is UnitNodeState.Stopped or UnitNodeState.Parked
+                        ? PluginEntityResidence.Frozen
+                    : role == UnitNodeState.Sim ? PluginEntityResidence.Local
+                    : PluginEntityResidence.Unowned,
+                Partition = (ulong)unit,
+                Node = node,
+            };
+        }
+        // SE-2995: a body outside a seat and a loose entity exist on one node only, so the node that has one holds
+        // it. A ghost character (SE-3032) is only the picture of a body another node holds: a plugin that took it for
+        // the body would store or delete a player who is elsewhere. That one and anything else (a voxel, a safe zone,
+        // a grid no unit has yet) is unowned.
+        VRage.Game.Entity.MyEntity holder = entity.GetTopMostParent() ?? entity;
+        LooseResidence.Kind kind =
+            GhostCharacters.IsGhost(holder) ? LooseResidence.Kind.Other
+            : holder is Sandbox.Game.Entities.Character.MyCharacter ? LooseResidence.Kind.Body
+            : GhostGrids.IsLooseEntity(holder) ? LooseResidence.Kind.Loose
+            : LooseResidence.Kind.Other;
+        long adopter = kind == LooseResidence.Kind.Other ? 0 : GhostGrids.AdoptedBy(top);
+        var (held, scope) = LooseResidence.Of(
+            kind,
+            kind == LooseResidence.Kind.Body && CharacterUnits.InTransit(top),
+            adopter,
+            adopter == 0 ? null : UnitService.StateOf(adopter).Role
+        );
         return new PluginEntityPlacement
         {
             EntityId = top,
-            Residence = residence,
-            Partition = partition,
+            Residence = held switch
+            {
+                LooseResidence.Held.Local => PluginEntityResidence.Local,
+                LooseResidence.Held.Frozen => PluginEntityResidence.Frozen,
+                _ => PluginEntityResidence.Unowned,
+            },
+            Partition = (ulong)scope,
             Node = node,
         };
     }

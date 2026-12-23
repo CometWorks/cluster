@@ -89,7 +89,7 @@ public static class PlayerForgetService
         {
             // Only PER_PLAYER block limits count an identity's own blocks; the other modes count a shared pool. The WA
             // loads no grids: its own count is only the start, the PCU ledger has what the regular nodes hold. Grids in
-            // offline partitions count nowhere, so the operator deletes those first (SE-1487 runbook).
+            // offline units count nowhere, so the operator deletes those first (SE-1487 runbook).
             if (
                 session.BlockLimitsEnabled == MyBlockLimitsEnabledEnum.PER_PLAYER
                 && identity.BlockLimits.BlocksBuilt

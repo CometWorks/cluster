@@ -63,7 +63,41 @@ public static class MySpaceRespawnComponentRespawnRequestPatch
     }
 }
 
-/// <summary>Normal server respawn choices omit the guest landing, including native automatic respawn.</summary>
+/// <summary>
+/// SE-3034: a respawn request of a player who already controls its living character changes nothing. Vanilla
+/// re-assigns that character, which costs the client its controls
+/// (<see cref="MySpaceRespawnComponentSeams.ClusterHoldsLivingBody"/>). The prefix answers as vanilla would after its
+/// re-assignment, that the request is served. On the virtual <c>HandleRespawnRequest</c>, which every respawn path
+/// calls and the JIT cannot inline. Clustered servers only.
+/// </summary>
+[HarmonyPatch(
+    typeof(MySpaceRespawnComponent),
+    nameof(MySpaceRespawnComponent.HandleRespawnRequest)
+)]
+public static class MySpaceRespawnComponentLateRequestPatch
+{
+    [HarmonyPrefix]
+    private static bool HandleRespawnRequestPrefix(MyPlayer.PlayerId playerId, ref bool __result)
+    {
+        if (
+            !Sync.IsServer
+            || !ClusterRuntime.IsClustered
+            || !ClusterConfig.GetBool("control.ignoreLateRespawn")
+        )
+            return true;
+        MyPlayer player = Sync.Players.GetPlayerById(playerId);
+        if (!MySpaceRespawnComponentSeams.ClusterHoldsLivingBody(player))
+            return true;
+        Console.WriteLine(
+            $"[ClusterPlugin] respawn request ignored client={playerId.SteamId} character={player.Character.EntityId}: the player controls its living character"
+        );
+        __result = true;
+        return false;
+    }
+}
+
+/// <summary>Normal server respawn choices omit the guest landing, including native automatic respawn, and rooms that
+/// can't take a respawn on this node (SE-2911).</summary>
 [HarmonyPatch(
     typeof(MySpaceRespawnComponent),
     nameof(MySpaceRespawnComponent.GetAvailableRespawnPoints)
@@ -78,7 +112,11 @@ public static class MySpaceRespawnComponentAvailablePointsPatch
         if (!Sync.IsServer || !ClusterRuntime.IsClustered || ClusterRuntime.IsWorldAuthority)
             return;
         long lobbyGrid = AdminSafeZones.LobbyRespawnGrid;
-        if (lobbyGrid != 0)
-            __result.List.RemoveAll(point => point.MedicalRoomGridId == lobbyGrid);
+        // SE-2911: a room on a ghost, a shadow or a unit stopped here can't take a respawn on this node. The World
+        // Authority's list has the unit's room, which summons the unit here first.
+        __result.List.RemoveAll(point =>
+            lobbyGrid != 0 && point.MedicalRoomGridId == lobbyGrid
+            || UnitRespawns.NotSimulatedHere(point.MedicalRoomGridId)
+        );
     }
 }

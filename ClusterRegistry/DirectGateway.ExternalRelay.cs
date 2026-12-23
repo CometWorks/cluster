@@ -524,19 +524,6 @@ internal sealed partial class DirectGateway
                 return;
             }
             bool waitingForAccess = !_admission.PlayerAccess.Allows(userId, DateTimeOffset.UtcNow);
-            if (!waitingForAccess && JoinHeldForHomeRecovery(userId))
-            {
-                // T-0298, the T-0197 correction on the Steam path: a refusal here is a failed login. After every
-                // restart all character homes are offline, so every player's FIRST join asked for its home's load
-                // and was refused; the second attempt got in (Viktor, r33 21:11:12 refused, home online 21:11:18,
-                // 21:11:32 in). gateway-rs holds a Steam join on "hold" and re-asks every second until
-                // Config.joinHoldSeconds, so each re-ask comes back here until the home is claimed. T-0365: it
-                // accepts the P2P session at the first hold and keeps what the client sends (its login), which
-                // arrives here as the ClientMessage right after the accept; left unaccepted for a 41 s hold the
-                // login was lost and the accepted session was ended as one without a login.
-                HoldJoin(request, userId, null, "character home partition is recovering", null);
-                return;
-            }
             ClientRoute? route = null;
             string? deferred = waitingForAccess ? "waiting for player access" : null;
             try
@@ -574,7 +561,7 @@ internal sealed partial class DirectGateway
             Console.WriteLine($"Accepted client {userId} from steam:{userId} (relay)");
             if (route != null)
                 Console.WriteLine(
-                    $"Resolved client {userId} partition {route.Partition} to {route.Node} epoch {route.Epoch} at {backend}"
+                    $"Resolved client {userId} to {route.Node} epoch {route.Epoch} at {backend}"
                 );
         }
         catch (Exception e)
@@ -1161,6 +1148,102 @@ internal sealed partial class DirectGateway
             : null;
     }
 
+    // DetachAck is ordered behind the source's remaining credit (up to 4 MiB).
+    // Only traffic on that session and link buys more time. Never attach without the ack.
+    private bool WaitForDetach(
+        ClientSession session,
+        NodeLink source,
+        TimeSpan timeout,
+        CancellationToken abandon
+    )
+    {
+        const int maxWaits = 4;
+        for (int attempt = 1; ; attempt++)
+        {
+            if (WaitForSwitchSignal(session, session.DetachCompleted, timeout, abandon))
+                return true;
+            if (
+                attempt >= maxWaits
+                || !source.External
+                || session.Relay is not { } relay
+                || !LinkUp(session, source)
+            )
+                return false;
+            try
+            {
+                JsonElement status = relay
+                    .Server.RequestAsync(
+                        RelayIpcType.Status,
+                        new { },
+                        TimeSpan.FromSeconds(2),
+                        abandon
+                    )
+                    .GetAwaiter()
+                    .GetResult()
+                    .Json;
+                if (
+                    !SourceDraining(
+                        status,
+                        session.ClientId,
+                        session.RelaySession,
+                        source.Endpoint.ToString(),
+                        timeout
+                    )
+                )
+                    break;
+                Console.WriteLine(
+                    $"Waiting for source {source.Endpoint} to drain before detach client={session.ClientId} attempt={attempt}"
+                );
+            }
+            catch (Exception error) when (error is IOException or TimeoutException or JsonException)
+            {
+                Console.Error.WriteLine(
+                    $"Cannot check relay {relay.Id} for detach of {session.ClientId}: {error.Message}"
+                );
+                break;
+            }
+        }
+        EnsureCurrentClientSession(session);
+        return session.DetachCompleted.IsSet;
+    }
+
+    internal static bool SourceDraining(
+        JsonElement status,
+        ulong client,
+        ulong session,
+        string source,
+        TimeSpan timeout
+    )
+    {
+        static ulong? Number(JsonElement row, string key) =>
+            row.TryGetProperty(key, out var value)
+            && value.ValueKind == JsonValueKind.Number
+            && value.TryGetUInt64(out ulong result)
+                ? result
+                : null;
+
+        if (
+            status.ValueKind != JsonValueKind.Object
+            || !status.TryGetProperty("sessions", out JsonElement sessions)
+            || sessions.ValueKind != JsonValueKind.Array
+        )
+            return false;
+        foreach (JsonElement row in sessions.EnumerateArray())
+            if (
+                row.ValueKind == JsonValueKind.Object
+                && Number(row, "clientId") == client
+                && Number(row, "session") == session
+                && row.TryGetProperty("link", out var link)
+                && link.ValueKind == JsonValueKind.String
+                && link.ValueEquals(source)
+                && row.TryGetProperty("switching", out var switching)
+                && switching.ValueKind == JsonValueKind.True
+                && Number(row, "nodeIdleMs") < timeout.TotalMilliseconds / 2
+            )
+                return true;
+        return false;
+    }
+
     /// <summary>When each relay session's node last sent it anything, from gateway-rs's nodeIdleMs:
     /// with the external relay the packets never pass through C#, so ClientSession.LastNodeActivity
     /// would stay at the connect time (bin/airtight-liveness reads it). Keyed by (client, session).</summary>
@@ -1187,32 +1270,6 @@ internal sealed partial class DirectGateway
                     now - TimeSpan.FromMilliseconds(idle.GetInt64());
         }
         return activity;
-    }
-
-    /// <summary>The client-to-node backlog gateway-rs holds per client (packets, bytes). With the
-    /// external relay the packets never pass through this process, so the session's own
-    /// ClientBacklog stays empty; empty with the in-process relay.</summary>
-    private static Dictionary<ulong, (long Count, long Bytes)> ExternalClientBacklog(
-        JsonElement? status
-    )
-    {
-        var backlog = new Dictionary<ulong, (long, long)>();
-        if (
-            status is not { } json
-            || !json.TryGetProperty("sessions", out JsonElement sessions)
-            || sessions.ValueKind != JsonValueKind.Array
-        )
-            return backlog;
-        foreach (JsonElement session in sessions.EnumerateArray())
-        {
-            if (
-                session.TryGetProperty("clientId", out JsonElement client)
-                && session.TryGetProperty("clientBacklog", out JsonElement count)
-                && session.TryGetProperty("clientBacklogBytes", out JsonElement bytes)
-            )
-                backlog[client.GetUInt64()] = (count.GetInt64(), bytes.GetInt64());
-        }
-        return backlog;
     }
 
     private bool TryRelaySession(RelayContext relay, JsonElement body, out ClientSession session)
@@ -1426,8 +1483,6 @@ internal sealed partial class DirectGateway
         if (!_nodes.TryGetValue(endpoint, out NodeLink? link))
             return;
         link.LastActivity = DateTimeOffset.UtcNow;
-        if (StaleTargetAck(link, target.ClientId, kind))
-            return;
         lock (target.RelayLock)
         {
             if (!ReferenceEquals(target.Link, link))
@@ -1567,8 +1622,13 @@ internal sealed partial class DirectGateway
             catch (IOException) { }
     }
 
-    /// <summary>A control frame toward a node through gateway-rs (the external half of SendNodeLink).</summary>
-    private static void SendExternalNodeLink(NodeLink link, NodeLinkPacket packet)
+    /// <summary>A control frame toward a node through gateway-rs (the external half of SendNodeLink).
+    /// <paramref name="via"/>: the relay of the client's session, when the caller has it.</summary>
+    private static void SendExternalNodeLink(
+        NodeLink link,
+        NodeLinkPacket packet,
+        RelayIpcServer? via = null
+    )
     {
         // A client's frames go through the relay that terminates it (SE-2194); Global and Plugin
         // frames through the main relay.
@@ -1576,7 +1636,7 @@ internal sealed partial class DirectGateway
             is NodeLinkMessage.Attach
                 or NodeLinkMessage.Detach
                 or NodeLinkMessage.Credit
-            ? link.RelayFor?.Invoke(packet.ClientId) ?? link.Relay
+            ? ClientFrameRelay(via, () => link.RelayFor?.Invoke(packet.ClientId), link.Relay)
             : link.Relay;
         if (relay == null)
             return;

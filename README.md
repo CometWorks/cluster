@@ -32,13 +32,13 @@ building, Magnetar registration, CLI controls, release packaging and debugging.
 
 | Project | Role |
 | --- | --- |
-| `ClusterNodePlugin` | Regular node hosting partitions (`cluster-node`) |
+| `ClusterNodePlugin` | Regular node simulating units (`cluster-node`) |
 | `WorldAuthorityPlugin` | World Authority (`cluster-wa`) |
 | `ClientDiagnosticsPlugin` | Optional F11 client diagnostics |
 | `Shared` | Cluster runtime, seam holders and Harmony patches shared by the role plugins |
 | `ClusterRegistry`, `GatewayRs` | Gateway, registry and Rust data plane |
 | `ClusterRegistry.AdminContract`, `ClusterRegistry.Cli` | Versioned administration contract and CLI |
-| `Tools/MagnetarWorld` | World partitioning, verification and save conversion |
+| `Tools/MagnetarWorld` | World splitting, unit seeds, verification and save conversion |
 | `Cli`, `Deploy`, `Build` | Manual operation, registration and packaging tools |
 | `Test` | Cluster scenario suite and focused checks |
 | `Models` | TLA+ models of the protocols, checked with TLC ([Models/README.md](Models/README.md)) |
@@ -47,7 +47,8 @@ building, Magnetar registration, CLI controls, release packaging and debugging.
 
 - [Manual deployment and development](Docs/ManualDeployment.md)
 - [Client diagnostics](Docs/Gateway/ClientDiagnostics.md)
-- [Offline compensation and call-ups](Docs/OfflinePartitions.md) — implementation draft and acceptance gaps
+- [Units and ghost grids](Docs/GhostGrids.md): how the cluster runs on units, placement, conversion of an old world
+- [Offline compensation and call-ups](Docs/OfflinePartitions.md): historical, the offline partitions' implementation draft
 - [Managed deployment preparation and executor leases](Docs/Gateway/ManagedDeployment.md)
 - [Multi-region clusters](Docs/MultiRegion.md) — region hosts, VPN, ports, hosts file, Steam, link loss
 - [Release packages and bench archives](Docs/Gateway/DeploymentArchive.md)

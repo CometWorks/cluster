@@ -1,14 +1,14 @@
 # Node control (T-0320)
 
-How an operator sizes and changes the set of partition-hosting nodes. The registry holds the whole model and
+How an operator sizes and changes the set of nodes that simulate units. The registry holds the whole model and
 makes every decision; the CLI (`cli/cluster nodes ...`, ClusterCLI.md), the admin API
 (`/admin/v1/node-control*`, AdminAPI.md) and the Quasar UI are front ends to it, and a launcher on each host
-carries the decisions out. The drain itself (how a stopping node hands its partitions over) is described in
+carries the decisions out. The drain itself (how a stopping node hands its units over) is described in
 NodeScaling.md.
 
 ## Counts per host
 
-- For every host the operator sets two numbers: **serving** (nodes that may host partitions) and **spares**
+- For every host the operator sets two numbers: **serving** (nodes that may simulate units) and **spares**
   (warm nodes that host nothing and take over at once). The cluster total is the sum over hosts.
 - The World Authority (`wa-1`) and the Gateway + registry are not counted. `list` shows them under
   "not counted". Each runs on the host the hosts file names, fixed for the run.
@@ -133,7 +133,7 @@ cap. A player whose session ended within `reconnectGraceSeconds` keeps their slo
 cap but have no region: every unused reserve holds against them. A refusal is `ServerFull` to the client, and the
 Gateway logs `All open slots are reserved for players of other regions`.
 
-**Cross-region notice** (§12.2). When a player's partition has been on a node of another region than their
+**Cross-region notice** (§12.2). When a player has been on a node of another region than their
 relay's for `delaySeconds`, the Gateway sends them one server chat line, `awayText` with `{region}` replaced by
 that region's display name; when it has been local again for as long, `backText`. At most one line per player
 and direction per `repeatSeconds`; a line the limit holds back is dropped. The line goes through the node's
@@ -149,14 +149,14 @@ hosts file.
 - **Every start gives every node a fresh id.** Nodes live at the stop go to the history with outcome `restart`
   (actor `start`). Their data dirs stay on disk as save holders (see "Stopped nodes" below); `cluster nodes prune`
   deletes the dirs of history nodes whose registry row is gone and that no catalogued save references.
-- Every listing shows id, host, PID, age, state, partitions and clients:
+- Every listing shows id, host, PID, age, state, units and clients:
 
   ```
   polaris  serving 3/3 (file 2)  spares 1/1 (file 1)  * runtime differs from hosts file
-    #1 node-3  @polaris pid 1505287 age 3m    Serving   0 partitions 0 clients
-    #2 node-2  @polaris pid 1505278 age 3m    Serving   1 partitions 0 clients
-    #3 node-1  @polaris pid 1505268 age 3m    Draining  1 partitions 2 clients  (remove by factory@polaris: "bench step 2", force in 4m58s)
-    #4 node-4  @polaris pid 1509104 age 8s    Spare     0 partitions
+    #1 node-3  @polaris pid 1505287 age 3m    Serving   0 units 0 clients
+    #2 node-2  @polaris pid 1505278 age 3m    Serving  12 units 0 clients
+    #3 node-1  @polaris pid 1505268 age 3m    Draining  4 units 2 clients  (remove by factory@polaris: "bench step 2", force in 4m58s)
+    #4 node-4  @polaris pid 1509104 age 8s    Spare     0 units
     not counted: wa-1 @polaris pid 1503197 age 3m World Authority; gateway @polaris pid 1503161
   ```
 
@@ -170,9 +170,9 @@ hosts file.
 | State | Meaning |
 |---|---|
 | Starting | launched (or planned), not serving yet |
-| Serving | may host partitions; a serving node with 0 partitions is still Serving |
+| Serving | may simulate units; a serving node with 0 units is still Serving |
 | Spare | warm, holds nothing, activated at once when needed |
-| Draining | stop requested: handing its partitions and clients over; the line shows who, why and when it is forced |
+| Draining | stop requested: handing its units and clients over; the line shows who, why and when it is forced |
 | Stopping | forced, or empty and its process ending |
 | Failed | crashed without a stop request, shown until its replacement serves |
 
@@ -188,21 +188,19 @@ keeps the newest 2000 records.
   - *Increase:* a warm spare on that host is activated at once (inside the call), then a new spare is launched
     to refill the spare count. Fresh serving nodes are launched only for what the spares cannot cover.
   - *Decrease:* the **oldest** serving node on the host drains first (most accumulated state freed, at the cost
-    of more handover); not the least loaded. A spare decrease stops the oldest spare.
+    of more unit flips); not the least loaded. A spare decrease stops the oldest spare.
   - A decrease that would overload the remaining nodes is obeyed; the answer carries a warning with the
     projected load per remaining node (`CLUSTER_SCALE_IN_MAX_THREAD_SHARE`, default 0.7 of a game thread).
   - Nothing may leave the cluster with 0 serving targets (409 `last_serving_node`).
 - **`remove SEL`** drains and stops the node; its host's serving (or spare) target drops by one.
 - **`recycle SEL`** drains and stops the node and keeps the count: a spare on the same host is activated in its
-  place and receives its partitions, and a new spare refills; with no spare, a fresh node is launched.
-- **Draining** is a graceful handover with a seamless client switch. If it has not finished within the drain
-  timeout (`--drain-timeout`, default `CLUSTER_DRAIN_TIMEOUT_SECONDS` = 300 s) it is **forced**: the node saves
-  its remaining partitions (Final saves) and takes them offline, then its process stops. The deadline pauses
-  while partitions recover. `--now` forces at once; a `--now` on a node that is already draining escalates it.
-  A forced stop is visible to players on that node: an unpartitioned client is disconnected, a partition routed to
-  a connected player is released and recovers on another node.
-- A node is never killed while it still owns partitions: a forced node that still owns rows stays Stopping, with
-  the reason in the stop's detail, until its own drain has released them.
+  place and receives its units, and a new spare refills; with no spare, a fresh node is launched.
+- **Draining** moves the node's units to its receiver, and the players aboard flip with them (NodeScaling.md). If it
+  has not finished within the drain timeout (`--drain-timeout`, default `CLUSTER_DRAIN_TIMEOUT_SECONDS` = 300 s) it
+  is **forced**: the node writes the final save of every unit it simulates and reports Empty, then its process
+  stops. `--now` forces at once; a `--now` on a node that is already draining escalates it.
+- A node is never killed before it has drained: a forced node stays Stopping, with the reason in the stop's detail,
+  until its drain or its lease ends.
 - **Failures.** A node that dies without a stop request shows Failed; a spare on its host is activated in its
   place and a new spare (new id) refills. Replacement launches on a host that saw deaths in the last 10 minutes
   back off (5 s, 10 s, ... up to 600 s), so a crash loop does not burn through ids.
@@ -216,30 +214,26 @@ keeps the newest 2000 records.
 
 ## Stopped nodes (T-0323)
 
-A stopped node's registry row stays (Empty, or Dead after a crash) while its data dir holds catalogued saves. Its own
-process can no longer serve them, so the rules below apply to both. A Dead node's saves are served like a drained
-node's (T-0348): a save is registered only after its file is written and renamed, the file survives the process, and
-the requester verifies every fetch against the catalogued checksum (a torn file is reported corrupt and the next
-holder is tried; a file that is not on disk is answered `410` by the save-file route and reported the same way). Two limits: a Dead node that node control still lists (`Failed`, until its replacement serves) is
-not treated as stopped yet, and a Dead node's saves count as usable only while a live node on its host can serve
-them. On a host with no live node they wait (recovery uses the newest save some other holder can serve, as before).
+A stopped node's registry row stays (Empty, or Dead after a crash) while its data dir holds catalogued saves: global
+saves, voxel bases and journals. Its own process can no longer serve them, so the rules below apply to both. A Dead
+node's saves are served like a drained node's (T-0348): a save is registered only after its file is written and
+renamed, the file survives the process, and the requester verifies every fetch against the catalogued checksum (a
+torn file is reported corrupt and the next holder is tried; a file that is not on disk is refused by the
+global-save-file route and reported the same way). Two limits: a Dead node that node control still lists (`Failed`, until
+its replacement serves) is not treated as stopped yet, and a Dead node's saves count as usable only while a live node
+on its host can serve them.
+
+Unit saves are not among them: the Registry stores each unit's save, and every host keeps copies of them
+(`unit-copies/`, StateDurability.md).
 
 - **A proxy serves them.** For each such "gone" holder the registry names a live regular node on the same host (a row
-  from before node control, with no host recorded, counts as on the gateway host). Recovery claims carry it
-  (`HolderProxies`), replica directives name it, and a proxied grant binds exactly one catalogued location. The proxy
-  serves that file only if its realpath is a `.mps` under its run root. A recovering node on the same host reads the
-  file straight from disk (checksum-checked). A host with no live node cannot serve its stopped nodes' files.
-- **Saves are moved off.** A gone holder no longer counts toward a save's two copies. The replica queue copies such
-  saves to live nodes at the lowest rank, within `CLUSTER_REPLICA_EVACUATE_BYTES_PER_SECOND` (default 512 KiB/s), itself
-  inside the budget of all save copies (`CLUSTER_REPLICA_BYTES_PER_SECOND`, default 1 MiB/s). If the copies do not
-  keep up with the recycles the registry warns: `replica capacity below invalidation rate` (EnvVars.md).
+  from before node control, with no host recorded, counts as on the gateway host). The proxy serves a file only if its
+  realpath is a `.mps` under its run root. A host with no live node cannot serve its stopped nodes' files.
 - **The row goes once nothing names it.** After each retention pass (once a minute) the registry drops a gone holder's
-  location from a save being deleted (the node can never acknowledge the delete, and the file goes with the data dir)
-  and from a save that live holders already cover. It then removes the row of a gone node that no in-memory save,
-  global save, voxel base or journal, owned partition, open handover or archived save names (event
-  `node.row-released`). The history record stays.
-- **`cluster nodes prune`** keeps the dir of every node that still has a row. Rows named by an archived save (retired
-  partitions' saves are archived and never deleted) therefore stay, and so do their dirs.
+  location from a global save being deleted (the node can never acknowledge the delete, and the file goes with the
+  data dir) and from one that live holders already cover. It then removes the row of a gone node that no global save,
+  voxel base or journal names (event `node.row-released`). The history record stays.
+- **`cluster nodes prune`** keeps the dir of every node that still has a row.
 
 ## Per-host save store (T-0340)
 
@@ -247,10 +241,10 @@ Off by default; `CLUSTER_HOST_STORE=1` in the gateway's environment turns it on 
 entered and which locations are re-keyed). With it a save file belongs to the HOST it lies on, not to the node that
 wrote it, so a node stop invalidates nothing.
 
-- **Holder and path.** The catalogue's holder is `host:<name>` and the location is
-  `<runRoot>/saves/<host>/P-<X16>/g<X8>-s<X8>.mps` (`GLOBAL/...` for global saves): a pure function of host and save
-  id that the registry and the nodes both compute. The registry never takes it from a request. Each host holder has
-  a synthetic node row (`host:<name>`, Regular, Empty), which is what the package before T-0340 reads as a stopped
+- **Holder and path.** The catalogue's holder is `host:<name>` and the location of a global save is
+  `<runRoot>/saves/<host>/GLOBAL/...`: a pure function of host and save id that the registry and the nodes both
+  compute; the registry never takes it from a request. The host's unit save copies go to
+  `<runRoot>/unit-copies/<host>/`. Each host holder has a synthetic node row (`host:<name>`, Regular, Empty), which is what the package before T-0340 reads as a stopped
   holder served by proxy.
 - **Who uses it.** The registry alone decides. A node offers store mode when it registers and the answer
   (`HostStore`) says whether it uses it: only in store mode, and only when it reports the host the plan runs it on.
@@ -262,28 +256,20 @@ wrote it, so a node stop invalidates nothing.
 - **Store states.** Serving: a regular node of the host (by the plan) is Active or Closed with a live lease; a spare
   counts. Held: all of them lapsed inside a network window. Dark: no live node, host still planned. Lost: the host
   left the plan. Only a Serving store is offered as a source. Held and Dark copies still count toward the target, so
-  nothing is re-replicated; a recovery that needs a save in a Held store waits. Lost copies stop counting.
+  nothing is re-replicated. Lost copies stop counting.
 - **Copy target.** `min(2, hosts planned with serving > 0)`: two hosts on a multi-host cluster, one copy on a single
   host. A node is handed a save only if its own host holds no intact copy. A node stop queues nothing.
-- **Serving and grants.** Any live node of the host serves its store. A save grant for a host-held save is bound to
-  (save id, host) and lists the host's servers in the order to try: spares, the Active nodes rotated per grant, then
-  Closed ones. Any registered, non-Dead node the plan runs on that host may consume it, once; a refusal does not burn
-  the token, so the requester tries the next server. The node's save-file route runs on two worker threads and
-  streams the file, so the control listener keeps answering during a read.
+- **Serving.** Any live node of the host serves its store. The node's global-save-file route streams the file from
+  disk (`SaveFileStream`) instead of reading it whole into memory first.
 - **Deletes.** A host's pending deletes are handed to one of its live nodes at a time (a 60 s turn). Global saves
   retention released (SE-1346, StateDurability.md) go the same way, for node holders and host holders alike.
-- **A damaged store copy** found by a recovering node on that host is reported corrupt (the host holder); the fetched
-  copy replaces the file and its registration clears the mark.
-- **Rows of stopped nodes.** In store mode the release pass does not consult the archive: a stopped node's row goes on
-  the first pass after nothing in memory names it (a location it still holds, a voxel base or journal, an owned
-  partition, an open handover). Each released row leaves `node -> host` in the alias map (`HostStoreAliases`, status
-  `hostStore.aliases`). A save that still names a released node - an archived save whose file was not moved into the
-  store - stays served: a live node of that host is its proxy, under a grant bound to the catalogued location, and
-  the replica queue copies it into a store like any save short of copies. An archived save whose file is in the
-  store comes back host-held. With no live node on that host it is not offered. The package before T-0340 has no
-  such rule: after a rollback to it, archived saves naming a row released here have no servable holder.
+- **A damaged store copy** found by a node on that host is reported corrupt (the host holder); the fetched copy
+  replaces the file and its registration clears the mark.
+- **Rows of stopped nodes.** A stopped node's row goes on the first pass after nothing names it (a location it still
+  holds, a voxel base or journal). Each released row leaves `node -> host` in the alias map (`HostStoreAliases`,
+  status `hostStore.aliases`): a save that still names a released node stays served by a live node of that host.
 - **`cluster nodes prune`** in store mode (or after it: `hostStore.aliases` > 0) also keeps every data dir that still
-  holds a `.mps` file under `cluster/saves`, because a released row no longer proves that no archived save names it.
+  holds a `.mps` file under `cluster/saves`.
 - **Status.** `/registry/status` `hostStore`: `enabled`, per host `state` and `saves`, `unmoved` (locations still
   node-held at a legacy path), `legacyNodes`, `aliases`.
 - **Legacy files: the sweep (step 7).** A world from before store mode keeps its saves in node data dirs, node-held
@@ -295,18 +281,17 @@ wrote it, so a node stop invalidates nothing.
   2. it links a `rekey` file into `<runRoot>/saves/<host>/` under the same name with `link(2)` - same file system, no
      byte copied, never over an existing file (an existing one must be the same inode, or byte-equal with the
      catalogued size and checksum) - and fsyncs each store directory once per batch;
-  3. it commits: the registry re-keys exactly that node's location to `host:<host>` - in memory, or the archived row
-     in place without reading the partition back - and writes it durably before it answers (`hostStore.adopted`);
+  3. it commits: the registry re-keys exactly that node's location to `host:<host>` and writes it durably before it
+     answers (`hostStore.adopted`);
   4. it unlinks the source only on `rekeyed`, or on `hostHeld` when the store's file is this very inode (a move an
      earlier sweep committed: class `resume`).
 
   Classes of the other files (decision 2026-10-04): `unnamed` (the save is catalogued, but no location names this
-  copy: superseded or dropped as a gone holder's), `uncatalogued` (no row in memory or in the archive: a save retention
-  removed after the node stopped - its delete directive went to a node that was gone - or one never registered) and
+  copy: superseded or dropped as a gone holder's), `uncatalogued` (no such global save: one retention
+  removed after the node stopped, one never registered, and every partition save, SE-2946) and
   `hostHeldCopy` (the host's store holds the save as another file) are NOT moved: they stay in their dir and go only
-  with it (below). `lateFinal`: a file named by a pending `cluster/unregistered-finals.jsonl` (T-0347: a Final of a
-  local stop that the next start still reports, the one uncatalogued file the registry may still need) is never
-  moved or deleted and keeps its dir. `kept.<reason>`: a live node, another size or checksum, the wrong host, a
+  with it (below). `lateFinal`: a file named by a pending `cluster/unregistered-finals.jsonl` (T-0347: a partition Final
+  that a node before SE-2946 journaled for its next start to report) is never moved or deleted and keeps its dir. `kept.<reason>`: a live node, another size or checksum, the wrong host, a
   corrupt mark, a pending delete, an unreadable file, a conflicting store file or a refused commit leave the file
   where it is and keep the dir; so does a `.mps` outside the save layout.
 
@@ -317,8 +302,7 @@ wrote it, so a node stop invalidates nothing.
   `CLUSTER_STORE_KEEP_HOURS` (24). A dir that still holds unnamed files needs on top: `--delete-unnamed`, no write in
   the dir (or its node log) for `--unnamed-days` / `CLUSTER_STORE_UNNAMED_DAYS` (7), and `--backup-verified PATH`.
   Without the flag such a dir is never deleted.
-- **The backup precondition.** A run that deletes save files (`--apply` with `--delete-unnamed`, or archive
-  retention) refuses before touching anything (exit 3) unless `--backup-verified PATH` names a committed part of a
+- **The backup precondition.** A run that deletes save files (`--apply` with `--delete-unnamed`) refuses before touching anything (exit 3) unless `--backup-verified PATH` names a committed part of a
   `bin/world-backup` backup (cluster-regression) of this run root on this host: `PATH/BACKUP.json` present (written
   by its commit only, after the copy's `.mps` count matched the run root's), not a `.partial` dir and no
   `.part.json`, its `root` this run root, its `host` (multi-host parts) this host, `mps` > 0. Once the plan is known,
@@ -328,23 +312,18 @@ wrote it, so a node stop invalidates nothing.
 - **The report.** Dry run by default: nothing written, linked or deleted. It gives per host `classes` (files and bytes
   per class), `unnamed` (files, bytes, oldest and newest mtime), per dir the same plus `lastWrite`, `underFlag` (the
   dirs a `--delete-unnamed` run would delete, their bytes and their unnamed files), `wouldDelete`, `keptDirs` (why),
-  `counts` (leftovers, retention) and the disk report. `--registry-db` answers from a COPY of `registry.db` (the
+  `counts` (leftovers) and the disk report. `--registry-db` answers from a COPY of `registry.db` (the
   registry's rules, read from the stored rows) for a dry run on a copied run root with no registry running; it
   refuses `--apply`.
-- **Archive retention** (open question 1) is a knob, default off: `--archive-retention-days N`
-  (`CLUSTER_STORE_ARCHIVE_RETENTION_DAYS`) deletes the files of partitions that this host's sweep first saw archived
-  at least N days ago (`saves/<host>/.archive-seen.json`; a partition read back from the archive leaves it), in the
-  store and in stopped dirs. The rows stay; recovery of such a save falls back like any missing copy. CLI only, with
-  the backup precondition.
 - **The host agent** runs a store keeper once the registry is in store mode: the disk report (store bytes and files,
   legacy bytes left per node dir, hard links counted once, free MB) every `CLUSTER_HOSTD_DISK_REPORT_SECONDS` (900)
   into `hostd-status.json` `store.disk` (`hostd status`, `cluster hosts`; `hostd disk` prints it at once), and a
   sweep with `--apply` every `CLUSTER_HOSTD_SWEEP_SECONDS` - 0 by default, so hostd never sweeps on its own until
-  that is set. The keeper's sweep never deletes unnamed files and never runs archive retention.
+  that is set. The keeper's sweep never deletes unnamed files.
 - **Not there yet.** The registry still cannot see a host's free disk (its disk-floor check passes every host; the
   free MB is in the host agent's report only). In the store the sweep deletes only temporary files and partial downloads
-  older than a day; a store file no save names (a legacy file nothing catalogued, moved in) stays. Voxel bases stay with their node (their rows stay pinned); global saves have no
-  retention. A legacy file of a node that is still live is not moved.
+  older than a day; a store file no save names (a legacy file nothing catalogued, moved in) stays. Voxel bases stay
+  with their node (their rows stay pinned). A legacy file of a node that is still live is not moved.
 
 ## The launcher
 

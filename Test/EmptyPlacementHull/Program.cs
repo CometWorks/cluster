@@ -9,7 +9,8 @@ using Shared.Tools;
 // SE-2906: what can be checked of EmptyPlacementHullPatch without Havok. Harmony applies the patch class to the
 // game's MyCubeBlockCollector, which fails when the target is gone or a patch parameter no longer matches, and the
 // instance overload that builds grid bodies stays as it is. The replacement of an empty hull needs Havok: that is
-// the cluster scenario P2-PLACEMENT-HULL (Test/scenarios_placement_hull.py).
+// the cluster scenario P2-PLACEMENT-HULL (Test/scenarios_placement_hull.py) and the shadow-storm case of
+// Test/flip_scenario.py.
 
 string dedicated64 = typeof(EmptyPlacementHullChecks)
     .Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()

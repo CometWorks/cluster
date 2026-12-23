@@ -23,45 +23,41 @@ internal static class RemoteUse
             ) || RemotePullService.WaitingUsers().Any(p => ids.Contains(p.Entity));
     }
 
-    internal static Dictionary<ulong, ulong[]> Capture(
-        IEnumerable<PartitionManager.Partition> partitions
-    )
+    /// <summary>
+    /// SE-2941: the units this node simulates that a client here uses from afar (a pinned terminal or camera, a remote
+    /// control) while its body is elsewhere. A unit is kept here by summoning it again while the use lasts
+    /// (OfflineUnitService). Game thread.
+    /// </summary>
+    internal static HashSet<long> CaptureUnits()
     {
-        var result = new Dictionary<ulong, HashSet<ulong>>();
-        var memberPartition = partitions
-            .SelectMany(p => p.Members.Select(id => (id, p.Id)))
-            .ToDictionary(x => x.id, x => x.Id);
-        if (MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server)
-            return new();
+        var units = new HashSet<long>();
+        if (
+            !UnitService.HasUnits
+            || MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
+        )
+            return units;
+        HashSet<long> owned = UnitService.Owned().Select(x => x.Unit).ToHashSet();
         foreach (var pair in server.m_clientStates)
         {
-            ulong user = pair.Key.Id.Value;
-            MySession.Static.Players.TryGetPlayerBySteamId(user, out MyPlayer player);
-            long body = player?.Character?.GetTopMostParent()?.EntityId ?? 0;
-            void Add(long member)
+            MySession.Static.Players.TryGetPlayerBySteamId(pair.Key.Id.Value, out MyPlayer player);
+            // SE-3034: a body on foot is at home on the unit it stands on. Its top parent is the body itself, so
+            // the respawn screen's preview pin of the station a player had just spawned on read as a remote use.
+            long home =
+                player?.Character is not { } body ? 0
+                : ClusterConfig.GetBool("control.ignoreLateRespawn")
+                    ? CharacterUnits.CarrierOf(body)
+                : UnitService.UnitOf(body.GetTopMostParent()?.EntityId ?? 0);
+            void Add(long grid)
             {
-                if (
-                    !memberPartition.TryGetValue(member, out ulong partition)
-                    || memberPartition.TryGetValue(body, out ulong home) && home == partition
-                )
-                    return;
-                if (!result.TryGetValue(partition, out var users))
-                    result[partition] = users = new();
-                users.Add(user);
+                long unit = UnitService.UnitOf(grid);
+                if (unit != 0 && unit != home && owned.Contains(unit))
+                    units.Add(unit);
             }
             foreach (var pin in pair.Value.PermanentReplicables.Keys)
                 if (pin is MyCubeGridReplicable grid && grid.Instance != null)
                     Add(grid.Instance.EntityId);
             Add(player?.Controller?.ControlledEntity?.Entity?.GetTopMostParent()?.EntityId ?? 0);
         }
-        // Admission already checked this demand; protect the short load-to-replicable gap too.
-        foreach (var waiting in RemotePullService.WaitingUsers())
-            if (memberPartition.TryGetValue(waiting.Entity, out ulong partition))
-            {
-                if (!result.TryGetValue(partition, out var users))
-                    result[partition] = users = new();
-                users.Add(waiting.User);
-            }
-        return result.ToDictionary(x => x.Key, x => x.Value.OrderBy(id => id).ToArray());
+        return units;
     }
 }

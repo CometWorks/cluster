@@ -63,10 +63,11 @@ from urllib.parse import urlencode
 
 from bench import HOST
 from cluster import ClusterError
-from scenarios import _all_partitions, _force_handover
+from scenarios import _all_partitions
 from scenarios_core import _lines, _nodes
-from scenarios_ext import _gate_residuals, _other_regular, _wait_arrival
-from scenarios_offline import _put_config
+from scenarios_ext import _other_regular
+from scenarios_core import _owners, _unpin, _move_unit
+from scenarios_saves import capture_units
 from scenarios_planet import _graceful_shutdown, _sector_objects, _wait_exited, _world_tool, start_standalone
 from scenarios_restart import SERVER_TIMEOUT
 from scenarios_wa_ops import _poll, _require
@@ -209,6 +210,9 @@ def _identity(bench, name: str) -> int:
 
 def spawn(bench, items: list[dict], owner: int, static: bool = False, spacing: float = SPACING) -> dict:
     """Spawn the fixtures on node-1, from ORIGIN, ``spacing`` metres apart."""
+    bench.cluster.handover_config(
+        {"unit.idleSeconds": "3600", "offline.observeSeconds": "5"}
+    )
     answer = _node_post(bench, "node-1", "/block-test-spawn", {
         "owner": owner, "x": ORIGIN[0], "y": ORIGIN[1], "z": ORIGIN[2], "static": static, "spacing": spacing,
         "items": [{"key": item["key"], "typeId": item["typeId"], "subtype": item["subtype"]} for item in items]})
@@ -217,16 +221,21 @@ def spawn(bench, items: list[dict], owner: int, static: bool = False, spacing: f
 
 
 def states(bench, grids: list[int], ob: bool = True) -> dict[str, dict[int, dict]]:
-    """node -> grid -> its state, for every regular node (a grid on two nodes is a duplicate)."""
+    """State on every simulator. Frozen shadows on other nodes are not duplicate simulations."""
     query = ",".join(str(grid) for grid in grids)
     result = {}
     for node in _regular_nodes(bench):
         try:
+            owned = {
+                m["id"]
+                for unit in bench.cluster.node(node, "/lifecycle-test-units")
+                for m in unit["members"]
+            }
             rows = bench.cluster.node(node, f"/block-test-state?grids={query}&ob={'true' if ob else 'false'}",
                                       timeout=120)["grids"]
         except ClusterError:
             rows = []
-        result[node] = {row["grid"]: row for row in rows}
+        result[node] = {row["grid"]: row for row in rows if row["grid"] in owned}
     return result
 
 
@@ -236,18 +245,23 @@ def where(bench, grids: list[int]) -> dict[int, list[str]]:
 
 
 def partitions_of(bench, grids: list[int]) -> dict[int, tuple[str, int]]:
-    """grid -> (node, partition), from one diag entity table; grids with no single owner are left out."""
-    snapshot = bench.diag("entities")
+    """grid -> (node, unit), omitting grids with no single owner."""
     owners = {}
-    for grid in grids:
-        found = bench.entity_owner(snapshot, grid)
-        if len(found) == 1:
-            owners[grid] = found[0]
+    seen = set()
+    for node in _regular_nodes(bench):
+        for unit in bench.cluster.node(node, "/lifecycle-test-units"):
+            for member in unit["members"]:
+                grid = member["id"]
+                if grid in seen:
+                    owners.pop(grid, None)
+                elif grid in grids:
+                    owners[grid] = node, unit["id"]
+                    seen.add(grid)
     return owners
 
 
 def wait_settled(bench, grids: list[int], timeout: float = 240) -> dict[int, list[str]]:
-    """Every grid on exactly one node and in a partition; returns where they are."""
+    """Return where the grids are once each is seen on exactly one node."""
     def settled():
         places = where(bench, grids)
         return places if all(len(nodes) == 1 for nodes in places.values()) else None
@@ -300,10 +314,11 @@ class Fixtures:
         self.results: dict[str, dict[str, str]] = {key: {} for key in self.rows}
         self.extra: list[int] = []   # head grids
         self.partition: dict[str, int] = {}
+        self.units: dict[str, set[int]] = {}
         self.owner = 0
 
     def group(self, key: str) -> list[int]:
-        """The key's grid, its partners and its head: one fixture, one partition."""
+        """The grid, its partners and its head. A radio link does not join physical groups."""
         row = self.rows[key]
         return [row["grid"], *row["partners"], *self.heads_of.get(key, [])]
 
@@ -312,15 +327,25 @@ class Fixtures:
         return {key: [owners.get(grid) for grid in self.group(key)] for key in self.rows}
 
     def assign_partitions(self, timeout: float = 180) -> list[str]:
-        """key -> partition for every fixture that sits whole in one partition of its own; returns the
-        keys that never did (a fixture that shares or splits its partition cannot be moved alone)."""
+        """The laser partner is a separate physical group. Save and restart both units."""
         def assignment(final: bool = False):
-            result, shared = {}, {}
+            result, shared, groups = {}, {}, {}
             for key, places in self.layout().items():
-                if None not in places and len({place[1] for place in places}) == 1:
-                    result[key] = places[0][1]
-                    shared[places[0][1]] = shared.get(places[0][1], 0) + 1
-            result = {key: part for key, part in result.items() if shared[part] == 1}
+                if None in places or len({node for node, _ in places}) != 1:
+                    continue
+                units = {unit for _, unit in places}
+                if len(units) > 1 and key != "LaserAntenna":
+                    continue
+                result[key] = places[0][1]
+                groups[key] = units
+                for unit in units:
+                    shared[unit] = shared.get(unit, 0) + 1
+            self.units = groups
+            result = {
+                key: part
+                for key, part in result.items()
+                if all(shared[u] == 1 for u in groups[key])
+            }
             return result if final or len(result) == len(self.rows) else None
         self.partition = _poll(assignment, timeout, 5) or assignment(final=True)
         return sorted(set(self.rows) - set(self.partition))
@@ -498,23 +523,42 @@ def _light(bench, node: str, grid: int, light: int):
 
 
 def respawn_points(bench, fixtures: Fixtures, leg: str, snapshot: dict, keys: list[str] | None = None) -> None:
-    """A respawn block is offered cluster-wide from the node that holds it now (RespawnRegistryService)."""
+    """Each working room is listed once by its unit, wherever that unit is simulated."""
     keys = [key for key in (keys if keys is not None else fixtures.rows)
             if FAMILY.get(key) == "respawn" and snapshot.get(key, {}).get("block")]
     if not keys:
         return
-
+    rows = {}
     def converged():
         points = bench.cluster.node("wa-1", "/respawn-points").get("points") or []
-        rows = {key: [p for p in points if p.get("RespawnEntityId") == fixtures.rows[key]["block"]] for key in keys}
-        return rows if all(len(rows[key]) == 1 and rows[key][0].get("Origin") == snapshot[key]["node"] for key in keys) else None
-    rows = _poll(converged, 60, 3)
-    points = bench.cluster.node("wa-1", "/respawn-points").get("points") or []
+        owners = _all_partitions(bench)
+        for key in keys:
+            mine = [
+                p
+                for p in points
+                if p.get("RespawnEntityId") == fixtures.rows[key]["block"]
+            ]
+            unit = fixtures.partition.get(key)
+            rows[key] = (
+                len(mine) == 1
+                and mine[0].get("Origin") == f"unit:{unit}"
+                and mine[0].get("Working")
+                and owners.get(unit) == snapshot[key]["node"],
+                mine,
+            )
+        return all(ok for ok, _ in rows.values())
+    _poll(converged, 60, 3)
     for key in keys:
-        mine = [p for p in points if p.get("RespawnEntityId") == fixtures.rows[key]["block"]]
-        ok = rows is not None or (len(mine) == 1 and mine[0].get("Origin") == snapshot[key]["node"])
-        fixtures.note(key, leg, [] if ok else [f"respawn registry rows {[(p.get('Origin'), p.get('Working')) for p in mine]},"
-                                               f" block on {snapshot[key]['node']}"])
+        ok, mine = rows[key]
+        fixtures.note(
+            key,
+            leg,
+            (
+                []
+                if ok
+                else [f"respawn registry rows {mine}, block on {snapshot[key]['node']}"]
+            ),
+        )
 
 
 # -- the table ---------------------------------------------------------------------------------
@@ -558,6 +602,9 @@ def _setup(bench):
     wanted, skipped = in_scope(catalog)
     bench.start_cluster()
     bench.cluster.post("/automatic/pause")
+    bench.cluster.handover_config(
+        {"unit.idleSeconds": "3600", "dormant.enabled": "false"}
+    )
     owner = _identity(bench, "se1-0163-owner")
     answer = spawn(bench, [{"key": key, **row} for key, row in wanted.items()], owner)
     failed = {row["key"]: row["error"] for row in answer["failed"]}
@@ -570,10 +617,13 @@ def _setup(bench):
     links = link_fixtures(bench, fixtures)
     fixtures.heads(fixtures.snapshot(ob=False))
     unplaced = fixtures.assign_partitions()
-    bench.check("every fixture is in a partition of its own", not unplaced,
-                json.dumps({key: fixtures.layout()[key] for key in unplaced})[:600])
+    bench.check(
+        "every fixture has its own units",
+        not unplaced,
+        json.dumps({key: fixtures.layout()[key] for key in unplaced})[:600],
+    )
     for key in unplaced:
-        fixtures.note(key, "spawned", ["the fixture never settled into a partition of its own"])
+        fixtures.note(key, "spawned", ["the fixture never acquired its own units"])
     bench.exercised(blockTypes=len(fixtures.rows), grids=len(fixtures.grids), failedSpawns=len(failed))
     return catalog, skipped, fixtures, failed, links
 
@@ -599,117 +649,16 @@ def _quiet_snapshot(bench, fixtures: Fixtures) -> dict:
     return fixtures.snapshot()
 
 
-def _residuals(bench, node: str, partition: int) -> str:
-    from scenarios_core import _lines
-    lines = _lines(bench, node, rf"handover residual transferId=\S+ partition={partition} ")
-    return " | ".join(line.split(f"partition={partition} ", 1)[1][-160:] for line in lines[-3:])
-
-
-def _move_all(bench, fixtures: Fixtures, leg: str, keys: list[str], target: str) -> list[str]:
-    """Hand each key's partition to ``target``; a refused handover fails that key. Returns the keys moved."""
-    moved = []
-    for key in keys:
-        partition = fixtures.partition[key]
-        origin = _all_partitions(bench).get(partition)
-        if origin == target:
-            moved.append(key)
-            continue
-        try:
-            _force_handover(bench, origin, target, partition)
-            _wait_arrival(bench, partition, target)
-        except ClusterError as error:
-            fixtures.note(key, leg, [f"handover {origin}->{target} refused: {str(error)[:120]} {_residuals(bench, target, partition)}"])
-            try:
-                bench.cluster.post(f"/registry/handover-blocked/clear?partition={partition}")
-            except ClusterError:
-                pass
-            continue
-        residuals = _gate_residuals(bench, target, partition)
-        if residuals:
-            fixtures.note(key, leg, [f"gate residuals={residuals}"])
-        moved.append(key)
-    return moved
-
-
-def p3_blk_01(bench) -> None:
-    """Every functional block type across a handover node-1 -> node-2 and back."""
-    catalog, skipped, fixtures, failed, links = _setup(bench)
-    before = fixtures.snapshot()
-    bench.record("state-initial", before)
-    exercise(bench, fixtures, "spawned", before, links)
-    before = _quiet_snapshot(bench, fixtures)
-    keys = sorted(fixtures.partition)
-    for leg, target in (("handover", "node-2"), ("back", "node-1")):
-        keys = _move_all(bench, fixtures, leg, keys, target)
-        bench.exercised(**{f"{leg}Moved": len(keys)})
-        before = _leg(bench, fixtures, leg, before, links, keys)
-    table(bench, catalog, fixtures, skipped, ["spawned", "handover", "back"], failed)
-
-
-def p3_blk_02(bench) -> None:
-    """Every functional block type through an offline round trip, woken on the other node."""
-    catalog, skipped, fixtures, failed, links = _setup(bench)
-    before = fixtures.snapshot()
-    exercise(bench, fixtures, "spawned", before, links)
-    before = _quiet_snapshot(bench, fixtures)
-    keys = _offline_and_wake(bench, fixtures, "offline", sorted(fixtures.partition), "node-1", "node-2")
-    _leg(bench, fixtures, "offline", before, links, keys)
-    table(bench, catalog, fixtures, skipped, ["spawned", "offline"], failed)
-
-
-def _offline_and_wake(bench, fixtures: Fixtures, leg: str, keys: list[str], source: str, target: str) -> list[str]:
-    """Every key's partition offline, then each loaded on the node other than the one it went offline
-    from (``target`` for those still on ``source``). Returns the keys woken.
-
-    The registry admits an offline offer only against fresh partition reports of the automatic loop,
-    so the loop runs while the partitions go offline; it may move one first, hence the last holder is
-    tracked per partition."""
-    partitions = {fixtures.partition[key]: key for key in keys}
-    for node in _regular_nodes(bench):
-        _put_config(bench, node, {"offline.enabled": "false"})
-    _capture_saves(bench, fixtures, leg, keys, source)   # a partition with no save yet is "saving", never offline
-    holders = {partition: source for partition in partitions}
-
-    def all_offline():
-        online = _all_partitions(bench)
-        holders.update({partition: online[partition] for partition in partitions if partition in online})
-        return not (set(partitions) & set(online)) or None
-
-    for node in _regular_nodes(bench):
-        _put_config(bench, node, {"offline.enabled": "true", "offline.minOnlineSeconds": "0", "offline.graceSeconds": "0"})
-    bench.cluster.post("/automatic/resume")
-    try:
-        _poll(all_offline, 300, 5)
-    finally:
-        bench.cluster.post("/automatic/pause")
-        for node in _regular_nodes(bench):
-            bench.record(f"offline-status-{leg}-{node}", bench.cluster.node(node, "/offline"))
-            _put_config(bench, node, {"offline.enabled": "false"})
-    bench.record(f"offline-table-{leg}", bench.cluster.get("/registry/partitions/offline"))
-    online = _all_partitions(bench)
-    woken = []
-    for partition, key in partitions.items():
-        if partition in online:
-            fixtures.note(key, leg, [f"partition never went offline (still on {online[partition]})"])
-            continue
-        # The node is a preference: the registry may place the load elsewhere ("requested:<node>").
-        wake_on = _other_regular(bench, holders[partition])
-        asked = bench.cluster.post(f"/registry/partitions/offline/load?partition={partition}&node={wake_on}&reason=se1-0163")
-        if _poll(lambda: _all_partitions(bench).get(partition), 120, 2):
-            woken.append(key)
-        else:
-            fixtures.note(key, leg, [f"offline load never arrived: {json.dumps(asked)[:100]}"])
-    bench.exercised(**{f"{leg}Woken": {fixtures.partition[key]: _all_partitions(bench).get(fixtures.partition[key])
-                                       for key in woken}})
-    return woken
-
-
 def p3_blk_03(bench) -> None:
     """Every functional block type through a partition save and a kill and restart of its node."""
     catalog, skipped, fixtures, failed, links = _setup(bench)
     exercise(bench, fixtures, "spawned", fixtures.snapshot(), links)
     keys = sorted(fixtures.partition)
+    for unit in fixtures.units.get("LaserAntenna", set()):
+        _move_unit(bench, unit, "node-1")
     before = _save_and_restart(bench, fixtures, "restart", keys, "node-1")
+    for unit in fixtures.units.get("LaserAntenna", set()):
+        _move_unit(bench, unit, "node-1")
     _leg(bench, fixtures, "restart", before, links, keys)
     table(bench, catalog, fixtures, skipped, ["spawned", "restart"], failed)
 
@@ -718,56 +667,65 @@ def _save_and_restart(bench, fixtures: Fixtures, leg: str, keys: list[str], node
     """A save of every key's partition (that state is what the restart must bring back), then SIGKILL and a
     restart of ``node`` on its retained data root."""
     saved = _quiet_snapshot(bench, fixtures)
-    _capture_saves(bench, fixtures, leg, keys, node)
+    groups = {key: fixtures.units.get(key, {fixtures.partition[key]}) for key in keys}
+    partitions = {unit for group in groups.values() for unit in group}
+    capture_units(bench, node, sorted(partitions), timeout=180)
+
     bench.cluster.restart_node(node)
-    bench.cluster.wait_node_log(node, "Game ready", timeout=SERVER_TIMEOUT)
-    partitions = {fixtures.partition[key] for key in keys}
-    back = _poll(lambda: partitions <= set(_all_partitions(bench)) or None, 300, 5)
-    if not back:
-        missing = partitions - set(_all_partitions(bench))
+    bench.cluster.wait_ready(nodes=[node], serving=True, timeout=SERVER_TIMEOUT)
+
+    def missing():
+        live = {n: bench.node_units(n) for n in _regular_nodes(bench)}
+        owners = _all_partitions(bench)
+        return {
+            unit
+            for unit in partitions
+            if live.get(owners.get(unit), {}).get(unit, {}).get("role") != "sim"
+        }
+
+    if not _poll(lambda: not missing(), 300, 5):
+        absent = missing()
         for key in keys:
-            if fixtures.partition[key] in missing:
-                fixtures.note(key, leg, ["partition not served again after the restart"])
+            if groups[key] & absent:
+                fixtures.note(key, leg, ["unit not served again after the restart"])
     return saved
 
 
-def _capture_saves(bench, fixtures: Fixtures, leg: str, keys: list[str], node: str) -> None:
-    """A fresh catalogued save of every key's partition on ``node``."""
-    sequences = {key: _save_sequence(bench, node, fixtures.partition[key]) for key in keys}
-    for key in keys:
-        bench.cluster.node(node, f"/save-capture?partition={fixtures.partition[key]}", "POST")
-    _poll(lambda: all(_save_sequence(bench, node, fixtures.partition[key]) > sequences[key] for key in keys) or None, 180, 3)
-    for key in keys:
-        if _save_sequence(bench, node, fixtures.partition[key]) <= sequences[key]:
-            fixtures.note(key, leg, ["no save catalogued before the leg"])
-
-
-def _save_sequence(bench, node: str, partition: int) -> int:
-    rows = bench.cluster.node(node, "/save-status").get("partitions") or []
-    row = next((r for r in rows if r.get("partition") == partition), {})
-    return 0 if row.get("pending") else int(row.get("sequence") or 0)
-
-
 def _journey(bench, fixtures: Fixtures, key: str, after_leg) -> None:
-    """One fixture through a handover, an offline round trip (woken on the other node) and a save plus
-    restart of its node; ``after_leg(leg, node)`` checks it wherever it is after each leg."""
-    partition = fixtures.partition[key]
+    """Move the unit, park and wake it, then restart its owner. Check the fixture after each leg."""
+    unit = fixtures.partition[key]
 
     def holder() -> str:
-        return _all_partitions(bench).get(partition)
+        return _all_partitions(bench)[unit]
 
-    after_leg("spawned", holder())
+    def check_leg(leg):
+        node = holder()
+        # The ships parked alongside a terminal are independent units.
+        for companion in {
+            place[1] for place in partitions_of(bench, fixtures.grids).values()
+        } - {unit}:
+            _move_unit(bench, companion, node)
+        if leg != "spawned":
+            _settle(bench, fixtures)
+        after_leg(leg, holder())
+
     source = holder()
-    if _move_all(bench, fixtures, "handover", [key], _other_regular(bench, source)):
-        _settle(bench, fixtures)
-        after_leg("handover", holder())
-    source = holder()
-    if _offline_and_wake(bench, fixtures, "offline", [key], source, _other_regular(bench, source)):
-        _settle(bench, fixtures)
-        after_leg("offline", holder())
-    _save_and_restart(bench, fixtures, "restart", [key], holder())
-    _settle(bench, fixtures)
-    after_leg("restart", holder())
+    check_leg("spawned")
+    _move_unit(bench, unit, _other_regular(bench, source))
+    check_leg("handover")
+    _unpin(bench, unit)
+    bench.cluster.post(f"/registry/units/unload?unit={unit}")
+
+    def parked():
+        return any(row["Unit"] == unit and row["Offline"] for row in _owners(bench))
+
+    _require(bench, "the fixture went offline", _poll(parked, 150))
+    bench.cluster.post(f"/registry/units/load?unit={unit}&node={source}")
+    _move_unit(bench, unit, source)
+    check_leg("offline")
+    _save_and_restart(bench, fixtures, "restart", [key], source)
+    _move_unit(bench, unit, source)
+    check_leg("restart")
     for leg, outcome in fixtures.results[key].items():
         if outcome.startswith("fail"):
             bench.check(f"{leg}: the fixture went through the leg", False, outcome[6:400])
@@ -811,20 +769,30 @@ def _kill_authority(bench, old: str, new: str) -> None:
 
 
 def _storage_fixtures(bench, ships: list[str], owner: int) -> Fixtures:
-    """The Services terminal and a cargo container grid per name in ``ships``, all in the terminal's partition."""
+    """The Services terminal and a cargo container grid per name in ``ships``, all on the terminal's node."""
     catalog = block_catalog()
     items = {TERMINAL: catalog[TERMINAL], **{ship: catalog["CargoContainer"] for ship in ships}}
     answer = spawn(bench, [{"key": key, **row} for key, row in items.items()], owner, spacing=60)
     _require(bench, "the terminal and the ships spawned", not answer["failed"], json.dumps(answer["failed"]))
     fixtures = Fixtures(bench, answer["built"])
     wait_settled(bench, fixtures.grids)
-    group = _poll(lambda: (lambda owners: owners if len(owners) == len(fixtures.grids)
-                           and len(set(owners.values())) == 1 else None)(partitions_of(bench, fixtures.grids)), 180, 5) \
-        or partitions_of(bench, fixtures.grids)
-    _require(bench, "the terminal and its ships share one partition",
-             len({place for place in group.values()}) == 1 and len(group) == len(fixtures.grids), json.dumps(
-                 {str(grid): place for grid, place in group.items()}))
-    fixtures.partition = {TERMINAL: next(iter(group.values()))[1]}
+
+    def colocated():
+        owners = partitions_of(bench, fixtures.grids)
+        if (
+            len(owners) == len(fixtures.grids)
+            and len({node for node, _ in owners.values()}) == 1
+        ):
+            return owners
+
+    group = _poll(colocated, 180, 5)
+    _require(
+        bench,
+        "one node simulates the terminal and its ships",
+        bool(group),
+        json.dumps(group or partitions_of(bench, fixtures.grids)),
+    )
+    fixtures.partition = {TERMINAL: group[fixtures.rows[TERMINAL]["grid"]][1]}
     return fixtures
 
 
@@ -1082,6 +1050,8 @@ def p3_blk_11(bench) -> None:
     queued = bench.cluster.node(node, f"/block-test-order-grid?terminal={terminal}&id={ids['ship-2']}&owner={owner}"
                                       f"&maxMinutes=30", "POST")
     _require(bench, "a retrieval order for ship-2 is queued", queued.get("queued") == 1, json.dumps(queued))
+    # The node answers "queued" before the World Authority holds the order; a shutdown in between loses it.
+    bench.cluster.wait_node_log("wa-1", rf"ship storage Order id={ids['ship-2']}", 60)
 
     config = bench.cluster.config
     _graceful_shutdown(bench, "export")
@@ -1158,7 +1128,6 @@ def _block_zone_checks(bench, fixtures: Fixtures, block: int, settings: dict | N
         found = _poll(lambda: (lambda z: z if len(z[holder]) == 1 else None)(zones()), 30, 2) or zones()
         bench.record(f"zones-{leg}", found)
         here = found[holder]
-        elsewhere = {name: rows for name, rows in found.items() if name != holder and rows}
         if bench.check(f"{leg}: exactly one safe zone of the block on its node {holder}", len(here) == 1, json.dumps(found)):
             zone = {key: here[0][key] for key in ("entityId", "enabled", "radius", "allowed", "access")}
             if "zone" not in reference:
@@ -1167,7 +1136,44 @@ def _block_zone_checks(bench, fixtures: Fixtures, block: int, settings: dict | N
                             json.dumps(zone))
             bench.check(f"{leg}: the zone kept its entity id and settings", zone == reference["zone"],
                         f"{zone} != {reference['zone']}")
-        bench.check(f"{leg}: no safe zone of the block left on another node", not elsewhere, json.dumps(elsewhere))
+        if here and settings:
+            other = _other_regular(bench, holder)
+            center = ",".join(str(x) for x in here[0]["position"])
+            bench.cluster.handover_config({"ghost.testViewerAt": center})
+            try:
+
+                def protected():
+                    rows = zones()[other]
+                    if len(rows) == 1 and rows[0]["enabled"]:
+                        return rows[0]
+                    return None
+
+                replica = _poll(protected, 15, 0.25)
+                bench.record(f"replica-{leg}", replica or {})
+                bench.check(
+                    f"{leg}: the remote viewer gets a separate zone with the same protection",
+                    bool(replica)
+                    and replica["entityId"] != here[0]["entityId"]
+                    and not replica["shooting"]
+                    and replica["drilling"]
+                    and all(
+                        replica[k] == here[0][k]
+                        for k in ("enabled", "allowed", "access", "radius", "position")
+                    ),
+                    json.dumps(replica),
+                )
+            finally:
+                bench.cluster.handover_config({"ghost.testViewerAt": None})
+        bench.check(
+            f"{leg}: no stale owner zone on another node",
+            all(
+                row["entityId"] != reference["zone"]["entityId"]
+                for n, rows in found.items()
+                if n != holder
+                for row in rows
+            ),
+            json.dumps(found),
+        )
         state = fixtures.snapshot()["SafeZoneBlock"]
         facts = (state.get("block") or {}).get("facts") or {}
         bench.check(f"{leg}: the block points at a zone that exists on its node",
@@ -1223,11 +1229,54 @@ def p3_blk_05(bench) -> None:
                        for name in _regular_nodes(bench) for line in _lines(bench, name, DRIFT_LINE)})
 
     bench.check("no settings drift was logged through the journey", not drift(), "; ".join(drift())[:600])
-    bench.cluster.node(holder, f"/block-test-safezone-tamper?block={block}", "POST")
-    logged = _poll(lambda: drift() or None, 30, 2) or []
-    bench.record("drift-lines", logged)
-    bench.check("a settings change no player made is logged as drift, once, naming the field",
-                len(logged) == 1 and f"block={block}" in logged[0] and "actions:" in logged[0], "; ".join(logged)[:600])
+    other = _other_regular(bench, holder)
+
+    def copies(node):
+        return [
+            row
+            for row in bench.cluster.node(node, "/block-test-safezones")["zones"]
+            if row["block"] == block
+        ]
+
+    # The deliberate overlap blocks vanilla activation as well as settings reapplication.
+    active = bench.cluster.node(
+        holder, f"/block-test-safezone-enable?block={block}", "POST"
+    )
+    _require(
+        bench,
+        "the owner enabled the recreated zone after the overlap cleared",
+        active["enabled"],
+        json.dumps(active),
+    )
+    center = ",".join(str(x) for x in copies(holder)[0]["position"])
+    bench.cluster.handover_config({"ghost.testViewerAt": center})
+    try:
+        _require(
+            bench,
+            "a nearby viewer cannot shoot",
+            _poll(lambda: any(not r["shooting"] for r in copies(other)), 15, 0.25),
+        )
+        bench.cluster.node(holder, f"/block-test-safezone-tamper?block={block}", "POST")
+        bench.check(
+            "the owner allowing shooting reaches the viewer",
+            bool(_poll(lambda: any(r["shooting"] for r in copies(other)), 15, 0.25)),
+        )
+        logged = _poll(lambda: drift() or None, 30, 2) or []
+        bench.record("drift-lines", logged)
+        bench.check(
+            "a settings change no player made is logged as drift, once, naming the field",
+            len(logged) == 1
+            and f"block={block}" in logged[0]
+            and "actions:" in logged[0],
+            "; ".join(logged)[:600],
+        )
+        bench.cluster.node(holder, f"/block-test-safezone-off?block={block}", "POST")
+        bench.check(
+            "switching the block off removes both zones",
+            bool(_poll(lambda: not copies(holder) and not copies(other), 15, 0.25)),
+        )
+    finally:
+        bench.cluster.handover_config({"ghost.testViewerAt": None})
     bench.exercised(results=fixtures.results)
 
 
@@ -1436,8 +1485,15 @@ def p3_blk_08(bench) -> None:
     bench.start_cluster()
     bench.cluster.post("/automatic/pause")
     fixtures = Fixtures(bench, [{"key": "SafeZoneBlock", "grid": BLOCK_ZONE_GRID, "block": BLOCK_ZONE_BLOCK, "partners": []}])
+    bench.cluster.handover_config(
+        {"unit.idleSeconds": "3600", "offline.observeSeconds": "5"}
+    )
+    if any(row["Unit"] == BLOCK_ZONE_GRID and row["Offline"] for row in _owners(bench)):
+        bench.cluster.post(f"/registry/units/load?unit={BLOCK_ZONE_GRID}&node=node-1")
     wait_settled(bench, fixtures.grids)
-    _require(bench, "the safe zone block's grid has a partition", not fixtures.assign_partitions())
+    _require(
+        bench, "the safe zone block's grid has a unit", not fixtures.assign_partitions()
+    )
     bench.record("zones-boot-wa-1", bench.cluster.node("wa-1", "/block-test-safezones"))
     _journey(bench, fixtures, "SafeZoneBlock", _block_zone_checks(bench, fixtures, BLOCK_ZONE_BLOCK))
     bench.exercised(results=fixtures.results)
@@ -1525,14 +1581,6 @@ def p3_blk_04_retry(bench) -> None:
     the outbox (Unstore, the same operation id), and without it (the known positives inside the section) they do not."""
     from scenarios_ext import assert_node_sections
     assert_node_sections(bench, "a lost ship storage answer leaves the node and the WA agreeing", "ship-storage-retry")
-
-
-def p3_blk_04_frozen(bench) -> None:
-    """SE-2466: the StoreRequest.Dispatch prefix lets a store of a grid that is not frozen run and refuses one of a
-    frozen grid, telling the caller; without it (the known positive inside the section) the frozen grid is stored and
-    closed while the handover carries it on."""
-    from scenarios_ext import assert_node_sections
-    assert_node_sections(bench, "a grid frozen for a handover is not stored", "ship-storage-frozen")
 
 
 STRANDED_AFTER = 600   # ShipStorageService.FetchedTakeReport
@@ -1633,17 +1681,19 @@ def p3_blk_09_race(bench) -> None:
     """#1273 (race F31): A's Set answered late, B's Remove, A's retry - the zone stays removed, and a new
     operation id per attempt (the known positive inside the section) brings it back."""
     from scenarios_ext import assert_node_sections
-    assert_node_sections(bench, "a retried change keeps its operation id; the ledger replays it", "admin-safezone-retry")
+    assert_node_sections(
+        bench,
+        "zone reports retain every block and retries keep their operation id",
+        "block-zone-report",
+        "admin-safezone-retry",
+    )
 
 
 SCENARIOS_BLOCKS = {
-    "P3-BLK-01": (p3_blk_01, "every vanilla functional block type across a handover and back", "3"),
-    "P3-BLK-02": (p3_blk_02, "every vanilla functional block type through an offline round trip", "3"),
     "P3-BLK-03": (p3_blk_03, "every vanilla functional block type through a save and node restart", "4"),
     "P3-BLK-04": (p3_blk_04, "Services terminal ship storage across nodes", "3"),
     "P3-BLK-04-RACE": (p3_blk_04_race, "#1269: a lost or orphaned ship take is released", "1"),
     "P3-BLK-04-RETRY": (p3_blk_04_retry, "#1317: a lost ship storage answer leaves the node and the WA agreeing", "1"),
-    "P3-BLK-04-FROZEN": (p3_blk_04_frozen, "SE-2466: a grid frozen for a handover is not stored", "1"),
     "P3-BLK-04-ADMIN": (p3_blk_04_admin, "#1316: an admin releases or consumes a stranded ship take", "1"),
     "P3-BLK-04-DURABLE": (p3_blk_04_durable, "#1270: a ship storage answer waits for the global save; a WA kill neither "
                                              "loses nor duplicates the ship", "3"),

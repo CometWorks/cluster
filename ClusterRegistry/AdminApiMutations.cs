@@ -78,14 +78,6 @@ internal sealed partial class DirectGateway
         }
         if (
             context.Request.HttpMethod == "POST"
-            && path.Equals(prefix + "/offline/cache/clear", StringComparison.OrdinalIgnoreCase)
-        )
-        {
-            AdminOfflineCacheClear(context, actor);
-            return;
-        }
-        if (
-            context.Request.HttpMethod == "POST"
             && path.Equals(prefix + "/shutdown", StringComparison.OrdinalIgnoreCase)
         )
         {
@@ -255,6 +247,19 @@ internal sealed partial class DirectGateway
                 AdminKickClient(context, actor, kickClient);
                 return;
             }
+        }
+        if (
+            context.Request.HttpMethod == "POST"
+            && path.StartsWith(prefix + "/characters/", StringComparison.OrdinalIgnoreCase)
+            && path.EndsWith("/reset", StringComparison.OrdinalIgnoreCase)
+            && ulong.TryParse(
+                path[(prefix + "/characters/").Length..^"/reset".Length],
+                out ulong resetClient
+            )
+        )
+        {
+            AdminResetCharacter(context, actor, resetClient);
+            return;
         }
         if (
             context.Request.HttpMethod == "PUT"
@@ -525,22 +530,6 @@ internal sealed partial class DirectGateway
             );
             return;
         }
-        // T-0400: a knob the registry acts on itself is refused before the operation is recorded.
-        if (
-            request.TryGetValue(GatewayRegistry.ArchiveFileDaysKey, out string? archiveFileDays)
-            && archiveFileDays != null
-        )
-        {
-            try
-            {
-                GatewayRegistry.NormalizeArchiveFileDays(archiveFileDays);
-            }
-            catch (ArgumentException error)
-            {
-                WriteAdminError(context, 400, "invalid_arguments", error.Message);
-                return;
-            }
-        }
         AdminOperationRecord? record = BeginMutation(
             context,
             actor,
@@ -621,7 +610,6 @@ internal sealed partial class DirectGateway
                 {
                     NodeRegistration closed = await CloseNode(
                         TimeSpan.FromSeconds(request.ForceAfterSeconds ?? 900),
-                        forceOnly: false,
                         plan.ObservedNode
                     );
                     _registry.CompleteAdminOperation(
@@ -958,32 +946,38 @@ internal sealed partial class DirectGateway
     }
 
     /// <summary>One stable operator view of every connected session, with the authoritative
-    /// registry placement (node/partition) when known. Registry values win over transport guesses.
-    /// SE-1241: the node is the partition's current owner, not the session's cached route, which
-    /// only joins and respawns set and handovers leave behind.</summary>
-    private Admin.ClientSummary[] AdminClients() =>
-        _clients
+    /// registry placement (node, character unit) when known. Registry values win over transport guesses.
+    /// SE-1241: the node is the character unit's current owner, not the session's cached route, which
+    /// only joins and respawns set and flips leave behind.</summary>
+    private Admin.ClientSummary[] AdminClients()
+    {
+        // units=v1: the player's character unit, where the Gateway has character units (SE-2940).
+        var rides = CharacterRides();
+        return _clients
             .Values.OrderBy(x => x.ClientId)
             .Select(session =>
             {
+                (long Character, long Carrier)? ride =
+                    rides != null && rides.TryGetValue(session.ClientId, out var found)
+                        ? found
+                        : null;
                 ClientRoute? route = session.RegistryRoute;
-                (ulong Partition, string? Node)? placement =
-                    _registry == null
-                        ? (route == null ? null : (route.Partition, route.Node))
-                        : _registry.CurrentPlacement(session.ClientId, route?.Partition);
                 return new Admin.ClientSummary(
                     session.ClientId,
                     session.Credential?.Name,
                     session.PlayerReady?.Identity.IdentityId,
                     session.AdmissionState,
                     session.Credential?.IsAdmin,
-                    placement?.Node,
-                    placement?.Partition,
+                    route?.Node,
+                    null, // wire: Partition, gone since SE-2946
                     session.ConnectedAt,
-                    session.LastClientActivity
+                    session.LastClientActivity,
+                    ride?.Character,
+                    ride?.Carrier
                 );
             })
             .ToArray();
+    }
 
     private void AdminKickClient(HttpListenerContext context, AdminActor actor, ulong clientId)
     {
@@ -1032,6 +1026,43 @@ internal sealed partial class DirectGateway
                     ["cooldown"] = request.Reconnect ? "false" : "true",
                 }
             );
+        }
+        WriteOperation(context, record);
+    }
+
+    /// <summary>characterReset=v1: the last resort for a player a stale character unit row locks out
+    /// (<see cref="GatewayRegistry.ResetCharacterRow"/>, the same as <c>POST /registry/character-units/reset</c>).</summary>
+    private void AdminResetCharacter(HttpListenerContext context, AdminActor actor, ulong client)
+    {
+        if (client == 0)
+        {
+            WriteAdminError(context, 400, "invalid_arguments", "A non-zero client is required.");
+            return;
+        }
+        AdminOperationRecord? record = BeginMutation(
+            context,
+            actor,
+            "character-reset",
+            client.ToString(),
+            client.ToString(),
+            out bool replayed
+        );
+        if (record == null)
+            return;
+        if (!replayed)
+        {
+            CharacterUnitRow? dropped = _registry!.ResetCharacterRow(client);
+            var result = new Dictionary<string, string>
+            {
+                ["client"] = client.ToString(),
+                ["dropped"] = dropped == null ? "false" : "true",
+            };
+            if (dropped != null)
+            {
+                result["node"] = dropped.Node;
+                result["nodeEpoch"] = dropped.NodeEpoch.ToString();
+            }
+            _registry.CompleteAdminOperation(record.OperationId, result);
         }
         WriteOperation(context, record);
     }
@@ -1103,11 +1134,6 @@ internal sealed partial class DirectGateway
     private void AdminTrigger(HttpListenerContext context, AdminActor actor, string task)
     {
         task = task.ToLowerInvariant();
-        if (task == "profile")
-        {
-            AdminOfflineProfile(context, actor);
-            return;
-        }
         if (!AdminTriggerTasks.Contains(task))
         {
             WriteAdminError(
@@ -1124,8 +1150,6 @@ internal sealed partial class DirectGateway
             task
             + "|"
             + (context.Request.QueryString["node"] ?? "")
-            + "|"
-            + (context.Request.QueryString["partition"] ?? "")
             + "|"
             + (context.Request.QueryString["unthrottled"] ?? "");
         AdminOperationRecord? record = BeginMutation(

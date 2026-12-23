@@ -86,8 +86,6 @@ internal static partial class AdminSafeZones
         && MyPlayerCollectionPatch.AccessLobbyFor(player.Id.SteamId) == null
         && s_spawnGrid?.EntityId == lobby.Grid
         && !s_spawnGrid.MarkedForClose
-        && !ClusterRuntime.IsFrozen(lobby.Grid)
-        && !ClusterRuntime.IsFrozen(character.EntityId)
         && TryZone(lobby, out var zone)
         && zone.Enabled
         && zone.Contains(character.PositionComp.GetPosition());

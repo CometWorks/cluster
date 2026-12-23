@@ -287,8 +287,6 @@ internal static partial class AdminSafeZones
                 var current = character.PositionComp.GetPosition();
                 if (InsideAccessLobby(boundary, current, arrival))
                     continue;
-                if (ClusterRuntime.IsFrozen(character.GetTopMostParent().EntityId))
-                    continue;
             }
             if (boundary != null && !boundary.Contains(arrival))
                 arrival = boundary.PositionComp.GetPosition();
@@ -501,8 +499,6 @@ internal static partial class AdminSafeZones
                 if (!InsideLastSample.Contains(user))
                     continue;
                 var body = character.GetTopMostParent();
-                if (ClusterRuntime.IsFrozen(body.EntityId))
-                    continue;
                 // A seat attached to a station cannot be pushed. Release only the denied rider.
                 if (
                     body is MyCubeGrid seatedGrid

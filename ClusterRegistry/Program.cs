@@ -86,13 +86,6 @@ if (args.Length == 2 && args[0] == "--game-version")
     return;
 }
 
-// #1304: replay the balance planner on saved /cluster/partitions reports (see DirectGateway.BalanceReplay).
-if (args.Length > 1 && args[0] == "--balance-replay")
-{
-    DirectGateway.BalanceReplay(args[1..]);
-    return;
-}
-
 AppDomain.CurrentDomain.UnhandledException += (_, fatal) =>
     DiagnosticReports.Write(
         "unhandled_exception",
@@ -102,22 +95,6 @@ AppDomain.CurrentDomain.UnhandledException += (_, fatal) =>
 SecretRedactor.ConfigureFromEnvironment();
 Console.SetOut(new TimestampedWriter(SecretRedactor.Wrap(Console.Out)));
 Console.SetError(new TimestampedWriter(SecretRedactor.Wrap(Console.Error)));
-
-// `--bench-collapse [records]` measures the lineage-collapse closure at a scale the self-test cannot
-// reach. The self-test proves the 2026-08-22 rewrite is FAITHFUL (it recomputes the closure the old
-// way and compares every flag) over the ~40 records a test run produces, where an O(n^3) algorithm is
-// invisible. This measures the same two algorithms on the same synthetic lineage so the performance
-// claim rests on a number rather than on the exponent alone.
-int benchCollapse = Array.IndexOf(args, "--bench-collapse");
-if (benchCollapse >= 0)
-{
-    int records =
-        benchCollapse + 1 < args.Length && int.TryParse(args[benchCollapse + 1], out int parsed)
-            ? parsed
-            : 400;
-    SelfTest.BenchmarkCollapse(records);
-    return;
-}
 
 // Isolated crash-durability fixture; Environment.Exit bypasses Registry disposal/flush.
 int abandonedAllocation = Array.IndexOf(args, "--self-test-abandon-allocation");
@@ -136,6 +113,44 @@ if (sigtermFixture >= 0)
     if (sigtermFixture + 2 >= args.Length)
         throw new ArgumentException("SIGTERM fixture directory and lock mode required");
     SelfTest.AwaitSigterm(args[sigtermFixture + 1], args[sigtermFixture + 2] == "locked");
+    return;
+}
+
+// SE-2882: the offline unit converter, on a stopped cluster's registry directory.
+int convertUnits = Array.IndexOf(args, "--convert-units");
+if (convertUnits >= 0)
+{
+    try
+    {
+        Environment.ExitCode = GatewayRegistry.ConvertUnits(args[(convertUnits + 1)..]);
+    }
+    catch (Exception e)
+        when (e
+                is InvalidOperationException
+                    or InvalidDataException
+                    or IOException
+                    or System.Text.Json.JsonException
+        )
+    {
+        Console.Error.WriteLine("error: " + e.Message);
+        Environment.ExitCode = 2;
+    }
+    return;
+}
+
+// SE-2942: unit save copies newer than a restored registry, after the loss of the Registry host.
+int importUnitCopies = Array.IndexOf(args, "--import-unit-copies");
+if (importUnitCopies >= 0)
+{
+    try
+    {
+        Environment.ExitCode = GatewayRegistry.ImportUnitCopies(args[(importUnitCopies + 1)..]);
+    }
+    catch (Exception e) when (e is InvalidOperationException or InvalidDataException)
+    {
+        Console.Error.WriteLine("error: " + e.Message);
+        Environment.ExitCode = 2;
+    }
     return;
 }
 

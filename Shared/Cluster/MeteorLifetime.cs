@@ -13,9 +13,9 @@ namespace ClusterPlugin;
 /// <para>
 /// Vanilla <c>MyMeteorGameLogic</c> stamps <c>m_timeCreated</c> with the node's game clock at Init and closes the
 /// meteor once it is older than min(MAX_TRAJECTORY_LENGTH / SPEED, MAX_TRAJECTORY_LENGTH / |v|) s, ~111 s. A
-/// handover, an offline partition's load and a node start all run Init again, so on a cluster every hop started
+/// handover, a load from a save and a node start all run Init again, so on a cluster every hop started
 /// the meteor's life over, and one that kept moving between nodes or went offline never closed (98 online at
-/// T+90 on octahedron-1191c). Meteors are partition members: they hold partitions online and link them.
+/// T+90 on octahedron-1191c).
 /// </para>
 /// <para>
 /// The meteor's birth (Unix milliseconds, wall clock, the same on every node) travels in its builder as a

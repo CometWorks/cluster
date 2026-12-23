@@ -7,16 +7,15 @@ namespace ClusterPlugin;
 
 /// <summary>
 /// Game-thread hitch recorder (HandoverImprovements.md §3): every frame longer than
-/// <see cref="ThresholdMs"/> is recorded with the handover phase active at the time, so a sim-speed
-/// dip becomes "phase X of transfer Y held the game thread for N ms" instead of "dip near handover".
+/// <see cref="ThresholdMs"/> is recorded with what the frame did (<see cref="Breakdown"/>).
 /// Linked into Sandbox.Game (seam: Game.RunSingleFrame) and into the plugin - stdlib only.
 /// </summary>
 public static class HitchRecorder
 {
     /// <summary>
-    /// PhaseMs is how much of the frame handover phases actually held, which is the number that says
-    /// whether a knob can help: a 3 s frame with phaseMs=2.9 s is the handover, a 3 s frame with
-    /// phaseMs=20 ms is something else that merely happened during one.
+    /// Phase, TransferId, Partition and PhaseMs named the partition handover phase that held the frame. SE-2946: no
+    /// handover runs any more, so they are always "none", null, 0 and 0.
+    /// wire: Registries before SE-2946 read the heartbeat's hitches with these fields.
     /// </summary>
     public sealed record Hitch(
         DateTime Utc,
@@ -34,35 +33,6 @@ public static class HitchRecorder
 
     /// <summary>Set by ClusterConfig (hitch.thresholdMs); 0 disables recording.</summary>
     public static volatile int ThresholdMs = 100;
-
-    /// <summary>The handover phase currently running on the game thread, or null (set by HandoverPhaseTimer).</summary>
-    public static volatile string ActivePhase;
-    public static volatile string ActiveTransferId;
-    public static ulong ActivePartition;
-
-    // Frame-scoped attribution, game thread only. The seam runs AFTER UpdateInternal returns, and a
-    // handover phase runs INSIDE it, so by the time a long frame is measured the phase has closed and
-    // ActivePhase is null again: on w22 that made 100% of hitches "phase=none" while 14 of 16 dip
-    // episodes were in fact the target side of a handover. Worse, ActivePartition was never cleared,
-    // so each hitch carried the previous phase's partition and read like an attribution it was not.
-    // A phase therefore reports itself as it closes, and the frame claims what ran inside it.
-    private static string m_framePhase;
-    private static string m_frameTransferId;
-    private static ulong m_framePartition;
-    private static double m_framePhaseMs;
-    private static double m_frameDominantMs;
-
-    /// <summary>Called by HandoverPhaseTimer as a phase closes, so the frame it ran in can name it.</summary>
-    public static void NotePhase(string phase, string transferId, ulong partition, double heldMs)
-    {
-        m_framePhaseMs += heldMs;
-        if (heldMs < m_frameDominantMs)
-            return;
-        m_frameDominantMs = heldMs;
-        m_framePhase = phase;
-        m_frameTransferId = transferId;
-        m_framePartition = partition;
-    }
 
     /// <summary>
     /// Per-frame engine breakdown, so a hitch line says WHAT the frame did, not only that it was slow.
@@ -182,17 +152,7 @@ public static class HitchRecorder
         int threshold = ThresholdMs;
         if (threshold > 0 && milliseconds >= threshold)
         {
-            // A phase still open wins over one that closed: the frame is being held right now.
-            bool phaseWasOpen = ActivePhase != null;
-            string phase = ActivePhase ?? m_framePhase;
-            Hitch hitch = new Hitch(
-                DateTime.UtcNow,
-                milliseconds,
-                phase ?? "none",
-                phaseWasOpen ? ActiveTransferId : m_frameTransferId,
-                phaseWasOpen ? ActivePartition : m_framePartition,
-                m_framePhaseMs
-            );
+            Hitch hitch = new Hitch(DateTime.UtcNow, milliseconds, "none", null, 0, 0);
             lock (m_lock)
             {
                 m_ring.Enqueue(hitch);
@@ -200,17 +160,10 @@ public static class HitchRecorder
                     m_ring.Dequeue();
                 m_sequence++;
             }
-            Log(hitch, phaseWasOpen);
+            Log(hitch, false);
         }
-        // Cleared on EVERY frame, not only recorded ones, or a quiet frame after a handover would
-        // inherit the previous frame's phase.
-        m_framePhase = null;
-        m_frameTransferId = null;
-        m_framePartition = 0;
-        m_framePhaseMs = 0;
-        m_frameDominantMs = 0;
-        // Cleared on EVERY frame for the same reason the phase fields are: otherwise a quiet frame
-        // inherits the previous frame's work and the breakdown is a running total, not a frame.
+        // Cleared on EVERY frame, not only recorded ones: otherwise a quiet frame inherits the previous
+        // frame's work and the breakdown is a running total, not a frame.
         ClearBuckets();
     }
 
@@ -244,11 +197,8 @@ public static class HitchRecorder
     }
 
     /// <summary>
-    /// One line per hitch over <see cref="LogThresholdMs"/>. `open` is the field that makes
-    /// phaseMs readable: phaseMs is only accumulated as a phase CLOSES, so `phase=X open=true
-    /// phaseMs=0` means the phase was still running and had not yet reported - NOT that the
-    /// handover was innocent. Only `phase=none` exonerates. Two findings turned on that
-    /// distinction and it belongs in the instrument, not in an analyst's head.
+    /// One line per hitch over <see cref="LogThresholdMs"/>. The phase, open, phaseMs, partition and transferId fields
+    /// named a partition handover phase; SE-2946 left them constant, in the format log readers parse.
     /// </summary>
     private static void Log(Hitch hitch, bool phaseWasOpen)
     {

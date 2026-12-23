@@ -2,7 +2,7 @@
 
 ``P2-VOX-SERVE-GATE``: WA + node-1 + node-2, no client. The WA dispatches an asteroid, node-1 writes ``SE2326_PASSES``
 passes over its 32^3 cubes, and node-2 is then replaced by a fresh node on an empty data root, which has to load the
-asteroid and replay the whole journal. ``CLUSTER_VOXEL_CATCHUP_SECONDS`` is lowered to 3 s for the run, so the replay
+asteroid and replay the whole journal. ``CLUSTER_VOXEL_CATCHUP_SECONDS`` is lowered to 1 s for the run, so the replay
 outlasts it the way a long journal outlasts the default 120 s on a live cluster.
 
 Before SE-2326 the wait was a fixed deadline, and a node that had not loaded the asteroid yet saw no storage and called
@@ -23,16 +23,16 @@ from concurrent.futures import ThreadPoolExecutor
 
 from cluster import ClusterError, wait_until
 
-from scenarios_core import _handover_url
+from scenarios_core import _move_unit
 
 WRITER, REPLAY = "node-1", "node-2"
 ORIGIN = 2_000_000
-RADIUS = 100
+RADIUS = 200
 CUBE = 32
 STEP = 40
-PASSES = int(os.environ.get("SE2326_PASSES", "40"))
+PASSES = int(os.environ.get("SE2326_PASSES", "80"))
 WRITERS = 4
-CATCHUP_S = 3
+CATCHUP_S = 1
 BEHIND = 64
 
 
@@ -143,14 +143,13 @@ def _run(bench) -> None:
     )["grid"]
     partition = _try(
         lambda: wait_until(
-            lambda: _try(lambda: _node(bench, WRITER, f"/partition-of?entity={probe}"), {}).get("partition"),
+            lambda: _try(lambda: _node(bench, WRITER, f"/partition-of?entity={probe}"), {}).get("unit"),
             60,
             "the probe's partition",
         )
     )
 
-    # node-2 on an empty data root; the default dormant 4 Hz loop, as on a fresh spare. One entry per frame, so the
-    # replay of a few hundred entries takes about a minute: well past the 3 s wait.
+    # Force a cold replay and cap the apply budget while the fresh node catches up.
     bench.cluster.handover_config({"dormant.enabled": "true", "voxel.applyMs": "1", "voxel.applyCatchUpMs": "1"})
     old_epoch = _row(bench, REPLAY).get("Epoch")
     started = time.time()
@@ -211,16 +210,8 @@ def _run(bench) -> None:
 
     owner = None
     if partition is not None:
-        _try(
-            lambda: bench.cluster.post(
-                _handover_url(bench, partition, clientless=True, source=WRITER, target=REPLAY), timeout=180
-            )
-        )
-        deadline = time.time() + 60
-        while owner != REPLAY and time.time() < deadline:
-            rows = _try(lambda: bench.cluster.get("/registry/partitions"), []) or []
-            owner = next((r.get("Node") for r in rows if isinstance(r, dict) and r.get("Partition") == partition), None)
-            time.sleep(1)
+        moved = _try(lambda: _move_unit(bench, partition, REPLAY, timeout=180), {})
+        owner = moved.get("Node")
     bench.check(
         f"a clientless handover onto {REPLAY} after its catch-up commits",
         owner == REPLAY,

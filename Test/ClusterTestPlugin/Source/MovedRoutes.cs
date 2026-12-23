@@ -331,51 +331,6 @@ internal static class MovedRoutes
                 return;
             }
         );
-        // #1287: a cross-node respawn detaches a dead client's view, and a spawn preview queued for the same client runs
-        // a frame later. Detach the view here, queue the preview, then disconnect the client as the switch would move it.
-        TestRoutes.Add(
-            "POST",
-            "/respawn-test-preview-race",
-            (context, path) =>
-            {
-                ulong userId = ulong.Parse(
-                    context.Request.QueryString["userId"]
-                        ?? throw new ArgumentException("Missing userId query parameter"),
-                    CultureInfo.InvariantCulture
-                );
-                long respawnEntityId = long.Parse(
-                    context.Request.QueryString["respawnEntityId"]
-                        ?? throw new ArgumentException("Missing respawnEntityId query parameter"),
-                    CultureInfo.InvariantCulture
-                );
-                string result = Invoke(() =>
-                {
-                    ClusterRespawnPoint point =
-                        RespawnRegistryService.Points.FirstOrDefault(x =>
-                            x.RespawnEntityId == respawnEntityId
-                        )
-                        ?? throw new InvalidOperationException(
-                            "Respawn point is not in this node's registry"
-                        );
-                    DetachClientView(userId);
-                    RespawnRegistryService.SwitchForPreview(userId, respawnEntityId, point);
-                    MySandboxGame.Static.Invoke(
-                        () => MyMultiplayer.Static?.DisconnectClient(userId),
-                        "ClusterTestPlugin preview race cleanup"
-                    );
-                    return JsonSerializer.Serialize(
-                        new
-                        {
-                            detached = true,
-                            origin = point.Origin,
-                            partition = point.PartitionId,
-                        }
-                    );
-                });
-                Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
-                return;
-            }
-        );
         TestRoutes.Add(
             "GET",
             "/respawn-test-player",
@@ -1961,6 +1916,33 @@ internal static class MovedRoutes
         );
         TestRoutes.Add(
             "POST",
+            "/rc-test-client-request",
+            (context, path) =>
+            {
+                long block = QueryLong(context, "block");
+                ulong client = (ulong)QueryLong(context, "client");
+                bool release = context.Request.QueryString["release"] == "true";
+                string result = Invoke(() =>
+                    JsonSerializer.Serialize(RcTestHarness.ClientRequest(block, client, release))
+                );
+                Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
+            }
+        );
+        TestRoutes.Add(
+            "POST",
+            "/rc-test-radio",
+            (context, path) =>
+            {
+                ulong client = (ulong)QueryLong(context, "client");
+                bool on = context.Request.QueryString["on"] == "true";
+                string result = Invoke(() =>
+                    JsonSerializer.Serialize(RcTestHarness.Radio(client, on))
+                );
+                Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
+            }
+        );
+        TestRoutes.Add(
+            "POST",
             "/rc-test-release",
             (context, path) =>
             {
@@ -3141,30 +3123,6 @@ internal static class MovedRoutes
         );
         TestRoutes.Add(
             "POST",
-            "/conceal-test-wake",
-            (context, path) =>
-            {
-                ulong wakePartition = ulong.Parse(
-                    context.Request.QueryString["partition"]
-                        ?? throw new ArgumentException("Missing partition query parameter"),
-                    System.Globalization.CultureInfo.InvariantCulture
-                );
-                string wakeCause = context.Request.QueryString["cause"] ?? "explicit";
-                string result = Invoke(() =>
-                    JsonSerializer.Serialize(
-                        new
-                        {
-                            partition = wakePartition,
-                            woken = m_persistence.WakePartition(wakePartition, wakeCause),
-                        }
-                    )
-                );
-                Write(context, 200, "application/json", Encoding.UTF8.GetBytes(result));
-                return;
-            }
-        );
-        TestRoutes.Add(
-            "POST",
             "/save-test",
             (context, path) =>
             {
@@ -3177,31 +3135,13 @@ internal static class MovedRoutes
                             ratioValue,
                             System.Globalization.CultureInfo.InvariantCulture
                         );
-                int delay = int.Parse(
-                    context.Request.QueryString["writeDelayMs"] ?? "0",
-                    System.Globalization.CultureInfo.InvariantCulture
-                );
-                double sample = double.Parse(
-                    context.Request.QueryString["sampleSeconds"] ?? "0",
-                    System.Globalization.CultureInfo.InvariantCulture
-                );
-                int drop = int.Parse(
-                    context.Request.QueryString["dropTransferAfterBytes"] ?? "0",
-                    System.Globalization.CultureInfo.InvariantCulture
-                );
-                if (drop < 0)
-                    throw new ArgumentOutOfRangeException(nameof(drop));
-                Interlocked.Exchange(ref m_dropTransferAfterBytes, drop);
-                bool suppressRecovery =
-                    bool.TryParse(
-                        context.Request.QueryString["suppressRecovery"],
-                        out bool suppress
-                    ) && suppress;
+                if (ratio is < 0 or > 2)
+                    throw new ArgumentOutOfRangeException(nameof(ratio));
+                // SE-2946: the save scheduler this also slowed down was the partitions'. The wreckage cleaner reads
+                // the ratio.
                 Invoke(() =>
                 {
-                    m_persistence.ConfigureSaveTest(ratio, delay, sample);
-                    if (suppressRecovery)
-                        TestSeams.SuppressRecovery(m_persistence);
+                    WreckageCleaner.SimulationRatioOverride = ratio;
                     return 0;
                 });
                 WriteText(context, 200, "configured\n");
@@ -3248,7 +3188,6 @@ internal static class MovedRoutes
                         entity.Physics.LinearVelocity = VRageMath.Vector3.Zero;
                         entity.Physics.AngularVelocity = VRageMath.Vector3.Zero;
                     }
-                    m_partitions.Evaluate();
                     return 0;
                 });
                 WriteText(context, 200, "positioned\n");
@@ -3465,6 +3404,39 @@ internal static class MovedRoutes
                     )
                 );
                 return;
+            }
+        );
+        // SE-2940: POST ?on=true makes character-arrive fail until ?on=false.
+        TestRoutes.Add(
+            "POST",
+            "/debug/hold-arrive",
+            (context, path) =>
+            {
+                bool on = context.Request.QueryString["on"] == "true";
+                ClusterSeams.HoldArrive = on ? () => true : null;
+                Log("hold-arrive " + (on ? "armed" : "cleared"));
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes("{\"on\":" + (on ? "true" : "false") + "}")
+                );
+            }
+        );
+        // SE-3032: POST ?on=true makes an arriving body get new network ids until ?on=false.
+        TestRoutes.Add(
+            "POST",
+            "/debug/refuse-body-ids",
+            (context, path) =>
+            {
+                bool on = context.Request.QueryString["on"] == "true";
+                ClusterSeams.RefuseBodyIds = on ? () => true : null;
+                Write(
+                    context,
+                    200,
+                    "application/json",
+                    Encoding.UTF8.GetBytes("{\"on\":" + (on ? "true" : "false") + "}")
+                );
             }
         );
         // SE-1167: keep a failing import's entities in the world for N seconds before the discard, so a test sees

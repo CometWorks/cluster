@@ -13,6 +13,7 @@ internal static class CleanupGroup
     private sealed class LooseHead
     {
         public readonly double Since = ClusterRuntime.LocalMilliseconds;
+        public double? FirstRemoval;
     }
 
     // Loaded loose parts have no detach event. Start their grace on first observation.
@@ -22,9 +23,17 @@ internal static class CleanupGroup
     internal static void Detached(MyAttachableTopBlockBase top) =>
         Loose.AddOrUpdate(top, new LooseHead());
 
-    private static bool Settling(MyAttachableTopBlockBase top) =>
-        ClusterRuntime.LocalMilliseconds - Loose.GetOrCreateValue(top).Since
-        < ClusterConfig.GetInt("cleanup.looseHeadGraceSeconds") * 1000d;
+    private static bool Settling(MyAttachableTopBlockBase top, bool removingAssembly = false)
+    {
+        var head = Loose.GetOrCreateValue(top);
+        double now = ClusterRuntime.LocalMilliseconds;
+        // A player can keep a loose assembly nearby past its detach grace. Give
+        // them one reconnect window when vanilla first tries to remove it.
+        if (removingAssembly)
+            head.FirstRemoval ??= now;
+        return now - (head.FirstRemoval ?? head.Since)
+            < ClusterConfig.GetInt("cleanup.looseHeadGraceSeconds") * 1000d;
+    }
 
     // Vanilla can mark a single grid and close it later. Outside the world bounds
     // RemoveGrid closes the physical group, so check that whole set before allowing it.
@@ -32,22 +41,39 @@ internal static class CleanupGroup
     {
         if (!ClusterRuntime.IsClustered)
             return true;
+        // A ghost is another node's grid shown here (SE-2849): only its source may trash it.
+        if (GhostGrids.IsGhost(grid))
+            return false;
         if (grid is not { InScene: true, Closed: false, MarkedForClose: false })
             return false;
         if (outside ?? !MySession.IsInsideWorld(grid.PositionComp.GetPosition()))
             return MyCubeGridGroups.Static is { } trees
                 && Whole(trees.Physical.GetGroupNodes(grid), outside: true);
-        return Single(grid);
+        // A unit's grids that just started here may not have their mechanical links yet (SE-2961).
+        return !MySessionComponentTrashPatch.InImportGrace(grid.EntityId)
+            && Single(grid, removingAssembly: outside == false && grid.BlocksCount > 1);
     }
 
-    internal static bool Single(MyCubeGrid grid) =>
+    internal static bool Single(MyCubeGrid grid, bool removingAssembly = false) =>
         grid is { Closed: false, MarkedForClose: false, InScene: true }
         && MyCubeGridGroups.Static is { } trees
         && trees.Logical.GetGroup(grid)?.Nodes.Count == 1
         && trees.Physical.GetGroup(grid)?.Nodes.Count == 1
         && trees.Mechanical.GetGroup(grid)?.Nodes.Count == 1
-        && !grid.GetFatBlocks<MyAttachableTopBlockBase>()
-            .Any(top => top.Stator != null || Settling(top));
+        && !HasProtectedHead(grid, removingAssembly);
+
+    private static bool HasProtectedHead(MyCubeGrid grid, bool removingAssembly)
+    {
+        bool settling = false;
+        foreach (var top in grid.GetFatBlocks<MyAttachableTopBlockBase>())
+        {
+            if (top.Stator != null)
+                return true;
+            // Start every loose head's timer on the same pass.
+            settling |= Settling(top, removingAssembly);
+        }
+        return settling;
+    }
 
     // Octahedron stores the mechanical group. It cannot take a docked neighbor with it.
     internal static bool ForHangar(IReadOnlyList<MyCubeGrid> group) =>

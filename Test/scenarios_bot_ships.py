@@ -13,17 +13,15 @@ Two identities stand for sebot traders: identities the player collection maps to
      20 m from it, as other bots pass an abandoned ship in a station hangar all the time); OWNER (bot A's, with bot A
      itself 20 m from it). Dry run first: the backup's run logs "would remove" for A1, A2 and OTHER only, and removes
      nothing. Then on, at most 2 per run: the next backup removes two of them, the one after it the third; each
-     removal is logged with the grid's id, name, owners with their Steam IDs, position, partition and the unused and
+     removal is logged with the grid's id, name, owners with their Steam IDs, position, unit and the unused and
      backup times; their emptied partitions are reaped. PLAYER, SEATED, NEAR, FRESH and OWNER stay; the last use of
      SEATED, NEAR and OWNER keeps moving. HUMAN (bot A's, unused, 1500 m from the camera: no use, but a human player
      within the sync distance) is kept for that reason; once the camera is no longer viewed, the next backup removes
      it. Before SE-1528 every bot near a ship kept it in use, so OTHER stayed: the red arm.
   2. Offline. OFF (bot A's) goes offline right after its first sight, before any backup could hold it unused, so it
      is saved with its stamp. A backup is taken once it is past the idle time: OFF is offline and stays there. Woken
-     (a recovery load), it comes back with the stamp it was saved with (/cluster/bot-ships), and the offline sweep
-     removes it right before its partition would go offline again, "before offline": the partition is reaped and no
-     offline save holds it. Without the stamp in the builder the wake would start its clock over and OFF would go
-     offline again with the ship: the red arm.
+     (a recovery load), it comes back with the stamp it was saved with (/cluster/bot-ships), and the next backup removes it.
+     The unit is reaped and no offline save holds it.
 
 * ``P2-BOT-SHIP-RETURN`` (SE-1419) - node-1, node-2 and WA, cleanup in dry run. A bot ship spawned on node-1 is
   stamped there and handed over to node-2 with its stamp. On node-2 it is sold to a player, so node-2 forgets it,
@@ -32,6 +30,7 @@ Two identities stand for sebot traders: identities the player collection maps to
   its old stamp into the import's builder, the round-trip gate found a mod storage entry the frozen source did not
   have, and the handover aborted: the red arm (octahedron-test partitions 34201 and 35864, 2026-11-13).
 """
+
 from __future__ import annotations
 
 import json
@@ -39,8 +38,8 @@ import re
 import time
 
 from cluster import ClusterError, wait_until
-from scenarios_core import _handover_url, _lines, _partitions
-from scenarios_grid_delete import _gone_for_good, _homes, _members, _offline_members, _require
+from scenarios_core import _move_unit, _lines, _partitions, _offline_grids
+from scenarios_grid_delete import _gone_for_good, _homes, _members, _require
 
 NODE = "node-1"
 STARTED = [NODE, "wa-1"]
@@ -93,17 +92,26 @@ def _logged(bench, verb: str, grid: int) -> list[str]:
 def p2_bot_ship_cleanup(bench) -> None:
     bench.cluster.config.gateway_args += ["--export-root", str(bench.dir / "exports")]
     bench.start_cluster(nodes=STARTED)
-    # Nothing is spawned before node-1 has claimed the saves it loaded: a camera spawned before that was gone a moment later.
-    loaded = wait_until(lambda: (lambda n: n if n and len(_lines(bench, NODE, r"startup partition claimed: ")) >= n else None)(
-        len(_lines(bench, NODE, r"assigned save loaded: "))), 120, "node-1's startup claims")
-    _require(bench, "setup: node-1 claimed every save it loaded at startup", loaded)
+    bench.cluster.wait_ready(nodes=STARTED, serving=True)
     selftest = bench.cluster.node(NODE, "/self-test?section=bot-ship-cleanup")
     bench.check("node self-test bot-ship-cleanup (rule, knobs, the stamp in the builder)", selftest.get("ok") is True,
                 json.dumps(selftest)[:300])
-    bench.record("config-setup", bench.cluster.handover_config({
-        "offline.enabled": "false", "npc.sweepSeconds": "0", "gridDelete.linkSettleSeconds": "3",
-        "cleanup.botShips": "dryrun", "cleanup.botSteamIds": BOTS, "cleanup.botShipIdleMinutes": str(IDLE_SECONDS // 60),
-        "cleanup.botShipUseRadius": "50", "cleanup.botShipsMaxPerRun": "5"}))
+    bench.record(
+        "config-setup",
+        bench.cluster.handover_config(
+            {
+                "offline.enabled": "false",
+                "unit.idleSeconds": "3600",
+                "npc.sweepSeconds": "0",
+                "gridDelete.linkSettleSeconds": "3",
+                "cleanup.botShips": "dryrun",
+                "cleanup.botSteamIds": BOTS,
+                "cleanup.botShipIdleMinutes": str(IDLE_SECONDS // 60),
+                "cleanup.botShipUseRadius": "50",
+                "cleanup.botShipsMaxPerRun": "5",
+            }
+        ),
+    )
     owners = {name: bench.cluster.node(NODE, f"/bot-ship-test-identity?name=Trader-{name}&steamId={steam}", "POST")
               for name, steam in BOT_STEAM.items()}
     owners["player"] = bench.cluster.node(NODE, f"/bot-ship-test-identity?name=player-1316&steamId={PLAYER_STEAM}", "POST")
@@ -176,10 +184,22 @@ def p2_bot_ship_cleanup(bench) -> None:
                 json.dumps({"gone": sorted(gone3), "line": line3}))
     removed = {n: (_logged(bench, "removed", grids[n]) or [None])[0] for n in ("A1", "A2")}
     bench.record("removed", removed)
-    shape = {n: bool(r and f"Trader-{'A' if n == 'A1' else 'B'} ({ids['A' if n == 'A1' else 'B']}, {BOT_STEAM['A' if n == 'A1' else 'B']})" in r
-                     and f"in partition {homes[n]}" in r and "unused since" in r and "after backup" in r) for n, r in removed.items()}
-    bench.check("each removal is logged with its owners and Steam IDs, partition, last use, backup and cause", all(shape.values()),
-                json.dumps(removed))
+    shape = {
+        n: bool(
+            r
+            and f"Trader-{'A' if n == 'A1' else 'B'} ({ids['A' if n == 'A1' else 'B']}, {BOT_STEAM['A' if n == 'A1' else 'B']})"
+            in r
+            and f"in unit {homes[n]}" in r
+            and "unused since" in r
+            and "after backup" in r
+        )
+        for n, r in removed.items()
+    }
+    bench.check(
+        "each removal is logged with its owners and Steam IDs, unit, last use, backup and cause",
+        all(shape.values()),
+        json.dumps(removed),
+    )
     ships = _ships(bench)
     recent = {n: ships.get(grids[n], {}).get("lastUse") for n in ("SEATED", "NEAR", "OWNER")}
     bench.check("SEATED, NEAR and OWNER (its owner bot near) count as in use: their last use is after the third backup",
@@ -206,32 +226,60 @@ def p2_bot_ship_cleanup(bench) -> None:
     for key, (steam, _) in people.items():
         bench.cluster.node(NODE, f"/bot-ship-test-person?key={key}&steamId={steam}", "POST")
 
-    # 2. Offline: the stamp rides the offline save, and the offline sweep removes the ship before it goes offline again.
+    # 2. Offline: the stamp rides the offline save, and the first backup after waking removes the ship.
     off = bench.cluster.node(NODE, f"/trash-test-spawn?x={X - SPACING}&y=0&z=0&blocks=8&npc=true&owner={ids['A']}", "POST")
     grid_off = int(off["grid"])
     stamp = wait_until(lambda: _ships(bench).get(grid_off, {}).get("lastUse"), 30, "OFF tracked")
     home_off = _homes(bench, {"OFF": grid_off})["OFF"]
-    bench.record("config-offline", bench.cluster.handover_config({
-        "offline.enabled": "true", "offline.minOnlineSeconds": "10", "offline.graceSeconds": "0"}))
-    wait_until(lambda: grid_off in _offline_members(bench).get(home_off, []), 120, "OFF offline")
-    bench.record("config-offline-hold", bench.cluster.handover_config({"offline.enabled": "false"}))
+    bench.record(
+        "config-offline",
+        bench.cluster.handover_config(
+            {
+                "unit.idleSeconds": "10",
+                "offline.observeSeconds": "5",
+                "gridDelete.linkSettleSeconds": "2",
+            }
+        ),
+    )
+    wait_until(
+        lambda: grid_off in _offline_grids(bench).get(home_off, []), 120, "OFF offline"
+    )
+    bench.record(
+        "config-offline-hold",
+        bench.cluster.handover_config(
+            {"offline.enabled": "false", "unit.idleSeconds": "3600"}
+        ),
+    )
     time.sleep(max(0, stamp + IDLE_SECONDS + 2 - time.time()))
     fifth = _backup(bench, 5)
     _run_line(bench, fifth)
-    bench.check("OFF stays in its offline partition through the backup", grid_off in _offline_members(bench).get(home_off, []),
-                json.dumps(_offline_members(bench).get(home_off)))
-    bench.record("wake", bench.cluster.post(f"/registry/partitions/offline/load?partition={home_off}&node={NODE}&reason=se1316"))
+    bench.check(
+        "OFF stays in its offline partition through the backup",
+        grid_off in _offline_grids(bench).get(home_off, []),
+        json.dumps(_offline_grids(bench).get(home_off)),
+    )
+    bench.record(
+        "wake", bench.cluster.post(f"/registry/units/load?unit={home_off}&node={NODE}")
+    )
     carried = wait_until(lambda: _ships(bench).get(grid_off, {}).get("lastUse"), 120, "OFF back online and tracked")
     bench.check("OFF comes back with the stamp it was saved with", carried == stamp, json.dumps({"saved": stamp, "loaded": carried}))
-    bench.record("config-offline-again", bench.cluster.handover_config({"offline.enabled": "true"}))
-    try:
-        line = wait_until(lambda: next(iter(_logged(bench, "removed", grid_off)), None), 120, "OFF removed before offline")
-    except ClusterError:
-        line = None
-    bench.check("the offline sweep removes OFF right before its partition goes offline", bool(line) and "before offline" in line, str(line))
-    bench.record("config-offline-off", bench.cluster.handover_config({"offline.enabled": "false"}))
-    _gone_for_good(bench, "before-offline", {"OFF": grid_off}, {home_off})
-    bench.exercised(grids=grids, off=grid_off, backups=[first, second, third, fourth, fifth])
+    time.sleep(3)  # let the woken grid's links settle
+    sixth = _backup(bench, 6)
+    _run_line(bench, sixth)
+    line = wait_until(
+        lambda: next(iter(_logged(bench, "removed", grid_off)), None),
+        30,
+        "OFF removed after the next backup",
+    )
+    bench.check(
+        "the backup after the wake removes OFF using its saved stamp",
+        "after backup" in line,
+        str(line),
+    )
+    _gone_for_good(bench, "after-wake", {"OFF": grid_off}, {home_off})
+    bench.exercised(
+        grids=grids, off=grid_off, backups=[first, second, third, fourth, fifth, sixth]
+    )
 
 def _holder(bench, grid: int, nodes) -> tuple[str, int] | None:
     """(node, partition) of the node partition holding the grid."""
@@ -246,7 +294,7 @@ def _move(bench, grid: int, source: str, target: str, nodes) -> tuple[dict | str
     """A clientless handover of the grid's partition; the answer and whether the grid then sits on the target."""
     _, partition = _holder(bench, grid, nodes)
     try:
-        answer = bench.cluster.post(_handover_url(bench, partition, clientless=True, source=source, target=target), timeout=300)
+        answer = _move_unit(bench, partition, target, timeout=300)
     except ClusterError as error:
         answer = str(error)
     try:
@@ -256,50 +304,6 @@ def _move(bench, grid: int, source: str, target: str, nodes) -> tuple[dict | str
         return answer, False
 
 
-def p2_bot_ship_return(bench) -> None:
-    nodes = ("node-1", "node-2")
-    bench.start_cluster(nodes=[*nodes, "wa-1"])
-    selftest = bench.cluster.node("node-1", "/self-test?section=bot-ship-cleanup")
-    bench.check("node self-test bot-ship-cleanup (an arriving builder replaces the remembered stamp)", selftest.get("ok") is True,
-                json.dumps(selftest)[:300])
-    bench.record("config", bench.cluster.handover_config({
-        "offline.enabled": "false", "npc.sweepSeconds": "0", "gridDelete.linkSettleSeconds": "3",
-        "cleanup.botShips": "dryrun", "cleanup.botSteamIds": BOTS, "cleanup.botShipIdleMinutes": "60"}))
-    owners = {}
-    for name, steam in (("A", BOT_STEAM["A"]), ("player", PLAYER_STEAM)):
-        first = bench.cluster.node("node-1", f"/bot-ship-test-identity?name=Trader-{name}&steamId={steam}", "POST")
-        second = bench.cluster.node("node-2", f"/bot-ship-test-identity?name=Trader-{name}&steamId={steam}&identityId={first['identityId']}", "POST")
-        _require(bench, f"setup: {name} is the same identity with the same Steam ID on both nodes",
-                 first["identityId"] == second["identityId"] and first["steamId"] == second["steamId"] == steam, json.dumps([first, second]))
-        owners[name] = first["identityId"]
-    bench.record("owners", owners)
-    ship = int(bench.cluster.node("node-1", f"/trash-test-spawn?x={X}&y=0&z=0&blocks=8&npc=true&owner={owners['A']}", "POST")["grid"])
-    stamp = wait_until(lambda: (lambda s: s.get(ship, {}).get("lastUse"))(
-        {int(s["id"]): s for s in bench.cluster.node("node-1", "/bot-ships")["ships"]}), 60, "the ship stamped on node-1")
-    bench.record("stamp", {"ship": ship, "lastUse": stamp, "holder": _holder(bench, ship, nodes)})
-
-    answer, there = _move(bench, ship, "node-1", "node-2", nodes)
-    bench.record("handover-out", answer)
-    _require(bench, "setup: the ship moved to node-2", there, str(answer)[:300])
-    carried = wait_until(lambda: (lambda s: s.get(ship, {}).get("lastUse"))(
-        {int(s["id"]): s for s in bench.cluster.node("node-2", "/bot-ships")["ships"]}), 60, "the ship tracked on node-2")
-    bench.check("node-2 took the stamp the ship arrived with", carried == stamp, json.dumps({"node-1": stamp, "node-2": carried}))
-
-    time.sleep(5)  # past the import grace and gridDelete.linkSettleSeconds
-    bench.record("sale", bench.cluster.node("node-2", f"/bot-ship-test-owner?grid={ship}&owner={owners['player']}", "POST"))
-    wait_until(lambda: ship not in {int(s["id"]) for s in bench.cluster.node("node-2", "/bot-ships")["ships"]}, 30,
-               "the ship no bot ship on node-2")
-    time.sleep(12)  # one tracking pass (10 s): node-2 forgets the stamp
-    answer, back = _move(bench, ship, "node-2", "node-1", nodes)
-    bench.record("handover-back", answer)
-    residuals = _lines(bench, "node-1", rf"handover residual .*#{ship}/")
-    bench.record("residuals", residuals)
-    bench.check("the ship goes back to node-1 without a stamp: the handover commits, no residual on its storage",
-                back and not residuals, json.dumps({"back": back, "residuals": residuals[:4], "answer": str(answer)[:300]}))
-    bench.exercised(ship=ship, stamp=stamp)
-
-
 SCENARIOS_BOT_SHIPS = {
     "P2-BOT-SHIP-CLEANUP": (p2_bot_ship_cleanup, "SE-1316: ships bots left go after a backup that holds them unused, dry run first and capped; in-use and player ships stay; offline partitions too; SE-1528: another bot near a ship is no use", "3"),
-    "P2-BOT-SHIP-RETURN": (p2_bot_ship_return, "SE-1419: a bot ship back on a node that remembers its old stamp arrives without one and its handover commits", "3"),
 }

@@ -21,12 +21,8 @@ namespace ClusterPlugin;
 /// </summary>
 internal static partial class ClusterSelfTest
 {
-    private const double Distance = 3000;
-    private const double Margin = 300;
-
     public static readonly (string Name, Action Body)[] Sections = new (string, Action)[]
     {
-        ("membership-determinism", MembershipDeterminism),
         (
             "node-link-hold",
             () => NodeLinkHoldChecks.Run((ok, what) => Assert(ok, "node-link-hold: " + what))
@@ -45,42 +41,16 @@ internal static partial class ClusterSelfTest
         ),
         ("offline-save-sections", OfflineSaveSections),
         ("offline-solar-pivots", OfflineSolarPivots),
-        ("drain-clock-fallback", DrainClockFallback),
         ("presence-transport", PresenceTransport),
         ("entitlements", Entitlements),
-        ("membership-hysteresis", MembershipHysteresis),
-        ("membership-atomicity", MembershipAtomicity),
-        ("membership-conga", MembershipConga),
-        ("membership-pinning", MembershipPinning),
-        ("membership-emptied", MembershipEmptied),
-        ("membership-revert", MembershipRevert),
-        ("membership-held", MembershipHeld),
-        ("membership-registry-hold", MembershipRegistryHold),
         ("save-retry-policy", SaveRetryPolicyBounds),
-        ("empty-recovery-release", EmptyRecoveryRelease),
         ("registry-hold-policy", RegistryHoldPolicyRules),
-        ("registry-apply-async", () => RegistryApplyScenarios.Run()),
         ("voxel-replay-policy", VoxelReplayPolicyRules),
         ("voxel-carry-policy", VoxelCarryPolicyRules),
-        ("membership-unowned", MembershipUnowned),
-        ("membership-discard", MembershipDiscard),
-        ("membership-fast", MembershipFast),
-        ("membership-flapping", MembershipFlappingScenarios),
         ("fast-motion-tracker", FastMotionTrackerRules),
         ("config-normalize", ConfigNormalize),
-        ("fast-tick-detector", FastTickDetectorRules),
-        ("fast-flap-monitor", FastFlapMonitorRules),
-        ("startup-conflict", StartupConflict),
-        ("fenced-id-collision", FencedIdCollision),
-        ("double-captured-pilot", DoubleCapturedPilot),
-        ("nested-pilot-live-elsewhere", NestedPilotLiveElsewhere),
-        ("census-seated-pilots", CensusSeatedPilots),
-        ("census-same-lineage", CensusSameLineage),
-        ("census-stale-copy", CensusStaleCopy),
         ("trash-grace-handover", TrashGraceHandover),
-        ("bridge-power", BridgePower),
         ("trash-remote-players", TrashRemotePlayers),
-        ("character-reap-execution", CharacterReapExecution),
         ("ship-antenna-rule", ShipAntennaRule),
         ("wa-readiness", WorldAuthorityReadiness),
         ("gps-snapshot-parts", GpsSnapshotParts),
@@ -90,6 +60,7 @@ internal static partial class ClusterSelfTest
         ("heap-watch", HeapWatchDecide),
         ("command-in-flight", CommandInFlight),
         ("contract-orphans", ContractOrphans),
+        ("contract-package-time", ContractPackageTime),
         ("string-hash-collision", StringHashCollision),
         ("resync-backlog", ResyncBacklog),
         ("global-scrub", GlobalScrub),
@@ -109,29 +80,24 @@ internal static partial class ClusterSelfTest
         ("identity-joined-name", IdentityJoinedName),
         ("respawn-registry", RespawnRegistryRules),
         ("antenna-fastpath", AntennaFastPath),
-        ("stale-home-copy", StaleHomeCopy),
         ("close-attached-children", CloseAttachedChildren),
         ("network-id-prefetch", NetworkIdPrefetch),
         ("network-id-lockfree", NetworkIdLockFree),
-        ("gateway-pass-coalesce", GatewayPassCoalesce),
         ("inventory-message-ids", InventoryMessageIds),
+        ("carried-body-ids", CarriedBodyIds),
+        ("grid-place-wire", GridPlaceWire),
         ("suspended-client-sends", SuspendedClientSends),
         ("inventory-held", InventoryHeldItems),
-        ("activate-slices", ActivateSlices),
-        ("import-activation-guard", ImportActivationGuardRules),
-        ("activate-pacing", ActivatePacing),
-        ("plain-build", PlainBuildPatches),
-        ("import-add-diag", ImportAddDiagRules),
+        ("physical-groups", PhysicalGroupRules),
         ("residual-shape", ResidualShapeRules),
-        ("prepare-scope", PrepareScopeRules),
         ("admin-safezone-retry", AdminSafeZoneRetry),
         ("lobby-entry", LobbyEntry),
         ("lobby-respawn-departure", LobbyRespawnDeparture),
+        ("block-zone-report", CheckBlockZoneReport),
         ("planet-respawn-local", PlanetRespawnLocal),
         ("teleporter-pad-links", TeleporterPadLinks),
         ("ship-storage-takes", ShipStorageTakes),
         ("ship-storage-retry", ShipStorageRetry),
-        ("ship-storage-frozen", ShipStorageFrozen), // SE-2466
         ("mod-channel-v1", ModChannelV1Rules),
         ("npc-census", NpcCensusRules),
         ("wreck-cleanup", WreckCleanupRules),
@@ -143,7 +109,6 @@ internal static partial class ClusterSelfTest
         ("encounter-cap", EncounterCapRules),
         ("mod-message-to-server", ModMessageToServer),
         ("ledger-replay", LedgerReplay),
-        ("handover-diff-budget", HandoverDiffBudget),
         ("character-without-identity", CharacterWithoutIdentity),
         ("store-payment-settle", StorePaymentSettle),
         ("store-payment-async", StorePaymentAsync), // SE-1525
@@ -152,11 +117,15 @@ internal static partial class ClusterSelfTest
         ("wa-outbox-fence", WaOutboxFence), // SE-2366
         ("storage-fence", StorageFence), // SE-2446
         ("voxel-outbox-fence", VoxelOutboxFence), // SE-2445
+        ("voxel-cuts", VoxelCutsRules), // SE-2849 the wait of a flip
         ("banking-unanswered", BankingUnanswered), // SE-2333
         ("admin-player-markers", AdminPlayerMarkerRules),
         ("admin-menu", AdminMenuRules),
         ("gateway-config-pull", GatewayConfigPullRules), // SE-2036
-        ("crew-commit", CrewCommitRules), // SE-2237
+        ("unit-save-trigger", GhostGrids.QueueUnitSavesSelfTest),
+        ("unit-save-order", GhostGrids.SaveOrderSelfTest),
+        ("ghost-seats", GhostGrids.EmptySeatsRules), // SE-2955
+        ("ghost-character-feed", GhostCharacters.FeedVersionRules), // SE-3032
     };
 
     /// <summary>
@@ -359,71 +328,6 @@ internal static partial class ClusterSelfTest
 #pragma warning restore CS0618
     }
 
-    /// <summary>#1397: the handover-diff budget evicts the oldest dumps first and never the pair just written.</summary>
-    private static void HandoverDiffBudget()
-    {
-        void Check(bool condition, string message)
-        {
-            if (!condition)
-                throw new InvalidOperationException("handover-diff-budget: " + message);
-        }
-        string directory = System
-            .IO.Directory.CreateTempSubdirectory("handover-diff-selftest-")
-            .FullName;
-        try
-        {
-            void Write(string name, int bytes, int minutesAgo)
-            {
-                string path = System.IO.Path.Combine(directory, name);
-                System.IO.File.WriteAllBytes(path, new byte[bytes]);
-                System.IO.File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-minutesAgo));
-            }
-            Write("7-a-source.xml", 400, 30);
-            Write("7-a-target.xml", 400, 30);
-            Write("8-b-source.xml.gz", 100, 20);
-            Write("8-b-target.xml.gz", 100, 20);
-            Write("9-c-source.xml.gz", 900, 0);
-            Write("9-c-target.xml.gz", 900, 0);
-            Check(
-                ClusterControlServer.TrimHandoverDiffs(directory, "9-c", 10_000) == 0,
-                "a directory inside the budget keeps everything"
-            );
-            int deleted = ClusterControlServer.TrimHandoverDiffs(directory, "9-c", 2_000);
-            string[] left = System
-                .IO.Directory.GetFiles(directory)
-                .Select(System.IO.Path.GetFileName)
-                .OrderBy(name => name, StringComparer.Ordinal)
-                .ToArray();
-            Check(
-                deleted == 2
-                    && left.SequenceEqual(
-                        new[]
-                        {
-                            "8-b-source.xml.gz",
-                            "8-b-target.xml.gz",
-                            "9-c-source.xml.gz",
-                            "9-c-target.xml.gz",
-                        }
-                    ),
-                "the oldest pair goes first: " + string.Join(",", left)
-            );
-            ClusterControlServer.TrimHandoverDiffs(directory, "9-c", 0);
-            left = System
-                .IO.Directory.GetFiles(directory)
-                .Select(System.IO.Path.GetFileName)
-                .OrderBy(name => name, StringComparer.Ordinal)
-                .ToArray();
-            Check(
-                left.SequenceEqual(new[] { "9-c-source.xml.gz", "9-c-target.xml.gz" }),
-                "the pair just written survives any budget: " + string.Join(",", left)
-            );
-        }
-        finally
-        {
-            System.IO.Directory.Delete(directory, true);
-        }
-    }
-
     public static object Run(string section)
     {
         if (
@@ -455,12 +359,12 @@ internal static partial class ClusterSelfTest
     }
 
     /// <summary>
-    /// T-0392 import.activatePerFrame: the staged activate's slice plan. Whole physical groups per
-    /// slice (rotor/piston/hinge base-top from either side, connector, landing gear), at most N
-    /// entities unless one group is larger, groups in first-member order, members in input order,
-    /// every entity exactly once. Pure: builders only.
+    /// The physical groups the unit converter keeps together (PhysicalGroups.Of): rotor, piston and hinge
+    /// base and top from either side, connected connectors and a landing gear with what it is locked to, joined
+    /// transitively; groups in first-member order, members in input order, every entity exactly once. Pure: builders
+    /// only.
     /// </summary>
-    private static void ActivateSlices()
+    private static void PhysicalGroupRules()
     {
         MyObjectBuilder_CubeGrid Grid(long id, params MyObjectBuilder_CubeBlock[] blocks) =>
             new MyObjectBuilder_CubeGrid
@@ -468,56 +372,44 @@ internal static partial class ClusterSelfTest
                 EntityId = id,
                 CubeBlocks = new List<MyObjectBuilder_CubeBlock>(blocks),
             };
-        string Shape(List<List<int>> slices) =>
-            string.Join("|", slices.Select(slice => string.Join(",", slice)));
-        string Plan(int perFrame, params MyObjectBuilder_EntityBase[] builders)
+        string Groups(params MyObjectBuilder_EntityBase[] builders)
         {
-            List<List<int>> slices = ImportActivateSlices.Plan(builders, perFrame);
-            List<int> all = slices.SelectMany(x => x).OrderBy(x => x).ToList();
+            List<List<int>> groups = PhysicalGroups.Of(builders);
+            List<int> all = groups.SelectMany(x => x).OrderBy(x => x).ToList();
+            string shape = string.Join("|", groups.Select(group => string.Join(",", group)));
             Assert(
                 all.SequenceEqual(Enumerable.Range(0, builders.Length)),
-                "every entity is in exactly one slice: " + Shape(slices)
+                "every entity is in exactly one group: " + shape
             );
-            return Shape(slices);
+            return shape;
         }
 
-        Assert(Plan(2) == "", "no entities, no slices");
+        Assert(Groups() == "", "no entities, no groups");
+        Assert(Groups(Grid(100), Grid(200), Grid(300)) == "0|1|2", "loose grids are groups of one");
         Assert(
-            Plan(2, Grid(100), Grid(200), Grid(300), Grid(400), Grid(500)) == "0,1|2,3|4",
-            "loose grids fill slices of N in order"
-        );
-        Assert(
-            Plan(10, Grid(100), Grid(200), Grid(300)) == "0,1,2",
-            "N at least the partition: one slice"
-        );
-        Assert(
-            Plan(1, new MyObjectBuilder_Character { EntityId = 100 }, Grid(200)) == "0|1",
+            Groups(new MyObjectBuilder_Character { EntityId = 100 }, Grid(200)) == "0|1",
             "a character is a group of its own"
         );
         // Rotor: base on grid 100 names its head 21 on grid 300; grid 200 between them in the input.
         Assert(
-            Plan(
-                2,
+            Groups(
                 Grid(100, new MyObjectBuilder_MotorStator { EntityId = 10, TopBlockId = 21 }),
                 Grid(200),
                 Grid(300, new MyObjectBuilder_MotorRotor { EntityId = 21 })
             ) == "0,2|1",
-            "a rotor base and its head stay in one slice"
+            "a rotor base and its head are one group"
         );
         // The same link seen only from the head (ParentEntityId), and a piston.
         Assert(
-            Plan(
-                1,
+            Groups(
                 Grid(100, new MyObjectBuilder_PistonBase { EntityId = 10 }),
                 Grid(200),
                 Grid(300, new MyObjectBuilder_PistonTop { EntityId = 21, ParentEntityId = 10 })
             ) == "0,2|1",
-            "a top that names its base joins the base's slice"
+            "a top that names its base joins the base's group"
         );
-        // Connector pair: a group larger than N is one oversized slice, never split.
         Assert(
-            Plan(
-                1,
+            Groups(
                 Grid(100),
                 Grid(
                     200,
@@ -529,12 +421,11 @@ internal static partial class ClusterSelfTest
                     new MyObjectBuilder_ShipConnector { EntityId = 40, ConnectedEntityId = 20 }
                 )
             ) == "0|1,3|2",
-            "connected connectors are one slice even when the group exceeds N"
+            "connected connectors are one group"
         );
         // Landing gear locked to a grid by its entity id; a chain gear -> grid -> rotor -> grid.
         Assert(
-            Plan(
-                3,
+            Groups(
                 Grid(
                     100,
                     new MyObjectBuilder_LandingGear { EntityId = 11, AttachedEntityId = 300 }
@@ -543,13 +434,12 @@ internal static partial class ClusterSelfTest
                 Grid(300, new MyObjectBuilder_MotorStator { EntityId = 31, TopBlockId = 51 }),
                 Grid(400),
                 Grid(500, new MyObjectBuilder_MotorRotor { EntityId = 51 })
-            ) == "0,2,4|1,3",
+            ) == "0,2,4|1|3",
             "a landing gear and a rotor chain form one transitive group"
         );
-        // Links to ids outside the import (a grid already on the node, a voxel) join nothing.
+        // Links to ids outside the input (a grid elsewhere, a voxel) join nothing.
         Assert(
-            Plan(
-                1,
+            Groups(
                 Grid(
                     100,
                     new MyObjectBuilder_LandingGear { EntityId = 11, AttachedEntityId = 999 }
@@ -558,172 +448,6 @@ internal static partial class ClusterSelfTest
                 Grid(300, new MyObjectBuilder_ShipConnector { EntityId = 31 })
             ) == "0|1|2",
             "an unresolved or empty link joins nothing"
-        );
-        // Groups go in first-member order and fill greedily with whole groups.
-        Assert(
-            Plan(
-                3,
-                Grid(
-                    100,
-                    new MyObjectBuilder_ShipConnector { EntityId = 11, ConnectedEntityId = 41 }
-                ),
-                Grid(200),
-                Grid(300),
-                Grid(
-                    400,
-                    new MyObjectBuilder_ShipConnector { EntityId = 41, ConnectedEntityId = 11 }
-                ),
-                Grid(500)
-            ) == "0,1,3|2,4",
-            "whole groups fill a slice; the next group that does not fit opens the next slice"
-        );
-        AssertThrows(
-            () => ImportActivateSlices.Plan(new MyObjectBuilder_EntityBase[0], 0),
-            "perFrame 0 is refused (0 = one-frame activate, never planned)"
-        );
-
-        // import.activateBudgetMs: budget 0, or no estimate yet, is the count-cap plan exactly.
-        string Budgeted(
-            int perFrame,
-            double budgetMs,
-            double msPerEntity,
-            out int over,
-            params MyObjectBuilder_EntityBase[] builders
-        )
-        {
-            List<List<int>> slices = ImportActivateSlices.Plan(
-                builders,
-                perFrame,
-                budgetMs,
-                msPerEntity,
-                out over
-            );
-            List<int> all = slices.SelectMany(x => x).OrderBy(x => x).ToList();
-            Assert(
-                all.SequenceEqual(Enumerable.Range(0, builders.Length)),
-                "budgeted: every entity is in exactly one slice: " + Shape(slices)
-            );
-            return Shape(slices);
-        }
-        MyObjectBuilder_EntityBase[] Loose(int n) =>
-            Enumerable.Range(1, n).Select(i => (MyObjectBuilder_EntityBase)Grid(i * 100)).ToArray();
-        // 0,2 connected; 1; 3,5,7 a gear -> rotor chain; 4; 6; 8.
-        MyObjectBuilder_EntityBase[] Mixed() =>
-            new MyObjectBuilder_EntityBase[]
-            {
-                Grid(
-                    100,
-                    new MyObjectBuilder_ShipConnector { EntityId = 11, ConnectedEntityId = 31 }
-                ),
-                Grid(200),
-                Grid(
-                    300,
-                    new MyObjectBuilder_ShipConnector { EntityId = 31, ConnectedEntityId = 11 }
-                ),
-                Grid(
-                    400,
-                    new MyObjectBuilder_LandingGear { EntityId = 41, AttachedEntityId = 600 }
-                ),
-                Grid(500),
-                Grid(600, new MyObjectBuilder_MotorStator { EntityId = 61, TopBlockId = 81 }),
-                Grid(700),
-                Grid(800, new MyObjectBuilder_MotorRotor { EntityId = 81 }),
-                Grid(900),
-            };
-        foreach (int perFrame in new[] { 1, 2, 3, 4, 20 })
-        {
-            foreach (MyObjectBuilder_EntityBase[] builders in new[] { Loose(7), Mixed() })
-            {
-                string capped = Plan(perFrame, builders);
-                Assert(
-                    Budgeted(perFrame, 0, 50, out int over0, builders) == capped && over0 == 0,
-                    "budget 0 is the count-cap plan (perFrame " + perFrame + ")"
-                );
-                Assert(
-                    Budgeted(perFrame, 100, 0, out int overNone, builders) == capped
-                        && overNone == 0,
-                    "no estimate yet is the count-cap plan (perFrame " + perFrame + ")"
-                );
-                Assert(
-                    Budgeted(perFrame, 1000, 0.5, out int overCheap, builders) == capped
-                        && overCheap == 0,
-                    "a budget the estimate never reaches is the count-cap plan (perFrame "
-                        + perFrame
-                        + ")"
-                );
-            }
-        }
-        Assert(Plan(20, Mixed()) == "0,1,2,3,4,5,6,7,8", "Mixed at the default cap is one slice");
-        Assert(
-            Budgeted(20, 100, 30, out int overLoose, Loose(10)) == "0,1,2|3,4,5|6,7,8|9"
-                && overLoose == 0,
-            "a high per-entity cost makes slices of budget/cost entities"
-        );
-        Assert(
-            Budgeted(2, 100, 10, out int overCap, Loose(5)) == "0,1|2,3|4" && overCap == 0,
-            "the budget never makes a slice larger than the count cap"
-        );
-        // Mixed at 40 ms/entity, 100 ms: groups {0,2} {1} {3,5,7} {4} {6} {8}; {0,2}+{1} = 120 ms > 100.
-        Assert(
-            Budgeted(20, 100, 40, out int overMixed, Mixed()) == "0,2|1|3,5,7|4,6|8"
-                && overMixed == 1,
-            "whole groups only; the 3-entity chain (120 ms > 100) is one over-budget slice of its own"
-        );
-        Assert(
-            Budgeted(20, 100, 500, out int overAll, Loose(3)) == "0|1|2" && overAll == 3,
-            "at least one group per slice, each one flagged over budget"
-        );
-        Assert(
-            ImportActivateSlices.Take(new[] { 2, 1, 3 }, 0, 20, 100, 60, out bool takeOver) == 1
-                && takeOver,
-            "Take: a 2-entity group at 60 ms is over a 100 ms budget, alone"
-        );
-        Assert(
-            ImportActivateSlices.Take(new[] { 2, 1, 3 }, 1, 20, 100, 25, out takeOver) == 2
-                && !takeOver,
-            "Take: 1 + 3 entities at 25 ms fit 100 ms"
-        );
-        Assert(
-            ImportActivateSlices.Take(new[] { 2, 1, 3 }, 3, 20, 100, 25, out takeOver) == 0
-                && !takeOver,
-            "Take: nothing left, nothing taken"
-        );
-        Assert(
-            ImportActivateSlices.Take(new[] { 25 }, 0, 20, 0, 0, out takeOver) == 1 && !takeOver,
-            "Take: a group larger than the cap is a slice of its own, not over budget without a budget"
-        );
-
-        // SE-1908: the budget counts blocks. Live 2026-11-25 (partition 3890 on node 5) a 20-entity slice put a
-        // 17,373-block grid with 19 small ones: per entity the estimate was 3.83 ms (planned 76.5 ms), Add took
-        // 238 ms. At the previous slice's 49.4 ms for 13 entities of 5,090 blocks the unit cost is 49.4 / 6,065.
-        Assert(
-            ImportActivateSlices.Cost(Grid(1)) == ImportActivateSlices.EntityCostInBlocks
-                && ImportActivateSlices.Cost(
-                    Grid(2, new MyObjectBuilder_ShipConnector { EntityId = 21 })
-                )
-                    == ImportActivateSlices.EntityCostInBlocks + 1,
-            "Cost: an entity's share plus one unit per block"
-        );
-        int[] ones = Enumerable.Repeat(1, 20).ToArray();
-        long[] costs = Enumerable.Repeat(75L + 280, 20).ToArray();
-        costs[5] = 75 + 17373;
-        double perUnit = 49.4 / (13 * 75 + 5090);
-        List<int> takes = new List<int>();
-        List<bool> overs = new List<bool>();
-        for (int next = 0; next < ones.Length; )
-        {
-            int t = ImportActivateSlices.Take(ones, next, 20, 50, perUnit, out bool o, costs);
-            takes.Add(t);
-            overs.Add(o);
-            next += t;
-        }
-        Assert(
-            string.Join(",", takes) == "5,1,14" && string.Join(",", overs) == "False,True,False",
-            "Take by cost: the 17,373-block grid is a slice of its own: " + string.Join(",", takes)
-        );
-        Assert(
-            ImportActivateSlices.Take(ones, 0, 20, 50, 5, out _) == 10,
-            "Take without costs still counts entities"
         );
     }
 
@@ -767,7 +491,7 @@ internal static partial class ClusterSelfTest
             "decimal knob refused 0.75"
         );
         Assert(
-            ClusterConfig.Normalize("offline.wakeOverloadRatio", "2") == "2",
+            ClusterConfig.Normalize("fast.exitFraction", "2") == "2",
             "decimal knob refused an integer"
         );
         Assert(
@@ -778,109 +502,35 @@ internal static partial class ClusterSelfTest
             ClusterConfig.Normalize("fast.enterMps", "650.5") == "650.5",
             "fast.enterMps refused a number"
         );
-        // T-0339 (merge hold-off): off by default, an integer number of seconds like every other integer knob.
+        // Read by the gateway only; the nodes must accept the fan-out with the same integer rule.
         Assert(
-            ClusterConfig.DefaultOf("partition.mergeHoldoffSeconds") == "0",
-            "partition.mergeHoldoffSeconds must default to 0 (off)"
+            ClusterConfig.DefaultOf("rotation.lifetimeSeconds") == "7200",
+            "rotation.lifetimeSeconds defaults to 7200"
         );
         Assert(
-            ClusterConfig.Normalize("partition.mergeHoldoffSeconds", " 30 ") == "30",
-            "partition.mergeHoldoffSeconds refused 30"
+            ClusterConfig.Normalize("rotation.lifetimeSeconds", " 0 ") == "0",
+            "rotation.lifetimeSeconds refused 0 (off)"
         );
+        // Booleans take any case and nothing else.
         Assert(
-            ClusterConfig.Normalize("partition.mergeHoldoffSeconds", "0") == "0",
-            "partition.mergeHoldoffSeconds refused 0"
-        );
-        // T-0339 (split hysteresis): off by default, an integer number of seconds.
-        Assert(
-            ClusterConfig.DefaultOf("partition.splitHysteresisSeconds") == "0",
-            "partition.splitHysteresisSeconds must default to 0 (off)"
-        );
-        Assert(
-            ClusterConfig.Normalize("partition.splitHysteresisSeconds", " 60 ") == "60",
-            "partition.splitHysteresisSeconds refused 60"
-        );
-        Assert(
-            ClusterConfig.Normalize("partition.splitHysteresisSeconds", "0") == "0",
-            "partition.splitHysteresisSeconds refused 0"
-        );
-        // #1300: the oversize split, a member count; 0 = off.
-        Assert(
-            ClusterConfig.DefaultOf("partition.oversizeMembers") == "150",
-            "partition.oversizeMembers defaults to 150"
-        );
-        Assert(
-            ClusterConfig.Normalize("partition.oversizeMembers", " 0 ") == "0",
-            "partition.oversizeMembers refused 0 (off)"
-        );
-        Assert(
-            ClusterConfig.DefaultOf("import.activateBudgetMs") == "50",
-            "import.activateBudgetMs defaults to 50 (SE-1908)"
-        );
-        Assert(
-            ClusterConfig.Normalize("import.activateBudgetMs", " 150 ") == "150",
-            "import.activateBudgetMs refused 150"
-        );
-        Assert(
-            ClusterConfig.DefaultOf("import.activateMsPerSecond") == "0",
-            "import.activateMsPerSecond defaults to 0 (off: no frame waits)"
-        );
-        Assert(
-            ClusterConfig.Normalize("import.activateMsPerSecond", " 70 ") == "70",
-            "import.activateMsPerSecond refused 70"
-        );
-        // T-0400: read by the gateway only; the nodes must accept the fan-out with the same integer rule.
-        Assert(
-            ClusterConfig.DefaultOf("retention.archiveFileDays") == "7",
-            "retention.archiveFileDays defaults to 7"
-        );
-        Assert(
-            ClusterConfig.Normalize("retention.archiveFileDays", " 0 ") == "0",
-            "retention.archiveFileDays refused 0 (off)"
-        );
-        // T-0401: log-only diagnostics, booleans.
-        Assert(
-            ClusterConfig.DefaultOf("diag.importAddTimers") == "true",
-            "diag.importAddTimers defaults to true"
-        );
-        Assert(
-            ClusterConfig.DefaultOf("diag.gridAddTraceImports") == "false",
-            "diag.gridAddTraceImports defaults to false (import adds not traced)"
-        );
-        Assert(
-            ClusterConfig.Normalize("diag.gridAddTraceImports", "True") == "true",
-            "diag.gridAddTraceImports refused True"
+            ClusterConfig.Normalize("physics.skipIdleWorlds", "True") == "true",
+            "physics.skipIdleWorlds refused True"
         );
         foreach (
             (string key, string value) in new[]
             {
-                ("import.activateBudgetMs", "-5"),
-                ("import.activateBudgetMs", "1.5"),
-                ("import.activateBudgetMs", "auto"),
-                ("import.activateMsPerSecond", "-70"),
-                ("import.activateMsPerSecond", "70.5"),
-                ("import.activateMsPerSecond", "auto"),
                 ("fast.exitFraction", "-0.1"),
                 ("fast.exitFraction", "NaN"),
                 ("fast.exitFraction", "Infinity"),
                 ("fast.exitFraction", "auto"),
-                ("offline.wakeOverloadRatio", "1,5"),
                 ("hitch.thresholdMs", "1.5"),
                 ("hitch.thresholdMs", "auto"),
-                ("partition.mergeHoldoffSeconds", "-5"),
-                ("partition.mergeHoldoffSeconds", "1.5"),
-                ("partition.mergeHoldoffSeconds", "true"),
-                ("partition.splitHysteresisSeconds", "-1"),
-                ("partition.splitHysteresisSeconds", "2.5"),
-                ("partition.splitHysteresisSeconds", "auto"),
-                ("retention.archiveFileDays", "-1"),
-                ("partition.oversizeMembers", "-1"),
-                ("partition.oversizeMembers", "auto"),
-                ("retention.archiveFileDays", "7.5"),
-                ("retention.archiveFileDays", "off"),
-                ("diag.importAddTimers", "1"),
-                ("diag.importAddTimers", "on"),
-                ("diag.gridAddTraceImports", "yes"),
+                ("rotation.lifetimeSeconds", "-1"),
+                ("rotation.lifetimeSeconds", "7.5"),
+                ("rotation.lifetimeSeconds", "off"),
+                ("physics.skipIdleWorlds", "1"),
+                ("physics.skipIdleWorlds", "on"),
+                ("physics.skipIdleWorlds", "yes"),
             }
         )
         {
@@ -895,45 +545,6 @@ internal static partial class ClusterSelfTest
             }
             Assert(refused, key + "=" + value + " must be refused");
         }
-    }
-
-    private static void CharacterReapExecution()
-    {
-        var permit = new ClusterProtocol.CharacterReapPermit(
-            Guid.NewGuid(),
-            900,
-            7,
-            "source",
-            2,
-            3,
-            4,
-            5
-        );
-        int closes = 0;
-        void Close() => closes++;
-        if (
-            CharacterHomeService.ExecuteAuthorizedReap(permit, "target", 2, 3, 4, true, Close)
-            || CharacterHomeService.ExecuteAuthorizedReap(permit, "source", 3, 3, 4, true, Close)
-            || CharacterHomeService.ExecuteAuthorizedReap(permit, "source", 2, 9, 4, true, Close)
-            || CharacterHomeService.ExecuteAuthorizedReap(permit, "source", 2, 3, 6, true, Close)
-            || CharacterHomeService.ExecuteAuthorizedReap(permit, "source", 2, 3, 4, false, Close)
-            || closes != 0
-        )
-            throw new InvalidOperationException("character reap closed a refused candidate");
-        if (
-            !CharacterHomeService.ExecuteAuthorizedReap(permit, "source", 2, 3, 4, true, Close)
-            || closes != 1
-        )
-            throw new InvalidOperationException(
-                "character reap did not close its authorized offline candidate"
-            );
-        var queue = new ClusterProtocol.CharacterReapQueue();
-        if (!queue.Enqueue(42, permit) || !queue.TryTake(out var work))
-            throw new InvalidOperationException("reap queue");
-        work.FinishExecution();
-        queue.Resolved(work);
-        if (queue.Enqueue(42, permit))
-            throw new InvalidOperationException("resolved reap response replayed");
     }
 
     private static void TrashRemotePlayers()
@@ -963,29 +574,6 @@ internal static partial class ClusterSelfTest
             ),
             "a controlling player was not counted"
         );
-    }
-
-    private static void BridgePower()
-    {
-        var distributor = new MyResourceDistributorComponent("bridge-power");
-        var hydrogen = MyResourceDistributorComponent.HydrogenId;
-        var oxygen = MyResourceDistributorComponent.OxygenId;
-        var electricity = MyResourceDistributorComponent.ElectricityId;
-        Assert(BridgeCleanup.Unpowered(distributor), "no resource types");
-        distributor.InitializeNewType(ref hydrogen);
-        distributor.InitializeNewType(ref oxygen);
-        Assert(BridgeCleanup.Unpowered(distributor), "two gas types without electricity");
-        distributor.InitializeNewType(ref electricity);
-        Assert(BridgeCleanup.Unpowered(distributor), "settled electricity without power");
-        var power = distributor.m_dataPerType[distributor.m_typeIdToIndex[electricity]];
-        power.ResourceState = VRage.MyResourceStateEnum.Ok;
-        Assert(!BridgeCleanup.Unpowered(distributor), "powered alongside two gas types");
-        power.ResourceState = VRage.MyResourceStateEnum.NoPower;
-        distributor.m_changedTypes.Add(electricity, 1);
-        Assert(!BridgeCleanup.Unpowered(distributor), "pending electricity must not favor a move");
-        distributor.m_changedTypes[electricity] = 0;
-        distributor.MarkForUpdate();
-        Assert(!BridgeCleanup.Unpowered(distributor), "pending distributor recalculation");
     }
 
     private static void TrashGraceHandover()
@@ -1075,486 +663,7 @@ internal static partial class ClusterSelfTest
         }
     }
 
-    // -- membership --------------------------------------------------------
-
-    private static PartitionMembership Fresh()
-    {
-        ulong next = 1;
-        return new PartitionMembership(
-            Distance,
-            Margin,
-            count => Enumerable.Range(0, count).Select(_ => next++).ToArray()
-        );
-    }
-
-    private static PartitionMembership.Member At(long id, double x, long group = 0) =>
-        new PartitionMembership.Member(id, x, 0, 0, 0, 0, group);
-
-    private static long[][] Partitions(PartitionMembership membership) =>
-        membership
-            .Layouts.Select(layout => layout.Members.OrderBy(id => id).ToArray())
-            .OrderBy(members => members[0])
-            .ToArray();
-
-    private static void SameSets(long[][] actual, long[][] expected, string what)
-    {
-        string left = string.Join(" | ", actual.Select(set => string.Join(",", set)));
-        string right = string.Join(" | ", expected.Select(set => string.Join(",", set)));
-        Assert(left == right, $"{what}: expected [{right}], got [{left}]");
-    }
-
-    /// P1-MEM-01: flood fill on a recorded layout gives the expected sets, and gives them again from a
-    /// shuffled input order - membership is a function of positions, not of enumeration order.
-    private static void MembershipDeterminism()
-    {
-        // Three clusters on a line: {1,2,3} tight, {4,5} tight, {6} alone. Gaps between clusters are
-        // wider than D + m (3300), gaps inside them are narrower.
-        PartitionMembership.Member[] layout = new[]
-        {
-            At(1, 0),
-            At(2, 1000),
-            At(3, 2000),
-            At(4, 20000),
-            At(5, 21000),
-            At(6, 50000),
-        };
-        long[][] expected = new[] { new long[] { 1, 2, 3 }, new long[] { 4, 5 }, new long[] { 6 } };
-
-        PartitionMembership first = Fresh();
-        first.Evaluate(layout, 0);
-        SameSets(Partitions(first), expected, "flood fill");
-
-        PartitionMembership shuffled = Fresh();
-        shuffled.Evaluate(layout.Reverse(), 0);
-        SameSets(Partitions(shuffled), expected, "flood fill from a reversed input");
-
-        // Idempotent: re-evaluating an unchanged world changes nothing.
-        PartitionMembership.Change[] again = first.Evaluate(layout, 100);
-        Assert(
-            again.Length == 0,
-            $"a second pass over an unchanged world reported {again.Length} changes"
-        );
-        SameSets(Partitions(first), expected, "flood fill after a second pass");
-    }
-
-    /// P1-MEM-02: the split threshold is D + 2m and the merge threshold is D, so a pair oscillating
-    /// inside the band must not flap (Partitioning §3.3). The merge threshold moved from D + m to D on
-    /// 2026-08-24 (Viktor, "don't merge until the partitions actually reach the sync distance"); this
-    /// section still asserted D + m and had been failing on every build since - which also made the
-    /// whole-endpoint GET /cluster/self-test throw before it reached the later sections (T-0101).
-    private static void MembershipHysteresis()
-    {
-        PartitionMembership membership = Fresh();
-        membership.Evaluate(new[] { At(1, 0), At(2, 100) }, 0);
-        Assert(membership.Layouts.Count == 1, "a tight pair should start as one partition");
-
-        // Inside the split threshold (D + 2m = 3600): still one partition, however long we wait.
-        for (int step = 0; step < 5; step++)
-        {
-            PartitionMembership.Change[] changes = membership.Evaluate(
-                new[] { At(1, 0), At(2, 3500) },
-                100 + step * 10
-            );
-            Assert(changes.Length == 0, $"a gap of 3500 m (< D + 2m) split at step {step}");
-        }
-        Assert(membership.Layouts.Count == 1, "a gap of 3500 m must stay one partition");
-
-        // Past D + 2m: exactly one split.
-        PartitionMembership.Change[] split = membership.Evaluate(
-            new[] { At(1, 0), At(2, 3700) },
-            200
-        );
-        Assert(split.Length == 1 && split[0].Split, "a gap of 3700 m (> D + 2m) must split once");
-        Assert(membership.Layouts.Count == 2, "the split must leave two partitions");
-
-        // Back inside the band [D, D + 2m] = [3000, 3600]: no merge, because merging needs a gap under D.
-        foreach (double gap in new[] { 3400.0, 3100.0, 3000.0 })
-            for (int step = 0; step < 5; step++)
-            {
-                PartitionMembership.Change[] changes = membership.Evaluate(
-                    new[] { At(1, 0), At(2, gap) },
-                    300 + step * 10
-                );
-                Assert(changes.Length == 0, $"a gap of {gap} m (>= D) merged at step {step}");
-            }
-        Assert(
-            membership.Layouts.Count == 2,
-            "a gap inside the hysteresis band must stay two partitions"
-        );
-
-        // Under D, and past the maturity delay: exactly one merge.
-        PartitionMembership.Change[] merge = membership.Evaluate(
-            new[] { At(1, 0), At(2, 2900) },
-            400
-        );
-        Assert(merge.Length == 1 && !merge[0].Split, "a gap of 2900 m (< D) must merge once");
-        Assert(membership.Layouts.Count == 1, "the merge must leave one partition");
-    }
-
-    /// T-0319: travellers, shuttles and bridges must not make the topology flap; the touching and docking
-    /// exceptions still merge. The scenarios live in MembershipFlapping so Tools/MembershipEquivalence
-    /// runs the same ones offline ("flap").
-    private static void MembershipFlappingScenarios()
-    {
-        string[] failures = MembershipFlapping.Failures();
-        Assert(failures.Length == 0, string.Join(" || ", failures));
-    }
-
-    /// P1-MEM-03: a grid group (rotor/piston/connector) is one atomic unit, so it is never split by
-    /// distance and drags its partition together however far apart its members are.
-    private static void MembershipAtomicity()
-    {
-        PartitionMembership membership = Fresh();
-        // Two members 40 km apart - far beyond every threshold - but in the same atomic group.
-        membership.Evaluate(new[] { At(1, 0, group: 77), At(2, 40000, group: 77) }, 0);
-        SameSets(
-            Partitions(membership),
-            new[] { new long[] { 1, 2 } },
-            "an atomic group must be one partition"
-        );
-
-        for (int step = 0; step < 5; step++)
-        {
-            PartitionMembership.Change[] changes = membership.Evaluate(
-                new[] { At(1, 0, group: 77), At(2, 40000 + step * 1000, group: 77) },
-                100 + step * 10
-            );
-            Assert(changes.Length == 0, $"an atomic group split at step {step}");
-        }
-        SameSets(
-            Partitions(membership),
-            new[] { new long[] { 1, 2 } },
-            "an atomic group must stay one partition"
-        );
-
-        // A third, unrelated entity beyond the threshold stays out of it.
-        membership.Evaluate(
-            new[] { At(1, 0, group: 77), At(2, 40000, group: 77), At(3, 80000) },
-            200
-        );
-        SameSets(
-            Partitions(membership),
-            new[] { new long[] { 1, 2 }, new long[] { 3 } },
-            "an unrelated entity must not join the group"
-        );
-    }
-
-    /// P1-MEM-04: 20 entities chained at 0.9 D are one partition and stay one - the F-D2 limitation
-    /// demo (TestPlan §4.1): the chain is transitively connected even though its ends are 48 km apart.
-    private static void MembershipConga()
-    {
-        double step = Distance * 0.9;
-        PartitionMembership.Member[] chain = Enumerable
-            .Range(0, 20)
-            .Select(index => At(index + 1, index * step))
-            .ToArray();
-        PartitionMembership membership = Fresh();
-        membership.Evaluate(chain, 0);
-        SameSets(
-            Partitions(membership),
-            new[] { Enumerable.Range(1, 20).Select(id => (long)id).ToArray() },
-            "a 20-entity conga line at 0.9 D"
-        );
-        Assert(
-            chain[^1].X - chain[0].X > 48000,
-            "the conga line should span more than 48 km end to end"
-        );
-
-        for (int pass = 0; pass < 5; pass++)
-        {
-            PartitionMembership.Change[] changes = membership.Evaluate(chain, 100 + pass * 10);
-            Assert(changes.Length == 0, $"the conga line changed on pass {pass}");
-        }
-        Assert(
-            membership.Layouts.Count == 1,
-            "the conga line must remain a single stable partition"
-        );
-    }
-
-    /// The 330/333 duplicate-incarnation regression of 2026-08-16: a member adopted from a save
-    /// whose entity has not reached the census yet (parallel entity init) must stay PINNED in its
-    /// layout - not dissolve and then get a brand-new registered partition minted around it when
-    /// the entity finally surfaces.
-    /// SE-2039: a layout whose members all left the census is dropped, and the pass says which: no lineage tells the
-    /// registry. A layout that merges away or only loses some members is not listed, and it is listed once.
-    private static void MembershipEmptied()
-    {
-        PartitionMembership membership = Fresh();
-        membership.Evaluate(new[] { At(1, 0), At(2, 1000), At(3, 50000), At(4, 100000) }, 0);
-        ulong pair = membership.Layouts.Single(layout => layout.Members.Contains(1)).Id;
-        ulong lone = membership.Layouts.Single(layout => layout.Members.Contains(3)).Id;
-        Assert(membership.Emptied.Count == 0, "the first pass empties nothing");
-
-        // One of two members leaves: the layout stays.
-        membership.Evaluate(new[] { At(1, 0), At(3, 50000), At(4, 100000) }, 1);
-        Assert(membership.Emptied.Count == 0, "a layout that keeps a member is not emptied");
-
-        // The only member of a layout leaves: dropped and listed, with the members it had.
-        PartitionMembership.Change[] changes = membership.Evaluate(
-            new[] { At(1, 0), At(4, 100000) },
-            2
-        );
-        Assert(changes.Length == 0, "an emptied layout is no topology change");
-        Assert(
-            membership.Emptied.Count == 1
-                && membership.Emptied[0].Id == lone
-                && membership.Emptied[0].Members.SequenceEqual(new long[] { 3 }),
-            "the emptied layout is listed as it stood"
-        );
-        Assert(
-            membership.Layouts.All(layout => layout.Id != lone),
-            "the emptied layout is dropped"
-        );
-
-        // Listed once: the next pass starts clean.
-        membership.Evaluate(new[] { At(1, 0), At(4, 100000) }, 3);
-        Assert(membership.Emptied.Count == 0, "an emptied layout is listed by one pass only");
-
-        // A merge retires a layout through lineage, not as emptied.
-        changes = membership.Evaluate(new[] { At(1, 0), At(4, 500) }, 100);
-        Assert(changes.Length == 1 && !changes[0].Split, "the two layouts merge");
-        Assert(membership.Emptied.Count == 0, "a merged layout is not emptied");
-        Assert(membership.Layouts.Count == 1 && pair != 0, "one layout is left");
-    }
-
-    private static void MembershipPinning()
-    {
-        PartitionMembership membership = Fresh();
-        membership.Evaluate(new[] { At(1, 0) }, 0);
-        Assert(membership.Layouts.Count == 1, "bootstrap should give one layout");
-
-        // Adopt partition 50 with live member 2 and member 3 still initializing (absent).
-        membership.Adopt(50, new long[] { 2 }, 10, mature: false, pending: new long[] { 3 });
-        PartitionMembership.Change[] changes = membership.Evaluate(
-            new[] { At(1, 0), At(2, 50000) },
-            11
-        );
-        Assert(changes.Length == 0, "a pinned layout must not split, merge or be reshaped");
-        PartitionMembership.Layout pinned = membership.Layouts.Single(layout => layout.Id == 50);
-        Assert(pinned.Members.Contains(3), "the absent member must stay pinned in its layout");
-        Assert(pinned.Pending.Length == 1, "the absent member must be marked pending");
-
-        // The entity surfaces: it unpins in place - NO new layout is minted for it.
-        int layoutsBefore = membership.Layouts.Count;
-        changes = membership.Evaluate(new[] { At(1, 0), At(2, 50000), At(3, 50100) }, 12);
-        Assert(changes.Length == 0, "unpinning must not report a topology change");
-        Assert(
-            membership.Layouts.Count == layoutsBefore,
-            "the surfaced member must not get a new layout minted around it"
-        );
-        pinned = membership.Layouts.Single(layout => layout.Id == 50);
-        Assert(
-            pinned.Members.Contains(3) && pinned.Pending.Length == 0,
-            "the surfaced member must be an ordinary member of its own layout"
-        );
-
-        // A member that never surfaces is given up on at the pin deadline and the layout moves on.
-        membership.Adopt(60, new long[] { 4 }, 100, mature: false, pending: new long[] { 5 });
-        membership.Evaluate(
-            new[] { At(1, 0), At(2, 50000), At(3, 50100), At(4, 100000) },
-            100 + PartitionMembership.PinSeconds + 1
-        );
-        PartitionMembership.Layout expired = membership.Layouts.Single(layout => layout.Id == 60);
-        Assert(
-            !expired.Members.Contains(5) && expired.Pending.Length == 0,
-            "a member that never materializes must unpin at the deadline"
-        );
-
-        // SE-1552: a fast group leaves a pinned layout at once; the pinned member, its deadline and its cover stay
-        // with the slow rest. Before, the layout stayed whole and a member that took a trade lane stretched it.
-        membership = Fresh();
-        (double, double, double, double) cover = (100, 0, 0, 150);
-        membership.Adopt(
-            70,
-            new long[] { 1, 2 },
-            10,
-            mature: true,
-            pending: new long[] { 3 },
-            cover: cover
-        );
-        changes = membership.Evaluate(new[] { At(1, 0), At(2, 200, 2) with { Fast = true } }, 11);
-        Assert(
-            changes.Length == 1 && changes[0].Split && changes[0].Why.StartsWith("fast split"),
-            "a fast member must leave a pinned layout: "
-                + string.Join("; ", changes.Select(x => x.Why))
-        );
-        PartitionMembership.Layout slow = membership.Layouts.Single(layout =>
-            layout.Members.Contains(1)
-        );
-        PartitionMembership.Layout fast = membership.Layouts.Single(layout =>
-            layout.Members.Contains(2)
-        );
-        Assert(
-            slow.Members.SequenceEqual(new long[] { 1, 3 })
-                && slow.Pending.SequenceEqual(new long[] { 3 })
-                && slow.PinnedUntil == 10 + PartitionMembership.PinSeconds
-                && slow.PinCover == cover,
-            "the pinned member, its deadline and its cover stay with the slow part"
-        );
-        Assert(
-            fast.Members.SequenceEqual(new long[] { 2 })
-                && fast.Pending.Length == 0
-                && fast.PinCover == null,
-            "the fast group is alone and carries no pin"
-        );
-        // The flyer stops 165 km away: the slow part is not stretched and nothing more changes while it is pinned.
-        changes = membership.Evaluate(new[] { At(1, 0), At(2, 165000, 2) }, 40);
-        Assert(
-            changes.Length == 0
-                && membership.Layouts.Single(layout => layout.Members.Contains(1)).Members.Length
-                    == 2,
-            "the pinned rest stays as it is after the flight"
-        );
-        // A slow member cannot leave a pinned layout, so the cover must not follow it: the cover is the adoption's.
-        membership = Fresh();
-        membership.Adopt(
-            80,
-            new long[] { 1, 2 },
-            10,
-            mature: true,
-            pending: new long[] { 3 },
-            cover: cover
-        );
-        membership.Evaluate(new[] { At(1, 0), At(2, 50000) }, 11);
-        Assert(
-            membership.Layouts.Single().PinCover == cover,
-            "the cover of a pinned layout is the one it was adopted with"
-        );
-        PartitionManager.Partition stretched = new PartitionManager.Partition
-        {
-            Sphere = new VRageMath.BoundingSphereD(new VRageMath.Vector3D(25000, 0, 0), 25000),
-            MaxMemberSpeed = 90,
-            PendingCover = new VRageMath.BoundingSphereD(new VRageMath.Vector3D(100, 0, 0), 150),
-        };
-        Assert(
-            PartitionManager.CoverRow(stretched).Sphere.Radius == 150
-                && PartitionManager.CoverRow(stretched).Speed == 0,
-            "a pending member is reported inside the adoption cover, not the stretched partition sphere"
-        );
-        stretched.PendingCover = null;
-        Assert(
-            PartitionManager.CoverRow(stretched).Sphere.Radius == 25000,
-            "without a cover the partition sphere is the fallback"
-        );
-        // The pin resolves: the cover goes with it.
-        membership.Evaluate(new[] { At(1, 0), At(2, 50000), At(3, 100) }, 12);
-        Assert(
-            membership.Layouts.All(layout => layout.PinCover == null),
-            "an unpinned layout has no cover"
-        );
-    }
-
     // -- save container ----------------------------------------------------
-
-    /// T-0155: the startup claim conflict classifier names stale copies as expected and keeps the
-    /// "investigate" wording for a registry behind the local save or a refusal of another kind.
-    private static void StartupConflict()
-    {
-        string Describe(uint local, string message) =>
-            PartitionPersistence.DescribeStartupConflict(local, message);
-        const string prefix = "registry answered 409 Conflict: RegistryConflictException: ";
-        Assert(
-            Describe(0, prefix + "Partition 3 is generation 15, not -1").Contains("template seed"),
-            "generation 0 is a template seed"
-        );
-        Assert(
-            Describe(1, prefix + "Partition 3 is generation 15, not 0")
-                .Contains("stale local copy"),
-            "generation 1 behind 15 is stale"
-        );
-        Assert(
-            Describe(7, prefix + "Partition 3 is generation 7, not 6").Contains("stale local copy"),
-            "registry at the local generation is stale"
-        );
-        Assert(
-            Describe(9, prefix + "Partition 3 is generation 4, not 8").Contains("investigate"),
-            "a registry behind the save is a real conflict"
-        );
-        Assert(
-            Describe(2, prefix + "Partition 3 is owned by live node 'node-2'")
-                .Contains("investigate"),
-            "another refusal is flagged"
-        );
-        Assert(
-            !Describe(1, prefix + "Partition 3 is generation 15, not 0").Contains("investigate"),
-            "a stale copy is not flagged"
-        );
-    }
-
-    /// SE-1461: a startup-fenced seed whose id another node minted for a partition of its own keeps its content (it takes a
-    /// fresh id); a stale copy of content that moved on is still purged. Red arm: cluster 0.3.11 purged every fenced
-    /// partition owned elsewhere, which closed Gamma Station on the nav bench (node-2 held id 5, a client's layout).
-    private static void FencedIdCollision()
-    {
-        PartitionPersistence.FencedVerdict Classify(
-            bool retired,
-            string owner,
-            long row,
-            uint local,
-            long[] recorded,
-            HashSet<long> live,
-            bool answered
-        ) =>
-            PartitionPersistence.ClassifyFenced(
-                retired,
-                owner,
-                row,
-                local,
-                "node-1",
-                recorded,
-                live,
-                answered
-            );
-        long[] station = { 128425315645744115 };
-        var census = new HashSet<long> { 72057594088263302, 72057594088263304 }; // node-2's client characters
-        Assert(
-            Classify(false, "node-2", 1, 1, station, census, true)
-                == PartitionPersistence.FencedVerdict.Collision,
-            "a fresh row elsewhere that holds none of the loaded members is an id collision"
-        );
-        census.Add(station[0]);
-        Assert(
-            Classify(false, "node-2", 1, 1, station, census, true)
-                == PartitionPersistence.FencedVerdict.Stale,
-            "the members live on the owner: a stale duplicate, purged"
-        );
-        census.Remove(station[0]);
-        Assert(
-            Classify(false, "node-2", 3, 1, station, census, true)
-                == PartitionPersistence.FencedVerdict.Stale,
-            "a row that moved on (generation 3) is a stale copy"
-        );
-        Assert(
-            Classify(false, "node-2", 1, 1, station, census, false)
-                == PartitionPersistence.FencedVerdict.Stale,
-            "no answer from the owner proves nothing: stale"
-        );
-        Assert(
-            Classify(false, "node-2", 1, 1, station, null, true)
-                == PartitionPersistence.FencedVerdict.Stale,
-            "no census proves nothing: stale"
-        );
-        Assert(
-            Classify(false, "node-2", 1, 1, System.Array.Empty<long>(), census, true)
-                == PartitionPersistence.FencedVerdict.Stale,
-            "no recorded members: stale"
-        );
-        Assert(
-            Classify(true, "node-2", 1, 1, station, census, true)
-                == PartitionPersistence.FencedVerdict.Stale,
-            "a retired or offline row is stale"
-        );
-        Assert(
-            Classify(false, null, 1, 1, station, census, true)
-                == PartitionPersistence.FencedVerdict.Kept,
-            "an unowned row keeps the content"
-        );
-        Assert(
-            Classify(false, "node-1", 1, 1, station, census, true)
-                == PartitionPersistence.FencedVerdict.Kept,
-            "this node's own row keeps the content"
-        );
-    }
 
     /// T-0186: the ship-antenna predicate. The ticket is about which ships keep their antenna, so the
     /// rule itself is the deliverable - and until now it was reachable only through a live MyCubeGrid
@@ -1778,6 +887,59 @@ internal static partial class ClusterSelfTest
             "another client's hold is untouched by all of that"
         );
         ReplicationClientViewPatch.Finish(server, other);
+    }
+
+    private static void CarriedBodyIds()
+    {
+        Dictionary<string, uint[]> theirs = new() { ["7"] = [11, 12], ["7/a;b:c"] = [13] };
+        Dictionary<string, uint[]> read = CarriedBody.Read(CarriedBody.Write(theirs));
+        Assert(
+            read.Count == 2
+                && read["7"].SequenceEqual(theirs["7"])
+                && read["7/a;b:c"].SequenceEqual(theirs["7/a;b:c"]),
+            "a body's ids survive the wire"
+        );
+        Dictionary<string, uint[]> ours = new() { ["7"] = [21, 22], ["7/a;b:c"] = [23] };
+        Assert(CarriedBody.Mismatch(ours, theirs, _ => false) == null, "equal bodies line up");
+        Assert(CarriedBody.Mismatch(null, theirs, _ => false) != null, "no body here");
+        Assert(CarriedBody.Floats(true, 9.8f), "a jetpack holds the body up");
+        Assert(CarriedBody.Floats(false, 0f), "no natural gravity pulls it down");
+        Assert(!CarriedBody.Floats(false, 9.8f), "it would sink through the missing floor");
+        Assert(CarriedBody.Mismatch(ours, theirs, id => id == 13) != null, "a taken id");
+        ours["7"] = [21];
+        Assert(CarriedBody.Mismatch(ours, theirs, _ => false) != null, "a state group less");
+        ours["7"] = [21, 22];
+        ours["7/d"] = [24];
+        Assert(
+            CarriedBody.Mismatch(ours, theirs, _ => false) == null,
+            "a part the client never had"
+        );
+        theirs["7/e"] = [14];
+        Assert(CarriedBody.Mismatch(ours, theirs, _ => false) != null, "a replicable more there");
+    }
+
+    private static void GridPlaceWire()
+    {
+        GridPlace sent = new(
+            72057594071482374,
+            MatrixD.CreateWorld(
+                new Vector3D(27.5, 1.3, -1e-7),
+                Vector3D.Normalize(new Vector3D(1, 0, 2)),
+                Vector3D.Up
+            ),
+            new Vector3(-1.5f, 0, 1e-9f)
+        );
+        static bool Same(MatrixD a, MatrixD b) =>
+            Vector3D.Distance(a.Translation, b.Translation) < 1e-9
+            && Vector3D.Distance(a.Forward, b.Forward) < 1e-9
+            && Vector3D.Distance(a.Up, b.Up) < 1e-9;
+        GridPlace read = GridPlace.Read("<x/>" + sent.Comment() + "<!--netids 1:2-->");
+        Assert(
+            read.Grid == sent.Grid && Same(read.Pose, sent.Pose) && read.Velocity == sent.Velocity,
+            "a body's place on its grid survives the wire"
+        );
+        Assert(GridPlace.Read("<x/>") == null, "no place came along");
+        Assert(!sent.TryNow(out _, out _), "no such grid here");
     }
 
     private static void InventoryMessageIds()
@@ -2177,469 +1339,6 @@ internal static partial class ClusterSelfTest
         );
     }
 
-    private static void StaleHomeCopy()
-    {
-        const long Identity = 144115188092633232,
-            Body = 72057594088302385;
-        PartitionPersistence.RecoveryClaim Claim(
-            long saveCaptured,
-            long homeCaptured,
-            Dictionary<long, long> stamps = null
-        ) =>
-            new PartitionPersistence.RecoveryClaim(
-                73626UL,
-                2,
-                Array.Empty<PartitionPersistence.RecoveryFile>(),
-                Array.Empty<PartitionPersistence.RecoveryFile>()
-            )
-            {
-                HomedElsewhere = new HashSet<long>(),
-                HomesByIdentity = new Dictionary<long, PartitionPersistence.HomeElsewhere>
-                {
-                    [Identity] = new PartitionPersistence.HomeElsewhere(
-                        Body,
-                        75485UL,
-                        14960,
-                        DateTimeOffset.UnixEpoch,
-                        homeCaptured
-                    ),
-                },
-                SaveHomeStamps = stamps ?? new Dictionary<long, long>(),
-                SaveStamped = true,
-                SaveCreated = DateTimeOffset.UnixEpoch,
-                SaveCaptured = saveCaptured,
-            };
-        MyObjectBuilder_Character standing = new MyObjectBuilder_Character
-        {
-            EntityId = Body,
-            OwningPlayerIdentityId = Identity,
-        };
-        string Why(PartitionPersistence.RecoveryClaim claim) =>
-            PartitionPersistence.StaleByIdentity(claim, standing);
-        Assert(
-            Why(Claim(107139813, 110255631)) is { } why
-                && why.Contains("107139813")
-                && why.Contains("110255631"),
-            "an unstamped copy captured before the home's stamped copy is stale (Pilot-028, 73626 vs 75485)"
-        );
-        Assert(
-            Why(Claim(110255631, 107139813)) == null,
-            "an unstamped copy captured AFTER the home's stamped copy is kept"
-        );
-        Assert(
-            Why(Claim(110255631, 110255631)) == null,
-            "the same capture time orders nothing: kept"
-        );
-        Assert(
-            Why(Claim(107139813, 0)) == null,
-            "no stamped copy in the home partition (an older registry) keeps the copy"
-        );
-        Assert(
-            Why(Claim(0, 110255631)) == null,
-            "no covered capture time (an older registry) keeps the copy"
-        );
-        Assert(
-            Why(Claim(107139813, 110255631, new Dictionary<long, long> { [Body] = 14960 })) == null,
-            "a stamp for the body decides by version, never by capture time"
-        );
-        Assert(
-            Why(Claim(107139813, 110255631, new Dictionary<long, long> { [Body] = 14000 }))
-                is { } older
-                && older.Contains("copy version"),
-            "a stamp below the home's version is still stale by version"
-        );
-    }
-
-    private static void NestedPilotLiveElsewhere()
-    {
-        MyObjectBuilder_CubeGrid Grid(long id, params (long Cockpit, long? Pilot)[] seats)
-        {
-            MyObjectBuilder_CubeGrid grid = new MyObjectBuilder_CubeGrid
-            {
-                EntityId = id,
-                CubeBlocks = new List<MyObjectBuilder_CubeBlock>(),
-            };
-            foreach ((long cockpitId, long? pilotId) in seats)
-            {
-                MyObjectBuilder_Cockpit cockpit = new MyObjectBuilder_Cockpit
-                {
-                    EntityId = cockpitId,
-                };
-                if (pilotId is { } seated)
-                {
-                    cockpit.Pilot = new MyObjectBuilder_Character { EntityId = seated };
-                    // The game serialises the seat a second time as a hierarchy child of the cockpit.
-                    cockpit.ComponentContainer =
-                        new VRage.Game.ObjectBuilders.ComponentSystem.MyObjectBuilder_ComponentContainer();
-                    cockpit.ComponentContainer.Components.Add(
-                        new VRage.Game.ObjectBuilders.ComponentSystem.MyObjectBuilder_ComponentContainer.ComponentData
-                        {
-                            TypeId = "MyHierarchyComponentBase",
-                            Component =
-                                new VRage.Game.ObjectBuilders.Components.MyObjectBuilder_HierarchyComponentBase
-                                {
-                                    Children = new List<MyObjectBuilder_EntityBase>
-                                    {
-                                        new MyObjectBuilder_Character { EntityId = seated },
-                                    },
-                                },
-                        }
-                    );
-                }
-                grid.CubeBlocks.Add(cockpit);
-            }
-            return grid;
-        }
-        HashSet<long> live = new HashSet<long> { 200 };
-        MyObjectBuilder_CubeGrid ship = Grid(100, (101, 200), (102, 201), (103, null));
-        int stripped = PartitionPersistence.StripPilotsLiveElsewhere(
-            7UL,
-            new MyObjectBuilder_EntityBase[]
-            {
-                ship,
-                new MyObjectBuilder_Character { EntityId = 300 },
-            },
-            live.Contains
-        );
-        Assert(stripped == 1, "exactly the pilot that is live elsewhere is removed");
-        Assert(
-            ((MyObjectBuilder_Cockpit)ship.CubeBlocks[0]).Pilot == null,
-            "the cockpit whose pilot is live elsewhere is emptied"
-        );
-        int HierarchyChildren(int block) =>
-            ship.CubeBlocks[block]
-                .ComponentContainer.Components.Sum(data =>
-                    (
-                        data.Component
-                        as VRage.Game.ObjectBuilders.Components.MyObjectBuilder_HierarchyComponentBase
-                    )
-                        ?.Children
-                        .Count
-                    ?? 0
-                );
-        Assert(
-            HierarchyChildren(0) == 0,
-            "the hierarchy copy of the pilot goes too, or the game re-creates it in the emptied seat (T-0226)"
-        );
-        Assert(
-            ((MyObjectBuilder_Cockpit)ship.CubeBlocks[1]).Pilot?.EntityId == 201,
-            "a pilot that is not live elsewhere stays seated"
-        );
-        Assert(HierarchyChildren(1) == 1, "a pilot that stays seated keeps its hierarchy copy");
-        // T-0226: the state a Pilot-only strip left behind - an empty seat whose hierarchy still holds the body.
-        MyObjectBuilder_CubeGrid orphaned = Grid(110, (111, 210), (112, 211));
-        ((MyObjectBuilder_Cockpit)orphaned.CubeBlocks[0]).Pilot = null;
-        Assert(
-            PartitionPersistence.StripOrphanSeatCharacters(
-                7UL,
-                new MyObjectBuilder_EntityBase[] { orphaned }
-            ) == 1,
-            "exactly the character of the empty seat is removed"
-        );
-        int OrphanedChildren(int block) =>
-            orphaned
-                .CubeBlocks[block]
-                .ComponentContainer.Components.Sum(data =>
-                    (
-                        data.Component
-                        as VRage.Game.ObjectBuilders.Components.MyObjectBuilder_HierarchyComponentBase
-                    )
-                        ?.Children
-                        .Count
-                    ?? 0
-                );
-        Assert(
-            OrphanedChildren(0) == 0 && OrphanedChildren(1) == 1,
-            "the seated pilot's hierarchy copy is kept"
-        );
-        Assert(
-            PartitionPersistence.StripPilotsLiveElsewhere(
-                7UL,
-                new MyObjectBuilder_EntityBase[0],
-                live.Contains
-            ) == 0,
-            "an empty save strips nothing"
-        );
-    }
-
-    /// T-0226: the recovery census counts a peer's seated pilots as live, so a stale standalone copy of a
-    /// pilot sitting in a ship on another node is skipped instead of recovered next to it. A peer that
-    /// predates the "seated" field still screens its members.
-    private static void CensusSeatedPilots()
-    {
-        HashSet<long> live = new HashSet<long>();
-        using (
-            System.Text.Json.JsonDocument current = System.Text.Json.JsonDocument.Parse(
-                "{\"id\":7,\"members\":[{\"id\":100},{\"id\":300}],\"seated\":[200,201]}"
-            )
-        )
-            PartitionPersistence.AddCensusIds(current.RootElement, live);
-        Assert(
-            live.SetEquals(new long[] { 100, 300, 200, 201 }),
-            "members and seated pilots are both live elsewhere"
-        );
-        live.Clear();
-        using (
-            System.Text.Json.JsonDocument older = System.Text.Json.JsonDocument.Parse(
-                "{\"id\":7,\"members\":[{\"id\":100}]}"
-            )
-        )
-            PartitionPersistence.AddCensusIds(older.RootElement, live);
-        Assert(
-            live.SetEquals(new long[] { 100 }),
-            "a peer without the seated field still screens its members"
-        );
-    }
-
-    /// <summary>T-0295: a recovery of partition P is not vetoed by a peer's (stale) copy of P itself, and still
-    /// is by any other partition's members; the plain HashSet census (the old behaviour) cannot tell them apart.</summary>
-    private static void CensusSameLineage()
-    {
-        PartitionPersistence.LiveCensus census = new PartitionPersistence.LiveCensus();
-        foreach (
-            string json in new[]
-            {
-                "{\"id\":227734,\"members\":[{\"id\":72057596621638718}],\"seated\":[72057594088301255]}",
-                "{\"id\":5,\"members\":[{\"id\":500}],\"seated\":[501]}",
-            }
-        )
-        {
-            using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(json);
-            PartitionPersistence.AddCensusIds(doc.RootElement, census);
-        }
-        Assert(
-            census.Count == 4,
-            $"the census holds every peer member and seated pilot, got {census.Count}"
-        );
-        HashSet<long> screened = census.ExcludingLineage(227734UL, out int stale);
-        Assert(
-            stale == 2
-                && !screened.Contains(72057596621638718L)
-                && !screened.Contains(72057594088301255L),
-            $"the recovered partition's own members held by a peer's stale copy are not screened (stale {stale})"
-        );
-        Assert(
-            screened.SetEquals(new long[] { 500, 501 }),
-            "another partition's members and pilots are still screened"
-        );
-        HashSet<long> other = census.ExcludingLineage(9UL, out int none);
-        Assert(none == 0 && other.Count == 4, "a lineage no peer holds excludes nothing");
-        // The red: the pre-T-0295 census, a plain set, screens the recovered partition's own members.
-        HashSet<long> plain = new HashSet<long>();
-        using (
-            System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(
-                "{\"id\":227734,\"members\":[{\"id\":72057596621638718}],\"seated\":[72057594088301255]}"
-            )
-        )
-            PartitionPersistence.AddCensusIds(doc.RootElement, plain);
-        Assert(
-            plain.Contains(72057596621638718L) && plain.Contains(72057594088301255L),
-            "the plain census vetoes the recovered partition's own members (the 227734 loss)"
-        );
-    }
-
-    /// <summary>#1286 (F41): a peer copy screens recovered content only while the registry assigns it to its node. A copy
-    /// of another partition Q whose node is Dead, or whose Q row names another owner or none, is about to be discarded
-    /// (or, booting, confirmed): the old census skipped an entity adopted into Q after Q's last save, and Q's next claimant
-    /// lost it. A recovery defers on both kinds; the boot path (no deferral) still screens against an uncertain copy.</summary>
-    private static void CensusStaleCopy()
-    {
-        PartitionPersistence.LiveCensus Census(params (string Node, string Json)[] copies)
-        {
-            PartitionPersistence.LiveCensus census = new PartitionPersistence.LiveCensus();
-            foreach ((string node, string json) in copies)
-            {
-                using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(json);
-                PartitionPersistence.AddCensusIds(doc.RootElement, census, node);
-            }
-            census.Nodes["node-2"] = 0;
-            census.Nodes["node-3"] = 0;
-            census.Nodes["node-5"] = 0;
-            census.Nodes["node-6"] = 2;
-            census.Rows[50] = (true, "node-3");
-            return census;
-        }
-        const string q = "{\"id\":40,\"members\":[{\"id\":400}],\"seated\":[401]}";
-        const string s = "{\"id\":50,\"members\":[{\"id\":500}]}";
-        HashSet<long> cover = new HashSet<long> { 400, 401, 500, 900 };
-        string Ids(IEnumerable<long> ids) => "[" + string.Join(",", ids.OrderBy(x => x)) + "]";
-
-        PartitionPersistence.LiveCensus current = Census(("node-2", q), ("node-3", s));
-        current.Rows[40] = (true, "node-2");
-        HashSet<long> screened = current.ScreenedForLoad(
-            30UL,
-            true,
-            false,
-            cover,
-            out HashSet<long> none
-        );
-        Assert(
-            screened.SetEquals(new long[] { 400, 401, 500 }) && none.Count == 0,
-            "copies the registry assigns to their node screen"
-        );
-
-        foreach (
-            (string why, (bool, string) row, bool stale) in new (string, (bool, string), bool)[]
-            {
-                ("Q owned by another live node", (true, "node-5"), true),
-                ("Q's claim lapsed (no owner)", (true, null), false),
-                ("Q owned by a Dead node", (true, "node-6"), false),
-                ("Q owned by an unregistered node", (true, "node-77"), false),
-            }
-        )
-        {
-            PartitionPersistence.LiveCensus census = Census(("node-2", q), ("node-3", s));
-            census.Rows[40] = row;
-            HashSet<long> kept = census.ScreenedForLoad(
-                30UL,
-                true,
-                false,
-                cover,
-                out HashSet<long> staleOnly
-            );
-            Assert(
-                kept.SetEquals(new long[] { 500 }) && staleOnly.SetEquals(new long[] { 400, 401 }),
-                $"{why}: a recovery is not screened by Q's member or seated pilot, they are stale-only (kept {Ids(kept)}, stale {Ids(staleOnly)})"
-            );
-            HashSet<long> boot = census.ScreenedForLoad(
-                30UL,
-                false,
-                true,
-                cover,
-                out HashSet<long> bootStale
-            );
-            Assert(
-                boot.Contains(400) == !stale && bootStale.Contains(400) == stale,
-                $"{why}: the boot path {(stale ? "does not screen against the stale copy" : "still screens against the uncertain copy")}"
-            );
-            // The red: the pre-#1286 census screens them anyway.
-            Assert(
-                census.ExcludingLineage(30UL, out _).Contains(400),
-                $"{why}: the unchecked census screens Q's member (the F41 loss)"
-            );
-        }
-
-        PartitionPersistence.LiveCensus dead = Census(("node-6", q), ("node-3", s));
-        dead.Rows[40] = (true, "node-6");
-        Assert(
-            dead.ScreenedForLoad(30UL, true, false, cover, out HashSet<long> deadOnly)
-                .SetEquals(new long[] { 500 }) && deadOnly.SetEquals(new long[] { 400, 401 }),
-            "a Dead node's copies do not screen, whatever its rows say (its process may still answer)"
-        );
-        Assert(!dead.ScreenedForLoad(30UL, false, true, cover, out _).Contains(400), "nor at boot");
-
-        PartitionPersistence.LiveCensus unknown = Census(
-            ("node-2", q),
-            (null, s),
-            ("node-9", "{\"id\":70,\"members\":[{\"id\":700}]}")
-        );
-        unknown.Rows[70] = (true, "node-5");
-        Assert(
-            unknown
-                .ScreenedForLoad(30UL, true, false, cover, out HashSet<long> unknownStale)
-                .SetEquals(new long[] { 400, 401, 500, 700 })
-                && unknownStale.Count == 0,
-            "a copy with no row read, no node, or an unregistered node screens as before (the duplicate-safe side)"
-        );
-        unknown.Rows[40] = (false, null);
-        Assert(
-            unknown.ScreenedForLoad(30UL, true, false, cover, out _).Contains(400),
-            "a partition the registry has no row for yet (a fresh split) screens"
-        );
-
-        PartitionPersistence.LiveCensus both = Census(
-            ("node-2", q),
-            ("node-3", "{\"id\":50,\"members\":[{\"id\":500},{\"id\":400}]}")
-        );
-        both.Rows[40] = (true, "node-5");
-        Assert(
-            both.ScreenedForLoad(30UL, true, false, cover, out HashSet<long> bothStale)
-                .Contains(400) && !bothStale.Contains(400),
-            "an entity a current copy also holds still screens"
-        );
-
-        PartitionPersistence.LiveCensus lineage = Census(
-            ("node-2", "{\"id\":30,\"members\":[{\"id\":400}]}")
-        );
-        lineage.Rows[30] = (true, "node-5");
-        Assert(
-            !lineage
-                .ScreenedForLoad(30UL, true, false, cover, out HashSet<long> lineageStale)
-                .Contains(400)
-                && lineageStale.Count == 0,
-            "a peer copy of the recovered partition itself is cut by the lineage rule (T-0295), not deferred for"
-        );
-        Assert(
-            lineage.ScreenedForLoad(30UL, false, true, cover, out HashSet<long> bootLineage).Count
-                == 0
-                && bootLineage.SetEquals(new long[] { 400 }),
-            "at boot (no lineage cut) a copy of the same partition the registry assigns to another live node does not screen"
-        );
-        lineage.Rows[30] = (true, "node-2");
-        Assert(
-            lineage.ScreenedForLoad(30UL, false, true, cover, out _).Contains(400),
-            "at boot a peer's current copy of the same partition still screens (this node's copy is the one to be fenced)"
-        );
-    }
-
-    private static void DoubleCapturedPilot()
-    {
-        MyObjectBuilder_EntityBase Character(long id) =>
-            new MyObjectBuilder_Character { EntityId = id };
-        MyObjectBuilder_CubeGrid Grid(long id, long cockpitId, long? pilotId)
-        {
-            MyObjectBuilder_Cockpit cockpit = new MyObjectBuilder_Cockpit { EntityId = cockpitId };
-            if (pilotId is { } seated)
-                cockpit.Pilot = new MyObjectBuilder_Character { EntityId = seated };
-            return new MyObjectBuilder_CubeGrid
-            {
-                EntityId = id,
-                CubeBlocks = new List<MyObjectBuilder_CubeBlock> { cockpit },
-            };
-        }
-        int Check(params MyObjectBuilder_EntityBase[] entities) =>
-            PartitionPersistence.WarnOnDoubleCapturedPilots(7UL, "SelfTest", entities);
-
-        // The healthy shape: the pilot exists ONLY inside the cockpit.
-        Assert(
-            Check(Grid(100, 101, 200)) == 0,
-            "a seated pilot that is not a captured member is not a duplicate"
-        );
-        // An empty seat, and a free character with no seat at all: neither is a duplicate.
-        Assert(
-            Check(Grid(100, 101, null), Character(200)) == 0,
-            "an empty cockpit beside a loose character is not a duplicate"
-        );
-        // The defect: the same id at top level AND in the cockpit.
-        Assert(
-            Check(Grid(100, 101, 200), Character(200)) == 1,
-            "a pilot captured at top level AND in its cockpit is a duplicate"
-        );
-        // A different character at top level must not be mistaken for the seated one.
-        Assert(
-            Check(Grid(100, 101, 200), Character(201)) == 0,
-            "a different top-level character is not the seated pilot"
-        );
-        // Two forked pilots on one grid are two findings, not one.
-        MyObjectBuilder_CubeGrid two = Grid(100, 101, 200);
-        MyObjectBuilder_Cockpit second = new MyObjectBuilder_Cockpit
-        {
-            EntityId = 102,
-            Pilot = new MyObjectBuilder_Character { EntityId = 201 },
-        };
-        two.CubeBlocks.Add(second);
-        Assert(
-            Check(two, Character(200), Character(201)) == 2,
-            "each double-captured pilot counts once"
-        );
-        // Degenerate inputs must not throw.
-        Assert(Check() == 0, "an empty capture has no duplicates");
-        Assert(
-            PartitionPersistence.WarnOnDoubleCapturedPilots(7UL, "SelfTest", null) == 0,
-            "a null capture has no duplicates"
-        );
-    }
-
     /// T-0349/T-0350: which saves the write worker keeps retrying. An unbounded retry holds the save queue.
     private static void SaveRetryPolicyBounds()
     {
@@ -2672,91 +1371,6 @@ internal static partial class ClusterSelfTest
                     )
                 ),
             "an empty answer or a transport error is unreachable; a 409 is a rejection"
-        );
-    }
-
-    /// <summary>
-    /// T-0388: a recovery whose saves held content but loaded none of it (321894 on node-282 2026-10-03 01:11:04: its only
-    /// entity live on another node) is released once its empty Final is catalogued at the recovered generation - never
-    /// before (the release would hand recovery the older save that still holds the content) - and a save that was
-    /// already empty is never released again (a pinned row then costs one lap, not a loop).
-    /// </summary>
-    private static void EmptyRecoveryRelease()
-    {
-        Assert(
-            PartitionPersistence.MarkEmptyRecovery(
-                enabled: true,
-                savedEntities: 1,
-                loadedMembers: 0
-            ),
-            "a recovery that screened out its only saved entity is marked for release (the defect: held until the drain)"
-        );
-        Assert(
-            !PartitionPersistence.MarkEmptyRecovery(
-                enabled: false,
-                savedEntities: 1,
-                loadedMembers: 0
-            ),
-            "recovery.releaseEmpty=false holds it as before (the red)"
-        );
-        Assert(
-            !PartitionPersistence.MarkEmptyRecovery(true, 0, 0),
-            "an empty save is not released again (no release/recover loop on a pinned row)"
-        );
-        Assert(
-            !PartitionPersistence.MarkEmptyRecovery(true, 3, 1),
-            "a recovery that loaded a member is an ordinary partition"
-        );
-
-        PartitionPersistence.EmptyRecoveryStep Next(
-            uint? owned = 3,
-            int members = 0,
-            bool claimPending = false,
-            bool savePending = false,
-            uint? catalogued = 3,
-            bool renewed = true
-        ) =>
-            PartitionPersistence.EmptyRecoveryNext(
-                3,
-                owned,
-                members,
-                claimPending,
-                savePending,
-                catalogued,
-                renewed
-            );
-        Assert(
-            Next() == PartitionPersistence.EmptyRecoveryStep.Release,
-            "owned, renewed, empty Final catalogued at the generation: released"
-        );
-        Assert(
-            Next(catalogued: null) == PartitionPersistence.EmptyRecoveryStep.Wait,
-            "no catalogued Final yet: waits (a release now would recover the older save that holds the content)"
-        );
-        Assert(
-            Next(catalogued: 2) == PartitionPersistence.EmptyRecoveryStep.Wait,
-            "a save of another generation is not the empty Final"
-        );
-        Assert(
-            Next(savePending: true) == PartitionPersistence.EmptyRecoveryStep.Wait,
-            "a save still in flight waits"
-        );
-        Assert(
-            Next(claimPending: true) == PartitionPersistence.EmptyRecoveryStep.Wait,
-            "a claim not yet confirmed waits"
-        );
-        Assert(
-            Next(renewed: false) == PartitionPersistence.EmptyRecoveryStep.Wait,
-            "waits for a heartbeat that renewed it at this generation"
-        );
-        Assert(
-            Next(owned: null) == PartitionPersistence.EmptyRecoveryStep.Forget
-                && Next(owned: 4) == PartitionPersistence.EmptyRecoveryStep.Forget,
-            "no longer this node's at the generation: left alone"
-        );
-        Assert(
-            Next(members: 1) == PartitionPersistence.EmptyRecoveryStep.Forget,
-            "a partition with members again is not released"
         );
     }
 
@@ -3086,229 +1700,6 @@ internal static partial class ClusterSelfTest
         );
     }
 
-    /// T-0350: while the registry is unreachable every layout is locked and new layouts are deferred, so one pass
-    /// asks the allocator (a registry call on the game thread) for nothing; the first pass after it does the work.
-    private static void MembershipRegistryHold()
-    {
-        bool hold = false;
-        int calls = 0;
-        ulong next = 1;
-        PartitionMembership membership = new PartitionMembership(
-            Distance,
-            Margin,
-            count =>
-            {
-                calls++;
-                return Enumerable.Range(0, count).Select(_ => next++).ToArray();
-            },
-            _ => hold
-        );
-        membership.Evaluate(new[] { At(1, 0), At(2, 100) }, 0);
-        Assert(
-            membership.Layouts.Count == 1 && membership.Layouts[0].Members.Length == 2,
-            "two near members must start as one partition"
-        );
-        calls = 0;
-        hold = true;
-        membership.DeferNewLayouts = true;
-        // Member 2 drifts out of split distance, stray 3 appears far away, stray 4 appears beside member 1.
-        PartitionMembership.Member[] apart = { At(1, 0), At(2, 50000), At(3, 200000), At(4, 50) };
-        for (int pass = 1; pass <= 3; pass++)
-        {
-            PartitionMembership.Change[] held = membership.Evaluate(apart, pass * 100);
-            Assert(held.Length == 0, "a held pass changed the topology");
-            Assert(calls == 0, $"a held pass asked the allocator {calls} time(s)");
-            Assert(
-                membership.Layouts.Count == 1
-                    && membership.Layouts[0].Members.SequenceEqual(new long[] { 1, 2 }),
-                "a held pass rewrote the layout"
-            );
-        }
-        // T-0353: with the hold's adoption rule a near stray (a pilot who left the seat) joins the layout - no allocator
-        // call, no topology change - so the body is in its saves and its drain.
-        membership.HoldAdoptionLocked = _ => false;
-        PartitionMembership.Change[] adopting = membership.Evaluate(apart, 400);
-        Assert(
-            adopting.Length == 0 && calls == 0,
-            "adoption under a hold changed the topology or asked the allocator"
-        );
-        Assert(
-            membership.Layouts.Count == 1
-                && membership.Layouts[0].Members.SequenceEqual(new long[] { 1, 2, 4 }),
-            "under a hold a stray within the split distance must join the nearest layout, a far one must stay unassigned"
-        );
-        membership.HoldAdoptionLocked = _ => true;
-        Assert(
-            membership
-                .Evaluate(
-                    new[] { At(1, 0), At(2, 50000), At(3, 200000), At(4, 50), At(5, 60) },
-                    500
-                )
-                .Length == 0
-                && membership.Layouts[0].Members.Length == 3,
-            "a layout locked for another reason (frozen, unowned) adopted a stray"
-        );
-        membership.HoldAdoptionLocked = null;
-        hold = false;
-        membership.DeferNewLayouts = false;
-        PartitionMembership.Change[] released = membership.Evaluate(apart, 1000);
-        Assert(
-            calls != 0 && released.Any(change => change.Split),
-            "the released pass must split the drifted layout"
-        );
-        Assert(
-            membership
-                .Layouts.SelectMany(layout => layout.Members)
-                .Order()
-                .SequenceEqual(new long[] { 1, 2, 3, 4 }),
-            "every member, the deferred strays included, must be in a layout after the release"
-        );
-
-        // An empty membership defers too: no layout is made for the first members while the registry is away.
-        calls = 0;
-        PartitionMembership empty = new PartitionMembership(
-            Distance,
-            Margin,
-            count =>
-            {
-                calls++;
-                return Enumerable.Range(0, count).Select(_ => next++).ToArray();
-            }
-        )
-        {
-            DeferNewLayouts = true,
-        };
-        Assert(
-            empty.Evaluate(new[] { At(1, 0) }, 0).Length == 0
-                && empty.Layouts.Count == 0
-                && calls == 0,
-            "an empty membership made a layout while held"
-        );
-        empty.DeferNewLayouts = false;
-        empty.Evaluate(new[] { At(1, 0) }, 100);
-        Assert(empty.Layouts.Count == 1, "the released empty membership must make the layout");
-    }
-
-    /// T-0158: a partition held for one pass (PartitionManager.Get) is neither merged into a neighbour,
-    /// nor absorbs one, nor splits; the next unheld pass does what was deferred.
-    private static void MembershipHeld()
-    {
-        HashSet<ulong> held = new HashSet<ulong>();
-        ulong next = 1;
-        PartitionMembership membership = new PartitionMembership(
-            Distance,
-            Margin,
-            count => Enumerable.Range(0, count).Select(_ => next++).ToArray(),
-            id => held.Contains(id)
-        );
-        membership.Evaluate(new[] { At(1, 0), At(2, 50000) }, 0);
-        Assert(membership.Layouts.Count == 2, "two far members must start as two partitions");
-        foreach (ulong id in membership.Layouts.Select(layout => layout.Id).ToArray())
-        {
-            held.Clear();
-            held.Add(id);
-            PartitionMembership.Change[] changes = membership.Evaluate(
-                new[] { At(1, 0), At(2, 100) },
-                100
-            );
-            Assert(changes.Length == 0, $"a merge touched held partition {id}");
-            Assert(
-                membership.Layouts.Any(layout => layout.Id == id),
-                $"held partition {id} disappeared"
-            );
-        }
-        held.Clear();
-        PartitionMembership.Change[] merge = membership.Evaluate(
-            new[] { At(1, 0), At(2, 100) },
-            200
-        );
-        Assert(
-            merge.Length == 1 && !merge[0].Split && membership.Layouts.Count == 1,
-            "the unheld pass must merge"
-        );
-
-        ulong only = membership.Layouts.Single().Id;
-        held.Add(only);
-        Assert(
-            membership.Evaluate(new[] { At(1, 0), At(2, 9000) }, 300).Length == 0,
-            "a held partition split"
-        );
-        held.Clear();
-        PartitionMembership.Change[] split = membership.Evaluate(
-            new[] { At(1, 0), At(2, 9000) },
-            400
-        );
-        Assert(split.Length == 1 && split[0].Split, "the unheld pass must split");
-    }
-
-    /// T-0292: a fast atomic group is split out of a shared partition, is never adopted into or
-    /// merged while fast, keeps its own partition as it passes other content, and merges normally
-    /// again once it is no longer fast.
-    private static void MembershipFast()
-    {
-        PartitionMembership membership = Fresh();
-        PartitionMembership.Member Fast(long id, double x, long group) =>
-            new PartitionMembership.Member(id, x, 0, 0, 0, 0, group, Fast: true);
-        // 1, 2 (attached, group 7) and 3 share one partition.
-        membership.Evaluate(new[] { At(1, 0, 7), At(2, 10, 7), At(3, 500, 3) }, 0);
-        SameSets(Partitions(membership), new[] { new long[] { 1, 2, 3 } }, "start: one partition");
-        // Group 7 turns fast: it leaves as ONE partition (both attached grids), 3 stays behind.
-        PartitionMembership.Change[] split = membership.Evaluate(
-            new[] { Fast(1, 0, 7), Fast(2, 10, 7), At(3, 500, 3) },
-            100
-        );
-        Assert(
-            split.Length == 1 && split[0].Split,
-            "a fast group sharing a partition must split out"
-        );
-        SameSets(
-            Partitions(membership),
-            new[] { new long[] { 1, 2 }, new long[] { 3 } },
-            "fast group alone"
-        );
-        // Passing right through 3 (1 m apart) while fast: no merge, no adoption.
-        PartitionMembership.Change[] pass = membership.Evaluate(
-            new[] { Fast(1, 500, 7), Fast(2, 501, 7), At(3, 500, 3) },
-            200
-        );
-        Assert(pass.Length == 0, "a fast partition merged with content it passed");
-        // A new slow member appearing next to the fast group is not adopted into it.
-        membership.Evaluate(
-            new[] { Fast(1, 500, 7), Fast(2, 501, 7), At(3, 500, 3), At(4, 502, 4) },
-            300
-        );
-        Assert(
-            membership.Layouts.Single(layout => layout.Members.Contains(1L)).Members.Length == 2,
-            "a slow member was adopted into a fast partition"
-        );
-        // A fast member with no partition gets its own, never an adopted place.
-        membership.Evaluate(
-            new[]
-            {
-                Fast(1, 500, 7),
-                Fast(2, 501, 7),
-                At(3, 500, 3),
-                At(4, 502, 4),
-                Fast(5, 503, 5),
-            },
-            400
-        );
-        Assert(
-            membership.Layouts.Single(layout => layout.Members.Contains(5L)).Members.Length == 1,
-            "a fast newcomer was adopted"
-        );
-        // Slow again: normal rules resume and everything within D merges into one partition.
-        for (int pass2 = 0; pass2 < 6; pass2++)
-            membership.Evaluate(
-                new[] { At(1, 500, 7), At(2, 501, 7), At(3, 500, 3), At(4, 502, 4), At(5, 503, 5) },
-                500 + pass2 * 20
-            );
-        Assert(
-            membership.Layouts.Count == 1,
-            "after slowing down the partitions must merge again, got " + membership.Layouts.Count
-        );
-    }
-
     /// T-0292: the fast classifier measures position over time with hysteresis and dwell - one
     /// teleport spike never enters, two consecutive fast samples do, and it leaves only after the
     /// exit dwell below the lower threshold.
@@ -3317,7 +1708,7 @@ internal static partial class ClusterSelfTest
         // Pinned at 1000 m/s (sync distance 3000): the steps below are absolute speeds.
         FastMotionTracker tracker = new FastMotionTracker(1000);
         List<(long, bool)> transitions = new List<(long, bool)>();
-        tracker.Transition += (id, fast, speed, by) => transitions.Add((id, fast));
+        tracker.Transition += (id, fast, speed) => transitions.Add((id, fast));
         double t = 0,
             x = 0;
         void Step(double speed)
@@ -3486,22 +1877,6 @@ internal static partial class ClusterSelfTest
                 && PluginHandoverService.Leaving(new HashSet<long>(), null, new long[0]) == null,
             "no sleeping grid must add nothing and read as none"
         );
-        // SE-2263: the voxel fence rides the same map under id 0, and the fast and asleep readers do not see it.
-        byte[] fence = System.Text.Encoding.UTF8.GetBytes("{\"EarthLike\":{\"Sequence\":7}}");
-        string fenced = PluginHandoverService.Leaving(
-            new HashSet<long>(),
-            new Dictionary<long, double> { [4] = 3000.5 },
-            new long[] { 7 },
-            fence
-        );
-        Assert(
-            PluginHandoverService.VoxelFence(fenced)?.SequenceEqual(fence) == true
-                && PluginHandoverService.FastArrivals(fenced).Keys.SequenceEqual(new long[] { 4 })
-                && PluginHandoverService.AsleepArrivals(fenced).SetEquals(new long[] { 7 })
-                && PluginHandoverService.VoxelFence(both) == null
-                && PluginHandoverService.VoxelFence(null) == null,
-            "voxel fence lost in the handover map, or read as fast or asleep: " + fenced
-        );
         // The derived threshold is the sync distance in use / 3 (this node's world).
         (double derived, string source) = FastMotionTracker.Threshold();
         double sync = MyLayers.GetSyncDistance();
@@ -3516,327 +1891,6 @@ internal static partial class ClusterSelfTest
                 + ") is not SyncDistance "
                 + sync
                 + " / 3"
-        );
-    }
-
-    /// SE1-0084: the tick detector. Each of the last K steps decides, so a single teleport, or a teleport and a
-    /// correction on the next tick, never enters; a warp enters within K ticks and leaves within K ticks of
-    /// slowing below the exit speed. A hop every 3rd tick only the 0.9 s samples see, and they keep it until
-    /// their own exit dwell; a member the tick detector entered leaves without waiting for that dwell, and one it
-    /// stops feeding (StaleTickSeconds) leaves through the samples.
-    private static void FastTickDetectorRules()
-    {
-        int k = FastMotionTracker.TickSteps;
-        Assert(k >= 3, "these cases need fast.tickSteps >= 3, got " + k);
-        FastMotionTracker tracker = null;
-        List<(bool Fast, string By, long Frame)> transitions = null;
-        long frame = 0;
-        double x = 0;
-        KeyValuePair<long, VRageMath.Vector3D>[] At() =>
-            new[]
-            {
-                new KeyValuePair<long, VRageMath.Vector3D>(1, new VRageMath.Vector3D(x, 0, 0)),
-            };
-        void Move(double metres)
-        {
-            frame++;
-            x += metres;
-            tracker.Step(At(), frame);
-        }
-        void Tick(double speed) => Move(speed / 60);
-        void Sample() => tracker.Sample(At(), frame / 60.0);
-        void Reset()
-        {
-            tracker = new FastMotionTracker(1000); // enter > 1010 m/s, exit < 800 m/s
-            transitions = new List<(bool, string, long)>();
-            tracker.Transition += (id, fast, speed, by) => transitions.Add((fast, by, frame));
-            frame = 0;
-            x = 0;
-            Tick(0);
-        }
-
-        Reset();
-        for (int i = 0; i < 5; i++)
-            Tick(0);
-        Move(10000); // respawn, admin move, jump drive
-        for (int i = 0; i < 10; i++)
-            Tick(0);
-        Assert(
-            transitions.Count == 0 && !tracker.IsFast(1),
-            "a single 10 km teleport entered the fast state"
-        );
-
-        Reset();
-        Move(10000);
-        Move(-9990); // the correction on the next tick
-        for (int i = 0; i < 10; i++)
-            Tick(0);
-        Assert(
-            transitions.Count == 0 && !tracker.IsFast(1),
-            "a teleport followed by a correction entered the fast state"
-        );
-
-        // A warp: the same step every tick, 3000 m/s.
-        Reset();
-        long start = frame;
-        for (int i = 0; i < 10; i++)
-            Tick(3000);
-        Assert(
-            transitions.Count == 1 && transitions[0] == (true, "tick", start + k),
-            "every-tick steps must enter on step " + k + ", got " + string.Join(",", transitions)
-        );
-        Assert(
-            Math.Abs(tracker.SpeedOf(1) - 3000) < 1,
-            "the speed must be the step's, got " + tracker.SpeedOf(1)
-        );
-        // Ramp down by 100 m/s per tick: it leaves on the k-th step below 800 m/s. Off the exact boundary: a step
-        // of 800 m/s reads 799.99 from the positions.
-        long firstBelow = 0;
-        for (double speed = 2950; speed >= 0; speed -= 100)
-        {
-            Tick(speed);
-            if (speed < 800 && firstBelow == 0)
-                firstBelow = frame;
-        }
-        Assert(
-            transitions.Count == 2 && transitions[1] == (false, "tick", firstBelow + k - 1),
-            "a ramp down must leave on the "
-                + k
-                + "th step below the exit speed (frame "
-                + (firstBelow + k - 1)
-                + "), got "
-                + string.Join(",", transitions)
-        );
-
-        // Cruising at the threshold, +-0.5 % (inside the 1 % margin): never enters. Fast and then cruising at
-        // it (above the exit speed): never leaves.
-        Reset();
-        for (int i = 0; i < 600; i++)
-            Tick(1000 + 5 * Math.Sin(i));
-        Assert(
-            transitions.Count == 0,
-            "a cruise at the threshold entered: " + string.Join(",", transitions)
-        );
-        for (int i = 0; i < k; i++)
-            Tick(3000);
-        for (int i = 0; i < 600; i++)
-            Tick(1000 + 5 * Math.Sin(i));
-        Assert(
-            transitions.Count == 1 && tracker.IsFast(1),
-            "a fast ship cruising at the threshold flapped: " + string.Join(",", transitions)
-        );
-
-        // A 100 m hop every 3rd tick (2000 m/s on average) with a sample every second, as the membership pass
-        // takes them: the tick detector never sees 3 fast steps in a row, the samples enter on their 2nd reading.
-        Reset();
-        Sample();
-        for (int i = 1; i <= 240; i++)
-        {
-            if (i % 3 == 0)
-                Move(100);
-            else
-                Tick(0);
-            if (i % 60 == 0)
-                Sample();
-        }
-        Assert(
-            transitions.Count == 1 && transitions[0].Fast && transitions[0].By == "samples",
-            "a hop every 3rd tick must enter through the samples, got "
-                + string.Join(",", transitions)
-        );
-        // It stops: three still ticks are not enough here (the tick detector never had it), the samples' dwell is.
-        for (int i = 1; i <= 60; i++)
-            Tick(0);
-        Sample();
-        Assert(
-            tracker.IsFast(1),
-            "a hopper the tick detector never entered left before the samples' exit dwell"
-        );
-        for (int i = 1; i <= 300; i++)
-        {
-            Tick(0);
-            if (i % 60 == 0)
-                Sample();
-        }
-        Assert(
-            !tracker.IsFast(1)
-                && transitions.Count == 2
-                && !transitions[1].Fast
-                && transitions[1].By == "samples",
-            "the hopper must leave after the samples' exit dwell, got "
-                + string.Join(",", transitions)
-        );
-
-        // A warp with both detectors fed: both have it fast. At the stop the tick detector ends the samples'
-        // state too, and the next sample (whose window would span the stop) does not bring it back.
-        Reset();
-        Sample();
-        for (int i = 1; i <= 300; i++)
-        {
-            Tick(3000);
-            if (i % 60 == 0)
-                Sample();
-        }
-        long stop = frame;
-        for (int i = 0; i < k; i++)
-            Tick(0);
-        Assert(
-            !tracker.IsFast(1)
-                && transitions.Count == 2
-                && transitions[1] == (false, "tick", stop + k),
-            "a stopped warp must leave on the "
-                + k
-                + "th still tick, got "
-                + string.Join(",", transitions)
-        );
-        for (int i = 0; i < 60; i++)
-            Tick(0);
-        Sample();
-        Assert(
-            !tracker.IsFast(1) && transitions.Count == 2,
-            "a sample after the stop brought the fast state back: " + string.Join(",", transitions)
-        );
-
-        // Fast by tick, then no longer fed (a grid converted to a station, the detector switched off): the next
-        // sample more than StaleTickSeconds later drops the tick state, and the slow samples leave.
-        Reset();
-        Sample();
-        for (int i = 0; i < k; i++)
-            Tick(3000);
-        Assert(
-            tracker.IsFast(1) && transitions.Count == 1,
-            "the warp did not enter: " + string.Join(",", transitions)
-        );
-        frame += 50;
-        Sample();
-        Assert(
-            tracker.IsFast(1),
-            "dropped the tick state of a member fed 0.83 s ago (limit "
-                + FastMotionTracker.StaleTickSeconds
-                + " s)"
-        );
-        frame += 20;
-        Sample();
-        Assert(
-            !tracker.IsFast(1)
-                && transitions.Count == 2
-                && transitions[1] == (false, "samples", frame),
-            "a tick-fast member no longer fed must leave through the samples, got "
-                + string.Join(",", transitions)
-        );
-    }
-
-    /// SE1-0084: a member is reported once it has FastFlapMonitor.Threshold transitions within the window, then at most
-    /// once per window while it keeps flipping; slow, spread-out transitions never are.
-    private static void FastFlapMonitorRules()
-    {
-        FastFlapMonitor monitor = new FastFlapMonitor();
-        int threshold = FastFlapMonitor.Threshold;
-        double window = FastFlapMonitor.WindowSeconds;
-        for (int i = 1; i < threshold; i++)
-            Assert(
-                monitor.Note(1, i * 0.1) == 0,
-                "reported before " + threshold + " transitions, at " + i
-            );
-        Assert(
-            monitor.Note(1, threshold * 0.1) == threshold,
-            "not reported at " + threshold + " transitions in the window"
-        );
-        Assert(monitor.Note(1, threshold * 0.1 + 0.1) == 0, "reported twice in one window");
-        // Still flipping a window later: reported again, with the transitions of the last window only.
-        double t = threshold * 0.1 + 0.1;
-        int again = 0;
-        while (again == 0 && t < 2 * window + 1)
-            again = monitor.Note(1, t += 0.5);
-        Assert(
-            again != 0 && t >= threshold * 0.1 + window && again <= window / 0.5 + 1,
-            "a member still flipping a window later was not reported again (t="
-                + t
-                + ", count="
-                + again
-                + ")"
-        );
-        Assert(monitor.Reports == 2, "reports " + monitor.Reports + ", expected 2");
-        // One transition every 10 s is a ship speeding up and slowing down, not flapping.
-        for (int i = 0; i < 100; i++)
-            Assert(
-                monitor.Note(2, 1000 + i * 10.0) == 0,
-                "a transition every 10 s was reported as flapping"
-            );
-    }
-
-    /// T-0307: a layout the node does not own (a startup-fenced stale copy) is locked for the pass. The
-    /// control runs the same scenario without the ownership predicate and must show the defect: the
-    /// split mutates the unowned layout and allocates (the live allocator CLAIMS) the outputs.
-    private static void MembershipUnowned()
-    {
-        (PartitionMembership.Change[] Changes, int Allocated, PartitionMembership Membership) Run(
-            bool fenced
-        )
-        {
-            HashSet<ulong> owned = new HashSet<ulong>();
-            HashSet<ulong> locked = new HashSet<ulong>();
-            ulong next = 1;
-            int allocated = 0;
-            PartitionMembership membership = new PartitionMembership(
-                Distance,
-                Margin,
-                count =>
-                {
-                    ulong[] ids = Enumerable.Range(0, count).Select(_ => next++).ToArray();
-                    allocated += count;
-                    owned.UnionWith(ids); // the live allocator claims every id it hands out
-                    return ids;
-                },
-                id => locked.Contains(id)
-            );
-            membership.Evaluate(new[] { At(1, 0), At(2, 100), At(3, 50000) }, 0);
-            Assert(membership.Layouts.Count == 2, "start: {1,2} and {3}");
-            ulong stale = membership.Layouts.Single(layout => layout.Members.Contains(1)).Id;
-            if (fenced)
-                owned.Remove(stale); // startup claim refused: loaded, not owned
-            allocated = 0;
-            locked = PartitionManager.LockedLayouts(
-                membership.Layouts,
-                _ => false,
-                false,
-                null,
-                fenced ? owned.Contains : null
-            );
-            // 1 and 2 drift beyond D+2m (a split), and a stray 4 appears next to 1 (an adoption).
-            PartitionMembership.Change[] changes = membership.Evaluate(
-                new[] { At(1, 0), At(2, 9000), At(3, 50000), At(4, 50) },
-                100
-            );
-            return (changes, allocated, membership);
-        }
-
-        var control = Run(fenced: false);
-        // T-0339: the largest output of a split keeps the layout's id, so the two-way split allocates one id, not two.
-        Assert(
-            control.Changes.Any(change => change.Split) && control.Allocated >= 1,
-            "control: without the ownership predicate the split must mutate and allocate (the T-0307 defect)"
-        );
-
-        var fenced = Run(fenced: true);
-        Assert(fenced.Changes.Length == 0, "an unowned layout was split or merged");
-        SameSets(
-            Partitions(fenced.Membership).Where(set => set.Contains(1)).ToArray(),
-            new[] { new long[] { 1, 2 } },
-            "the unowned layout keeps exactly its members (no split, no adoption of the stray)"
-        );
-        Assert(
-            fenced.Allocated == 1,
-            "only the stray gets a new (owned) id; nothing is allocated for the unowned layout"
-        );
-
-        // The live wiring: this node's lock reads its registry ownership (false for an unowned id).
-        string wiring = ClusterControlServer.TopologyOwnershipWiring(out int checkedOwned);
-        Assert(wiring == null, "topology lock wiring: " + wiring);
-        VRage.Utils.MyLog.Default?.WriteLineAndConsole(
-            "[ClusterPlugin] membership-unowned: live topology lock wired, "
-                + checkedOwned
-                + " owned partition(s) checked"
         );
     }
 
@@ -3856,61 +1910,6 @@ internal static partial class ClusterSelfTest
             !PartitionPersistence.ClosesWithItsGrid(new VRage.Game.Entity.MyEntity()),
             "any other child (a seated pilot) is closed with the sweep"
         );
-    }
-
-    /// P1-SAV-02: container property tests - header parse, round trip, and corruption rejection.
-    /// T-0150: a change the registry refuses is reverted in memory. A split reverted puts the members back
-    /// into the registered input; a merge reverted restores both inputs; a pass of several changes reverted
-    /// last first restores the layouts exactly as they stood before the pass.
-    private static void MembershipRevert()
-    {
-        PartitionMembership membership = Fresh();
-        membership.Evaluate(new[] { At(1, 0), At(2, 100), At(3, 200) }, 0);
-        long[][] whole = Partitions(membership);
-        PartitionMembership.Change[] split = membership.Evaluate(
-            new[] { At(1, 0), At(2, 100), At(3, 9000) },
-            100
-        );
-        Assert(
-            split.Length == 1 && split[0].Split && split[0].InputLayouts.Length == 1,
-            "a split must carry its input layout"
-        );
-        membership.Revert(split[0]);
-        SameSets(Partitions(membership), whole, "a reverted split");
-        Assert(membership.Layouts.Single().Id == 1, "a reverted split must restore the input's id");
-
-        membership.Evaluate(new[] { At(1, 0), At(2, 100), At(3, 9000) }, 200);
-        long[][] apart = Partitions(membership);
-        PartitionMembership.Change[] merge = membership.Evaluate(
-            new[] { At(1, 0), At(2, 100), At(3, 2000) },
-            300
-        );
-        Assert(
-            merge.Length == 1 && !merge[0].Split && merge[0].InputLayouts.Length == 2,
-            "a merge must carry both input layouts"
-        );
-        membership.Revert(merge[0]);
-        SameSets(Partitions(membership), apart, "a reverted merge");
-
-        PartitionMembership chained = Fresh();
-        chained.Evaluate(new[] { At(1, 0), At(2, 100), At(3, 200), At(4, 50000), At(5, 50100) }, 0);
-        long[][] prePass = Partitions(chained);
-        PartitionMembership.Member[] moved = new[]
-        {
-            At(1, 0),
-            At(2, 100),
-            At(3, 20000),
-            At(4, 50000),
-            At(5, 90000),
-        };
-        PartitionMembership.Change[] pass = chained.Evaluate(moved, 100);
-        Assert(
-            pass.Length == 2,
-            $"both layouts should split in one pass, got {pass.Length} changes"
-        );
-        for (int index = pass.Length - 1; index >= 0; index--)
-            chained.Revert(pass[index]);
-        SameSets(Partitions(chained), prePass, "a pass reverted last first");
     }
 
     private static void SaveContainer()
@@ -4237,18 +2236,6 @@ internal static partial class ClusterSelfTest
 
     private static void RoundTripNormalize()
     {
-        // T-0361: a Final captured after the drain freeze carries the velocity read before it.
-        MyObjectBuilder_CubeGrid moving = new();
-        PartitionPersistence.ApplyFrozenVelocity(
-            moving,
-            new VRageMath.Vector3(0, -104, 0),
-            new VRageMath.Vector3(0, 0, 1)
-        );
-        Assert(
-            ((VRageMath.Vector3)moving.LinearVelocity).Y == -104f
-                && ((VRageMath.Vector3)moving.AngularVelocity).Z == 1f,
-            "a frozen member's builder must carry the velocity it had before the freeze"
-        );
         // T-0363: the capture writes the capacity Init restores; a value inside the range is never touched.
         Assert(
             ImportRoundTrip.ClampCapacity(100000.27f, 100000f) == 100000f

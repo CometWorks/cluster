@@ -6,6 +6,7 @@ using Sandbox.Engine.Multiplayer;
 using Sandbox.Game;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
+using Sandbox.Game.Entities.Character.Components;
 using Sandbox.Game.Replication;
 using Sandbox.Game.Replication.StateGroups;
 using Sandbox.Game.World;
@@ -137,6 +138,84 @@ internal static class InventoryDupeRoutes
                 );
             }
         );
+        // POST /inv-dupe-test-move?entity=&client=&to=&subtype= - moves the first stack of the subtype as a player's
+        // drag does. entity and to: a grid stands for its first block with an inventory, 0 for the client's body.
+        TestRoutes.Add(
+            "POST",
+            "/inv-dupe-test-move",
+            context =>
+            {
+                long entity = long.Parse(TestRoutes.Query(context, "entity", "0"));
+                long to = TestRoutes.Long(context, "to");
+                ulong client = Client(context);
+                string subtype = TestRoutes.Query(context, "subtype");
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() =>
+                    {
+                        MyInventory from = Inventory(entity, client);
+                        MyPhysicalInventoryItem item = from.GetItems()
+                            .First(x => x.Content.SubtypeName == subtype);
+                        MyInventory.TransferByUser(from, Inventory(to, client), item.ItemId);
+                        return new
+                        {
+                            from = State(entity, client, null),
+                            to = State(to, client, null),
+                        };
+                    })
+                );
+            }
+        );
+        // /body-test?client=[&entity=][&health=][&hydrogen=][&helmet=true][&kill=true] - the body's suit on this node, changed first
+        // when a value is given.
+        foreach (string method in new[] { "GET", "POST" })
+            TestRoutes.Add(
+                method,
+                "/body-test",
+                context =>
+                {
+                    long entity = long.Parse(TestRoutes.Query(context, "entity", "0"));
+                    ulong client = Client(context);
+                    string health = TestRoutes.Query(context, "health", "");
+                    string hydrogen = TestRoutes.Query(context, "hydrogen", "");
+                    string helmet = TestRoutes.Query(context, "helmet", "");
+                    TestRoutes.Json(
+                        context,
+                        200,
+                        TestRoutes.OnGameThread(() =>
+                        {
+                            var body = (MyCharacter)Entity(entity, client);
+                            MyDefinitionId gas = MyCharacterOxygenComponent.HydrogenId;
+                            if (health.Length > 0)
+                                body.StatComp.Health.Value = float.Parse(
+                                    health,
+                                    CultureInfo.InvariantCulture
+                                );
+                            if (hydrogen.Length > 0)
+                                body.OxygenComponent.UpdateStoredGasLevel(
+                                    ref gas,
+                                    float.Parse(hydrogen, CultureInfo.InvariantCulture)
+                                );
+                            if (
+                                helmet.Length > 0
+                                && bool.Parse(helmet) != body.OxygenComponent.HelmetEnabled
+                            )
+                                body.OxygenComponent.SwitchHelmet();
+                            if (TestRoutes.Query(context, "kill", "") == "true")
+                                body.DoDamage(1000f, MyDamageType.Suicide, true, body.EntityId);
+                            return new
+                            {
+                                entity = body.EntityId,
+                                dead = body.IsDead,
+                                health = body.StatComp.Health.Value,
+                                hydrogen = body.OxygenComponent.GetGasFillLevel(gas),
+                                helmet = body.OxygenComponent.HelmetEnabled,
+                            };
+                        })
+                    );
+                }
+            );
         // GET /inv-dupe-test-state?entity=&client=
         TestRoutes.Add(
             "GET",
@@ -224,7 +303,9 @@ internal static class InventoryDupeRoutes
         if (entityId != 0)
             return
                 MyEntities.TryGetEntityById(entityId, out MyEntity found) && !found.MarkedForClose
-                ? found
+                ? found is MyCubeGrid grid
+                    ? grid.GetFatBlocks().First(block => block.HasInventory)
+                    : found
                 : throw new KeyNotFoundException("No entity " + entityId + " on this node");
         long identity = MySession.Static.Players.TryGetIdentityId(client);
         return MyEntities

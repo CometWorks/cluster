@@ -1,5 +1,7 @@
 # The cost model cannot know a teleport happened
 
+> Historical: describes the partition code removed in SE-2946 (last commit f8be0742).
+
 Date: 2026-07-31. Found by full-sweep P2-CHR-02 / P2-WA-06a / P1-CHR-02 after the §7.5
 cost-priced direction chooser (workstream C) replaced the old PCU-majority rule.
 

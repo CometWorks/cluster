@@ -1,5 +1,10 @@
 # Offline wake implementation draft (SE-346 / SE-347)
 
+> This document describes the partition code and the offline compensation dry-run tool at
+> `f8be0742`. [SE-2946](https://tasks.cometworks.se/tasks/SE-2946) removed both dry-run endpoints
+> and the tool. Offline units use the same compensation model in `Shared/Cluster/Offline`.
+> See [Offline units](GhostGrids.md#offline-units).
+
 The pinned fuel model preserves a native zero Tier1 countdown as inactive. Only a
 positive scheduled countdown may transition a reactor to Tier2. This fixes the six
 post-live-handover uranium mismatches without changing rates, timer phases or
@@ -134,9 +139,10 @@ compensation with an explicit diagnostic. Source files are immutable.
 Before loading a claim, the node waits for a new World Authority journal snapshot for the tracked
 voxel storages around the saved bounds. The snapshot must have no pending append for those storages,
 and the node must have applied the reported tail. The claim stays in the queue while the game thread
-applies edits. An operator restore or quarantine repair waits on the control thread instead. After
-`voxel.fenceSeconds` (default 5), the load proceeds and logs `voxel_recovery_fence` with `met=False`.
-Zero disables the wait. An edit still in the dead node's outbox is beyond this fence.
+applies edits. An operator restore or quarantine repair waits on the control thread instead. The wait
+has no time limit: the node logs `ERROR: voxel_recovery_fence` with `met=False` and the storages it
+lacks, every 10 s in the first minute and then every 5 minutes. `voxel.fenceSeconds` 0 disables the wait, and the grids can then
+start in uncut rock, which can destroy them. An edit still in the dead node's outbox is beyond this fence.
 
 The model runs on detached profile state. Builder writes are prepared and validated as a transaction
 per group, including inventory stock identity, mass/volume bounds and retained item metadata/IDs. An

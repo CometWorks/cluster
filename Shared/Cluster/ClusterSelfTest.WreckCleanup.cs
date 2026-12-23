@@ -50,7 +50,6 @@ internal static partial class ClusterSelfTest
         Check(!WreckageCleaner.IsDue(false, 1e9, 1e9, 0), "wreckSeconds 0: never due");
         Check(
             ClusterConfig.DefaultOf("cleanup.wreckSeconds") == "0"
-                && ClusterConfig.DefaultOf("cleanup.wreckBeforeOffline") == "false"
                 && ClusterConfig.DefaultOf("cleanup.wreckMaxBlocks") == "50"
                 && ClusterConfig.DefaultOf("cleanup.wreckMaxOtherBlocks") == "2"
                 && ClusterConfig.DefaultOf("cleanup.wreckAggressiveSimSpeed") == "0.95"

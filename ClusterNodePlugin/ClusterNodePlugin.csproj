@@ -350,6 +350,7 @@
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.World.MySession.OnUnloading"/>
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Screens.Helpers.MyToolbar.ItemChanged"/>
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyVoxelBase.RangeChanged"/>
+    <DoNotPublicize Include="Sandbox.Game:Sandbox.Engine.Networking.MyNetworkMonitor.OnTick"/>
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyCubeGrid.OnBlockAdded"/>
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyCubeGrid.OnBlockRemoved"/>
     <DoNotPublicize Include="Sandbox.Game:Sandbox.Game.Entities.MyCubeGrid.OnBlockIntegrityChanged"/>

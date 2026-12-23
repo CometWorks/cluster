@@ -143,8 +143,6 @@ def p2_remote_wait(bench) -> None:
     bench.exercised(before=summary["blocking"], after=summary["async"], delayMs=LINK_DELAY_MS)
 
 
-
-
 # -- P2-REMOTE-WAIT-PATHS: SE-2200, SE-2201, SE-2202 ------------------------------------------------------------------
 
 PATH_KINDS = ("wa:ship-storage", "wa:ship-storage-blueprint", "wa:contracts", "wa:offline-accounting-clock")
@@ -322,41 +320,35 @@ def _settle_paths(bench, label: str, fx: dict, ledger, finished: int) -> dict:
 
 
 def _offline_phase(bench, label: str, timings: dict) -> dict:
-    """SE-2202: a quiet grid goes offline (freeze) and is woken on node-1 (wake). Runs after both online phases: the
-    sweep takes every quiet partition offline, the storage terminal's too. The grid is spawned here, so the blocking
-    phase's sweep cannot take the async phase's grid."""
+    """SE-2202: measure the accounting clock when node-1 parks and reloads a unit."""
     from scenarios_ext import _wait_partition
-    from scenarios_offline import _offline_row, _put_config
+    from scenarios_offline import _offline_row
 
-    # SE-2579: the idle rebalancer may move this one-grid partition to node-2 before node-1 takes it offline. A
-    # tolerance no imbalance reaches stops balance moves; the automatic loop keeps running, the offline needs its reports.
-    tolerance = bench.cluster.get("/balance/cost-model")["BalanceRiskTolerance"]
-    bench.cluster.post("/balance/cost-model?BalanceRiskTolerance=1000")
-    try:
-        spawned = bench.cluster.node("node-1", f"/trash-test-spawn?x={-900000 if label == 'blocking' else -960000}"
-                                               f"&y=0&z=0&builtBy=0&static=true&blocks=20", "POST")
-        grid = spawned["grid"]
-        partition = _wait_partition(bench, "node-1", grid)
-        bench.cluster.node("node-1", "/test-game-thread-waits", "POST")
-        # offline.retrySeconds 5: a refused attempt comes round again within the poll (SE-2211: a late clock reply
-        # under the delay can refuse one).
-        _put_config(bench, "node-1", {"offline.enabled": "true", "offline.minOnlineSeconds": "0",
-                                      "offline.graceSeconds": "0", "offline.settleFrames": "0",
-                                      "offline.retrySeconds": "5"})
-        started = time.monotonic()
-        row = _poll(lambda: _offline_row(bench, partition), 180, 2)
-        timings["offlineS"] = round(time.monotonic() - started, 2)
-        bench.record(f"offline-status-{label}", bench.cluster.node("node-1", "/offline"))
-        _put_config(bench, "node-1", {"offline.enabled": "false"})
-    finally:
-        bench.cluster.post(f"/balance/cost-model?BalanceRiskTolerance={tolerance}")
+    spawned = bench.cluster.node(
+        "node-1",
+        f"/trash-test-spawn?x={-900000 if label == 'blocking' else -960000}"
+        f"&y=0&z=0&builtBy=0&static=true&blocks=20",
+        "POST",
+    )
+    grid = spawned["grid"]
+    partition = _wait_partition(bench, "node-1", grid)
+    bench.cluster.node("node-1", "/test-game-thread-waits", "POST")
+    started = time.monotonic()
+    bench.cluster.post(f"/registry/units/unload?unit={partition}")
+    row = _poll(lambda: _offline_row(bench, partition), 180, 2)
+    timings["offlineS"] = round(time.monotonic() - started, 2)
+    bench.record(f"offline-status-{label}", row)
     bench.check(f"{label}: the grid went offline", bool(row), str(partition))
     if row:
-        bench.cluster.post(f"/registry/partitions/offline/load?partition={partition}&node=node-1&reason=remote")
+        bench.cluster.post(f"/registry/units/load?unit={partition}&node=node-1")
         started = time.monotonic()
         back = _poll(lambda: bench.entity_owner(bench.diag("entities"), grid) or None, 180, 2)
         timings["wakeS"] = round(time.monotonic() - started, 2)
-        bench.check(f"{label}: the grid woke on node-1", bool(back))
+        bench.check(
+            f"{label}: the grid woke on node-1",
+            back == [("node-1", partition)],
+            json.dumps(back),
+        )
         bench.check(f"{label}: the offline row was removed by the wake",
                     bool(_poll(lambda: _offline_row(bench, partition) is None or None, 60, 2)))
     waits = _waits(bench)
@@ -374,13 +366,10 @@ def p2_remote_wait_paths(bench) -> None:
         **bench.cluster.config.node_env_by_id.get("node-1", {}),
         "CLUSTER_TEST_LINK_DELAY_MS": str(LINK_DELAY_MS),
     }
-    # The automatic loop stays on: its partition reports are what the Registry checks before it takes a partition offline.
     bench.start_cluster(["wa-1", "node-1", "node-2"])
-    bench.cluster.post("/automatic/pause")
-    for name in ("node-1",):
-        from scenarios_offline import _put_config
-        _put_config(bench, name, {"offline.wakeMeters": "0", "offline.leadSeconds": "0", "offline.quietMeters": "0",
-                                  "offline.enabled": "false"})
+    bench.cluster.handover_config(
+        {"unit.placement": "false", "offline.enabled": "true"}
+    )
     owner = _identity(bench, f"se2200-owner-{random.randrange(10 ** 6)}")
     acceptor = _identity(bench, f"se2201-acceptor-{random.randrange(10 ** 6)}")
     storage = _storage_fixtures(bench, ["blocking", "async"], owner)
@@ -390,15 +379,12 @@ def p2_remote_wait_paths(bench) -> None:
           "ships": {label: storage.rows[label]["grid"] for label in ("blocking", "async")},
           "block": block}
     bench.record("fixtures", fx)
-    # The online paths need their fixtures to stay on node-1: no balancing move to node-2 meanwhile. The offline paths
-    # need the automatic loop's partition reports.
     phases = {}
-    bench.cluster.post("/automatic/pause")
-    for label in ("blocking", "async"):
-        phases[(label, "online")] = _path_phase(bench, label, label == "async", fx, "online")
-    bench.cluster.post("/automatic/resume")
-    for label in ("blocking", "async"):
-        phases[(label, "offline")] = _path_phase(bench, label, label == "async", fx, "offline")
+    for part in ("online", "offline"):
+        for label in ("blocking", "async"):
+            phases[(label, part)] = _path_phase(
+                bench, label, label == "async", fx, part
+            )
 
     def merged(label):
         kinds_, total, timings = {}, 0, {}
@@ -435,61 +421,8 @@ def p2_remote_wait_paths(bench) -> None:
 p2_remote_wait_paths.regular_nodes = 2
 
 
-def p2_clock_late_reply(bench) -> None:
-    """SE-2211: a WA clock reply that arrives after a newer sample must not refuse an offline freeze. node-1's next reply
-    of the offline-accounting-clock subsystem is held 4 s on arrival (under the 5 s command timeout); meanwhile node-2 has the WA commit a newer sample,
-    which node-1's next Registry heartbeat brings. Before the fix the held reply threw "moved backwards" and the freeze
-    was refused for offline.retrySeconds. Runs blocking and async."""
-    from scenarios_core import _lines
-    from scenarios_ext import _wait_partition
-    from scenarios_offline import _offline_row, _put_config
-
-    bench.start_cluster(["wa-1", "node-1", "node-2"])
-    refusal = r"moved backwards|accounting clock fresh read failed"
-    for index, mode in enumerate(("blocking", "async")):
-        applied = len(_lines(bench, "node-1", r"config revision=\d+ changed .*wa\.asyncCommands="))
-        bench.record(f"config-{mode}", bench.cluster.handover_config(
-            {"wa.asyncCommands": "true" if mode == "async" else "false"}))
-        # The Gateway pushes the whole document: wait for it, or it resets the offline knobs set below.
-        _poll(lambda: len(_lines(bench, "node-1", r"config revision=\d+ changed .*wa\.asyncCommands=")) > applied
-              or None, 30, 1)
-        time.sleep(2)
-        _put_config(bench, "node-1", {"offline.enabled": "false", "offline.wakeMeters": "0",
-                                      "offline.leadSeconds": "0", "offline.quietMeters": "0"})
-        grid = bench.cluster.node("node-1", f"/trash-test-spawn?x={-700000 - index * 60000}&y=0&z=0&builtBy=0"
-                                            f"&static=true&blocks=20", "POST")["grid"]
-        partition = _wait_partition(bench, "node-1", grid)
-        held_before = len(_lines(bench, "node-1", r"command-response-drop held subsystem=offline-accounting-clock"))
-        # A refusal is logged twice (console and game log), not always flushed together: compare by timestamp.
-        refused_before = {line[:23] for line in _lines(bench, "node-1", refusal)}
-        bench.cluster.node("node-1", "/test-drop-command-responses?subsystem=offline-accounting-clock&count=1"
-                                     "&delayMs=4000", "POST")
-        _put_config(bench, "node-1", {"offline.enabled": "true", "offline.minOnlineSeconds": "0",
-                                      "offline.graceSeconds": "0", "offline.settleFrames": "0"})
-        held = _poll(lambda: len(_lines(bench, "node-1", r"command-response-drop held subsystem="
-                                                         r"offline-accounting-clock")) > held_before or None, 120, 1)
-        newer = bench.cluster.node("node-2", "/test-accounting-clock-read", "POST") if held else None
-        row = _poll(lambda: _offline_row(bench, partition), 90, 2)
-        _put_config(bench, "node-1", {"offline.enabled": "false"})
-        refused = [line for line in _lines(bench, "node-1", refusal) if line[:23] not in refused_before]
-        bench.record(f"late-reply-{mode}", {"partition": partition, "newer": newer, "refused": refused[:3],
-                                            "offline": bool(row)})
-        bench.check(f"{mode}: node-1's clock reply was held while node-2 had a newer sample committed",
-                    bool(held) and bool(newer), json.dumps(newer))
-        bench.check(f"{mode}: the late reply refused nothing", not refused, json.dumps(refused[:3]))
-        bench.check(f"{mode}: the grid went offline", bool(row), str(partition))
-        if row:
-            bench.cluster.post(f"/registry/partitions/offline/load?partition={partition}&node=node-1&reason=remote")
-            _poll(lambda: bench.entity_owner(bench.diag("entities"), grid) or None, 180, 2)
-    bench.exercised(heldMs=4000)
-
-
-p2_clock_late_reply.regular_nodes = 2
-
 SCENARIOS_REMOTE_NODE = {
     "P2-REMOTE-WAIT": (p2_remote_wait, "SE-2193: a node 220 ms from the WA never waits for it on its game thread", "2"),
-    "P2-CLOCK-LATE-REPLY": (p2_clock_late_reply,
-                            "SE-2211: a late WA clock reply refuses no offline freeze", "2"),
     "P2-REMOTE-WAIT-PATHS": (p2_remote_wait_paths, "SE-2200..2202, SE-2209: ship storage, mod contract accept, finish and fail, and the offline "
                                                    "clock without a game-thread WA wait", "2"),
 }

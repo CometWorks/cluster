@@ -60,8 +60,8 @@ internal static partial class SelfTest
             };
         Thread[] writers =
         [
-            Writer(0, "HitchMsPerMove", m => m.HitchMsPerMove),
-            Writer(1, "BudgetMovesPerNodeHour", m => m.BudgetMovesPerNodeHour),
+            Writer(0, "RegionHysteresis", m => m.RegionHysteresis),
+            Writer(1, "RegionConfirmSeconds", m => m.RegionConfirmSeconds),
         ];
         foreach (Thread writer in writers)
             writer.Start();
@@ -73,14 +73,14 @@ internal static partial class SelfTest
         );
         CostModel final = gateway.CurrentCostModel;
         Check(
-            final.HitchMsPerMove == Rounds && final.BudgetMovesPerNodeHour == Rounds,
-            $"both last overrides hold: HitchMsPerMove {final.HitchMsPerMove}, BudgetMovesPerNodeHour {final.BudgetMovesPerNodeHour}"
+            final.RegionHysteresis == Rounds && final.RegionConfirmSeconds == Rounds,
+            $"both last overrides hold: RegionHysteresis {final.RegionHysteresis}, RegionConfirmSeconds {final.RegionConfirmSeconds}"
         );
         Check(
             final with
             {
-                HitchMsPerMove = initial.HitchMsPerMove,
-                BudgetMovesPerNodeHour = initial.BudgetMovesPerNodeHour,
+                RegionHysteresis = initial.RegionHysteresis,
+                RegionConfirmSeconds = initial.RegionConfirmSeconds,
             } == initial,
             "no other field changed"
         );

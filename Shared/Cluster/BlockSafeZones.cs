@@ -27,7 +27,7 @@ namespace ClusterPlugin;
 /// </para>
 /// <para>
 /// The zone's builder is written into the block's builder as a <see cref="BlockBuilderEntry"/> (<see cref="Key"/>).
-/// Handovers, partition saves, offline partitions and recovery all move the block's builder, so they all
+/// Flips, unit saves, offline units and recovery all move the block's builder, so they all
 /// carry the zone. A node that adds the block to its scene and has no entity under the block's zone id
 /// creates the zone from the entry, with the same id and settings. The zone chips and the upkeep clock
 /// are the block's own state and travel anyway. A node that closes the block still removes its zone, as
@@ -140,24 +140,24 @@ internal static partial class BlockSafeZones
     /// <summary>MySafeZoneBlock.OnAddedToScene postfix: restore the zone on the next frame, once the add is done.</summary>
     internal static void AddedToScene(MySafeZoneBlock block)
     {
-        if (!Active || !States.TryGetValue(block, out State state) || state.Value == null)
+        if (!Active || GhostGrids.IsGhost(block.CubeGrid))
+            return;
+        BlockZoneReplicas.Forget(block.EntityId);
+        if (!States.TryGetValue(block, out State state) || state.Value == null)
             return;
         MySandboxGame.Static?.Invoke(() => Restore(block), "SE1-0231 safe zone");
     }
 
     private static void Restore(MySafeZoneBlock block)
     {
+        if (block.MarkedForClose || block.Closed || GhostGrids.IsGhost(block.CubeGrid))
+            return;
         if (MySession.Static?.Ready != true)
         {
             MySandboxGame.Static?.Invoke(() => Restore(block), "SE1-0231 safe zone");
             return;
         }
-        if (
-            block.MarkedForClose
-            || block.Closed
-            || !States.TryGetValue(block, out State state)
-            || state.Value == null
-        )
+        if (!States.TryGetValue(block, out State state) || state.Value == null)
             return;
         long zoneId = block.m_safeZoneManager?.SafeZoneEntityId ?? 0;
         if (state.PendingPower)
@@ -180,11 +180,7 @@ internal static partial class BlockSafeZones
             block.m_safeZoneManager.m_timeLeft = TimeSpan.FromMilliseconds(
                 state.PendingCreditMilliseconds
             );
-            if (
-                ClusterRuntime.IsFrozen(block.CubeGrid.EntityId)
-                || !block.m_readyToRecieveEvents
-                || !CanSupplyRestoredZone(block)
-            )
+            if (!block.m_readyToRecieveEvents || !CanSupplyRestoredZone(block))
             {
                 MySandboxGame.Static.Invoke(
                     () => Restore(block),
@@ -204,7 +200,14 @@ internal static partial class BlockSafeZones
                     m.SetUpkeepCountdown_Client,
                 state.PendingCreditMilliseconds / 60000
             );
-            manager.UpdateSafeZoneEnabled(pending, activate: true);
+            // This zone was on before the block came here, so it is not checked against the zones in its way, as a
+            // world load checks none. Vanilla's UpdateSafeZoneEnabled would leave it off beside a copy of another
+            // node's zone (BlockZoneReplicas). A zone switched on by a player still goes through that check.
+            var enabled = (MyObjectBuilder_SafeZone)pending.GetObjectBuilder();
+            enabled.Enabled = true;
+            BlockZoneReplicas.Apply(pending, enabled);
+            manager.SaveSafeZoneSettings();
+            block.OnSafeZoneChanged();
             block.CubeGrid.GridSystems.ResourceDistributor.ResourceStateByType(
                 MyResourceDistributorComponent.ElectricityId,
                 withRecompute: true,

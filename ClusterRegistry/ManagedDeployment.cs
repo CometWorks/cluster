@@ -281,8 +281,7 @@ internal sealed partial class GatewayRegistry
 
     /// <summary>
     /// Every generation starts with the approved spare slots, before any node registers, so no spare is ever
-    /// placement-eligible. At runtime the set moves: a promoted spare serves and the dead node's slot comes back as
-    /// the spare (PromoteSparesForDeadNodes). Replaying a generation keeps the moved set.
+    /// placement-eligible. Replaying a generation keeps the set.
     /// </summary>
     private void SeedManagedSpares(ManagedDeployment deployment)
     {
@@ -302,29 +301,11 @@ internal sealed partial class GatewayRegistry
             node.State = NodeState.Dead;
             node.Serving = false;
         }
-        foreach (var owner in _state.Partitions.Values)
-        {
-            owner.Node = null;
-            owner.Epoch = 0;
-            owner.Generation++;
-            owner.LeaseExpires = DateTimeOffset.MinValue;
-            owner.Recovering = false;
-            Touch(owner);
-        }
         _state.WorldAuthority.Node = null;
         _state.WorldAuthority.Epoch = 0;
         _state.WorldAuthority.Generation++;
         _state.WorldAuthority.LeaseExpires = DateTimeOffset.MinValue;
         _state.WorldAuthority.ControlEndpoint = null;
-        foreach (
-            var handover in _state.Handovers.Values.Where(h =>
-                h.State is HandoverState.Begun or HandoverState.Active
-            )
-        )
-        {
-            handover.State = HandoverState.Aborted;
-            Touch(handover);
-        }
         _state.AdminOperations.Clear();
     }
 
@@ -425,8 +406,8 @@ internal sealed partial class GatewayRegistry
                                 )
                                 .Select(slot => slot.SlotKey + "@" + slot.Host)
                         )
-                        + " after their start grace; their partitions recover on the hosts that serve, and their nodes "
-                        + "join through balancing when they come back (SE-2663)"
+                        + " after their start grace; their units recover on the hosts that serve, and their nodes "
+                        + "join placement when they come back (SE-2663)"
                 );
             _state.Phase = ClusterPhase.Serving;
             Emit(
@@ -447,9 +428,8 @@ internal sealed partial class GatewayRegistry
     /// SE-2663: what a cold start needs before it serves. The slots on the main host and the World Authority always;
     /// the slots of a region host only until its start grace (the region's link-loss hold, <see cref="RegionLinkHosts"/>)
     /// has passed since this Registry loaded. A region host that is down or broken at a start then leaves the cluster
-    /// Degraded (<see cref="MissingRegionHosts"/>) instead of Bootstrapping for good. Its partitions recover on the main
-    /// host as any unowned partition does (after the late-save hold), and its nodes join through balancing when the
-    /// host comes back.
+    /// Degraded (<see cref="MissingRegionHosts"/>) instead of Bootstrapping for good. Its units are placed like those of
+    /// any dead node, and its nodes join when the host comes back.
     /// </summary>
     private bool ManagedStartServes(ManagedDeployment deployment)
     {

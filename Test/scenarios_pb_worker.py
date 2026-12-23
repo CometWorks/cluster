@@ -23,8 +23,8 @@ from pathlib import Path
 import bench as bench_module
 from cluster import ClusterError
 from scenarios_ai import _post_json
-from scenarios_core import _handover_url, _partitions
-from scenarios_fast import _poll
+from scenarios_core import _move_unit, _partitions
+from scenarios_saves import _poll, capture_units
 from scenarios_wa import _founder
 
 MODE = os.environ.get("PB_WORKER", "on")
@@ -248,10 +248,7 @@ def handover(bench, grid: int) -> tuple[str, float]:
     source, partition = partition_of(bench, grid)
     target = next(node for node in NODES if node != source)
     started = time.time()
-    bench.cluster.post(
-        _handover_url(bench, partition, clientless=True, source=source, target=target),
-        timeout=300,
-    )
+    _move_unit(bench, partition, target, timeout=300)
     if not _poll(lambda: (partition_of(bench, grid) or (None,))[0] == target, 120):
         raise ClusterError(f"grid {grid} did not reach {target}")
     return target, time.time() - started
@@ -529,20 +526,10 @@ def p2_pb_worker(bench) -> None:
     saves = 0
     for _ in range(10):
         for node in NODES:
-            for row in _partitions(bench, node):
-                try:
-                    bench.cluster.node(
-                        node,
-                        f"/save-capture?partition={row['id']}",
-                        method="POST",
-                        timeout=120,
-                    )
-                    saves += 1
-                except ClusterError as error:
-                    if "409" not in str(error):
-                        bench.check(
-                            f"save of partition {row['id']}", False, str(error)[:300]
-                        )
+            units = [row["id"] for row in _partitions(bench, node)]
+            if units:
+                capture_units(bench, node, units)
+                saves += len(units)
         time.sleep(3)
     bench.record("saves", saves)
     bench.check("saves: partitions saved with scripts running", saves > 0, str(saves))
@@ -721,16 +708,14 @@ def p2_pb_worker(bench) -> None:
     asked = [0.0]
 
     def back():
-        # A drained partition stays offline until something wants it: a demand holds for 10 s, as a player's does
         if time.time() - asked[0] >= 10:
             asked[0] = time.time()
-            for row in bench.cluster.get("/registry/partitions/offline").get(
-                "Partitions", []
-            ):
-                node = NODES[int(row["Partition"]) % len(NODES)]
-                bench.cluster.post(
-                    f"/registry/partitions/offline/load?partition={row['Partition']}&node={node}&reason=se-855"
-                )
+            for row in bench.cluster.get("/registry/units"):
+                if row["Offline"]:
+                    node = NODES[row["Unit"] % len(NODES)]
+                    bench.cluster.post(
+                        f"/registry/units/load?unit={row['Unit']}&node={node}"
+                    )
         now = all_pbs(bench)
         return now if all(number(now.get(k) or {}, "n") > 0 for k in counts) else None
 
@@ -791,3 +776,13 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def set_offline(bench, enabled: bool, compensate: bool = True) -> None:
+    bench.cluster.handover_config(
+        {
+            "unit.idleSeconds": "3" if enabled else "3600",
+            "offline.enabled": str(enabled).lower(),
+            "offline.compensate": str(compensate).lower(),
+        }
+    )

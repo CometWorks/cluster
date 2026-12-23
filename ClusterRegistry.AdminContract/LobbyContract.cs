@@ -9,7 +9,8 @@ public sealed record LobbyPosition(
 );
 
 /// <summary>
-/// Two forms, both ending with the station alone in a dedicated lobby partition (capability <c>lobbyPartition=v1</c>).
+/// Two forms, both ending with the station alone in a dedicated lobby unit (capabilities <c>lobbyPartition=v1</c> and
+/// <c>lobbyUnit=v1</c>).
 /// <see cref="GridId"/> selects an existing grid, ship or station, which the cluster converts to a station if needed and
 /// moves. <see cref="BlueprintXml"/> creates a new station. <see cref="Position"/> is optional for both: without it the
 /// cluster picks a clear site. <see cref="Partition"/> is accepted only in the older <c>lobbyMove=v1</c> form (with a
@@ -18,7 +19,7 @@ public sealed record LobbyPosition(
 public sealed record LobbyUpdate(
     [property: JsonRequired] long ExpectedRevision,
     long? GridId = null,
-    ulong? Partition = null,
+    ulong? Partition = null, // wire: Quasar reads this until SE-2957; the Gateway ignores it
     string? BlueprintXml = null,
     LobbyPosition? Position = null
 )
@@ -69,21 +70,31 @@ public sealed record LobbyUpdate(
     public const int MaxBlueprintBytes = 1024 * 1024;
 }
 
-public sealed record LobbyAnchor(long GridId, ulong Partition, string Name, LobbyPosition Position)
+public sealed record LobbyAnchor(
+    long GridId,
+    ulong Partition, // wire: Quasar reads anchor.partition until SE-2957; always 0 since SE-2946
+    string Name,
+    LobbyPosition Position
+)
 {
     // Zero for a station bound before relocation was supported. The World Authority uses this
     // stamp to apply each relocation once, including moves completed while it was offline.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public long MoveRevision { get; init; }
 
-    /// <summary>The station was placed alone in its own partition, which runs in lobby mode. False for a station
+    /// <summary>The station was placed alone in its own unit, which runs in lobby mode. False for a station
     /// adopted in place before <c>lobbyPartition=v1</c>, until the lobby is set again.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Dedicated { get; init; }
+
+    /// <summary>lobbyUnit=v1: the unit that holds the station, which runs in lobby mode; 0 for a station a Gateway
+    /// before lobbyUnit=v1 placed, until the Gateway finds its unit.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long Unit { get; init; }
 }
 
-/// <param name="Spawn">Capability <c>lobbySpawn=v1</c>: where waiting guests land, as the node that owns the lobby
-/// partition last reported it. Null when the lobby is unconfigured, has no serving owner, or that node predates
+/// <param name="Spawn">Capability <c>lobbySpawn=v1</c>: where waiting guests land, as the node that simulates the
+/// lobby unit last reported it. Null when the lobby is unconfigured, has no serving owner, or that node predates
 /// <c>lobbySpawn=v1</c>.</param>
 public sealed record LobbyStatus(
     long Revision,

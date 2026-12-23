@@ -11,9 +11,8 @@ dies (MyInventorySpawnComponent.SpawnBackpack), and the registry does not touch 
 * ``P2-CHR-CORPSE-KEPT`` - no handover: the player carries 7 gold ingots, dies and respawns on the same node. The
   corpse is there 8 s after the respawn, the gold is in the backpack at the body, and the registry orders neither
   body despawned and elects the living one.
-* ``P2-HND-SUICIDE-IN-FLIGHT-CORPSE`` - SE-2199 D2 on one host: the gold, then the player's own suicide 1.2 s after
-  the capture of its partition while the target's import is held about 5 s. The target applies the held suicide, the
-  client respawns there, and the checks above hold on the target.
+The death while the player's ship flips is ``diesflip``, ``diesrollback`` and ``diesinflight`` in
+character_units_scenario.py.
 
 No timers to shorten: the registry reports once a second, and 8 s covers several of its passes.
 """
@@ -21,11 +20,10 @@ No timers to shorten: the registry reports once a second, and 8 s covers several
 from __future__ import annotations
 
 import json
-import threading
 import time
 
-from scenarios_core import CLIENT_ID, _client_partition, _handover_url, _join, _lines, _partitions
-from scenarios_wa_ops import _owned_by, _poll, _require, _try
+from scenarios_core import CLIENT_ID, _client_partition, _join, _partitions
+from scenarios_wa_ops import _poll, _require, _try
 
 NODES = ("node-1", "node-2")
 #: Registry passes the corpse must survive: it reports once a second, and a despawn order closed the corpse within
@@ -166,76 +164,10 @@ def p2_chr_corpse_kept(bench) -> None:
     bench.exercised(route=f"gold -> dies on {node} -> respawns on {node} -> corpse kept")
 
 
-def _suicide(api) -> float:
-    """The vanilla suicide (Backspace, then Yes), as a player does it: the request travels the client's own link."""
-    for _ in range(3):
-        api.set_input_state(keys=["Back"], mode="enqueue")
-        deadline = time.time() + 4
-        while time.time() < deadline:
-            boxes = [b for b in api.list_screens() if "MessageBox" in str(b.get("type"))]
-            if boxes:
-                api.control_click(text="Yes", screen=boxes[-1]["index"])
-                return time.monotonic()
-            time.sleep(0.2)
-    raise RuntimeError("no suicide confirmation")
-
-
-def p2_hnd_suicide_in_flight_corpse(bench) -> None:
-    """SE-2341 (SE-2199 D2): suicide 1.2 s after the capture while the target's import is held; the target applies
-    the death, and the corpse and its gold stay after the respawn."""
-    _join(bench)
-    source, partition = _client_node(bench)
-    _require(bench, "SETUP: the living client is on a node's partition", source is not None)
-    target = "node-2" if source == "node-1" else "node-1"
-    body = _body(bench)
-    _carry_gold(bench, source, body)
-    captured_before = len(_lines(bench, "gateway", rf"partition={partition} state=captured"))
-    result: dict = {}
-
-    def handover():
-        result["answer"] = _try(
-            bench.cluster.post,
-            _handover_url(bench, partition, source=source, target=target, client=CLIENT_ID),
-            timeout=120,
-        )
-
-    _try(bench.cluster.node, target, "/game-thread-stall?ms=5000")
-    worker = threading.Thread(target=handover, daemon=True)
-    worker.start()
-    captured = _poll(
-        lambda: len(_lines(bench, "gateway", rf"partition={partition} state=captured")) > captured_before or None,
-        10,
-        0.1,
-    )
-    _require(bench, "SETUP: the handover captured", captured is not None)
-    time.sleep(1.2)
-    _suicide(bench.apis[CLIENT_ID])
-    worker.join(120)
-    bench.record("d2-handover", result)
-    bench.check(
-        f"the handover {source} -> {target} committed", _owned_by(bench, partition, target), json.dumps(result)[:400]
-    )
-    node, row = _corpse(bench, body) if _poll(lambda: _corpse(bench, body)[0], 30, 0.5) else (None, None)
-    bench.check(
-        f"{target} applied the death: the body it imported is dead there",
-        node == target,
-        json.dumps({"node": node, "row": row})[:300],
-    )
-    _corpse_kept(bench, body, "in-flight")
-    bench.exercised(
-        route=f"gold -> capture {source} -> suicide in the freeze -> dies on {target} -> respawns -> " "corpse kept"
-    )
-
-
 SCENARIOS_CORPSE = {
     "P2-CHR-CORPSE-KEPT": (
         p2_chr_corpse_kept,
         "SE-2341: a corpse and what it carries stay after the respawn on the same node",
-        "3",
-    ),
-    "P2-HND-SUICIDE-IN-FLIGHT-CORPSE": (
-        p2_hnd_suicide_in_flight_corpse,
-        "SE-2341: a suicide during a handover freeze leaves its corpse and items on the target",
         "3",
     ),
 }

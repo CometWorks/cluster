@@ -43,8 +43,10 @@ refuses a different binary when either side declares no contract.
 This capability requires the coordinated Magnetar 2.4.2.1 release. Public v2.4.2.0 and
 cluster v1.0.3 do not supply these services.
 
-Runtime context reports observed WA and owned partition generations, and notifies plugins
-when those observations change. PluginStats publishes ownership changes and current
+Runtime context reports the observed WA generation and the units this node simulates, and notifies plugins when
+those observations change. The PluginSdk still names them partitions: a unit counts as an owned partition under its
+unit id at its unit epoch (SE-2945), so `PartitionAcquired`/`PartitionLost` and `Partition` targets keep working for
+plugins built before PluginSdk contract 1.5. PluginStats publishes ownership changes and current
 ownership counts/generation without making those observations a substitute for Registry fences.
 
 Authenticated, correlated requests rejected by a changed ownership fence receive `Fenced`;
@@ -57,12 +59,10 @@ The World Authority reports Serving only after its global checkpoint/ledger rest
 succeeded and the game session is ready. Fresh worlds validate the supplied checkpoint
 instead. Registration alone never grants Serving or managed readiness.
 
-A plugin's `RegisterOfflineBlocker` keeps a partition online (`PluginOfflineService`): the offline sweep and a drain's
-offline offer ask each node's blockers about every member, on the game thread, next to the cluster's own reasons. It is
-node-local and in memory, so a move or a restart keeps nothing: the blocker of the node holding the grid decides, and a
-restarted plugin has to register again. A cluster stop takes every other partition offline. A member with a reason at
-the stop gets its partition released instead, so the next start loads it with nobody near (SE-904); the stop waits for
-nothing more than for any other partition. The plugin has to register again after that start. Needs PluginSdk contract 1.1.
+A plugin's `RegisterOfflineBlocker` (`PluginOfflineService`, PluginSdk contract 1.1) and `RegisterGridHandover`
+(`PluginHandoverService`, `IPluginGridHandover`) still accept registrations, but nothing asks them since the partitions
+are gone (SE-2946): the offline blocker kept a partition online, and the grid handover carried a per-grid state through a
+partition handover. Mapping them onto unit unloads and flips is SE-2945.
 
 A plugin's global command (`ExecuteGlobalAsync`) is answered at once, so a World Authority crash can roll it back after
 the answer. To act only on what a replacement WA would still know, run the reserved command after it, from a node or the WA:

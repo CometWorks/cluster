@@ -16,7 +16,7 @@ namespace ClusterPlugin;
 /// <summary>
 /// #1391: vanilla's drop-container removal timer, kept with the grid. Vanilla puts every drop on the spawning
 /// server's <c>m_delayedEntitiesForRemoval</c> (15 min) and, when the time runs out, closes the grid only if
-/// that server still has it - the entry goes either way. A drop whose partition moved to another node never
+/// that server still has it - the entry goes either way. A drop whose unit moved to another node never
 /// despawned: the source dropped the entry with nothing to close, and the target had none. #1378 saw drops pile
 /// up at ~+240/h with ~160 pilots. The handover hook carries the absolute deadline to the node that now owns the
 /// grid, where vanilla's own removal runs; the sweep gives a drop that arrived with no deadline at all (a
@@ -30,6 +30,14 @@ internal static class DropContainerRemovalService
     /// <summary>New deadlines per sweep: a world full of old drops expires over minutes, not in one tick.</summary>
     private const int MaxRegistrationsPerSweep = 32;
     internal static readonly IPluginGridHandover Handover = new RemovalHandover();
+
+    /// <summary>
+    /// The least time a drop stays after it arrives. A unit's new owner saves it for the first time 5 s after it starts
+    /// the unit (GhostGrids.FirstSaveDelayMs), and the Registry refuses the end of a unit its owner never saved (the end
+    /// guard, SE-2943): a drop that arrived past its deadline and was removed a second later went back offline from its
+    /// old save, at every load. The removal waits for that first save, with room for a deferred one.
+    /// </summary>
+    private const int MinSecondsAfterArrival = 30;
     private static IDisposable s_registration;
     private static double s_nextSweep;
 
@@ -46,7 +54,7 @@ internal static class DropContainerRemovalService
     private static MySessionComponentContainerDropSystem System =>
         MySession.Static?.GetComponent<MySessionComponentContainerDropSystem>();
 
-    private sealed class RemovalHandover : IPluginGridHandover
+    private sealed class RemovalHandover : PluginHandoverService.IGridTimer
     {
         public byte[] Leaving(long gridId)
         {
@@ -76,7 +84,7 @@ internal static class DropContainerRemovalService
 
         public void Stayed(long gridId) { }
 
-        /// <summary>A deadline already past still gets one second: vanilla would have removed the drop by now.</summary>
+        /// <summary>A deadline already past, or about to pass, still gets <see cref="MinSecondsAfterArrival"/>.</summary>
         public void Arrived(long gridId, byte[] state)
         {
             if (state?.Length != sizeof(long))
@@ -89,7 +97,7 @@ internal static class DropContainerRemovalService
                 return;
             int seconds = (int)
                 Math.Max(
-                    1,
+                    MinSecondsAfterArrival,
                     Math.Ceiling(
                         (new DateTime(ticks, DateTimeKind.Utc) - DateTime.UtcNow).TotalSeconds
                     )
@@ -146,14 +154,12 @@ internal static class DropContainerRemovalService
 
     /// <summary>
     /// Regular nodes, game thread, once a minute while drops are on (vanilla's removal does not run otherwise):
-    /// every grid holding an unopened drop container, in a partition this node owns, with no removal entry gets the
+    /// every grid holding an unopened drop container, in a unit this node simulates, with no removal entry gets the
     /// vanilla timeout. A grid mid-handover or in its import grace is skipped: the handover commit carries the real
     /// deadline. A copy of another node's grid is never this node's to remove.
     /// </summary>
-    internal static void Update(PartitionManager partitions, PartitionPersistence persistence)
+    internal static void Update()
     {
-        if (partitions == null || persistence == null)
-            return;
         if (MySession.Static?.Ready != true || !MySession.Static.EnableContainerDrops)
             return;
         double now = ClusterRuntime.LocalMilliseconds;
@@ -181,20 +187,17 @@ internal static class DropContainerRemovalService
                 continue;
             }
             MyContainerDropComponent drop = DropComponent(grid);
-            if (drop == null || ClusterRuntime.IsFrozen(grid.EntityId))
+            if (drop == null)
                 continue;
-            // #1443: a drop back from an offline partition keeps the deadline the census holds for it, so it leaves the world
+            // #1443: a drop back from an offline unit keeps the deadline the census holds for it, so it leaves the world
             // when vanilla would have removed it (the World Authority's drop cap stops counting it at that deadline). An
             // offline load is a recovery load, so its grids sit in the 300 s import grace; the census deadline is the one a
             // handover would carry, so it need not wait for the grace (a later Arrived replaces it with the same value).
             long expires = NpcCensusService.SnapshotDropExpires(grid.EntityId);
             if (expires == 0 && MySessionComponentTrashPatch.InImportGrace(grid.EntityId))
                 continue;
-            holders ??= partitions.Holders();
-            if (
-                !holders.TryGetValue(grid.EntityId, out ulong partition)
-                || !persistence.OwnsPartition(partition)
-            )
+            holders ??= UnitHolders.With();
+            if (!holders.TryGetValue(grid.EntityId, out ulong holder) || !UnitHolders.Owns(holder))
                 continue;
             int seconds = drop.Competetive
                 ? system.m_definition.CompetetiveContainerGridTimeOut

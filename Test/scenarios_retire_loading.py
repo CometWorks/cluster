@@ -27,7 +27,7 @@ import os
 import time
 
 from cluster import _field
-from scenarios_core import CLIENT_ID, _lines
+from scenarios_core import CLIENT_ID, _character_rows, _lines, _owners
 from scenarios_wa_ops import _poll, _require, _session, _try
 
 
@@ -125,6 +125,16 @@ def p2_retire_forced(bench) -> None:
     _require(bench, "SETUP: the client is world-ready on a node", before is not None)
     node = _node_by_backend(bench, before["backend"])
     _require(bench, "SETUP: the client's node is known", bool(node), json.dumps(before)[:300])
+    def body_on(owner):
+        row = _character_rows(bench).get(CLIENT_ID) or {}
+        return (
+            row
+            if row.get("Node") == owner and row.get("Character") and not row.get("Dead")
+            else None
+        )
+
+    original = _poll(lambda: body_on(node), 30)
+    _require(bench, "the player has a living body on the retiring node", original)
     closed_at = time.time()
     recycled = bench.cluster.nodes_stop(
         "recycle", node, now=True, reason="SE-1553: forced close under a playing client"
@@ -140,14 +150,12 @@ def p2_retire_forced(bench) -> None:
 
     after = _poll(back, 420, 1)
     took = time.time() - closed_at
-    refused = _lines(bench, "gateway", r"partitions/release .*refusing release")
     forced = _force_reconnects(bench)
     bench.record(
         "back",
         {
             "seconds": round(took, 1),
             "session": after,
-            "refusedReleases": len(refused),
             "forceReconnect": forced,
         },
     )
@@ -162,14 +170,18 @@ def p2_retire_forced(bench) -> None:
         f"{took:.0f} s",
     )
     bench.check(
-        "the closed node's release was never refused",
-        not refused,
-        f"{len(refused)} refusal(s), first: {refused[:1]}",
-    )
-    bench.check(
-        "the Gateway did not force-reconnect the client",
-        not forced,
+        "only losing the forcibly closed node can trigger one reconnect",
+        len(forced) <= 1 and all(line.endswith("node-link-lost") for line in forced),
         json.dumps(forced)[:600],
+    )
+    target = _node_by_backend(bench, (after or {}).get("backend", ""))
+    restored = _poll(lambda: body_on(target), 30)
+    bench.check(
+        "the replacement hosts the same living body and carrier",
+        restored
+        and restored["Character"] == original["Character"]
+        and restored["Carrier"] == original["Carrier"],
+        json.dumps({"original": original, "restored": restored}),
     )
     _try(bench.attach_api, CLIENT_ID)
     bench.check(
@@ -180,6 +192,12 @@ def p2_retire_forced(bench) -> None:
         bench.cluster.nodes_wait,
         lambda v: not any(n.get("node") == node for n in v.get("nodes") or []),
         300,
+    )
+    stranded = [r for r in _owners(bench) if node in (r["Node"], r["Grant"])]
+    bench.check(
+        "the recycled node retained no unit or outstanding grant",
+        not stranded,
+        json.dumps(stranded)[:500],
     )
     bench.check(
         "the recycle ended: the node left the live list",

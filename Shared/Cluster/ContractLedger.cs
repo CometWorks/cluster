@@ -39,7 +39,7 @@ namespace ClusterPlugin;
 /// </para>
 /// <para>
 /// The ids it settled are kept with the global save too (the newest <see cref="SettledIdsKept"/>), and an offer
-/// with one of them is refused at acceptance: a partition rolled back to a save from before the acceptance
+/// with one of them is refused at acceptance: a unit rolled back to a save from before the acceptance
 /// carries the offer again in its block's entry (F30, #1272). The node that asked removes that offer.
 /// </para>
 /// <para>
@@ -121,7 +121,7 @@ internal static partial class ContractLedger
         long BlockOwner,
         long Player,
         Guid Operation = default,
-        long Granted = 0 // SE-1923: cluster time of the grant on the accepting node; 0 before SE-1923
+        long Granted = 0 // SE-1923: GrantTime() on the accepting node; 0 before SE-1923
     );
 
     internal sealed record Settlement(long Id, string Kind, long Player);
@@ -147,7 +147,7 @@ internal static partial class ContractLedger
 
     private sealed record Result(bool Success, string Reason = null);
 
-    // Granted: SE-1923, the acceptance times of the active contracts (cluster milliseconds).
+    // Granted: SE-1923, the acceptance times of the active contracts (GrantTime).
     private sealed record Snapshot(
         string Contracts,
         Settlement[] Settled,
@@ -251,7 +251,7 @@ internal static partial class ContractLedger
         Result result = Send(
             AcceptRequest(contract, playerId, blockOwner, operation) with
             {
-                Granted = ClusterRuntime.CatalogClusterMilliseconds(),
+                Granted = GrantTime(),
             },
             operation
         );
@@ -312,7 +312,7 @@ internal static partial class ContractLedger
         // SE-1923: the grant time is taken here, on the accepting thread, as on the synchronous path.
         Request request = AcceptRequest(contract, playerId, blockOwner, operation) with
         {
-            Granted = ClusterRuntime.CatalogClusterMilliseconds(),
+            Granted = GrantTime(),
         };
         long payer = contract.Owners.Count > 0 ? contract.Owners[0] : playerId;
         long deposit = Math.Max(0, contract.StartingDeposit);
@@ -924,7 +924,7 @@ internal static partial class ContractLedger
                 // after the grant. A late time can only restore a package the save already had.
                 request.Granted != 0
                     ? request.Granted
-                    : ClusterRuntime.CatalogClusterMilliseconds()
+                    : GrantTime()
             );
     }
 
