@@ -29,7 +29,8 @@ internal static partial class GhostGrids
         public long Wall;
         public string PluginStates;
 
-        /// <summary>The offline interval not credited yet (SE-2880), of a unit that was never built here.</summary>
+        /// <summary>The offline profiles: of the interval not credited yet, of a unit that was never built here (SE-2880), or
+        /// taken with this state, so the next load credits what the unit produces meanwhile (SE-2849).</summary>
         public byte[] Profiles;
 
         /// <summary>0 not kept yet, 1 kept, 2 given up (the node no longer owns the unit at that epoch).</summary>
@@ -50,6 +51,14 @@ internal static partial class GhostGrids
 
     /// <summary>SE-2968: how long the final pass holds the final states back for a grid that is in no unit yet.</summary>
     private const long NewGridsPatienceMs = 30_000;
+
+    /// <summary>SE-2849: the game-thread time the profiles of all final saves may take. The units left then miss the credit.</summary>
+    private const long FinalProfilesBudgetMs = 10_000;
+
+    // Game thread: a fresh accounting clock sample came in or can't be had; the time and count of the profiles.
+    private static bool m_finalClockSettled;
+    private static readonly System.Diagnostics.Stopwatch m_finalProfileTime = new();
+    private static int m_finalProfiles;
 
     /// <summary>Any thread (the Closed node's registry loop): true once every unit this node simulated when it closed is
     /// saved with its final state and every unit it parks with its parked state, or the patience ran out. The first call
@@ -173,6 +182,17 @@ internal static partial class GhostGrids
             else
                 Log("final pass: grids in no unit are not saved: " + string.Join(",", unplaced));
         }
+        // SE-2849: the credit counts from the accounting clock's sample, so one is asked for before the first state is
+        // taken. Without an answer the last one that came with a heartbeat has to do.
+        if (!waiting && !m_finalClockSettled)
+        {
+            m_finalClockSettled =
+                !ClusterConfig.GetBool("offline.compensate")
+                || AccountingClock.EnsureFresh()
+                || AccountingClock.FreshFailed;
+            waiting = !m_finalClockSettled;
+        }
+        int profiled = m_finalProfiles;
         bool resuming = false;
         List<long> ended = new();
         foreach ((long unit, long epoch) in UnitService.Owned())
@@ -255,6 +275,15 @@ internal static partial class GhostGrids
                     ended.Add(unit);
                 continue;
             }
+            byte[] profiles = null;
+            if (m_finalProfileTime.ElapsedMilliseconds < FinalProfilesBudgetMs)
+            {
+                m_finalProfileTime.Start();
+                profiles = OfflineCompensation.CaptureForFinal(unit, grids);
+                m_finalProfileTime.Stop();
+                if (profiles != null)
+                    m_finalProfiles++;
+            }
             // With the bodies players still control: nothing else saves those here (Models/UnitSaves StopBody).
             MyObjectBuilder_EntityBase[] loose = CaptureLoose(unit);
             CharacterUnits.AtFinal(unit, grids, loose);
@@ -289,12 +318,21 @@ internal static partial class GhostGrids
                 Epoch = epoch,
                 Builders = builders,
                 PluginStates = pluginStates,
+                Profiles = profiles,
                 Loose = loose,
                 Stamp = NextStamp(),
                 Wall = DateTime.UtcNow.Ticks,
             };
             Log("final state of unit " + unit + " taken at epoch " + epoch + ", its grids closed");
         }
+        if (m_finalProfiles != profiled)
+            Log(
+                "final pass: offline profiles of "
+                    + m_finalProfiles
+                    + " units captured in "
+                    + m_finalProfileTime.ElapsedMilliseconds
+                    + " ms"
+            );
         if (ended.Count > 0)
         {
             SubmitRegroup(
