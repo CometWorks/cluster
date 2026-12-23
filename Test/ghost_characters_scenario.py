@@ -1,23 +1,35 @@
-"""SE-3032 step 0: is a ghost character a workable picture of a player another node simulates?
+"""SE-3032: is a ghost character a workable picture of a player another node simulates, and does it come and go
+by itself?
 
     python Test/ghost_characters_scenario.py   (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2 on the Earth fixture, two stock clients. Client A's body is simulated by node-1; client B (the
-viewer, rendering) rides a station pinned to node-2. node-2 watches A's character, so it shows B a ghost of it: a real
+viewer, rendering) rides a station pinned to node-2. The Registry lists A's character for node-2 while it is within
+ghostCharacter.rangeMeters (800 m here) of a player or unit of node-2, so node-2 shows B a ghost of it: a real
 character entity that never runs, moved by node-1's samples (Shared/Cluster/GhostCharacters.cs). The scenario works
 near the planet's +Y pole, where world X and Z are level.
 
-What it measures, all from B's stock client (Remote API) and node-2's GET /cluster/ghost-characters:
+What it measures, from B's stock client (Remote API) and node-2's GET /cluster/ghost-characters:
 
-1. shown: at 10, 50, 200 and 500 m B's client lists the ghost where A is, and follows it while A runs, sprints,
-   crouches and flies; screenshots of each at 10 m, with a rifle in hand as well.
-2. hit: a fixed gatling gun and a turret of node-2 fire at the ghost, and a drifting ship rams it. The damage calls on
-   the ghost are counted by type; A's health on node-1 stays as it was (step 0 applies none of it).
-3. stays put: A stands on a block node-1 simulates, which node-2 shows as a ghost grid with no body. The ghost's
+0. outpost: a lone block of node-2 near A's respawn ship is enough for a ghost (no player of node-2 there).
+1. shown: A arrives at the pole and node-2 builds the ghost without any watch call. At 10, 50, 200 and 500 m B's
+   client lists the ghost where A is, and follows it while A runs, sprints, crouches and flies; screenshots of each
+   at 10 m, with a rifle in hand as well. Then A sits down in a seat of node-1: the ghost closes (reason Seated) and
+   node-2 knows the seat; A leaves it: the ghost is back.
+2. range: A goes 1,500 m away; the ghost closes after the lease (LeftRange); A comes back, so does the ghost.
+   Then a station with an NPC in its seat, 1,500 m from B: the Registry knows neither the NPC nor a player there,
+   and node-2 still learns who sits in the seat of the ghost it shows.
+3. hit: a fixed gatling gun and a turret of node-2 fire at the ghost, and a drifting ship rams it. The damage calls
+   on the ghost are counted by type; A's health on node-1 stays as it was (this scenario applies none of it).
+4. stays put: A stands on a block node-1 simulates, which node-2 shows as a ghost grid with no body. The ghost's
    height must not change.
-4. name tag: B's HUD markers and how its client names the ghost entity.
-5. feed stop: node-2's samples are held back for longer than ghostCharacter.lostMs; the ghost closes and comes back.
-6. death: A dies; what node-2 and B's client do with the ghost.
+5. name tag: B's HUD markers and how its client names the ghost entity.
+6. feed stop: node-2's samples are held back for longer than ghostCharacter.lostMs; the ghost closes and comes back.
+7. hop: with the hop rule on, A goes to B's station. Its body moves to node-2: the ghost makes way, B's client has
+   the body under its own id, once. While both are on node-2, B's client follows A at 200 and 500 m: the same
+   measurement with no ghost in between (the control for stage 1's gaps). A goes back onto node-1's block: the
+   body hops back and node-2 shows a new ghost.
+8. death: A dies; what node-2 and B's client do with the ghost.
 
 The numbers go to the results folder (one JSON per stage); the checks are the verdict.
 """
@@ -35,7 +47,13 @@ from datetime import datetime, timezone
 import bench as bench_module
 from character_units_scenario import commit_suicide
 from cluster import wait_until
-from scenarios_core import _character_rows, _lines, _move_unit, _unit_of
+from scenarios_core import (
+    _character_rows,
+    _enter_nearest_cockpit,
+    _lines,
+    _move_unit,
+    _unit_of,
+)
 from scenarios_planet import (
     CLIENT2_ID,
     CLIENT_ID,
@@ -56,7 +74,10 @@ CONFIG = {
     "character.hopMeters": "0",
     "character.hopAtMeters": "0",
     "ghostCharacter.enabled": "true",
+    "ghostCharacter.rangeMeters": "800",
 }
+HOP_ON = {"character.hopMeters": "50", "character.hopAtMeters": "10"}
+HOP_OFF = {"character.hopMeters": "0", "character.hopAtMeters": "0"}
 
 
 def node(bench, name: str, path: str, method: str = "GET"):
@@ -127,11 +148,27 @@ def teleport(bench, name: str, client: int, at) -> None:
     )
 
 
-def track(bench, api_b, own: int, at, seconds: float, radius: float = 60) -> dict:
-    """Polls what node-2 was fed, where its ghost is and where B's client has it."""
+def body(bench, character: int) -> dict | None:
+    """A's real body on node-2 in the shape of a ghost's entry: the control for `track`."""
+    rows = node(bench, VIEWER, "/characters")["characters"]
+    row = next((row for row in rows if row.get("entityId") == character), None)
+    return row and {
+        "fed": row["position"],
+        "position": row["position"],
+        "state": row["movementState"],
+        "speed": row["speed"],
+        "ageMs": 0,
+    }
+
+
+def track(
+    bench, api_b, own: int, at, seconds: float, radius: float = 60, truth=None
+) -> dict:
+    """Polls what node-2 was fed, where its ghost is and where B's client has it. `truth` replaces the ghost's
+    entry (the control: a body node-2 simulates itself)."""
     rows, started = [], time.monotonic()
     while time.monotonic() - started < seconds:
-        entry = ghost(bench)
+        entry = truth() if truth else ghost(bench)
         view = _try(lambda: seen(api_b, own, at, radius))
         if entry:
             rows.append(
@@ -178,7 +215,9 @@ def track(bench, api_b, own: int, at, seconds: float, radius: float = 60) -> dic
     }
 
 
-def during(bench, api_b, own, at, seconds, action, label, shots: int = 0) -> dict:
+def during(
+    bench, api_b, own, at, seconds, action, label, shots: int = 0, truth=None
+) -> dict:
     """Runs A's action in a thread and tracks the ghost meanwhile; `shots` screenshots from B, spread out."""
     done = {}
     worker = threading.Thread(
@@ -193,7 +232,7 @@ def during(bench, api_b, own, at, seconds, action, label, shots: int = 0) -> dic
 
     camera = threading.Thread(target=shoot, daemon=True)
     camera.start()
-    result = track(bench, api_b, own, at, seconds)
+    result = track(bench, api_b, own, at, seconds, truth=truth)
     worker.join(timeout=60)
     camera.join(timeout=30)
     result["action"] = done.get("action")
@@ -223,39 +262,112 @@ def jetpack(api, on: bool) -> None:
         time.sleep(1)
 
 
-def source_row(bench) -> dict:
-    """A's character as node-1 has it (GET /cluster/characters)."""
-    rows = node(bench, SOURCE, "/characters")["characters"]
+def source_row(bench, name: str = SOURCE) -> dict:
+    """A's character as its node has it (GET /cluster/characters)."""
+    rows = node(bench, name, "/characters")["characters"]
     return next((row for row in rows if row.get("controllingSteamId") == A), {})
 
 
-def steers(bench) -> bool:
-    """Whether node-1 applies the controls A's client sends. A client that lost its control assignment keeps
+def closed(bench) -> list[str]:
+    """Why node-2 closed its last ghosts, oldest first."""
+    return [row["reason"] for row in status(bench).get("recentClosed") or []]
+
+
+def steers(bench, name: str = SOURCE) -> bool:
+    """Whether A's node applies the controls A's client sends. A client that lost its control assignment keeps
     its character and camera and reports that it controls nothing, so the server never moves the body.
     """
-    return "gate=applied" in str(source_row(bench).get("clientGate"))
+    return "gate=applied" in str(source_row(bench, name).get("clientGate"))
 
 
-def land(bench, api_a, at) -> dict:
-    """A on foot at a point. The move is made on the jetpack, where the server places the body, and the jetpack
-    goes off once the client is there: on foot the client simulates its own body. Returns its row on node-1.
-    """
+def fly_to(bench, api_a, at, name: str = SOURCE) -> None:
+    """A at a point, on the jetpack: there the server places the body (on foot the client simulates its own)."""
     jetpack(api_a, True)
-    teleport(bench, SOURCE, A, at)
+    teleport(bench, name, A, at)
     _poll(lambda: gap(api_a.get_character()["position"], at) < 3, 10, interval=0.5)
+
+
+def land(bench, api_a, at, name: str = SOURCE) -> dict:
+    """A on foot at a point: flown there, then the jetpack goes off. Returns its row on its node."""
+    fly_to(bench, api_a, at, name)
     jetpack(api_a, False)
     row = _poll(
         lambda: (
-            source_row(bench)
-            if source_row(bench).get("movementState") == "Standing"
+            source_row(bench, name)
+            if source_row(bench, name).get("movementState") == "Standing"
             else None
         ),
         15,
         interval=0.5,
     )
     if not row:
-        bench.record(f"not-standing-{time.monotonic():.0f}", source_row(bench))
+        bench.record(f"not-standing-{time.monotonic():.0f}", source_row(bench, name))
     return row or {}
+
+
+def outpost_stage(bench, api_a) -> None:
+    """Stage 0: a unit of node-2 with no player near gets a ghost of A."""
+    here = api_a.get_character()
+    character = here["entityId"]
+    post = add(here["position"], [60.0, 0.0, 0.0])
+    block = int(
+        node(
+            bench,
+            VIEWER,
+            f"/trash-test-spawn?x={post[0]}&y={post[1]}&z={post[2]}&static=true",
+            "POST",
+        )["grid"]
+    )
+    unit = wait_until(
+        lambda: _unit_of(bench, VIEWER, block), 30, "the outpost block's unit"
+    )
+    bench.cluster.post(f"/registry/units/pin?unit={unit}&node={VIEWER}")
+    started = time.monotonic()
+    entry = _poll(lambda: ghost(bench), 30, interval=0.3)
+    watch = status(bench)["watched"].get(str(character)) or {}
+    bench.check(
+        "a lone block of node-2 near A is enough: node-2 builds a ghost of A, listed by the Registry",
+        bool(entry)
+        and entry["character"] == character
+        and watch.get("manual") is False,
+        f"{time.monotonic() - started:.1f} s after the block; watch {json.dumps(watch)}",
+    )
+
+
+def seat_stage(bench, api_a, site) -> None:
+    """A sits down in a seat of node-1 near B: the ghost closes; A leaves it: the ghost is back."""
+    character = api_a.get_character()["entityId"]
+    land(bench, api_a, site.at(0, -20, 1.0))
+    spot = site.at(4, -20, -1.0)
+    seat = node(
+        bench,
+        SOURCE,
+        f"/ghost-character-test-seat?x={spot[0]}&y={spot[1]}&z={spot[2]}",
+        "POST",
+    )
+    unit = wait_until(
+        lambda: _unit_of(bench, SOURCE, seat["grid"]), 30, "the seat's unit"
+    )
+    bench.cluster.post(f"/registry/units/pin?unit={unit}&node={SOURCE}")
+    cockpit = _enter_nearest_cockpit(bench, api_a)
+    gone = _poll(lambda: not status(bench)["ghosts"], 10, interval=0.2)
+    seats = status(bench).get("seats") or []
+    bench.record("seated", {"cockpit": cockpit, "status": status(bench)})
+    bench.check(
+        "A sits: the ghost closes and node-2 knows the seat",
+        bool(gone)
+        and closed(bench)[-1:] == ["Seated"]
+        and [(seat["Character"], seat["Grid"], seat["Block"]) for seat in seats]
+        == [(character, cockpit["gridId"], cockpit["entityId"])],
+        json.dumps({"closed": closed(bench), "seats": seats}),
+    )
+    api_a.character_use()
+    back = _poll(lambda: ghost(bench), 20, interval=0.2)
+    bench.check(
+        "A leaves the seat: the ghost is back and the seat is forgotten",
+        bool(back) and not status(bench).get("seats"),
+        json.dumps({"ghost": bool(back), "seats": status(bench).get("seats")}),
+    )
 
 
 def run(bench) -> None:
@@ -278,6 +390,7 @@ def run(bench) -> None:
         steers(bench),
         str(source_row(bench).get("clientGate")),
     )
+    outpost_stage(bench, api_a)
     api_b = _start_client(bench, B, 24159, render=True, resolution="1280x720")
     bench.wait_spawned(B)
     bench.ensure_gameplay_focus(B)
@@ -328,36 +441,40 @@ def run(bench) -> None:
     tap(api_b, "V")
     bench.record("view", api_b.get_view())
 
-    # A to the first lane; node-2 watches its character.
+    # A to the first lane: the Registry lists its character for node-2, which builds the ghost.
     lane = {d: (site.at(-15, -d, 1.0), site.at(15, -d, 1.0)) for d in DISTANCES}
+    character = api_a.get_character()["entityId"]
+    fly_to(bench, api_a, lane[10][0])
+    started = time.monotonic()
+    entry = _poll(
+        lambda: (
+            (found := ghost(bench)) and gap(found["fed"], lane[10][0]) < 20 and found
+        ),
+        30,
+        interval=0.2,
+    )
+    built = time.monotonic() - started
+    watch = status(bench)["watched"].get(str(character)) or {}
+    bench.record("discovered", {"ghost": entry, "watch": watch, "seconds": built})
+    bench.check(
+        "node-2 built a ghost of A's character by the Registry's list, with no watch call",
+        bool(entry) and watch.get("manual") is False,
+        f"{built:.1f} s after A arrived; watch {json.dumps(watch)}",
+    )
+    if not entry:
+        bench.record("status", status(bench))
+        return
     bench.check(
         "A stands on the ground at the first lane",
         bool(land(bench, api_a, lane[10][0])),
     )
-    character = api_a.get_character()["entityId"]
-    started = time.monotonic()
-    bench.record(
-        "watch",
-        node(
-            bench,
-            VIEWER,
-            f"/ghost-character-watch?source={SOURCE}&character={character}",
-            "POST",
-        ),
-    )
-    entry = _poll(lambda: ghost(bench), 20, interval=0.2)
-    built = time.monotonic() - started
-    bench.check("node-2 built a ghost of A's character", bool(entry), f"{built:.1f} s")
-    if not entry:
-        bench.record("status", status(bench))
-        return
     view = _poll(
         lambda: _try(lambda: seen(api_b, own_b, lane[10][0])), 30, interval=0.2
     )
     bench.check(
         "B's stock client has the ghost",
         bool(view) and view["entityId"] == entry["entity"],
-        f"{time.monotonic() - started:.1f} s after the watch; {json.dumps(view)[:300]}",
+        f"{time.monotonic() - started:.1f} s after A arrived; {json.dumps(view)[:300]}",
     )
     bench.record("first-view", {"ghost": entry, "client": view})
     rows = _character_rows(bench)
@@ -461,29 +578,66 @@ def run(bench) -> None:
             json.dumps({k: v for k, v in flown.items() if k != "rows"}),
         )
 
-    # A fresh ghost at 500 m: how long until a client that never had it lists it.
-    node(bench, VIEWER, "/ghost-character-watch", "DELETE")
-    _poll(lambda: not status(bench)["ghosts"], 10, interval=0.2)
+    try:
+        seat_stage(bench, api_a, site)
+    except Exception as error:  # the later stages do not need the seat
+        bench.check("the seat stage ran", False, repr(error)[:300])
+
+    # ---- 2. range: 1,500 m out the Registry stops listing A; back at 500 m the ghost is a fresh one.
+    fly_to(bench, api_a, site.at(0, -1500, 30.0))
+    started = time.monotonic()
+    left = _poll(lambda: not status(bench)["ghosts"], 40, interval=0.3)
+    left_after = time.monotonic() - started
     gone = _poll(
         lambda: not _try(lambda: seen(api_b, own_b, lane[500][1], 80)), 15, interval=0.3
     )
+    reasons = closed(bench)
+    fly_to(bench, api_a, add(lane[500][1], [0.0, 12.0, 0.0]))
     started = time.monotonic()
-    node(
-        bench,
-        VIEWER,
-        f"/ghost-character-watch?source={SOURCE}&character={character}",
-        "POST",
-    )
     back = _poll(
-        lambda: _try(lambda: seen(api_b, own_b, lane[500][1], 80)), 30, interval=0.2
+        lambda: _try(lambda: seen(api_b, own_b, lane[500][1], 80)), 40, interval=0.2
     )
     bench.check(
-        "unwatched, the ghost leaves B's client; watched again at 500 m, it is back",
-        bool(gone) and bool(back),
-        f"back {time.monotonic() - started:.1f} s after the watch",
+        "out of range the ghost closes after the lease and leaves B's client; back at 500 m, it returns",
+        bool(left) and bool(gone) and reasons[-1:] == ["LeftRange"] and bool(back),
+        f"closed {left_after:.1f} s after A left ({reasons[-1:]}), "
+        f"on B's client {time.monotonic() - started:.1f} s after A came back",
     )
 
-    # ---- 2. hit: A hovers 30 m up, 40 m from B
+    # A pilot the Registry does not list: no player, and further away than the characters' range.
+    spot = site.at(0, -1500, 40.0)
+    seat = node(
+        bench,
+        SOURCE,
+        f"/ghost-character-test-seat?x={spot[0]}&y={spot[1]}&z={spot[2]}&npc=true",
+        "POST",
+    )
+    unit = wait_until(
+        lambda: _unit_of(bench, SOURCE, seat["grid"]), 30, "the seat's unit"
+    )
+    bench.cluster.post(f"/registry/units/pin?unit={unit}&node={SOURCE}")
+    started = time.monotonic()
+    known = _poll(
+        lambda: next(
+            (
+                row
+                for row in status(bench).get("seats") or []
+                if row["Character"] == seat["pilot"]
+            ),
+            None,
+        ),
+        40,
+        interval=0.2,
+    )
+    bench.record("npc-seat", {"seat": seat, "known": known, "status": status(bench)})
+    bench.check(
+        "an NPC in the seat of a station node-2 shows is known there, out of the characters' range",
+        bool(known)
+        and (known["Grid"], known["Block"]) == (seat["grid"], seat["block"]),
+        f"{time.monotonic() - started:.1f} s after its spawn; {json.dumps(known)}",
+    )
+
+    # ---- 3. hit: A hovers 30 m up, 40 m from B
     hover = site.at(0, -40, 30.0)
     jetpack(api_a, True)
     teleport(bench, SOURCE, A, hover)
@@ -548,12 +702,12 @@ def run(bench) -> None:
     )
     now = api_a.get_character()
     bench.check(
-        "A's body on node-1 took none of it (step 0 applies no damage)",
+        "A's body on node-1 took none of it (no damage is applied here)",
         now.get("health") == health and gap(now["position"], hover) < 1,
         f"health {health} -> {now.get('health')}, moved {gap(now['position'], hover):.2f} m",
     )
 
-    # ---- 3. stays put on a ghost floor
+    # ---- 4. stays put on a ghost floor
     floor = site.at(0, -25, 6.0)
     block = int(
         node(
@@ -591,7 +745,7 @@ def run(bench) -> None:
         ),
     )
 
-    # ---- 4. name tag
+    # ---- 5. name tag
     names = {
         "hud": _try(api_b.get_hud_signals),
         "entity": _try(lambda: seen(api_b, own_b, floor)),
@@ -601,12 +755,13 @@ def run(bench) -> None:
     bench.record("name-tag", names)
     print(f"  name tag: {json.dumps(names)[:900]}", flush=True)
 
-    # ---- 5. feed stop: samples held back for 8 s, the ghost is lost after ghostCharacter.lostMs
+    # ---- 6. feed stop: samples held back for 8 s, the ghost is lost after ghostCharacter.lostMs
     before = status(bench)
     bench.cluster.handover_config({"ghost.testDelayMs": "8000"})
     started = time.monotonic()
-    closed = _poll(lambda: not status(bench)["ghosts"], 12, interval=0.1)
+    lost = _poll(lambda: not status(bench)["ghosts"], 12, interval=0.1)
     closed_after = time.monotonic() - started
+    reasons = closed(bench)
     left = _poll(lambda: not _try(lambda: seen(api_b, own_b, floor)), 12, interval=0.2)
     left_after = time.monotonic() - started
     bench.cluster.handover_config({"ghost.testDelayMs": "0"})
@@ -614,12 +769,121 @@ def run(bench) -> None:
     back = _poll(lambda: _try(lambda: seen(api_b, own_b, floor)), 25, interval=0.2)
     bench.check(
         "the feed stops: node-2 closes the ghost and B's client loses it; fed again, it is back",
-        bool(closed) and bool(left) and bool(again) and bool(back),
-        f"closed after {closed_after:.1f} s, off B's client after {left_after:.1f} s, "
+        bool(lost)
+        and reasons[-1:] == ["FeedStale"]
+        and bool(left)
+        and bool(again)
+        and bool(back),
+        f"closed after {closed_after:.1f} s ({reasons[-1:]}), off B's client after {left_after:.1f} s, "
         f"closed {before['closed']} -> {status(bench)['closed']}, back {bool(back)}",
     )
 
-    # ---- 6. death
+    # ---- 7. hop: A's body moves to node-2 and back
+    old = ghost(bench)
+    deck = add(home, [3.0, 2.5, 0.0])
+    bench.cluster.handover_config(HOP_ON)
+    fly_to(bench, api_a, deck)
+    started = time.monotonic()
+    hopped = _poll(
+        lambda: (_character_rows(bench).get(A) or {}).get("Node") == VIEWER,
+        45,
+        interval=0.5,
+    )
+    hop_after = time.monotonic() - started
+    bench.cluster.handover_config(HOP_OFF)
+    made_way = _poll(lambda: not status(bench)["ghosts"], 10, interval=0.2)
+    real = _poll(
+        lambda: (
+            (found := _try(lambda: seen(api_b, own_b, deck, 30)))
+            and found["entityId"] == character
+            and found
+        ),
+        20,
+        interval=0.3,
+    )
+    near = [
+        row["entityId"]
+        for row in api_b.get_entities(*deck, 30).get("entities") or []
+        if "Character" in str(row.get("type")) and row.get("entityId") != own_b
+    ]
+    bench.record(
+        "hop-there",
+        {"seconds": hop_after, "near": near, "closed": closed(bench), "old": old},
+    )
+    bench.check(
+        "A at B's station: its body hops to node-2, the ghost makes way, B's client has the one body under its own id",
+        bool(hopped)
+        and bool(made_way)
+        and closed(bench)[-1:] == ["Hopped"]
+        and bool(real)
+        and near == [character],
+        f"hop {hop_after:.1f} s; closed {closed(bench)[-1:]}; near B: {near}, the body is {character}",
+    )
+    bench.check(
+        "node-2 applies the controls of A's client after the hop",
+        bool(_poll(lambda: steers(bench, VIEWER), 20, interval=1)),
+        str(source_row(bench, VIEWER).get("clientGate")),
+    )
+    # The control: both bodies on node-2, no ghost in between. The same lanes, the same tracker.
+    for distance in (200, 500):
+        start, end = lane[distance]
+        middle = site.at(0, -distance, 1.0)
+        land(bench, api_a, start, VIEWER)
+        api_b.character_look_at(*middle)
+        truth = lambda: body(bench, character)  # noqa: E731
+        during(
+            bench,
+            api_b,
+            own_b,
+            middle,
+            9,
+            lambda: api_a.character_move_to(*end, speed="walk", timeout=12),
+            f"d{distance}-run-control",
+            truth=truth,
+        )
+        during(
+            bench,
+            api_b,
+            own_b,
+            middle,
+            8,
+            lambda: api_a.character_move_to(
+                *add(middle, [0.0, 12.0, 0.0]), speed="fly", timeout=10
+            ),
+            f"d{distance}-fly-control",
+            truth=truth,
+        )
+    bench.cluster.handover_config(HOP_ON)
+    fly_to(bench, api_a, add(floor, [0.0, 1.4, 0.0]), VIEWER)
+    jetpack(api_a, False)
+    started = time.monotonic()
+    home_again = _poll(
+        lambda: (_character_rows(bench).get(A) or {}).get("Node") == SOURCE,
+        45,
+        interval=0.5,
+    )
+    hop_after = time.monotonic() - started
+    bench.cluster.handover_config(HOP_OFF)
+    fresh = _poll(lambda: ghost(bench), 30, interval=0.2)
+    shown_again = fresh and _poll(
+        lambda: (
+            (found := _try(lambda: seen(api_b, own_b, floor)))
+            and found["entityId"] == fresh["entity"]
+        ),
+        20,
+        interval=0.3,
+    )
+    bench.record("hop-back", {"seconds": hop_after, "ghost": fresh, "old": old})
+    bench.check(
+        "A back on node-1's block: its body hops back and node-2 shows B a new ghost",
+        bool(home_again)
+        and bool(fresh)
+        and fresh["entity"] not in (character, (old or {}).get("entity"))
+        and bool(shown_again),
+        f"hop {hop_after:.1f} s; ghost {fresh and fresh['entity']} (was {old and old['entity']})",
+    )
+
+    # ---- 8. death
     api_b.character_look_at(*add(floor, [0.0, 2.0, 0.0]))
     bench.screenshot(B, "death-0-before")
     commit_suicide(api_a)
@@ -642,6 +906,12 @@ def run(bench) -> None:
         time.sleep(2)
     bench.record("death", timeline)
     print(f"  death: {json.dumps(timeline)}", flush=True)
+    bench.check(
+        "the dead body lies there as long as on node-1 (22 s), then its ghost closes as dead",
+        closed(bench)[-1:] == ["Dead"]
+        and max((row["t"] for row in timeline if row["client"]), default=0) > 12,
+        json.dumps(closed(bench)),
+    )
 
     # ---- the ghost was never taken for a body
     strays = [

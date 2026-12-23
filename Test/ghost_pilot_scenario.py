@@ -272,8 +272,8 @@ def each_seat(rig: Rig, ghost: bool) -> None:
         rig.bench.screenshot(B, f"{rig.arm}-{subtype}")
 
 
-def taken_seat(rig: Rig, block: int) -> None:
-    """B stands before the occupied seat and uses it."""
+def taken_seat(rig: Rig, block: int, other: int, ghost: bool) -> None:
+    """B stands before the occupied seat and uses it; then A sits in another one and B uses the empty seat."""
     before = rig.row(N1, block)
     rig.place_b(0, 1.6, 2.6)
     results = []
@@ -291,6 +291,32 @@ def taken_seat(rig: Rig, block: int) -> None:
         and after.get("controller") == before.get("controller") != 0,
         {"b": results, "before": before, "after": after},
     )
+    # The same attempt at the empty seat: on one node it must work, or the refusal above shows nothing.
+    rig.sit(other)
+    rig.seen_empty(block, time.monotonic())
+    for _ in range(3):
+        rig.look(block)
+        _try(lambda: rig.api_b.character_use())
+        time.sleep(1)
+        state = (rig.api_b.get_character() or {}).get("state")
+        if state == "sitting":
+            break
+    seat = rig.row(N1, block)
+    if ghost:
+        rig.check(
+            "B can't sit in the empty seat of a ghost either, and the seat stays free",
+            state != "sitting" and not seat.get("pilot"),
+            {"b": state, "node-1": seat},
+        )
+    else:
+        rig.check(
+            "control: B's same attempt at the empty seat works",
+            state == "sitting" and seat.get("pilot"),
+            {"b": state, "node-1": seat},
+        )
+        if seat.get("pilot"):
+            node(rig.bench, N1, f"/pilot-test-leave?block={block}", "POST")
+            time.sleep(1)
     rig.place_b(-5, 2, 8)
 
 
@@ -385,12 +411,23 @@ def shot(rig: Rig, block: int, viewer: str) -> None:
     rig.timings[f"{rig.arm}-shot"] = result = {
         "healthBefore": before.get("health"),
         "healthAfter": after.get("health"),
+        "seatIntegrityBefore": before.get("integrity"),
+        "seatIntegrityAfter": after.get("integrity"),
         "seatLeft": bool(after),
         "puppetDamageCalls": calls["damage"],
         "recent": calls["recentDamage"][-3:],
     }
     print(f"  {rig.arm} shot at the pilot: {json.dumps(result)}", flush=True)
     bench.record(f"{rig.arm}-shot", result)
+    rig.check(
+        "a gun at the pilot hits the seat, and the pilot takes nothing",
+        after
+        and after["integrity"] < before["integrity"]
+        and after["pilot"] == before["pilot"]
+        and after["health"] == before["health"]
+        and calls["damage"] == 0,
+        result,
+    )
 
 
 def rebuilt(rig: Rig, block: int) -> None:
@@ -500,6 +537,16 @@ def takeover(
         "extraFigures": max(row["onFoot"] for row in rows),
     }
     print(f"  to {target}: {json.dumps(rig.timings[f'takeover-{target}'])}", flush=True)
+    if puppet:
+        rig.check(
+            f"to {target}: the seat is never empty for more than 1.5 s on B's client",
+            max(
+                rig.timings[f"takeover-{target}"][key]
+                for key in ("longestWithoutShip", "longestEmptySeat")
+            )
+            <= 1.5,
+            rig.timings[f"takeover-{target}"],
+        )
     rig.check(
         f"{target} takes the ship over: A's own body is in the seat there and has the control",
         done
@@ -643,6 +690,11 @@ def logs_off(rig: Rig, block: int) -> None:
         ),
         samples[-1],
     )
+    rig.check(
+        "A logged off in the seat: its body is still seen there after 40 s",
+        samples[-1]["puppets"] == 1 and samples[-1]["client"],
+        [s for s in samples if s["puppets"] != 1 or not s["client"]][:6],
+    )
     rig.api_a = bench.start_client(A)
     bench.wait_spawned(A)
     bench.ensure_gameplay_focus(A)
@@ -658,6 +710,50 @@ def logs_off(rig: Rig, block: int) -> None:
         {"node-1": rig.row(N1, block), "client": view},
     )
     rig.one_pilot("joined again", block)
+
+
+def npc(rig: Rig) -> None:
+    """An NPC sits on a station of node-1 near the ship; node-2 shows it, then takes the station over."""
+    bench = rig.bench
+    x, y, z = SITE
+    made = node(
+        bench,
+        N1,
+        f"/ghost-character-test-seat?x={x + 20}&y={y}&z={z}&npc=true",
+        "POST",
+    )
+    block, pilot = made["block"], made["pilot"]
+    unit = wait_until(lambda: _unit_of(bench, N1, made["grid"]), 30, "the NPC's unit")
+    bench.cluster.post(f"/registry/units/pin?unit={unit}&node={N1}")
+
+    def seats(name: str) -> dict:
+        return node(bench, name, f"/pilot-test-seats?grid={made['grid']}")
+
+    view = rig.seen_seated(block, time.monotonic(), 30)
+    here = seats(N2)
+    rig.check(
+        "an NPC in a seat of node-1: B's client has a puppet of it there",
+        view.get("state") == "Sitting"
+        and view["entity"] != pilot
+        and here["seats"][0]["puppet"]
+        and here["seats"][0]["controller"] == 0,
+        {"client": view, "node-2": here},
+    )
+    bench.cluster.post(f"/registry/units/pin?unit={unit}&node={N2}")
+    taken = _poll(
+        lambda: (s := seats(N2)).get("present") and not s["ghost"] and s, 45, 0.2
+    )
+    own = _poll(lambda: (v := rig.viewed(block)).get("entity") == pilot and v, 15, 0.2)
+    rig.check(
+        "node-2 takes the NPC's station over: its own body is in the seat, one figure, none loose",
+        taken
+        and own
+        and [s["pilot"] for s in taken["seats"]] == [pilot]
+        and not taken["seats"][0]["puppet"]
+        and not [s for s in seats(N2)["standing"] if s["entity"] == pilot]
+        and not rig.on_foot(),
+        {"node-2": taken, "client": own, "onFoot": rig.on_foot()},
+    )
 
 
 def off_from_the_start(bench) -> None:
@@ -706,7 +802,7 @@ def run(bench) -> None:
             each_seat(rig, ghost)
             rig.sit(open_seat)
             rig.seen_seated(open_seat, time.monotonic())
-            taken_seat(rig, open_seat)
+            taken_seat(rig, open_seat, fighter, ghost)
             leaves(rig, open_seat, ghost)
             if ghost:
                 rebuilt(rig, fighter)
@@ -715,6 +811,7 @@ def run(bench) -> None:
                 takeover(rig, fighter, N2, N1)
                 hops(rig, open_seat)
                 logs_off(rig, fighter)
+                npc(rig)
             dies(rig, open_seat, ghost)
             shot(rig, open_seat, home)
             if ghost:

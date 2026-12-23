@@ -6,7 +6,15 @@ internal sealed partial class DirectGateway
     internal sealed record CharacterView(string Source, long[] Characters);
 
     /// <summary>A body another node may show: where it is and who simulates it.</summary>
-    internal sealed record CharacterBody(string Node, long Character, double X, double Y, double Z);
+    /// <param name="Online">Its player plays now. The body of a player who left is shown too, but sees nothing.</param>
+    internal sealed record CharacterBody(
+        string Node,
+        long Character,
+        double X,
+        double Y,
+        double Z,
+        bool Online = true
+    );
 
     /// <summary>What sees or shoots from a node: a player's body (radius 0) or a unit.</summary>
     internal sealed record CharacterViewer(
@@ -20,7 +28,7 @@ internal sealed partial class DirectGateway
     private volatile Dictionary<string, CharacterView[]> _nearbyCharacters = [];
 
     /// <summary>
-    /// SE-3032: for every node, the online bodies of other nodes within <paramref name="range"/> of one of its
+    /// SE-3032: for every node, the living bodies of other nodes within <paramref name="range"/> of one of its
     /// players or units (<c>ghostCharacter.rangeMeters</c>; a unit counts, so a base without a player aims at an
     /// attacker on foot). The node shows each as a ghost character. A range of 0 lists none.
     /// </summary>
@@ -75,6 +83,7 @@ internal sealed partial class DirectGateway
             return;
         }
         var viewers = bodies
+            .Where(body => body.Online)
             .Select(body => new CharacterViewer(body.Node, body.X, body.Y, body.Z, 0))
             .ToList();
         foreach (UnitRow row in rows)
@@ -92,23 +101,51 @@ internal sealed partial class DirectGateway
 
 internal sealed partial class GatewayRegistry
 {
-    /// <summary>SE-3032: the online, living bodies with a place reported in the last 10 s, by their entity.</summary>
+    /// <summary>SE-3032: where the bodies of players who left the game are. Kept apart from the places of the online
+    /// players, which keep units awake and pull them to a node.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<
+        ulong,
+        (CharacterPlace Place, DateTime At)
+    > _offlineBodies = new();
+
+    private void NoteOfflineBody(string node, CharacterUnitReport report, DateTime now) =>
+        _offlineBodies[report.Client] = (
+            new CharacterPlace(
+                report.Client,
+                node,
+                report.Carrier,
+                report.X,
+                report.Y,
+                report.Z,
+                report.Speed,
+                report.Fast
+            ),
+            now
+        );
+
+    /// <summary>SE-3032: the living bodies with a place reported in the last 10 s, by their entity.</summary>
     internal DirectGateway.CharacterBody[] CharacterBodies()
     {
-        CharacterPlace[] places = CharacterPlaces();
+        Dictionary<ulong, (CharacterPlace Place, bool Online)> places = CharacterPlaces()
+            .ToDictionary(place => place.Client, place => (place, true));
+        DateTime fresh = DateTime.UtcNow - TimeSpan.FromSeconds(10);
+        foreach ((ulong client, (CharacterPlace place, DateTime at)) in _offlineBodies)
+            if (at > fresh)
+                places.TryAdd(client, (place, false));
         lock (_lock)
             return places
-                .Where(place =>
-                    _state.CharacterUnits.TryGetValue(place.Client, out CharacterUnitRow? row)
+                .Values.Where(x =>
+                    _state.CharacterUnits.TryGetValue(x.Place.Client, out CharacterUnitRow? row)
                     && row is { Character: not 0, Dead: false, Transit: false }
-                    && row.Node == place.Node
+                    && row.Node == x.Place.Node
                 )
-                .Select(place => new DirectGateway.CharacterBody(
-                    place.Node,
-                    _state.CharacterUnits[place.Client].Character,
-                    place.X,
-                    place.Y,
-                    place.Z
+                .Select(x => new DirectGateway.CharacterBody(
+                    x.Place.Node,
+                    _state.CharacterUnits[x.Place.Client].Character,
+                    x.Place.X,
+                    x.Place.Y,
+                    x.Place.Z,
+                    x.Online
                 ))
                 .ToArray();
     }
@@ -136,6 +173,13 @@ internal static partial class SelfTest
         Assert(result["far"] is [{ Source: "us", Characters: [8] }]);
         Assert(DirectGateway.NearbyCharacters(bodies, viewers, 0).Count == 0);
         Assert(DirectGateway.NearbyCharacters(bodies, viewers, 400).Count == 0);
+        // The body of a player who left is shown, and shows nothing (DiscoverCharacters makes no viewer of it).
+        using var bed = new UnitBed();
+        Report(bed, "one", Body(bed.NowMs, x: 500) with { Online = false });
+        Assert(bed.Registry.CharacterPlaces().Length == 0);
+        Assert(bed.Registry.CharacterBodies() is [{ Node: "one", X: 500, Online: false }]);
+        Report(bed, "one", Body(bed.NowMs + 1, x: 600));
+        Assert(bed.Registry.CharacterBodies() is [{ X: 600, Online: true }]);
         // Two bodies of one node never show each other.
         Assert(
             DirectGateway

@@ -200,6 +200,7 @@ internal static class PilotTestRoutes
                         puppet = seat.Pilot != null && GhostCharacters.IsGhost(seat.Pilot),
                         controller = seat.ControllerInfo?.ControllingIdentityId ?? 0,
                         health = seat.Pilot?.StatComp?.HealthRatio ?? 0,
+                        integrity = seat.SlimBlock.Integrity,
                     };
                 })
                 .ToArray(),
