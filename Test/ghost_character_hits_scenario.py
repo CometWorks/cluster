@@ -409,6 +409,7 @@ def run(bench) -> None:
         arm(bench)
         controls["rifle"] = by_hand(SOURCE, RIFLE, 4, (1.0, 1.7), 2)
         controls["grinder"] = by_hand(SOURCE, GRINDER, 1.6, (1.2,), 2)
+        print(json.dumps({k: [r["types"] for r in v] for k, v in controls.items()}))
 
     def rifle() -> None:
         """Body and head, B on node-2."""
@@ -717,6 +718,10 @@ def run(bench) -> None:
             bench.check(f"{stage.__name__} ran to its end", False, repr(error)[:600])
 
     attempt(hand_controls)
+    bench.record("hand-controls", controls)
+    # Off B's station, which takes the bodies beside it along to node-2.
+    land(bench, api_a, site.at(0, -40, 1.0))
+    time.sleep(2)
     b_on(VIEWER)
     entry = shown()
     bench.check("node-2 shows a ghost of A", bool(entry), json.dumps(entry)[:300])
