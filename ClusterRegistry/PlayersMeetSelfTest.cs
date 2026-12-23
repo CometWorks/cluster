@@ -62,6 +62,8 @@ internal static partial class SelfTest
             {
                 ["unit.placement"] = "true",
                 ["unit.playersMeetMeters"] = "0",
+                // SE-3026 brings a parked ship with its pilot aboard to a station 30 m away by itself.
+                ["unit.contactAtRest"] = "false",
             }
         );
         // Three stations of "one", 10 km apart, each with a player aboard and a ship of "two" 30 m from its sphere.
