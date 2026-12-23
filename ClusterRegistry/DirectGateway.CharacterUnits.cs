@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -293,6 +294,8 @@ internal sealed partial class DirectGateway
         string outcome = "failed";
         long startedMs = -1,
             switchedMs = -1;
+        // When each step of the switch was done, all from the start of the follow.
+        var steps = new StringBuilder();
         // A hop the target never got a body of: the source keeps the body if the hop fails.
         bool hopKept = follow.Grant < 0;
         var arrived = new StrongBox<bool>();
@@ -368,7 +371,7 @@ internal sealed partial class DirectGateway
                 await BeginBodyMove();
                 moving = true;
             }
-            (outcome, switchedMs) = await CarryBody(follow, watch, arrived, keeps);
+            (outcome, switchedMs) = await CarryBody(follow, watch, arrived, keeps, steps);
             // A hop whose body sat down or died on the source meanwhile: the source keeps it and the session.
             if (outcome == "kept")
                 return;
@@ -443,7 +446,7 @@ internal sealed partial class DirectGateway
             while (_characterFollowLog.Count > 50)
                 _characterFollowLog.TryDequeue(out _);
             Console.WriteLine(
-                $"character_follow client={follow.Client} unit={follow.Unit} {follow.Source}->{follow.Target} outcome={outcome} startedMs={startedMs} switchedMs={switchedMs} totalMs={watch.ElapsedMilliseconds}"
+                $"character_follow client={follow.Client} unit={follow.Unit} {follow.Source}->{follow.Target} outcome={outcome} startedMs={startedMs} switchedMs={switchedMs} totalMs={watch.ElapsedMilliseconds}{steps}"
             );
         }
     }
@@ -456,11 +459,13 @@ internal sealed partial class DirectGateway
         CharacterFollow follow,
         Stopwatch watch,
         StrongBox<bool>? arrived,
-        Task<bool>? keepsViews = null
+        Task<bool>? keepsViews = null,
+        StringBuilder? steps = null
     )
     {
         GatewayRegistry registry = _registry!;
         long switchedMs = -1;
+        void Done(string step) => steps?.Append($" {step}Ms={watch.ElapsedMilliseconds}");
         // SE-2943: a source closed meanwhile still runs until it is Empty, and lets the body go.
         NodeRegistration source = ControlNode(registry, follow.Source, closed: true);
         NodeRegistration target = ControlNode(registry, follow.Target);
@@ -489,6 +494,7 @@ internal sealed partial class DirectGateway
             && s.ValueKind == JsonValueKind.String
                 ? s.GetString()
                 : null;
+        Done("released");
         await CarryDeath(follow.Client, released, target);
         if (
             released.TryGetProperty("body", out JsonElement body)
@@ -507,6 +513,7 @@ internal sealed partial class DirectGateway
             state = (await PostNode(target, $"character-bind?client={follow.Client}", state))
                 .GetProperty("state")
                 .GetString()!;
+            Done("bound");
             await MoveSessionToBody(session, target, state);
             switchedMs = watch.ElapsedMilliseconds;
         }
@@ -560,12 +567,22 @@ internal sealed partial class DirectGateway
             }
             SwitchBackend(session, backend);
             AttachBackend(session);
-            await PostNode(
-                target,
-                $"adopt-ready?client={session.ClientId}&adopt=true&waitMs={(long)AdoptReadyWait.TotalMilliseconds}"
-                    + (respawn == null ? "" : "&respawn=" + Uri.EscapeDataString(respawn)),
-                state
-            );
+            for (var asking = Stopwatch.StartNew(); ; )
+                try
+                {
+                    await PostNode(
+                        target,
+                        $"adopt-ready?client={session.ClientId}&adopt=true&waitMs={(long)AdoptReadyWait.TotalMilliseconds}"
+                            + (respawn == null ? "" : "&respawn=" + Uri.EscapeDataString(respawn)),
+                        state
+                    );
+                    break;
+                }
+                // Nothing was adopted: the target answers this before it begins.
+                catch (InvalidOperationException notReady)
+                    when (notReady.Message.Contains("answered 503", StringComparison.Ordinal)
+                        && asking.Elapsed + AdoptReadyWait <= AdoptReadyLimit
+                    ) { }
         }
         finally
         {

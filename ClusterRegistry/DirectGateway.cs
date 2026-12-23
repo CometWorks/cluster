@@ -539,10 +539,13 @@ internal sealed partial class DirectGateway : INetEventListener, IDisposable
         StartUnitControl();
     }
 
-    /// <summary>SE-2237: how long the target holds an adopt-ready request for a client that is not ready yet. A client
-    /// that isn't by then is reconnected, which costs its player far more than some seconds of standing still (SE-3007).
-    /// Below <see cref="NodeCallTimeout"/>, so the target answers why.</summary>
-    internal static readonly TimeSpan AdoptReadyWait = TimeSpan.FromSeconds(8);
+    /// <summary>SE-2237: how long the target holds an adopt-ready request for a client that is not ready yet. Below
+    /// <see cref="NodeCallTimeout"/>, so the target answers why.</summary>
+    internal static readonly TimeSpan AdoptReadyWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>SE-3007: a target that says "not ready" is asked again for this long. Then the client is reconnected, which
+    /// costs its player more than a minute: some more seconds of standing still are the smaller harm.</summary>
+    internal static readonly TimeSpan AdoptReadyLimit = TimeSpan.FromSeconds(20);
 
     /// <summary>A node the unit loop serves: registered active regular,
     /// or one side of the configured pair when running without a registry.</summary>

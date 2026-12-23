@@ -10,7 +10,7 @@ stands on the ship at rest on node-2 and watches the ships as ghosts and as simu
   standing   A stands on the ship's floor in 1 g
   station    A stands on the station
   aboard     A sits, B stands on the same ship
-  slow       A sits, and the target isn't ready for it for 6.5 s: longer than the source's control check waits
+  slow       A sits, and the target isn't ready for it for 6.5 s, then 12 s: longer than the source's control check waits
   repeat     A sits, ten times there and back
   rotate     A sits in the ship and B stands on the ship at rest, both on one node, which is recycled (run it alone or
              last: the nodes of the other legs are gone afterwards)
@@ -378,7 +378,7 @@ class Rig:
         ]
         leg["follow"] = (
             [
-                re.sub(r".*(character_follow )", r"\1", line)[:260]
+                re.sub(r".*(character_follow )", r"\1", line)[:330]
                 for line in follow[-len(travelers) :]
             ]
             if travelers
@@ -468,12 +468,12 @@ class Rig:
     def slow(self) -> None:
         self.sit()
         ship = self.ship["grid"]
-        for _ in range(2):
+        for seconds in (6.5, 12):
             source, target = (N1, N2) if self.owner(ship) == N1 else (N2, N1)
             self.node(target, "/debug/hold-adopt?on=true", "POST")
 
             def release() -> None:
-                time.sleep(6.5)
+                time.sleep(seconds)
                 self.node(target, "/debug/hold-adopt?on=false", "POST")
 
             self.leg("slow", ship, target, release)

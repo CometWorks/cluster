@@ -470,8 +470,11 @@ client had only in part, nothing on the target in time. They stream the grid aga
 counts them, and the node logs `kept_view_drop ... reason=`. Not covered: floating objects, safe zones and the
 deformation of blocks. An LCD text changed during the switch isn't patched, only counted (`textsDiffer`).
 
-The control check (`ControlReassertService`) leaves a client alone while its switch runs, and the target may take 8 s
-until it is ready. Before, a switch of more than 5 s ended in a forced reconnect.
+The control check (`ControlReassertService`) leaves a client alone until the Gateway has confirmed its switch or given it
+up, however long that takes. A target that isn't ready for the client is asked again for up to 20 s; it was 5 s, and
+then the client was reconnected. The Gateway's `character_follow` line says when each step was done, in ms from the start
+of the follow: `startedMs` (the target runs the unit), `releasedMs` (the source let the client go), `boundMs` (the target
+has the body), `switchedMs`. The target logs `adopt-ready ... readyMs= adoptedMs=` for the last step.
 
 Rig: `Test/keep_view_scenario.py`, with a probe plugin on the clients that records every grid entering or leaving the
 scene. Self-test: `keep-view`.

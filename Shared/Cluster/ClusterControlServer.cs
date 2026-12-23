@@ -3424,7 +3424,11 @@ internal sealed partial class ClusterControlServer
                 WriteText(context, 200, "ready\n");
                 return;
             }
+            long readyMs = waited.ElapsedMilliseconds;
             int count = Invoke(() => AdoptClient(client, state));
+            Log(
+                $"adopt-ready client={client} readyMs={readyMs} adoptedMs={waited.ElapsedMilliseconds}"
+            );
             if (respawn != null)
                 RespawnRegistryService.AddPending(respawn);
             WriteText(context, 200, "adopted " + count + " replicables\n");
