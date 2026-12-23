@@ -697,19 +697,63 @@ def run(bench) -> None:
         )
 
     def weaving() -> None:
-        """A turret at a flying A."""
-        control, across = both(
-            bench,
-            "weaving",
-            lambda name: lane.shoot(name, "turret", b_identity, 6, moving=True),
+        """A turret at a flying A, three times from each node: the hits of one run differ by a third on one node too."""
+        arms = {}
+        for name in (SOURCE, VIEWER):
+            arms[name] = []
+            for _ in range(3):
+                result = lane.shoot(name, "turret", b_identity, 6, moving=True)
+                gaps = [
+                    gap(shown, real) for shown, _, real in lane.path if shown and real
+                ]
+                result["ghostGap"] = [
+                    round(sum(gaps) / max(1, len(gaps)), 2),
+                    round(max(gaps, default=0), 2),
+                ]
+                arms[name].append(result)
+        control, across = arms[SOURCE], arms[VIEWER]
+        bench.record("weaving", {"control": control, "across": across})
+        hits = {
+            name: [calls(run, "Bullet") for run in runs] for name, runs in arms.items()
+        }
+        refused = sum(sum(run["receiver"]["refused"].values()) for run in across)
+        received = sum(run["receiver"]["recordsReceived"] for run in across)
+        detail = json.dumps(
+            {
+                "hits": hits,
+                "ghostGap": [run["ghostGap"] for run in across],
+                "sent": [run["sender"]["calls"] for run in across],
+                "refused": refused,
+            }
         )
-        refused = sum(across["receiver"]["refused"].values())
+        print(f"  weaving: {detail}", flush=True)
         bench.check(
             "a weaving A is hit across nodes, few hits are refused",
-            lost(across, "Bullet") > 0
-            and refused <= 0.1 * max(1, across["receiver"]["recordsReceived"]),
-            brief(control, across),
+            all(hits[VIEWER]) and refused <= 0.1 * max(1, received),
+            detail,
         )
+
+    def warhead_credit() -> None:
+        """A warhead of B's kills A with both on node-1: the game names no killer, so none is expected across nodes."""
+        b_on(SOURCE)
+        chest = lane.hover()
+        grid = lane.gun(SOURCE, "warhead", add(chest, [0.0, 0.0, 10.5]), b_identity)
+        try:
+            time.sleep(2)
+            arm(bench, heal=False)
+            victim = api_a.get_character()["entityId"]
+            node(bench, SOURCE, f"/ghost-hit-test-shoot?grid={grid}", "POST")
+            time.sleep(3)
+            result = outcome(bench, victim)
+        finally:
+            lane.close(SOURCE, grid)
+        bench.record("warhead-credit", result)
+        bench.check(
+            "a warhead's kill counts for nobody on one node",
+            bool(result["kills"]) and all(k["killer"] == 0 for k in result["kills"]),
+            json.dumps({"kills": result["kills"], "types": result["types"]}),
+        )
+        revive()
 
     def factions() -> None:
         """A neutral, a faction mate, and friendly fire off."""
@@ -842,6 +886,8 @@ def run(bench) -> None:
         factions,
         ram,
         rocket,
+        # Moves B to node-1.
+        warhead_credit,
     ):
         if wanted(stage):
             attempt(stage)
