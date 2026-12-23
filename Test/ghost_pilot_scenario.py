@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import re
+import statistics
 import sys
 import time
 from datetime import datetime, timezone
@@ -824,7 +825,9 @@ def crowd(bench) -> None:
         for name in (N1, N2):
             node(bench, name, "/ghost-bench-sample?grids=&reset=true")
         node(bench, N2, "/pilot-test-ticks?reset=true")
+        node(bench, N2, "/pilot-test-phases?reset=true")
         time.sleep(seconds)
+        phases = node(bench, N2, "/pilot-test-phases")
         ticks = node(bench, N2, "/pilot-test-ticks")
         row = {
             "label": label,
@@ -845,13 +848,16 @@ def crowd(bench) -> None:
                 "heapMB": sample["heapBytes"] // 1_000_000,
             }
         print(f"  {json.dumps(row)}", flush=True)
+        frames = max(1, ticks["frames"])
+        row["phases"] = {k: round(v["us"] / frames, 1) for k, v in phases.items()}
+        row["calls"] = {k: round(v["calls"] / frames, 2) for k, v in phases.items()}
         return row
 
     wait_until(lambda: here().get("ghost"), 60, "node-2 has a ghost of the platform")
     all_seated = _poll(lambda: seated() == count, 40, 0.25)
     rig.check(f"node-2 has {count} puppets in the seats", all_seated, str(seated()))
     rows = []
-    for label, on in (("off", False), ("on", True)) * 3:
+    for label, on in (("off", False), ("on", True)) * 6:
         rig.check(f"the seats follow the switch: {label}", switch(on), str(seated()))
         rows.append(window(label))
     # The same state later on: what grows with time shows here.
@@ -874,18 +880,32 @@ def crowd(bench) -> None:
     bench.record("crowd", {"windows": rows, "rebuilt": rebuilt})
     print("  rebuilt: " + json.dumps(rebuilt), flush=True)
 
-    # The host's other tests are in the whole frame's time, so the seat step is judged by itself; the least busy
-    # windows say what the puppets add to the rest of the frame.
+    # The host's other tests are in the whole frame's time, so the seat step is judged by itself.
     rig.check(
         "the timer of the seat step ran in every window",
         all(r["pilotFrames"] > 60 * seconds / 2 for r in rows),
         [r["pilotFrames"] for r in rows],
     )
     steps = [r["pilotUsPerFrame"] for r in rows if r["label"].startswith("on")]
-    least = {
-        on: min(r[N2]["busyUsPerFrame"] for r in rows if r["label"].startswith(on))
-        for on in ("off", "on")
+
+    # Off and on alternate, so what the host's other tests add is in both; the later windows are not compared.
+    def middle(label: str, value) -> float:
+        return round(
+            statistics.median(value(r) for r in rows if r["label"] == label), 1
+        )
+
+    busy = {on: middle(on, lambda r: r[N2]["busyUsPerFrame"]) for on in ("off", "on")}
+    busy["perPuppet"] = round((busy["on"] - busy["off"]) / count, 1)
+    names = sorted({name for r in rows for name in r["phases"]})
+    phases = {
+        name: [middle(on, lambda r: r["phases"].get(name, 0)) for on in ("off", "on")]
+        + [middle("on", lambda r: r["calls"].get(name, 0))]
+        for name in names
     }
+    phases["replication"] = [
+        middle(on, lambda r: r[N2]["replicationUsPerFrame"]) for on in ("off", "on")
+    ]
+    print("  phases [off us, on us, calls on]: " + json.dumps(phases), flush=True)
     rig.check(
         f"the seat step for {count} pilots: at most 1 ms a frame on average, no frame above 10 ms, no growth",
         max(steps) <= 1000
@@ -894,9 +914,9 @@ def crowd(bench) -> None:
         {"average": steps, "worst": [r["maxPilotUs"] for r in rows]},
     )
     rig.check(
-        f"{count} puppets add at most 1 ms to node-2's frame, in the least busy windows",
-        least["on"] - least["off"] <= 1000,
-        least,
+        f"{count} puppets add at most 1 ms to node-2's frame, by the medians of the alternating windows",
+        busy["on"] - busy["off"] <= 1000,
+        busy,
     )
     rig.check(
         "no log flood: at most 5 lines of the ghost characters in a window, 20 for 10 rebuilds",

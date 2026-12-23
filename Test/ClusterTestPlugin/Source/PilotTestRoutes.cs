@@ -1,15 +1,20 @@
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Linq;
+using System.Reflection;
+using System.Threading;
 using ClusterPlugin;
 using HarmonyLib;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
 using Sandbox.Game.Entities.Character;
+using Sandbox.Game.Multiplayer;
 using Sandbox.Game.World;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
+using VRage.Network;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
 using VRageMath;
@@ -62,6 +67,21 @@ internal static class PilotTestRoutes
                     context,
                     200,
                     TestRoutes.OnGameThread(() => PilotTickTimer.Read(reset))
+                );
+            }
+        );
+        // GET /pilot-test-phases[?reset=true] -> {name: {us, calls}}: the parts of the game's frame, each with all it
+        // calls, so nested parts overlap.
+        TestRoutes.Add(
+            "GET",
+            "/pilot-test-phases",
+            context =>
+            {
+                bool reset = TestRoutes.Query(context, "reset", "false") == "true";
+                TestRoutes.Json(
+                    context,
+                    200,
+                    TestRoutes.OnGameThread(() => PhaseTimer.Read(reset))
                 );
             }
         );
@@ -376,6 +396,85 @@ internal static class PilotTickTimer
         };
         if (reset)
             m_frames = m_ticks = m_max = m_standing = m_solid = 0;
+        return result;
+    }
+}
+
+/// <summary>Where a node's frame goes: the wall time of the frame's parts, to compare a crowd of puppets with empty
+/// seats.</summary>
+internal static class PhaseTimer
+{
+    private sealed class Slot
+    {
+        public long Ticks,
+            Calls;
+    }
+
+    private static readonly ConcurrentDictionary<MethodBase, Slot> Slots = new();
+
+    private static void Prefix(out long __state) => __state = Stopwatch.GetTimestamp();
+
+    private static void Postfix(long __state, MethodBase __originalMethod)
+    {
+        Slot slot = Slots.GetOrAdd(__originalMethod, _ => new Slot());
+        Interlocked.Add(ref slot.Ticks, Stopwatch.GetTimestamp() - __state);
+        Interlocked.Increment(ref slot.Calls);
+    }
+
+    private static bool m_installed;
+
+    /// <summary>Game thread. The first call installs the timers.</summary>
+    internal static object Read(bool reset)
+    {
+        if (!m_installed)
+        {
+            m_installed = true;
+            var harmony = new Harmony("ClusterTestPlugin.PhaseTimer");
+            Type orchestrator = typeof(MyParallelEntityUpdateOrchestrator);
+            Type replication = typeof(MyReplicationServer);
+            foreach (
+                (Type type, string name) in new[]
+                {
+                    (orchestrator, "DispatchOnceBeforeFrame"),
+                    (orchestrator, "DispatchBeforeSimulation"),
+                    (orchestrator, "DispatchSimulate"),
+                    (orchestrator, "DispatchAfterSimulation"),
+                    (replication, "UpdateBefore"),
+                    (replication, "UpdateClientStateGroups"),
+                    (replication, "SendUpdate"),
+                    (typeof(MySession), "UpdateComponents"),
+                    (typeof(MyPlayerCollection), "SendDirtyBlockLimits"),
+                    (typeof(ClusterRuntime), "Tick"),
+                    (typeof(ClusterRuntime), "Update"),
+                    (typeof(GhostGrids), "Tick"),
+                    (typeof(GhostCharacters), "Tick"),
+                    (typeof(GhostCharacters), "TickPilots"),
+                    (typeof(MyCharacter), "UpdateBeforeSimulation"),
+                    (typeof(MyCharacter), "UpdateAfterSimulation"),
+                    (typeof(MyCharacter), "UpdateAfterSimulationParallel"),
+                    (typeof(MyCharacter), "Simulate"),
+                    (typeof(MyCockpit), "UpdateBeforeSimulation"),
+                    (typeof(MyCockpit), "UpdateBeforeSimulation10"),
+                    (typeof(MyCockpit), "UpdateAfterSimulation10"),
+                }
+            )
+                if (AccessTools.DeclaredMethod(type, name) is { } method)
+                    harmony.Patch(
+                        method,
+                        new HarmonyMethod(typeof(PhaseTimer), nameof(Prefix)),
+                        new HarmonyMethod(typeof(PhaseTimer), nameof(Postfix))
+                    );
+        }
+        var result = Slots.ToDictionary(
+            slot => slot.Key.DeclaringType?.Name + "." + slot.Key.Name,
+            slot => new
+            {
+                us = Math.Round(slot.Value.Ticks * 1e6 / Stopwatch.Frequency),
+                calls = slot.Value.Calls,
+            }
+        );
+        if (reset)
+            Slots.Clear();
         return result;
     }
 }
