@@ -109,6 +109,19 @@ internal static class StreamHoldRoutes
                 );
             }
         );
+        // GET /stream-test-pending?client= - every root this node waits for the client's answer about.
+        TestRoutes.Add(
+            "GET",
+            "/stream-test-pending",
+            context =>
+            {
+                ulong client = ulong.Parse(
+                    TestRoutes.Query(context, "client"),
+                    System.Globalization.CultureInfo.InvariantCulture
+                );
+                TestRoutes.Json(context, 200, TestRoutes.OnGameThread(() => PendingRoots(client)));
+            }
+        );
         // GET /stream-test-hold?client=&entity=&character= - what this node's replication server holds for the
         // client: the grid's and the character's view entries (inView / pending / streaming), whether the
         // character replicable is a child of the grid's, and the network ids of the character's whole subtree
@@ -135,6 +148,33 @@ internal static class StreamHoldRoutes
                 );
             }
         );
+    }
+
+    private static object PendingRoots(ulong clientId)
+    {
+        Endpoint endpoint = new Endpoint(new EndpointId(clientId), 0);
+        if (
+            MyMultiplayer.Static?.ReplicationLayer is not MyReplicationServer server
+            || !server.m_clientStates.TryGetValue(endpoint, out MyClient client)
+        )
+            return new { found = false };
+        return new
+        {
+            found = true,
+            counter = client.PendingReplicables,
+            inView = client.Replicables.Count,
+            position = client.State.Position?.ToString(),
+            pending = client
+                .Replicables.Where(entry => entry.Value.IsPending && entry.Key.GetParent() == null)
+                .Select(entry => new
+                {
+                    id = server.GetNetworkIdByObject(entry.Key).Value,
+                    type = entry.Key.GetType().Name,
+                    entity = (entry.Key as IMyEntityReplicable)?.EntityId,
+                    streaming = entry.Value.IsStreaming,
+                })
+                .ToArray(),
+        };
     }
 
     private static void Fill(long gridId, int characters)
