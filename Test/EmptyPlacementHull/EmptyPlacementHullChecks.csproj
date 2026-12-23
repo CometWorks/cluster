@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- SE-2906: EmptyPlacementHullPatch applies to the game's static MyCubeBlockCollector.AddConvexShape and to
+       nothing else; the log gate. Needs the dedicated server's assemblies, no game and no Havok: the replacement
+       of an empty hull itself is tested in a node (scenario P2-PLACEMENT-HULL). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>disable</Nullable>
+    <LangVersion>14</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../ClusterNodePlugin/ClusterNodePlugin.csproj" AdditionalProperties="RunPostBuildEvent=Never" />
+    <Compile Include="../../Shared/Tools/LogGate.cs" Link="LogGate.cs" />
+    <Reference Include="Sandbox.Game" HintPath="$(Dedicated64Dir)Sandbox.Game.dll" Private="False" />
+    <!-- The game assemblies are loaded from the server's folder at run time (Program.cs). -->
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>Dedicated64Dir</_Parameter1>
+      <_Parameter2>$(Dedicated64Dir)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+</Project>

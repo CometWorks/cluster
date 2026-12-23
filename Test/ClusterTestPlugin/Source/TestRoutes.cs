@@ -136,6 +136,7 @@ internal static class TestRoutes
         VoxelFenceRoutes.Register(); // SE-2263 a grid in a fresh pit under a planet surface across a handover
         PartitionPlanetRoutes.Register(); // SE-2580 the partition world terrain gate around an edited planet
         DockHandoverRoutes.Register(); // SE-2432 docked, gear-locked and resting grids in a planet pit across a handover
+        PlacementHullRoutes.Register(); // SE-2906 / SE-3027 an empty armor hull in a block placement check
         AddAsyncResultRoute(); // SE-2096 the outcome of a route started with async=1
     }
 
