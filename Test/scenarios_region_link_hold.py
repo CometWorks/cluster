@@ -27,7 +27,8 @@ Then the same loss without luck (SE-2849): the test plugin drops the stream of o
 and the link is cut for 60 s. The grid is pending before the cut and still pending at the return; within 60 s of it the
 node has sent it again and the client has it. ``SE2849_RESEND_SECONDS`` = 0 (``control.resumeResendSeconds``) turns this
 red. Before it, a 6 s and a 60 s cut with a stream that is only held back: it arrives and nothing is sent twice.
-``SE2849_ONLY_RESEND`` = 1 runs this part alone.
+``SE2849_ONLY_RESEND`` = 1 runs this part alone. ``SE2849_DEAD`` = ``relog,relog`` instead runs a death beside such a lost
+grid: the grid's removal is lost as well, and the player has to respawn all the same.
 
 Before SE-2330 the 60 s cut ended both region sessions at 45 s and the relay dropped them on its return.
 Knob: ``SE2330_CUTS`` (default ``60,150``).
