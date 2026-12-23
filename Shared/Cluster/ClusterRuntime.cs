@@ -33,7 +33,7 @@ public static class ClusterRuntime
     private static ClusterControlServer m_control;
     private static PartitionPersistence m_persistence;
     private static NodeLoad m_load;
-    private static long m_nextTickError;
+    private static readonly long[] NextTickError = new long[5];
     private static WorldAuthorityPersistence m_worldAuthorityPersistence;
     private static Timer m_updateTimer;
     private static bool m_storePaymentReconcileStarted;
@@ -1768,22 +1768,31 @@ public static class ClusterRuntime
             || MySession.Static?.Ready != true
         )
             return;
+        TickStep(0, "ghost grids", GhostGrids.Tick);
+        TickStep(1, "ghost characters", GhostCharacters.Tick);
+        TickStep(2, "seated ghost characters", GhostCharacters.TickPilots);
+        TickStep(3, "sent bodies", CharacterUnits.HoldSent);
+        TickStep(4, "deaths", CharacterUnits.ApplyDeaths);
+    }
+
+    /// <summary>One part of <see cref="Tick"/>: when it fails, the parts after it still run.</summary>
+    private static void TickStep(int index, string name, Action step)
+    {
         try
         {
-            GhostGrids.Tick();
-            GhostCharacters.Tick();
-            GhostCharacters.TickPilots();
-            CharacterUnits.HoldSent();
-            CharacterUnits.ApplyDeaths();
+            step();
         }
         catch (Exception exception)
         {
             long now = Environment.TickCount64;
-            if (now < m_nextTickError)
+            if (now < NextTickError[index])
                 return;
-            m_nextTickError = now + 60_000;
+            NextTickError[index] = now + 60_000;
             MyLog.Default?.WriteLineAndConsole(
-                "[ClusterPlugin] fast tick failed (logged once a minute): " + exception
+                "[ClusterPlugin] fast tick failed at "
+                    + name
+                    + " (logged once a minute): "
+                    + exception
             );
         }
     }
@@ -1869,6 +1878,7 @@ public static class ClusterRuntime
         VoxelRegionService.Update(); // SE-2534, edited planet regions for clients with OctahedronMod
         ClientLayerRefresh.Update(); // T-0300, early update-layer refresh on motion (CLUSTER_LAYER_REFRESH_METERS, default 500)
         AntennaGraphService.Update();
+        RemoteTakes.Update(); // SE-3034
         LaserCallUpService.Update();
         OfflineRateCache.Update();
         OfflineCompensation.UpdateObservations();

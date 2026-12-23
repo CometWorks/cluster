@@ -817,6 +817,7 @@ The cluster services see units (SE-2941):
   | a character outside a seat (standing, floating or dead; online, logged off or an NPC) | Local; Frozen once it went with a unit at T or the Gateway released it, until the node drops it, and while the unit it stands on is stopped | the unit that carries it while simulated or stopped here, else 0 |
   | a floating object, inventory bag, meteor or missile | Local; Frozen while the unit that adopted it is stopped or parked | the unit that adopted it, else 0 |
   | a body or loose entity whose adopting unit is a ghost or shadow here now (the unit was decided to another node, which built its own copy from the save) | Unowned, until the next unit pass drops the adoption | the unit |
+  | a ghost character (SE-3032), the picture of a player on foot whom another node simulates | Unowned | 0 |
   | a voxel, a safe zone, a grid no unit has yet, anything else | Unowned | 0 |
   | not on the node | Absent | 0 |
 
@@ -865,6 +866,11 @@ The cluster services see units (SE-2941):
   (`MyReplicationServerSeams.ReplayRequest`). Sent without a layer (SE-3034), a grid far from the client was removed by
   the next state sync and created again, and a remote control taken on the first copy had no controller on the second:
   the player held the block and could not steer it. `control.pullInLayer` = false turns that off. Rig: `P2-WA-04`.
+  The client sends its take once, when the grid arrives, and that can be some frames before the grid's antenna link to
+  the player is up. The game refuses such a take without a word to the player, who had to click again. The node now
+  keeps it for `control.takeWaitSeconds` and makes the game's full check again every frame (`RemoteTakes`); the log line
+  is `remote control take ... granted|refused|dropped afterMs=...`. Rig: `P2-WA-04`, red with
+  `CLUSTER_TEST_TAKE_WAIT=0`.
   No unit is summoned to a retiring node or one that isn't Active (SE-2943): the Registry refuses such a summons (`until` is null), and a summons made
   before its node began retiring counts as none. A rotation once stalled for the drain's whole patience because a
   remote use renewed the summons of a station to the retiring node every 30 s; placement kept the station there
@@ -1044,8 +1050,8 @@ like any other character.
   player who left the game is listed too, as one node shows it, but nothing is shown on its account. A character no
   longer listed stays watched for `ghost.leaseSeconds`, and a dead one for as long as its body lies there. `POST /cluster/ghost-character-watch` adds a watch by hand,
   for tests.
-- The viewer subscribes to the node of each watched character for `ghost.leaseSeconds` and renews that every 3 s.
-  The source samples each subscribed character every `ghostCharacter.feedFrames` frames and sends the samples of a
+- The viewer subscribes to the node of each watched character for `ghost.leaseSeconds` and renews that every 3 s,
+  each node on its own: one that hangs or is gone costs the ghosts of the others nothing. The source samples each subscribed character every `ghostCharacter.feedFrames` frames and sends the samples of a
   frame in one batch: position, rotation, velocity, the state a client animates a character from (movement state and
   flags, jetpack, head angles, speed), the weapon or tool in hand, whether the body is dead, its player's identity,
   and for a seated character the seat's grid and block.
@@ -1078,9 +1084,11 @@ like any other character.
 - When the body itself comes to the viewer (a hop to a unit of that node, a flip of its carrier), the ghost closes
   before the body is built, and no ghost is built of a character whose body is on the node. On the node the body
   left, the Registry lists it from its new node, and that node gets a ghost in turn.
-- A viewer takes a sample only from the node it watches the character on, and turns the sample's wall time into its
-  own at receipt (`GhostCharacters.ToLocalTicks`). The clocks of the hosts are taken as equal today; an estimate of
-  the offset per link belongs into that one function, and a hit's time from another node goes through it too.
+- A viewer takes a sample only from the node it watches the character on.
+- The clocks of the two hosts are never compared. A ghost is moved on from its last sample by the time since that
+  sample arrived, so it is behind its body by the sample's way between the nodes (1 m at 100 m/s and 10 ms). The moment
+  it shows is the sample's own time plus that same time, in the clock of the body's node, and a hit names that moment.
+- The snapshots a crowd needs when it comes into view are answered off the node's control listener, four at a time.
 - A new ghost's movement is sent to the clients at the game's high priority for `ghost.replaceBoostFrames` frames, as
   for a rebuilt ghost grid: a client shows movement from its second snapshot on.
 - Other parts of the plugin use `Shared/Cluster/GhostCharacters.Api.cs` only: the lookups of a showing node (is this
@@ -1118,7 +1126,8 @@ Records travel in the weapons batch
 (`POST /cluster/ghost-weapons`, see "The batch"), never as a request of their own. A record carries the victim's id
 on its node, the type, the damage as `DoDamage` got it, the attacker (the character for a hand weapon or tool, else
 the block, grid or bot), the attacker's grid, the identity of the player the game would take for the attacker on one
-node, the ammunition, the nearest point of the attacker's box, where the viewer showed the victim, and the wall time.
+node, the ammunition, the nearest point of the attacker's box, where the viewer showed the victim, and the moment
+that picture was of, in wall time of the victim's node.
 The head shot is in the damage figure; `DoDamage` gets no hit point, so none is sent.
 
 The simulating node checks each record, in this order, and counts every refusal by its reason:
@@ -1607,11 +1616,17 @@ body wakes every sleeping body it touches, so each load near a field of resting 
 node puts the unit's grids that were saved at rest to sleep right after the add, and once more two frames later if they
 are still at rest. It does the same for neighbors within 100 m that slept before the add and are awake but at rest two
 frames after it. A body that moves by then was woken by something real and stays awake. So does every resting body in touch with a
-moving one (SE-3029, `Shared/Cluster/RestIslands.cs`): Havok puts a body's whole island to sleep, and a ship that was
+moving one (SE-3029, `Shared/Cluster/RestIslands.cs`): Havok puts to sleep all that is connected to a body, and a ship that was
 taken over at speed 0.2 m from a resting station stood still. Bodies count as in touch when their boxes are within
 0.5 m, from one to the next. Each load logs
 `unit_keep_asleep` ten frames later (`leftAwake2`: resting bodies left awake for that), with the knob off too. `GET /cluster/ghosts` counts the neighbors still awake then
 as `unitNeighborsWoken`. Rig: `Test/keep_asleep_scenario.py`.
+
+A Havok island can hold two bodies that have nothing to do with each other (the game's `MinDesiredIslandSize` is 2), and
+`HkWorld.DeactivateSimulationIslandRigidBodies` stops the first of them, whichever body it was called for. So a takeover of a
+parked ship stopped a ship flying 500 m away. `ClusterControlServer.SleepIsland` calls Havok's sleep of a single body,
+which splits the island first. A body that moved and fell asleep all the same gets its speed back in the same frame.
+Rig: `Test/far_sleep_scenario.py`.
 
 A test can pin a unit to a node (SE-2913): `POST /registry/units/pin?unit=&node=`, or `?x=&y=&z=&node=` for the unit
 nearest to a point (a GPS of the target). Placement then loads or grants the unit to that node and never moves or
@@ -1992,6 +2007,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | --- | --- | --- |
 | `control.ignoreLateRespawn` | true | a respawn request of a player who already controls its living body is ignored, and the unit that body stands on is no remote use (SE-3034); false: vanilla assigns the body again |
 | `control.pullInLayer` | true | a pulled grid goes to the client in its first update layer (SE-3034); false: without a layer, as before |
+| `control.takeWaitSeconds` | 3 | a client's remote control take that the block can't grant yet waits this long for it (SE-3034); 0: refused at once, as the game does |
 | `ghost.feedErrorCm` | 20 | a record goes out once the viewer's prediction is this far off |
 | `ghost.feedErrorMilliradians` | 5 | the same for the rotation |
 | `ghost.feedAccelDeltaCm` | 50 | a record goes out when the acceleration changes by this much (cm/s²) |
@@ -2200,7 +2216,7 @@ is the pair's closing speed times the horizon, at least `unit.contactMeters` (50
   ([SE-3033](https://tasks.cometworks.se/tasks/SE-3033)).
 - A ghost whose feed stops is held where its last record ends after `ghost.maxExtrapolationMs`, and its clients see
   it stand still until the next record. The node counts it (`stale`) and logs it at most every ten seconds.
-- The prediction and the hit rewind compare the wall clocks of the two nodes. A clock offset between two hosts shows
+- For grids the prediction and the hit rewind compare the wall clocks of the two nodes. A clock offset between two hosts shows
   as the ghost's speed times the offset (10 m for 100 ms at 100 m/s), ahead or behind. Nothing measures or corrects
   it yet, so the hosts of a cluster need synchronized clocks.
 - A ghost can't be docked to, boarded or ground, and grids pass through it. Projectiles hit it and missiles cross to

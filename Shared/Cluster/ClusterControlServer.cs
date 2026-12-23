@@ -3455,13 +3455,52 @@ internal sealed partial class ClusterControlServer
         return count;
     }
 
-    internal static void SleepIsland(MyCubeGrid grid)
+    /// <summary>Havok's hkpEntity::deactivate. The wrapper's own Deactivate only asks for it.</summary>
+    private static readonly Action<IntPtr> DeactivateBody = HarmonyLib.AccessTools.MethodDelegate<
+        Action<IntPtr>
+    >(HarmonyLib.AccessTools.Method(typeof(Havok.HkEntity), "HkRigidBody_Deactivate"));
+
+    /// <summary>
+    /// Game thread: puts the grid's body to sleep, and what is really connected to it. Havok keeps unrelated bodies in one
+    /// island (MinDesiredIslandSize 2) and stops every body it puts to sleep, so a ship flying 500 m away could stand
+    /// still (SE-3029). DeactivateBody splits the island first; HkWorld.DeactivateSimulationIslandRigidBodies then puts
+    /// the part of its first member to sleep instead, whichever body was asked for. A body that moved and still fell
+    /// asleep is woken with its speed, and the grid with it: false.
+    /// </summary>
+    internal static bool SleepIsland(MyCubeGrid grid)
     {
-        Havok.HkWorld world = grid.Physics.HavokWorld;
-        if (world != null)
-            world.DeactivateSimulationIslandRigidBodies(grid.Physics.RigidBody);
-        else
-            grid.Physics.RigidBody.Deactivate();
+        Havok.HkRigidBody body = grid.Physics.RigidBody;
+        Havok.HkSimulationIslandRef island = body.GetSimulationIsland();
+        if (!island.IsValid)
+        {
+            body.Deactivate();
+            return true;
+        }
+        List<(Havok.HkRigidBody Body, Vector3 Linear, Vector3 Angular)> moving = [];
+        for (int i = island.GetEntityCount() - 1; i >= 0; i--)
+            if (
+                island.GetEntity(i) is { } member
+                && member != body
+                && !(
+                    member.UserObject is VRage.Game.Components.MyPhysicsComponentBase physics
+                        ? GhostGrids.OnlyFalls(physics)
+                        : member.LinearVelocity.LengthSquared() < 0.01f
+                )
+            )
+                moving.Add((member, member.LinearVelocity, member.AngularVelocity));
+        DeactivateBody(body.NativeObject);
+        bool slept = true;
+        foreach ((Havok.HkRigidBody member, Vector3 linear, Vector3 angular) in moving)
+        {
+            // Zero speed too: an earlier one of the list may have woken this one again.
+            if (member.IsActive && member.LinearVelocity == linear)
+                continue;
+            member.Activate();
+            member.LinearVelocity = linear;
+            member.AngularVelocity = angular;
+            slept = false;
+        }
+        return slept;
     }
 
     internal static IEnumerable<MyCubeGrid> LiveGrids(List<MyCubeGrid> grids) =>

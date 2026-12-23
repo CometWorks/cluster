@@ -1,6 +1,6 @@
 """SE-2943: units resting on each other end up on one node, lock or no lock, so a ship never falls through its pad.
 
-    python Test/unit_rest_pair_scenario.py [--cases online,offline,falling]   (Test/'s virtualenv, host.env done)
+    python Test/unit_rest_pair_scenario.py [--cases online,offline,falling,rover,subgrid]   (Test/'s virtualenv, host.env done)
 
 WA + node-1 + node-2 on the Earth planet world (PLANET_WORLD_ARCHIVE), no client, unit.placement
 on. Each rest case builds, above the surface in gravity, a static one-block pad and a dynamic one-block ship that
@@ -16,6 +16,11 @@ The ship rests on the pad with no lock.
             pass and before it, and node-2 merges the two.
 
   falling   a ship in free fall flips to node-1. It must keep falling at its incoming speed or faster.
+  rover     SE-3033: a rover (the game's Scrap_Car prefab, with a reactor) stands on the ground, then drives at up to
+            10 m/s, flips from node-1 to node-2 on the way and drives on. The node that doesn't simulate it has its
+            ghost, and the ghost's movement is sent at high priority only while the speed changes, not for the gravity.
+  subgrid   the same for a ship that hovers on its thrusters with a rotor and a bar of armor on it. In the end its
+            dampeners go off and it falls: now its ghosts are sent at high priority.
 
 Both rest cases check that the two end up one unit on one node and that the ship's height above the pad stays at about
 2.5 m (one block) at every sample, from the split to the merge: the ship never falls through the pad.
@@ -30,6 +35,8 @@ import json
 import math
 import sys
 import time
+import urllib.parse
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 import bench as bench_module
@@ -38,7 +45,7 @@ from scenarios_planet import _earthlike, planet_template
 from unit_lifecycle_scenario import node, result, rows
 
 N1, N2 = "node-1", "node-2"
-CASES = ["online", "offline", "falling"]
+CASES = ["online", "offline", "falling", "rover", "subgrid"]
 CONFIG = {
     "offline.enabled": "false",
     "offline.observeSeconds": "5",
@@ -387,6 +394,273 @@ def case_falling(bench, case: Case) -> None:
         )
     finally:
         pin(bench, ship)
+
+
+# ---------------------------------------------------------------------------- SE-3033: gravity is no acceleration
+
+XSI = "http://www.w3.org/2001/XMLSchema-instance"
+ROVER_PREFAB = "Content/Data/Prefabs/Scenarios/Scrap/Scrap_Car.sbc"
+SPEED = 10.0
+# The share of samples at high priority a steady drive may have: the ground is not even.
+STEADY_SHARE = 0.25
+
+
+def place(grid, at, forward, up) -> None:
+    pose = grid.find("PositionAndOrientation")
+    if pose is None:
+        pose = ET.SubElement(grid, "PositionAndOrientation")
+    pose.clear()
+    for tag, vector in (("Position", at), ("Forward", forward), ("Up", up)):
+        ET.SubElement(pose, tag, dict(zip("xyz", map(str, vector))))
+
+
+def rover_file(bench) -> str:
+    """The prefab level and heading for -z, its wheels straight, and a reactor for its small empty battery."""
+    tree = ET.parse(bench_module.HOST.server / ROVER_PREFAB)
+    body, *wheels = tree.getroot().findall(".//CubeGrids/CubeGrid")
+    place(body, (0, 0, 0), (0, 0, -1), (0, 1, 0))
+    tops = {
+        wheel.findtext("CubeBlocks/MyObjectBuilder_CubeBlock/EntityId"): wheel
+        for wheel in wheels
+    }
+    kind = f"{{{XSI}}}type"
+    for block in body.findall("CubeBlocks/*"):
+        if block.get(kind) == "MyObjectBuilder_BatteryBlock":
+            block.set(kind, "MyObjectBuilder_Reactor")
+            block.find("SubtypeName").text = "SmallBlockSmallGenerator"
+            for child in list(block)[3:]:
+                block.remove(child)
+        elif block.get(kind) == "MyObjectBuilder_MotorSuspension":
+            side = 1 if block.find("BlockOrientation").get("Up") == "Right" else -1
+            z = int(block.find("Min").get("z")) * 0.5
+            y = int(block.find("Min").get("y")) * 0.5
+            place(
+                tops[block.findtext("TopBlockId")],
+                (side * 1.4, y - 0.1, z),
+                (0, 0, -1),
+                (side, 0, 0),
+            )
+    path = bench.run_root / "rover.sbc"
+    tree.write(path, encoding="utf-8", xml_declaration=True)
+    return str(path)
+
+
+def hover_file(bench) -> str:
+    """A bar of armor with a reactor, a gyro, lift thrusters and a rotor, and a second bar on the rotor. It has no
+    thruster to the sides, so its dampeners hold its height and leave its speed."""
+
+    def block(kind: str, subtype: str, at, extra: str = "") -> str:
+        x, y, z = at
+        return (
+            f'<MyObjectBuilder_CubeBlock xsi:type="MyObjectBuilder_{kind}"><SubtypeName>{subtype}</SubtypeName>'
+            f'<Min x="{x}" y="{y}" z="{z}" />{extra}</MyObjectBuilder_CubeBlock>'
+        )
+
+    def bar(y: int) -> str:
+        return "".join(
+            block("CubeBlock", "LargeBlockArmorBlock", (x, y, 0)) for x in range(-2, 3)
+        )
+
+    def grid(at_y: float, blocks: str) -> str:
+        return (
+            f"<CubeGrid><EntityId>{3033100 + int(at_y)}</EntityId><PersistentFlags>CastShadows InScene</PersistentFlags><PositionAndOrientation>"
+            f'<Position x="0" y="{at_y}" z="0" /><Forward x="0" y="0" z="-1" /><Up x="0" y="1" z="0" />'
+            f"</PositionAndOrientation><GridSizeEnum>Large</GridSizeEnum><CubeBlocks>{blocks}</CubeBlocks>"
+            "<DisplayName>hover</DisplayName><DampenersEnabled>true</DampenersEnabled></CubeGrid>"
+        )
+
+    down = '<BlockOrientation Forward="Down" Up="Forward" />'
+    ship = (
+        bar(0)
+        + block("Reactor", "LargeBlockSmallGenerator", (-1, -1, 0))
+        + block("Gyro", "LargeBlockGyro", (1, -1, 0))
+        + "".join(
+            block("Thrust", "LargeBlockSmallAtmosphericThrust", (x, -3, 0), down)
+            for x in (-2, 2)
+        )
+        + block(
+            "MotorStator",
+            "LargeStator",
+            (0, 1, 0),
+            "<EntityId>3033001</EntityId><TopBlockId>3033002</TopBlockId>",
+        )
+    )
+    head = block(
+        "MotorRotor", "LargeRotor", (0, 0, 0), "<EntityId>3033002</EntityId>"
+    ) + bar(1)
+    path = bench.run_root / "hover.sbc"
+    path.write_text(
+        f'<?xml version="1.0"?><Definitions xmlns:xsi="{XSI}"><Prefabs><Prefab xsi:type="MyObjectBuilder_PrefabDefinition">'
+        '<Id Type="MyObjectBuilder_PrefabDefinition" Subtype="Hover" /><CubeGrids>'
+        + grid(0, ship)
+        + grid(2.5 * 1.17, head)
+        + "</CubeGrids></Prefab></Prefabs></Definitions>"
+    )
+    return str(path)
+
+
+class Mover:
+    """A unit of several grids on node-1 whose movement the other node shows as ghosts."""
+
+    def __init__(self, case: Case, path: str, at: list[float]):
+        self.case, self.bench = case, case.bench
+        x, y, z = at
+        self.grids = node(
+            self.bench,
+            N1,
+            f"/blueprint-test-spawn?path={urllib.parse.quote(path)}&x={x}&y={y}&z={z}",
+            "POST",
+        )["grids"]
+        self.main = self.grids[0]
+        time.sleep(3)
+        self.bench.cluster.post(f"/registry/units/create?unit={self.main}&node={N1}")
+        wait_until(
+            lambda: len(self.state(N1)["unitGrids"]) == len(self.grids) or None,
+            60,
+            f"{case.name}: the unit has its {len(self.grids)} grids",
+        )
+        pin(self.bench, self.main, N1)
+        self.watch(N2, N1)
+
+    def state(self, name: str, grid: int = 0) -> dict:
+        return node(self.bench, name, f"/lifecycle-test-state?ids={grid or self.main}")[
+            "entities"
+        ][0]
+
+    def watch(self, viewer: str, source: str) -> None:
+        for grid in self.grids:
+            node(
+                self.bench,
+                viewer,
+                f"/ghost-watch?source={source}&grid={grid}&detail=full&keepIds=true",
+                "POST",
+            )
+
+    def sample(self, label: str, viewer: str, source: str, seconds: float) -> dict:
+        """What the viewer's ghosts of the big grids (over 10 m) say about 5 times a second."""
+        ghosts: dict[int, list] = {}
+        speeds = []
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            started = time.monotonic()
+            for row in node(self.bench, viewer, "/ghosts")["ghosts"]:
+                if row["grid"] in self.grids:
+                    ghosts.setdefault(self.grids.index(row["grid"]), []).append(row)
+            speeds.append(self.state(source)["speed"])
+            time.sleep(max(0.0, 0.2 - (time.monotonic() - started)))
+        result = {
+            "viewer": viewer,
+            "speed": [
+                round(v, 1)
+                for v in (min(speeds), sum(speeds) / len(speeds), max(speeds))
+            ],
+            "samples": len(speeds),
+            "high": {
+                index: round(sum(r["highPriority"] for r in rows) / len(rows), 3)
+                for index, rows in sorted(ghosts.items())
+            },
+            "moving": {
+                index: round(sum(r["moving"] for r in rows) / len(rows), 3)
+                for index, rows in sorted(ghosts.items())
+            },
+        }
+        print(f"SAMPLE {self.case.name} {label} {json.dumps(result)}", flush=True)
+        self.case.record(label, {**result, "speeds": speeds})
+        return result
+
+    def take_over(self) -> None:
+        pin(self.bench, self.main, N2)
+        wait_until(
+            lambda: owner_of_grid(self.bench, self.main) == N2 or None,
+            60,
+            f"{self.case.name}: node-2 takes the unit over",
+            interval=0.2,
+        )
+        self.watch(N1, N2)
+
+    def check_steady(self, label: str, result: dict, big: list[int]) -> None:
+        self.case.check(
+            f"{label}: it moves, and so do its ghosts",
+            result["speed"][1] > SPEED / 2
+            and all(result["moving"].get(g, 0) > 0.9 for g in big),
+            json.dumps(result),
+        )
+        self.case.check(
+            f"{label}: gravity does not send the ghosts at high priority",
+            all(result["high"].get(g, 1) <= STEADY_SHARE for g in big),
+            json.dumps(result),
+        )
+
+
+def ground(case: Case) -> list[float]:
+    """The planet's surface under the case's place."""
+    storage, center, _ = _earthlike(case.bench)
+    dx, dy, dz = (a - c for a, c in zip(case.pad_at, center))
+    return node(
+        case.bench,
+        N1,
+        f"/voxel-fence-test-site?storage={storage}&depth=0&size=4&dx={dx}&dy={dy}&dz={dz}",
+    )["surface"]
+
+
+def case_rover(bench, case: Case) -> None:
+    at = [s + u for s, u in zip(ground(case), case.up)]
+    rover = Mover(case, rover_file(bench), at)
+    node(bench, N1, f"/rover-test-drive?grid={rover.main}&propulsion=0", "POST")
+    time.sleep(8)
+    standing = rover.sample("standing", N2, N1, 8)
+    case.check(
+        "standing: no high priority",
+        standing["high"].get(0, 1) <= STEADY_SHARE and standing["speed"][1] < 1,
+        json.dumps(standing),
+    )
+    drive = node(
+        bench,
+        N1,
+        f"/rover-test-drive?grid={rover.main}&propulsion=0.5&speed={SPEED}",
+        "POST",
+    )
+    case.record("drive", drive)
+    time.sleep(8)  # up to speed, and past ghost.replaceBoostFrames of the start
+    rover.check_steady("driving", rover.sample("driving", N2, N1, 15), [0])
+    rover.take_over()
+    time.sleep(4)
+    rover.check_steady(
+        "driving after the takeover", rover.sample("driving-after", N1, N2, 15), [0]
+    )
+
+
+def case_subgrid(bench, case: Case) -> None:
+    ship = Mover(
+        case, hover_file(bench), [s + 1500 * u for s, u in zip(ground(case), case.up)]
+    )
+    # Small steps on both grids: a jerk through the rotor would tilt the ship.
+    for step in range(1, 21):
+        for grid in ship.grids:
+            node(
+                bench,
+                N1,
+                f"/fast-test-velocity?entity={grid}&vx=0&vy=0&vz={-SPEED * step / 20}",
+                "POST",
+            )
+    time.sleep(8)
+    ship.check_steady("flying", ship.sample("flying", N2, N1, 15), [0, 1])
+    ship.take_over()
+    time.sleep(4)
+    ship.check_steady(
+        "flying after the takeover", ship.sample("flying-after", N1, N2, 15), [0, 1]
+    )
+    node(bench, N2, f"/fast-test-dampeners?grid={ship.main}&enabled=false", "POST")
+    time.sleep(0.5)
+    falling = ship.sample("falling", N1, N2, 4)
+    # The fall gains about 6 m/s a second and counts from 5 on, so the bar on its rotor drops out for some records.
+    case.check(
+        "falling: the ghosts are sent at high priority",
+        falling["speed"][2] > falling["speed"][0] + 20
+        and falling["high"].get(0, 0) >= 0.9
+        and falling["high"].get(1, 0) > STEADY_SHARE,
+        json.dumps(falling),
+    )
 
 
 def run(bench, selected: list[str]) -> None:

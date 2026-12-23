@@ -1502,6 +1502,44 @@ foreach (
             && Refusal(shown: victim + new Vector3D(0, 1.1, 0)) == "beyond the tolerance"
             && Refusal(shown: victim + new Vector3D(0, 50, 0), tolerance: 0) == null
     );
+    // A body at 100 m/s, fed every 67 ms with 5 ms on the way, shown and hit at any moment between two samples. The
+    // clock of the showing node is half a second ahead, equal or half a second behind: it is in no figure.
+    foreach (double offset in new[] { -0.5, 0, 0.5 })
+    {
+        const double measured = 1000,
+            transit = 0.005,
+            speed = 100;
+        double worst = 0,
+            lag = 0;
+        for (double since = 0; since <= 0.075; since += 0.005)
+        {
+            double receivedThere = measured + transit + offset;
+            double nowThere = receivedThere + since;
+            (double age, long stamp) = GhostCharacterHitRules.Shown(
+                (long)(measured * TimeSpan.TicksPerSecond),
+                nowThere - receivedThere,
+                0.5
+            );
+            double shownAt = speed * (measured + age);
+            worst = Math.Max(
+                worst,
+                Math.Abs(shownAt - speed * (stamp / (double)TimeSpan.TicksPerSecond))
+            );
+            lag = Math.Max(lag, speed * (measured + transit + since) - shownAt);
+        }
+        Check(
+            $"hits: clocks {offset} s apart, the moment a ghost shows is where its body was then",
+            worst < 0.001
+        );
+        Check(
+            $"hits: clocks {offset} s apart, a ghost is behind its body by the sample's way only",
+            Math.Abs(lag - speed * transit) < 0.001
+        );
+    }
+    Check(
+        "hits: a ghost whose feed stops shows its last extrapolated moment",
+        GhostCharacterHitRules.Shown(1000, 3, 0.5) == (0.5, 1000 + TimeSpan.TicksPerSecond / 2)
+    );
     // A rifle round: 800 m at 400 m/s is 2 s of flight, in which both ends move up to 100 m/s.
     Check(
         "hits: reach of a projectile, a tool and a flame",

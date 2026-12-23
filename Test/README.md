@@ -202,3 +202,8 @@ node-2 and, as the control, from node-1: a blast of a set size, a rocket 3 m bes
 at 10 m. It checks that node-1 has one explosion each time and that the health lost is what the game takes for it. It
 also checks the friendly fire rules, that `explosion.relay` off costs no health, who gets a kill, and that a shell
 flies on through a ghost.
+
+`python Test/ghost_character_peers_scenario.py` (P2-GHOST-CHARACTER-PEERS, SE-3032) needs no client and a third node.
+It checks that a plugin's `LocateEntity` answers Local for a body and Unowned for its ghost, that node-1's control
+listener answers while 60 bodies come into view at once, and that node-1's ghosts stay on node-2 while node-3 hangs
+(SIGSTOP) for 30 s.
