@@ -253,11 +253,10 @@ def _run(bench, committed, late=False):
             and after["packagesAfter"] == expected_packages,
             str(after),
         )
-        # After a refund the late confirmation charges the collateral again, once.
-        wait_until(
-            lambda: ledger.balance(payer) == expected_balance,
-            RECOVERY_TIMEOUT if late else 5,
+        _require(
+            bench,
             "recovery preserved the payer's exact balance",
+            ledger.balance(payer) == expected_balance,
         )
         _require(
             bench,
