@@ -14,20 +14,23 @@ namespace Shared.Patches;
 /// Every other request on such a grid is dropped by <see cref="MyReplicationServerPatch"/>; this one gets an answer,
 /// so the client's take ends at once. Cameras need no gate: <c>MyCameraBlock.RequestSetView</c> runs on the client
 /// only.
+/// <para>SE-3034: a take the block can't grant yet waits in <see cref="RemoteTakes"/>.</para>
 /// </summary>
-[HarmonyPatch(typeof(MyRemoteControl), "RequestUseMessage")]
+[HarmonyPatch(typeof(MyRemoteControl))]
 public static class MyRemoteControlPatch
 {
     [HarmonyPrefix]
+    [HarmonyPatch("RequestUseMessage")]
     private static bool RequestUseMessagePrefix(
         MyRemoteControl __instance,
         UseActionEnum useAction,
         long usedById
     )
     {
+        RemoteTakes.Forget();
         long grid = __instance.CubeGrid?.EntityId ?? 0;
         if (!GhostGrids.StoppedHere(grid))
-            return true;
+            return !RemoteTakes.Hold(__instance, useAction, usedById);
         GhostGrids.RequestRefused(
             grid,
             "remote control " + __instance.EntityId + " use by " + usedById,
@@ -46,4 +49,8 @@ public static class MyRemoteControlPatch
             );
         return false;
     }
+
+    [HarmonyPrefix]
+    [HarmonyPatch("RequestRelease")]
+    private static void RequestReleasePrefix() => RemoteTakes.Forget();
 }

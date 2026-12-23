@@ -227,6 +227,9 @@ public static class ClusterConfig
         // SE-3034: a pulled grid goes to the client in its first update layer. false: sent without a layer, it can be
         // removed from the client and created again, and a remote control taken in between is lost.
         ["control.pullInLayer"] = "true",
+        // SE-3034: a client's remote control take that the block can't grant yet (the antenna link of a grid pulled here
+        // needs some frames) waits this long before the game refuses it. 0: refused at once.
+        ["control.takeWaitSeconds"] = "3",
         // SE-2836: a client without creative rights (Creative mode, SpaceMaster or above) whose own state packets have claimed no entity the server agrees it controls for this
         // many seconds, while the server holds a live body for it, is stuck in the spectator camera and is put through a
         // reconnect. The bots of cleanup.botSteamIds are skipped: their packets never name a controlled entity. SE-2953: the

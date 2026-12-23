@@ -4,11 +4,13 @@ using System.Linq;
 using ClusterPlugin;
 using Sandbox.Common.ObjectBuilders;
 using Sandbox.Game.Entities;
+using Sandbox.Game.Entities.Character;
 using Sandbox.Game.World;
 using VRage;
 using VRage.Game;
 using VRage.Game.Entity;
 using VRage.Game.Entity.UseObject;
+using VRage.Network;
 using VRage.ObjectBuilders;
 using VRage.ObjectBuilders.Private;
 using VRageMath;
@@ -158,6 +160,34 @@ public static class RcTestHarness
             requested = true,
         };
     }
+
+    /// <summary>SE-3034: a take, or a release, as the server gets it from <paramref name="client"/>, with the
+    /// client as the event's sender. The event's own access check is not part of it.</summary>
+    public static object ClientRequest(long blockId, ulong client, bool release)
+    {
+        MyRemoteControl block = FindBlock(blockId);
+        long body = BodyOf(client).EntityId;
+        using (MyEventContext.Set(new EndpointId(client), null, false))
+            if (release)
+                block.RequestRelease(false);
+            else
+                block.RequestUseMessage(UseActionEnum.Manipulate, body);
+        return Status(blockId);
+    }
+
+    /// <summary>SE-3034: the suit radio of the client's body. Off, no remote control can be taken.</summary>
+    public static object Radio(ulong client, bool on)
+    {
+        BodyOf(client).EnableBroadcasting(on);
+        return new { client, on };
+    }
+
+    private static MyCharacter BodyOf(ulong client) =>
+        MySession
+            .Static.Players.GetOnlinePlayers()
+            .SingleOrDefault(player => player.Id.SteamId == client)
+            ?.Character
+        ?? throw new KeyNotFoundException("Body of client " + client);
 
     /// <summary>
     /// Releases whoever controls the block. Runs server-side because every vanilla client-side release
