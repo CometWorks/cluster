@@ -46,7 +46,7 @@ node-1, and the cases move it between the nodes with a placement pin (a flip at 
   keepbody  run alone. SE-3032: 10 changes of node each way in flight, 5 each way over the ship and 5 standing in 1 g, a drill in hand.
             The client never loses its body, its jetpack or its look, and its inventory goes on following the node. A
             last change with the ids refused shows the old way: the body goes and comes back, and still takes its input.
-            CLUSTER_TEST_KEEP_BODY=false is the red run
+            CLUSTER_TEST_KEEP_BODY=false leaves the key at its default, off, and turns it on for the last change
   cleanstop run alone. The cluster stops cleanly right after an online player's body changed, alone in space and then
             aboard the ship: the body is back with the change after each start
 
@@ -2387,9 +2387,9 @@ class BodyWatch:
 
 def case_keepbody(run: Run) -> None:
     bench, api = run.bench, run.api
-    value = os.environ.get("CLUSTER_TEST_KEEP_BODY")
-    if value:
-        bench.cluster.handover_config({"character.keepBody": value})
+    keep = os.environ.get("CLUSTER_TEST_KEEP_BODY") != "false"
+    if keep:
+        bench.cluster.handover_config({"character.keepBody": "true"})
     result = _try(bench.cluster.node, N1, "/self-test?section=carried-body-ids") or {}
     run.check(
         "keepbody: node self-test section `carried-body-ids` passes",
@@ -2539,7 +2539,7 @@ def case_keepbody(run: Run) -> None:
             f"{len(failed)} of {len(legs)}: {json.dumps(failed[:2])}"[:600],
         )
 
-    if value == "false":
+    if not keep:
         # The key needs no restart: the source of the next change reads it.
         bench.cluster.handover_config({"character.keepBody": "true"})
         time.sleep(5)
