@@ -505,6 +505,7 @@ internal sealed partial class DirectGateway
         await session.SwitchLock.WaitAsync();
         bool started = false;
         bool healthy = true;
+        string? respawn = null;
         try
         {
             if (deadSource != null)
@@ -512,15 +513,15 @@ internal sealed partial class DirectGateway
                 EnsureCurrentClientSession(session);
                 if (!session.BackendEndpoint.Equals(BackendOf(deadSource)))
                     return;
-                state = (
-                    await PostNode(
-                        deadSource,
-                        $"character-bodyless?client={session.ClientId}",
-                        null
-                    )
-                )
-                    .GetProperty("state")
-                    .GetString();
+                JsonElement left = await PostNode(
+                    deadSource,
+                    $"character-bodyless?client={session.ClientId}",
+                    null
+                );
+                state = left.GetProperty("state").GetString();
+                // The respawn the player already chose goes on at the target. wire: older nodes send none.
+                if (left.TryGetProperty("respawn", out JsonElement chosen))
+                    respawn = chosen.GetString();
             }
             ArgumentNullException.ThrowIfNull(state);
             lock (session.RelayLock)
@@ -536,7 +537,8 @@ internal sealed partial class DirectGateway
             AttachBackend(session);
             await PostNode(
                 target,
-                $"adopt-ready?client={session.ClientId}&adopt=true&waitMs={(long)AdoptReadyWait.TotalMilliseconds}",
+                $"adopt-ready?client={session.ClientId}&adopt=true&waitMs={(long)AdoptReadyWait.TotalMilliseconds}"
+                    + (respawn == null ? "" : "&respawn=" + Uri.EscapeDataString(respawn)),
                 state
             );
         }

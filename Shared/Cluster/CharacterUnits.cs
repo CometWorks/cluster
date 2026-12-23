@@ -1105,7 +1105,11 @@ internal static class CharacterUnits
                         return null;
                     ClusterControlServer.FinishPendingDeath(client);
                     return JsonSerializer.Serialize(
-                        new { state = ClusterControlServer.DetachClientView(client) }
+                        new
+                        {
+                            state = ClusterControlServer.DetachClientView(client),
+                            respawn = RespawnRegistryService.TakePending(client),
+                        }
                     );
                 });
                 if (answer == null)

@@ -767,6 +767,46 @@ public static class RespawnRegistryService
     }
 
     /// <summary>
+    /// Takes the respawn <paramref name="userId"/> waits for out of the queue, for the node its session goes to
+    /// (<see cref="AddPending"/>). The client's screen takes no other choice until its request is answered. Null for none.
+    /// </summary>
+    internal static string TakePending(ulong userId)
+    {
+        lock (Sync)
+        {
+            PendingRespawn pending = m_pendingRespawns.Find(x => x.UserId == userId);
+            if (pending == null)
+                return null;
+            Forget(pending);
+            Console.WriteLine(
+                $"[ClusterPlugin] respawn pending leaves with its client operation={pending.OperationId:D} user={userId}"
+            );
+            return JsonSerializer.Serialize(pending);
+        }
+    }
+
+    /// <summary>Goes on with a respawn another node queued for a client that came here.</summary>
+    internal static void AddPending(string taken)
+    {
+        // The deadline is on the other node's clock.
+        PendingRespawn pending = JsonSerializer.Deserialize<PendingRespawn>(taken) with
+        {
+            Deadline = ClusterRuntime.LocalMilliseconds + PendingDeadlineMilliseconds,
+        };
+        lock (Sync)
+        {
+            m_pendingRespawns.RemoveAll(x =>
+                x.UserId == pending.UserId && x.SerialId == pending.SerialId
+            );
+            m_pendingRespawns.Add(pending);
+            m_nextPendingAttempt = 0;
+        }
+        Console.WriteLine(
+            $"[ClusterPlugin] respawn pending came with its client operation={pending.OperationId:D} user={pending.UserId} respawn={pending.RespawnEntityId}"
+        );
+    }
+
+    /// <summary>
     /// Completes respawns whose arbitration failed transiently (a World Authority outage). The blocking
     /// arbitration runs on a worker thread - during an outage every attempt waits out the full command
     /// timeout, and doing that on the game thread starves the node enough to drop its clients. Only the
@@ -871,7 +911,8 @@ public static class RespawnRegistryService
                         $"Respawn point {pending.RespawnEntityId} is on {decision.Origin}, on no unit"
                     );
                 lock (Sync)
-                    Forget(pending);
+                    if (!Forget(pending))
+                        return;
                 MySandboxGame.Static?.Invoke(
                     () =>
                     {

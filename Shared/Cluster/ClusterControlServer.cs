@@ -1000,8 +1000,16 @@ internal sealed partial class ClusterControlServer
                 }
                 // SE-2237: held until the client is ready here (at most waitMs, then 503) and, with adopt, adopted in the
                 // same call. Off the listener thread, which serves the node's other control requests meanwhile.
+                string respawn = context.Request.QueryString["respawn"];
                 ThreadPool.QueueUserWorkItem(_ =>
-                    AdoptWhenReady(context, client, state, adopt, Math.Clamp(waitMs, 0, 20000))
+                    AdoptWhenReady(
+                        context,
+                        client,
+                        state,
+                        adopt,
+                        Math.Clamp(waitMs, 0, 20000),
+                        respawn
+                    )
                 );
                 return;
             }
@@ -3362,7 +3370,8 @@ internal sealed partial class ClusterControlServer
         ulong client,
         string state,
         bool adopt,
-        int waitMs
+        int waitMs,
+        string respawn
     )
     {
         try
@@ -3407,6 +3416,8 @@ internal sealed partial class ClusterControlServer
                 return;
             }
             int count = Invoke(() => AdoptClient(client, state));
+            if (respawn != null)
+                RespawnRegistryService.AddPending(respawn);
             WriteText(context, 200, "adopted " + count + " replicables\n");
         }
         catch (Exception e) when (e is not HttpListenerException)
