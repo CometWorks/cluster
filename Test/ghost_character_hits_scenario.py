@@ -418,12 +418,13 @@ def run(bench) -> None:
         equip(bench, name, api_b, B, tool)
         spot = site.at(0, -distance, 0.5)
         for _ in range(3):
-            land(bench, api_a, spot)
+            # From 10 m up: a teleport keeps the body's tilt, and head down half a meter over the ground its head is in
+            # the terrain, through which it then falls (character_fall_scenario.py, head-teleport).
+            land(bench, api_a, add(spot, [0.0, 9.5, 0.0]))
             time.sleep(1.5)
             place = source_row(bench).get("position")
             if place and gap(place, spot) < 6:
                 break
-            # Seen after the weaving row: A fell through the terrain, and B's tool had nothing in reach.
             falls.append({"node": name, "tool": tool, "spot": spot, "body": place})
             bench.record("falls", falls)
             print(f"  A fell: {falls[-1]}", flush=True)

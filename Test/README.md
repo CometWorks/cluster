@@ -212,3 +212,10 @@ flies on through a ghost.
 It checks that a plugin's `LocateEntity` answers Local for a body and Unowned for its ghost, that node-1's control
 listener answers while 60 bodies come into view at once, and that node-1's ghosts stay on node-2 while node-3 hangs
 (SIGSTOP) for 30 s.
+
+`python Test/character_fall_scenario.py [ROWS] [REPEATS]` (P2-CHARACTER-FALL, SE-3032) needs one client and shows no
+ghost. It lands a player many times, flown, dropped, head first or by teleport, and counts falls through the terrain.
+`/teleport` keeps the body's tilt, so on the jetpack and head down half a meter over the ground the head is in the
+terrain and the body falls through it. A script that lands a player teleports it 10 m up first.
+`python Test/character_push_scenario.py [ROWS] [REPEATS]` (P2-CHARACTER-PUSH) does the same beside a second player on
+the other node: landing next to its ghost, walking into it and being walked into.
