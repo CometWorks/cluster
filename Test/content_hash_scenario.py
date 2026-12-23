@@ -62,6 +62,7 @@ def world(bench, mods: list[Path]) -> None:
         for mod in mods:
             target = bench.run_root / f"{process}-data" / "Mods" / mod.name
             shutil.copytree(mod, target, dirs_exist_ok=True)
+    os.sync()  # else the cluster's storage starts on a busy disk and misses its deadline
 
 
 def difference(first: str, second: str) -> str:
