@@ -29,8 +29,7 @@ the seconds in which the ship runs on its new node and the pilot is still on the
 2's node wins the ship in them (rounds until the first time, at most UNIT_RIDER_OFF_ROUNDS, 10); with the default it
 never does (10 rounds).
 
-A ship is stopped as soon as its case has its answer. Prints a line per check and PASS or FAIL. rest and dock have
-not been run yet: they assume a cockpit within 10 m of the spawn and a body that floats where it is put.
+A ship is stopped as soon as its case has its answer. Prints a line per check and PASS or FAIL.
 """
 
 from __future__ import annotations
@@ -429,6 +428,7 @@ def rider_check(bench, case: str, there: str, ship: int, send, rounds: int) -> N
         any(red),
         f"round {len(red)}: {red[-1]}"[:300],
     )
+    time.sleep(10)  # the ship is on its way back: a grant now would be refused
     green = rider_rounds(bench, f"{case}-on", there, ship, send, rounds)
     bench.check(
         f"{case}: with the default the ship stays where it was moved, {rounds} of {rounds} times",
