@@ -110,8 +110,10 @@ with no block lost; the first two now also seat a body in the unit and check tha
 announcements are not counted. `inside-rest` puts the second station's armor into the unit's functional blocks (the
 shapes decide at rest), `shared-cells` flips a row of catwalks that shares cells with another and touches nowhere,
 `wall-stop` lets the unit drift at a ghost at 3 m/s, and `wall-eject` flies it in at 16 m/s and stops it inside. The
-four new cases and the changed checks of the first two are compiled only, not run yet. `--red` runs the cases with
-their fix switched off (`flip.resumeInPlace`, `flip.overlapShapes`, `ghost.softWallMps`), where they have to fail. Each case checks that the nodes' role histories never overlap in
+four new cases and the changed checks of the first two are compiled only, not run yet. `pilot-aboard` (SE-3033,
+compiled only, not run yet) flips a ship with a body in its seat and checks that node-2 replaces no grid and seats the
+same body. `--red` runs the cases with their fix switched off (`flip.resumeInPlace`, `flip.overlapShapes`,
+`ghost.softWallMps`, `flip.startWithPilotInPlace`), where they have to fail. Each case checks that the nodes' role histories never overlap in
 `sim`, that one simulated copy is left, that the run count never falls below the newest surviving state, and that the station runs again.
 With `--credentials` (SE-2891) the nodes run the way Quasar runs them, control on the host's LAN address with a join
 and an admin token, and the rig also checks that no node refused a ghost call for a missing credential.

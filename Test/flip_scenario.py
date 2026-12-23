@@ -99,6 +99,10 @@ The cases (Models/GhostFlip README, "Findings"; ticket SE-2852):
                    unit is put back where it entered, the next announcement is acked and node-2 takes it over clear
                    of the station, with every block and the pilot. Red arm: --red, the unit stays inside and node-2
                    never takes it
+  pilot-aboard     SE-3033, compiled only, not run: a ship with a body in its seat flips to node-2 and starts there in
+                   the entity its shadow had: node-2 removes and adds no grid, the same body sits in the seat and
+                   nobody stands beside it, and no start was a rebuild. Red arm: --red (flip.startWithPilotInPlace
+                   off), node-2 builds the ship again. Whether a client sees the pilot needs a client
   placement-idle   SE-2881: with unit.placement on and no player anywhere, the Gateway unloads the unit after
                    unit.idleSeconds (5 s here); run it last, it unloads every unit of the run
 
@@ -163,6 +167,7 @@ CASES = [
     "shared-cells",
     "wall-stop",
     "wall-eject",
+    "pilot-aboard",
     "placement-idle",
 ]
 CONFIG = {
@@ -1474,6 +1479,7 @@ RED_CONFIG = {
     "inside-rest": {"flip.overlapShapes": "false"},
     "wall-stop": {"ghost.softWallMps": "0"},
     "wall-eject": {"ghost.softWallMps": "0"},
+    "pilot-aboard": {"flip.startWithPilotInPlace": "false"},
 }
 # The unit's armor row is 16 blocks along +x from its origin, and so is the second station's: with the second one
 # this far along +x, their end faces are 12 m apart.
@@ -1918,6 +1924,43 @@ def wall_eject(bench, case: Case) -> None:
     case.runs_on(N2, before)
 
 
+def case_pilot_aboard(bench, case: Case) -> None:
+    with_overlap_config(bench, case, lambda: pilot_aboard(bench, case))
+
+
+def pilot_aboard(bench, case: Case) -> None:
+    """One flip only: no client drives the body, so node-1 keeps it in the seat of its ghost, and a way back would find
+    it there and build the ship again."""
+    pilot = take_seat(bench, case)
+    grant = case.grant()
+    # A later state of the shadow, with the pilot's battery and oxygen a bit lower.
+    time.sleep(3)
+    churn(bench, N2, case, reset=True)
+    before = node(bench, N2, "/ghosts")["kept"]
+    floor = last_runs(bench, N1, case.grid)
+    case.flip()
+    case.owner_is(N2, epoch_above=grant - 1)
+    time.sleep(3)
+    check_seat(bench, case, N2, pilot, "after the flip")
+    now = seat(bench, N2, case.grid)
+    case.check("it is the same body", now["pilots"] == [pilot], json.dumps(now))
+    counts = churn(bench, N2, case)
+    case.check(
+        "node-2 replaced no grid",
+        counts["removes"] == 0 and counts["adds"] == 0,
+        json.dumps(counts),
+    )
+    kept = node(bench, N2, "/ghosts")["kept"]
+    case.check(
+        "node-2 started the ship in place with its pilot",
+        kept["starts"] == before["starts"] + 1
+        and kept["pilots"] == before["pilots"] + 1
+        and kept["rebuiltStarts"] == before["rebuiltStarts"],
+        json.dumps([before, kept]),
+    )
+    case.finish(N2, floor, "the state before the last announcement")
+
+
 def case_placement_idle(bench, case: Case) -> None:
     bench.cluster.handover_config({"unit.placement": "true", "unit.idleSeconds": "5"})
     try:
@@ -2331,7 +2374,7 @@ def run(bench, selected: list[str], credentials: bool = False) -> None:
                 index,
                 rotor=name in ("offline", "trash-arrival", "job-state-rotor"),
                 static=not name.startswith(
-                    ("overlap-", "touching-", "inside-", "shared-", "wall-")
+                    ("overlap-", "touching-", "inside-", "shared-", "wall-", "pilot-")
                 ),
                 medbay=name == "lobby-move",
                 job=name.startswith("job-state"),
@@ -2363,7 +2406,7 @@ def main() -> int:
     parser.add_argument(
         "--red",
         action="store_true",
-        help="SE-3029 red arms: run the overlap, wall and seat cases with their fix switched off",
+        help="red arms: run the overlap, wall, seat and pilot cases with their fix switched off",
     )
     args = parser.parse_args()
     global RED

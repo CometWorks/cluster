@@ -320,7 +320,8 @@ the simulated grid, and the simulated grid closed at T for a new ghost. A burst 
 - **Ghost to shadow.** The first state is applied to the ghost as a delta (see "Apply" above).
 - **Shadow to sim.** The shadow's entity goes back into the Havok world at the final state's pose and velocities and
   into the update lists. Its scripts are compiled and made again from their storage, as a build does, and resting
-  grids are kept asleep as for a build (`unit.keepAsleep`).
+  grids are kept asleep as for a build (`unit.keepAsleep`). A pilot aboard is put into the kept seat
+  (`GhostGrids.Pilot.cs`, see below).
 - **Detail.** A ghost of a unit keeps the source's ids when a detail switch builds it again. The switch between the
   shell and the full grid happens only beyond the range the game replicates to a client (SE-3033, see "How it works"),
   so no client has the grid when its entity is replaced.
@@ -330,12 +331,27 @@ The grid is still built again where its entity can't be kept:
 - a change no applier covers, at the upgrade to a shadow or in a later state;
 - a ghost that is a shell, or whose blocks a hit changed, when it becomes a shadow;
 - a start from a unit of more than one grid (rotor, piston and wheel subgrids attach in their first update after a
-  build), a locked landing gear or connected connector, a pilot, or game logic that isn't the game's own, whose state
+  build), a locked landing gear or connected connector, a pilot whose body this node has already (one that left
+  moments ago), or game logic that isn't the game's own, whose state
   in memory the shadow doesn't follow. `GET /cluster/ghosts` counts these under `kept.rebuiltStarts`, by cause;
 - the switch between a shell and the full grid, which happens where no client of the node has the grid;
 - a resume from the auto-save or from a stopped copy (frozen units, a reassigned unit).
 
-`GET /cluster/ghosts` counts what was kept under `kept`: stops, upgrades and starts in place.
+**A pilot aboard** ([SE-3033](https://tasks.cometworks.se/tasks/SE-3033)). Built again at the takeover, a ship was
+missing on the target's clients for 0.9 to 1.6 s. Started in place it never leaves them:
+
+- While the ship is a shadow, who sits in it and in what state is no change to its entity.
+- At the end marker the body is made from the seat's builder and put into the seat as the game does for a seat that is
+  built with its pilot. It is made before anything of the shadow changes, so the unit can still be built again when
+  that fails.
+- The game sends a seated body as the ids of the seat and the body only, since a client builds both with the grid. A
+  client that has the grid already has no such body. The clients that had the ship at the takeover get the body once
+  with its full builder, and hear again 10, 20, 40 and 80 frames later who sits in the seat.
+- `flip.startWithPilotInPlace` = false builds such a unit again. Only the target decides this and no message changed,
+  so nodes with and without it work together.
+
+`GET /cluster/ghosts` counts what was kept under `kept`: stops, upgrades and starts in place, `pilots` seated in kept
+ships and `pilotBodiesSent` to clients.
 The flip rig's `keep-entity` case counts the grid adds and removes on both nodes over four flips (`/entity-churn` of the
 test plugin).
 
@@ -1766,6 +1782,7 @@ Runtime knobs of `PUT /admin/v1/handover-config` (the cluster's config store kee
 | `flip.overlapToleranceCm` | 25 | blocks that reach into each other by no more than this are not an overlap |
 | `flip.overlapShapes` | true | a pair at rest is decided by the shapes of the blocks that share cells, in the game's placement query (SE-3029); `false` = at rest only a full armor cube inside a full armor cube counts |
 | `flip.overlapWaitSeconds` | 30 | for this long after the target's first `overlap` answer such answers are not counted among `flip.attempts`, and the owner announces again at once; `0` = each one counts |
+| `flip.startWithPilotInPlace` | true | a unit with a pilot aboard starts in the entity its shadow had and the pilot is put into the kept seat (one grid, `ghost.keepEntity` on, see "Keeping the entity"); `false` = it is built again and the target's clients download it anew |
 | `flip.resumeInPlace` | true | a unit whose target refused to start it goes on in the entity the stop kept, with its pilot seated (one grid, `ghost.keepEntity` on); `false` = it is built again from its final state |
 | `ghost.softWallMps` | 15 | a ghost is solid for a unit simulated here that moves slower than this against it: stopped at its surface, put back when found inside (SE-3029, see "The flip"); `0` = off, units pass through ghosts |
 | `unit.placement` | true | the Gateway places units (see "Placement"); the owners flip what it grants; `false` for tests that place units by hand |
@@ -1915,10 +1932,9 @@ is the pair's closing speed times the horizon, at least `unit.contactMeters` (50
 - Nothing decides which grids to ghost; the bench and operators ask for each one.
 - Between moves the ghost entity on its node lags the predicted pose by up to `ghost.poseFrames` frames of motion
   (5 m at 100 m/s with the defaults), which matters for whatever touches it on the node, not for the clients.
-- A unit that starts on a node with a pilot aboard is built again there (see "Keeping the entity"), so the clients of
-  that node see the ship removed and a new one. `ghost.replaceBoostFrames` shortens the pause to the download of the
-  grid; keeping the entity needs the pilot's body put into the kept seat
-  ([SE-3033](https://tasks.cometworks.se/tasks/SE-3033)).
+- A unit that can't start in place (subgrids, a connected connector, and the other causes under "Keeping the entity")
+  is built again, so the clients of that node see the ship removed and a new one. `ghost.replaceBoostFrames` shortens
+  the pause to the download of the grid.
 - A ghost whose feed stops is held where its last record ends after `ghost.maxExtrapolationMs`, and its clients see
   it stand still until the next record. The node counts it (`stale`) and logs it at most every ten seconds.
 - The prediction and the hit rewind compare the wall clocks of the two nodes. The offset between two hosts is
