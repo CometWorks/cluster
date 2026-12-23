@@ -906,6 +906,26 @@ internal sealed partial class DirectGateway
             || on
         );
 
+    /// <summary>SE-3026: whether the region tier leaves pinned and summoned units alone. On unless
+    /// <c>unit.keepMoved</c> is false, which turns off the Registry's part as well (CharacterPlaces).</summary>
+    private bool UnitKeepMovedOn =>
+        _registry != null
+        && (
+            !_registry.HandoverConfig().Values.TryGetValue("unit.keepMoved", out string? value)
+            || !bool.TryParse(value, out bool on)
+            || on
+        );
+
+    /// <summary>SE-3026: whether the region tier counts the players on foot beside a carrier and leaves a body alone
+    /// beside a unit where it is. On unless <c>unit.regionOnFoot</c> is false.</summary>
+    private bool UnitRegionOnFootOn =>
+        _registry != null
+        && (
+            !_registry.HandoverConfig().Values.TryGetValue("unit.regionOnFoot", out string? value)
+            || !bool.TryParse(value, out bool on)
+            || on
+        );
+
     /// <summary>How far a body at the point is from a unit: from its nearest grid box where the owner reports
     /// them, else from its sphere. 0 inside.</summary>
     internal static double BodyGap(UnitPlace place, double x, double y, double z)
