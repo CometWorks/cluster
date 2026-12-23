@@ -118,9 +118,12 @@ def expected(explosion: dict, box: dict, share: float) -> float:
     return 0.0 if part > 1 else explosion["damage"] * (1 - part * part) * share
 
 
-def place(bench, api_a, at) -> dict:
-    """A hovers at the point, at rest, and node-2 shows its ghost there. Returns its state on node-1."""
-    jetpack(api_a, True)
+def place(bench, at) -> dict:
+    """A hovers at the point, at rest, and node-2 shows its ghost there. A dead A respawns first. Returns its state on node-1."""
+    state = body(bench)
+    if state.get("dead") or not state["present"]:
+        respawn(bench)
+    jetpack(bench.apis[A], True)
     teleport(bench, SOURCE, A, at)
     time.sleep(2)
 
@@ -172,12 +175,10 @@ def setup(bench, kind: str, arm: str, owner: int, box: dict) -> list[int]:
     return grids
 
 
-def blast(
-    bench, api_a, at, kind: str, arm: str, owner: int, share=None, arrives=True
-) -> dict:
+def blast(bench, at, kind: str, arm: str, owner: int, share=None, arrives=True) -> dict:
     """One explosion of the kind on a node, and what it did to A on node-1."""
     share = WEAPONS[kind][1] if share is None else share
-    place(bench, api_a, at)
+    place(bench, at)
     grids = setup(bench, kind, arm, owner, body(bench))
     for name in (SOURCE, VIEWER):
         node(bench, name, "/ghost-hit-test-explosions?reset=true")
@@ -186,6 +187,8 @@ def blast(
     before = node(
         bench, SOURCE, f"/body-blast-test-ready?client={A}&modifier={share}", "POST"
     )
+    if before["dead"]:
+        raise RuntimeError("A is dead before the blast")
     if grids:
         node(bench, arm, f"/ghost-hit-test-shoot?grid={grids[0]}", "POST")
     else:
@@ -266,24 +269,30 @@ def respawn(bench) -> None:
     """A comes back after a death, with its body on node-1 and a ghost of it on node-2."""
     bench.wait_spawned(A)
     bench.ensure_gameplay_focus(A)
-    wait_until(
-        lambda: body(bench).get("present")
-        and not body(bench)["dead"]
-        and _character_rows(bench)[A]["Node"] == SOURCE,
-        60,
-        "A's new body on node-1",
-    )
-    watch(bench)
+    for _ in range(3):
+        # The dead body keeps its name for a while, and the new one may be on node-2.
+        if _poll(
+            lambda: body(bench).get("present")
+            and not body(bench)["dead"]
+            and source_row(bench)
+            and steers(bench),
+            20,
+            interval=1,
+        ):
+            watch(bench)
+            return
+        _join_first(bench)
+    raise RuntimeError("A has no living body on node-1 after its death")
 
 
-def check_rules(bench, api_a, at, owner: int) -> None:
+def check_rules(bench, at, owner: int) -> None:
     for label, world, faction, allies in (
         ("the world's friendly fire off, B an ally", False, True, True),
         ("the faction's friendly fire off, B a member", True, False, True),
         ("the world's friendly fire off, B a stranger", False, True, False),
     ):
         rules(bench, world, faction, allies)
-        result = blast(bench, api_a, at, "dose", VIEWER, owner)
+        result = blast(bench, at, "dose", VIEWER, owner)
         good = (
             len(result["explosions"]) == 1
             and abs(result["loss"]) < 0.5
@@ -299,10 +308,10 @@ def check_rules(bench, api_a, at, owner: int) -> None:
     rules(bench, True, True, False)
 
 
-def check_pilot(bench, api_a, at, owner: int) -> None:
+def check_pilot(bench, at, owner: int) -> None:
     losses = {}
     for label, arm in ARMS:
-        place(bench, api_a, add(at, [0.0, 6.0, 0.0]))
+        place(bench, add(at, [0.0, 6.0, 0.0]))
         made = node(
             bench,
             SOURCE,
@@ -356,27 +365,25 @@ def check_pilot(bench, api_a, at, owner: int) -> None:
     )
 
 
-def check_kill(bench, api_a, at, owner: int) -> None:
+def check_kill(bench, at, owner: int) -> None:
     for kind, arm, credits in (
         ("direct", VIEWER, 1),
         ("warhead", VIEWER, 0),
         # On one node the shooter would have to be on node-1 as well: only the death is compared.
         ("direct", SOURCE, 0),
     ):
-        result = blast(bench, api_a, at, kind, arm, owner, share=1.0)
+        result = blast(bench, at, kind, arm, owner, share=1.0)
         bench.check(
             f"kill: {kind} on {arm}: A dies, {'the kill counts for B' if credits else 'no told player gets the kill'}",
             result["dead"] and result["source"]["credits"] == credits,
             json.dumps(result)[:400],
         )
-        if result["dead"]:
-            respawn(bench)
 
 
-def check_shell(bench, api_a, at, owner: int) -> None:
+def check_shell(bench, at, owner: int) -> None:
     # The hit relay's own route, which a build without it does not have.
     relayed = _try(lambda: node(bench, SOURCE, "/ghost-character-hits")) is not None
-    result = blast(bench, api_a, at, "shell", VIEWER, owner, arrives=False)
+    result = blast(bench, at, "shell", VIEWER, owner, arrives=False)
     bench.check(
         "shell: it goes through the ghost without exploding",
         result["viewer"]["ghostsPassed"] == 1
@@ -393,9 +400,7 @@ def check_shell(bench, api_a, at, owner: int) -> None:
         result["dead"] if relayed else abs(result["loss"]) < 0.5,
         json.dumps(result)[:400],
     )
-    if result["dead"]:
-        respawn(bench)
-    control = blast(bench, api_a, at, "shell", SOURCE, owner, arrives=False)
+    control = blast(bench, at, "shell", SOURCE, owner, arrives=False)
     bench.check(
         "shell: on one node it kills A and does not explode",
         control["dead"] and not control["explosions"],
@@ -411,13 +416,13 @@ def run(bench) -> None:
         bench.cluster.handover_config({**CONFIG, "explosion.relay": "true"}),
     )
     site = Site(bench)
-    api_a, _ = _join_first(bench)
+    _join_first(bench)
     # As in ghost_characters_scenario.py: a rejoin gives back a control assignment lost at the spawn.
     for attempt in range(3):
         if _poll(lambda: steers(bench), 15, interval=1):
             break
         bench.record(f"a-rejoin-{attempt}", source_row(bench))
-        api_a, _ = _join_first(bench)
+        _join_first(bench)
     bench.check("node-1 applies the controls of A's client", steers(bench))
     _start_client(bench, B, 24159)
     bench.wait_spawned(B)
@@ -459,19 +464,27 @@ def run(bench) -> None:
         if kind not in run.kinds:
             continue
         for label, arm in ARMS:
-            result = blast(bench, api_a, at, kind, arm, owner)
+            result = blast(bench, at, kind, arm, owner)
+            # On one node the rocket's own contact with the body does damage as well, before it explodes.
+            contact = (kind, arm) == ("direct", SOURCE)
             bench.check(
-                f"{kind}, {label}: one explosion on A's node, which costs A what the game takes for it",
-                once(result),
+                f"{kind}, {label}: one explosion on A's node, which costs A what the game takes for it"
+                + (", and the contact's damage" if contact else ""),
+                (
+                    len(result["explosions"]) == 1
+                    and result["loss"] >= result["expected"] - TOLERANCE
+                    if contact
+                    else once(result)
+                ),
                 json.dumps(result)[:400],
             )
     if "rules" in run.kinds:
-        check_rules(bench, api_a, at, owner)
+        check_rules(bench, at, owner)
     if "off" in run.kinds:
         bench.cluster.handover_config({"explosion.relay": "false"})
         time.sleep(1)
         for kind in ("dose", "warhead"):
-            result = blast(bench, api_a, at, kind, VIEWER, owner, arrives=False)
+            result = blast(bench, at, kind, VIEWER, owner, arrives=False)
             bench.check(
                 f"off: {kind} across with explosion.relay=false costs A nothing",
                 not result["explosions"]
@@ -482,11 +495,11 @@ def run(bench) -> None:
         bench.cluster.handover_config({"explosion.relay": "true"})
         time.sleep(1)
     if "pilot" in run.kinds:
-        check_pilot(bench, api_a, at, owner)
+        check_pilot(bench, at, owner)
     if "kill" in run.kinds:
-        check_kill(bench, api_a, at, owner)
+        check_kill(bench, at, owner)
     if "shell" in run.kinds:
-        check_shell(bench, api_a, at, owner)
+        check_shell(bench, at, owner)
 
     stopped = [
         f"{name}: {line.strip()[:300]}"
