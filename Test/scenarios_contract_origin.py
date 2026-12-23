@@ -24,7 +24,6 @@ from scenarios_contracts import (
 from scenarios_core import _nodes
 from scenarios_recovery import RECOVERY_TIMEOUT
 from scenarios_saves import capture_units
-from scenarios_store_replaced import SETTLE_SECONDS, _kill_for_good
 from scenarios_wa_ops import _require
 
 
@@ -214,6 +213,9 @@ def _run(bench, committed, late=False):
         )
 
         if late:
+            # Here, not at the top: that module imports this one.
+            from scenarios_store_replaced import SETTLE_SECONDS, _kill_for_good
+
             _kill_for_good(bench, origin)
             wait_until(
                 lambda: ledger.balance(payer) == balance,
